@@ -13,7 +13,7 @@ export { GIVE_BACK_GUARD, GIVE_GUARD }
  */
 export const DEFAULT_FLOW = {
   step: {
-    states: ['new', 'refined', 'queued', 'taken', 'in progress', 'waiting on you', 'review', 'done', 'dropped'],
+    states: ['new', 'refined', 'queued', 'taken', 'in progress', 'waiting on you', 'in line', 'review', 'done', 'dropped'],
     moves: [
       { from: 'new', to: 'refined', by: 'advisor', when: 'refined is ready' },
       // Redesign Part 2 (2026-10-25): the board hands out all work. It gives a ready task to an idle worker (queued, for
@@ -35,6 +35,13 @@ export const DEFAULT_FLOW = {
       { from: 'waiting on you', to: 'refined', by: 'server', when: GIVE_BACK_GUARD },
       { from: 'in progress', to: 'review', by: ['worker', 'advisor', 'main'], then: 'check: base equals remote, branch gone, result named' },
       { from: 'review', to: 'review', by: ['worker', 'advisor', 'main'], then: 'check: base equals remote, branch gone, result named' },
+      // P3, the go-live line (chat 1's go, 2026-11-28): a reviewed board branch waits in the line, its worker free (src/work/goliveLine.mjs).
+      // The worker puts it in (the work action `line`); the line lands it (→ review, the check as after a report) or returns it
+      // (→ refined, first in the hand-out); the main chat or the person takes it out (→ in progress for its worker).
+      { from: 'in progress', to: 'in line', by: 'worker' },
+      { from: 'in line', to: 'review', by: 'server', then: 'check: base equals remote, branch gone, result named' },
+      { from: 'in line', to: 'refined', by: 'server' },
+      { from: 'in line', to: 'in progress', by: ['main', 'person'] },
       { from: '*', to: 'done', by: 'person' },
       // The review of Autopilot v2 (2026-11-04): the person's Undo of an Accept decided for them puts the step back in review.
       { from: 'done', to: 'review', by: 'person' },
@@ -96,7 +103,7 @@ export function statesOf(flow, kind) {
   return flow[kind]?.states ?? FIXED_STATES[kind] ?? []
 }
 
-const VERBS = { refined: 'refines', queued: 'queues', taken: 'takes', 'in progress': 'starts', 'waiting on you': 'asks on', review: 'reports', done: 'closes', dropped: 'drops' }
+const VERBS = { refined: 'refines', queued: 'queues', taken: 'takes', 'in progress': 'starts', 'waiting on you': 'asks on', 'in line': 'puts in the go-live line', review: 'reports', done: 'closes', dropped: 'drops' }
 
 /**
  * Whether `by` may move `item` to `to` now: `{ ok, why }`. `why` is one line naming the item and what is missing:

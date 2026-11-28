@@ -162,6 +162,15 @@ step therefore says what it touches ("Touches: ...").
   Never ask to land (2026-11-09): a `work ask` that asks the person or Autopilot to land, merge to main, go live or put a step's work
   live is refused. Tell chat 1 (board dev) through a note to main (`For chat 1: <step> ready to land, <branch> <hash>, gate <line>`),
   record the wait (below), and land only on its go.
+- The go-live line (P3, chat 1's go, 2026-11-28): after chat 1's go on a board branch you no longer run land.ps1 and report
+  yourself. Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
+  then call `work line id=B<n> branch=<branch> head=<the pushed hash> go="<chat 1's go words> · HH:MM" result="<what the person
+  gets now>"` with the self-check (`points`, `score`, `evidence`) exactly as for a report. The board runs the report's checks at
+  once (owner, result, self-check, branch on origin at that head, no worktree left); the step shows "in the go-live line, place N"
+  and you are free for your next step at once: no wait to record, no report to make. The line lands branches one at a time
+  (merging main itself first); when it lands yours the step goes to review with the merged hash, checked as after a report. When
+  it is refused, it comes back to you as nearly finished work (`Returned: <why> · <gate log> · failing: <files>`, its branch
+  kept), first in the hand-out: fix it, then put it in the line again (after chat 1's go on the fix). A game step reports as before.
 - A word "the person's words at HH:MM on G<n>: re-ask or withdraw Q<n>, or say it still stands" (rule 15, 2026-11-09): the person said something in some chat that may change your open ask Q<n>; the board
   holds it (Route asker: it asks nobody and blocks nothing) until you answer the word, within an hour of the board's running time.
   Read the person's words (`work next`, or the step's "Your words"), then do ONE of three: re-ask what is still open (`work ask`, the

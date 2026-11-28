@@ -10,6 +10,7 @@ import { chatEffort, effortOf, familyOf, modelOf } from './effort.mjs'
 import { UNDER_WAY, overlapIn, readyHold } from './guards.mjs'
 import { isFix, sinceMs, valueOf } from './item.mjs'
 import { barredFrom, isQaTask, notDueWhy } from './qaTask.mjs'
+import { isReturned, lineBuilderOf } from './goliveLine.mjs'
 
 /**
  * The settings' defaults (config.mjs): minutes a follow-up is kept for its worker (0: a preference only, the review of
@@ -162,7 +163,11 @@ export function readyList(items, { now, focus = null, focusGoals = [], backup = 
     const isQa = isQaTask(item)
     const follow = pinned === null && !isQa ? followUpOf(item, items, { now, followUpMs: isKept ? followUpMs : Infinity, prefix }) : null
     const chain = fixChain(item, items)
-    const rank = isQa ? -1 : isFix(item) ? 0 : chain.some(one => inFocus.has(valueOf(one, 'Goal'))) ? 1 : chain.some(one => inBackup.has(valueOf(one, 'Goal'))) ? BACKUP_RANK : 2
+    // P3 (the go-live line, 2026-11-28): a step the line gave back is nearly finished work: first of all (finishing beats starting),
+    // to its builder when that one is free (a preference, never a wait), else to the next free worker.
+    const returned = !isQa && isReturned(item)
+    const builder = returned ? lineBuilderOf(item) : null
+    const rank = returned ? RETURNED_RANK : isQa ? -1 : isFix(item) ? 0 : chain.some(one => inFocus.has(valueOf(one, 'Goal'))) ? 1 : chain.some(one => inBackup.has(valueOf(one, 'Goal'))) ? BACKUP_RANK : 2
     const added = addedStamp(item)
     // B691: a fix goes out as its root does: the person's pick (added or pinned) of any step down its chain is its own.
     // A dropped root has nothing left to make pass: its pick does not carry the fix.
@@ -174,12 +179,15 @@ export function readyList(items, { now, focus = null, focusGoals = [], backup = 
       held.push({ id, why: CHOICE_WHY, choice: true })
       continue
     }
-    ready.push({ id, rank, keptFor: pinned ?? (isKept ? follow?.worker ?? null : null), keptUntil: isKept ? follow?.until ?? null : null, pinned, prefers: isKept ? null : follow?.worker ?? null, ...(added === null ? {} : { added }), ...(isQa ? { notBy: barredFrom(item, items) } : {}) })
+    ready.push({ id, rank, keptFor: pinned ?? (isKept ? follow?.worker ?? null : null), keptUntil: isKept ? follow?.until ?? null : null, pinned, prefers: builder !== null ? bare(builder, prefix) : isKept ? null : follow?.worker ?? null, ...(added === null ? {} : { added }), ...(isQa ? { notBy: barredFrom(item, items) } : {}) })
   }
   // Within rank 2 the person's additions come first, in the order they were added (one without a readable stamp last of them).
   const addedOrder = one => (one.rank !== 2 || one.added === undefined ? Infinity : Number.isFinite(addedAt(items.get(one.id))) ? addedAt(items.get(one.id)) : Number.MAX_SAFE_INTEGER)
   return { ready: ready.sort((a, b) => a.rank - b.rank || addedOrder(a) - addedOrder(b) || byId(a.id, b.id)), held }
 }
+
+/** P3: the rank of a step the go-live line returned: before a QA task (-1) and a fix (0). */
+export const RETURNED_RANK = -2
 
 /** The History line of the board's give (api.mjs `give`). */
 const GIVE_LINE = / → queued \(given by the board to /

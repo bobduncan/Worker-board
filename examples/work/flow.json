@@ -1,6 +1,6 @@
 {
   "step": {
-    "states": ["new", "refined", "queued", "taken", "in progress", "waiting on you", "review", "done", "dropped"],
+    "states": ["new", "refined", "queued", "taken", "in progress", "waiting on you", "in line", "review", "done", "dropped"],
     "moves": [
       { "from": "new", "to": "refined", "by": "advisor", "when": "refined is ready" },
       { "from": "refined", "to": "queued", "by": "server", "sets": ["Owner"], "when": "the board hands it out" },
@@ -17,6 +17,10 @@
       { "from": "waiting on you", "to": "refined", "by": "server", "when": "the board gives it back" },
       { "from": "in progress", "to": "review", "by": ["worker", "advisor", "main"], "then": "check: base equals remote, branch gone, result named" },
       { "from": "review", "to": "review", "by": ["worker", "advisor", "main"], "then": "check: base equals remote, branch gone, result named" },
+      { "from": "in progress", "to": "in line", "by": "worker" },
+      { "from": "in line", "to": "review", "by": "server", "then": "check: base equals remote, branch gone, result named" },
+      { "from": "in line", "to": "refined", "by": "server" },
+      { "from": "in line", "to": "in progress", "by": ["main", "person"] },
       { "from": "*", "to": "done", "by": "person" },
       { "from": "done", "to": "review", "by": "person" },
       { "from": "review", "to": "done", "by": "server", "when": "the check passed and no ask of kind look is open" },

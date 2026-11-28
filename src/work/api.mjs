@@ -53,6 +53,7 @@ import { HELD, afterPause, checkpointLine, isHolding, pauseAnswer, pauseFacts, s
 import { LANDING_ASK_WHY, landingAskOf } from './landingAsk.mjs'
 import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
 import { LANDED_KIND, landedByOwner, landedHistoryLine, landedWaitOf, landedWord } from './landedWait.mjs'
+import { IN_LINE_WORDS, inLineWords, itemFor, lineBuilderOf, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
 import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, waitReminder, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
 import { isAskedSide } from './sideWord.mjs'
 import { estimateAtOf, nextPlan, planMinutes, planOf, planText } from './stepPlan.mjs'
@@ -75,7 +76,7 @@ export { overlapsIn, sinceMs }
 export const isReadAction = action => READS.has(action)
 
 const READS = new Set(['next', 'list', 'pause-state', 'health', ...ROUTING_READS])
-const CHANGES = new Set(['incident', 'incident-fix', 'incident-told', 'incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'take', 'step', 'ask', 'withdraw', 'answered-in-chat', 'read', 'note', 'report', 'block', 'unblock', 'new', 'queue', 'pin', 'add-to-queue', 'remove-from-queue', 'close', 'drop', 'refine', 'refined', 'answer', 'tick', 'delete', 'refine-answer', 'refine-accept', 'check', 'checked', 'instruction', 'turn-ended', 'pull', 'advance', 'requeue', 'unqueue', 'recheck', 'undo', 'touches', 'rename', 'pause-all', 'resume-all', 'resumed', 'end-resume', 'overturn', 'seen', 'approve-recaps', 'partner-answer', 'escalate', 'partner-answers', 'obsolete-check', 'obsolete', 'obsolete-close', 'recheck-stuck', 'recheck-base', 'retire-queue', 'qa-task', 'qa-end', 'words', 'rethink-hold', 'rethink-free', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'autopilot-undo', 'recap-answered', 'holds-ended', 'asset'])
+const CHANGES = new Set(['incident', 'incident-fix', 'incident-told', 'incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'take', 'step', 'ask', 'withdraw', 'answered-in-chat', 'read', 'note', 'report', 'block', 'unblock', 'new', 'queue', 'pin', 'add-to-queue', 'remove-from-queue', 'close', 'drop', 'refine', 'refined', 'answer', 'tick', 'delete', 'refine-answer', 'refine-accept', 'check', 'checked', 'instruction', 'turn-ended', 'pull', 'advance', 'requeue', 'unqueue', 'recheck', 'undo', 'touches', 'rename', 'pause-all', 'resume-all', 'resumed', 'end-resume', 'overturn', 'seen', 'approve-recaps', 'partner-answer', 'escalate', 'partner-answers', 'obsolete-check', 'obsolete', 'obsolete-close', 'recheck-stuck', 'recheck-base', 'retire-queue', 'qa-task', 'qa-end', 'words', 'rethink-hold', 'rethink-free', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'autopilot-undo', 'recap-answered', 'holds-ended', 'asset', 'line', 'line-hold', 'line-move', 'line-out', 'line-landed', 'line-returned'])
 /**
  * Focus 2: the partner's drafts of the focus goal's goal definition and how. They change the goal map, not the store: the
  * board's `goalDraft` (src/focus.mjs) writes them; only the chat the list names the partner (role advisor) sends them.
@@ -88,7 +89,7 @@ const OFF_VIEW = new Set(['incident', 'incident-fix', 'incident-told', 'incident
 /** What only the person does, on the board's page; and what only the server does. */
 // The Backlog tab's blocks (2026-10-25): the person's "Add to queue" and "Remove" are the page's alone, never a chat's.
 const PERSON = new Set(['answer', 'read', 'tick', 'delete', 'refine-answer', 'refine-accept', 'recheck', 'undo', 'pause-all', 'resume-all', 'end-resume', 'overturn', 'seen', 'partner-answers', 'obsolete-check', 'obsolete-close', 'autopilot-undo', 'add-to-queue', 'remove-from-queue'])
-const SERVER = new Set(['incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'incident-told', 'check', 'advance', 'resumed', 'approve-recaps', 'recheck-stuck', 'recheck-base', 'route-confirm', 'quality-job-result', 'retire-queue', 'qa-task', 'qa-end', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'recap-answered', 'holds-ended'])
+const SERVER = new Set(['incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'incident-told', 'check', 'advance', 'resumed', 'approve-recaps', 'recheck-stuck', 'recheck-base', 'route-confirm', 'quality-job-result', 'retire-queue', 'qa-task', 'qa-end', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'recap-answered', 'holds-ended', 'line-landed', 'line-returned'])
 /** Who may do what the flow does not decide (the default flow's table, spec section 5). */
 const ROLES = {
   // refine-stop-tone: the partner, a hold in words on a step nobody holds yet (and its clear), nothing else (blockOn).
@@ -130,6 +131,12 @@ const ROLES = {
   'rethink-free': ['person', 'server'],
   // Part C of the asset providers (spec 2026-11-01, part 4): every role asks the board for an asset; nobody makes one itself.
   asset: ['main', 'worker', 'advisor', 'owner', 'supervisor', 'server'],
+  // P3, the go-live line: a worker puts its own reviewed board branch in (the flow's move, its owner only); the main chat and the
+  // person hold, reorder or take an item out.
+  line: ['worker'],
+  'line-hold': ['main', 'person'],
+  'line-move': ['main', 'person'],
+  'line-out': ['main', 'person'],
 }
 /**
  * The supervisor: what its chat may do. It reads, and files incidents; it never changes anything else (spec, section 5).
@@ -2993,6 +3000,24 @@ function acceptPlan(ask, text) {
 async function report(body, w) {
   const found = await load(body.id, w, { kind: ['step'] })
   if (!found.ok) return found
+  const pre = await reportPrecheck(found, body, w)
+  if (!pre.ok) return pre
+  let moved
+  if (pre.isAgain) {
+    const allowed = mayMove(w.store.flow, found.item, 'review', w.role, flowCtx(w, [found.item]))
+    moved = allowed.ok ? { ok: true, item: said(found.item, w, 'reported again') } : refuse(409, allowed.why)
+  } else moved = move(found.item, 'review', w.role, w)
+  if (!moved.ok) return moved
+  return reportDone(found, moved.item, pre, w)
+}
+
+/**
+ * P3 (2026-11-28): the checks a report makes before its step moves, shared with the go-live line's `line` (one set of rules: nobody is
+ * left to ask once the line lands it). `{ ok: true, id, result, whole, merged, isAgain, self }` or the refusal. Its owner only (a step the
+ * board gave back says so); never a Quality Assurance task; a result named; not while an ask waits; B1081's open fix; P1's self-check
+ * (a first miss is kept on the step and refused).
+ */
+async function reportPrecheck(found, body, w) {
   const id = valueOf(found.item, 'Id')
   // Signals change 3: a step the board gave back from this worker says so, and what to do instead.
   if (!isOwner(found.item, w.who, w.prefix)) return refuse(409, givenBackRefusal(found.item, w.who, w.prefix) ?? `${id} is ${valueOf(found.item, 'Owner') ?? 'nobody'}'s, not ${w.who}'s.`)
@@ -3032,33 +3057,205 @@ async function report(body, w) {
     if (!saved.ok) return saved
     return refuse(409, selfCheckRefused(id, self.miss))
   }
-  let moved
-  if (isAgain) {
-    const allowed = mayMove(w.store.flow, found.item, 'review', w.role, flowCtx(w, [found.item]))
-    moved = allowed.ok ? { ok: true, item: said(found.item, w, 'reported again') } : refuse(409, allowed.why)
-  } else moved = move(found.item, 'review', w.role, w)
-  if (!moved.ok) return moved
+  return { ok: true, id, result, whole, merged, isAgain, self }
+}
+
+/**
+ * The report's done-path once its step moved to review (`movedItem`): the Context line, the self-check kept, the cut said, "check
+ * pending", the parked steps resumed, the main chat's note and the answer with the board's check to run. P3: the go-live line's
+ * landing (`line-landed`) runs it as well, for the step's builder (`who`), without the resume (made when it went in the line).
+ */
+async function reportDone(found, movedItem, { id, result, whole, merged, isAgain, self }, w, { who = w.who, resume = true } = {}) {
   // P1: a report ends the holder's wait on a chat (the step goes to its check; the board holds nothing for the chat now).
-  const reported = underStep(waitsOnOf(moved.item) === null ? moved.item : put(copy(moved.item), 'Waits on', null), [`Reported ${isAgain ? 'again ' : ''}by ${w.who} on ${at(w.now)}: ${result}${merged === '' ? '' : ` (merged ${merged})`}`])
+  const reported = underStep(waitsOnOf(movedItem) === null ? movedItem : put(copy(movedItem), 'Waits on', null), [`Reported ${isAgain ? 'again ' : ''}by ${who} on ${at(w.now)}: ${result}${merged === '' ? '' : ` (merged ${merged})`}`])
   // P1: the self-check kept under "## Self-check" (a report again replaces it) and its own History line, by the reporter.
   if (self.points !== null) reported.sections.set(SELF_CHECK, selfCheckLines(self.points, self.score, self.evidence))
-  const selfSaid = self.points === null ? reported : appendHistory(reported, w.who, selfCheckWords(self.points, self.score), w.now)
+  const selfSaid = self.points === null ? reported : appendHistory(reported, who, selfCheckWords(self.points, self.score), w.now)
   const item = appendHistory(whole > RESULT_CHARS ? appendHistory(selfSaid, 'server', `result cut: ${whole} characters, the first ${RESULT_CHARS} kept`, w.now) : selfSaid, 'server', 'check pending', w.now)
   const done = await save(item, found.text, w)
   if (!done.ok) return done
-  const resumed = isAgain ? [] : await resumeParked(item, w)
+  const resumed = isAgain || !resume ? [] : await resumeParked(item, w)
   // Focus 4, the review: the board's own note of a report (Via: report) wakes nobody: the worker tells the main chat.
   // F65: whole sentences of the result, never a word cut in half, and the step that holds the whole report (reportNote.mjs).
-  await makeNote(w, 'main', [reportNoteLine({ id, who: w.who, result, again: isAgain })], id, 'report')
+  await makeNote(w, 'main', [reportNoteLine({ id, who, result, again: isAgain })], id, 'report')
   // B301: the chat's next step, when the store holds one for it (queued or taken): the Workers mod keeps the chat's
   // context for it instead of compacting it after this report.
-  const more = [...w.store.items.values()].filter(one => kindOf(one) === 'step' && valueOf(one, 'Id') !== id && isOwner(one, w.who, w.prefix) && ['queued', 'taken'].includes(stateOf(one)))
+  const more = [...w.store.items.values()].filter(one => kindOf(one) === 'step' && valueOf(one, 'Id') !== id && isOwner(one, who, w.prefix) && ['queued', 'taken'].includes(stateOf(one)))
     .map(one => valueOf(one, 'Id')).sort(byId)[0] ?? null
   const answer = changed(item, undefined, { check: { id, branch: valueOf(item, 'Branch'), result, merged: merged === '' ? lastReport(found.item).merged : merged, touches: touchesLines(item), ...cutField(item) }, more, ...(resumed.length === 0 ? {} : { resumed }) })
   // P1: the second report with the same miss is taken, and the answer says what the check will do.
   if (self.miss === null) return answer
   const stands = selfCheckStands(self.miss)
   return { ...answer, result: { ...answer.result, text: `${answer.result.text}\n${stands}`, selfCheck: stands } }
+}
+
+// ---- P3: the go-live line (src/work/goliveLine.mjs) ----
+
+const NO_LINE = 'This board keeps no go-live line: land with tools/land.ps1 and report as before.'
+/** chat 1's go as quoted: its words and its time (HH:MM). */
+const GO_TIME = /\b\d{1,2}:\d{2}\b/
+const INTO_LINE_AT = new RegExp(`: ${IN_LINE_WORDS} (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)`)
+const inLineSince = item => sinceMs((item.sections.get('History') ?? []).map(one => INTO_LINE_AT.exec(String(one))?.[1]).filter(Boolean).at(-1) ?? '')
+
+/**
+ * P3: the builder puts its reviewed board branch in the go-live line (`id`, `branch`, `head`, `go`: chat 1's go words and time, and
+ * everything a report needs: `result`, `merged`, P1's `points`/`score`/`evidence`). The report's own checks first (`reportPrecheck`),
+ * then: the head named, the go quoted, the branch on the board's origin at exactly that head and no worktree of it left (`w.lineGit`,
+ * the board's git). The step moves in progress → in line (no Waits on: nothing pings, nothing gives it back), its review wait and its
+ * entry written in History, and its item goes last in the line's file. The worker is free at once.
+ */
+async function lineUp(body, w) {
+  if (typeof w.lineFile !== 'string' || w.lineFile === '') return refuse(409, NO_LINE)
+  const found = await load(body.id, w, { kind: ['step'] })
+  if (!found.ok) return found
+  const pre = await reportPrecheck(found, body, w)
+  if (!pre.ok) return pre
+  const { id } = pre
+  const branch = line(body.branch, 120) || (valueOf(found.item, 'Branch') ?? '')
+  if (branch === '' || branch.toLowerCase() === 'none') return refuse(400, `Name ${id}'s board branch in "branch".`)
+  if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return refuse(400, `"${branch}" is no branch name the line can land.`)
+  const head = line(body.head ?? body.commit, 60).toLowerCase()
+  if (!/^[0-9a-f]{7,40}$/.test(head)) return refuse(400, `Name the head of ${branch} you pushed in "head" (its commit hash, 7 to 40 characters).`)
+  const go = line(body.go ?? body.text, 300)
+  if (go === '' || !GO_TIME.test(go)) return refuse(400, `Quote chat 1's go in "go": its words and its time ("go for ${id} · 15:24").`)
+  if (typeof w.lineGit !== 'function') return refuse(503, "This board cannot read its git now: try again in a minute.")
+  const git = await w.lineGit({ branch, head })
+  if (git === null || typeof git !== 'object' || typeof git.error === 'string') return refuse(503, `The board's git did not answer${typeof git?.error === 'string' ? ` (${git.error})` : ''}: try again in a minute.`)
+  const remote = typeof git.remoteHead === 'string' ? git.remoteHead.toLowerCase() : null
+  if (remote === null) return refuse(409, `${branch} is not on the board's origin: push it first (git push -u origin ${branch}). The go-live line lands board branches only; a game step reports as before.`)
+  if (!remote.startsWith(head)) return refuse(409, `origin has ${branch} at ${remote.slice(0, 8)}, not ${head.slice(0, 8)}: push your last commit first (git push origin ${branch}), then call line again.`)
+  const worktrees = Array.isArray(git.worktrees) ? git.worktrees.filter(one => typeof one === 'string' && one !== '') : []
+  if (worktrees.length > 0) return refuse(409, `a worktree of ${branch} is still there (${worktrees.join(', ')}): remove it first (node tools/remove-task-folder.mjs <its folder>), then call line again.`)
+  const moved = move(found.item, 'in line', w.role, w)
+  if (!moved.ok) return moved
+  const now = await readLine(w.lineFile)
+  const place = itemFor(now, id) === null ? now.items.length + 1 : placeOf(now, id)
+  // The measure (the brief's part 1): the review's wait, from the Waits on chat 1 to this entry, then the entry itself.
+  const wait = waitsOnOf(found.item)
+  let next = put(put(put(moved.item, 'Waits on', null), 'Returned', null), 'Branch', branch)
+  if (wait !== null) next = said(next, w, reviewWaitWords(wait, w.now))
+  next = said(next, w, inLineWords(stamp(w.now).slice(0, 16), go, place))
+  const { self, whole, result } = pre
+  if (self.points !== null) {
+    next.sections.set(SELF_CHECK, selfCheckLines(self.points, self.score, self.evidence))
+    next = said(next, w, selfCheckWords(self.points, self.score))
+  }
+  const item = ordered(next)
+  const done = await save(item, found.text, w)
+  if (!done.ok) return done
+  try {
+    await updateLine(w.lineFile, kept => withItem(kept, { step: id, branch, head: remote, given: head, by: w.who, at: w.now, go, result, whole, merged: pre.merged }))
+  } catch (error) {
+    // The line could not be written: the step goes back as it was, so nothing waits in a line that does not hold it.
+    await save(found.item, serializeItem(item), w)
+    return refuse(500, `${id}: the go-live line could not be written (${error?.code ?? error?.message ?? 'unknown'}); try again.`)
+  }
+  const resumed = await resumeParked(item, w)
+  const stands = self.miss === null ? '' : `\n${selfCheckStands(self.miss)}`
+  return changed(item, `${id} is in the go-live line, place ${place}: you are free for your next step. The line lands ${branch} (then ${id} is in review and checked as after a report) or gives ${id} back to you.${stands}`, { line: { place, branch, head: remote }, ...(resumed.length === 0 ? {} : { resumed }) })
+}
+
+/** A step of the line as the main chat or the person names it: its item and the step, or the refusal. */
+async function lineStep(body, w, { notLanding = true } = {}) {
+  if (typeof w.lineFile !== 'string' || w.lineFile === '') return refuse(409, NO_LINE)
+  const found = await load(body.id, w, { kind: ['step'] })
+  if (!found.ok) return found
+  const id = valueOf(found.item, 'Id')
+  const kept = itemFor(await readLine(w.lineFile), id)
+  if (kept === null) return refuse(409, `${id} is not in the go-live line.`)
+  if (notLanding && kept.state === 'landing') return refuse(409, `${id} lands now (${kept.branch}): wait for its landing's end.`)
+  return { ok: true, found, id, kept }
+}
+
+/** P3: the main chat or the person holds an item of the line (`on`: "on" / true holds it, "off" / false lets it go on). */
+async function lineHold(body, w) {
+  const named = await lineStep(body, w, { notLanding: false })
+  if (!named.ok) return named
+  const on = !(body.on === false || /^(?:off|no|false)$/i.test(String(body.on ?? 'on').trim()))
+  await updateLine(w.lineFile, kept => withHeld(kept, named.id, on))
+  const item = ordered(said(copy(named.found.item), w, on ? 'held in the go-live line' : 'let go on in the go-live line'))
+  const done = await save(item, named.found.text, w)
+  return done.ok ? changed(item, `${named.id} is ${on ? 'held in' : 'going on in'} the go-live line.`) : done
+}
+
+/** P3: the main chat or the person puts an item of the line in front of another's (`before`; none: last). */
+async function lineMove(body, w) {
+  const named = await lineStep(body, w)
+  if (!named.ok) return named
+  const before = line(body.before ?? body.to, 20) || null
+  const line_ = await updateLine(w.lineFile, kept => {
+    if (before !== null && itemFor(kept, before) === null) return { line: kept, value: null }
+    // The landing one stays first: nothing is put in front of it.
+    if (before !== null && itemFor(kept, before)?.state === 'landing') return { line: kept, value: null }
+    const next = withMoved(kept, named.id, before)
+    return { line: next, value: next }
+  })
+  if (line_ === null) return refuse(409, `${before} is not in the go-live line as a waiting item: name one that waits, or none to put ${named.id} last.`)
+  const place = placeOf(line_, named.id)
+  const item = ordered(said(copy(named.found.item), w, `moved to place ${place} of the go-live line`))
+  const done = await save(item, named.found.text, w)
+  return done.ok ? changed(item, `${named.id} is place ${place} of the go-live line.`, { line: { place } }) : done
+}
+
+/** P3: the main chat or the person takes an item out of the line: the step goes back in progress for its worker. */
+async function lineOut(body, w) {
+  const named = await lineStep(body, w)
+  if (!named.ok) return named
+  const moved = move(named.found.item, 'in progress', w.role, w, undefined, ' (taken out of the go-live line)')
+  if (!moved.ok) return moved
+  const item = ordered(moved.item)
+  const done = await save(item, named.found.text, w)
+  if (!done.ok) return done
+  await updateLine(w.lineFile, kept => withoutItem(kept, named.id))
+  const owner = valueOf(item, 'Owner')
+  if (owner !== null) await makeNote(w, owner, [`${named.id} was taken out of the go-live line by ${w.who}: it is in progress for you again.`], named.id)
+  return changed(item, `${named.id} is out of the go-live line, in progress for ${owner ?? 'nobody'}.`)
+}
+
+/**
+ * P3, the board's own: the line landed the step's branch (`merged` the landings line's `after`, `at` its time, `result`/`whole`/
+ * `inLineAt` the line's item). The step moves in line → review and the report's done-path runs for its builder, exactly as after a
+ * report with that merged commit; History says when it went live and how long it waited in the line.
+ */
+async function lineLanded(body, w) {
+  const found = await load(body.id, w, { kind: ['step'] })
+  if (!found.ok) return found
+  const id = valueOf(found.item, 'Id')
+  if (stateOf(found.item) !== 'in line') return refuse(409, `${id} is ${stateOf(found.item)}, not in the go-live line.`)
+  const merged = line(body.merged, 60)
+  if (merged === '') return refuse(400, `${id}: name the landed commit in "merged".`)
+  const landedAt = Number.isFinite(body.at) ? body.at : w.now
+  const since = Number.isFinite(body.inLineAt) ? body.inLineAt : inLineSince(found.item)
+  const moved = move(found.item, 'review', 'server', w)
+  if (!moved.ok) return moved
+  const wentLive = appendHistory(moved.item, 'server', wentLiveWords(stamp(landedAt).slice(0, 16), merged, Number.isFinite(since) ? landedAt - since : 0), w.now)
+  const result = line(body.result, RESULT_CHARS) || lastReport(found.item).result || `${valueOf(found.item, 'Branch') ?? id} went live`
+  const whole = Number.isFinite(body.whole) ? body.whole : result.length
+  const who = lineBuilderOf(found.item) ?? valueOf(found.item, 'Owner') ?? 'the go-live line'
+  return reportDone(found, wentLive, { id, result, whole, merged, isAgain: false, self: { points: null, score: '', evidence: '', miss: null } }, w, { who, resume: false })
+}
+
+/**
+ * P3, the board's own: the line gives the step back (a refusal of its own, a rollback, a merge conflict, a landing that ended without
+ * a line). The step moves in line → refined, its Owner cleared, its Branch kept, a `Returned` field "<why> · <gate log> · failing:
+ * <files>": first in the hand-out, to its builder when free (handOut.mjs). The builder gets a note.
+ */
+async function lineReturned(body, w) {
+  const found = await load(body.id, w, { kind: ['step'] })
+  if (!found.ok) return found
+  const id = valueOf(found.item, 'Id')
+  if (stateOf(found.item) !== 'in line') return refuse(409, `${id} is ${stateOf(found.item)}, not in the go-live line.`)
+  const why = line(body.why, 200) || 'returned by the go-live line'
+  const failing = Array.isArray(body.failing) ? body.failing.map(one => line(one, 160)).filter(one => one !== '').slice(0, 12) : []
+  const gateLog = line(body.gateLog, 300) || null
+  const moved = move(found.item, 'refined', 'server', w, undefined, ` (returned by the go-live line: ${why})`)
+  if (!moved.ok) return moved
+  const builder = lineBuilderOf(found.item) ?? valueOf(found.item, 'Owner')
+  const item = ordered(put(put(put(moved.item, 'Owner', null), 'Waits on', null), 'Returned', returnedField({ why, gateLog, failing })))
+  const done = await save(item, found.text, w)
+  if (!done.ok) return done
+  if (builder !== null) await makeNote(w, builder, [returnedWord(id, why)], id)
+  return changed(item, `${id}: returned by the go-live line (${why}).`, { returned: { id, builder, why } })
 }
 
 /**
@@ -5757,6 +5954,12 @@ const CHANGE = {
   'accept-cards': acceptCards,
   'popup-asks': popupAsks,
   'landed-waits': landedWaits,
+  line: lineUp,
+  'line-hold': lineHold,
+  'line-move': lineMove,
+  'line-out': lineOut,
+  'line-landed': lineLanded,
+  'line-returned': lineReturned,
   'holds-ended': holdsEnded,
   'recheck-stuck': recheckStuck,
   'recheck-base': recheckBase,

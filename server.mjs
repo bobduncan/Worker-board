@@ -128,7 +128,9 @@ import { wakeIdsOf } from './src/ownChat.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
-import { landingRestarts, lockHolder, STALE_LOCK_MS } from './src/landing.mjs'
+import { landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
+import { gitCall, goliveRunner, LINE_EVERY_MS, modeLevel } from './src/goliveRunner.mjs'
+import { lineFileOf, readLine } from './src/work/goliveLine.mjs'
 import { basesNow, faultsNow, patientReportCheck } from './src/work/check.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
@@ -1143,6 +1145,19 @@ async function main(args) {
   // T5.2 A1: the generated view is a runtime file (`backlogViewOf`: `<data>/local/backlog.md` once the data moves), never written into the game checkout.
   const viewFile = workDir === null ? null : !isShowOnly ? backlogViewOf(config) : isOwnWork(config) ? join(workDir, 'backlog.md') : null
   const workWriters = viewFile === null ? null : { dir: workDir, viewFile }
+  // P3, the go-live line (src/goliveRunner.mjs): run by the board that writes the CPU mode file (the person's board) alone.
+  const lineRuns = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) && workDir !== null
+  /** P3: the board's git for `line`: the branch's head on origin (null when origin has none) and the worktrees that have it checked out. */
+  const lineGitOf = async ({ branch }) => {
+    if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return { remoteHead: null, worktrees: [] }
+    const remote = await gitCall(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: HERE })
+    if (remote.code !== 0) return { error: `git ls-remote: ${remote.err || remote.code}` }
+    const listed = await gitCall(['worktree', 'list', '--porcelain'], { cwd: HERE })
+    if (listed.code !== 0) return { error: `git worktree list: ${listed.err || listed.code}` }
+    const worktrees = listed.out.split(/\r?\n\r?\n/).filter(block => block.split(/\r?\n/).includes(`branch refs/heads/${branch}`))
+      .map(block => block.split(/\r?\n/).find(one => one.startsWith('worktree '))?.slice('worktree '.length)).filter(Boolean)
+    return { remoteHead: remote.out.split(/\s+/)[0] || null, worktrees }
+  }
   /**
    * Focus 2 (spec 2026-10-18, sections 3 and 6): a move of the Focus page, or a draft of the partner's (the page's route,
    * or the work tool's definition-draft and how-draft through the work API), written into the
@@ -1979,6 +1994,9 @@ async function main(args) {
       hasPartner: (state.advisor ?? null) !== null,
       // Worktree clean-up (2026-10-24): a result check is filed only once its own check-<id> worktrees are gone.
       checkWorktrees: id => stepLeftovers({ id, which: 'check', repos: knownRepos(), project: chatHomeOf(config), run: gitRunner(), fs: WORKTREE_FILES }),
+      // P3, the go-live line: only the board that runs it (the mode writer) takes a step in; the board's git says whether the branch
+      // is on origin at the named head and whether a worktree of it is left.
+      ...(lineRuns ? { lineFile: lineFileOf(join(HERE, 'data')), lineGit: lineGitOf } : {}),
       // Partner answers (2026-10-19): the focus goal, whose daily note lists the partner's answers of the day.
       focusGoal: state.focus?.id ?? null,
       // Autopilot (2026-10-31): whether it is on; an ask a chat files is routed at once (src/work/autopilot.mjs). A recap wait
@@ -2129,7 +2147,9 @@ async function main(args) {
   // moves), never `assets` beside the store by itself.
   const assetsRead = workDir === null ? null : assetReader(resolve(HERE, assetsOf(config)))
   // B467: a folder of requests that cannot be read is shown as a failed loop, and the state goes on without the requests.
-  const withAssets = async sources => ({ ...sources, assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow() })
+  const withAssets = async sources => ({ ...sources, assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
+    // P3: the go-live line, for the place a step in it shows ("in the go-live line, place 2").
+    goliveLine: lineRuns ? await readLine(lineFileOf(join(HERE, 'data'))).catch(error => { loops.failed('golive-line-read', error); return null }) : null })
   let readLines = raw => raw.historyLines ?? store.lines()
   // B155: when the board first saw each step ticked, kept in its data folder from now on; null before its first look.
   const FINISHED_FILE = join(HERE, 'data', 'finished.json')
@@ -2878,6 +2898,41 @@ async function main(args) {
     const applyCpu = () => loops.run('cpu', () => cpu.apply()).then(() => heavyMode?.beat())
     applyCpu()
     setInterval(applyCpu, Math.max(5, config.refreshSeconds) * 1000)
+  }
+  // P3, the go-live line's runner: every ~30 s on the person's board; never while Pause all is on, the CPU mode is not full or a landing
+  // holds the lock. land.ps1 runs detached, so its own restart of this board cuts nothing: the line's file keeps the landing.
+  if (lineRuns && workWriters !== null) {
+    const lockFile = join(HERE, 'data', 'landing.lock')
+    const runner = goliveRunner({
+      dataDir: join(HERE, 'data'), boardDir: HERE, now: clock,
+      paused: async () => isHolding(parsePause(await readFile(join(workDir, PAUSE_FILE), 'utf8').catch(() => null))),
+      level: () => modeLevel({ modeFile: modeFileOf(), fallback: () => cpu?.view().level ?? 'full' }),
+      lockBusy: () => {
+        const holder = lockHolder(lockFile, clock())
+        if (holder === null || holder.ageMs >= STALE_LOCK_MS || (Number.isInteger(holder.pid) && !pidRuns(holder.pid))) return null
+        return `${holder.by} lands ${holder.branch}`
+      },
+      stepState: async id => {
+        const stored = await work()
+        return stored?.ok === true && stored.items?.has(id) ? stored.items.get(id).head.get('State') ?? null : null
+      },
+      apply: async body => {
+        const done = await workAction(body, 'server')
+        if (done.ok) {
+          work.reset?.()
+          readState.reset()
+        }
+        return done
+      },
+    })
+    const lookAtLine = () => {
+      if (isClosing) return
+      void loops.run('golive-line', async () => {
+        const done = await runner.pass()
+        if (done.did === 'error') throw new Error(`${done.step}: ${done.why}`)
+      })
+    }
+    setInterval(lookAtLine, LINE_EVERY_MS)
   }
 
   /** The person's words to a chat (POST /api/say), also for the board's own "resume" after Resume all. */

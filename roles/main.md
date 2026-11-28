@@ -122,6 +122,7 @@ back at once and its lane says "held: <why>"; one not answered in 10 minutes giv
   gives it first, as any. An incident whose condition went for an hour closes itself.
 - A chat renamed keeps its work: the board moves its open items to the new name by itself (B313); for a rename it could not see (a chat replaced by a new one, or a name two chats had, said on top), run `work rename` (`from`, `to`).
 - A step's Touches written too wide hold other steps on a false overlap: correct them with `work touches B<id>` (`text` the new line, naming its real files; `why`), for a step not done or dropped (B49). The next hand-out reads it.
+- The go-live line (P3, 2026-11-28): a reviewed board branch goes in the line by its worker's `work line` after chat 1's go, and the board lands the line one at a time. Hold an item with `work line-hold B<id> on=on` (`off` lets it go on), put it in front of another with `work line-move B<id> before=B<other>`, or take it out (back in progress for its worker) with `work line-out B<id>`. A landing that runs is never moved or taken out.
 - Everything the worker needs stands in the step, written with `work new`: the user's own words, quoted; what is asked
   and what is not; "Touches: ..."; who else works nearby and on what; where pictures are (copy a picture into the
   project's picture folder first). The title is the "in short" line: 5 to 10 words of your own, starting with a verb.

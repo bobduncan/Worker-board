@@ -146,7 +146,7 @@ function refineStopLineOf(id, rounds, { step, held }) {
 
 export function stepStatusOf(step, ctx = {}) {
   if (step === null || step === undefined || (valueOf(step, 'Kind') ?? 'step') !== 'step') return null
-  const { items = new Map(), held = null, ready = null, outbox = [], now = null, workerOf = () => null, openChecks = new Set(), recaps = null, prefix = '', byAbout = null, asksOf = null, assets = [] } = ctx
+  const { items = new Map(), held = null, ready = null, outbox = [], now = null, workerOf = () => null, openChecks = new Set(), recaps = null, prefix = '', byAbout = null, asksOf = null, assets = [], golive = null } = ctx
   const id = valueOf(step, 'Id')
   const state = valueOf(step, 'State')
   const link = typeof id === 'string' ? `#details=${id}` : null
@@ -195,6 +195,14 @@ export function stepStatusOf(step, ctx = {}) {
       }
       const who = workerOf(id) ?? owner
       return status('working', 'Working', `${who ?? 'a worker'} is on it`, 'working', { ...base, who })
+    }
+    // P3: a reviewed board branch waits in the go-live line; its worker is free (src/work/goliveLine.mjs).
+    case 'in line': {
+      const kept = Array.isArray(golive?.items) ? golive.items : []
+      const place = kept.findIndex(one => one.step === id) + 1
+      const one = kept[place - 1]
+      const words = place === 0 ? 'in the go-live line' : one.state === 'landing' ? `in the go-live line, place ${place}: landing now` : `in the go-live line, place ${place}${one.held ? ' (held)' : ''}`
+      return status('line', 'In line', words, 'review', { ...base, who: owner })
     }
     case 'queued': return status('given', 'Queued', owner === null ? 'given to a worker' : `given to ${owner}`, 'queued', { ...base, who: owner })
     case 'refined': {
