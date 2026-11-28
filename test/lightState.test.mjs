@@ -8,7 +8,10 @@ import test from 'node:test'
 
 import { createBoard } from '../server.mjs'
 import { parseConfig } from '../src/config.mjs'
-import { LIGHT_FIELDS, fullStepOf, lightRow, lightState } from '../src/state.mjs'
+import { deserialize, serialize } from 'node:v8'
+
+import { LIGHT_FIELDS, fullStepOf, lightBacklogOf, lightRow, lightState } from '../src/state.mjs'
+import { withLight } from '../src/stateBuild.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { storeFromText } from '../src/work/read.mjs'
 import { buildState } from './withStore.mjs'
@@ -125,6 +128,24 @@ test('a light row\'s rev stays while its step stays, also a while later, and mov
   assert.deepEqual(lightRow({ key: 'B1', id: 'B1', title: 'x', status: 'done', item: null, flow: null }).goal, null, 'a row without an item')
 })
 
+test('B1579: the light backlog is made where the state is built (its thread); /api/state takes it and makes no light row on the loop', () => {
+  // The state as the thread sends it back: its bytes, read on the loop.
+  const state = deserialize(serialize(withLight(built())))
+  assert.deepEqual(state.lightBacklog, lightBacklogOf(built()))
+  // Its open rows are the very rows of the full backlog: the copy back carries them once.
+  assert.equal(rowOf({ backlog: state.lightBacklog.backlog }, 'B12'), rowOf(state, 'B12'))
+  const sent = lightState(state)
+  // The made light backlog itself, as the page gets it; never the field itself.
+  assert.equal(sent.backlog, state.lightBacklog.backlog)
+  assert.equal('lightBacklog' in sent, false)
+  assert.deepEqual(sent, { ...lightState(built()), readAt: sent.readAt })
+  // An ask the page's state names that the build's did not (another sign): made here, as before; that step goes whole.
+  const asked = lightState({ ...state, forYou: [{ of: 'B11' }] })
+  assert.notEqual(asked.backlog, state.lightBacklog.backlog)
+  assert.equal(rowOf(asked, 'B11').light, undefined)
+  assert.equal(rowOf(asked, 'B14').light, true)
+})
+
 test('a state without a backlog is given back as it is', () => {
   assert.deepEqual(lightState({ readAt: 1, chats: [] }), { readAt: 1, chats: [] })
   assert.equal(lightState(null), null)
@@ -171,4 +192,14 @@ test('GET /api/step refuses without the page\'s token, says 404 for a step it do
   assert.match(unknown.text, /No step B99/)
   assert.equal((await ask('/api/step')).status, 400)
   assert.equal((await ask('/api/step?id=..%2Fconfig.json')).status, 400)
+})
+
+test('B1579, review lens 1: a made light backlog is taken only for the backlog it was made of', () => {
+  const state = deserialize(serialize(withLight(built())))
+  // The same asked steps, but another backlog (an activity fewer): the light rows are made of that one, never the old ones taken.
+  const other = lightState({ ...state, backlog: state.backlog.slice(0, 0) })
+  assert.deepEqual(other.backlog, [])
+  const copied = lightState({ ...state, backlog: state.backlog.map(activity => ({ ...activity, steps: activity.steps.map(step => ({ ...step })) })) })
+  assert.notEqual(copied.backlog, state.lightBacklog.backlog)
+  assert.deepEqual(copied.backlog, state.lightBacklog.backlog)
 })
