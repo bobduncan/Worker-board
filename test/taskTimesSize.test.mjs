@@ -54,7 +54,10 @@ test('a step without a refine size counts the minutes of its take', () => {
 
 test('the board counts the size on the page, in its list and on a new task', async () => {
   const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
-  assert.match(server, /taskTimes: withStepSizes\(taskTimes\.tasks, raw\.work\?\.items\)/)
+  // B1579: the kept tasks go to the build as they are; their sizes are taken where the store is read (src/stateBuild.mjs).
+  assert.match(server, /taskTimes: taskTimes\.tasks,/)
+  const build = await readFile(new URL('../src/stateBuild.mjs', import.meta.url), 'utf8')
+  assert.match(build, /taskTimes: withStepSizes\(options\?\.taskTimes \?\? \[\], raw\.work\?\.items\)/)
   assert.match(server, /listText\(withStepSizes\(taskTimes\.tasks, items\), clock\(\)\)/)
   assert.match(server, /estimateMin: minutesOf\(`about \$\{item\.head\.get\('Estimate'\) \?\? ''\}`\) \?\? sizeOf\(item\)/)
 })
