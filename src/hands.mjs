@@ -328,6 +328,22 @@ export function rememberNotFound(all = {}, login, missing = [], times = {}) {
   return { ...all, [login]: own }
 }
 
+/** B1586: the not-found memory read from its file's text, `{ <account>: { <id>: <time> } }`; anything else left out. */
+export function notFoundOf(text) {
+  let read
+  try {
+    read = JSON.parse(text ?? '')
+  } catch {
+    return {}
+  }
+  const all = {}
+  for (const [key, ids] of Object.entries(read !== null && typeof read === 'object' && !Array.isArray(read) ? read : {})) {
+    if (ids === null || typeof ids !== 'object' || Array.isArray(ids)) continue
+    all[key] = Object.fromEntries(Object.entries(ids).filter(([, at]) => Number.isFinite(at)))
+  }
+  return all
+}
+
 /** B1586 (chat 1's re-review 2): why a new worker above the board's limit has no routine: the setup check makes none for it. */
 export const aboveLimitWhy = (n, max) => `Worker ${n} is above the board's limit of ${Number.isInteger(max) ? max : 5} workers (maxWorkers) and has no routine; raise the limit, then the setup check's line makes it`
 

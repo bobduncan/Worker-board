@@ -121,7 +121,7 @@ import { effortOf, setsRefusedOf } from './src/work/effort.mjs'
 import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, isHolding, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
 import { OWNER_JOB, OWNER_ROLE, ownerFirst, ownerStartWords, talkPartnerOf } from './src/talkPartner.mjs'
-import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
+import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
 import { HANDS_GONE_MS, OPEN_CHECK_MS, OPEN_FIRST_MS, chatToOpen, handsGone, isFolder, isProgram, newestSender, openChat } from './src/opener.mjs'
 import { BOARD_KEY, WAKE_JOB, WORDS_LINE, claim as claimWake, emptyWakes, handMayTakeOver, inFirstTurn, isWakeOnItsWay, launchPlan, takeLine, wakeCarriedTake, failedToSend as wakeFailedToSend, givenBack as wakeGivenBack, handTried, carrierWords, carryAfterSilent, carryPlan, heard as wakeHeard, heardClaim as wakeHeardClaim, newSpell, nextPath as wakeNextPath, nobodyRunsSpell, pass as wakeVerdicts, pathsOf as wakePathsOf, reopenLanesOf, noteRun as wakeNoteRun, personAgain, readWakes, reopenSpells as wakeReopen, rowOf as wakeRow, sent as wakeSent, spellOf, triedWords, turnEnded as wakeTurnEnded, wakeJobId, wakeNeeds, wakesSaver } from './src/wake.mjs'
 import { wakeIdsOf } from './src/ownChat.mjs'
@@ -3290,17 +3290,15 @@ async function main(args) {
   const NOT_FOUND_FILE = isDemo || config.project === '' ? null : localFile(config, 'spawn-not-found.json')
   let notFoundTasks = null
   const loginNow = () => { try { return account?.now()?.board ?? 'unknown' } catch { return 'unknown' } }
+  // Chat 1's third check: the first load is one promise every caller awaits (single flight), so a second caller right after a
+  // board start never gets an empty map while the first still reads the file.
+  let notFoundLoading = null
   const notFoundNow = async (login = loginNow()) => {
-    if (notFoundTasks === null) {
-      notFoundTasks = {}
-      try {
-        const read = NOT_FOUND_FILE === null ? null : JSON.parse((await readHead(NOT_FOUND_FILE, 16 * 1024))?.text ?? '')
-        for (const [key, ids] of Object.entries(read !== null && typeof read === 'object' && !Array.isArray(read) ? read : {})) {
-          if (ids === null || typeof ids !== 'object' || Array.isArray(ids)) continue
-          notFoundTasks[key] = Object.fromEntries(Object.entries(ids).filter(([, at]) => Number.isFinite(at)))
-        }
-      } catch {}
-    }
+    notFoundLoading ??= (async () => {
+      const text = NOT_FOUND_FILE === null ? '' : (await readHead(NOT_FOUND_FILE, 16 * 1024).catch(() => null))?.text ?? ''
+      notFoundTasks = notFoundOf(text)
+    })()
+    await notFoundLoading
     notFoundTasks[login] ??= {}
     return notFoundTasks[login]
   }

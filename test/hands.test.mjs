@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { HAND_LINE, HANDS_FIRST_MS, handJobs, handResults, isForHandsYet, isHandWord, isWaitingSpawn, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, nextWorkerTitle, setOf, startTaskIds, workerNames, workerTaskIds } from '../src/hands.mjs'
+import { HAND_LINE, HANDS_FIRST_MS, handJobs, handResults, isForHandsYet, isHandWord, isWaitingSpawn, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, nextWorkerTitle, setOf, startTaskIds, workerNames, workerTaskIds } from '../src/hands.mjs'
 import { memoryStore } from '../src/store.mjs'
 import { POST_ROUTES } from '../server.mjs'
 
@@ -216,6 +216,9 @@ test('B1586 (chat 1 review 1): the real folder: both shared tasks on disk but no
   assert.deepEqual(usableTasks(stored, times, all.work ?? {}).filter(id => shared.includes(id)), shared)
   assert.deepEqual(usableTasks(stored, times, all.personal).filter(id => shared.includes(id)), [])
   assert.deepEqual(rememberNotFound(all, 'work', [`${folder}-worker-6`], times), { ...all, work: {} })
+  // The file read back: per account, times only; a flat old map or no JSON gives nothing.
+  assert.deepEqual(notFoundOf(JSON.stringify({ ...all, bad: [1], odd: { x: 'y', z: 3 } })), { ...all, odd: { z: 3 } })
+  assert.deepEqual([notFoundOf(''), notFoundOf('[1]'), notFoundOf(JSON.stringify({ a: 1 }))], [{}, {}, {}])
   // Chat 1's re-review 2: above the board's limit the why says the limit, as the setup check makes no line for it.
   assert.match(aboveLimitWhy(11, 10), /^Worker 11 is above the board's limit of 10 workers/)
   // Remembered with their times: the next press has no id, so the word is closed with the why.
@@ -236,6 +239,9 @@ test('B1586: the server sends a spawn only with the stored ids and closes the wo
   assert.match(server, /codeReadNow\(true, sentAs\.n\)/)
   assert.match(server, /notFoundTasks = rememberNotFound\(notFoundTasks, sentAs\.login, missing, times\)/)
   assert.match(server, /account\?\.now\(\)\?\.board/)
+  // Chat 1's third check: the first load is single-flight.
+  assert.match(server, /notFoundLoading \?\?= \(async \(\) => \{/)
+  assert.match(server, /await notFoundLoading\n/)
   assert.match(server, /store\.close\(message\.id, 'dropped', spawn\.why, clock\(\)\)/)
   assert.match(server, /spawnFail = \{ at: clock\(\), why: spawn\.why, tasks: \[\] \}/)
 })
