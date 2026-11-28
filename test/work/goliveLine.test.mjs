@@ -399,6 +399,29 @@ test('review 2: a fault keeps the item first and backs off; three in a row stop 
   }
 })
 
+test('review 2: a landing after a fault counts the faults from none again', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    await lined(store, remote, [...heads])
+    const clock = { now: NOW + 10 * 60_000 }
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [] })
+    assert.equal((await runner.pass()).did, 'started')
+    clock.now += 60_000
+    await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(1), result: 'rolled-back', why: 'the canary did not come back' })
+    assert.equal((await runner.pass()).did, 'fault')
+    assert.equal((await readLine(lineFileOf(data))).faults, 1)
+    clock.now += FAULT_BACKOFF_MS[0]
+    assert.equal((await runner.pass()).did, 'started')
+    clock.now += 60_000
+    await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(1) })
+    assert.equal((await runner.pass()).did, 'landed')
+    assert.equal((await readLine(lineFileOf(data))).faults, 0)
+  } finally {
+    await done()
+  }
+})
+
 test('review 1: a stale store read never deletes an item; only the step\'s own file saying done or dropped does', async () => {
   const { store, data, remote, done } = await setUp()
   try {
