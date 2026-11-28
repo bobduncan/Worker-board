@@ -229,3 +229,54 @@ test('X268: the finding names when its case began: the checkpoint\'s time, or th
   const newer = check(view(items(step('B522', 'in progress', { Checkpoint: checkpoint('77aa001', 'report B522', at(19, 20)) }))))
   assert.equal(newer[0].since, at(19, 20))
 })
+
+// B1571 (X263): B421 waited on purpose for B1535 (its Blocked by), 39 h in progress, its checkpoint 2 h 4 min old, and the rule
+// named it. A step blocked by a step not yet done or dropped is quiet; once its last blocker ended it has checkpointMinutes again.
+test('B1571 (X263): a step blocked by an open step is quiet in the rule and the summary; a dropped or unknown blocker does not hold', () => {
+  const blocked = (blocker, more = {}) => items(
+    step('B421', 'in progress', { Since: stamp(ago(39 * 60)), 'Blocked by': 'B1535', Checkpoint: checkpoint('1ddad864', 'Waiting for the go (after B1535)', ago(124)), ...more }),
+    ...(blocker === null ? [] : [blocker]))
+  const blocker = (state, since = ago(60)) => step('B1535', state, { Since: stamp(since), Owner: 'Walker' })
+  const board = view(blocked(blocker('in progress')))
+  assert.deepEqual(check(board), [])
+  assert.match(lineOfStep(healthSummary(board, NOW), 'B421'), /^- B421 in progress for 39 h, Picker \(waits as planned for B1535 \(in progress 1 h\)\)/)
+  // a blocker in review still holds it
+  assert.deepEqual(check(view(blocked(blocker('review')))), [])
+  // the guard: the same step with no Blocked by is named
+  assert.equal(check(view(blocked(blocker('in progress'), { 'Blocked by': '-' }))).length, 1)
+  // a blocker dropped hours ago, or an id the store does not hold, holds nothing: named
+  assert.equal(check(view(blocked(blocker('dropped', ago(300))))).length, 1)
+  // dropped 60 min ago: the quiet time counts from the drop, not late yet
+  assert.deepEqual(check(view(blocked(blocker('dropped')))), [])
+  assert.equal(check(view(blocked(null))).length, 1)
+})
+
+test('B1571: once the last blocker ended, the quiet time counts from then: done 30 min ago is quiet, done 130 min ago with no newer checkpoint is old', () => {
+  const store = (doneAgo, more = {}) => items(
+    step('B421', 'in progress', { Since: stamp(ago(39 * 60)), 'Blocked by': 'B1535', Checkpoint: checkpoint('1ddad864', 'Waiting for the go', ago(300)), ...more }),
+    step('B1535', 'done', { Since: stamp(ago(doneAgo)), Owner: 'Walker' }))
+  assert.deepEqual(check(view(store(30))), [])
+  const late = check(view(store(130)))
+  assert.equal(late.length, 1)
+  assert.equal(late[0].subject, 'B421')
+  // B574: a done blocker leaves the Blocked by, with a "no longer blocked by" line in the step's History: the same
+  const unblocked = minutes => ({ head: new Map([...store(minutes).get('B421').head, ['Blocked by', '-']]),
+    sections: new Map([['History', [`- ${stamp(ago(minutes))} server: no longer blocked by B1535: done`]]]) })
+  assert.deepEqual(check(view(items(unblocked(30)))), [])
+  assert.equal(check(view(items(unblocked(130)))).length, 1)
+})
+
+// Chat 1's review of 3f04f410: the skip held a loop of blocks quiet for good. Only a chain that ends at a step blocked by
+// nothing open is a planned wait; a loop (A on B, B on A) is named as before.
+test('B1571 (review): two steps blocked on each other are named; a chain that ends at a free step is quiet; an unknown blocker reads as gone in the summary', () => {
+  const quiet = more => step(more.Id, 'in progress', { Since: stamp(ago(300)), Checkpoint: checkpoint('abc1234', 'Waiting', ago(130)), ...more })
+  const mutual = check(view(items(quiet({ Id: 'B1', 'Blocked by': 'B2' }), quiet({ Id: 'B2', 'Blocked by': 'B1' }))))
+  assert.deepEqual(mutual.map(one => one.subject), ['B1', 'B2'])
+  const ring = check(view(items(quiet({ Id: 'B1', 'Blocked by': 'B2' }), quiet({ Id: 'B2', 'Blocked by': 'B3' }), quiet({ Id: 'B3', 'Blocked by': 'B1' }))))
+  assert.deepEqual(ring.map(one => one.subject), ['B1', 'B2', 'B3'])
+  // B1 on B2 on B3, B3 blocked by nothing: B1 and B2 wait as planned, B3's own quiet checkpoint is named
+  const chain = check(view(items(quiet({ Id: 'B1', 'Blocked by': 'B2' }), quiet({ Id: 'B2', 'Blocked by': 'B3' }), quiet({ Id: 'B3' }))))
+  assert.deepEqual(chain.map(one => one.subject), ['B3'])
+  // an id the store lacks holds nothing: no "waits for B999" beside a stale "!"
+  assert.doesNotMatch(lineOfStep(healthSummary(view(items(quiet({ Id: 'B1', 'Blocked by': 'B999' }))), NOW), 'B1'), /B999/)
+})
