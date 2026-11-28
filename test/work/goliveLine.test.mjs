@@ -91,7 +91,7 @@ test('a landing: branch AND head in its window; a refusal before land.ps1 read t
   assert.equal(landingResult(item, [{ at: NOW - 1, branch: 'b1-x', head: hex(1), result: 'landed', kind: 'landed' }, { at, branch: 'b1-x', head: hex(2), result: 'landed', kind: 'landed' }], { now: at }), null)
   assert.equal(landingResult(item, [{ at, branch: 'B1-X', head: hex(1), result: 'landed', kind: 'landed', after: hex(3) }], { now: at }).kind, 'landed')
   assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'slot-busy', why: 'Worker 2 lands b2-x since 10:42: land after it' }], { now: at }).kind, 'again')
-  assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'own-merge', why: 'main moved during the gate: merge and land again' }], { now: at }).kind, 'again')
+  assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'own-merge', why: 'main moved during the gate: merge and land again' }], { now: at }).kind, 'fault', 'third check (5): own-merge counts toward the stop')
   // Review 3: a refusal logged before land.ps1 read the head (head null) is the item's by its branch, in its window only.
   assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: null, result: 'refused', kind: 'pc-fault', why: 'the main checkout is not clean: x' }], { now: at }).kind, 'fault')
   assert.equal(landingResult(item, [{ at: NOW - 1, branch: 'b1-x', head: null, result: 'refused', kind: 'pc-fault', why: 'x' }], { now: at, runs: () => true }), null)
@@ -669,10 +669,13 @@ test('third look A: a merge whose tree is main\'s (main reverted the change) is 
 
 test('third look C: a head origin/main already holds, with no landing revert after it, counts as landed before any merge or return', async () => {
   const heads = new Map([['b1-lamps', hex(1)]])
-  const kept = await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [], mainHolds: new Set([hex(1)]), mainLog: 'B9: something else\nB10: more' }), boardDir: 'C:/b' })
+  const kept = await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [], mainHolds: new Set([hex(1)]), mainLog: `${hex(8)}\tB9: something else\n${hex(9)}\tB10: more` }), boardDir: 'C:/b' })
   assert.deepEqual(kept, { landed: true, merged: hex(1) })
-  const reverted = await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [], mainHolds: new Set([hex(1)]), mainLog: 'Revert the landing of b1-lamps (aaaaaaa..1111111): the canary did not come back' }), boardDir: 'C:/b' })
-  assert.equal(reverted.landed, false)
+  const reverted = await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [], mainHolds: new Set([hex(1)]), mainLog: `${hex('c')}\tRevert the landing of b1-lamps (aaaaaaa..1111111): the canary did not come back` }), boardDir: 'C:/b' })
+  assert.deepEqual(reverted, { landed: false, reverted: hex('c') })
+  // Third check (4): a newer revert of that revert makes the landing live again.
+  const again = await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [], mainHolds: new Set([hex(1)]), mainLog: `${hex('d')}\tRevert "Revert the landing of b1-lamps (aaaaaaa..1111111): x"\n${hex('c')}\tRevert the landing of b1-lamps (aaaaaaa..1111111): x` }), boardDir: 'C:/b' })
+  assert.deepEqual(again, { landed: true, merged: hex(1) })
   assert.equal((await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [] }), boardDir: 'C:/b' })).landed, false)
   // In the runner: landed at once, its branch gone from origin (land.ps1 removed it) or not, and no merge, no ls-remote, no land.ps1.
   const { store, data, remote, done } = await setUp()
@@ -724,6 +727,69 @@ test('third look E: line-out takes a step in line whose line lost its item; line
     assert.deepEqual([valueOf(step, 'State'), valueOf(step, 'Returned')], ['refined', 'taken out of the line by Keeper · no gate log · failing: none named'])
     // A step neither in line nor in the line is refused as before.
     assert.equal((await store.keeper({ action: 'line-out', id })).status, 409)
+  } finally {
+    await done()
+  }
+})
+
+test('third check 3: a rollback returns the step without its failing files, counts toward the stop and tells Main; a failed rollback stops the line at once', async () => {
+  for (const [result, stops] of [['rolled-back', false], ['rollback-failed', true]]) {
+    const { store, data, remote, done } = await setUp()
+    try {
+      const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+      const ids = await lined(store, remote, [...heads])
+      const clock = { now: NOW + 10 * 60_000 }
+      const runner = runnerOf({ store, data, heads, clock, started: [], calls: [] })
+      assert.equal((await runner.pass()).did, 'started')
+      clock.now += 60_000
+      await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(1), result, why: 'the canary did not come back', gateLog: 'C:/b/data/landings/b2.log' })
+      assert.equal((await runner.pass()).did, stops ? 'stopped' : 'returned', result)
+      const step = await item(store.dir, ids[0])
+      assert.equal(valueOf(step, 'State'), 'refined')
+      assert.match(valueOf(step, 'Returned'), / · failing: none named$/, 'a rollback names no failing files')
+      const line = await readLine(lineFileOf(data))
+      assert.equal(line.faults, 1, result)
+      assert.equal(line.stopped !== null, stops, result)
+      const notes = await notesTo(store, 'main')
+      assert.ok(notes.some(one => (stops ? /main or a board may be broken/ : new RegExp(`rolled ${ids[0]} back`)).test(one)), notes.join('\n'))
+    } finally {
+      await done()
+    }
+  }
+})
+
+test('third check 4: main holds a revert of the branch\'s earlier landing: never merged, the step is returned to revert that revert', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const [id] = await lined(store, remote, [...heads])
+    const calls = []
+    const runner = runnerOf({ store, data, heads, clock: { now: NOW + 10 * 60_000 }, started: [], calls, mainLog: `${hex('e')}\tRevert the landing of b1-lamps (aaaaaaa..bbbbbbb): the canary did not come back` })
+    const look = await runner.pass()
+    assert.equal(look.did, 'returned')
+    assert.equal(look.why, `main reverted your earlier landing (${hex('e').slice(0, 8)}): revert that revert on your branch first`)
+    assert.ok(!calls.some(one => one.args[0] === 'merge' || one.args[0] === 'push'), 'never merged, never pushed')
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'refined')
+  } finally {
+    await done()
+  }
+})
+
+test('third check 5: own-merge is tried again with the backoff and counts toward the stop', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const heads = new Map([['b1-lamps', hex(1)]])
+    await lined(store, remote, [...heads])
+    const clock = { now: NOW + 10 * 60_000 }
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [] })
+    for (let round = 1; round <= 3; round += 1) {
+      assert.equal((await runner.pass()).did, 'started')
+      clock.now += 60_000
+      await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(1), result: 'refused', stage: 'own-merge', why: 'merge main into b1-lamps first' })
+      assert.equal((await runner.pass()).did, round === 3 ? 'stopped' : 'fault')
+      if (round < 3) assert.equal((await runner.pass()).did, 'none', 'within its wait')
+      clock.now += FAULT_BACKOFF_MS[round - 1]
+    }
   } finally {
     await done()
   }

@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { gatePassed, KINDS, landingKind, landingLine } from '../src/landing.mjs'
+import { failuresOf, gatePassed, KINDS, landingKind, landingLine } from '../src/landing.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SCRIPT = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8')
@@ -27,8 +27,8 @@ const SITES = [
   ["'main moved during the gate: merge and land again'", 'own-merge'], ['"merge main into $Branch first"', 'own-merge'],
   ['"main could not be compared with', null], ['"nothing to land', null], ['"the landing lock is not ours any more', null],
   ['"the gate cannot start: $nodeModules', null], ['"the gate cannot start: git worktree add failed', null], ['"the gate cannot start: the node_modules junction', null],
-  ['"the gate\'s result could not be read', null], ['"the gate failed on ${failedOn}: $why (see', null], ['"the gate failed on ${failedOn}: $why; the rerun alone', null],
-  ['"the gate failed on ${failedOn}: $why; rerun alone ${aloneAt}: $file failed again', 'gate'], ['"the mod gate cannot run', null], ['"the mod gate\'s result could not be read', null],
+  ['"the gate\'s result could not be read', null], ['"the gate failed on ${failedOn}: $why (see', null],
+  ['"the gate failed on ${failedOn}: $why; $($againAlone -join', 'gate'], ['"the mod gate cannot run', null], ['"the mod gate\'s result could not be read', null],
   ['"the mod gate failed on', 'gate'], ['$script:teardownWhy', null], ['"the landing lock could not be taken', null], ["$took.json.why", 'slot-busy'],
   ['"fast-forward refused', null], ['"$($published.why); main is back at', null],
 ]
@@ -37,7 +37,7 @@ const SITES = [
 function refusals(text) {
   return text.split('\n').flatMap((line, index) => [...line.matchAll(/(?<![\w-])Refuse (?!\[)(.+?)(?:\s*\}\s*)?$/g)].map(found => {
     const call = found[1]
-    const stage = /\s'(own-merge|slot-busy)'$/.exec(call)?.[1] ?? (/\$\(if \(\$\w+\.json\.cause -eq 'tests'\) \{ 'own-gate' \} else \{ 'pc-fault' \}\)$/.test(call) ? 'gate' : null)
+    const stage = /\s'(own-merge|slot-busy)'$/.exec(call)?.[1] ?? (/\$\(if \((?:\$\w+\.json\.cause -eq 'tests'|\$ownAlone)\) \{ 'own-gate' \} else \{ 'pc-fault' \}\)$/.test(call) ? 'gate' : null)
     return { line: index + 1, call, stage }
   })).filter(one => !one.call.startsWith('([string]'))
 }
@@ -57,12 +57,49 @@ test('every refusal path of land.ps1 is in the table, with the stage that gives 
   assert.match(SCRIPT, /result = \$script:result; stage = \$script:stage; why = \$script:why/)
 })
 
+test('third check 1: land.ps1 runs EVERY failing file again alone before it refuses, own-gate when any alone run failed its tests', () => {
+  const from = SCRIPT.indexOf('      foreach ($file in $files) {')
+  const to = SCRIPT.indexOf('\n      }\n', from)
+  assert.ok(from > 0 && to > from)
+  const loop = SCRIPT.slice(from, to)
+  assert.doesNotMatch(loop, /Refuse /, 'no refusal inside the loop: the next file is always rerun')
+  assert.match(loop, /if \(\$null -eq \$alone\.json\) \{ \$againAlone \+= "the rerun alone \$aloneAt of \$file could not be read: \$\(\$alone\.err\)"; continue \}/)
+  assert.match(loop, /\$againAlone \+= "rerun alone \$\{aloneAt\}: \$file failed again \(\$\(\$alone\.json\.why\)\)"\n {10}if \(\$alone\.json\.cause -eq 'tests'\) \{ \$ownAlone = \$true \}/)
+  assert.match(SCRIPT.slice(from - 80, from), /\$againAlone = @\(\)\n {6}\$ownAlone = \$false\n$/)
+  assert.match(SCRIPT.slice(to, to + 260), /if \(\$againAlone\.Count -gt 0\) \{ Refuse "the gate failed on \$\{failedOn\}: \$why; \$\(\$againAlone -join '; '\) \(see \$\(\$script:gateLog\)\)" \$\(if \(\$ownAlone\) \{ 'own-gate' \} else \{ 'pc-fault' \}\) \}/)
+})
+
+test('third check 2: a run whose every failure is a timeout or a cancellation is the PC\'s (real shapes of the gate logs)', () => {
+  const run = failures => ['ℹ tests 9', 'ℹ pass 7', `ℹ fail ${failures.length}`, 'ℹ cancelled 0', '', '✖ failing tests:', '', ...failures.flatMap(one => [...one, ''])].join('\n')
+  // From 20261127-162014-b1535-work-call-stalls.log: an abort by time.
+  const aborted = ['test at test\\restartKeepsToken.test.mjs:91:3', '✖ a board its keeper starts anew keeps the page\'s token: the open page is answered 200 all the way, and has nothing to reload (12864.1358ms)', '  [TimeoutError: The operation was aborted due to timeout]']
+  // From 20261111-004755-stuck-talk-fix.log: the runner's own timeout.
+  const timedOut = ['test at test\\landScript.test.mjs:775:1', '✖ the gate runs without colour (NO_COLOR, no FORCE_COLOR) and a refusal names the failing test files (26601184.8034ms)', "  'test timed out after 400000ms'"]
+  // From 20261125-113329-b1502-moved-session.log: the push's 3 s timeout under load, inside an assertion.
+  const push = ['test at test\\landScript.test.mjs:891:1', '✖ a push that times out but landed is found out with git ls-remote and the landing goes on (13090.2067ms)', '  AssertionError [ERR_ASSERTION]: boards: ...', '  refused: the push to origin failed (timed out after 3 s); origin/main does not have the landing; main is back at a425e9e', '  1 !== 0']
+  const cancelled = ['test at test\\x.test.mjs:1:1', '✖ a sub (1ms)', "  failureType: 'cancelledByParent'", "  code: 'ERR_TEST_FAILURE'"]
+  // From the same b1535 log: a real assertion of the change.
+  const real = ['test at test\\startBoard.test.mjs:321:1', '✖ F10, re-check item 2: a keeper that loses the port race ... (21798.996ms)', '  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /^The worker board runs already/']
+  assert.equal(gatePassed(run([aborted]), 'board').cause, 'pc')
+  assert.equal(gatePassed(run([timedOut]), 'board').cause, 'pc')
+  assert.equal(gatePassed(run([push]), 'board').cause, 'pc')
+  assert.equal(gatePassed(run([cancelled]), 'board').cause, 'pc')
+  assert.equal(gatePassed(run([aborted, timedOut, cancelled]), 'board').cause, 'pc')
+  assert.equal(gatePassed(run([aborted, real]), 'board').cause, 'tests', 'one real failure beside the timeouts is the change\'s')
+  assert.equal(gatePassed(run([real]), 'board').cause, 'tests')
+  assert.equal(gatePassed('ℹ tests 2\nℹ pass 1\nℹ fail 1\n', 'board').cause, 'tests', 'no failing list: the summary counts')
+  assert.deepEqual(failuresOf(run([aborted, real])).map(one => one.split('\n')[0]), ['test at test\\restartKeepsToken.test.mjs:91:3', 'test at test\\startBoard.test.mjs:321:1'])
+  // The tap reporter's shape.
+  const tap = ['not ok 1 - a slow one', '  ---', "  failureType: 'testTimeoutFailure'", "  error: 'test timed out after 100ms'", '  ...', '# fail 1'].join('\n')
+  assert.equal(gatePassed(tap, 'board').cause, 'pc')
+})
+
 test('a landing line\'s kind comes from its result and stage alone, never its words', () => {
   const table = [
     [{ result: 'landed' }, 'landed'],
     [{ result: 'landed', stage: 'own-gate' }, 'landed'],
     [{ result: 'rolled-back' }, 'rolled-back'],
-    [{ result: 'rollback-failed' }, 'rolled-back'],
+    [{ result: 'rollback-failed' }, 'rollback-failed'],
     [{ result: 'refused', stage: 'slot-busy' }, 'slot-busy'],
     [{ result: 'refused', stage: 'own-gate' }, 'own-gate'],
     [{ result: 'refused', stage: 'own-merge' }, 'own-merge'],
@@ -73,7 +110,7 @@ test('a landing line\'s kind comes from its result and stage alone, never its wo
     [{}, 'pc-fault'],
   ]
   for (const [given, kind] of table) assert.equal(landingKind(given), kind, JSON.stringify(given))
-  assert.deepEqual(KINDS, ['landed', 'slot-busy', 'own-gate', 'own-merge', 'rolled-back', 'pc-fault'])
+  assert.deepEqual(KINDS, ['landed', 'slot-busy', 'own-gate', 'own-merge', 'rolled-back', 'rollback-failed', 'pc-fault'])
   const words = 'the gate failed on 1111: x; rerun alone: test/a.test.mjs failed again (the test run stalled (stalled: no test output for 5 min))'
   assert.equal(JSON.parse(landingLine({ at: 'A', by: 'b', branch: 'c', head: 'h', before: 'b', result: 'refused', why: words })).kind, 'pc-fault', 'the words never make it own-gate')
   assert.equal(JSON.parse(landingLine({ at: 'A', by: 'b', branch: 'c', head: 'h', before: 'b', result: 'refused', stage: 'own-gate', why: 'x' })).kind, 'own-gate')

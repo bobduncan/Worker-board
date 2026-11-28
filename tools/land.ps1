@@ -926,6 +926,8 @@ function Invoke-Gate {
       # F39, review 8: first what the full run left running in the worktree, so it cannot hold the reruns up.
       $left = @(Stop-FolderProcesses $temp)
       if ($left.Count -gt 0) { [System.IO.File]::AppendAllText($script:gateLog, "`r`nbefore the reruns: ended $($left.Count) process(es) the full run left in the worktree: $($left -join ', ')`r`n") }
+      $againAlone = @()
+      $ownAlone = $false
       foreach ($file in $files) {
         $aloneLog = "$($script:gateLog).alone"
         [System.IO.File]::AppendAllText($script:gateLog, "`r`n===== rerun alone: $file =====`r`n")
@@ -935,9 +937,14 @@ function Invoke-Gate {
         $aloneAt = Get-RunPriority $aloneLog
         $aloneSeen += $aloneAt
         Remove-Item -LiteralPath $aloneLog -ErrorAction SilentlyContinue
-        if ($null -eq $alone.json) { Refuse "the gate failed on ${failedOn}: $why; the rerun alone $aloneAt of $file could not be read: $($alone.err) (see $($script:gateLog))" }
-        if (-not $alone.json.ok) { Refuse "the gate failed on ${failedOn}: $why; rerun alone ${aloneAt}: $file failed again ($($alone.json.why)) (see $($script:gateLog))" $(if ($alone.json.cause -eq 'tests') { 'own-gate' } else { 'pc-fault' }) }
+        # P3: every failing file is run again alone; the refusal comes after the last (own-gate when any alone run failed its tests).
+        if ($null -eq $alone.json) { $againAlone += "the rerun alone $aloneAt of $file could not be read: $($alone.err)"; continue }
+        if (-not $alone.json.ok) {
+          $againAlone += "rerun alone ${aloneAt}: $file failed again ($($alone.json.why))"
+          if ($alone.json.cause -eq 'tests') { $ownAlone = $true }
+        }
       }
+      if ($againAlone.Count -gt 0) { Refuse "the gate failed on ${failedOn}: $why; $($againAlone -join '; ') (see $($script:gateLog))" $(if ($ownAlone) { 'own-gate' } else { 'pc-fault' }) }
       $passedAlone = "$($files.Count) test file(s) failed under load (full run $fullAt), all passed alone ($((@($aloneSeen) | Select-Object -Unique) -join '; ')): the gate counts as passed"
       [System.IO.File]::AppendAllText($script:gateLog, "`r`nrerun: $passedAlone`r`n")
       Say "note: $passedAlone"

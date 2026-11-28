@@ -3274,7 +3274,8 @@ async function lineGo(body, w) {
 /** P3, the board's own: the line stopped after its faults in a row; Main gets one note naming the fault. */
 async function lineStopped(body, w) {
   const why = line(body.why, 300) || 'a fault'
-  await makeNote(w, 'main', [stoppedWords(why)], null)
+  // Chat 1's third check (3): the runner's other notes to Main (a rollback that did not stop the line) come with their own words.
+  await makeNote(w, 'main', [line(body.text, 600) || stoppedWords(why)], null)
   return { ok: true, result: { text: 'Main was told the go-live line stopped.', changed: true } }
 }
 

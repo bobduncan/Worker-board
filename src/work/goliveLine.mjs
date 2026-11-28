@@ -26,8 +26,12 @@ export const GONE_MS = 20 * 60_000
  * own-merge (main moved after the runner's own merge) try again at once, landed lands, and pc-fault, an unknown kind or a line without one
  * (written before the field) is a fault.
  */
-export const RETURNS = ['own-gate', 'rolled-back']
-export const AGAIN = ['slot-busy', 'own-merge']
+export const RETURNS = ['own-gate', 'rolled-back', 'rollback-failed']
+// Chat 1's third check (5): own-merge (main moved after the runner's merge, or local main is ahead of origin) is a fault, tried again
+// with the backoff and counted toward the stop; only a busy slot is tried again at once.
+export const AGAIN = ['slot-busy']
+/** The kinds of a rollback: the step is returned AND the line counts a fault (rollback-failed stops it at once). */
+export const ROLLBACKS = ['rolled-back', 'rollback-failed']
 /** The waits after a fault in a row, then the line stops. */
 export const FAULT_BACKOFF_MS = [2 * 60_000, 5 * 60_000, 10 * 60_000]
 export const FAULTS_TO_STOP = 3
@@ -125,6 +129,11 @@ export function withFault(line, step, why, now) {
   const changed = withChange(line, step, { state: 'waiting', pid: undefined, startedAt: undefined, goneAt: undefined, retryAt: now + wait, lastError: why })
   return { ...changed, faults, lastFault: why, stopped: faults >= FAULTS_TO_STOP ? { why, at: now } : line.stopped ?? null }
 }
+/** A fault of the line whose item has left it (a rollback): the faults in a row count it; `stopNow` (a failed rollback) stops the line at once. */
+export function withLineFault(line, why, now, stopNow = false) {
+  const faults = (line.faults ?? 0) + 1
+  return { ...line, faults, lastFault: why, stopped: stopNow || faults >= FAULTS_TO_STOP ? { why, at: now } : line.stopped ?? null }
+}
 /** A landed result or the change's own refusal: the faults in a row start again from none. */
 export const withSettled = line => ({ ...line, faults: 0, lastFault: null })
 /** The main chat's or the person's go after a stop: the line goes on, its faults counted from none. */
@@ -154,9 +163,9 @@ export function landingResult(item, landings, { now, runs = () => true, goneMs =
     if (kind === 'landed') return { kind: 'landed', line }
     if (AGAIN.includes(kind)) return { kind: 'again', line }
     const words = text(line.why) || 'no reason named'
-    const why = kind === 'rolled-back' ? `rolled back: ${words}` : `${line.result === 'refused' ? 'refused' : line.result}: ${words}`
+    const why = kind === 'rolled-back' ? `rolled back: ${words}` : kind === 'rollback-failed' ? `the rollback failed: ${words}` : `${line.result === 'refused' ? 'refused' : line.result}: ${words}`
     const gateLog = typeof line.gateLog === 'string' && line.gateLog !== '' ? line.gateLog : null
-    return { kind: RETURNS.includes(kind) ? 'returned' : 'fault', why, gateLog, line }
+    return { kind: RETURNS.includes(kind) ? 'returned' : 'fault', why, gateLog, line, ...(ROLLBACKS.includes(kind) ? { rollback: true, stop: kind === 'rollback-failed' } : {}) }
   }
   const isRunning = Number.isInteger(item.pid) && runs(item.pid)
   if (isRunning) return null

@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { failingFiles, pidRuns } from './landing.mjs'
-import { itemFor, landingOf, landingResult, landingsOf, lineFileOf, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withSettled, withoutItem } from './work/goliveLine.mjs'
+import { itemFor, landingOf, landingResult, landingsOf, lineFileOf, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
 export const LINE_EVERY_MS = 30_000
@@ -114,16 +114,36 @@ export async function landedOnMain(item, { git = gitCall, boardDir }) {
   const fetched = await git(['fetch', '-q', 'origin', 'main'], { cwd: boardDir })
   if (fetched.code !== 0) return { error: `fetch of main from origin failed: ${fetched.err || fetched.out || `code ${fetched.code}`}` }
   const heads = [...new Set([item.head, item.pushing].filter(one => typeof one === 'string' && one !== ''))]
+  let reverted = null
   for (const head of heads) {
     const known = await git(['merge-base', '--is-ancestor', head, 'refs/remotes/origin/main'], { cwd: boardDir })
-    if (known.code === 1) continue
-    if (known.code !== 0) return { error: `main could not be compared with ${head.slice(0, 8)}` }
-    const after = await git(['log', '--format=%s', `${head}..refs/remotes/origin/main`], { cwd: boardDir })
+    if (known.code !== 0 && known.code !== 1) return { error: `main could not be compared with ${head.slice(0, 8)}` }
+    // Chat 1's third check (4): main's commits that the head lacks, newest first: a landing revert of this branch there, not reverted
+    // itself, means main took the branch's earlier landing back (whether this head is on main or not).
+    const after = await git(['log', '--format=%H%x09%s', `${head}..refs/remotes/origin/main`], { cwd: boardDir })
     if (after.code !== 0) return { error: 'main\'s log could not be read' }
-    const reverted = after.out.split(/\r?\n/).some(subject => subject.startsWith(`Revert the landing of ${item.branch} (`))
-    return reverted ? { landed: false, reverted: true } : { landed: true, merged: head }
+    const revert = revertOf(after.out, item.branch)
+    if (known.code === 0) return revert === null ? { landed: true, merged: head } : { landed: false, reverted: revert }
+    reverted = reverted ?? revert
   }
-  return { landed: false }
+  return reverted === null ? { landed: false } : { landed: false, reverted }
+}
+
+/**
+ * The landing revert of `branch` that stands on main, from main's log (`<sha>\t<subject>` lines, newest first): the sha of the newest
+ * "Revert the landing of <branch> (" (land.ps1 Invoke-Rollback's subject) unless a newer "Revert "Revert the landing of <branch> (" undid
+ * it; null for none.
+ */
+export function revertOf(log, branch) {
+  const undo = `Revert "Revert the landing of ${branch} (`
+  const revert = `Revert the landing of ${branch} (`
+  for (const line of String(log ?? '').split(/\r?\n/)) {
+    const [sha, ...words] = line.split('\t')
+    const subject = words.join('\t')
+    if (subject.startsWith(undo)) return null
+    if (subject.startsWith(revert)) return sha
+  }
+  return null
 }
 
 /**
@@ -146,9 +166,10 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
   /** The work API's answer means the step is no longer in the line (refused as not in line, or gone): its item may go. */
   const isLeft = done => done?.ok === true || ((done?.status === 409 || done?.status === 404) && /not in the go-live line|no such item/.test(String(done?.why ?? '')))
   /** Gives the step back (its own trouble); the faults in a row start again from none. */
-  const giveBack = async (item, { why, gateLog = null, failing = [] }) => {
+  const giveBack = async (item, { why, gateLog = null, failing = [], settles = true }) => {
     const done = await apply({ action: 'line-returned', id: item.step, why, gateLog, failing })
-    if (isLeft(done)) await updateLine(file, line => withSettled(withoutItem(line, item.step)))
+    // The change's own trouble settles the faults in a row; a rollback (settles false) counts as one instead.
+    if (isLeft(done)) await updateLine(file, line => (settles ? withSettled(withoutItem(line, item.step)) : withoutItem(line, item.step)))
     return { did: done?.ok === true ? 'returned' : 'error', step: item.step, why: done?.ok === true ? why : done?.why ?? 'line-returned was refused' }
   }
   /** A fault of the PC or the checkout: the item stays first and waits; the third in a row stops the line and Main is told. */
@@ -159,6 +180,18 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
       return { did: 'stopped', step: item.step, why }
     }
     return { did: 'fault', step: item.step, why }
+  }
+  /**
+   * Chat 1's third check (3): a rollback returns the step (its words, never its gate's failing files) and is a fault of the line too: it
+   * counts toward the stop, with a note to Main. A failed rollback (main or a board may be broken) stops the line at once.
+   */
+  const rolledBack = async (item, result) => {
+    const back = await giveBack(item, { why: result.why, gateLog: result.gateLog, failing: [], settles: false })
+    const stopNow = result.stop === true
+    const line = await updateLine(file, kept => withLineFault(kept, result.why, now(), stopNow))
+    if (line.stopped !== null && line.stopped !== undefined) await apply({ action: 'line-stopped', why: stopNow ? `${result.why}: main or a board may be broken` : result.why })
+    else await apply({ action: 'line-stopped', why: result.why, text: `The go-live line rolled ${item.step} back (${result.why}); it went back to its builder. ${line.faults} fault(s) in a row now: the line stops at three.` })
+    return { ...back, did: line.stopped !== null && line.stopped !== undefined ? 'stopped' : back.did }
   }
   const landed = async (item, merged, at) => {
     const done = await apply({ action: 'line-landed', id: item.step, merged, at, result: item.result, whole: item.whole, inLineAt: item.at })
@@ -179,6 +212,7 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
       return { did: 'again', step: item.step, why: result.line.why }
     }
     if (result.kind === 'landed') return landed(item, result.line.after ?? item.head, result.line.at)
+    if (result.rollback === true) return rolledBack(item, result)
     if (result.kind === 'returned') return giveBack(item, { why: result.why, gateLog: result.gateLog, failing: await failingOf(result.gateLog) })
     // A landing that ended with no line may have landed all the same: origin/main holds its head, kept.
     if (result.line === null) {
@@ -216,6 +250,8 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
     const onMain = await landedOnMain(next, { git, boardDir })
     if (typeof onMain.error === 'string') return fault(next, onMain.error)
     if (onMain.landed === true) return landed(next, onMain.merged, now())
+    // Third check (4): main took this branch's earlier landing back: merging main would undo the change on its own branch. Never merged.
+    if (typeof onMain.reverted === 'string') return giveBack(next, { why: `main reverted your earlier landing (${onMain.reverted.slice(0, 8)}): revert that revert on your branch first` })
     const merged = await mergeMain(next, { git, boardDir, tempRoot, onPush: head => updateLine(file, kept => withChange(kept, next.step, { pushing: head })) })
     if (merged.conflict === true) return giveBack(next, { why: merged.why })
     if (merged.ok !== true) return fault(next, merged.why)

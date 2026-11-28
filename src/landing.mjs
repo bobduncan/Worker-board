@@ -34,15 +34,16 @@ export const RESULTS = ['landed', 'refused', 'rolled-back', 'rollback-failed']
 /**
  * P3 (chat 1's third look at the go-live line): what a landing line's `kind` says, for a reader that must not parse `why`: landed,
  * slot-busy (another landing holds the lock), own-gate (a test file of the change failed again alone, or the mod gate's tests failed),
- * own-merge (the branch does not contain main), rolled-back (rolled-back or rollback-failed), pc-fault (everything else).
+ * own-merge (the branch does not contain main), rolled-back, rollback-failed (main or a board may be broken), pc-fault (everything else).
  */
-export const KINDS = ['landed', 'slot-busy', 'own-gate', 'own-merge', 'rolled-back', 'pc-fault']
+export const KINDS = ['landed', 'slot-busy', 'own-gate', 'own-merge', 'rolled-back', 'rollback-failed', 'pc-fault']
 /** The stages land.ps1's `Refuse` names that are no fault of the PC (any other stage, or none, is `pc-fault`). */
 const OWN_STAGES = ['slot-busy', 'own-gate', 'own-merge']
 /** A landing line's `kind` from its `result` and the `stage` land.ps1's refusal named (`Refuse <why> <stage>`). Never from `why`. */
 export function landingKind({ result, stage = null } = {}) {
   if (result === 'landed') return 'landed'
-  if (result === 'rolled-back' || result === 'rollback-failed') return 'rolled-back'
+  if (result === 'rolled-back') return 'rolled-back'
+  if (result === 'rollback-failed') return 'rollback-failed'
   return result === 'refused' && OWN_STAGES.includes(stage) ? stage : 'pc-fault'
 }
 
@@ -73,6 +74,42 @@ export function failingFiles(output) {
     if (file !== undefined && !found.includes(file)) found.push(file)
   }
   return found
+}
+
+/**
+ * The words of a failure that is the PC's load, not the change: an abort by time (TimeoutError, "timed out", the runner's "test timed
+ * out after N ms", failureType testTimeoutFailure) or a cancellation (cancelledByParent, "cancelled").
+ */
+export const LOAD_FAILURE = /\bTimeoutError\b|\btimed out\b|\bcancelledByParent\b|\btestTimeoutFailure\b|\bcancelled\b/i
+
+/**
+ * The failures a node test run lists, each as its text: the spec reporter's "✖ failing tests:" list (one "test at <file>:<line>:<col>"
+ * line, its "✖ <name>" and its error lines each), else the tap reporter's "not ok" entries with their YAML. Empty: none listed.
+ */
+export function failuresOf(output) {
+  const lines = stripAnsi(output).split(/\r?\n/)
+  const at = lines.findIndex(line => /^✖ failing tests:\s*$/.test(line))
+  if (at >= 0) {
+    const blocks = []
+    for (const line of lines.slice(at + 1)) {
+      if (/^test at /.test(line)) blocks.push([line])
+      else if (blocks.length > 0) blocks.at(-1).push(line)
+    }
+    return blocks.map(block => block.join('\n'))
+  }
+  const tap = []
+  for (const line of lines) {
+    if (/^\s*not ok \d+/.test(line)) tap.push([line])
+    else if (tap.length > 0 && /^\s*(?:ok \d+|# Subtest)/.test(line)) tap.push(null)
+    else if (tap.length > 0 && tap.at(-1) !== null) tap.at(-1).push(line)
+  }
+  return tap.filter(block => block !== null).map(block => block.join('\n'))
+}
+
+/** Whether every failure a run lists is a timeout or a cancellation (`LOAD_FAILURE`); false when it lists none. */
+export const loadOnly = output => {
+  const failures = failuresOf(output)
+  return failures.length > 0 && failures.every(one => LOAD_FAILURE.test(one))
 }
 
 /** `gatePassed`, and for a run that did not pass the failing test files it names (`files`, only when it names some). */
@@ -106,8 +143,9 @@ export function gatePassed(output, kind = 'board', exitCode = undefined) {
   if (fails.length === 0) return { ok: false, why: `no summary line in the output (a line "${kind === 'mod' ? 'N fail' : 'fail N'}" is missing)`, cause: 'pc' }
   const bad = fails.find(count => count !== 0)
   // P3 (chat 1's third look): `cause` 'tests' only when the run's own summary counts failing tests; every other failure (stopped,
-  // stalled, capped, no summary, an exit code over a summary of fail 0) is the PC's ('pc'), never the change's.
-  if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: 'tests' }
+  // stalled, capped, no summary, an exit code over a summary of fail 0) is the PC's ('pc'), never the change's. Chat 1's third check (2):
+  // a run whose every failure is a timeout or a cancellation (loadOnly) is the PC's too: about one in four of those landed unchanged later.
+  if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: kind === 'board' && loadOnly(output) ? 'pc' : 'tests' }
   if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}`, cause: 'pc' }
   return { ok: true, why: null }
 }
