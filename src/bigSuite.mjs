@@ -4,6 +4,10 @@
 // check until two green big runs in a row (probation). Its state lies beside the PC's test lock (tools/one-at-a-time.mjs lockPath), so
 // every worktree's light check reads the same probation. The runner (tools/big-suite.mjs) keeps the game slow tier's two runner
 // rules (S3): it is alive past its age while its run waits in the idle room or holds a slot, and it renews its file before each phase.
+// B1573 (X264): a run tests main's newest commit at the moment it takes its slot, not the one it queued at (an idle run may wait
+// hours), and every result here names that tested commit.
+// B1575: a stalled run's record keeps the files it left open apart (`stalled`: never rerun alone), and its fix step says per file
+// whether it was rerun.
 
 import { readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -16,11 +20,17 @@ export const NIGHT_FROM_HOUR = 1
 export const NIGHT_ORDINARY_HOUR = 5
 /** A runner whose file is older than this is dead, unless its run is in the queue (S3's rule, as the game's slow tier). */
 export const RUNNER_MAX_MS = 3 * 60 * 60 * 1000
-/** The queue labels of a big run: idle (waits for an idle PC) or ordinary (an overdue one). */
+/**
+ * The queue labels of a big run: idle (waits for an idle PC) or ordinary (an overdue one). P4 (chat 1, 2026-11-27): both give way to
+ * a gate while they hold the slot (one-at-a-time.mjs givesWay: big-suite.mjs gives every big run HEAVY_RUN_YIELD), so a 30-minute suite never
+ * stands in front of a go-live; the suite then starts over at its next turn.
+ */
 export const IDLE_LABEL = 'idle:big-suite'
-export const ORDINARY_LABEL = 'big-suite'
-/** The label of the rerun alone of a file that failed in a big run (short: an ordinary run). */
-export const RERUN_LABEL = 'big-suite-rerun'
+export const ORDINARY_LABEL = 'yield:big-suite'
+/** The label of the rerun alone of a file that failed in a big run (an ordinary run that gives way to a gate too, P4). */
+export const RERUN_LABEL = 'yield:big-suite-rerun'
+/** P4: the labels of before, for a big run an older copy still has in the queue. */
+const OLD_LABELS = ['big-suite', 'big-suite-rerun']
 /** Core review: after main moved, a big run waits at least this long after the last start (no run after every landing). */
 export const SETTLE_MS = 60 * 60 * 1000
 /** The folder name of a big run's worktree in the temporary folder. */
@@ -92,12 +102,12 @@ export function labelFor({ results, now }) {
 
 /**
  * The results after a run (`outcome` passed, failed or could not run; `failed` the files that failed again alone, `flaky` the ones that
- * passed alone). A red run puts its failing files on probation and starts every probation count anew (two green runs IN A ROW); each
+ * passed alone, `stalled` the ones a stalled run left open, also in `failed`, never rerun: B1575). A red run puts its failing files on probation and starts every probation count anew (two green runs IN A ROW); each
  * green run counts one for every file there, and a file leaves after PROBATION_GREENS of them. A run that could not run keeps the last
  * result and says so (`couldNotRun`). PURE.
  */
 export function recordRun(results, run) {
-  const entry = { commit: run.commit, outcome: run.outcome, at: run.at, seconds: run.seconds, failed: run.failed ?? [], flaky: run.flaky ?? [], why: run.why ?? null, label: run.label ?? null }
+  const entry = { commit: run.commit, outcome: run.outcome, at: run.at, seconds: run.seconds, failed: run.failed ?? [], flaky: run.flaky ?? [], stalled: run.stalled ?? [], why: run.why ?? null, label: run.label ?? null }
   const lastStart = run.at
   // Core review: the could-not-runs in a row (a suite that never finishes never turns red: the board files a step after 3).
   if (run.outcome === 'could not run') return { ...results, lastStart, lastTry: entry, couldNotRun: entry, notRunInRow: (results.notRunInRow ?? 0) + 1, notRunSince: results.notRunSince ?? run.at }
@@ -152,11 +162,23 @@ export function fixStepOf({ run, lastGreen, goLives, log }) {
   const names = goLives.slice(-GO_LIVES_NAMED).map(one => `${one.branch} (${one.by}, ${short(one.after)})`)
   const more = goLives.length > GO_LIVES_NAMED ? ` (and ${goLives.length - GO_LIVES_NAMED} older)` : ''
   const since = lastGreen ? `since the last green run (${short(lastGreen)})` : 'with no green run before it'
+  // B1575: a file a stalled run left open was never rerun alone; say so per file (the line once claimed every file was rerun).
+  const stalled = run.failed.filter(file => (run.stalled ?? []).includes(file))
+  const alone = run.failed.filter(file => !stalled.includes(file))
+  // A stall's why is gatePassed's "the test run stalled (...)" (chat 1's nit: say so also when it named no open file).
+  const stalledRun = stalled.length > 0 || /^the test run stalled/.test(run.why ?? '')
+  const how = stalledRun && stalled.length === 0
+    ? (alone.length === 0 ? 'in a run that stalled with no open file named (see the log)' : 'in a run that stalled with no open file named; the files named failed again when run alone')
+    : stalled.length === 0
+    ? 'and each failing file failed again when run alone'
+    : alone.length === 0 ? 'in a run that stalled: the files it left open were not rerun' : 'in a run that stalled: the files it left open were not rerun, the others failed again when run alone'
   return {
     title: `Big suite red on main at ${short(run.commit)}: ${run.failed.length} test file(s) fail`,
     text: [
-      `Description: the big suite (every test file, S9) failed on main at ${short(run.commit)}, and each failing file failed again when run alone. A go-live's light check may have left a slow one of them out.`,
+      `Description: the big suite (every test file, S9) failed on main at ${short(run.commit)}, ${how}. A go-live's light check may have left a slow one of them out.`,
       `Failing files: ${run.failed.length > 0 ? run.failed.join(', ') : 'none named (see the log)'}.`,
+      ...(stalled.length > 0 ? [`Left open in a stalled run (not rerun): ${stalled.join(', ')}.`] : []),
+      ...(stalled.length > 0 && alone.length > 0 ? [`Failed again when run alone: ${alone.join(', ')}.`] : []),
       ...(run.flaky?.length > 0 ? [`Passed alone (not counted): ${run.flaky.join(', ')}.`] : []),
       `Go-lives ${since}: ${names.length > 0 ? names.join('; ') + more : 'none found'}.`,
       'Each failing file runs in every light check until two green big runs in a row (probation).',
@@ -212,7 +234,7 @@ export function bigRunQueued(lock, tool, alive = pidRuns, now = Date.now()) {
     // Verifier: a ticket whose beat is old (a killed run's, left by a reboot; its pid may be reused) is no queued run.
     const beat = Date.parse(run?.beat)
     if (Number.isFinite(beat) && now - beat > (tool.BEAT_STALE_MS ?? 5 * 60 * 1000)) return false
-    return [IDLE_LABEL, ORDINARY_LABEL, RERUN_LABEL].includes(run?.label) && folder.startsWith(RUN_FOLDER) && alive(run.pid)
+    return [IDLE_LABEL, ORDINARY_LABEL, RERUN_LABEL, ...OLD_LABELS].includes(run?.label) && folder.startsWith(RUN_FOLDER) && alive(run.pid)
   }
   for (const folder of [...(typeof tool.idleRoomOf === 'function' ? [tool.idleRoomOf(lock)] : []), `${lock}.queue`]) {
     let names = []

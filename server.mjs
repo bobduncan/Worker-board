@@ -25,7 +25,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { appendFile, copyFile, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { constants as osConstants, cpus as osCpus, setPriority, tmpdir } from 'node:os'
+import { constants as osConstants, cpus as osCpus, homedir, setPriority, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -42,12 +42,13 @@ import { findCodex, makePicture } from './src/codex.mjs'
 import { checkSetting, panelSettings, rebuildsApproved, settingChanged } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf } from './src/work/lists.mjs'
-import { cpuLimiter, levelWho, logicalCores, powershell, sessionsOfCards, windowsProcesses } from './src/cpu.mjs'
+import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
+import { cpuLimiter, helperMask, levelWho, logicalCores, powershell, sessionsOfCards, windowsProcesses } from './src/cpu.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
 import { fixHomeFile, homeFilesNow } from './src/homeFiles.mjs'
-import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, localFile, picturesOf, resolveStored, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
+import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, localFile, picturesOf, resolveStored, retroFolderOf, retroSkillOf, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
 import { REFERENCE_BYTES, ideasFolder, referencesFolder, checkDesign, designActivity, designState, picturesActivity, inTurn, parseDesignSettings, promptFor } from './src/design.mjs'
 import { bugsState, fileBug, waitingFolder } from './src/bugs.mjs'
 import { stateFiles as bigSuiteFiles } from './src/bigSuite.mjs'
@@ -68,7 +69,7 @@ import { checkGame, createGames, gameLauncher, pathKey } from './src/games.mjs'
 import { gapsNow, keptSinceJump, readAfterSleep } from './src/afterSleep.mjs'
 import { parseHistory } from './src/history.mjs'
 import { hearingLog, sentAtOf } from './src/hearing.mjs'
-import { callTracer } from './src/callTrace.mjs'
+import { callTracer, pcTop, slowCause } from './src/callTrace.mjs'
 import { stallLog, watchLoop } from './src/stalls.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
 import { KEPT_STATE_MS, keptStateWhy } from './src/keptState.mjs'
@@ -112,6 +113,7 @@ import { assetQueue, providerAskTitle } from './src/assetQueue.mjs'
 import { titleProblem } from './src/work/askWords.mjs'
 import { recapRoundDue } from './src/recapCard.mjs'
 import { buildState, fullStepOf, lightState } from './src/state.mjs'
+import { holdBuild, stateThread } from './src/stateThread.mjs'
 import { minuteKeeper, stabilityKeeper } from './src/stability.mjs'
 import { handedWithStatuses } from './src/chatStatus.mjs'
 import { withRefineQueue } from './src/work/advisorWork.mjs'
@@ -221,6 +223,8 @@ const FILES = {
   '/board.css': ['board.css', 'text/css; charset=utf-8'],
   '/board.js': ['board.js', 'text/javascript; charset=utf-8'],
   '/spending.js': ['spending.js', 'text/javascript; charset=utf-8'],
+  // The Retrospective tab (chat 1's brief, 2026-11-27): its own script, as the Spending tab's.
+  '/retro.js': ['retro.js', 'text/javascript; charset=utf-8'],
 }
 // B348: the help tour's six pictures, by name only. B375: drawings of the board (tools/help-pictures.mjs), as SVG.
 for (const name of ['1-install', '2-initialise', '3-talk', '4-go', '5-workers', '6-check']) {
@@ -335,6 +339,8 @@ export const POST_ROUTES = Object.freeze({
   // Asset providers, part D: the new board's first-run setup (src/providers/setup.mjs).
   '/api/setup': { kind: 'json', guard: 'lock' },
   '/api/game': { kind: 'json', guard: 'free', why: 'starts or stops a game process of this board\'s own; writes nothing of the project' },
+  // The Retrospective tab's button: one word to the main chat into the outbox, and data/retro-run.json.
+  '/api/retro-run': { kind: 'json', guard: 'lock' },
   '/api/cpu': { kind: 'json', guard: 'free', why: 'the CPU level kept in this board folder\'s own data, not the project\'s' },
   // B767: the setup check's Allow: the missing tool rules into the project's own settings, on the person's click.
   '/api/code-jobs': { kind: 'json', guard: 'lock' },
@@ -393,6 +399,9 @@ export function createBoard({
   demoFeedback = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   bridgeWork = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   cpu = async () => ({ ok: false, status: 404, why: 'Not here.' }),
+  retro = async () => ({ ok: false, status: 404, why: 'Not here.' }),
+  retroPage = async () => ({ ok: false, status: 404, why: 'Not here.' }),
+  retroRun = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   codeJobs = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   homeFile = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   settings = async () => ({ ok: false, status: 404, why: 'Not here.' }),
@@ -548,6 +557,11 @@ export function createBoard({
         const done = await work(parsed)
         return done.ok ? json(res, done.result) : refuse(res, done.status, done.why)
       }
+      if (pathname === '/api/retro-run') {
+        // Who asked, as for the CPU level: a chat by name or session, else the board page, else a script.
+        const done = await retroRun({ ...parsed, by: levelWho(req.headers, parsed) })
+        return done.ok ? json(res, done.result) : refuse(res, done.status, done.why)
+      }
       if (pathname === '/api/cpu') {
         // S4: who switched the level (F69's open part), from the call itself; a body's own `who` is not taken.
         const done = await cpu({ ...parsed, who: levelWho(req.headers, parsed) })
@@ -663,6 +677,17 @@ export function createBoard({
       if (!mayUse) return refuse(res, 403, "Only the board's own page may read.")
       const card = await askCard(searchParams.get('id') ?? '')
       return card === null ? refuse(res, 404, 'No such ask.') : json(res, card)
+    }
+    // The Retrospective tab: the list of pages with the button's state, and one page's text by its date.
+    if (pathname === '/api/retro') {
+      if (!mayUse) return refuse(res, 403, 'Only the board\'s own page may read.')
+      const done = await retro()
+      return done.ok ? json(res, done.result) : refuse(res, done.status, done.why)
+    }
+    if (pathname === '/api/retro-page') {
+      if (!mayUse) return refuse(res, 403, 'Only the board\'s own page may read.')
+      const done = await retroPage(searchParams.get('date') ?? '')
+      return done.ok ? send(res, 200, 'text/plain; charset=utf-8', done.result) : refuse(res, done.status, done.why)
     }
     if (pathname === '/api/picture') {
       if (!mayUse) return refuse(res, 403, 'Only the board\'s own page may read.')
@@ -906,7 +931,10 @@ async function main(args) {
   // B1139 (X93): every chat work call cut into its parts, with the loop's and the file system's delay and the CPU, in a local file
   // (src/callTrace.mjs, data/call-trace.jsonl, the newest day): where a call waits between the chat's send and its answer.
   const traceFile = isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'call-trace.jsonl')
+  // B1535: on a slow call the PC's busiest programs are looked up (at most every 2 min), for the rule board-slow's cause.
+  const pcBusy = pcTop({ list: traceFile === null || process.platform !== 'win32' ? null : () => windowsProcesses.list(), now: clock })
   const tracer = traceFile === null ? null : callTracer({
+    onSlow: () => void pcBusy.look(),
     now: clock, statProbe: () => stat(join(HERE, 'data')), cpus: osCpus, boardCpu: () => process.cpuUsage(),
     jobsDuring: (from, to) => stalls.jobsDuring(from, to),
     append: text => appendFile(traceFile, text), read: () => readFile(traceFile, 'utf8'), rewrite: text => writeUnflushed(traceFile, text),
@@ -2687,6 +2715,24 @@ async function main(args) {
   // P7, the review: the none-ready episode (state.mjs `noWorkSeen`), in memory as planSeen: a restart starts it from the
   // longest-free worker's since again.
   let noWorkSeen = null
+  // B1535 (X93, chat 1's way A): the state is built in a thread of its own, so the loop answers every other call meanwhile; when
+  // the thread fails it builds in the loop as before, and the loops line says so once ("state-thread").
+  const builder = stateThread({
+    inLoop: (raw, options) => {
+      holdBuild()
+      return buildState(raw, options)
+    },
+    failed: error => loops.failed('state-thread', error),
+    recovered: () => loops.succeeded('state-thread'),
+    // Chat 1's core review: off for good is said on a line of its own.
+    offForGood: error => loops.failed('state-thread-off', error),
+    // Chat 1's core review: a new thread loads src/ from the folder; while the folder holds a newer server than this one (a landing or
+    // a self-update before its restart, src/version.mjs, read fresh before a start), the builds are made in the loop instead.
+    mayStart: async () => (await readVersion(gitRunner(), HERE, running).catch(error => {
+      loops.failed('state-thread-version', error)
+      return null
+    }))?.isServerNewer !== true,
+  })
   // F42: an answer built before a PC sleep is read again (src/afterSleep.mjs).
   const readState = cached(() => readAfterSleep(built => trackJob('state rebuild', async () => {
     rebuilds += 1
@@ -2700,7 +2746,10 @@ async function main(args) {
     // The review of Pause 2: a line the person's pause holds does not grow late (store.mjs isLate, pause.mjs heldMs).
     keep.pause = raw.work?.pause ?? null
     const project = raw.project ?? config.project
-    const state = buildState(raw, {
+    // B1535: the build, in its thread (the loop runs on), or in the loop when the thread failed; the job's words say where it was made
+    // (named again after the build, as a thread may fail during it).
+    const buildJob = stalls.begin('job', builder.off() === null ? 'state build (thread)' : 'state build (loop)')
+    const state = await (async () => builder.build(raw, {
       lines: readLines(raw),
       outbox: outboxNow(store.outbox(), clock(), keep),
       // P7 (the review): every word, also long ago, timed as outboxNow times them, for the one status per step (src/stepStatus.mjs),
@@ -2735,7 +2784,13 @@ async function main(args) {
       noWorkSeen,
       now: built(clock()),
       config: { ...config, project },
+    }))().finally(() => {
+      buildJob.as(builder.lastWay() === 'loop' ? 'state build (loop)' : 'state build (thread)')
+      buildJob()
     })
+    // Chat 1's check of the core review fixes: a slow build is awaited here, never answered with the kept state (a caller that may take
+    // the kept state never waits for this read: keptState.mjs). A hang (stateThread.mjs LATE) fails this read, and the next is built
+    // in the loop.
     planSeen = state.planSeen ?? {}
     noWorkSeen = state.noWorkSeen ?? null
     // Only the board that runs the loops writes; a copy beside it reads what that one kept.
@@ -2750,7 +2805,9 @@ async function main(args) {
     // (the person deletes it once read).
     const shownAside = []
     for (const one of setAside) if (one.aside === null || await stat(join(HERE, 'data', one.aside)).then(() => true, () => false)) shownAside.push(one)
-    return { ...state, spending: { periods: { ...Object.fromEntries([1, 7, 30, null].map(days => [days ?? 'all', spending.summary(days)])), today: spending.summary((Date.now() - new Date().setHours(0, 0, 0, 0)) / 86400000) } }, isDemo, project, rounds, name: config.name, hasGame: isDemo || hasGame, appMoved: isDemo ? null : config.appMoved ?? null, setAside: shownAside,
+    // B1535: what the slow work calls of the last 10 min waited on, the build's way and the PC's busiest programs (the rule board-slow).
+    const cause = tracer === null ? null : slowCause(tracer.lines(), { from: clock() - 10 * 60_000, pc: pcBusy.latest() })
+    return { ...state, slowCause: cause === null ? null : { ...cause, build: builder.lastWay() ?? 'thread' }, spending: { periods: { ...Object.fromEntries([1, 7, 30, null].map(days => [days ?? 'all', spending.summary(days)])), today: spending.summary((Date.now() - new Date().setHours(0, 0, 0, 0)) / 86400000) } }, isDemo, project, rounds, name: config.name, hasGame: isDemo || hasGame, appMoved: isDemo ? null : config.appMoved ?? null, setAside: shownAside,
       // T5.2 A7: the project keys config.json still holds while the project's settings file is in use (ignored: the amber line).
       settingsIgnored: isDemo || typeof config.settingsFile !== 'string' ? null : { file: basename(config.settingsFile), keys: config.settingsIgnored ?? [] }, check: checker?.view() ?? null, clicksUnsent: (await clicks.settle(one => movedOn(one, state, store.outbox()), clock()), await clicks.unsent()) }
   })), STATE_MS)
@@ -2833,12 +2890,15 @@ async function main(args) {
   // queue keeps today's behaviour; the CPU line says so as information.
   const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, run: fn => loops.run('cpu-mode', fn) }) : null
   let coreMapNote = null
+  // S8: the work cores' mask (a decimal string, as cpu.mjs sets it), for Full's pass over what the chats started; null: Full fences nothing.
+  let workMask = null
   if (heavyMode !== null) {
     process.on('exit', () => heavyMode.stop())
     loops.run('cpu-topology', async () => {
       const found = await topologyOf({ file: join(HERE, 'data', 'cpu-topology.json'), logical: logicalCores(), read: () => powershell(TOPOLOGY_SCRIPT, '', 60_000) })
       const masks = found.topology ? masksOf(found.topology) : null
       if (masks === null) coreMapNote = `No core map (${found.none ?? 'no room beside your cores'}): heavy runs are not fenced.`
+      workMask = masks === null ? null : helperMask(masks.work, masks.low)
       await heavyMode.masks(masks)
     })
   }
@@ -2854,12 +2914,56 @@ async function main(args) {
     log: line => console.log(line),
     onLevel: state => heavyMode?.level(state),
     note: () => coreMapNote,
+    fence: () => workMask,
+    project: config.project,
   })
   if (cpu !== null && cpu.available) {
     const applyCpu = () => loops.run('cpu', () => cpu.apply()).then(() => heavyMode?.beat())
     applyCpu()
     setInterval(applyCpu, Math.max(5, config.refreshSeconds) * 1000)
   }
+
+  /**
+   * The Retrospective tab (chat 1's brief, 2026-11-27): the pages of the project's weekly retrospective and the button that asks
+   * the main chat to run one now. The word waits in the outbox as every board word, and is delivered or woken as they are; what
+   * the board knows of the run is kept in data/retro-run.json, the button's state comes from it, the word and the pages.
+   */
+  const RETRO_RUN = join(HERE, 'data', 'retro-run.json')
+  const RETRO_SKILL = retroSkillOf()
+  const retroFolder = () => (config.project ? retroFolderOf(config) : null)
+  const readRetroRun = async () => readFile(RETRO_RUN, 'utf8').then(text => JSON.parse(text), error => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+  const retroNow = async () => {
+    const folder = retroFolder()
+    const pages = folder === null ? [] : await listRetros(folder)
+    const run = await readRetroRun()
+    const outbox = store.outbox()
+    // The word may leave the outbox some time after it was taken: when it was taken is kept with the run.
+    const word = run === null ? null : outbox.find(one => one.id === run.wordId) ?? null
+    if (run !== null && word?.takenAt && run.takenAt !== word.takenAt) await writeAtomic(RETRO_RUN, `${JSON.stringify({ ...run, takenAt: word.takenAt })}\n`)
+    return { pages: pages.map(({ date, oneLine, at }) => ({ date, oneLine, at })), run: runView({ run: run === null ? null : { ...run, takenAt: word?.takenAt ?? run.takenAt }, pages, outbox, now: clock() }) }
+  }
+  const retroActions = () => ({
+    retro: async () => ({ ok: true, result: await retroNow() }),
+    retroPage: async date => {
+      const folder = retroFolder()
+      const text = folder === null ? null : await readRetro(folder, date)
+      return text === null ? { ok: false, status: 404, why: 'No retrospective of that date.' } : { ok: true, result: text }
+    },
+    retroRun: async body => {
+      if (isDemo || isShowOnly || historyFrom !== undefined) return { ok: false, status: 409, why: 'This board runs no retrospective: use the board that delivers.' }
+      const state = await readState()
+      const main = state.restart?.main ?? null
+      if (main === null) return { ok: false, status: 409, why: 'No main chat on the board to run it.' }
+      const now = await retroNow()
+      if (!mayRun(now.run)) return { ok: false, status: 409, why: `A retrospective is ${now.run.state === 'requested' ? 'asked for' : 'running'} already, since ${timeOf(now.run.since)}.` }
+      const message = { id: randomBytes(8).toString('hex'), at: clock(), ...retroWords(main, RETRO_SKILL), state: 'waiting' }
+      await store.say(message)
+      await mkdir(dirname(RETRO_RUN), { recursive: true })
+      await writeAtomic(RETRO_RUN, `${JSON.stringify({ requestedAt: message.at, by: typeof body?.by === 'string' ? body.by : null, to: main, wordId: message.id })}\n`)
+      readState.reset()
+      return { ok: true, result: await retroNow() }
+    },
+  })
 
   /** The person's words to a chat (POST /api/say), also for the board's own "resume" after Resume all. */
   let sayNow = null
@@ -3652,6 +3756,7 @@ async function main(args) {
       if (isDemo || isShowOnly) return { ok: false, status: 409, why: 'This board keeps no setup.' }
       return setupAction(setupFile, body, { config, checks: providerChecks, now: clock() })
     }),
+    ...retroActions(),
     cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, or it shows the history of another board.' } : cpu.set(body?.level, body?.who ?? null)),
     // T5.2 A6b: the person's click on a home file's line; the board never writes these by itself.
     homeFile: async body => {
