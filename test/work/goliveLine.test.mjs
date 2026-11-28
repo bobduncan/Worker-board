@@ -758,6 +758,28 @@ test('third check 3: a rollback returns the step without its failing files, coun
   }
 })
 
+test('third check 3: a rollback after a fault is the second fault in a row, never a fresh start', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const heads = new Map([['b1-lamps', hex(1)]])
+    await lined(store, remote, [...heads])
+    const clock = { now: NOW + 10 * 60_000 }
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [] })
+    assert.equal((await runner.pass()).did, 'started')
+    clock.now += 60_000
+    await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: null, result: 'refused', why: 'the landing lock could not be taken: busy' })
+    assert.equal((await runner.pass()).did, 'fault')
+    clock.now += FAULT_BACKOFF_MS[0]
+    assert.equal((await runner.pass()).did, 'started')
+    clock.now += 60_000
+    await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(1), result: 'rolled-back', why: 'the canary did not come back' })
+    assert.equal((await runner.pass()).did, 'returned')
+    assert.equal((await readLine(lineFileOf(data))).faults, 2)
+  } finally {
+    await done()
+  }
+})
+
 test('third check 4: main holds a revert of the branch\'s earlier landing: never merged, the step is returned to revert that revert', async () => {
   const { store, data, remote, done } = await setUp()
   try {
