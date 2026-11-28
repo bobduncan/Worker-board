@@ -192,7 +192,7 @@ test('a process listing in PowerShell\'s JSON, also a single one', () => {
 
 test('B735: the listing script asks for the command lines of the chats, node, codex and Edge, and is plain PowerShell (no JavaScript placeholder left in it)', () => {
   // The first real run found every command line empty: the placeholder of a template sat in a plain string.
-  assert.ok(LIST_SCRIPT.includes("('claude.exe','node.exe','codex.exe','msedge.exe') -contains $_.Name.ToLower()"))
+  assert.ok(LIST_SCRIPT.includes("('claude.exe','node.exe','codex.exe','msedge.exe','powershell.exe') -contains $_.Name.ToLower()"))
   assert.ok(!LIST_SCRIPT.includes('${'))
 })
 

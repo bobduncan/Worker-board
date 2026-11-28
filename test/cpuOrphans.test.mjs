@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { adoptedOf, chatDescendants, cpuLimiter, fileTimeOf, isSessionlessCli, sessionlessChats, sessionsOfTranscripts } from '../src/cpu.mjs'
+import { adoptedOf, chatDescendants, chosenProcesses, cpuLimiter, fileTimeOf, isFreshStart, isSessionlessCli, sessionlessChats, sessionsOfTranscripts } from '../src/cpu.mjs'
 
 const A = 'aaaaaaaa-1111-2222-3333-444444444444'
 const CLI = 'D:\\Apps\\claude-code\\2.1.0\\claude.exe --output-format stream-json'
@@ -206,4 +206,35 @@ test('F87: a browser or a game a chat opened for the person is never adopted aft
   const game = { pid: 921, parent: 201, name: 'game.exe', commandLine: null, priority: NORMAL, created: 41 }
   const seen = new Set([key(edge), key(game), key(find)])
   assert.deepEqual(adoptedOf([edge, game, find], { seen, project: PROJECT }).map(one => one.pid), [find.pid])
+})
+
+test('F87, third check: one birth marks one session-less CLI at most; a /clear continuation or a named launch is no birth of a new CLI', () => {
+  const cli = (pid, at) => ({ pid, parent: 100, name: 'claude.exe', commandLine: LIVE_CLI, priority: NORMAL, created: fileTimeOf(at) })
+  const ours = cli(81170, START)
+  const other = cli(81171, START + 5000)
+  // Two CLIs start within seconds; this folder's one transcript is born after both: only one is this project's.
+  assert.equal(sessionlessChats([ours, other], [START + 16_000]).size, 1)
+  assert.equal(sessionlessChats([ours, other], [START + 16_000, START + 20_000]).size, 2)
+  assert.equal(isFreshStart('{"type":"queue-operation","operation":"enqueue"}'), true)
+  assert.equal(isFreshStart('{"type":"claude_code_session"}'), true)
+  assert.equal(isFreshStart('{"type":"derived-from","sessionId":"x"}'), false, 'a /clear continuation')
+  assert.equal(isFreshStart('{"type":"custom-title","customTitle":"Game - Worker 3"}'), false, 'a named launch')
+})
+
+test('F87, third check: a keeper a chat\'s hook started is never adopted', () => {
+  const keeper = { pid: 930, parent: 201, name: 'powershell.exe', commandLine: String.raw`powershell -NoProfile -File C:\Users\p\.claude\hooks\keep-awake.ps1 -Hold`, priority: NORMAL, created: 40 }
+  const stay = { pid: 931, parent: 201, name: 'powershell.exe', commandLine: String.raw`powershell -File D:\Projects\game\stay-awake-night.ps1`, priority: NORMAL, created: 41 }
+  const tool = { pid: 932, parent: 201, name: 'powershell.exe', commandLine: 'powershell -NoProfile -Command Get-Date', priority: NORMAL, created: 42 }
+  const seen = new Set([key(keeper), key(stay), key(tool)])
+  assert.deepEqual(adoptedOf([keeper, stay, tool], { seen, project: PROJECT }).map(one => one.pid), [tool.pid])
+})
+
+test('F87, third check: the person\'s own Codex app is no project tool; a codex or vite that names the project is', () => {
+  const chatgpt = { pid: 940, parent: 1, name: 'ChatGPT.exe', commandLine: String.raw`"C:\Program Files\ChatGPT\ChatGPT.exe"`, priority: NORMAL, created: 10 }
+  const appServer = { pid: 63388, parent: 940, name: 'codex.exe', commandLine: String.raw`"C:\Program Files\ChatGPT\resources\codex.exe" app-server`, priority: NORMAL, created: 11 }
+  const ourCodex = { pid: 950, parent: 1, name: 'codex.exe', commandLine: String.raw`codex.exe exec --cd D:\Projects\game\lava-tactics "make the sprite"`, priority: NORMAL, created: 12 }
+  const ourVite = { pid: 951, parent: 1, name: 'node.exe', commandLine: String.raw`node D:\Projects\game\worktree-3\node_modules\vite\bin\vite.js`, priority: NORMAL, created: 13 }
+  const otherVite = { pid: 952, parent: 1, name: 'node.exe', commandLine: String.raw`node E:\shop\node_modules\vite\bin\vite.js`, priority: NORMAL, created: 14 }
+  const pids = chosenProcesses([chatgpt, appServer, ourCodex, ourVite, otherVite], [], { project: PROJECT }).map(one => one.pid).sort()
+  assert.deepEqual(pids, [ourCodex.pid, ourVite.pid])
 })

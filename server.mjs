@@ -23,7 +23,7 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
-import { appendFile, copyFile, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { appendFile, copyFile, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { constants as osConstants, cpus as osCpus, setPriority, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -42,7 +42,7 @@ import { findCodex, makePicture } from './src/codex.mjs'
 import { checkSetting, panelSettings, rebuildsApproved, settingChanged } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf } from './src/work/lists.mjs'
-import { cpuLimiter, helperMask, levelWho, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
+import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild } from './src/lag.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
@@ -2854,10 +2854,24 @@ async function main(args) {
     transcriptNames = { at: Date.now(), sessions: sessionsOfTranscripts(names) }
     for (const session of transcriptNames.sessions) {
       if (transcriptBirth.has(session)) continue
-      const info = await stat(join(config.transcripts, `${session}.jsonl`)).catch(() => null)
-      transcriptBirth.set(session, info === null ? NaN : info.birthtimeMs)
+      const path = join(config.transcripts, `${session}.jsonl`)
+      const info = await stat(path).catch(() => null)
+      // Chat 1's third check: only a fresh start is a new CLI's birth; a /clear continuation or a named launch is not. Only a
+      // transcript born in the last day is opened (its first 4 KB), so the board's first pass reads no old ones.
+      const recent = info !== null && Date.now() - info.birthtimeMs < 24 * 60 * 60 * 1000
+      const first = recent ? await firstLineOf(path).catch(() => '') : ''
+      transcriptBirth.set(session, recent && isFreshStart(first) ? info.birthtimeMs : NaN)
     }
     return transcriptNames.sessions
+  }
+  const firstLineOf = async path => {
+    const handle = await open(path, 'r')
+    try {
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(4096), 0, 4096, 0)
+      return buffer.subarray(0, bytesRead).toString('utf8').split(/\r?\n/)[0]
+    } finally {
+      await handle.close()
+    }
   }
   const transcriptBirths = async () => {
     await transcriptSessions()

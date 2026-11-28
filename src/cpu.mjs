@@ -236,19 +236,40 @@ export const TRANSCRIPT_BIRTH_MS = 60_000
  * TRANSCRIPT_BIRTH_MS after the CLI started (its `created`, FILETIME). Their process numbers.
  */
 export function sessionlessChats(list, births = []) {
-  const born = births.filter(Number.isFinite)
+  const born = births.filter(Number.isFinite).sort((a, b) => a - b)
   if (born.length === 0) return new Set()
   const startOf = one => (Number.isFinite(one.created) ? one.created / 10_000 - 11_644_473_600_000 : NaN)
-  return new Set(list.filter(isSessionlessCli).filter(one => {
-    const start = startOf(one)
-    return Number.isFinite(start) && born.some(at => at >= start - 1000 && at <= start + TRANSCRIPT_BIRTH_MS)
-  }).map(one => one.pid))
+  // Chat 1's third check: one birth marks one CLI at most (the one started last before it), so a window that holds another
+  // project's new chat as well never marks both.
+  const clis = list.filter(isSessionlessCli).map(one => ({ one, start: startOf(one) })).filter(cli => Number.isFinite(cli.start)).sort((a, b) => b.start - a.start)
+  const marked = new Set()
+  for (const at of born) {
+    const cli = clis.find(one => !marked.has(one.one.pid) && at >= one.start - 1000 && at <= one.start + TRANSCRIPT_BIRTH_MS)
+    if (cli) marked.add(cli.one.pid)
+  }
+  return marked
+}
+
+/**
+ * Chat 1's third check: whether a transcript's first line is a fresh start, a birth a new CLI explains. A /clear continuation
+ * (`derived-from`) or a launch that names the chat first (`custom-title`) is born under a CLI that runs already.
+ */
+export function isFreshStart(firstLine) {
+  let one
+  try { one = JSON.parse(String(firstLine ?? '')) } catch { return true }
+  return !['custom-title', 'derived-from'].includes(one?.type)
 }
 
 /**
  * A process the project's tools start on their own, outside any chat: codex, a vite server, a headless or remote-driven
  * browser (the person's own Edge has neither flag).
  */
+/** A project tool that is this project's: a codex or vite names the project's folder; a driven browser is one by its flags. */
+export function isOurTool(one, project = '') {
+  if (!isProjectTool(one)) return false
+  return project === '' || String(one.name).toLowerCase() === 'msedge.exe' || inProject(one.commandLine, project)
+}
+
 export function isProjectTool(one) {
   const name = String(one.name).toLowerCase()
   const line = typeof one.commandLine === 'string' ? one.commandLine : ''
@@ -265,7 +286,7 @@ export function isProjectTool(one) {
  * it started after its parent, so a process number Windows gave out again leads nowhere. Parents come before their
  * children in the answer. The desktop app's command line names no session, and it is no child of a chat.
  */
-export function chosenProcesses(list, sessions, { boardPids = [], chatPids = new Set() } = {}) {
+export function chosenProcesses(list, sessions, { boardPids = [], chatPids = new Set(), project = '' } = {}) {
   const board = new Set(boardPids.filter(Number.isInteger))
   const wanted = new Set(sessions)
   const children = new Map()
@@ -274,7 +295,8 @@ export function chosenProcesses(list, sessions, { boardPids = [], chatPids = new
     children.get(one.parent).push(one)
   }
   // F87: a session-less chat CLI of this project (`chatPids`) is a root and a chat, as one with a session.
-  const isRoot = one => (String(one.name).toLowerCase() === 'claude.exe' && wanted.has(sessionOf(one.commandLine))) || chatPids.has(one.pid) || board.has(one.pid) || isProjectTool(one)
+  // Chat 1's third check: a codex or vite is a root only when it names the project (the person's own Codex app runs codex.exe too).
+  const isRoot = one => (String(one.name).toLowerCase() === 'claude.exe' && wanted.has(sessionOf(one.commandLine))) || chatPids.has(one.pid) || board.has(one.pid) || isOurTool(one, project)
   const chosen = []
   const seen = new Set()
   const queue = list.filter(isRoot).map(one => ({ one, parentKey: null }))
@@ -479,7 +501,9 @@ export function chatDescendants(chosen) {
  * Unix tool (`find /` was the 11-27 culprit), or a project tool. A browser or a game a chat opened for the person is theirs: never.
  */
 const SHELL_TOOL_NAMES = new Set(['find.exe', 'grep.exe', 'rg.exe', 'sed.exe', 'awk.exe', 'gawk.exe', 'xargs.exe', 'sort.exe', 'head.exe', 'tail.exe', 'cat.exe', 'wc.exe', 'ls.exe', 'du.exe', 'tar.exe', 'gzip.exe', 'curl.exe', 'timeout.exe', 'sleep.exe', 'tee.exe', 'cut.exe', 'tr.exe', 'uniq.exe', 'diff.exe', 'cp.exe', 'mv.exe', 'rm.exe', 'mkdir.exe', 'npm.exe', 'npx.exe', 'tsc.exe', 'esbuild.exe', 'magick.exe', 'ffprobe.exe', 'codex.exe'])
-export const isAdoptable = one => STRANDED_NAMES.has(String(one?.name).toLowerCase()) || SHELL_TOOL_NAMES.has(String(one?.name).toLowerCase()) || isProjectTool(one)
+// Chat 1's third check: a keeper (keep-awake.ps1, stay-awake*.ps1) a chat's hook started is never adopted.
+const isKeeper = one => /keep-awake\.ps1|stay-awake[^\\/"']*\.ps1/i.test(String(one?.commandLine ?? ''))
+export const isAdoptable = (one, project = '') => !isKeeper(one) && (STRANDED_NAMES.has(String(one?.name).toLowerCase()) || SHELL_TOOL_NAMES.has(String(one?.name).toLowerCase()) || isOurTool(one, project))
 
 export function adoptedOf(list, { seen = new Set(), inTree = new Set(), own = new Set(), project = '' } = {}) {
   const byPid = new Map(list.map(one => [one.pid, one]))
@@ -488,7 +512,7 @@ export function adoptedOf(list, { seen = new Set(), inTree = new Set(), own = ne
     if (parent === undefined || parent.pid === one.pid) return null
     return Number.isFinite(parent.created) && Number.isFinite(one.created) && parent.created > one.created ? null : parent
   }
-  const free = one => !inTree.has(one.pid) && !own.has(one.pid) && !isChatProcess(one) && !isSessionlessCli(one) && isAdoptable(one)
+  const free = one => !inTree.has(one.pid) && !own.has(one.pid) && !isChatProcess(one) && !isSessionlessCli(one) && isAdoptable(one, project)
   const isRoot = one => free(one) && (seen.has(keyOf(one)) || (String(one.name).toLowerCase() === 'node.exe' && parentOf(one) === null && !isBoardStart(one) && inProject(one.commandLine, project)))
   const found = new Set(list.filter(isRoot).map(one => one.pid))
   for (let grew = true; grew;) {
@@ -519,7 +543,7 @@ export function orphansOf(list, found, { since = null, skip = [] } = {}) {
 }
 
 // The PowerShell calls. Both lower their own priority first: the board's look must not be what makes the game lag.
-const COMMAND_LINES = "('claude.exe','node.exe','codex.exe','msedge.exe') -contains $_.Name.ToLower()"
+const COMMAND_LINES = "('claude.exe','node.exe','codex.exe','msedge.exe','powershell.exe') -contains $_.Name.ToLower()"
 export const LIST_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
   "try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}",
@@ -728,7 +752,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     const own = new Set(spare.filter(Number.isInteger))
     // F87: the session-less chat CLIs, by their transcript's birth; a failing read is none this pass.
     const chatPids = sessionlessChats(list, await Promise.resolve().then(births).catch(() => []))
-    const found = chosenProcesses(list, await sessions(), { boardPids: spare, chatPids }).filter(one => !own.has(one.pid))
+    const found = chosenProcesses(list, await sessions(), { boardPids: spare, chatPids, project }).filter(one => !own.has(one.pid))
     // F44: under Low a chat's own process is kept at BelowNormal on all cores; what it starts is limited. Full's `found` gives it Normal back.
     const chats = current === 'low' ? found.filter(isChatProcess) : []
     // F44: outside any tree: what a chat started whose starter is gone, and what the board limited or gave back before.
