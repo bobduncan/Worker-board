@@ -337,3 +337,21 @@ test('X268: the memory keeps the label too, so the quiet time counts from the la
   assert.deepEqual(check(view(at(14, 25), { store, seen })), [], 'run gone at 14:20: quiet since then')
   assert.deepEqual(check(view(at(16, 21), { store, seen })).map(one => one.subject), ['B1582'], '121 min after the last pass: a case')
 })
+
+// B1593 meets B1571 (chat 1's review): a step blocked by an open step waits on purpose; once its blocker is done, a run of it that
+// waits in the queue by label (from the project folder) still excuses it, and without one it is named, its case since its checkpoint.
+test('B1593 + B1571: a blocked step whose run waits by label is quiet; done blocker + labelled run quiet; done blocker, no run: named since its checkpoint', () => {
+  const blocked = () => item({
+    Id: 'B1582', Kind: 'step', Title: 'Fix the board start under load', State: 'in progress', Since: stamp(at(11, 59)), Owner: 'Picker',
+    'Blocked by': 'B1535', Checkpoint: `none · wait for B1535, then the mutants · ${stamp(at(12, 10))}:00`,
+  })
+  const blocker = (state, since) => item({ Id: 'B1535', Kind: 'step', Title: 'Another step', State: state, Since: stamp(since), Owner: 'Walker' })
+  const run = [ticket(PROJECT, at(13, 32), { label: 'b1582-mutant2' })]
+  assert.deepEqual(check(view(at(14, 11), { store: items(blocked(), blocker('in progress', at(11, 0))), queue: run })), [], 'blocked and queued')
+  assert.deepEqual(check(view(at(14, 11), { store: items(blocked(), blocker('in progress', at(11, 0))) })), [], 'blocked alone')
+  const done = items(blocked(), blocker('done', at(12, 0)))
+  assert.deepEqual(check(view(at(14, 11), { store: done, queue: run })), [], 'blocker done 131 min ago, the labelled run excuses it')
+  const named = check(view(at(14, 11), { store: done }))
+  assert.deepEqual(named.map(one => one.subject), ['B1582'], 'blocker done 131 min ago, no run: named')
+  assert.equal(named[0].since, at(12, 10))
+})
