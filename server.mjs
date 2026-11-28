@@ -3064,13 +3064,20 @@ async function main(args) {
    * since changes read anew for the decision itself: the store and the outbox (handOver), the ready list and the owed clear made from
    * them, the chats' reports as the board holds them now (src/work/keptDecide.mjs). Before, each decision reset the state and waited
    * for a whole rebuild (2 to 9 of them in one call at 17:23 on 11-28, when 8 turn ends waited 6 to 21 s for their answers one after
-   * another). A whole rebuild only where `keptDecideWhy` says so (no kept state, older than KEPT_STATE_MS, the chat unknown to it,
-   * no ready inputs); the call's trace names which (`decideWhy`).
+   * another). Only a turn end, and a whole rebuild where `keptDecideWhy` says so (no kept state, older than KEPT_STATE_MS, the chat
+   * unknown to it or calling from another session, its "paused for the limit" line in its transcript tail, no ready inputs); the
+   * call's trace names which (`decideWhy`).
    */
-  const decideFor = async (chat, mod, event, trace = null) => {
+  const decideFor = async (chat, mod, event, trace = null, session = null) => {
     if (workDir === null || isShowOnly || workWriters === null) return null
     return handoverTurn(workDir, () => trackJob(`hand-over ${chat} (${String(event?.kind ?? 'turn').slice(0, 30)})`, async () => {
-      const why = keptDecideWhy({ last: readState.last() ?? null, now: clock(), chat, roleOf: laneRole, maxMs: KEPT_STATE_MS })
+      const last = readState.last() ?? null
+      const ask = { last, now: clock(), chat, roleOf: laneRole, maxMs: KEPT_STATE_MS, event, session }
+      // The core review (finding 1): a "paused for the limit" line in the chat's own transcript tail is read by the whole read.
+      const first = keptDecideWhy(ask)
+      const own = first !== 'kept' ? null : (last.chats ?? []).find(one => one.name === chat && !one.isLeftover)?.session ?? null
+      const tail = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own) ? await readTail(join(config.transcripts, `${own}.jsonl`)).catch(() => null) : null
+      const why = first !== 'kept' ? first : keptDecideWhy({ ...ask, tail: tail?.text ?? null })
       trace?.set({ decideWhy: why })
       if (why !== 'kept') readState.reset()
       const state = why === 'kept' ? readState.last() : await readState()
@@ -3511,7 +3518,7 @@ async function main(args) {
     // its set is on its way, that it comes with a take); the mod clears only when an envelope says so. No pull line.
     if (body?.action === 'turn-ended' && done.ok && await sequenceLane(checked.chat, mod) !== null) {
       const since = Number(body.since)
-      const decided = await decideFor(checked.chat, mod, { kind: 'turn-ended', since }, trace)
+      const decided = await decideFor(checked.chat, mod, { kind: 'turn-ended', since }, trace, typeof body?.session === 'string' ? body.session : null)
       trace?.mark('decide')
       // Change 4 (B.2): the woken chat's first turn end was seen, right after the decision that read it.
       if (wakeTurnEnded(wakes, checked.chat, clock())) wakesChanged()

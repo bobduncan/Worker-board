@@ -15,22 +15,33 @@ import { KEPT_STATE_MS, keptStateWhy } from '../keptState.mjs'
 import { owedOf } from './handover.mjs'
 import { readyNow } from './readyNow.mjs'
 
+/** The fixed first line of a worker's note that it paused for the limit (CLAUDE.md part 4; state.mjs reads it as the lane's pause). */
+export const PAUSE_LINE = /paused for the limit until/i
+
 /**
  * Why the kept state may serve a hand-over decision, or why the state is read anew first: 'kept', or keptStateWhy's 'none', 'old' and
- * 'unknown' (no kept state, older than `maxMs`, the chat has no role in it: just added, or cleared into a new session), or 'no ready
- * inputs' (a kept state without the ready list's inputs: no store when it was read, or a board older than B1598 in a thread). A write
- * since the kept read does not count: the store and the outbox are read anew for the decision.
+ * 'unknown' (no kept state, older than `maxMs`, the chat has no role in it: just added), 'unknown' too when the call comes from another
+ * session than the kept lane's (`session`: the chat was cleared into a new session since, so its report, its compaction and when its
+ * conversation began are the new session's), 'pass' (only a turn end is decided from the kept state: a pass reads the lane's running,
+ * asleep and stopped facts, which a turn end tells itself), 'pause note' (`tail`, the text of the chat's own transcript tail, names its
+ * "paused for the limit" line: that pause is read from the transcript and the store's notes by the whole read, state.mjs), or 'no ready
+ * inputs' (a kept state without the ready list's inputs: no store when it was read). A write since the kept read does not count: the
+ * store and the outbox are read anew for the decision.
  */
-export function keptDecideWhy({ last, now, chat, roleOf = () => null, maxMs = KEPT_STATE_MS }) {
+export function keptDecideWhy({ last, now, chat, roleOf = () => null, maxMs = KEPT_STATE_MS, event = null, session = null, tail = null }) {
+  if (event?.kind !== 'turn-ended') return 'pass'
   const why = keptStateWhy({ last, now, chat, action: 'turn-ended', dirty: false, roleOf, maxMs })
   if (why !== 'kept') return why
-  return last.readyInputs === null || last.readyInputs === undefined || typeof last.readyInputs !== 'object' || (last.readyList ?? null) === null ? 'no ready inputs' : 'kept'
+  if (last.readyInputs === null || last.readyInputs === undefined || typeof last.readyInputs !== 'object' || (last.readyList ?? null) === null) return 'no ready inputs'
+  const lane = (last.chats ?? []).find(one => one.name === chat && !one.isLeftover) ?? null
+  if (typeof session === 'string' && session !== '' && typeof lane?.session === 'string' && lane.session !== session) return 'unknown'
+  if (typeof tail === 'string' && PAUSE_LINE.test(tail)) return 'pause note'
+  return 'kept'
 }
 
 /**
  * A lane's report as the board holds it now: its record in `reports` (`{ state, since, at, background, session, ... }` by the chat's
- * name) when that is newer than the kept lane's and of the lane's session, else the kept one. Only the fields the lane's
- * report carries (state.mjs) are taken over; the kept one's others stay.
+ * name) when that is newer than the kept lane's and of the lane's session, else the kept one.
  */
 export function reportNow(lane, reports) {
   const kept = lane?.report ?? null
@@ -39,11 +50,12 @@ export function reportNow(lane, reports) {
   // As the state's build reads it (state.mjs `reportedOf`): only a report of the lane's own session counts.
   if (typeof lane.session !== 'string' || entry.session !== lane.session) return kept
   if (kept !== null && Number.isFinite(kept.at) && kept.at >= entry.at) return kept
-  const taken = {}
-  for (const key of ['state', 'since', 'background', 'at', 'mod', 'run', 'word', 'turn', 'busyAt', 'workFrom', 'longEndAt', 'restAt', 'heardAt']) {
-    if (entry[key] !== undefined) taken[key] = entry[key]
-  }
-  return { ...(kept ?? {}), ...taken }
+  // Made from the entry alone, as state.mjs makes the lane's report (the core review: a kept `heardAt` or work spell must not outlive it).
+  const report = { state: entry.state, since: entry.since, background: entry.background, at: entry.at, mod: entry.mod ?? null }
+  if (Number.isFinite(entry.run)) report.run = entry.run
+  if (entry.word !== undefined) report.word = entry.word
+  for (const key of ['turn', 'busyAt', 'workFrom', 'longEndAt', 'restAt', 'heardAt']) if (Number.isFinite(entry[key])) report[key] = entry[key]
+  return report
 }
 
 /**

@@ -8163,16 +8163,22 @@ the decision.
   the state's build makes it too: the inputs it keeps beside the store are `state.readyInputs`, the focus and backup goals, the product
   plan's standards, the follow-up minutes, beyond-focus), the clear the worker owes (handover.mjs `owedOf`, one place with the state's
   lane, from the fresh items and envelopes and the lane's `conversationAt`), the chats' reports as the board holds them now (its
-  in-memory record, only a report of the lane's own session and newer than the kept one: `reportNow`), the mod's version from the call
+  in-memory record, only a report of the lane's own session and newer than the kept one, made from that entry alone: `reportNow`), the mod's version from the call
   itself, and a worker whose turn just ended running. The pause stays the store's (`heldPause` of the fresh read).
-- **A whole read only where `keptDecideWhy` says so**: no kept state, older than `KEPT_STATE_MS`, the chat unknown to it (just added,
-  or cleared into a new session the kept state does not know), or a kept state without the ready list's inputs; a write since the kept
-  read is no reason. The call's trace says which (`decideWhy`). The hand-over's own moves of a kept decision (the give, the take-back,
+- **Only a turn end, and a whole read only where `keptDecideWhy` says so**: a pass (the wake-heard and typed-outcome decisions) reads
+  anew as before, as it goes by the lane's running, asleep and stopped facts that a turn end tells itself; and so does a turn end with
+  no kept state, one older than `KEPT_STATE_MS`, a chat unknown to it (just added) or calling from another session than the kept
+  lane's (cleared since: its report, compaction and conversation start are the new session's), a "paused for the limit" line in the
+  chat's own transcript tail (that pause is read from the transcript and the store's notes by the whole read), or a kept state without
+  the ready list's inputs (the core review of 2026-11-28, findings 1, 3 and 5); a write since the kept read is no reason. The call's trace says which (`decideWhy`). The hand-over's own moves of a kept decision (the give, the take-back,
   the give-back, the go-on line) take the kept context too (`workAction`'s `kept`): their answer reads the store (the give's guard is
   the store's ready check and its overlaps) and the chats' roles, as the decision did. One decision at a time per store stays
   (`handoverTurn`, principle 5); the reset after a give stays, its rebuild outside the answer.
-- **Known and accepted**: the focus, the backup and the product plan's standards are as the kept read had them (at most 60 s old), as
-  are a peer's held and hand-over state (a step queued to it since is barred by the fresh store: `holdsForGive`).
+- **Known and accepted** (the core review's minor findings): the focus, the backup and the product plan's standards, the limits, the
+  account-away hold, the lane's model and effort, its background count and the asset requests are as the kept read had them (at most
+  60 s old), as are a peer's held, hand-over and running state: a step queued to a peer since is barred by the fresh store
+  (`holdsForGive`, and the give re-checks it), so no step goes twice; a stale peer can at worst take a step from the deciding worker
+  until the next pass, or leave it to the deciding worker.
 - **board-slow names it by code** (callTrace.mjs `slowCause`): the slowest action and its largest part (`slowestOf`), the most calls
   in flight at once, the most rebuilds in one call, and the decisions that read the state anew with why (`decideWhysOf`), so the evidence
   reads "slowest turn-ended: the hand-over's decide 96% of its 8 calls; 6 in flight at most; up to 9 state rebuilds in one call".

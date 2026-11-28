@@ -57,6 +57,7 @@ function bothWays({ before, after, chat = 'Worker 1', sent = [], reports }) {
   const madeFresh = keptFacts({ state: kept, lane: laneOf(kept, chat), items: after.items, sent, event, mod: MOD, reports, now })
   return { fromFresh: decideBy(fresh, laneOf(fresh, chat)), fromKept: decideBy(madeFresh.state, madeFresh.lane), kept, fresh, madeFresh }
 }
+const TURN = { kind: 'turn-ended', since: AT - 1000 }
 const gist = decision => ({ state: decision.state, give: decision.give, step: decision.step, clear: decision.envelope?.clear ?? null, line: decision.envelope?.line ?? null })
 
 test('a step made ready since the kept read is given, as from a whole read; the kept ready list alone would give nothing', () => {
@@ -102,6 +103,9 @@ test('the chats\' reports as the board holds them now: a newer report of the lan
   assert.equal(reportNow(lane, new Map([['Worker 2', { ...busy.get('Worker 2'), session: 'cli-other' }]])).state, 'idle')
   assert.equal(reportNow(lane, new Map([['Worker 2', { ...busy.get('Worker 2'), at: AT - 60_000 }]])).state, 'idle')
   assert.equal(reportNow(lane, null), lane.report)
+  // Made from the newer entry alone: the kept report's heardAt and work spell do not outlive it (the core review, finding 2).
+  const heard = reportNow({ ...lane, report: { ...lane.report, heardAt: AT - 90 * MIN, workFrom: AT - 80 * MIN } }, busy)
+  assert.deepEqual(heard, { state: 'busy', since: AT - 2000, background: false, at: AT - 2000, mod: MOD })
   // In the facts: a peer whose turn began since the kept read is no free peer beside the deciding worker.
   const work = workOf(step('B1'))
   const kept = stateOf(work, { now: AT - 20_000, reports: reportsOf(AT - 30_000) })
@@ -114,13 +118,20 @@ test('a whole read only where the kept state cannot serve: none, older than a mi
   const work = workOf(step('B1'))
   const kept = stateOf(work, { now: AT - 20_000, reports: reportsOf(AT - 30_000) })
   const roleOf = (state, chat) => (state.chats.some(one => one.name === chat && !one.isLeftover) ? 'worker' : null)
-  assert.equal(keptDecideWhy({ last: kept, now: AT, chat: 'Worker 1', roleOf }), 'kept')
-  assert.equal(keptDecideWhy({ last: undefined, now: AT, chat: 'Worker 1', roleOf }), 'none')
-  assert.equal(keptDecideWhy({ last: kept, now: AT + 2 * MIN, chat: 'Worker 1', roleOf }), 'old')
+  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf }), 'kept')
+  assert.equal(keptDecideWhy({ event: TURN, last: undefined, now: AT, chat: 'Worker 1', roleOf }), 'none')
+  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT + 2 * MIN, chat: 'Worker 1', roleOf }), 'old')
   // A worker just added, or cleared into a session the kept state does not know under its name.
-  assert.equal(keptDecideWhy({ last: kept, now: AT, chat: 'Worker 6', roleOf }), 'unknown')
-  assert.equal(keptDecideWhy({ last: { ...kept, readyInputs: undefined }, now: AT, chat: 'Worker 1', roleOf }), 'no ready inputs')
-  assert.equal(keptDecideWhy({ last: { ...kept, readyList: null }, now: AT, chat: 'Worker 1', roleOf }), 'no ready inputs')
+  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 6', roleOf }), 'unknown')
+  assert.equal(keptDecideWhy({ event: TURN, last: { ...kept, readyInputs: undefined }, now: AT, chat: 'Worker 1', roleOf }), 'no ready inputs')
+  assert.equal(keptDecideWhy({ event: TURN, last: { ...kept, readyList: null }, now: AT, chat: 'Worker 1', roleOf }), 'no ready inputs')
+  // The core review: only a turn end goes by the kept state (a pass reads the lane's running and stopped facts); a call from another
+  // session than the kept lane's (cleared since) reads anew; so does a "paused for the limit" line in the chat's own transcript tail.
+  assert.equal(keptDecideWhy({ event: { kind: 'pass' }, last: kept, now: AT, chat: 'Worker 1', roleOf }), 'pass')
+  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, session: 'cli-Worker 1' }), 'kept')
+  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, session: 'cli-new' }), 'unknown')
+  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, tail: '{"text":"Note from Garden - Worker 1: paused for the limit until 18:00"}' }), 'pause note')
+  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, tail: '{"text":"work: B1 is yours"}' }), 'kept')
   // A write since the kept read is no reason: the decision reads the store and the outbox itself.
   assert.ok(kept.readyInputs !== null && typeof kept.readyInputs === 'object')
 })
