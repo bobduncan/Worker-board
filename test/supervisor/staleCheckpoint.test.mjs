@@ -280,3 +280,66 @@ test('B1571 (review): two steps blocked on each other are named; a chain that en
   // an id the store lacks holds nothing: no "waits for B999" beside a stale "!"
   assert.doesNotMatch(lineOfStep(healthSummary(view(items(quiet({ Id: 'B1', 'Blocked by': 'B999' }))), NOW), 'B1'), /B999/)
 })
+
+// B1601 (X271, 2026-11-28): B1577 (Worker 2) in progress since 10:54, its checkpoint 17:34 "waiting on chat 1 (N2610) and on B1582
+// landing (background poll)", its own work block on B1582 at 17:35; its lane read working all along (the poll), and the rule named it
+// 4 times from 19:35. A recorded wait (Blocked by an open step, or Waits on a chat within `waitOnMinutes`) is quiet; once it ended,
+// the quiet time counts from its end, and the case names the wait it had.
+const clock = ms => `${String(new Date(ms).getHours()).padStart(2, '0')}:${String(new Date(ms).getMinutes()).padStart(2, '0')}`
+const waitsOn = (who, what, sinceMs) => `${who} · ${what} · ${stamp(sinceMs)}`
+const X271 = (more = {}, blocker = 'in progress', blockerSince = ago(110)) => items(
+  step('B1577', 'in progress', { Since: stamp(ago(10 * 60 + 32)), Owner: 'Picker', 'Blocked by': 'B1582', Checkpoint: checkpoint('f17fecde', 'waiting on chat 1 and on B1582 landing (background poll)', ago(122)), ...more }),
+  step('B1582', blocker, { Since: stamp(blockerSince), Owner: 'Walker' }))
+
+test('B1601 (X271): blocked by a step in progress, its lane working with a background poll, 2 h quiet: no case, and the summary agrees', () => {
+  const board = view(X271(), { lane: { state: 'working', heldBy: 'background' } })
+  assert.deepEqual(check(board), [])
+  assert.doesNotMatch(lineOfStep(healthSummary(board, NOW), 'B1577'), /^- ! /)
+})
+
+test('B1601: the blocker done 2 h 10 min ago, no checkpoint since: a case that names the wait it had', () => {
+  const old = { Checkpoint: checkpoint('f17fecde', 'waiting on B1582 landing', ago(300)) }
+  const found = check(view(X271(old, 'done', ago(130))))
+  assert.deepEqual(found.map(one => one.subject), ['B1577'])
+  assert.match(found[0].evidence, new RegExp(`; blocked by B1582 until ${clock(ago(130))}$`))
+  assert.match(lineOfStep(healthSummary(view(X271(old, 'done', ago(130))), NOW), 'B1577'), /^- ! B1577/)
+  // done 100 min ago: the quiet time counts from then, not from the checkpoint 300 min ago
+  assert.deepEqual(check(view(X271(old, 'done', ago(100)))), [])
+})
+
+// In progress 170 min with no checkpoint (under the summary's 3 h, so its "!" is the stale checkpoint's alone).
+const onChat = (more = {}) => items(step('B1577', 'in progress', { Since: stamp(ago(170)), Owner: 'Picker', ...more }))
+
+test('B1601: a Waits on chat 1 within its 90 min is quiet; the quiet time counts from the limit\'s end, so a case opens 120 min after it', () => {
+  const standing = minutes => view(onChat({ 'Waits on': waitsOn('chat 1', 'its go to land', ago(minutes)) }))
+  assert.deepEqual(check(standing(60)), [])
+  assert.doesNotMatch(lineOfStep(healthSummary(standing(60), NOW), 'B1577'), /^- ! /)
+  // past the limit 100 min ago: still within the checkpoint limit from the limit's end
+  assert.deepEqual(check(standing(90 + 100)), [])
+  // past the limit 130 min ago: a case, naming the wait
+  const found = check(standing(90 + 130))
+  assert.deepEqual(found.map(one => one.subject), ['B1577'])
+  assert.ok(found[0].evidence.endsWith(`; waited on chat 1 (its go to land) until ${clock(ago(130))}`), found[0].evidence)
+  assert.match(lineOfStep(healthSummary(standing(90 + 130), NOW), 'B1577'), /^- ! B1577/)
+})
+
+test('B1601: the limit is the board\'s waitOnMinutes when set', () => {
+  const standing = minutes => view(onChat({ 'Waits on': waitsOn('chat 1', 'its go to land', ago(minutes)) }), { settings: { waitOnMinutes: 30 } })
+  assert.deepEqual(check(standing(30 + 100)), [])
+  assert.equal(check(standing(30 + 130)).length, 1)
+})
+
+test('B1601: a cleared wait counts from its clear, or from its limit when it ran past it; a landing\'s clear reads the same', () => {
+  const cleared = (line, minutes, more = {}) => items(item(Object.fromEntries(onChat(more).get('B1577').head), { History: [`- ${stamp(ago(minutes))} ${line}`] }))
+  const by = (since, minutes, more = {}) => cleared(`Picker: no longer waits on chat 1 (its go to land, since ${stamp(since)})`, minutes, more)
+  assert.deepEqual(check(view(by(ago(150), 100))), [])
+  const late = check(view(by(ago(200), 130)))
+  assert.equal(late.length, 1)
+  assert.ok(late[0].evidence.endsWith(`; waited on chat 1 (its go to land) until ${clock(ago(130))}`), late[0].evidence)
+  // waited 340 min, cleared 60 min ago: its limit ended 310 min ago, so the clear gives no fresh 120 min
+  const long = check(view(by(ago(400), 60, { Since: stamp(ago(600)), Checkpoint: checkpoint('f17fecde', 'waiting on chat 1', ago(500)) })))
+  assert.equal(long.length, 1)
+  assert.match(long[0].evidence, new RegExp(`until ${clock(ago(310))}$`))
+  assert.deepEqual(check(view(cleared(`server: landed 4ba4f404 by Lava Tactics - Worker 7 at ${clock(ago(100))}: no longer waits on chat 1 (its go to land, since ${stamp(ago(150))})`, 100))), [])
+  assert.deepEqual(check(view(cleared('Picker: no longer waits on chat 1 at its take', 100))), [])
+})

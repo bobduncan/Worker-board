@@ -85,7 +85,9 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
   each one's last checkpoint, and the rule stale-checkpoint names one its worker works on (busy) for 2 h with no
   checkpoint: a chat that may loop. A stopped one is the board's timers' (above), never that rule's. A step blocked by
   a step not yet done or dropped waits on purpose (B1571, X263): that rule skips it, and once its blocker ended counts
-  its quiet time from then.
+  its quiet time from then. So does a step whose worker recorded a wait on a chat (`Waits on`), while the wait stands
+  within the board's wait limit (B1601, X271); once the wait was cleared or ran past that limit (the person's Late), its
+  quiet time counts from then, and the finding names the wait it had ("waited on chat 1 (its go to land) until 18:10").
   A run of its step in the PC's test queue (by folder or by a label naming the step) excuses it for a while; a close
   of yours holds while the same checkpoint stands, at most 2 h (the old case, OLD_CASE_MS; B1593), and a newer checkpoint that goes quiet again opens it anew.
 - A step moves forward: queued, taken, in progress, review, done. One that goes back and forth (queued again, taken
