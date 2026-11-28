@@ -34,7 +34,7 @@ import { acceptRefine, answerRefine } from './refineText.mjs'
 import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from '../places.mjs'
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
-import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, needsResultCheck, noTriedBefore, openFixesOf, owedPoints, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines } from './resultCheck.mjs'
+import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, needsResultCheck, noTriedBefore, openFixesOf, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines } from './resultCheck.mjs'
 import { barredFrom, buildersWithFixes, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
@@ -3074,13 +3074,8 @@ function selfCheckOfReport(id, item, body) {
   if (!given) return needed ? refuse(400, selfCheckWanted(id, item)) : { ok: true, points: null, score: '', evidence: '', miss: null }
   const read = parsePoints(body.points)
   if (!read.ok) return refuse(400, read.why)
-  const owed = owedPoints(item).length
-  const fixOf = valueOf(item, 'Fix of')
-  if (read.points.length < owed) {
-    return refuse(400, fixOf === null
-      ? `${id} has ${owed} agreed points: tick each of them in "points" (pass:, fail: or ask:), not ${read.points.length}.`
-      : `${id} is a fix of ${fixOf}: tick each of its ${owed} agreed points, every fail text and every "Makes pass" line of its What we build, not ${read.points.length}.`)
-  }
+  const few = fewPointsWhy(id, item, read.points.length)
+  if (few !== null) return refuse(400, few)
   const score = line(body.score, 60)
   // Chat 1's condition (b): a Standard line with a target wants the score too.
   const target = standardTargetOf(standardOf(item))
@@ -3427,9 +3422,10 @@ async function checked(body, w) {
   if (!read.ok) return refuse(400, read.why)
   // B526: a fix is done only when the point of the step it fixes passes: its check ticks every fail text and every
   // "Makes pass" line of its What we build.
-  const fixOf = valueOf(found.item, 'Fix of')
-  const owed = fixOf === null ? 0 : owedPoints(found.item).length
-  if (read.points.length < owed) return refuse(400, `${id} is a fix of ${fixOf}: tick each of its ${owed} agreed points, every fail text and every "Makes pass" line of its What we build, not ${read.points.length}.`)
+  // P1 (chat 1's re-check, 1): the one owed-count rule of the report's self-check (`fewPointsWhy`), here as B526 had it: a fix owes
+  // every fail text and "Makes pass" line; the checker of any other step keeps its own points (the brief: the check stays as it is).
+  const few = fewPointsWhy(id, found.item, read.points.length, { fixOnly: true })
+  if (few !== null) return refuse(400, few)
   // One question per task (2026-10-31): what the checker asked while it checked was kept on its task as ask: points; the check
   // carries each one it leaves out.
   const askedWhileChecking = holder.qa === null ? [] : (holder.qa.sections.get('Ask points') ?? []).map(one => one.replace(/^-\s*/, '').trim()).filter(Boolean)

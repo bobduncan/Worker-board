@@ -9520,7 +9520,9 @@ work before it reports, in `work report` itself (api.mjs `selfCheckOfReport`): o
 `parsePoints`, so there is no copy of the points and no second parser. The step keeps them under "## Self-check" in the shape of
 "## Checked" (`selfCheckLines`, read back by `selfCheckOf`) and in one History line by the reporter, `self-check: 5 of 6 points pass,
 score 70 of 75`, right after the report's own line; a report again replaces the section and adds a line. A report without `points` on
-such a step, or with fewer points than its agreed points (every step, not only a fix: chat 1's review, 3), is refused at once (400)
+such a step, or with fewer points than its agreed points (every step, not only a fix: chat 1's review, 3; `fewPointsWhy`, the one
+owed-count rule of the report and of `checked`, the points listed; the check itself binds a fix alone, as B526 had it: on any other
+step a checker may add, split or fold points, so the independent check stays as it was), is refused at once (400)
 with the exact points and the Standard line to tick (`selfCheckWanted`, the list cut by `selfCheckPointLines` at 160 characters a point
 and 1200 the list, "… and n more"; a Standard line with a target wants the score too, `scoreWanted`; a step without agreed points or
 standard reports as before): a warning after the report is in would change nothing, and a missing field is refused as `result` is. The
@@ -9543,4 +9545,6 @@ in the self-check, and the fix round B1451 is saved. Tests: test/work/selfCheck.
 Known and left (chat 1's review, 6): the Workers mod's tool text still says a report takes id, result and merged, so a first report is
 often refused once, and the refusal says what to send; the text follows in the mod's next release (after B1586's 0.37.1, not in P1).
 taskTimes.mjs ends a task's time at a report call, a refused one too (a refused self-check then counts as the task's end a few minutes
-early). `parsePoints` keeps the first 40 points: a step with more agreed points ticks 40, and the owed count is read on the kept ones.
+early). `parsePoints` keeps the first 80 point lines (the plain tried/why/conclusion lines are read apart and never count); the most
+agreed points a step ever had is 31. A self-check refused on a step in review (a report again) does not stop the repair faultsGone's
+re-run of the board's own check (repair.mjs), so the Quality Assurance task can start on the old report; rare, left.

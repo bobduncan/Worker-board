@@ -1,13 +1,14 @@
 // P1 (the delivery review's proposal 1, 2026-11-28): the builder checks its own result before it reports. A report of a step that
 // needs the result check carries the check's own fields (`points`, `score`, `evidence`), read by the one parser; the step keeps them
-// under "## Self-check" and in one History line; a report without them is refused with the exact points to tick; a self-check that
-// fails a point or scores under the target is taken and said back. The independent check stays as it is. Made-up samples only.
+// under "## Self-check" and in one History line with the pass, fail and ask counts; a report without them, or with fewer than the
+// step's agreed points, is refused with the exact points to tick; a self-check that fails a point or scores under the target is refused
+// the first time and goes through with the same miss, said back. The independent check stays as it is. Made-up samples only.
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { valueOf } from '../../src/work/item.mjs'
-import { owedPoints, sameMiss, scoreOf, SELF_CHECK_LIST_CHARS, selfCheckMissOf, selfCheckOf, selfCheckPointLines, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, selfCheckedSinceReport, targetOf } from '../../src/work/resultCheck.mjs'
+import { fewPointsWhy, owedPoints, parsePoints, POINTS_MAX, sameMiss, scoreOf, SELF_CHECK_LIST_CHARS, selfCheckMissOf, selfCheckOf, selfCheckPointLines, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, selfCheckedSinceReport, targetOf } from '../../src/work/resultCheck.mjs'
 import { standardOf } from '../../src/work/standard.mjs'
 import { queueFor } from '../queueFor.mjs'
 import { LAMP, NOW, fileCheck, fresh, item, remove } from '../qaKit.mjs'
@@ -230,7 +231,7 @@ test('chat 1\'s review (3): every step owes every agreed point: fewer are refuse
     const id = await taken(store)
     const few = await report(store, id, { points: ['pass: done'] })
     assert.deepEqual([few.ok, few.status], [false, 400])
-    assert.equal(few.why, `${id} has 2 agreed points: tick each of them in "points" (pass:, fail: or ask:), not 1.`)
+    assert.equal(few.why, `${id} has 2 agreed points: tick each of them in "points" (pass:, fail: or ask:), not 1.\n- a lamp at every bench\n- warm yellow light, never white`)
     assert.equal(valueOf(await item(store.dir, id), 'State'), 'in progress')
     assert.equal((await report(store, id, { points: SELF })).ok, true)
   } finally {
@@ -254,7 +255,14 @@ test('a fix step owes every fail text and every Makes pass line, as its check do
     assert.equal((await store.lamplighter({ action: 'take', minutes: 30, id: fixId, branch: 'b-lamps-fix' })).ok, true)
     const few = await store.lamplighter({ action: 'report', id: fixId, result: 'The bench lamps are yellow now.', merged: 'c0ffee3', points: ['pass: the bench lamps are yellow'] })
     assert.deepEqual([few.ok, few.status], [false, 400])
-    assert.equal(few.why, `${fixId} is a fix of ${id}: tick each of its 2 agreed points, every fail text and every "Makes pass" line of its What we build, not 1.`)
+    assert.ok(few.why.startsWith(`${fixId} is a fix of ${id}: tick each of its 2 agreed points, every fail text and every "Makes pass" line of its What we build, not 1.\n- `), few.why)
+    assert.equal(few.why.split('\n').length, 3, 'the two owed points listed')
+    // One rule: the check of the fix is refused with the same words.
+    await store.lamplighter({ action: 'report', id: fixId, result: 'The bench lamps are yellow now.', merged: 'c0ffee3', points: ['pass: warm yellow light, never white (the bench lamps are white): yellow now', 'pass: Makes pass: warm yellow light, never white'] })
+    await store.server({ action: 'check', id: fixId, passed: true, lines: ['work in garden', 'branch gone', 'result named'] })
+    const checkedFew = await fileCheck(store, fixId, { evidence: 'pictures/b3/evidence.png', points: ['pass: yellow now'] })
+    assert.deepEqual([checkedFew.ok, checkedFew.status], [false, 400])
+    assert.equal(checkedFew.why, few.why)
     const bad = await store.lamplighter({ action: 'report', id: fixId, result: 'The bench lamps are yellow now.', merged: 'c0ffee3', points: ['the bench lamps are yellow', 'pass: warm yellow light'] })
     assert.deepEqual([bad.ok, bad.status], [false, 400])
     assert.match(bad.why, /^"the bench lamps are yellow" is no point: write "pass: <point>", "fail: <point>" or "ask: <point>"/)
@@ -281,6 +289,20 @@ test('chat 1\'s review (4): a report again of a step with an open fix is refused
   } finally {
     await remove(store.dir)
   }
+})
+
+test('chat 1\'s re-check (2): parsePoints keeps 80 point lines, and the plain lines never count toward them', () => {
+  const many = Array.from({ length: 85 }, (_, index) => `pass: point ${index + 1}`)
+  const read = parsePoints(['tried: the way', ...many.slice(0, 40), 'why: it fell short', ...many.slice(40), 'conclusion: one line'])
+  assert.equal(read.ok, true)
+  assert.equal(read.points.length, POINTS_MAX)
+  assert.equal(POINTS_MAX, 80)
+  assert.deepEqual(read.points.at(-1), { verdict: 'pass', text: 'point 80' })
+  assert.deepEqual(read.notes, { tried: 'the way', why: 'it fell short', conclusion: 'one line' })
+  // A step with 50 agreed points can report: every one is kept and owed.
+  const fifty = { head: new Map([['Id', 'B9']]), sections: new Map([['What we build', many.slice(0, 50).map(one => `- ${one.slice(6)}`)]]) }
+  assert.equal(fewPointsWhy('B9', fifty, parsePoints(many.slice(0, 50)).points.length), null)
+  assert.ok(fewPointsWhy('B9', fifty, 49).startsWith('B9 has 50 agreed points: tick each of them in "points" (pass:, fail: or ask:), not 49.\n- point 1\n'))
 })
 
 test('chat 1\'s condition (b): a step whose Standard line has a target is refused a self-check without a score; with one it goes through', async () => {
