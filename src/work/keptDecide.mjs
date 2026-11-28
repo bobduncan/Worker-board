@@ -12,32 +12,19 @@
 // read anew only where `keptDecideWhy` says so. PURE.
 
 import { KEPT_STATE_MS, keptStateWhy } from '../keptState.mjs'
-import { PAUSED } from '../limits.mjs'
+import { toldPause } from '../limits.mjs'
 import { envelopesOf, owedOf } from './handover.mjs'
 import { readyNow } from './readyNow.mjs'
 
-/** B310's coordination: what a paused worker may still do without working again (limits.mjs `isCoordination`'s rule). */
-const isCoordination = name => name === 'SendMessage' || /^mcp__(workers|folder-branches)__/.test(name) || /^mcp__ccd_turn__/.test(name) || name === 'mcp__ccd_session_mgmt__get_usage'
-
 /**
- * Whether the chat's own transcript (`entries`, transcript.mjs `parseTail`) ends with its note that it paused for the limit (CLAUDE.md
- * part 4), as the state's build reads one (limits.mjs `PAUSED` on the note's first line, `pauseNote` and `storePause`): a message
- * (SendMessage) or a work note (the work tool's `note`) whose first line pauses, with no work of its own after it (a tool that does not
- * only coordinate) and no later word that says something else. The rule's words in a page the chat read are no note. PURE.
+ * Whether the chat told the main chat it paused for the limit, as the state's build reads it (limits.mjs `toldPause`, one rule in one
+ * place: its message form in its transcript `entries`, its work note form in `notes`, its notes to the main chat in the store): such a
+ * worker is decided after a whole read, which reads that pause with the rest of the lane (its turn, the week's word, a newer reading).
+ * `mains` the main chat's title and the app's id for it. PURE.
  */
-export function pausedInTail(entries) {
-  let paused = false
-  for (const entry of Array.isArray(entries) ? entries : []) {
-    if (entry?.type !== 'assistant' || entry.isSidechain || !Array.isArray(entry.blocks)) continue
-    for (const block of entry.blocks) {
-      if (block?.type !== 'tool_use') continue
-      const name = String(block.name ?? '')
-      const words = name === 'SendMessage' ? block.input?.message : /__work$/.test(name) && block.input?.action === 'note' ? block.input?.text : null
-      if (typeof words === 'string') paused = PAUSED.test(words.trim().split('\n')[0])
-      else if (!isCoordination(name)) paused = false
-    }
-  }
-  return paused
+export function pausedTold({ entries, notes = null, mains = [] }) {
+  const told = toldPause({ entries, notes, mains })
+  return told !== null && told.isPaused !== false
 }
 
 /**
@@ -45,8 +32,8 @@ export function pausedInTail(entries) {
  * 'unknown' (no kept state, older than `maxMs`, the chat has no role in it: just added), 'unknown' too when the call comes from another
  * session than the kept lane's (`session`: the chat was cleared into a new session since, so its report, its compaction and when its
  * conversation began are the new session's), 'pass' (only a turn end is decided from the kept state: a pass reads the lane's running,
- * asleep and stopped facts, which a turn end tells itself), 'pause note' (`paused`: the chat's own transcript ends with its note
- * that it paused for the limit, `pausedInTail`: that pause is read from the transcript and the store's notes by the whole read), or 'no ready
+ * asleep and stopped facts, which a turn end tells itself), 'pause note' (`paused`: the chat told the main chat it paused for the
+ * limit, `pausedTold`: that pause is read with the rest of the lane by the whole read), or 'no ready
  * inputs' (a kept state without the ready list's inputs: no store when it was read). A write since the kept read does not count: the
  * store and the outbox are read anew for the decision.
  */

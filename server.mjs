@@ -41,7 +41,8 @@ import { backgroundOf } from './src/chatReport.mjs'
 import { findCodex, makePicture } from './src/codex.mjs'
 import { checkSetting, panelSettings, rebuildsApproved, settingChanged } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
-import { askCardOf } from './src/work/lists.mjs'
+import { askCardOf, notesToMain } from './src/work/lists.mjs'
+import { plainName } from './src/work/names.mjs'
 import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, logicalCores, powershell, sessionsOfCards, windowsProcesses } from './src/cpu.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
@@ -74,7 +75,7 @@ import { stallLog, watchLoop } from './src/stalls.mjs'
 import { rebuildMarks, withHolds } from './src/rebuildMarks.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
 import { KEPT_STATE_MS, keptStateWhy } from './src/keptState.mjs'
-import { keptDecideWhy, keptFacts, pausedInTail } from './src/work/keptDecide.mjs'
+import { keptDecideWhy, keptFacts, pausedTold } from './src/work/keptDecide.mjs'
 import { readReports, reportsSaver } from './src/reportsKept.mjs'
 import { seenFromState } from './src/finished.mjs'
 import { areaOf, freshScan, keptTasks, listText, readOn, withStepSizes } from './src/taskTimes.mjs'
@@ -3073,13 +3074,23 @@ async function main(args) {
     return handoverTurn(workDir, () => trackJob(`hand-over ${chat} (${String(event?.kind ?? 'turn').slice(0, 30)})`, async () => {
       const last = readState.last() ?? null
       const ask = { last, now: clock(), chat, roleOf: laneRole, maxMs: KEPT_STATE_MS, event, session }
-      // The core review (finding 1): a chat whose transcript ends with its pause note for the limit is decided after a whole read.
+      // The core review (finding 1, chat 1's fix): a chat that told the main chat it paused for the limit (limits.mjs `toldPause`, the
+      // state's own reader, on its transcript tail and its notes in the store) is decided after a whole read. A tail that cannot be read
+      // (none for a known session) is no "not paused": that decision reads anew too (`tail unread`).
       const first = keptDecideWhy(ask)
-      const own = first !== 'kept' ? null : (last.chats ?? []).find(one => one.name === chat && !one.isLeftover)?.session ?? null
-      // A tail that cannot be read is no "not paused": that decision reads anew (`tail unread`, with its why in board.log).
-      const tail = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own) ? await readTail(join(config.transcripts, `${own}.jsonl`)).catch(error => ({ unread: String(error?.message ?? error) })) : null
-      if (typeof tail?.unread === 'string') console.log(`Hand-over: ${chat}'s transcript tail could not be read (${tail.unread}); decided after a whole read.`)
-      const why = first !== 'kept' ? first : typeof tail?.unread === 'string' ? 'tail unread' : keptDecideWhy({ ...ask, paused: tail === null ? false : pausedInTail(parseTail(tail.text, tail.isCut)) })
+      const lanes = first !== 'kept' ? [] : last.chats ?? []
+      const own = lanes.find(one => one.name === chat && !one.isLeftover)?.session ?? null
+      const canRead = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own)
+      const tail = canRead ? await readTail(join(config.transcripts, `${own}.jsonl`)) : null
+      let why = first
+      if (first === 'kept' && canRead && tail === null) why = 'tail unread'
+      else if (first === 'kept' && tail !== null) {
+        const mainLane = lanes.find(one => one.isMain && !one.isLeftover) ?? null
+        const mains = [last.workers?.mainTitle ?? null, mainLane?.appSession ?? null].filter(Boolean)
+        const notes = notesToMain(await readStore(workDir), { prefix: last.chatPrefix ?? '', main: last.workers?.main ?? 'main' }).get(plainName(chat, last.chatPrefix ?? '')) ?? null
+        why = keptDecideWhy({ ...ask, paused: pausedTold({ entries: parseTail(tail.text, tail.isCut), notes, mains }) })
+      }
+      if (why === 'tail unread') console.log(`Hand-over: ${chat}'s transcript tail could not be read; decided after a whole read.`)
       const decideBy = async how => {
         trace?.set({ decideWhy: how })
         if (how !== 'kept') readState.reset()
@@ -3090,6 +3101,8 @@ async function main(args) {
         // after a whole read (`kept failed`), never lost.
         const freshen = how !== 'kept' ? null : ({ state: kept, lane: own, items, sent }) => {
           try {
+            // Its test (stateThreadBoard.test.mjs) makes the kept facts fail on a copy of the board: WORKER_BOARD_KEPT_FACTS_FAIL.
+            if (process.env.WORKER_BOARD_KEPT_FACTS_FAIL === '1') throw new Error('the kept facts failed (test)')
             return keptFacts({ state: kept, lane: own, items, sent, event, mod, reports, now: clock(), routing: config.routing })
           } catch (error) {
             throw Object.assign(new Error(String(error?.message ?? error)), { isKeptFacts: true })

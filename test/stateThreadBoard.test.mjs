@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { answer, typed } from '../fixtures/lines.mjs'
+import { answer, assistant, tool, toolResult, typed } from '../fixtures/lines.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { migrateBacklog, stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
@@ -81,7 +81,7 @@ async function timed(call) {
 }
 
 /** A copy of the board on a made-up project with three chats, started with `env`; its work and report calls. */
-async function boardWith(t, env, { workers = ['Digger', 'Delver'], steps = [] } = {}) {
+async function boardWith(t, env, { workers = ['Digger', 'Delver'], steps = [], linesOf = () => null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'board-thread-'))
   const started = []
   t.after(async () => {
@@ -100,7 +100,7 @@ async function boardWith(t, env, { workers = ['Digger', 'Delver'], steps = [] } 
   for (const [name, id] of Object.entries(NAMES)) {
     await put(join(chats, `${id}.json`), JSON.stringify({ name, role: name === 'Lead' ? 'main' : 'worker', state: 'waiting', task: null, at: NOW - 5 * MIN }))
     await put(join(app, 'a', 'b', `local_${id}.json`), JSON.stringify({ title: `Garden - ${name}`, sessionId: `local_${id}`, cliSessionId: id, cwd: project, isArchived: false, createdAt: name.length, lastActivityAt: NOW - MIN }))
-    await put(join(transcripts, `${id}.jsonl`), `${[typed(NOW - 9 * MIN, 'Go on.'), answer(NOW - 8 * MIN, 'On it.')].join('\n')}\n`)
+    await put(join(transcripts, `${id}.jsonl`), `${(linesOf(name) ?? [typed(NOW - 9 * MIN, 'Go on.'), answer(NOW - 8 * MIN, 'On it.')]).join('\n')}\n`)
   }
   // B1598: and the ready steps a case gives (`steps`: ids), which go out beyond the focus.
   const backlog = migrateBacklog('## Garden\n- [ ] B730 Something else (about 1 h)\n', { now: NOW })
@@ -295,4 +295,42 @@ test('B1598, the 17:23 case of 11-28: eight turn ends at once while each build t
     const line = traced.findLast(each => each.request === one.request)
     assert.equal(line.decideWhy, 'kept', `${one.name}: ${JSON.stringify(line)}`)
   }
+})
+
+/** B1598 (chat 1's review): the traced decision of one call, once its line is in the copy's call trace. */
+async function tracedOf(board, request) {
+  let line = null
+  await until(async () => {
+    const traced = (await readFile(join(board, 'data', 'call-trace.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(one => JSON.parse(one))
+    line = traced.findLast(one => one.request === request) ?? null
+    return line !== null
+  }, `the trace of ${request}`)
+  return line
+}
+const stateOfStep = async (project, id) => /^State: (.+)$/m.exec(await readFile(join(project, '.claude', 'work', `${id}.md`), 'utf8'))?.[1]
+
+test('B1598, chat 1\'s review: a worker that told the main chat it paused for the limit is decided after a whole read and given nothing', { timeout: 400_000 }, async t => {
+  const PAUSE = 'Note from Garden - Digger: paused for the limit until 23:59'
+  const paused = [typed(NOW - 9 * MIN, 'Go on.'), assistant(NOW - 3 * MIN, 'tool_use', [tool('SendMessage', { to: 'Garden - Lead', message: PAUSE })]), toolResult(NOW - 3 * MIN), answer(NOW - 3 * MIN + 1000, 'Paused for the limit.')]
+  const { board, project, work } = await boardWith(t, {}, { steps: ['B801'], linesOf: name => (name === 'Digger' ? paused : null) })
+  const call = work('Digger', { action: 'turn-ended', since: NOW - 3 * MIN + 1000 })
+  const answered = await call.done
+  assert.equal(answered.status, 200, JSON.stringify(answered.body))
+  assert.equal(answered.body?.handover?.envelope ?? null, null, JSON.stringify(answered.body?.handover))
+  assert.equal((await tracedOf(board, call.request)).decideWhy, 'pause note')
+  assert.equal(await stateOfStep(project, 'B801'), 'refined')
+  // The other worker, not paused, is decided from the kept state and given the step.
+  const other = work('Delver', { action: 'turn-ended', since: Date.now() - MIN })
+  assert.equal((await other.done).body?.handover?.envelope?.step, 'B801')
+  assert.equal((await tracedOf(board, other.request)).decideWhy, 'kept')
+})
+
+test('B1598, chat 1\'s review: a decision whose kept facts fail is made again after a whole read, and gives the step', { timeout: 400_000 }, async t => {
+  const { board, project, work } = await boardWith(t, { WORKER_BOARD_KEPT_FACTS_FAIL: '1' }, { steps: ['B801'] })
+  const call = work('Digger', { action: 'turn-ended', since: Date.now() - MIN })
+  const answered = await call.done
+  assert.equal(answered.status, 200, JSON.stringify(answered.body))
+  assert.equal(answered.body?.handover?.envelope?.step, 'B801', JSON.stringify(answered.body?.handover))
+  assert.equal((await tracedOf(board, call.request)).decideWhy, 'kept failed')
+  assert.equal(await stateOfStep(project, 'B801'), 'queued')
 })

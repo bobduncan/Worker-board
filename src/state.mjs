@@ -18,7 +18,7 @@ import { askFacts, brainstormNeeds, brainstormsState } from './brainstorm.mjs'
 import { DEMO_WORDS, demoGaveUp } from './focus.mjs'
 import { DRAFTED_FOR_GO, NO_ROUND, focusStage, goWaitsForLines, goalAskList, goalAskNeeds, goalCounts, parseGoals, unlinkedSteps } from './goals.mjs'
 import { stepMadeFrom } from './goalSteps.mjs'
-import { asWeekPause, limitStop, limitsOf, newestPerWindow, parseUsageHistory, pauseLifted, pauseNote, storePause, usageReadings } from './limits.mjs'
+import { asWeekPause, limitStop, limitsOf, newestPerWindow, parseUsageHistory, pauseLifted, toldPause, usageReadings } from './limits.mjs'
 import { mentionedPaths } from './pictures.mjs'
 import { milestoneFromGoals } from './milestone.mjs'
 import { keptFor, ownChatOf, unjoinedOf } from './ownChat.mjs'
@@ -748,10 +748,10 @@ function card(chat, raw, { now, aliveAt = null, config, last, lines, main, prefi
   const mains = [main.mainTitle, main.mainSession].filter(Boolean)
   const canPause = stop === null && entries !== null && !chat.isMain && turn === 'ended'
   // B310: or it filed that line as a work note to the main chat; the newer of the two forms decides.
-  const sent = canPause ? pauseNote(entries, mains) : null
-  const filed = canPause ? storePause(notes.get(chat.name.toLowerCase()), scan ?? entries, mains) : null
+  // B1598: one reader of both forms (limits.mjs `toldPause`), which the hand-over decided from the kept state asks too.
+  const toldNow = canPause ? toldPause({ entries, scan, notes: notes.get(chat.name.toLowerCase()), mains }) : null
   // B995 (X140): a pause written after the board's week-stop word to this chat is the week's pause, to the word's reset.
-  const word = asWeekPause([sent, filed].filter(Boolean).reduce((a, b) => (a === null || b.at > a.at ? b : a), null), weekWordsOf(chat.name))
+  const word = asWeekPause(toldNow, weekWordsOf(chat.name))
   // B312: a pause whose limit a newer reading shows back (`pauseOver`, settled once the limits are known) is over.
   const told = word === null || word.isPaused === false ? null : word
   const note = told !== null && pauseOver({ limit: told.limit ?? 'fiveHour', since: told.at, percent: told.percent ?? null }) ? null : told
