@@ -59,8 +59,9 @@ test('S9: the board\'s own list: every slow file is a test file here, every glob
     for (const glob of globs) if (glob !== '@board' && !tracked.some(one => globToRegExp(glob).test(one))) unmatched.push(`${file}: ${glob}`)
   }
   assert.deepEqual(unmatched, [], 'a glob that matches nothing guards nothing')
-  // the files over 60 s on a quiet PC (the quiet gates of 11-25; core review: the loaded one made ten fast files look slow)
-  assert.equal(Object.keys(spec.files).length, 15)
+  // the files over 60 s on a quiet PC (the quiet gates of 11-25; core review: the loaded one made ten fast files look slow;
+  // P2.1 adds test/wakeOutcomesBoard.test.mjs, 207 s in the landing of 11-28)
+  assert.equal(Object.keys(spec.files).length, 16)
   assert.equal(Object.keys(spec.files)[0], 'test/landScript.test.mjs', 'longest first')
 })
 
