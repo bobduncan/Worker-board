@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale } from '../tools/one-at-a-time.mjs'
+import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale, settleRoomOf } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-run-test-'))
@@ -644,10 +644,12 @@ test('P4, the real case: a gate that comes while a yield: run holds the slot get
   assert.ok(took < 4000, `the gate takes the slot at its first look after the one it came with (${took} ms)`)
   assert.match(run.err, /one-at-a-time: yield:p4-mutants gives way to a gate \(its command starts over at its next turn\)/)
   assert.equal(pidRunsNow(first), false, 'the command that gave way no longer runs (its whole tree was stopped)')
-  // While the gate runs, the run waits in the queue (not the idle room), its ticket saying it gave way once.
-  const tickets = () => (existsSync(`${lock}.queue`) ? readdirSync(`${lock}.queue`).map((name) => JSON.parse(readFileSync(join(`${lock}.queue`, name), 'utf8'))) : [])
-  const mine = await until(() => tickets().find((one) => one.label === 'yield:p4-mutants'), 'the run\'s ticket in the queue')
+  // While the gate runs, the run waits in the settle room (chat 1's deadlock of 2026-11-28: never in the queue, not the idle room), its
+  // ticket saying it gave way once.
+  const tickets = (folder) => (existsSync(folder) ? readdirSync(folder).map((name) => JSON.parse(readFileSync(join(folder, name), 'utf8'))) : [])
+  const mine = await until(() => tickets(settleRoomOf(lock)).find((one) => one.label === 'yield:p4-mutants'), 'the run\'s ticket in the settle room')
   assert.equal(mine.gaveWay, 1)
+  assert.equal(tickets(`${lock}.queue`).some((one) => one.label === 'yield:p4-mutants'), false, 'none in the queue')
   const [gateEnd, end] = await Promise.all([gate.done, run.done])
   assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
   assert.equal(startsOf(marks).length, 2, 'the command started over once, after the gate')
@@ -1123,4 +1125,65 @@ test('chat 1\'s review of the holder (the net), real: it stays while the landing
   assert.equal((await capped.done).code, 0)
   assert.equal(handOffTickets(lock).length, 0)
   assert.match(capped.err, /\(its cap of \d+ min\)/)
+})
+
+// Chat 1's deadlock of 2026-11-28 18:33-18:55: a worker's copy of the queue tool from that morning (6e18ab56, before the P4 order).
+const OLD_COPY = (() => {
+  const made = spawnSync('git', ['show', '6e18ab56:tools/one-at-a-time.mjs'], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
+  if (made.status !== 0) return null
+  const file = join(scratch, 'old-one-at-a-time.mjs')
+  writeFileSync(file, made.stdout)
+  return file
+})()
+
+test('chat 1\'s deadlock of 2026-11-28: a run that gave way settles in its own room, never in the queue, and stands in the queue again (same name) only once no gate was seen for the settle time', async () => {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const free = join(scratch, `free-${++counter}.txt`)
+  const run = start(lock, 'yield:f88-carry', startsOver(marks, 1, 60000), { HEAVY_RUN_YIELD: '1', HEAVY_RUN_SETTLE_MS: '1500' })
+  await until(() => startsOf(marks).length === 1, 'the yield run\'s command running')
+  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1' })
+  await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
+  const mine = (folder) => (existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(`-${String(run.child.pid).padStart(8, '0')}.json`)) : [])
+  await until(() => mine(settleRoomOf(lock)).length === 1, 'the settling run\'s ticket in the settle room')
+  assert.deepEqual(mine(`${lock}.queue`), [], 'no ticket of it in the queue while it settles')
+  const name = mine(settleRoomOf(lock))[0]
+  writeFileSync(free, '')
+  assert.equal((await gate.done).code, 0)
+  await until(() => startsOf(marks).length === 2, 'the yield run started over after the settle time')
+  assert.deepEqual(mine(settleRoomOf(lock)), [], 'out of the settle room once it may go')
+  assert.equal((await run.done).code, 0, run.err)
+  assert.match(run.err, /gives way to a gate/)
+  assert.ok(/^\d{15}-\d{8}\.json$/.test(name), name)
+})
+
+test('chat 1\'s deadlock of 2026-11-28, the real case: a run that gave way and settles, a worker\'s OLD copy that came after the give-way, and a gate ranked behind that old copy: the old copy no longer waits on the settling run, so all three go', { skip: OLD_COPY === null && 'no git history here for the old copy' }, async () => {
+  const lock = newLock()
+  const order = join(scratch, `order-${++counter}.txt`)
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const free = join(scratch, `free-${++counter}.txt`)
+  const note = (name) => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n')`)
+  // 15:19Z: yield:f88-carry ran and gave way to a gate (gate1), and settles while gates keep coming.
+  const run = start(lock, 'yield:f88-carry', node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(marks)}, process.pid + '\\n'); const n = fs.readFileSync(${JSON.stringify(marks)}, 'utf8').trim().split('\\n').length; if (n > 1) fs.appendFileSync(${JSON.stringify(order)}, 'yield\\n'); setTimeout(() => process.exit(0), n <= 1 ? 60000 : 100)`), { HEAVY_RUN_YIELD: '1', HEAVY_RUN_SETTLE_MS: '300' })
+  await until(() => startsOf(marks).length === 1, 'the yield run\'s command running')
+  const gate1 = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1' })
+  await until(() => /test runs now/.test(gate1.err) && /gives way to a gate/.test(run.err), 'the give-way, gate1 holding the slot')
+  // 15:33Z: b1568-m1, a worker's old copy, comes after the give-way and waits.
+  const old = spawn(process.execPath, [OLD_COPY, 'b1568-m1', '--', ...note('old')], { env: envFor(lock), stdio: ['ignore', 'pipe', 'pipe'] })
+  running.add(old)
+  let oldErr = ''
+  old.stderr.on('data', (data) => (oldErr += data))
+  const oldDone = new Promise((resolve) => old.on('close', (code) => { running.delete(old); resolve(code) }))
+  await until(() => /waiting for test/.test(oldErr), 'the old copy waiting')
+  // 17:34Z: B1586's gate, ranked behind the old copy's run (it came 31 minutes later than its rank allows to go before it).
+  const gate2 = start(lock, 'test', note('gate2'), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(Date.now() + 31 * 60_000) })
+  await until(() => /waiting for test/.test(gate2.err), 'B1586\'s gate waiting')
+  writeFileSync(free, '')
+  assert.equal((await gate1.done).code, 0)
+  // Before the fix the old copy waited on the settling run's ticket, it on the gate, and the gate on the old copy: nobody went.
+  await until(() => existsSync(order) && readFileSync(order, 'utf8').includes('old'), 'the old copy took the slot', 15000)
+  assert.equal(await oldDone, 0, oldErr)
+  assert.equal((await gate2.done).code, 0, gate2.err)
+  assert.equal((await run.done).code, 0, run.err)
+  assert.deepEqual(readFileSync(order, 'utf8').trim().split('\n'), ['old', 'gate2', 'yield'])
 })
