@@ -3361,7 +3361,7 @@ async function main(args) {
   let notFoundLoading = null
   const notFoundNow = async (login = loginNow()) => {
     notFoundLoading ??= (async () => {
-      const text = NOT_FOUND_FILE === null ? '' : (await readHead(NOT_FOUND_FILE, 16 * 1024).catch(() => null))?.text ?? ''
+      const text = NOT_FOUND_FILE === null ? '' : (await readHead(NOT_FOUND_FILE, 16 * 1024).catch(error => { if (error?.code !== 'ENOENT') loops.failed('spawn-not-found', error); return null }))?.text ?? ''
       notFoundTasks = notFoundOf(text)
     })()
     await notFoundLoading

@@ -177,7 +177,7 @@ test('T12: a new worker\'s task ids: its own routine first, then the shared task
 test("B1586 (X2): a new worker's task ids are only those stored; none stored for it: no ids, the why, and no job", () => {
   // The real case, 2026-11-28 11:50: maxWorkers 10, routines stored for Workers 1-5 only (the "-2" ids), no shared task,
   // Workers 1-5 on the board: Worker 6 has no id to try, so no job and the why the server closes its word with.
-  const folder = 'lava-tactics-project'
+  const folder = 'my-game-project'
   const stored = [1, 2, 3, 4, 5].map(n => `${folder}-worker-${n}-2`)
   const names = ['Game - Main', ...[1, 2, 3, 4, 5].map(n => `Game - Worker ${n}`)]
   const spawn = nextSpawn(names, 'Game - ', folder, stored)
@@ -196,7 +196,7 @@ test("B1586 (X2): a new worker's task ids are only those stored; none stored for
 test('B1586 (chat 1 review 1): the real folder: both shared tasks on disk but not on this login; a not-found from the hand is remembered', () => {
   // 2026-11-28 11:50 on this PC: SKILL.md folders for start-worker (10-14), start-worker-2 (10-28) and worker-1..5-2; the login's
   // task list has only the worker routines. The first spawn of Worker 6 is sent the two shared ids and fails "not found".
-  const folder = 'lava-tactics-project'
+  const folder = 'my-game-project'
   const shared = [`${folder}-start-worker-2`, `${folder}-start-worker`]
   const stored = [...shared, ...[1, 2, 3, 4, 5].map(n => `${folder}-worker-${n}-2`)]
   const times = Object.fromEntries(stored.map((id, at) => [id, 1000 + at]))
@@ -204,12 +204,12 @@ test('B1586 (chat 1 review 1): the real folder: both shared tasks on disk but no
   const first = nextSpawn(names, 'Game - ', folder, usableTasks(stored, times, {}))
   assert.deepEqual(first.tasks, shared)
   // The mod 0.37.1 why, and an older mod's (the app's words for its last try only): the ids read back.
-  assert.deepEqual(notFoundIds('not found: lava-tactics-project-{start-worker-2, start-worker}', first.tasks), shared)
-  assert.deepEqual(notFoundIds('Scheduled task "lava-tactics-project-start-worker" not found', first.tasks), [shared[1]])
+  assert.deepEqual(notFoundIds('not found: my-game-project-{start-worker-2, start-worker}', first.tasks), shared)
+  assert.deepEqual(notFoundIds('Scheduled task "my-game-project-start-worker" not found', first.tasks), [shared[1]])
   assert.deepEqual(notFoundIds('the app refused it', first.tasks), [])
   // Chat 1's re-review 1: any other "not found" (a session, a lowercase paraphrase) is no proof the task is missing.
   assert.deepEqual(notFoundIds('Session local_x not found', first.tasks), [])
-  assert.deepEqual(notFoundIds('task lava-tactics-project-start-worker not found', first.tasks), [])
+  assert.deepEqual(notFoundIds('task my-game-project-start-worker not found', first.tasks), [])
   // Chat 1's re-review 1: per account: what personal found missing is still sent on work, where it exists.
   const all = rememberNotFound({}, 'personal', shared, times)
   assert.deepEqual(all, { personal: Object.fromEntries(shared.map(id => [id, times[id]])) })

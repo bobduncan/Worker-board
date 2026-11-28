@@ -166,7 +166,7 @@ test('T12: routines for some workers only: the row says which are missing, whate
 })
 
 test('B1586 (X2): the real case: routines for Workers 1-5 only ("-2"), ten slots; the why of the closed spawn shows on the spawn row', async () => {
-  const PROJECT_FOLDER = 'lava-tactics-project'
+  const PROJECT_FOLDER = 'my-game-project'
   // The real folder: both shared tasks on disk too (every login's tasks are there), and a routine of Worker 11's own.
   const stored = [`${PROJECT_FOLDER}-start-worker-2`, `${PROJECT_FOLDER}-start-worker`, ...[1, 2, 3, 4, 5].map(n => `${PROJECT_FOLDER}-worker-${n}-2`), `${PROJECT_FOLDER}-worker-11`]
   const fs = { readFile: async () => '', stat: async path => (stored.some(id => path.split(/[\\/]/).includes(id)) ? { isFile: () => true, mtimeMs: 7 } : Promise.reject(new Error('none'))) }

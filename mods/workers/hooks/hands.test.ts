@@ -100,9 +100,9 @@ describe('the board\'s hands', () => {
     const four = ['p-worker-6', 'p-worker-6-2', 'p-start-worker-2', 'p-start-worker']
     expect(parseJobs(JSON.stringify({ jobs: [{ id: 'f', spawn: { title: 'Worker 6', tasks: [...four, 'p-extra'] } }] }))).toEqual([{ id: 'f', chat: 'Worker 6', spawn: { title: 'Worker 6', tasks: four } }])
     // Chat 1's review 4: all four stay visible within rule 8's 120 characters, with this project's long folder name.
-    const real = ['lava-tactics-project-worker-11', 'lava-tactics-project-worker-11-2', 'lava-tactics-project-start-worker-2', 'lava-tactics-project-start-worker']
+    const real = ['my-game-project-worker-11', 'my-game-project-worker-11-2', 'my-game-project-start-worker-2', 'my-game-project-start-worker']
     const why = spawnWhy(real.map(task => ({ task, why: `Scheduled task "${task}" not found` })))
-    expect(why).toBe('not found: lava-tactics-project-{worker-11, worker-11-2, start-worker-2, start-worker}')
+    expect(why).toBe('not found: my-game-project-{worker-11, worker-11-2, start-worker-2, start-worker}')
     expect(why.length <= 120).toBe(true)
     expect(spawnWhy([{ task: 'p-worker-6', why: 'Scheduled task "p-worker-6" not found.' }, { task: 'p-start-worker', why: 'refused by the app' }])).toBe('not found: {p-worker-6}; p-start-worker: refused by the app')
     // Chat 1's re-review 1: only the app's own words for that id count as missing; any other "not found" is its own answer.

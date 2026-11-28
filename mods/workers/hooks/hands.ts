@@ -132,7 +132,7 @@ function spawnOf(raw: unknown): { title: string; tasks: string[] } | null {
 /**
  * B1586: why a new worker did not start, naming each stored task id tried, short enough that the board's cut (rule 8 shows
  * 120 characters) keeps all four: the ids the app did not find as one group with their shared start written once,
- * "not found: lava-tactics-project-{worker-6, worker-6-2, start-worker-2, start-worker}", any other answer after it by id.
+ * "not found: my-game-project-{worker-6, worker-6-2, start-worker-2, start-worker}", any other answer after it by id.
  * The board reads the group back (src/hands.mjs `notFoundIds`) and sends those ids no more.
  */
 export function spawnWhy(tried: { task: string; why: string }[]): string {

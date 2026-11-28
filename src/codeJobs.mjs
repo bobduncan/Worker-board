@@ -11,6 +11,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { maySend, startTaskIds, workerTaskIds } from './hands.mjs'
+import { scheduledTaskOf } from './projectPaths.mjs'
 import { OWNER_LABEL, ownerTaskIds } from './talkPartner.mjs'
 
 /** The jobs, in the order the page lists them, each with the app tools its code needs allowed with no question. */
@@ -204,7 +205,7 @@ export async function readCodeJobs({ project, folder, maxWorkers, upTo = 0, home
   // B1586 (chat 1's review 3): up to `upTo` too, the next new worker's number when it is above maxWorkers.
   const slots = slotsOf(Math.max(Number.isInteger(upTo) ? upTo : 0, slotsOf(maxWorkers).length))
   const ids = [...startTaskIds(folder), ...slots.flatMap(n => workerTaskIds(folder, n)), ...ownerTaskIds(folder)]
-  const there = await Promise.all(ids.map(id => fs.stat(join(home, '.claude', 'scheduled-tasks', id, 'SKILL.md')).then(found => (found.isFile() ? (Number.isFinite(found.mtimeMs) ? found.mtimeMs : 0) : null), () => null)))
+  const there = await Promise.all(ids.map(id => fs.stat(scheduledTaskOf(home, id)).then(found => (found.isFile() ? (Number.isFinite(found.mtimeMs) ? found.mtimeMs : 0) : null), () => null)))
   // B1586: each stored task's file time (`times`), so a task a hand found missing is tried again once its file changes.
   const tasks = ids.filter((id, at) => there[at] !== null)
   return { allowed: allowedIn(texts), tasks, times: Object.fromEntries(tasks.map(id => [id, there[ids.indexOf(id)]])) }
