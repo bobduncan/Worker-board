@@ -274,6 +274,10 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   target is refused the first time: fix it in this step now, then report. Only when it cannot pass in this step, report again
   with the same points and say why in the result: that report goes through, and the result check decides. The independent
   result check still decides every point; your self-check is no evidence for the checker, who ticks every point itself.
+- Long background runs of your own (mutant runs, measures) go through the queue with the `yield:` prefix
+  (`node tools/one-at-a-time.mjs yield:<name> -- <command>`): such a run is stopped when a go-live needs the slot and starts over
+  later, so its command must be safe to kill and rerun (mutants in a scratch copy, or put back at its start). Never an
+  ordinary label for them: an ordinary run keeps the slot while a go-live waits (P4, 2026-11-27).
 - Tests bite (B527): when your change touches a test file, make the mutant before you report: in a scratch copy
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that
