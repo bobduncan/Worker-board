@@ -774,7 +774,42 @@ function Stop-GateTree([System.Diagnostics.Process]$Root) {
 # queues ("waiting for ..." lines; a command that never queues counts from its launch, judged after a short grace); the wait for the
 # slot has its own bound ($gateQueueMinutes). Past either, the whole tree is killed BEFORE the log line that names what was stopped,
 # which the gate's verdict reads (src/landing.mjs gatePassed).
-function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output) {
+# P4 follow-up (B1579, 2026-11-28): $CameAt (ms since 1970) is the place in the queue a run keeps: a rerun alone gives the moment its
+# gate was launched (HEAVY_RUN_CAME_AT), so whatever waited behind the gate waits behind its reruns too, in every copy of the queue
+# code (the place is in the ticket's name). B1579's rerun came 30 minutes after the gate and ranked behind five runs that came
+# 14:04-14:26: the big suite took the slot for its whole run while the landing held its lock.
+# Chat 1's follow-up (the hand-off gap, 2026-11-28): between the end of the gate's run and its rerun's ticket (0.4-4 s) a waiting
+# run took the free slot about one rerun in ten (13:28:05 a game check; 15:39:07 b1568-after3, 7.5 minutes). -HoldPlace starts,
+# at the gate's "runs now", a first-class ticket at the gate's launch + 1 ms (tools/one-at-a-time.mjs --hold-place): right behind
+# the reruns, before everything the gate was before. It watches this script and lets go when Stop-HandOffPlace writes its stop file:
+# after the last rerun, and in the gate's finally.
+$script:handOff = $null
+$script:handOffStop = $null
+function Start-HandOffPlace([long]$At, [string]$WorkDir) {
+  if ($null -ne $script:handOff -or $At -le 1) { return }
+  $script:handOffStop = "$($script:gateLog).handoff-stop"
+  Remove-Item -LiteralPath $script:handOffStop -ErrorAction SilentlyContinue
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $script:node
+  # Chat 1's review (the net): it also lets go once the landing lock no longer names this script, and at twice the gate clock.
+  $capMs = [long]($gateMinutes * 2 * 60000)
+  $psi.Arguments = "tools/one-at-a-time.mjs --hold-place $At --watch $PID --until `"$($script:handOffStop)`" --lock `"$lockFile`" --max-ms $capMs"
+  $psi.WorkingDirectory = $WorkDir
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  try { $script:handOff = [System.Diagnostics.Process]::Start($psi) } catch {
+    $script:handOff = $null
+    [System.IO.File]::AppendAllText($script:gateLog, "`r`nnote: the landing's place in the queue could not be held: $($_.Exception.Message)`r`n")
+  }
+}
+function Stop-HandOffPlace {
+  if ($null -eq $script:handOff) { return }
+  try { [System.IO.File]::WriteAllText($script:handOffStop, 'stop') } catch { $null = $_ }
+  if (-not $script:handOff.WaitForExit(5000)) { Stop-Tree $script:handOff.Id }
+  Remove-Item -LiteralPath $script:handOffStop -ErrorAction SilentlyContinue
+  $script:handOff = $null
+}
+function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace) {
   $line = "/s /c `"$Command >> `"$Output`" 2>&1`""
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'cmd.exe'
@@ -785,6 +820,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output)
   $psi.RedirectStandardInput = $true
   $psi.EnvironmentVariables['NO_COLOR'] = '1'
   $psi.EnvironmentVariables['HEAVY_RUN_FIRST'] = '1'
+  if ($CameAt -gt 0) { $psi.EnvironmentVariables['HEAVY_RUN_CAME_AT'] = [string]$CameAt }
   if ($psi.EnvironmentVariables.ContainsKey('FORCE_COLOR')) { $psi.EnvironmentVariables.Remove('FORCE_COLOR') }
   $process = [System.Diagnostics.Process]::Start($psi)
   $process.StandardInput.Close()
@@ -814,7 +850,10 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output)
       $fresh = $carry + (Read-NewText $Output ([ref]$readFrom))
       $break = $fresh.LastIndexOf("`n")
       $carry = if ($break -ge 0) { $fresh.Substring($break + 1) } else { $fresh }
-      if ($fresh -match 'one-at-a-time: .* runs now') { $clockFrom = $now }
+      if ($fresh -match 'one-at-a-time: .* runs now') {
+        $clockFrom = $now
+        if ($HoldPlace) { Start-HandOffPlace ($script:gateCameAt + 1) $WorkDir }
+      }
       elseif ($fresh -match '(?m)^waiting for ') { $queued = $true }
       elseif (-not $queued -and ($now - $launched).TotalSeconds -ge $graceSeconds) { $clockFrom = $launched }
     }
@@ -896,7 +935,15 @@ function Invoke-Gate {
     }
     # The board's own tests.
     [System.IO.File]::AppendAllText($script:gateLog, "gate: $gateBoardCommand`r`n")
-    $code = Invoke-GateCommand $gateBoardCommand $temp $script:gateLog
+    $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $code = Invoke-GateCommand $gateBoardCommand $temp $script:gateLog -HoldPlace
+    # P4 (keep the tests fast): the branch's new or changed test files over 5 s, from the light check's line. A report, not a gate:
+    # the landing goes on; the step's report gives one line of reason for each.
+    # P4 (nit of the core review): the threshold as the light check says it (tools/test.mjs SLOW_NEW_S), not a second copy here.
+    $slowNew = Select-String -LiteralPath $script:gateLog -Pattern '^slow new or changed test files \(over ([\d.]+) s\): (.+)$' -Encoding UTF8 | Select-Object -Last 1
+    if ($null -ne $slowNew -and $slowNew.Matches[0].Groups[2].Value.Trim() -ne 'none') {
+      Say "note: slow new or changed test files (over $($slowNew.Matches[0].Groups[1].Value) s): $($slowNew.Matches[0].Groups[2].Value.Trim()); give one line of reason for each in the step's report"
+    }
     $checked = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $script:gateLog, '--exit', "$code")
     if ($null -eq $checked.json) { Refuse "the gate's result could not be read: $($checked.err) (see $($script:gateLog))" }
     if (-not $checked.json.ok) {
@@ -918,7 +965,7 @@ function Invoke-Gate {
       foreach ($file in $files) {
         $aloneLog = "$($script:gateLog).alone"
         [System.IO.File]::AppendAllText($script:gateLog, "`r`n===== rerun alone: $file =====`r`n")
-        $aloneCode = Invoke-GateCommand ($gateFileCommand.Replace('{file}', $file)) $temp $aloneLog
+        $aloneCode = Invoke-GateCommand ($gateFileCommand.Replace('{file}', $file)) $temp $aloneLog $script:gateCameAt
         if (Test-Path -LiteralPath $aloneLog) { Add-FileBytes $script:gateLog $aloneLog }
         $alone = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $aloneLog, '--exit', "$aloneCode")
         $aloneAt = Get-RunPriority $aloneLog
@@ -931,6 +978,8 @@ function Invoke-Gate {
       [System.IO.File]::AppendAllText($script:gateLog, "`r`nrerun: $passedAlone`r`n")
       Say "note: $passedAlone"
     }
+    # The hand-off is over: the last rerun has run (or none was needed).
+    Stop-HandOffPlace
     # The mod's, only when the branch changes it.
     $changed = Invoke-Git $mainDir @('diff', '--name-only', $script:beforeFull, $script:headFull)
     if (@($changed.out -split "`n" | Where-Object { $_ -match '^mods/workers/' }).Count -gt 0) {
@@ -950,6 +999,8 @@ function Invoke-Gate {
       if (-not $modChecked.json.ok) { Refuse "the mod gate failed on $(Short $script:headFull): $(Get-GateWhy $modChecked) (see $($script:gateLog))" }
     }
   } finally {
+    # A refusal or a cut gate lets go of the landing's place in the queue first.
+    Stop-HandOffPlace
     # The junction FIRST, with rmdir: never a recursive delete through it (it points at the main checkout's node_modules). Then,
     # BEFORE git removes the worktree, two checks: the junction is gone, and its target still holds its marker. Either one failing
     # stops the landing: the worktree is left for a look, the gate log and the landing line say why (2026-11-07: node_modules was

@@ -21,6 +21,15 @@ export const pathKey = (path, platform = process.platform) => (platform === 'win
  * the button that is always there). The page names the request; the branch and the folder come from the board's
  * own state, never from the page.
  */
+/**
+ * B1579 (chat 1's core review): the place of the working folder `path` among the game's folders as git lists them (the state's
+ * `folderPaths`, made where the state is built: no git on the loop), for the port a folder keeps from one start to the next; -1
+ * for one the list does not hold.
+ */
+export function folderPlace(state, path) {
+  return (Array.isArray(state?.folderPaths) ? state.folderPaths : []).findIndex(one => pathKey(one) === pathKey(path))
+}
+
 export function checkGame(body, state) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return refuse(400, 'Not a request.')
   if (body.action !== 'start' && body.action !== 'stop') return refuse(400, 'Start or stop.')

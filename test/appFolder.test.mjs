@@ -148,7 +148,10 @@ test('the page says that the app\'s folder moved, and where the board found it',
   ])
   // B467: as a loop, so a failed search shows and is logged.
   // B1273: the account of the Claude app is read between the two (src/appAccount.mjs); the board still follows the app's folder first.
-  assert.match(server, /await loops\.run\('app-folder', \(\) => followApp\(config, process\.env, process\.platform\)\)\n[^]*?return readSources\(config, folders, undefined, branches, work, \(\) => account\?\.now\(\) \?\? null\)/)
+  // B1579: then the loop hands the account to the state build, which reads the sources where it runs (src/stateBuild.mjs).
+  assert.match(server, /await loops\.run\('app-folder', \(\) => followApp\(config, process\.env, process\.platform\)\)\n[^]*?return mark\.part\('sources', \(\) => sourceFacts\(account\?\.now\(\) \?\? null\)\)/)
+  const build = await readFile(join(here, '..', 'src', 'stateBuild.mjs'), 'utf8')
+  assert.match(build, /await readSources\(config, [^]*?async \(\) => facts\.account \?\? null\)/)
   assert.match(server, /appMoved: isDemo \? null : config\.appMoved \?\? null/, 'the demo shows no note about the real app')
   assert.match(html, /<p class="app-note" id="app-note" role="status" hidden><\/p>/)
   const page = {}

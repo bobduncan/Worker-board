@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HOLD_MAX_MS, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, idleRoomOf, isIdleRun, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale } from '../tools/one-at-a-time.mjs'
+import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-run-test-'))
@@ -561,20 +561,279 @@ test('S3: two idle runs go oldest first, also when the younger one looks far mor
   assert.ok(Number(two.out) >= Number(one.out), 'the younger idle run went after the older one')
 })
 
-test('S3: a gate that comes right after an idle run took the slot waits for that run to end, and no longer (measured)', async (t) => {
+test('S3, P4: a gate that comes right after an ordinary run took the slot waits for that run to end, and no longer (measured)', async (t) => {
   const lock = newLock()
-  const idle = start(lock, 'slow-tier', node('setTimeout(() => console.log(Date.now()), 1500)'))
-  await until(() => existsSync(lock) && readFileSync(lock, 'utf8').includes('slow-tier'), 'the idle run holding the slot')
+  const check = start(lock, 'check', node('setTimeout(() => console.log(Date.now()), 1500)'))
+  await until(() => existsSync(lock) && readFileSync(lock, 'utf8').includes('"check"'), 'the ordinary run holding the slot')
   const came = Date.now()
   const gate = start(lock, 'gate', node('console.log(Date.now())'), { HEAVY_RUN_FIRST: '1' })
-  const [one, two] = await Promise.all([idle.done, gate.done])
+  const [one, two] = await Promise.all([check.done, gate.done])
   assert.deepEqual([one.code, two.code], [0, 0])
+  assert.doesNotMatch(one.err, /gives way/, 'an ordinary run never gives way')
   const left = Number(one.out) - came
   const waited = Number(two.out) - came
-  t.diagnostic(`the idle run had ${left} ms left when the gate came; the gate's command began after ${waited} ms`)
-  assert.ok(waited >= left, 'the gate never runs beside the idle run')
+  t.diagnostic(`the run had ${left} ms left when the gate came; the gate's command began after ${waited} ms`)
+  assert.ok(waited >= left, 'the gate never runs beside the run')
   // A poll, a shell and a node start, under whatever load the PC has: the bound is wide, the diagnostic says the real number.
-  assert.ok(waited - left < 10000, `the gate waited ${waited - left} ms beyond the idle run's time left (a poll and a node start)`)
+  assert.ok(waited - left < 10000, `the gate waited ${waited - left} ms beyond the run's time left (a poll and a node start)`)
+})
+
+/** P4: a short settle time after a give-way (GATE_SETTLE_MS is a minute), for the cases that are not about it. */
+const settle = { HEAVY_RUN_SETTLE_MS: '200' }
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+test('P4: the runs that give way to a gate: those safe to kill and rerun (yield:, HEAVY_RUN_YIELD=1, an idle run that sets it), never a plain idle run, a first-class one or one under another', () => {
+  assert.deepEqual(['yield:p4-mutants', 'idle:x', 'slow-tier', 'b1517-measure2', 'check', 'gate', 'test'].map((label) => givesWay(label, {})), [true, false, false, false, false, false, false])
+  assert.equal(givesWay('check', { HEAVY_RUN_YIELD: '1' }), true)
+  assert.equal(givesWay('idle:big-suite', { HEAVY_RUN_YIELD: '1' }), true, 'an idle run that says it is safe to kill and rerun')
+  assert.equal(givesWay('yield:x', { HEAVY_RUN_FIRST: '1' }), false, 'a gate never gives way')
+  assert.equal(givesWay('idle:x', { HEAVY_RUN_FIRST: '1', HEAVY_RUN_YIELD: '1' }), false, 'nor a first-class run')
+  assert.equal(givesWay('yield:x', { HEAVY_RUN_HELD: '1' }), false, 'a run under another holds no slot of its own')
+  assert.equal(giveWayLookOf(5000), 1250, 'a quarter poll')
+  assert.equal(giveWayLookOf(50), 250, 'never more often than every 250 ms')
+  assert.equal(markOf({ HEAVY_RUN_MARK: 'ab12cd34ef' }), ' [ab12cd34ef]')
+  assert.equal(markOf({ HEAVY_RUN_MARK: 'not hex at all' }), '')
+})
+
+test('P4 (chat 1, 2026-11-27, in place of core review 2): gateWaits: a first-class ticket waits, also behind an older ordinary one, and no slot is free', () => {
+  const lock = newLock()
+  const queue = `${lock}.queue`
+  mkdirSync(queue, { recursive: true })
+  const put = (ago, more) => writeFileSync(join(queue, `${String(Date.now() - ago).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`), JSON.stringify({ pid: process.pid, label: 'x', cwd: 'C:/x', startedAt: new Date(Date.now() - ago).toISOString(), order: ORDER_MARK, beat: new Date().toISOString(), ...more }))
+  writeFileSync(lock, lockText())
+  assert.equal(gateWaits(lock, 1), false, 'nobody waits')
+  put(2000, {})
+  assert.equal(gateWaits(lock, 1), false, 'only an ordinary ticket waits')
+  put(1000, { first: true })
+  assert.equal(gateWaits(lock, 1), true, 'a gate waits and the one slot is held')
+  assert.equal(gateWaits(lock, 2), false, 'a second slot is free')
+  writeFileSync(slotPath(lock, 2), lockText())
+  assert.equal(gateWaits(lock, 2), true, 'both slots held')
+  put(35 * 60_000, {})
+  assert.equal(gateWaits(lock, 2), true, 'an ordinary ticket 35 minutes older goes first, and the gate waits all the same')
+})
+
+/** P4: a command that notes each start (its pid) in `marks`, and runs `ms` the first `long` times, else ends at once with 0. */
+const startsOver = (marks, long = 1, ms = 60000) => node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(marks)}, process.pid + '\\n'); const n = fs.readFileSync(${JSON.stringify(marks)}, 'utf8').trim().split('\\n').length; setTimeout(() => process.exit(0), n <= ${long} ? ${ms} : 100)`)
+const startsOf = (marks) => (existsSync(marks) ? readFileSync(marks, 'utf8').trim().split('\n').filter(Boolean).map(Number) : [])
+const pidRunsNow = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === 'EPERM'
+  }
+}
+const holding = (lock, label) => existsSync(lock) && readFileSync(lock, 'utf8').includes(`"${label}"`)
+
+test('P4, the real case: a gate that comes while a yield: run holds the slot gets it within one poll; the run\'s whole tree stops, it waits at the back and starts over later', async (t) => {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  // A poll of two seconds, so "within one poll" stands out from a process start and a taskkill on a loaded PC.
+  const slow = { HEAVY_RUN_POLL_MS: '2000', ...settle }
+  const run = start(lock, 'yield:p4-mutants', startsOver(marks), slow)
+  await until(() => startsOf(marks).length === 1, 'the yield run\'s command running')
+  const [first] = startsOf(marks)
+  const gate = start(lock, 'gate', node('setTimeout(() => console.log(Date.now()), 800)'), { ...slow, HEAVY_RUN_FIRST: '1' })
+  // The gate came when its ticket is in the queue (its own process start is no part of the wait).
+  await until(() => existsSync(`${lock}.queue`) && readdirSync(`${lock}.queue`).length > 0, 'the gate\'s ticket in the queue')
+  const came = Date.now()
+  await until(() => /gate runs now/.test(gate.err), 'the gate taking the slot')
+  const took = Date.now() - came
+  t.diagnostic(`the gate took the slot ${took} ms after its ticket came (poll 2000 ms)`)
+  assert.ok(took < 4000, `the gate takes the slot at its first look after the one it came with (${took} ms)`)
+  assert.match(run.err, /one-at-a-time: yield:p4-mutants gives way to a gate \(its command starts over at its next turn\)/)
+  assert.equal(pidRunsNow(first), false, 'the command that gave way no longer runs (its whole tree was stopped)')
+  // While the gate runs, the run waits in the queue (not the idle room), its ticket saying it gave way once.
+  const tickets = () => (existsSync(`${lock}.queue`) ? readdirSync(`${lock}.queue`).map((name) => JSON.parse(readFileSync(join(`${lock}.queue`, name), 'utf8'))) : [])
+  const mine = await until(() => tickets().find((one) => one.label === 'yield:p4-mutants'), 'the run\'s ticket in the queue')
+  assert.equal(mine.gaveWay, 1)
+  const [gateEnd, end] = await Promise.all([gate.done, run.done])
+  assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
+  assert.equal(startsOf(marks).length, 2, 'the command started over once, after the gate')
+  assert.doesNotMatch(end.err, /times in a row/, 'once is no news')
+  // Core review 4: the log has a record of the give-way itself, and one of the run's end.
+  const logged = readFileSync(`${lock}.runs.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((one) => one.label === 'yield:p4-mutants')
+  assert.deepEqual(logged.map((one) => [one.stopped ?? null, one.exit, one.gaveWay]), [['gave way to a gate', null, 1], [null, 0, 1]])
+})
+
+test('P4, today\'s real case (chat 1, 2026-11-27): a yield run keeps the slot while only an ordinary run waits; a gate comes behind that run (it came 35 min before), the yield run gives way, the ordinary run goes, then the gate, then the yield run starts over', async () => {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const order = join(scratch, `order-${++counter}.txt`)
+  const note = (name) => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n'); setTimeout(() => process.exit(0), 1000)`)
+  const yieldCommand = node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(marks)}, process.pid + '\\n'); fs.appendFileSync(${JSON.stringify(order)}, 'yield\\n'); const n = fs.readFileSync(${JSON.stringify(marks)}, 'utf8').trim().split('\\n').length; setTimeout(() => process.exit(0), n <= 1 ? 60000 : 100)`)
+  const run = start(lock, 'yield:p4-mutants', yieldCommand, settle)
+  await until(() => startsOf(marks).length === 1, 'the yield run\'s command running')
+  // b1568-m2 of today: an ordinary run whose ticket came 35 minutes before the gate, so the queue's order serves it first.
+  const check = start(lock, 'b1568-m2', note('check'), { HEAVY_RUN_CAME_AT: String(Date.now() - 35 * 60_000) })
+  await until(() => /waiting for yield:p4-mutants/.test(check.err), 'the ordinary run waiting')
+  await pause(1500)
+  assert.doesNotMatch(run.err, /gives way/, 'no give-way while only an ordinary run waits')
+  const gate = start(lock, 'test', note('gate'), { HEAVY_RUN_FIRST: '1' })
+  await until(() => /gives way to a gate/.test(run.err), 'the give-way, with an ordinary run ahead of the gate')
+  const [gateEnd, checkEnd, end] = await Promise.all([gate.done, check.done, run.done])
+  assert.deepEqual([gateEnd.code, checkEnd.code, end.code], [0, 0, 0], end.err)
+  assert.deepEqual(readFileSync(order, 'utf8').trim().split('\n'), ['yield', 'check', 'gate', 'yield'], 'the ordinary run first, the gate right after it, the yield run last')
+  assert.match(gate.err, /waiting for b1568-m2/, 'the gate waited for the ordinary run only')
+})
+
+test('P4 (chat 1\'s re-check, 2026-11-27): queueOrder puts a settling ticket (a run that gave way) after every gate in the line, and after what goes before one; with no gate it keeps its place', () => {
+  const at = Date.now()
+  const name = (ago, pid) => `${String(at - ago).padStart(15, '0')}-${String(pid).padStart(8, '0')}.json`
+  const settling = { name: name(35 * 60_000, 1), first: false, fair: true, settles: true }
+  const ordinary = { name: name(33 * 60_000, 2), first: false, fair: true, settles: false }
+  const gate = { name: name(0, 3), first: true, fair: true, settles: false }
+  const order = (tickets) => queueOrder(tickets).map((one) => one.name)
+  assert.deepEqual(order([settling, ordinary, gate]), [ordinary.name, gate.name, settling.name], 'a gate 35 minutes younger goes before it; the run that goes before the gate too')
+  assert.equal(aheadOf([settling, ordinary, gate], gate.name, true), 1, 'the gate waits for the ordinary run only')
+  assert.deepEqual(order([settling, ordinary]), [settling.name, ordinary.name], 'no gate in the line: its own place')
+  const later = { ...settling, name: name(-1000, 4) }
+  assert.deepEqual(order([gate, later]), [gate.name, later.name], 'one that came after the gate stays after it')
+  assert.deepEqual(orderEntry('x.json', { first: true, order: ORDER_MARK, gaveWay: 2 }), { name: 'x.json', first: true, fair: true, settles: true }, 'a ticket as every reader reads it')
+  assert.equal(orderEntry('x.json', { order: ORDER_MARK }).settles, false)
+})
+
+test('P4, the real case of chat 1\'s re-check: a yield run that came 35 min before a gate gives way to a first gate; a second gate, 35 min younger than its ticket, goes before it while it settles (no deadlock)', async () => {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const order = join(scratch, `order-${++counter}.txt`)
+  const said = () => (existsSync(order) ? readFileSync(order, 'utf8').trim().split('\n') : [])
+  const note = (name) => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n'); setTimeout(() => process.exit(0), 1000)`)
+  const yieldCommand = node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(marks)}, process.pid + '\\n'); fs.appendFileSync(${JSON.stringify(order)}, 'yield\\n'); const n = fs.readFileSync(${JSON.stringify(marks)}, 'utf8').trim().split('\\n').length; setTimeout(() => process.exit(0), n <= 1 ? 60000 : 100)`)
+  // Its ticket says it came 35 minutes ago, at every turn: so after its give-way it queues again ahead of any gate younger than 30 min.
+  const run = start(lock, 'yield:big-suite', yieldCommand, { ...settle, HEAVY_RUN_CAME_AT: String(Date.now() - 35 * 60_000) })
+  await until(() => startsOf(marks).length === 1, 'the yield run\'s command running')
+  const first = start(lock, 'gate', note('gate1'), { HEAVY_RUN_FIRST: '1' })
+  await until(() => said().includes('gate1'), 'the first gate running')
+  const second = start(lock, 'test', note('gate2'), { HEAVY_RUN_FIRST: '1' })
+  // Without the fix each waits for the other here (until land.ps1's queue bound): the bound of this look fails the case instead.
+  await until(() => said().includes('gate2'), 'the second gate running before the settling run', 20000)
+  const [one, two, end] = await Promise.all([first.done, second.done, run.done])
+  assert.deepEqual([one.code, two.code, end.code], [0, 0, 0], end.err)
+  assert.deepEqual(said(), ['yield', 'gate1', 'gate2', 'yield'], 'both gates first, then the yield run starts over')
+})
+
+test('P4, core review 1: a slot file a reader holds open at the give-way is not lost: the run tries again until it is gone, and never waits for itself', { skip: process.platform !== 'win32' && 'Windows file sharing' }, async () => {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const run = start(lock, 'yield:x', startsOver(marks), settle)
+  await until(() => startsOf(marks).length === 1 && holding(lock, 'yield:x'), 'the yield run holding the slot')
+  // A reader without delete sharing (as PowerShell's Get-Content or a scanner), for 2 s around the give-way.
+  const reader = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', `$f = [System.IO.File]::Open('${lock.replace(/'/g, "''")}', 'Open', 'Read', 'Read'); [Console]::Out.WriteLine('open'); Start-Sleep -Milliseconds 2000; $f.Close()`], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+  let opened = ''
+  reader.stdout.on('data', (data) => (opened += data))
+  await until(() => opened.includes('open'), 'the reader holding the slot file')
+  const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
+  const [gateEnd, end] = await Promise.all([gate.done, run.done])
+  assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
+  assert.equal(startsOf(marks).length, 2, 'it started over after the gate')
+  assert.equal(existsSync(lock), false)
+})
+
+test('P4, core review 1: a slot file that names this very run while it waits is its own of before: free, never a holder to wait for', { timeout: 20000 }, async () => {
+  const lock = newLock()
+  writeFileSync(lock, lockText({ pid: process.pid, label: 'me', cwd: process.cwd() }))
+  const said = []
+  const code = await runOneAtATime({ label: 'me', command: quick, env: envFor(lock), say: (line) => said.push(line) })
+  assert.equal(code, 0)
+  assert.match(said.join('\n'), /one-at-a-time: me runs now/)
+})
+
+test('P4, core review 3: a run never waits behind its own ticket of before, in the queue or the idle room', { timeout: 20000 }, async () => {
+  const lock = newLock()
+  const leftover = (folder) => {
+    mkdirSync(folder, { recursive: true })
+    const ago = Date.now() - 60_000
+    writeFileSync(join(folder, `${String(ago).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`), JSON.stringify({ pid: process.pid, label: 'me before', cwd: 'C:/elsewhere', startedAt: new Date(ago).toISOString(), order: ORDER_MARK, beat: new Date().toISOString() }))
+  }
+  leftover(`${lock}.queue`)
+  assert.equal(await runOneAtATime({ label: 'me', command: quick, env: envFor(lock), say: () => {} }), 0)
+  assert.deepEqual(readdirSync(`${lock}.queue`), [], 'its leftover went')
+  leftover(idleRoomOf(lock))
+  assert.equal(await runOneAtATime({ label: 'idle:me', command: quick, env: envFor(lock), say: () => {} }), 0)
+  assert.deepEqual(readdirSync(idleRoomOf(lock)), [])
+})
+
+test('P4, core review 4: a run that gave way three times in a row says so with since when, and keeps its next turn with no gate in the line: a gate that comes then waits for it', async () => {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const run = start(lock, 'yield:big', startsOver(marks, 4, 2500), settle)
+  for (let time = 1; time <= 3; time += 1) {
+    await until(() => startsOf(marks).length === time && holding(lock, 'yield:big'), `the run holding the slot, start ${time}`, 40000)
+    const gate = start(lock, 'gate', node('setTimeout(() => {}, 500)'), { HEAVY_RUN_FIRST: '1' })
+    assert.equal((await gate.done).code, 0)
+  }
+  await until(() => startsOf(marks).length === 4 && holding(lock, 'yield:big'), 'its fourth start', 40000)
+  const gate = start(lock, 'gate', node('console.log(Date.now())'), { HEAVY_RUN_FIRST: '1' })
+  const [gateEnd, end] = await Promise.all([gate.done, run.done])
+  assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
+  assert.equal(startsOf(marks).length, 4, 'not stopped in its kept turn')
+  assert.match(end.err, /one-at-a-time: yield:big keeps this turn: it gave way to a gate 3 times in a row, so a gate that comes now waits for it/)
+  assert.doesNotMatch(end.err.split('\n').filter((line) => /gives way/.test(line)).slice(0, 2).join('\n'), /in a row/, 'once or twice is no news')
+  assert.match(end.err, /yield:big gives way to a gate \(its command starts over at its next turn; gave way to a gate 3 times in a row, not finished since \d\d:\d\d\)/)
+  assert.match(end.err, /waiting for (?:the gates to settle \()?gate in .*; gave way to a gate 3 times in a row, not finished since \d\d:\d\d/, 'its waiting lines say it too')
+})
+
+test('P4 (nit of the core review): after a give-way a run takes no slot in the gap between a gate and its rerun (the settle time)', async () => {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  // Ten seconds, so the rerun's own start on a loaded PC stays inside it.
+  const run = start(lock, 'yield:x', startsOver(marks), { HEAVY_RUN_SETTLE_MS: '10000' })
+  await until(() => startsOf(marks).length === 1, 'the yield run\'s command running')
+  const gate = start(lock, 'gate', node('setTimeout(() => {}, 300)'), { HEAVY_RUN_FIRST: '1' })
+  assert.equal((await gate.done).code, 0)
+  await pause(500)
+  assert.equal(startsOf(marks).length, 1, 'not started in the gap')
+  const rerun = start(lock, 'rerun', node('setTimeout(() => {}, 300)'), { HEAVY_RUN_FIRST: '1' })
+  assert.equal((await rerun.done).code, 0)
+  const end = await run.done
+  assert.equal(end.code, 0, end.err)
+  assert.equal(startsOf(marks).length, 2)
+  assert.equal((end.err.match(/gives way to a gate/g) ?? []).length, 1, 'it gave way once, not again at the rerun')
+})
+
+test('P4, core review 7: a plain idle run keeps the slot when a gate comes; one that says it is safe to kill and rerun (HEAVY_RUN_YIELD=1) gives way and goes back to the idle room', async () => {
+  const lock = newLock()
+  const plainMarks = join(scratch, `marks-${++counter}.txt`)
+  const plainIdle = start(lock, 'slow-tier', startsOver(plainMarks, 1, 1500))
+  await until(() => startsOf(plainMarks).length === 1 && holding(lock, 'slow-tier'), 'the plain idle run holding the slot')
+  const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
+  const [gateEnd, plainEnd] = await Promise.all([gate.done, plainIdle.done])
+  assert.deepEqual([gateEnd.code, plainEnd.code], [0, 0])
+  assert.doesNotMatch(plainEnd.err, /gives way/)
+  assert.equal(startsOf(plainMarks).length, 1)
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const idle = start(lock, 'slow-tier', startsOver(marks), { HEAVY_RUN_YIELD: '1', ...settle })
+  await until(() => startsOf(marks).length === 1 && holding(lock, 'slow-tier'), 'the idle run holding the slot')
+  const second = start(lock, 'gate', node('setTimeout(() => {}, 600)'), { HEAVY_RUN_FIRST: '1' })
+  await until(() => /gate runs now/.test(second.err), 'the gate taking the slot')
+  await until(() => existsSync(idleRoomOf(lock)) && readdirSync(idleRoomOf(lock)).length === 1, 'the idle run back in the idle room')
+  const [secondEnd, end] = await Promise.all([second.done, idle.done])
+  assert.deepEqual([secondEnd.code, end.code], [0, 0], end.err)
+  assert.match(end.err, /slow-tier gives way to a gate/)
+  assert.equal(startsOf(marks).length, 2)
+})
+
+test('P4: a run that gives way never stops for a gate after a stop signal, and a signal while it waits again ends it', async () => {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const run = start(lock, 'yield:x', startsOver(marks, 5), settle)
+  await until(() => startsOf(marks).length === 1, 'the run\'s command running')
+  const gate = start(lock, 'gate', node('setTimeout(() => {}, 3000)'), { HEAVY_RUN_FIRST: '1' })
+  await until(() => /gives way/.test(run.err), 'the run giving way')
+  run.child.kill('SIGTERM')
+  const end = await run.done
+  assert.notEqual(end.code, 0, 'stopped while it waited again: it ends, and its command never started over')
+  assert.equal(startsOf(marks).length, 1)
+  assert.equal((await gate.done).code, 0)
+})
+
+test('P4 (nit of the core review): the command does not see HEAVY_RUN_YIELD or the caller\'s mark, and the mark ends the "runs now" line', async () => {
+  const result = await start(newLock(), 'yield:x', node('console.log(String(process.env.HEAVY_RUN_YIELD) + " " + String(process.env.HEAVY_RUN_MARK))'), { HEAVY_RUN_YIELD: '1', HEAVY_RUN_MARK: 'abcdef12' }).done
+  assert.equal(result.code, 0)
+  assert.equal(result.out.trim(), 'undefined undefined')
+  assert.match(result.err, /^one-at-a-time: yield:x runs now \(waited \d+ s\) \[abcdef12\]$/m)
 })
 
 test('S3, chat 1\'s review: a sleep is no hang: a run that spans a sleep is not stopped, and its lock\'s since moves on by the time slept, so no waiter (old copies too) calls it stale', async () => {
@@ -695,4 +954,173 @@ test('S3 review: a first-class run with an idle label waits in the queue as firs
   const [one, two] = await Promise.all([check.done, gate.done])
   assert.deepEqual([one.code, two.code], [0, 0])
   assert.ok(Number(two.out) <= Number(one.out), 'the first-class run went before the check that came earlier')
+})
+
+test('P4 follow-up (B1579, 2026-11-28): a landing\'s rerun that keeps its gate\'s place (the gate launched 14:33:38) goes before every run that waited behind the gate; by its own arrival (15:03:28) it went after five', () => {
+  const name = (hms, pid) => `${String(Date.parse(`2026-11-28T${hms}Z`)).padStart(15, '0')}-${String(pid).padStart(8, '0')}.json`
+  // The queue folder of 15:26Z: the big suite (an old copy's run, at 14:04:19), then check, b1568-main2, b1577-a1, b1595, b1577-mutant.
+  const waiting = [['14:04:19.696', 45324], ['14:07:38.143', 42224], ['14:08:32.971', 92104], ['14:09:15.181', 44784], ['14:26:23.053', 86956], ['14:36:30.497', 95680]]
+    .map(([hms, pid]) => ({ name: name(hms, pid), first: false, fair: true, settles: false }))
+  const rerun = (hms) => ({ name: name(hms, 40472), first: true, fair: true, settles: false })
+  const kept = rerun('14:33:38.423')
+  assert.equal(queueOrder([...waiting, kept])[0].name, kept.name, 'at its gate\'s place: first')
+  assert.equal(aheadOf(queueOrder([...waiting, kept]), kept.name, true), 0)
+  const own = rerun('15:03:28.462')
+  assert.equal(aheadOf(queueOrder([...waiting, own]), own.name, true), 5, 'by its own arrival the five that came 14:04-14:26 go first (the live case)')
+})
+
+test('P4 follow-up, the real case: a rerun that keeps its gate\'s place (HEAVY_RUN_CAME_AT 20 min ago) goes before an ordinary run that came 45 min ago, once the gate lets go', async () => {
+  const lock = newLock()
+  const order = join(scratch, `order-${++counter}.txt`)
+  const free = join(scratch, `free-${++counter}.txt`)
+  const note = (name) => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n')`)
+  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1' })
+  await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
+  const check = start(lock, 'check', note('check'), { HEAVY_RUN_CAME_AT: String(Date.now() - 45 * 60_000) })
+  const rerun = start(lock, 'rerun', note('rerun'), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(Date.now() - 20 * 60_000) })
+  await until(() => /waiting for test/.test(check.err) && /waiting for test/.test(rerun.err), 'both waiting behind the gate')
+  writeFileSync(free, '')
+  const ends = await Promise.all([gate.done, check.done, rerun.done])
+  assert.deepEqual(ends.map((one) => one.code), [0, 0, 0], ends.map((one) => one.err).join('\n'))
+  assert.deepEqual(readFileSync(order, 'utf8').trim().split('\n'), ['rerun', 'check'], 'the rerun at its gate\'s place, then the run that came 45 min ago')
+})
+
+test('P4 follow-up, the real case against a run that really waits since 45 min (an old copy\'s ticket): the rerun at its gate\'s place takes the slot; at its own arrival it would wait behind that ticket', async () => {
+  const lock = newLock()
+  const order = join(scratch, `order-${++counter}.txt`)
+  const free = join(scratch, `free-${++counter}.txt`)
+  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1' })
+  await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
+  // The run that waits since 45 minutes: a ticket of a live process (this test's) that never takes the slot itself.
+  const queue = `${lock}.queue`
+  mkdirSync(queue, { recursive: true })
+  const came = Date.now() - 45 * 60_000
+  const waiting = join(queue, `${String(came).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`)
+  writeFileSync(waiting, JSON.stringify({ pid: process.pid, label: 'check', cwd: scratch, startedAt: new Date(came).toISOString(), order: ORDER_MARK, beat: new Date().toISOString() }))
+  try {
+    const keptAt = Date.now() - 20 * 60_000
+    const rerun = start(lock, 'rerun', node(`require('fs').writeFileSync(${JSON.stringify(order)}, 'rerun')`), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(keptAt) })
+    await until(() => /waiting for test/.test(rerun.err), 'the rerun waiting behind its gate')
+    // Chat 1's review: its ticket says when it came (the gate's place), with a beat of now, so no look takes it for stale.
+    const kept = readdirSync(queue).map((one) => JSON.parse(readFileSync(join(queue, one), 'utf8'))).find((one) => one.label === 'rerun')
+    assert.equal(kept.startedAt, new Date(keptAt).toISOString())
+    assert.ok(Date.now() - Date.parse(kept.beat) < 60_000, `a fresh beat: ${kept.beat}`)
+    writeFileSync(free, '')
+    assert.equal((await gate.done).code, 0)
+    // At its own arrival it ranks 30 min back, behind the ticket of 45 min: it would wait for good (a mutant: this bound fails).
+    await until(() => existsSync(order), 'the rerun ran before the run that waits since 45 min', 10_000)
+    assert.equal((await rerun.done).code, 0, rerun.err)
+    assert.equal(readFileSync(order, 'utf8'), 'rerun')
+  } finally {
+    rmSync(waiting, { force: true })
+  }
+})
+
+test('P4 follow-up: the command does not see HEAVY_RUN_CAME_AT (a rerun\'s tests queue their own runs as they come)', async () => {
+  const result = await start(newLock(), 'rerun', node('console.log(String(process.env.HEAVY_RUN_CAME_AT))'), { HEAVY_RUN_CAME_AT: String(Date.now() - 60_000) }).done
+  assert.equal(result.code, 0, result.err)
+  assert.equal(result.out.trim(), 'undefined')
+})
+
+/** The hand-off holder as land.ps1 starts it (`--hold-place <ms> --watch <pid> --until <file>`); `done` resolves when it ends. */
+function holder(lock, at, { watch = process.pid, until, landingLock = null, maxMs = null } = {}) {
+  const extra = [...(landingLock ? ['--lock', landingLock] : []), ...(maxMs ? ['--max-ms', String(maxMs)] : [])]
+  const child = spawn(process.execPath, [HELPER, '--hold-place', String(at), '--watch', String(watch), '--until', until, ...extra], { env: envFor(lock, {}), stdio: ['ignore', 'pipe', 'pipe'] })
+  running.add(child)
+  const run = { child, err: '' }
+  child.stderr.on('data', (data) => (run.err += data))
+  run.done = new Promise((resolve) => child.on('close', (code) => { running.delete(child); resolve({ code, err: run.err }) }))
+  return run
+}
+const handOffTickets = (lock) => {
+  try {
+    return readdirSync(`${lock}.queue`).map((name) => ({ name, ...JSON.parse(readFileSync(join(`${lock}.queue`, name), 'utf8')) })).filter((one) => one.label === HAND_OFF_LABEL)
+  } catch {
+    return []
+  }
+}
+
+test('chat 1\'s follow-up (the hand-off gap): the holder keeps a first-class ticket named at its moment, with a fresh beat, and leaves it at the stop file, or when the process it watches ends', async () => {
+  const lock = newLock()
+  const stop = join(scratch, `stop-${++counter}.txt`)
+  const at = Date.now() - 20 * 60_000
+  const held = holder(lock, at, { until: stop })
+  await until(() => handOffTickets(lock).length === 1, 'the holder\'s ticket')
+  const [ticket] = handOffTickets(lock)
+  assert.equal(ticket.name, `${String(at).padStart(15, '0')}-${String(held.child.pid).padStart(8, '0')}.json`)
+  assert.deepEqual([ticket.first, ticket.order, ticket.startedAt], [true, ORDER_MARK, new Date(at).toISOString()])
+  assert.ok(Date.now() - Date.parse(ticket.beat) < 60_000, ticket.beat)
+  writeFileSync(stop, '')
+  assert.equal((await held.done).code, 0)
+  assert.equal(handOffTickets(lock).length, 0, 'gone at the stop file')
+  assert.match(held.err, /leaves the landing's place \(the landing let go\)/)
+  // The landing it watches ends (killed, say): the holder leaves too.
+  const landing = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1500)'], { stdio: 'ignore' })
+  const orphan = holder(lock, Date.now(), { watch: landing.pid, until: join(scratch, `never-${++counter}.txt`) })
+  await until(() => handOffTickets(lock).length === 1, 'the second holder\'s ticket')
+  assert.equal((await orphan.done).code, 0)
+  assert.equal(handOffTickets(lock).length, 0, 'gone when the landing ended')
+  assert.match(orphan.err, /\(the landing ended\)/)
+})
+
+test('chat 1\'s follow-up, the real case of the gap: with the holder at the gate\'s launch + 1 ms, a run that waits behind the gate does not take the slot between the gate and its rerun; the rerun goes first', async () => {
+  const lock = newLock()
+  const order = join(scratch, `order-${++counter}.txt`)
+  const free = join(scratch, `free-${++counter}.txt`)
+  const stop = join(scratch, `stop-${++counter}.txt`)
+  const note = (name) => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n')`)
+  const launched = Date.now()
+  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(launched) })
+  await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
+  // As land.ps1 at the gate's "runs now": the landing's place, 1 ms after the gate's launch.
+  const held = holder(lock, launched + 1, { until: stop })
+  await until(() => handOffTickets(lock).length === 1, 'the landing\'s place')
+  // b1568-after3 of 15:39:07: a run that waits behind the gate (it came 20 min before it).
+  const check = start(lock, 'b1568-after3', note('check'), { HEAVY_RUN_CAME_AT: String(launched - 20 * 60_000) })
+  await until(() => /waiting for test/.test(check.err), 'the run waiting behind the gate')
+  writeFileSync(free, '')
+  assert.equal((await gate.done).code, 0)
+  // The gap: land.ps1 reads the verdict and writes the rerun's ticket 0.4-4 s later.
+  await pause(1500)
+  assert.equal(existsSync(order), false, 'nobody took the slot in the gap')
+  const rerun = start(lock, 'rerun', note('rerun'), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(launched) })
+  assert.equal((await rerun.done).code, 0, rerun.err)
+  writeFileSync(stop, '')
+  assert.equal((await held.done).code, 0)
+  assert.equal((await check.done).code, 0, check.err)
+  assert.deepEqual(readFileSync(order, 'utf8').trim().split('\n'), ['rerun', 'check'])
+})
+
+test('chat 1\'s review of the holder (the net): lockNames reads the landing lock: its pid, another, gone, or unreadable for a moment', () => {
+  const file = join(scratch, `landing-${++counter}.lock`)
+  assert.equal(lockNames(file, 42), false, 'no lock: not its landing\'s')
+  writeFileSync(file, JSON.stringify({ by: 'chat', branch: 'b1', pid: 42 }))
+  assert.equal(lockNames(file, 42), true)
+  assert.equal(lockNames(file, 43), false, 'another landing\'s')
+  writeFileSync(file, '{"by":"chat","pi')
+  assert.equal(lockNames(file, 42), null, 'half written: not judged')
+})
+
+test('chat 1\'s review of the holder (the net), real: it stays while the landing lock names the pid it watches (and while the lock is half written), leaves once the lock names another, and leaves at its cap', async () => {
+  const lock = newLock()
+  const landingLock = join(scratch, `landing-${++counter}.lock`)
+  writeFileSync(landingLock, JSON.stringify({ by: 'chat', branch: 'b1', pid: process.pid }))
+  const held = holder(lock, Date.now(), { until: join(scratch, `never-${++counter}.txt`), landingLock })
+  await until(() => handOffTickets(lock).length === 1, 'the holder\'s ticket')
+  writeFileSync(landingLock, '{"by":"chat","pi')
+  await pause(1000)
+  assert.equal(handOffTickets(lock).length, 1, 'a lock written half (a beat) is no reason to go')
+  writeFileSync(landingLock, JSON.stringify({ by: 'chat', branch: 'b1', pid: process.pid }))
+  await pause(500)
+  assert.equal(handOffTickets(lock).length, 1, 'still its landing\'s')
+  // The landing's PowerShell died and its pid came back for another process: a later landing took the lock.
+  writeFileSync(landingLock, JSON.stringify({ by: 'another chat', branch: 'b2', pid: process.pid + 1 }))
+  assert.equal((await held.done).code, 0)
+  assert.equal(handOffTickets(lock).length, 0)
+  assert.match(held.err, /\(the landing lock is not its landing's\)/)
+  const capped = holder(lock, Date.now(), { until: join(scratch, `never-${++counter}.txt`), maxMs: 1500 })
+  await until(() => handOffTickets(lock).length === 1, 'the capped holder\'s ticket')
+  assert.equal((await capped.done).code, 0)
+  assert.equal(handOffTickets(lock).length, 0)
+  assert.match(capped.err, /\(its cap of \d+ min\)/)
 })
