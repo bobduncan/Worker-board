@@ -63,8 +63,8 @@ import { dayOf, doneSteps, isDay, lastDays, recapText, stepsOfDay } from './src/
 import { makeProject } from './src/newProject.mjs'
 import { readHead } from './src/files.mjs'
 import { chatsByRole, oldModNeed } from './src/oldMods.mjs'
-import { cached, gitRunner, readBranches, readFolders } from './src/folders.mjs'
-import { checkGame, createGames, gameLauncher, pathKey } from './src/games.mjs'
+import { cached, gitRunner, readBranches } from './src/folders.mjs'
+import { checkGame, createGames, folderPlace, gameLauncher } from './src/games.mjs'
 import { gapsNow, keptSinceJump, readAfterSleep } from './src/afterSleep.mjs'
 import { parseHistory } from './src/history.mjs'
 import { hearingLog, sentAtOf } from './src/hearing.mjs'
@@ -1054,7 +1054,6 @@ async function main(args) {
     }),
     now: clock,
   })
-  let folders = async () => null
   // B110: the repositories whose branches say whether a step's work is merged: the game's, and the board's own.
   // B132: the game's repository only when the settings name one; `git -C ""` would read the board's own folder.
   const hasGame = config.gameRepo !== ''
@@ -2143,7 +2142,7 @@ async function main(args) {
   const sourceFacts = async accountNow => ({
     config: { ...config },
     // B1579: the git reads of the working folders and branches are made in the thread too (src/stateBuild.mjs `gitFacts`): 15 git
-    // starts each minute held the loop 3-7 s (a start blocks the loop on Windows). The loop's own `folders()` stays for its handler.
+    // starts each minute held the loop 3-7 s (a start blocks the loop on Windows). The game's start takes a folder's place from the state.
     git: { gameRepo: hasGame ? config.gameRepo : null, base: config.baseBranch, repos: branchRepos(), ms: FOLDERS_MS },
     account: accountNow,
     workDir: storeWork === null ? null : workFolder(config),
@@ -2206,7 +2205,6 @@ async function main(args) {
     demoSupervisor = madeUp
     demoMods = () => ({ installed: '0.16.0', chats: { Main: '0.16.0', Features: null, Advisor: null } })
   } else {
-    folders = hasGame ? cached(() => readFolders(config.gameRepo, gitRunner(), config.baseBranch), FOLDERS_MS) : async () => null
     readRaw = async (mark = marks.begin()) => {
       await mark.part('app', async () => {
         // B273: the app may move its folder while the board runs: the board follows it.
@@ -4614,7 +4612,8 @@ async function main(args) {
       return { ok: true, result: {} }
     }),
     game: async body => {
-      const checked = checkGame(body, await readState())
+      const gameState = await readState()
+      const checked = checkGame(body, gameState)
       if (!checked.ok) return checked
       if (isDemo) return { ok: false, status: 409, why: 'This is the demo: it starts no game.' }
       // B197: how the game starts is the project's to say.
@@ -4626,7 +4625,8 @@ async function main(args) {
       }
       try {
         // A folder keeps its port from one start to the next, so the game finds what it saved in the browser.
-        const place = ((await folders()) ?? []).findIndex(folder => pathKey(folder.path) === pathKey(checked.path))
+        // Chat 1's core review of B1579: from the state's own list of the folders (made in its thread), never git on the loop.
+        const place = folderPlace(gameState, checked.path)
         // B319: inside its project's range, which no other project's board uses.
         const url = await games.start({ path: checked.path, port: gamePortFor(config.gamePort, place) })
         readState.reset()

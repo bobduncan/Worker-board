@@ -70,7 +70,9 @@ export async function buildFrom(input, options, { readWork = async () => undefin
   const raw = input?.facts !== undefined && input?.facts !== null ? await rawOf(input.facts, readWork) : input
   hold()
   const state = build(raw, { ...options, taskTimes: withStepSizes(options?.taskTimes ?? [], raw.work?.items) })
-  return withLight(state)
+  // Chat 1's core review: the game's working folders in git's order, for the port a folder keeps (games.mjs `folderPlace`).
+  const folderPaths = Array.isArray(raw?.folders) ? raw.folders.map(folder => folder?.path).filter(path => typeof path === 'string') : null
+  return withLight(folderPaths !== null && state !== null && typeof state === 'object' ? { ...state, folderPaths } : state)
 }
 
 /** The state with its light backlog (`lightBacklog`: `{ sign, backlog }`, src/state.mjs `lightBacklogOf`), for /api/state. */
