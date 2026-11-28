@@ -1045,6 +1045,43 @@ export function checkpointLate(item, view) {
   // B1601 (X271: B1577's worker recorded its wait on chat 1 with work block, yet its lane read working, as a background poll
   // keeps a chat working, and the rule named it 4 times): a recorded wait on a chat (`Waits on`) within its limit is a wait on
   // purpose; past the limit the board's own Late on the person's list names it, and the quiet time counts from the limit's end.
+  /** B1601: a wait on a chat cleared in the step's History ("no longer waits on chat 1 (its go, since 2026-11-28 13:15)", also after a landing's "landed ...: "). */
+  const WAIT_CLEARED = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]{1,80}: (?:landed \S+ by .{1,80}? at \d\d:\d\d: )?no longer waits on (.+?)(?: \((.*), since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})\)| at its take)?$/
+
+  /**
+   * B1601 (X271): the step's wait on a chat (`Waits on`, waitsOn.mjs), as stale-checkpoint reads it: `{ standing: true }` while one stands
+   * within the limit (`waitOnMinutes` of the board's running time, as the person's Late counts it: the person's pauses and the board's
+   * off spells left out), else `{ standing: false, words, until }` for the newest wait that ended (`until` the limit's end or the clear,
+   * whichever came first), or null for none.
+   */
+  function chatWaitOf(item, view) {
+    const limit = (Number.isInteger(view.settings.waitOnMinutes) && view.settings.waitOnMinutes >= 1 ? view.settings.waitOnMinutes : WAIT_ON_MINUTES) * MIN
+    const running = at => view.now - afterPause(view, at) - boardOffMs(view, afterPause(view, at))
+    // The wall time at which a wait from `since` reached its limit of running time (the board's off spells and pauses stretch it).
+    const limitEnd = since => {
+      let low = since
+      let high = view.now
+      for (let i = 0; i < 32 && high - low > 1000; i += 1) {
+        const middle = Math.floor((low + high) / 2)
+        if (running(since) - running(middle) >= limit) high = middle
+        else low = middle
+      }
+      return high
+    }
+    const words = (who, what) => `waited on ${who}${what ? ` (${what})` : ''}`
+    const standing = waitsOnOf(item)
+    if (standing !== null) {
+      if (running(standing.since) < limit) return { standing: true }
+      return { standing: false, words: words(standing.who, standing.what), until: limitEnd(standing.since) }
+    }
+    const cleared = (item.sections?.get('History') ?? []).map(line => WAIT_CLEARED.exec(line)).filter(Boolean).at(-1)
+    if (cleared === undefined) return null
+    const at = sinceMs(cleared[1])
+    if (!Number.isFinite(at)) return null
+    const since = sinceMs(cleared[4])
+    const until = Number.isFinite(since) && since <= at && running(since) - running(at) >= limit ? limitEnd(since) : at
+    return { standing: false, words: words(cleared[2], cleared[3]), until }
+  }
   const chatWait = chatWaitOf(item, view)
   if (chatWait?.standing === true) return null
   // B1571: once its last blocker ended, the quiet time counts from then (its done or dropped Since while still named, or
@@ -1089,44 +1126,6 @@ function blockEndedAt(item, items) {
     .map(one => ({ id: valueOf(one, 'Id'), at: sinceMs(valueOf(one, 'Since')) }))
   const all = [...ended, unblockedOf(item) ?? null].filter(one => one !== null && Number.isFinite(one.at))
   return all.length === 0 ? null : all.reduce((last, one) => (one.at > last.at ? one : last))
-}
-
-/** B1601: a wait on a chat cleared in the step's History ("no longer waits on chat 1 (its go, since 2026-11-28 13:15)", also after a landing's "landed ...: "). */
-const WAIT_CLEARED = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]{1,80}: (?:landed \S+ by .{1,80}? at \d\d:\d\d: )?no longer waits on (.+?)(?: \((.*), since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})\)| at its take)?$/
-
-/**
- * B1601 (X271): the step's wait on a chat (`Waits on`, waitsOn.mjs), as stale-checkpoint reads it: `{ standing: true }` while one stands
- * within the limit (`waitOnMinutes` of the board's running time, as the person's Late counts it: the person's pauses and the board's
- * off spells left out), else `{ standing: false, words, until }` for the newest wait that ended (`until` the limit's end or the clear,
- * whichever came first), or null for none.
- */
-function chatWaitOf(item, view) {
-  const limit = (Number.isInteger(view.settings.waitOnMinutes) && view.settings.waitOnMinutes >= 1 ? view.settings.waitOnMinutes : WAIT_ON_MINUTES) * MIN
-  const running = at => view.now - afterPause(view, at) - boardOffMs(view, afterPause(view, at))
-  // The wall time at which a wait from `since` reached its limit of running time (the board's off spells and pauses stretch it).
-  const limitEnd = since => {
-    let low = since
-    let high = view.now
-    for (let i = 0; i < 32 && high - low > 1000; i += 1) {
-      const middle = Math.floor((low + high) / 2)
-      if (running(since) - running(middle) >= limit) high = middle
-      else low = middle
-    }
-    return high
-  }
-  const words = (who, what) => `waited on ${who}${what ? ` (${what})` : ''}`
-  const standing = waitsOnOf(item)
-  if (standing !== null) {
-    if (running(standing.since) < limit) return { standing: true }
-    return { standing: false, words: words(standing.who, standing.what), until: limitEnd(standing.since) }
-  }
-  const cleared = (item.sections?.get('History') ?? []).map(line => WAIT_CLEARED.exec(line)).filter(Boolean).at(-1)
-  if (cleared === undefined) return null
-  const at = sinceMs(cleared[1])
-  if (!Number.isFinite(at)) return null
-  const since = sinceMs(cleared[4])
-  const until = Number.isFinite(since) && since <= at && running(since) - running(at) >= limit ? limitEnd(since) : at
-  return { standing: false, words: words(cleared[2], cleared[3]), until }
 }
 
 /**

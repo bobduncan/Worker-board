@@ -10,6 +10,7 @@ import test from 'node:test'
 
 import { SUPERVISOR_DEFAULTS } from '../../src/config.mjs'
 import { healthSummary } from '../../src/supervisor/health.mjs'
+import { createSupervisor } from '../../src/supervisor/index.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
 import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
@@ -342,4 +343,20 @@ test('B1601: a cleared wait counts from its clear, or from its limit when it ran
   assert.match(long[0].evidence, new RegExp(`until ${clock(ago(310))}$`))
   assert.deepEqual(check(view(cleared(`server: landed 4ba4f404 by Lava Tactics - Worker 7 at ${clock(ago(100))}: no longer waits on chat 1 (its go to land, since ${stamp(ago(150))})`, 100))), [])
   assert.deepEqual(check(view(cleared('Picker: no longer waits on chat 1 at its take', 100))), [])
+})
+
+// The board's `waitOnMinutes` reaches the rules through the supervisor's settings (the loop and the health summary), so a wait on a chat
+// ends where the person's Late begins. B1577 in progress 170 min, no checkpoint, waiting on chat 1 for 160 min: with a 30 min limit it
+// ended 130 min ago (a stale checkpoint), with the default 90 min only 70 min ago (quiet).
+test('B1601: the supervisor hands the board\'s waitOnMinutes to the stale-checkpoint reading', async () => {
+  const health = settings => createSupervisor({
+    state: async () => ({ chats: [lane('Lead', { isMain: true }), lane('Picker')], chatPrefix: '' }),
+    items: async () => onChat({ 'Waits on': waitsOn('chat 1', 'its go to land', ago(160)) }),
+    outbox: () => [], refused: () => [], apply: async () => ({ ok: true }), wake: async () => null,
+    noted: { load: async () => ({ noted: [], seen: {} }), save: async () => {} },
+    memory: { load: async () => ({ repairs: [] }), save: async () => {} },
+    now: () => NOW, loops: { run: async (_name, fn) => fn(), failed: () => {} }, settings,
+  }).health()
+  assert.match(await health({ waitOnMinutes: 30 }), /- ! B1577 in progress/)
+  assert.match(await health({}), /- B1577 in progress/)
 })

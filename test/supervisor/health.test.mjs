@@ -502,23 +502,6 @@ test('the supervisor builds the summary from its ports: the board, the store, th
   assert.match(text, /- ! 10:40 work B14 to Digger: waiting for 20 min/)
 })
 
-// B1601 (X271): the board's `waitOnMinutes` reaches the rules through the supervisor's settings, so a wait on a chat ends where the
-// person's Late begins. B12 in progress 170 min, no checkpoint, waiting on chat 1 for 160 min: with a 30 min limit it ended 130 min ago
-// (a stale checkpoint), with the default 90 min only 70 min ago (quiet).
-test('B1601: the supervisor hands the board\'s waitOnMinutes to the stale-checkpoint reading', async () => {
-  const health = settings => createSupervisor({
-    state: async () => ({ chats: [lane('Lead', { isMain: true }), lane('Digger', { state: 'working' })], chatPrefix: '' }),
-    items: async () => items(step('B12', 'in progress', { Owner: 'Digger', Since: stamp(ago(170)), 'Waits on': `chat 1 · its go to land · ${stamp(ago(160))}` })),
-    outbox: () => [], refused: () => [], apply: async () => ({ ok: true }), wake: async () => null,
-    noted: { load: async () => ({ noted: [], seen: {} }), save: async () => {} },
-    memory: { load: async () => ({ repairs: [] }), save: async () => {} },
-    now: () => NOW, loops: { run: async (_name, fn) => fn(), failed: () => {} }, settings,
-  }).health()
-  assert.match(await health({ waitOnMinutes: 30 }), /- ! B12 in progress/)
-  assert.match(await health({}), /- B12 in progress/)
-  assert.doesNotMatch(await health({}), /- ! B12/)
-})
-
 // The supervisor's chat: the list of chats' "supervisor", shown by its own card, never a worker.
 const PROJECT = 'C:\\garden'
 const config = { ...parseConfig('{}', {}), project: PROJECT }
