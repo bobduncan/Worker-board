@@ -7999,7 +7999,8 @@ heard were awaited inside the answer. The person (2026-11-11): the held items on
   00:15 to 00:22): 70 pause-state calls, the slowest 1.9 s, its context at most 0.3 s (before: 7 of 429 over 5 s).
 - **turn-ended keeps its decision in the answer** (chat 1's review of the design note, 2026-11-11): the Workers mod reads the
   answer's `handover` (register.tsx: `setOnSequence(parseHandover(ended) !== null)`; the turn's context for the clear), so the hand-over
-  turn with its own rebuild stays inside the call (`decideFor`). Moving it waits for the mod's release.
+  turn stays inside the call (`decideFor`). Moving it waits for the mod's release. Since B1598 that decision reads no whole rebuild of
+  its own (below, "B1598").
 - **The main chat's pull line goes to the outbox after the answer** (`pull-after-answer`, `pullFor` with the state read anew then);
   the answer carries `pull: { text: '' }` as for a worker, and the main chat takes the line at its next take: after the queue and
   `pullFor`'s own rebuild (2 to 4.5 s) and the mod's 5 s tick, so 5 to 10 s later, where the mod used to take at once on a non-empty
@@ -8107,7 +8108,8 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
 - Pinned by `test/stateThread.test.mjs` (the same state as the loop's; the loop free while a build holds its thread 1.5 s, held by
   the same build in the loop; the fallback for a thread that throws, ends, cannot copy or hangs, said once), `test/stateThreadBoard
   .test.mjs` (the 19:50 and 19:55 cases through a copy of the board: while a build of 6 s runs, a note and a pause-state answer within
-  1 s, the turn end awaits its build, the trace shows the calls taken at once and the loop never held over 1 s),
+  1 s, the turn end awaits its build (since B1598 it is decided from the kept state and does not), the trace shows the calls taken
+  at once and the loop never held over 1 s),
   `test/appChatsCache.test.mjs` and `test/boardSlowCause.test.mjs` (the live calls of 19:50 to 19:55). Left for later steps (chat 1):
   fewer rebuilds, the decide without a whole rebuild (B1496), the O(n²) fix scans of a build.
 
@@ -8147,6 +8149,41 @@ copy back 33-66 ms (logs/b1579-parts-before.jsonl).
   Mutants: the raw copied in again, the light rows back on the loop, a lost reset. Not in it: fewer rebuilds (chat 1's C), the other
   jobs' own stalls. Known costs: the fallback's first build in the loop starts cold (its caches of the chat files and transcripts were
   the thread's), once per failure spell; the loop still reads the store itself for its own calls (and the pause), as before.
+
+**B1598 (X93, its fifth return; B1496's way, 2026-11-28): the hand-over is decided from the kept state.** At 17:23 on 11-28 eight
+workers ended their turns within 17 s and waited 5.7 to 20.7 s each, one after another, nearly all of it in the hand-over's decide
+(the loop's longest hold 0.5 s: B1535's thread kept it free); each decision reset the state and waited for 2 to 9 whole rebuilds, and
+each give it made (the work API's `advance`, which read anew after the decision's own write) waited for one more. Since 14:24 that day
+turn-ended was 16 of the 20 work calls over 5 s, the decide 78% of their time. The earlier fixes took the store reads (B741), the CPU
+(B917), pause-state and the clock (B1139), the build off the loop (B1535) and its loop part (B1579); none took the whole rebuild out of
+the decision.
+- **The decision** (server.mjs `decideFor`, src/work/keptDecide.mjs): from the kept state (`readState.last()`: the chats, their
+  roles and sessions, the prefix, the limits, the gaps), with what a write since changes read anew for the decision itself: the store
+  and the outbox (handoverBoard.mjs `handOver`, as before), the ready list made from those items (src/work/readyNow.mjs, the one place
+  the state's build makes it too: the inputs it keeps beside the store are `state.readyInputs`, the focus and backup goals, the product
+  plan's standards, the follow-up minutes, beyond-focus), the clear the worker owes (handover.mjs `owedOf`, one place with the state's
+  lane, from the fresh items and envelopes and the lane's `conversationAt`), the chats' reports as the board holds them now (its
+  in-memory record, only a report of the lane's own session and newer than the kept one: `reportNow`), the mod's version from the call
+  itself, and a worker whose turn just ended running. The pause stays the store's (`heldPause` of the fresh read).
+- **A whole read only where `keptDecideWhy` says so**: no kept state, older than `KEPT_STATE_MS`, the chat unknown to it (just added,
+  or cleared into a new session the kept state does not know), or a kept state without the ready list's inputs; a write since the kept
+  read is no reason. The call's trace says which (`decideWhy`). The hand-over's own moves of a kept decision (the give, the take-back,
+  the give-back, the go-on line) take the kept context too (`workAction`'s `kept`): their answer reads the store (the give's guard is
+  the store's ready check and its overlaps) and the chats' roles, as the decision did. One decision at a time per store stays
+  (`handoverTurn`, principle 5); the reset after a give stays, its rebuild outside the answer.
+- **Known and accepted**: the focus, the backup and the product plan's standards are as the kept read had them (at most 60 s old), as
+  are a peer's held and hand-over state (a step queued to it since is barred by the fresh store: `holdsForGive`).
+- **board-slow names it by code** (callTrace.mjs `slowCause`): the slowest action and its largest part (`slowestOf`), the most calls
+  in flight at once, the most rebuilds in one call, and the decisions that read the state anew with why (`decideWhysOf`), so the evidence
+  reads "slowest turn-ended: the hand-over's decide 96% of its 8 calls; 6 in flight at most; up to 9 state rebuilds in one call".
+- Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from
+  `buildState`: a step made ready since is given, one given to another chat since is not given twice, a report since owes its clear,
+  a peer whose turn began since is no free peer, a pause started since holds, the four reasons for a whole read),
+  `test/stateThreadBoard.test.mjs` (the 17:23 case through a copy of the board whose every build takes 6 s: eight turn ends within a
+  second each answered within 2 s, three ready steps given to three workers once each, every decision `kept`; the 19:50 turn end no
+  longer waits for a build) and `test/boardSlowCause.test.mjs` (the 17:23 lines). Mutants: the ready list, the owed clear, the
+  reports or the pause from the kept state; no whole read for an unknown chat; the gives reading anew; a whole read per decision;
+  slowCause without in flight.
 
 ## The boards survive a Claude app update (F10, 2026-11-14)
 

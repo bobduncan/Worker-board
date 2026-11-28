@@ -6,7 +6,8 @@
 //   arrived   the board's HTTP handler began on it (the event loop took the request)
 //   marks     ms after `arrived` at each named point: lock (the loop lock's check), body (read), known (a repeat looked up),
 //             begin (the handler's clock starts here: callStall), fresh (checkFresh), ctx (the call's context), action (the
-//             store's answer), decide and handout (turn-ended's hand-over), answered (the answer sent)
+//             store's answer), decide and handout (turn-ended's hand-over), answered (the answer sent); B1598: `decideWhy`, how
+//             the hand-over's decision read the state (kept, or why it read anew: keptDecide.mjs `keptDecideWhy`)
 //   with the action, the chat, the status, whether it was a repeat, the rebuilds that started during it, the calls in flight at
 //   its arrival, and from its send to its answer the jobs that ran and two probes: the event loop's delay and the file system's (a tiny `stat` timed
 //   every PROBE_MS, which waits in libuv's threadpool behind every other file read: a full threadpool keeps a call waiting while
