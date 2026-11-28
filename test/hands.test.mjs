@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { HAND_LINE, HANDS_FIRST_MS, handJobs, handResults, isForHandsYet, isHandWord, isWaitingSpawn, nextSpawn, nextWorker, notFoundIds, usableTasks, nextWorkerTitle, setOf, startTaskIds, workerNames, workerTaskIds } from '../src/hands.mjs'
+import { HAND_LINE, HANDS_FIRST_MS, handJobs, handResults, isForHandsYet, isHandWord, isWaitingSpawn, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, nextWorkerTitle, setOf, startTaskIds, workerNames, workerTaskIds } from '../src/hands.mjs'
 import { memoryStore } from '../src/store.mjs'
 import { POST_ROUTES } from '../server.mjs'
 
@@ -207,6 +207,17 @@ test('B1586 (chat 1 review 1): the real folder: both shared tasks on disk but no
   assert.deepEqual(notFoundIds('not found: lava-tactics-project-{start-worker-2, start-worker}', first.tasks), shared)
   assert.deepEqual(notFoundIds('Scheduled task "lava-tactics-project-start-worker" not found', first.tasks), [shared[1]])
   assert.deepEqual(notFoundIds('the app refused it', first.tasks), [])
+  // Chat 1's re-review 1: any other "not found" (a session, a lowercase paraphrase) is no proof the task is missing.
+  assert.deepEqual(notFoundIds('Session local_x not found', first.tasks), [])
+  assert.deepEqual(notFoundIds('task lava-tactics-project-start-worker not found', first.tasks), [])
+  // Chat 1's re-review 1: per account: what personal found missing is still sent on work, where it exists.
+  const all = rememberNotFound({}, 'personal', shared, times)
+  assert.deepEqual(all, { personal: Object.fromEntries(shared.map(id => [id, times[id]])) })
+  assert.deepEqual(usableTasks(stored, times, all.work ?? {}).filter(id => shared.includes(id)), shared)
+  assert.deepEqual(usableTasks(stored, times, all.personal).filter(id => shared.includes(id)), [])
+  assert.deepEqual(rememberNotFound(all, 'work', [`${folder}-worker-6`], times), { ...all, work: {} })
+  // Chat 1's re-review 2: above the board's limit the why says the limit, as the setup check makes no line for it.
+  assert.match(aboveLimitWhy(11, 10), /^Worker 11 is above the board's limit of 10 workers/)
   // Remembered with their times: the next press has no id, so the word is closed with the why.
   const notFound = Object.fromEntries(shared.map(id => [id, times[id]]))
   const next = nextSpawn(names, 'Game - ', folder, usableTasks(stored, times, notFound))
@@ -219,7 +230,12 @@ test('B1586: the server sends a spawn only with the stored ids and closes the wo
   const { readFile } = await import('node:fs/promises')
   const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
   assert.match(server, /nextSpawn\(names, prefix, routineFolderOf\(config\), usableTasks\(read\.tasks, read\.times, await notFoundNow\(\)\)\)/)
-  assert.match(server, /notFoundIds\(why\[id\], spawnTasks\.get\(id\)\)/)
+  assert.match(server, /notFoundIds\(why\[id\], sentAs\.tasks\)/)
+  // Chat 1's re-review: kept per account (the board's at hand-out), the times read up to the worker number sent.
+  assert.match(server, /spawnTasks\.set\(job\.id, \{ tasks: job\.spawn\.tasks, n: nextWorker\(names, prefix\)\.n, login: loginNow\(\) \}\)/)
+  assert.match(server, /codeReadNow\(true, sentAs\.n\)/)
+  assert.match(server, /notFoundTasks = rememberNotFound\(notFoundTasks, sentAs\.login, missing, times\)/)
+  assert.match(server, /account\?\.now\(\)\?\.board/)
   assert.match(server, /store\.close\(message\.id, 'dropped', spawn\.why, clock\(\)\)/)
   assert.match(server, /spawnFail = \{ at: clock\(\), why: spawn\.why, tasks: \[\] \}/)
 })

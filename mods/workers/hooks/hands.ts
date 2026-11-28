@@ -137,8 +137,10 @@ function spawnOf(raw: unknown): { title: string; tasks: string[] } | null {
  */
 export function spawnWhy(tried: { task: string; why: string }[]): string {
   if (tried.length === 0) return 'no stored start-worker task on this login'
-  const missing = tried.filter(one => /not found/i.test(one.why)).map(one => one.task)
-  const other = tried.filter(one => !/not found/i.test(one.why)).map(one => `${one.task}: ${one.why.slice(0, 60)}`)
+  // Chat 1's re-review 1: only the app's own words for that id count as missing on this login, never any "not found".
+  const isMissing = (one: { task: string; why: string }) => one.why.includes(`Scheduled task "${one.task}" not found`)
+  const missing = tried.filter(isMissing).map(one => one.task)
+  const other = tried.filter(one => !isMissing(one)).map(one => `${one.task}: ${one.why.slice(0, 60)}`)
   let head = ''
   if (missing.length > 0) {
     let common = missing.length > 1 ? missing.reduce((a, b) => { let n = 0; while (n < a.length && a[n] === b[n]) n += 1; return a.slice(0, n) }) : ''

@@ -242,7 +242,9 @@ test('the server keeps each chat\'s claim, shows the check in the state and allo
   // T5.2 P2: the routines and the allow rules are the CHATS' home's (chatHomeOf, routineFolderOf), the project's when chatHome is empty.
   assert.match(server, /const folder = routineFolderOf\(config\)/)
   assert.match(server, /readCodeJobs\(\{ project: resolve\(HERE, chatHomeOf\(config\)\), folder: routineFolderOf\(config\), maxWorkers: config\.maxWorkers, upTo: want \}\)/)
-  assert.match(server, /codeJobsView\(\{ claims: codeClaims, \.\.\.codeRead\.read, folder, maxWorkers: config\.maxWorkers, spawnFail, now: clock\(\), owner: typeof owner === 'string' && owner !== '' \}\)/)
+  // B1586 (chat 1's re-review 2): the setup check reads the tasks as a spawn does, minus those missing on this login.
+  assert.match(server, /const tasks = usableTasks\(read\.tasks, read\.times, await notFoundNow\(\)\)/)
+  assert.match(server, /codeJobsView\(\{ claims: codeClaims, \.\.\.read, tasks, folder, maxWorkers: config\.maxWorkers, spawnFail, now: clock\(\), owner: typeof owner === 'string' && owner !== '' \}\)/)
   assert.match(server, /taskWords\(\{ folder, prefix, board: HERE, slots: view\.missingRoutines, owner \}\)/)
   assert.match(server, /'\/api\/code-jobs': \{ kind: 'json', guard: 'lock' \}/)
   assert.match(server, /allowCodeJobs\(\{ project: resolve\(HERE, chatHomeOf\(config\)\), tools: view\?\.missing \?\? \[\] \}\)/)

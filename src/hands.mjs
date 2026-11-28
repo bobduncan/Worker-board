@@ -307,8 +307,8 @@ export function notFoundIds(why, tasks = []) {
   for (const group of text.matchAll(/not found: ([a-z0-9-]*)\{([^}]*)\}/g)) {
     for (const part of group[2].split(',')) found.add(`${group[1]}${part.trim()}`)
   }
-  for (const one of text.matchAll(/task "?([a-z0-9-]+)"? (?:was )?not found/gi)) found.add(one[1])
-  return tasks.filter(id => found.has(id))
+  // Chat 1's re-review 1: an older mod's why counts only as the app's exact words for that id, never any "not found".
+  return tasks.filter(id => found.has(id) || text.includes(`Scheduled task "${id}" not found`))
 }
 
 /**
@@ -317,6 +317,19 @@ export function notFoundIds(why, tasks = []) {
  * again on this login is tried again.
  */
 export const usableTasks = (stored = [], times = {}, notFound = {}) => stored.filter(id => !(id in notFound) || notFound[id] !== times[id])
+
+/**
+ * B1586 (chat 1's re-review 1): the memory with `missing` (ids a hand found missing) kept under the account `login` they were
+ * sent on, each with its file's time now (`times`; an id with no time is not kept): a new object, the other accounts untouched.
+ */
+export function rememberNotFound(all = {}, login, missing = [], times = {}) {
+  const own = { ...(all[login] ?? {}) }
+  for (const id of missing) if (Number.isFinite(times[id])) own[id] = times[id]
+  return { ...all, [login]: own }
+}
+
+/** B1586 (chat 1's re-review 2): why a new worker above the board's limit has no routine: the setup check makes none for it. */
+export const aboveLimitWhy = (n, max) => `Worker ${n} is above the board's limit of ${Number.isInteger(max) ? max : 5} workers (maxWorkers) and has no routine; raise the limit, then the setup check's line makes it`
 
 /** B1586: a worker's spawn word (no routine of its own: the Product owner's names one) waiting for a hand. */
 export const isWaitingSpawn = message => message?.command === 'spawn' && message.state === 'waiting' && (message.routine ?? null) === null

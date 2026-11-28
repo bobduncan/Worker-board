@@ -104,7 +104,9 @@ describe('the board\'s hands', () => {
     const why = spawnWhy(real.map(task => ({ task, why: `Scheduled task "${task}" not found` })))
     expect(why).toBe('not found: lava-tactics-project-{worker-11, worker-11-2, start-worker-2, start-worker}')
     expect(why.length <= 120).toBe(true)
-    expect(spawnWhy([{ task: 'p-worker-6', why: 'not found' }, { task: 'p-start-worker', why: 'refused by the app' }])).toBe('not found: {p-worker-6}; p-start-worker: refused by the app')
+    expect(spawnWhy([{ task: 'p-worker-6', why: 'Scheduled task "p-worker-6" not found.' }, { task: 'p-start-worker', why: 'refused by the app' }])).toBe('not found: {p-worker-6}; p-start-worker: refused by the app')
+    // Chat 1's re-review 1: only the app's own words for that id count as missing; any other "not found" is its own answer.
+    expect(spawnWhy([{ task: 'p-worker-6', why: 'Session not found' }])).toBe('p-worker-6: Session not found')
     expect(spawnWhy([])).toBe('no stored start-worker task on this login')
   })
 
