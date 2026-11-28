@@ -60,6 +60,7 @@ test('S9: the board\'s own list: every slow file is a test file here, every glob
   }
   assert.deepEqual(unmatched, [], 'a glob that matches nothing guards nothing')
   // the files over 60 s on a quiet PC (the quiet gates of 11-25; core review: the loaded one made ten fast files look slow)
+  // B1595: test/landScript.test.mjs left the list (its core runs in every go-live) and test/landScriptFull.test.mjs took its place.
   assert.equal(Object.keys(spec.files).length, 15)
   assert.equal(Object.keys(spec.files)[0], 'test/landScriptFull.test.mjs', 'longest first')
 })
