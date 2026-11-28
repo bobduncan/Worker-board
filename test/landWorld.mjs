@@ -27,12 +27,23 @@ export const skip = isWindows ? false : 'tools/land.ps1 runs in Windows PowerShe
 export const MIN = 60_000
 export const LONG = { timeout: 400_000, skip }
 
-export const freePort = () => new Promise(done => {
-  const server = createServer().listen(0, '127.0.0.1', () => {
-    const { port } = server.address()
-    server.close(() => done(port))
-  })
+// B1595: a port below the PC's dynamic range (49152 and up on Windows), never one handed out before in this test file. A port
+// listen(0) gives comes from the range every outgoing connection draws from: with several landings at once (git, the gates,
+// the boards' checks) one took a made-up board's port while it was free (before its start, or while a landing restarted it).
+const handedOut = new Set()
+const tryPort = port => new Promise(done => {
+  const server = createServer()
+  server.once('error', () => done(false))
+  server.listen(port, '127.0.0.1', () => server.close(() => done(true)))
 })
+export const freePort = async () => {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 28000)
+    if (handedOut.has(port)) continue
+    handedOut.add(port)
+    if (await tryPort(port)) return port
+  }
+}
 export const sleep = ms => new Promise(done => setTimeout(done, ms))
 export const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).trim()
 export const lines = text => text.replace(/\r/g, '').split('\n').filter(line => line !== '')
@@ -102,10 +113,15 @@ export async function makeWorld(t, { live = false } = {}) {
   world.config()
   /** Starts the made-up board of a folder as a board's process (its folder's server.mjs by full path) and waits until it answers. */
   world.board = async (dir, port, { args = [], nodeArgs = [] } = {}) => {
-    const child = spawn(process.execPath, [...nodeArgs, join(dir, 'server.mjs'), '--port', String(port), ...args], { cwd: dir, stdio: 'ignore', windowsHide: true })
+    // B1595: its error output is kept, so a board that ends at its start (a port taken meanwhile) says why.
+    const child = spawn(process.execPath, [...nodeArgs, join(dir, 'server.mjs'), '--port', String(port), ...args], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+    let errors = ''
+    child.stderr.on('data', chunk => { errors += chunk })
     world.started.push(child)
-    for (let tries = 0; tries < 100 && (await boardState(port)) === null; tries += 1) await sleep(100)
-    assert.notEqual(await boardState(port), null, `the made-up board on ${port} did not start`)
+    for (let tries = 0; tries < 100 && child.exitCode === null && (await boardState(port)) === null; tries += 1) await sleep(100)
+    const ended = child.exitCode === null ? '' : `; it ended with ${child.exitCode}: ${errors.trim().slice(-400)}`
+    assert.notEqual(await boardState(port), null, `the made-up board on ${port} did not start${ended}`)
+    child.stderr.unref?.()
     return child
   }
   /** Both made-up boards; the first (the main checkout's) gets `first`'s options, the second (the trial copy's) `second`'s. */

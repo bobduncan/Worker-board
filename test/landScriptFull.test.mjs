@@ -16,13 +16,13 @@ import { assertCleanedUp, boardState, freePort, git, lines, LONG, makeWorld, MIN
 import { runTree } from './runTree.mjs'
 
 /** B1595: how many real runs go at once (the clock cases count as one). */
-const CONCURRENCY = 6
+const CONCURRENCY = 3
 
 // B1595: the real runs go several at once (each in its own world: its folders, ports and heavy-run lock), CONCURRENCY at a time.
 // The cases that race a clock (the gate clock, the lock beat, a kill mid-gate, a board that drops, a slow push, a real debugger)
-// run one at a time among themselves, as one of those slots.
+// run one at a time among themselves, as one of those slots (concurrency 1 stated: a nested suite takes its parent's otherwise).
 describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
-  describe('the clock cases, one at a time', () => {
+  describe('the clock cases, one at a time', { concurrency: 1 }, () => {
     test('F14: the gate\'s clock starts once its run holds the one-at-a-time slot: a gate queued for 2.5 s passes under a 1.2 s clock; the run goes first-class', LONG, async t => {
       const world = await makeWorld(t)
       world.branch('feat')
