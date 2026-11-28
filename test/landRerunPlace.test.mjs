@@ -29,6 +29,9 @@ test('chat 1\'s follow-up (the hand-off gap): the gate holds the landing\'s plac
   assert.match(LAND, /^function Invoke-GateCommand\(.*\[switch\]\$HoldPlace\) \{$/m)
   assert.match(LAND, /if \(\$fresh -match 'one-at-a-time: \.\* runs now'\) \{\r?\n {8}\$clockFrom = \$now\r?\n {8}if \(\$HoldPlace\) \{ Start-HandOffPlace \(\$script:gateCameAt \+ 1\) \$WorkDir \}/, 'at the gate\'s "runs now", 1 ms after its launch')
   assert.match(LAND, /--hold-place \$At --watch \$PID --until/, 'the holder watches this script')
+  // Chat 1's review (the net): it lets go once the landing lock is not this script's, and at twice the gate clock.
+  assert.match(LAND, /--lock `"\$lockFile`" --max-ms \$capMs"$/m)
+  assert.match(LAND, /^ {2}\$capMs = \[long\]\(\$gateMinutes \* 2 \* 60000\)$/m)
   assert.match(LAND, /^ {6}Say "note: \$passedAlone"\r?\n {4}\}\r?\n(?: {4}#.*\r?\n)* {4}Stop-HandOffPlace$/m, 'let go once the reruns are over')
   assert.match(LAND, /^ {2}\} finally \{\r?\n(?: {4}#.*\r?\n)* {4}Stop-HandOffPlace$/m, 'and in the gate\'s finally, first')
   const calls = [...LAND.matchAll(/Invoke-GateCommand .*-HoldPlace/g)]

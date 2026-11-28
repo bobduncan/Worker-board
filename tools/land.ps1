@@ -791,7 +791,9 @@ function Start-HandOffPlace([long]$At, [string]$WorkDir) {
   Remove-Item -LiteralPath $script:handOffStop -ErrorAction SilentlyContinue
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $script:node
-  $psi.Arguments = "tools/one-at-a-time.mjs --hold-place $At --watch $PID --until `"$($script:handOffStop)`""
+  # Chat 1's review (the net): it also lets go once the landing lock no longer names this script, and at twice the gate clock.
+  $capMs = [long]($gateMinutes * 2 * 60000)
+  $psi.Arguments = "tools/one-at-a-time.mjs --hold-place $At --watch $PID --until `"$($script:handOffStop)`" --lock `"$lockFile`" --max-ms $capMs"
   $psi.WorkingDirectory = $WorkDir
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true

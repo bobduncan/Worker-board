@@ -9495,7 +9495,10 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
     labelled `landing (hand-off)`, right behind the reruns (they keep the gate's own moment) and before everything the gate was before.
     It never takes a slot; it beats its ticket and leaves it when land.ps1 writes the stop file (after the last rerun, and first in the
     gate's finally), when land.ps1 ends, or on a signal. A holder killed hard leaves a ticket of a dead process, which every reader
-    drops. The game's copy of the queue tool has no holder (no land.ps1 runs it).
+    drops. Chat 1's review (the net): it also leaves once the landing lock no longer names land.ps1's pid (gone, or another landing's:
+    a PowerShell that died without its tree and whose pid came back would keep a fresh first-class ticket for good; a lock half
+    written by a beat is no reason), and at twice the gate clock (`--lock`, `--max-ms`). The game's copy of the queue tool has no
+    holder (no land.ps1 runs it).
 
 ## F46: a build of the state walks the store once (2026-11-23, chat 4)
 

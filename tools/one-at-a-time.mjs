@@ -1024,10 +1024,28 @@ export const HAND_OFF_LABEL = 'landing (hand-off)'
  * gate's launch + 1 ms (`at`): a first-class ticket right behind the reruns (which keep the gate's own moment) and before every ticket
  * the gate was before. It never takes a slot. It beats its ticket, and leaves it (and resolves, with why) when the file `until` is
  * there (land.ps1 writes it after the last rerun and in its finally), when the process `watch` ended, or on a signal.
+ * Chat 1's review (the net): also once the landing lock `lock` no longer names `watch` (gone, or another landing's: a PowerShell that
+ * died without its tree and whose pid came back would otherwise keep a fresh first-class ticket for good, and the next gate behind
+ * it), and at `maxMs` after it began. A lock that cannot be read for a moment (a beat being written) counts as still ours.
  */
-export function holdPlace({ at, watch = null, until = null, label = HAND_OFF_LABEL, cwd = process.cwd(), env = process.env, lookMs = 250, beatMs = BEAT_MS, runs = pidRuns, signals = process, say = (line) => process.stderr.write(`${line}\n`) }) {
+/** Whether the landing lock `file` names `pid`: false when it is gone or names another; null when it cannot be read just now. */
+export function lockNames(file, pid) {
+  let text
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (error) {
+    return error?.code === 'ENOENT' ? false : null
+  }
+  try {
+    return Number(JSON.parse(text)?.pid) === pid
+  } catch {
+    return null
+  }
+}
+export function holdPlace({ at, watch = null, until = null, lock = null, maxMs = null, label = HAND_OFF_LABEL, cwd = process.cwd(), env = process.env, lookMs = 250, beatMs = BEAT_MS, runs = pidRuns, signals = process, say = (line) => process.stderr.write(`${line}\n`) }) {
   const ticket = ticketIn(`${lockPath(env)}.queue`, at, { label, cwd, first: true })
   say(`one-at-a-time: ${label} holds the landing's place in the queue (${ticket.name})`)
+  const began = Date.now()
   return new Promise((resolve) => {
     let beatAt = Date.now()
     let ended = false
@@ -1047,6 +1065,8 @@ export function holdPlace({ at, watch = null, until = null, label = HAND_OFF_LAB
     const look = setInterval(() => {
       if (until !== null && existsSync(until)) return end('the landing let go')
       if (watch !== null && !runs(watch)) return end('the landing ended')
+      if (lock !== null && watch !== null && lockNames(lock, watch) === false) return end('the landing lock is not its landing\'s')
+      if (maxMs !== null && Date.now() - began >= maxMs) return end(`its cap of ${Math.round(maxMs / 60_000)} min`)
       if (Date.now() - beatAt >= beatMs) {
         ticket.beat()
         beatAt = Date.now()
@@ -1058,16 +1078,17 @@ export function holdPlace({ at, watch = null, until = null, label = HAND_OFF_LAB
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === '--hold-place') {
-  // node tools/one-at-a-time.mjs --hold-place <ms> [--watch <pid>] [--until <file>]   (land.ps1's hand-off place)
+  // node tools/one-at-a-time.mjs --hold-place <ms> [--watch <pid>] [--until <file>] [--lock <landing lock>] [--max-ms <ms>]   (land.ps1's)
   const argv = process.argv.slice(2)
   const after = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined)
   const at = Number(after('--hold-place'))
   const watch = Number(after('--watch'))
   if (!Number.isInteger(at) || at <= 0) {
-    process.stderr.write('Usage: node tools/one-at-a-time.mjs --hold-place <ms> [--watch <pid>] [--until <file>]\n')
+    process.stderr.write('Usage: node tools/one-at-a-time.mjs --hold-place <ms> [--watch <pid>] [--until <file>] [--lock <file>] [--max-ms <ms>]\n')
     process.exit(2)
   }
-  holdPlace({ at, watch: Number.isInteger(watch) && watch > 0 ? watch : null, until: after('--until') ?? null }).then(() => process.exit(0))
+  const maxMs = Number(after('--max-ms'))
+  holdPlace({ at, watch: Number.isInteger(watch) && watch > 0 ? watch : null, until: after('--until') ?? null, lock: after('--lock') || null, maxMs: Number.isFinite(maxMs) && maxMs > 0 ? maxMs : null }).then(() => process.exit(0))
 } else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [label, dashes, ...command] = process.argv.slice(2)
   if (!label || dashes !== '--' || command.length === 0) {

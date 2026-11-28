@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale } from '../tools/one-at-a-time.mjs'
+import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-run-test-'))
@@ -1023,8 +1023,9 @@ test('P4 follow-up: the command does not see HEAVY_RUN_CAME_AT (a rerun\'s tests
 })
 
 /** The hand-off holder as land.ps1 starts it (`--hold-place <ms> --watch <pid> --until <file>`); `done` resolves when it ends. */
-function holder(lock, at, { watch = process.pid, until } = {}) {
-  const child = spawn(process.execPath, [HELPER, '--hold-place', String(at), '--watch', String(watch), '--until', until], { env: envFor(lock, {}), stdio: ['ignore', 'pipe', 'pipe'] })
+function holder(lock, at, { watch = process.pid, until, landingLock = null, maxMs = null } = {}) {
+  const extra = [...(landingLock ? ['--lock', landingLock] : []), ...(maxMs ? ['--max-ms', String(maxMs)] : [])]
+  const child = spawn(process.execPath, [HELPER, '--hold-place', String(at), '--watch', String(watch), '--until', until, ...extra], { env: envFor(lock, {}), stdio: ['ignore', 'pipe', 'pipe'] })
   running.add(child)
   const run = { child, err: '' }
   child.stderr.on('data', (data) => (run.err += data))
@@ -1088,4 +1089,38 @@ test('chat 1\'s follow-up, the real case of the gap: with the holder at the gate
   assert.equal((await held.done).code, 0)
   assert.equal((await check.done).code, 0, check.err)
   assert.deepEqual(readFileSync(order, 'utf8').trim().split('\n'), ['rerun', 'check'])
+})
+
+test('chat 1\'s review of the holder (the net): lockNames reads the landing lock: its pid, another, gone, or unreadable for a moment', () => {
+  const file = join(scratch, `landing-${++counter}.lock`)
+  assert.equal(lockNames(file, 42), false, 'no lock: not its landing\'s')
+  writeFileSync(file, JSON.stringify({ by: 'chat', branch: 'b1', pid: 42 }))
+  assert.equal(lockNames(file, 42), true)
+  assert.equal(lockNames(file, 43), false, 'another landing\'s')
+  writeFileSync(file, '{"by":"chat","pi')
+  assert.equal(lockNames(file, 42), null, 'half written: not judged')
+})
+
+test('chat 1\'s review of the holder (the net), real: it stays while the landing lock names the pid it watches (and while the lock is half written), leaves once the lock names another, and leaves at its cap', async () => {
+  const lock = newLock()
+  const landingLock = join(scratch, `landing-${++counter}.lock`)
+  writeFileSync(landingLock, JSON.stringify({ by: 'chat', branch: 'b1', pid: process.pid }))
+  const held = holder(lock, Date.now(), { until: join(scratch, `never-${++counter}.txt`), landingLock })
+  await until(() => handOffTickets(lock).length === 1, 'the holder\'s ticket')
+  writeFileSync(landingLock, '{"by":"chat","pi')
+  await pause(1000)
+  assert.equal(handOffTickets(lock).length, 1, 'a lock written half (a beat) is no reason to go')
+  writeFileSync(landingLock, JSON.stringify({ by: 'chat', branch: 'b1', pid: process.pid }))
+  await pause(500)
+  assert.equal(handOffTickets(lock).length, 1, 'still its landing\'s')
+  // The landing's PowerShell died and its pid came back for another process: a later landing took the lock.
+  writeFileSync(landingLock, JSON.stringify({ by: 'another chat', branch: 'b2', pid: process.pid + 1 }))
+  assert.equal((await held.done).code, 0)
+  assert.equal(handOffTickets(lock).length, 0)
+  assert.match(held.err, /\(the landing lock is not its landing's\)/)
+  const capped = holder(lock, Date.now(), { until: join(scratch, `never-${++counter}.txt`), maxMs: 1500 })
+  await until(() => handOffTickets(lock).length === 1, 'the capped holder\'s ticket')
+  assert.equal((await capped.done).code, 0)
+  assert.equal(handOffTickets(lock).length, 0)
+  assert.match(capped.err, /\(its cap of \d+ min\)/)
 })
