@@ -14,7 +14,7 @@ import { healthSummary } from '../../src/supervisor/health.mjs'
 import { memoryOf, queueSeenAfter } from '../../src/supervisor/loop.mjs'
 import { WATCH_RULES, checkpointLate, testQueueOf, testQueueWords } from '../../src/supervisor/rules/watch.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
-import { asLandingRun, folderKey, isFolderOf, readTestQueue } from '../../src/testQueue.mjs'
+import { asLandingRun, folderKey, isFolderOf, isRunOf, isSeenKeyOf, readTestQueue } from '../../src/testQueue.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import * as tool from '../../tools/one-at-a-time.mjs'
 
@@ -270,7 +270,8 @@ test('F56: a waiting land-gate ticket while the lock names b1442-sandbox: no cas
   }
   // the memory of the last pass keys the branch, as it keys a folder: the ticket gone at 12:40 is no case until 120 min after that pass
   const seen = queueSeenAfter(new Map(), [gateTicket()], at(12, 28))
-  assert.deepEqual([...seen.keys()], ['b1442-sandbox'])
+  // B1593: beside its label's key ('label:test', which names no step)
+  assert.deepEqual([...seen.keys()], ['b1442-sandbox', 'label:test'])
   assert.deepEqual(check(view(at(12, 40), { queue: [], seen, store: items(landingStep()) })), [])
 })
 
@@ -278,4 +279,38 @@ test('F56: the server reads the queue with the landing lock beside it', async ()
   const { readFile } = await import('node:fs/promises')
   const server = await readFile(new URL('../../server.mjs', import.meta.url), 'utf8')
   assert.match(server, /testQueue: async \(\) => readTestQueue\(\{ tool: await import\('\.\/tools\/one-at-a-time\.mjs'\), now: clock\(\), landing: lockHolder\(join\(HERE, 'data', 'landing\.lock'\), clock\(\)\) \}\)/)
+})
+
+// B1593 (the fix of X268: B1582 of Worker 8, checkpoint 12:10, sat 2 h without one while its three runs waited 38-48 min each in the
+// queue; they were started from the project folder, labelled b1582-startBoard, b1582-mutant1, b1582-mutant2, so no folder named the
+// step and stale-checkpoint opened at 14:11). A run counts as the step's by its folder OR its label.
+const x268 = () => item({
+  Id: 'B1582', Kind: 'step', Title: 'Fix the board start under load', State: 'in progress', Since: stamp(at(11, 59)), Owner: 'Picker',
+  Checkpoint: `none · read the alone log, then the mutants · ${stamp(at(12, 10))}:00`,
+})
+const PROJECT = 'C:\\Work\\project'
+
+test('X268: a ticket from the project folder labelled b1582-mutant2 excuses B1582 at 14:11; one labelled b15820-x, or with no step in its label, does not', () => {
+  const store = items(x268())
+  assert.deepEqual(check(view(at(14, 11), { store })).map(one => one.subject), ['B1582'], 'as it was: no queue, a case')
+  const board = view(at(14, 11), { store, queue: [ticket(PROJECT, at(13, 32), { label: 'b1582-mutant2' })] })
+  assert.deepEqual(check(board), [])
+  assert.equal(testQueueOf(x268(), board).run.label, 'b1582-mutant2')
+  for (const label of ['b15820-mutant2', 'test', '']) {
+    const other = view(at(14, 11), { store, queue: [ticket(PROJECT, at(13, 32), { label })] })
+    assert.deepEqual(check(other).map(one => one.subject), ['B1582'], label)
+  }
+  assert.equal(isRunOf({ cwd: PROJECT, label: 'B1582-startBoard' }, ['B1582']), true, 'either case')
+  assert.equal(isRunOf({ cwd: PROJECT, label: 'b158-x' }, ['B1582']), false)
+})
+
+test('X268: the memory keeps the label too, so the quiet time counts from the last pass that saw the labelled run', () => {
+  const seen = queueSeenAfter(new Map(), [ticket(PROJECT, at(13, 32), { label: 'b1582-mutant2' })], at(14, 20))
+  assert.deepEqual([...seen.keys()].sort(), ['c:/work/project', 'label:b1582-mutant2'])
+  assert.equal(isSeenKeyOf('label:b1582-mutant2', ['B1582']), true)
+  assert.equal(isSeenKeyOf('label:b15820-mutant2', ['B1582']), false)
+  assert.equal(isSeenKeyOf('c:/work/project', ['B1582']), false, 'the project folder names no step')
+  const store = items(x268())
+  assert.deepEqual(check(view(at(14, 25), { store, seen })), [], 'run gone at 14:20: quiet since then')
+  assert.deepEqual(check(view(at(16, 21), { store, seen })).map(one => one.subject), ['B1582'], '121 min after the last pass: a case')
 })

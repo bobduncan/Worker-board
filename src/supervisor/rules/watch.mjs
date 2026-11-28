@@ -37,7 +37,7 @@ import { isSleep, stallWords } from '../../stallWords.mjs'
 import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
 import { isRethinkHold, rethinkWords } from '../../work/rethink.mjs'
-import { isFolderOf } from '../../testQueue.mjs'
+import { isRunOf, isSeenKeyOf } from '../../testQueue.mjs'
 import { focusGoalsOf } from '../../stepStatus.mjs'
 
 const MIN = 60_000
@@ -1013,8 +1013,8 @@ const lasting = ms => (ms < HOUR ? `${minutes(ms)} min` : `${Math.floor(ms / HOU
  * pauses, a limit is full, or its worker does not work now (paused for the limit, stopped, asleep). B1302 (X211): also null while
  * a run of the step's folder waits or runs in the PC's test queue (`testQueueOf`), and the quiet time counts from the last pass
  * that saw such a run (`queueSeen` in the late record: when, after the checkpoint). `{ kind, step,
- * checkpoint, quiet }`: `step` how long it has been in progress, `quiet` how long since its last checkpoint (or since
- * the stretch began, without one).
+ * checkpoint, quiet, since }`: `step` how long it has been in progress, `quiet` how long since its last checkpoint (or since
+ * the stretch began, without one), `since` (B1593) when the case began: that checkpoint's time, or the stretch's start without one.
  */
 export function checkpointLate(item, view) {
   // Stop and rethink: the person stopped the topic; its worker saves and hands the step back, a quiet checkpoint is no fault.
@@ -1033,7 +1033,7 @@ export function checkpointLate(item, view) {
   const from = Math.max(written ?? began, excused.seenAt ?? 0)
   const quiet = counted(from)
   // B1175 (X196): `stopped` is the time its lane stood stopped since the checkpoint (the quiet time already leaves it out).
-  const late = { step: view.now - began, checkpoint, quiet, stopped: standingStillMs(view, owner.name, afterPause(view, from)), queueSeen: excused.seenAt !== null && excused.seenAt > (written ?? began) ? excused.seenAt : null }
+  const late = { step: view.now - began, since: written ?? began, checkpoint, quiet, stopped: standingStillMs(view, owner.name, afterPause(view, from)), queueSeen: excused.seenAt !== null && excused.seenAt > (written ?? began) ? excused.seenAt : null }
   return counted(began) > view.settings.checkpointMinutes * MIN && quiet > view.settings.checkpointMinutes * MIN ? { kind: 'old', ...late } : null
 }
 
@@ -1072,8 +1072,9 @@ export function queueExcuseOf(item, view) {
 /**
  * B1302 (X211): a step's place in the PC's test queue (tools/one-at-a-time.mjs, src/testQueue.mjs), from `view.testQueue`
  * (`{ runs, seen }`; none without a look): `run` its run that waits or runs there now (the oldest, or null), the folder being
- * the step's own or its Quality Assurance task's checked step's (`-b<id>`, `isFolderOf`: another step's folder is not it),
- * and `seenAt` the last pass that saw such a run (the supervisor's memory per folder; null never).
+ * the step's own or its Quality Assurance task's checked step's (`-b<id>`, `isFolderOf`: another step's folder is not it) or, B1593
+ * (X268: runs started from the project folder), its label naming the step (`isRunOf`: b1582-mutant2 is B1582's, b15820 not),
+ * and `seenAt` the last pass that saw such a run (the supervisor's memory per folder and per label; null never).
  */
 export function testQueueOf(item, view) {
   const ids = [idOf(item), valueOf(item, 'Checks')]
@@ -1081,8 +1082,8 @@ export function testQueueOf(item, view) {
   if (queue === undefined || queue === null) return { run: null, seenAt: null }
   // S3, review: a run that goes, then one that waits its turn, before one that waits for an idle PC; the oldest of each.
   const rank = one => (one.state === 'running' ? 0 : one.idle === true ? 2 : 1)
-  const run = (queue.runs ?? []).filter(one => isFolderOf(one.cwd, ids)).sort((a, b) => rank(a) - rank(b) || a.since - b.since)[0] ?? null
-  const seen = [...(queue.seen ?? new Map())].filter(([key, at]) => Number.isFinite(at) && isFolderOf(key, ids)).map(([, at]) => at)
+  const run = (queue.runs ?? []).filter(one => isRunOf(one, ids)).sort((a, b) => rank(a) - rank(b) || a.since - b.since)[0] ?? null
+  const seen = [...(queue.seen ?? new Map())].filter(([key, at]) => Number.isFinite(at) && isSeenKeyOf(key, ids)).map(([, at]) => at)
   return { run, seenAt: seen.length === 0 ? null : Math.max(...seen) }
 }
 
@@ -1124,7 +1125,9 @@ function staleCheckpoint(view) {
     found.push({
       // Signals change 6 (Addendum 2; X75 'stale-checkpoint B670 none', X84): the key is the rule and the step only: a newer
       // stale checkpoint of the same step is the same case, which must not read as gone and open again.
-      rule: 'stale-checkpoint', key: `stale-checkpoint ${id}`, subject: id, text,
+      // B1593 (X268: closed at 14:15 as no fault, back at 14:17): its case began at the checkpoint it stands on (or its stretch's
+      // start without one), so a close holds while that checkpoint stands (the old case, 2 h); a newer one gone quiet is a new case.
+      rule: 'stale-checkpoint', key: `stale-checkpoint ${id}`, subject: id, text, since: late.since,
       evidence: `in progress since ${clockOf(sinceMs(valueOf(item, 'Since')))}; ${checkpoint === null ? 'no checkpoint in its record'
         : `checkpoint ${checkpoint.commit ?? 'none'} · ${checkpoint.next} at ${Number.isFinite(checkpoint.at) ? clockOf(checkpoint.at) : 'a time not known'}`}; worked ${lasting(late.quiet)} since then, stopped ${lasting(late.stopped)} meanwhile${late.queueSeen === null ? '' : `; its test run left the test queue at ${clockOf(late.queueSeen)}`}`,
     })

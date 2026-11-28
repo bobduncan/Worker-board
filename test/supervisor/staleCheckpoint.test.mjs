@@ -220,3 +220,12 @@ test('B1175: the quiet time counts only the time the lane worked: a stop of 2 h 
     assert.deepEqual(check(view(store(), { today: stopped })), [], state)
   }
 })
+
+// B1593 (X268: closed at 14:15 as no fault, back at 14:17, as the finding carried no since): the finding's since is the checkpoint it
+// stands on, or the stretch's start without one, so a close holds while that checkpoint stands (the incident API's old case).
+test('X268: the finding names when its case began: the checkpoint\'s time, or the step\'s Since without one', () => {
+  assert.equal(check(view(X24()))[0].since, at(19, 7))
+  assert.equal(check(view(items(step('B522', 'in progress'))))[0].since, at(18, 50))
+  const newer = check(view(items(step('B522', 'in progress', { Checkpoint: checkpoint('77aa001', 'report B522', at(19, 20)) }))))
+  assert.equal(newer[0].since, at(19, 20))
+})

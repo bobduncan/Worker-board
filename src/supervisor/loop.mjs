@@ -14,7 +14,7 @@ import { BUSY } from '../write.mjs'
 import { browserMemory, watchBrowsers } from './browsers.mjs'
 import { CHECKS, REPAIR_RULES } from './rules/repair.mjs'
 import { buildView } from './view.mjs'
-import { folderKey } from '../testQueue.mjs'
+import { seenKeysOf } from '../testQueue.mjs'
 
 const MIN = 60_000
 
@@ -626,9 +626,10 @@ export async function lookTestQueue(ports) {
   }
 }
 
-/** B1302: the memory of when each folder was last seen in the test queue, this pass's runs added (their folder key → `now`), the old ones past TEST_QUEUE_KEPT_MS gone. PURE. */
+/** B1302: the memory of when each folder (B1593: and each label) was last seen in the test queue, this pass's runs added (their keys → `now`), the old ones past TEST_QUEUE_KEPT_MS gone. PURE. */
 export function queueSeenAfter(before, runs, now) {
   const next = new Map([...(before ?? new Map())].filter(([, at]) => now - at < TEST_QUEUE_KEPT_MS))
-  for (const run of runs) next.set(folderKey(run.cwd), now)
+  // B1593 (X268): per label too, so a run started from the project folder is still remembered as its step's.
+  for (const run of runs) for (const key of seenKeysOf(run)) next.set(key, now)
   return next
 }
