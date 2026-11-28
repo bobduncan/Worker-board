@@ -955,3 +955,69 @@ test('S3 review: a first-class run with an idle label waits in the queue as firs
   assert.deepEqual([one.code, two.code], [0, 0])
   assert.ok(Number(two.out) <= Number(one.out), 'the first-class run went before the check that came earlier')
 })
+
+test('P4 follow-up (B1579, 2026-11-28): a landing\'s rerun that keeps its gate\'s place (the gate launched 14:33:38) goes before every run that waited behind the gate; by its own arrival (15:03:28) it went after five', () => {
+  const name = (hms, pid) => `${String(Date.parse(`2026-11-28T${hms}Z`)).padStart(15, '0')}-${String(pid).padStart(8, '0')}.json`
+  // The queue folder of 15:26Z: the big suite (an old copy's run, at 14:04:19), then check, b1568-main2, b1577-a1, b1595, b1577-mutant.
+  const waiting = [['14:04:19.696', 45324], ['14:07:38.143', 42224], ['14:08:32.971', 92104], ['14:09:15.181', 44784], ['14:26:23.053', 86956], ['14:36:30.497', 95680]]
+    .map(([hms, pid]) => ({ name: name(hms, pid), first: false, fair: true, settles: false }))
+  const rerun = (hms) => ({ name: name(hms, 40472), first: true, fair: true, settles: false })
+  const kept = rerun('14:33:38.423')
+  assert.equal(queueOrder([...waiting, kept])[0].name, kept.name, 'at its gate\'s place: first')
+  assert.equal(aheadOf(queueOrder([...waiting, kept]), kept.name, true), 0)
+  const own = rerun('15:03:28.462')
+  assert.equal(aheadOf(queueOrder([...waiting, own]), own.name, true), 5, 'by its own arrival the five that came 14:04-14:26 go first (the live case)')
+})
+
+test('P4 follow-up, the real case: a rerun that keeps its gate\'s place (HEAVY_RUN_CAME_AT 20 min ago) goes before an ordinary run that came 45 min ago, once the gate lets go', async () => {
+  const lock = newLock()
+  const order = join(scratch, `order-${++counter}.txt`)
+  const free = join(scratch, `free-${++counter}.txt`)
+  const note = (name) => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n')`)
+  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1' })
+  await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
+  const check = start(lock, 'check', note('check'), { HEAVY_RUN_CAME_AT: String(Date.now() - 45 * 60_000) })
+  const rerun = start(lock, 'rerun', note('rerun'), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(Date.now() - 20 * 60_000) })
+  await until(() => /waiting for test/.test(check.err) && /waiting for test/.test(rerun.err), 'both waiting behind the gate')
+  writeFileSync(free, '')
+  const ends = await Promise.all([gate.done, check.done, rerun.done])
+  assert.deepEqual(ends.map((one) => one.code), [0, 0, 0], ends.map((one) => one.err).join('\n'))
+  assert.deepEqual(readFileSync(order, 'utf8').trim().split('\n'), ['rerun', 'check'], 'the rerun at its gate\'s place, then the run that came 45 min ago')
+})
+
+test('P4 follow-up, the real case against a run that really waits since 45 min (an old copy\'s ticket): the rerun at its gate\'s place takes the slot; at its own arrival it would wait behind that ticket', async () => {
+  const lock = newLock()
+  const order = join(scratch, `order-${++counter}.txt`)
+  const free = join(scratch, `free-${++counter}.txt`)
+  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1' })
+  await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
+  // The run that waits since 45 minutes: a ticket of a live process (this test's) that never takes the slot itself.
+  const queue = `${lock}.queue`
+  mkdirSync(queue, { recursive: true })
+  const came = Date.now() - 45 * 60_000
+  const waiting = join(queue, `${String(came).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`)
+  writeFileSync(waiting, JSON.stringify({ pid: process.pid, label: 'check', cwd: scratch, startedAt: new Date(came).toISOString(), order: ORDER_MARK, beat: new Date().toISOString() }))
+  try {
+    const keptAt = Date.now() - 20 * 60_000
+    const rerun = start(lock, 'rerun', node(`require('fs').writeFileSync(${JSON.stringify(order)}, 'rerun')`), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(keptAt) })
+    await until(() => /waiting for test/.test(rerun.err), 'the rerun waiting behind its gate')
+    // Chat 1's review: its ticket says when it came (the gate's place), with a beat of now, so no look takes it for stale.
+    const kept = readdirSync(queue).map((one) => JSON.parse(readFileSync(join(queue, one), 'utf8'))).find((one) => one.label === 'rerun')
+    assert.equal(kept.startedAt, new Date(keptAt).toISOString())
+    assert.ok(Date.now() - Date.parse(kept.beat) < 60_000, `a fresh beat: ${kept.beat}`)
+    writeFileSync(free, '')
+    assert.equal((await gate.done).code, 0)
+    // At its own arrival it ranks 30 min back, behind the ticket of 45 min: it would wait for good (a mutant: this bound fails).
+    await until(() => existsSync(order), 'the rerun ran before the run that waits since 45 min', 10_000)
+    assert.equal((await rerun.done).code, 0, rerun.err)
+    assert.equal(readFileSync(order, 'utf8'), 'rerun')
+  } finally {
+    rmSync(waiting, { force: true })
+  }
+})
+
+test('P4 follow-up: the command does not see HEAVY_RUN_CAME_AT (a rerun\'s tests queue their own runs as they come)', async () => {
+  const result = await start(newLock(), 'rerun', node('console.log(String(process.env.HEAVY_RUN_CAME_AT))'), { HEAVY_RUN_CAME_AT: String(Date.now() - 60_000) }).done
+  assert.equal(result.code, 0, result.err)
+  assert.equal(result.out.trim(), 'undefined')
+})

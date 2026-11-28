@@ -774,7 +774,11 @@ function Stop-GateTree([System.Diagnostics.Process]$Root) {
 # queues ("waiting for ..." lines; a command that never queues counts from its launch, judged after a short grace); the wait for the
 # slot has its own bound ($gateQueueMinutes). Past either, the whole tree is killed BEFORE the log line that names what was stopped,
 # which the gate's verdict reads (src/landing.mjs gatePassed).
-function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output) {
+# P4 follow-up (B1579, 2026-11-28): $CameAt (ms since 1970) is the place in the queue a run keeps: a rerun alone gives the moment its
+# gate was launched (HEAVY_RUN_CAME_AT), so whatever waited behind the gate waits behind its reruns too, in every copy of the queue
+# code (the place is in the ticket's name). B1579's rerun came 30 minutes after the gate and ranked behind five runs that came
+# 14:04-14:26: the big suite took the slot for its whole run while the landing held its lock.
+function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0) {
   $line = "/s /c `"$Command >> `"$Output`" 2>&1`""
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'cmd.exe'
@@ -785,6 +789,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output)
   $psi.RedirectStandardInput = $true
   $psi.EnvironmentVariables['NO_COLOR'] = '1'
   $psi.EnvironmentVariables['HEAVY_RUN_FIRST'] = '1'
+  if ($CameAt -gt 0) { $psi.EnvironmentVariables['HEAVY_RUN_CAME_AT'] = [string]$CameAt }
   if ($psi.EnvironmentVariables.ContainsKey('FORCE_COLOR')) { $psi.EnvironmentVariables.Remove('FORCE_COLOR') }
   $process = [System.Diagnostics.Process]::Start($psi)
   $process.StandardInput.Close()
@@ -896,6 +901,7 @@ function Invoke-Gate {
     }
     # The board's own tests.
     [System.IO.File]::AppendAllText($script:gateLog, "gate: $gateBoardCommand`r`n")
+    $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $code = Invoke-GateCommand $gateBoardCommand $temp $script:gateLog
     # P4 (keep the tests fast): the branch's new or changed test files over 5 s, from the light check's line. A report, not a gate:
     # the landing goes on; the step's report gives one line of reason for each.
@@ -925,7 +931,7 @@ function Invoke-Gate {
       foreach ($file in $files) {
         $aloneLog = "$($script:gateLog).alone"
         [System.IO.File]::AppendAllText($script:gateLog, "`r`n===== rerun alone: $file =====`r`n")
-        $aloneCode = Invoke-GateCommand ($gateFileCommand.Replace('{file}', $file)) $temp $aloneLog
+        $aloneCode = Invoke-GateCommand ($gateFileCommand.Replace('{file}', $file)) $temp $aloneLog $script:gateCameAt
         if (Test-Path -LiteralPath $aloneLog) { Add-FileBytes $script:gateLog $aloneLog }
         $alone = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $aloneLog, '--exit', "$aloneCode")
         $aloneAt = Get-RunPriority $aloneLog
