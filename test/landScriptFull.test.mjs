@@ -366,15 +366,18 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.deepEqual(readdirSync(world.tmp), [])
   })
 
-  test('a lock older than 15 minutes is broken with a line, and the landing goes on', LONG, async t => {
+  // B1595: one real landing for two checks: the stale lock, and P4's quiet case (a gate with no slow new test files says nothing).
+  test('a lock older than 15 minutes is broken with a line, and the landing goes on; P4: a gate with no slow new test files says nothing about them', LONG, async t => {
     const world = await makeWorld(t)
     const head = world.branch('feat')
     await world.boards()
     const since = new Date(Date.now() - 16 * MIN).toISOString()
     writeFileSync(join(world.data, 'landing.lock'), JSON.stringify({ by: 'chat 1', branch: 'mod-x', at: since, pid: process.pid }))
+    world.config({ gateBoard: world.gate('board-pass-slow-none') })
     const ran = await world.land('feat', '-By', 'chat 3')
     assert.equal(ran.status, 0, ran.out)
     assert.ok(lines(ran.out).includes(`broke a stale landing lock of chat 1 (mod-x, since ${hhmm(since)})`), ran.out)
+    assert.doesNotMatch(ran.out, /slow new or changed/)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
     assertCleanedUp(world)
   })
@@ -430,15 +433,18 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
-  test('a board that does not answer is started with node start-board.mjs in its folder, then checked like the others', LONG, async t => {
+  // B1595: one real landing for two checks: the dead board, and the gate's environment (no colour).
+  test('a board that does not answer is started with node start-board.mjs in its folder, then checked like the others; the gate runs without colour (NO_COLOR, no FORCE_COLOR)', LONG, async t => {
     const world = await makeWorld(t)
     const head = world.branch('feat')
     await world.board(world.main, world.ports[0])
     assert.equal(await boardState(world.ports[1]), null)
+    world.env.FORCE_COLOR = '1'
     // B1595: a short come-back time: the dead board is waited for 5 s, not 20, before start-board (which ends once it answers).
-    world.config({ comeBackSeconds: 5 })
+    world.config({ comeBackSeconds: 5, gateBoard: world.gate('print-env') })
     const ran = await world.land('feat')
     assert.equal(ran.status, 0, ran.out)
+    assert.match(readFileSync(world.landings()[0].gateLog, 'utf8'), /env NO_COLOR=1 FORCE_COLOR=unset/)
     assert.ok(lines(ran.out).includes(`note: the board on ${world.ports[1]} still does not answer: starting it with node start-board.mjs`), ran.out)
     assert.equal((await boardState(world.ports[1])).commit, head.slice(0, 7))
     assertCleanedUp(world)
@@ -707,17 +713,11 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
-  test('the gate runs without colour (NO_COLOR, no FORCE_COLOR) and a refusal names the failing test files', LONG, async t => {
+  // B1595: the gate without colour is checked in the dead-board case's landing (one real landing for both).
+  test('a refusal names the failing test files and the priority of each run', LONG, async t => {
     const world = await makeWorld(t)
-    world.branch('feat')
-    world.env.FORCE_COLOR = '1'
-    // The gate prints its environment, then passes: the log is all this needs (F39: a held lock now refuses before any gate, so
-    // this run lands, and the second part lands another branch).
-    await world.boards()
-    world.config({ gateBoard: world.gate('print-env') })
-    await world.land('feat')
-    assert.match(readFileSync(world.landings()[0].gateLog, 'utf8'), /env NO_COLOR=1 FORCE_COLOR=unset/)
     world.branch('feat2')
+    await world.boards()
     // F68: each run's priority from its first line (tools/test.mjs writes it; the made-up gate does when given --priority=).
     world.config({ gateBoard: `${world.gate('board-fail-files')} --priority=below-normal`, gateFile: `${world.gate('board-fail')} --priority=normal {file}` })
     const failed = await world.land('feat2')
@@ -730,15 +730,11 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(world.worktrees(), 1)
   })
 
-  test('P4: a landing says the slow new or changed test files of its gate (a report, not a gate: it lands), and says nothing when there are none', LONG, async t => {
+  // B1595: the quiet case (no slow new files, nothing said) is checked in the stale-lock case's landing (one real landing for both).
+  test('P4: a landing says the slow new or changed test files of its gate (a report, not a gate: it lands)', LONG, async t => {
     const world = await makeWorld(t)
-    world.branch('feat')
-    await world.boards()
-    world.config({ gateBoard: world.gate('board-pass-slow-none') })
-    const quiet = await world.land('feat')
-    assert.equal(quiet.status, 0, quiet.out)
-    assert.doesNotMatch(quiet.out, /slow new or changed/)
     world.branch('feat2')
+    await world.boards()
     world.config({ gateBoard: world.gate('board-pass-slow-new') })
     const slow = await world.land('feat2')
     assert.equal(slow.status, 0, slow.out)

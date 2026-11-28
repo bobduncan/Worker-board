@@ -8355,8 +8355,11 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   (B1595, 2026-11-28: the one file took 1666 s of a loaded go-live): `test/landScript.test.mjs` runs in every go-live (a landing,
   one refusal before anything changes, the rollback with one revert, the three at once; and the script's text: no forced push, the
   order of the checks, the heartbeat), and `test/landScriptFull.test.mjs`, a slow file (`test/slow-files.json`) the big suite runs
-  and any go-live that touches the script, its fixtures or the world (the other refusals, the gates, the lock, the rollback's push
-  that fails, the canary, the sweep, the debugger, a dead board, `-Cold`, a push that times out, faults on purpose),
+  and any go-live that touches its area: the script, its fixtures, the world and every file they import (chat 1's call: a go-live
+  that does not touch it runs the core alone). It holds the other refusals, the gates, the lock, the rollback's push that fails, the
+  canary, the sweep, the debugger, a dead board, `-Cold`, a push that times out and faults on purpose; six real runs go at once,
+  the cases that race a clock one at a time among themselves, and two pairs of checks share one real landing each (the stale lock
+  with P4's quiet gate, the dead board with the gate's environment),
   `test/landingSetup.test.mjs` (the landing rules of a new project, with a temporary home folder only).
 
 ## A worker's row from the board's records (signals change 7, 2026-11-02, B914)
