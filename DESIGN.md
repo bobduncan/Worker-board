@@ -1093,7 +1093,17 @@ just like now". The picture is `art-inbox/worker-board/b124/2026-10-14-b124-resu
   routines, one per worker slot up to `maxWorkers` (5 unless set), made once: `<folder>-worker-N` titled
   "<prefix>Worker N" (`workerTaskIds`; "-2" for a second login, as for the shared task). The hands route gives the
   spawn job the new worker's own ids first and the shared task's after them (`nextSpawn`: the lowest free number, its
-  title and the ids), so the mod's rename of a worker's own routine to its own title changes nothing and the board runs
+  title and the ids; B1586 (X2, 2026-11-28: three spawns of Worker 6 failed "not found" with routines stored for Workers
+  1-5 only): only the ids the setup check found stored (`readCodeJobs`, read again before a word is closed), and with
+  none for the new worker the spawn word is closed at once with its why, which the "Start a new worker" row shows as
+  `spawnFail` and board.log names; the mod keeps all four ids, not three, and its why names each id tried. Chat 1's review:
+  the task folders hold every login's routines, so a folder is no proof this login has one: an id a hand's why says was
+  not found (`notFoundIds`) is kept in data/spawn-not-found.json with its SKILL.md's time and sent no more until that file
+  changes (`usableTasks`); the read reaches the next worker's number above maxWorkers too; the mod's why groups the ids
+  not found under their shared start, so all four fit rule 8's 120 characters; a failure clears once a new id may be tried. Chat 1's re-review: the memory is kept per account (the board's at hand-out,
+  `rememberNotFound`), as each login has its own task list, and counts only the app's exact 'Scheduled task "<id>" not
+  found' for that id; the setup check reads the tasks through it, so its line names the routines the closed spawn's why
+  points to; above maxWorkers the why names the limit instead), so the mod's rename of a worker's own routine to its own title changes nothing and the board runs
   a worker's routine only when that worker has no chat; a PC without the per-worker routines goes on with the shared
   task. The setup check (`src/codeJobs.mjs`) reads the stored ids of both, counts a routine as a stored task, and
   while some slots have one and others not, says "needs routines for Worker 4, 5" on the "Start a new worker" row
@@ -8101,6 +8111,43 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
   `test/appChatsCache.test.mjs` and `test/boardSlowCause.test.mjs` (the live calls of 19:50 to 19:55). Left for later steps (chat 1):
   fewer rebuilds, the decide without a whole rebuild (B1496), the O(n²) fix scans of a build.
 
+**B1579 (X93, the rest, chat 1's decision B, 2026-11-27): the thread reads its own sources and makes the light rows.** After B1535
+the loop still stalled 2-6 s every few minutes (8.6 an hour over 1 s, one of 11.2 s at 21:12:21), nearly all with a rebuild in flight.
+The rebuild marks (below) on a copy of the board on the live data named the part: reading the sources kept the loop busy 6.3-7.9 s
+every second rebuild (the transcripts' look-backs, the chat files, the store's parse), the copy into the thread 62-166 ms, the state's
+copy back 33-66 ms (logs/b1579-parts-before.jsonl).
+
+- **What goes in** (src/stateBuild.mjs): the loop hands the thread only small facts it keeps itself: config, where to read the working
+  folders and branches (the thread runs those git reads too, `gitFacts`, kept a minute as the loop kept them: after the first change the
+  copy's measure showed their 15 git starts a minute keeping the loop busy 2.3-9.7 s, as a start blocks the loop on Windows), the app's account (the loop still follows the app's folder and account and files their asks), the
+  asset requests, the plan-writes log's path, the store's folder and `gen` (how often the loop's store read was reset), and its memory
+  facts as options (outbox, words, history lines, wakes, stalls, mods). The thread runs `readSources` itself; the store's items, the
+  chats' files and the transcripts are never copied in. ONE `rawOf`/`buildFrom` for both ways: the fallback (no thread, a hang, a newer
+  server in the folder) runs the very same reading in the loop with the loop's own store read, as before B1535.
+- **Freshness as before**: every write's `work.reset()` counts `gen` up; a build with a new `gen` drops the thread's kept store read
+  AND its shared listing (work/store.mjs `forgetListing`: the loop's write drops the listing only in the loop's process, and a listing
+  of 1.5 s shared across a write hid a new step for the 30 s of the thread's read, found by the board test), so a write shows in the
+  next state. The loop's own `work()` reads stay the loop's (the pause for the outbox's late words is read there). The thread keeps its
+  own file-stamp caches (appChats.mjs, the transcripts' starts and look-backs), so a new thread reads all once, then only what changed.
+- **The state comes back as bytes** (v8 `serialize` in the thread, its buffer moved, `deserialize` timed on the loop), with the **light
+  backlog made in the thread** (state.mjs `lightBacklogOf`, `{ sign, backlog }`, its open rows the very rows of the backlog, so they are
+  copied once): /api/state takes it when the page's asked steps are the build's, and makes no light row (no hash of a finished step)
+  on the loop; another sign (an ask only the page's state adds) or a fallback's state makes them there as before. `fullStepOf` still
+  answers a whole row; `lightBacklog` never goes to the page.
+- **The rebuild marks** (src/rebuildMarks.mjs): each rebuild's parts on the loop (`app`, `sources`, `assets`, `store`, `copyIn`,
+  `build` in the loop, `copyBack`, `after`, and the page's `light` and `json`). A part in one block (`copyIn`, `copyBack`, `light`,
+  `json`) is timed by its own clock and kept with when it ran (10 minutes); an awaited part by the loop's busy time then, for the
+  measure only: it counts whatever else blocked the loop, so it never holds a stall (review lens 2). Each loop stall in the state
+  carries `held`, the longest block of 100 ms or more that ran within it (from the timer's last run), and board-slow's evidence names it ("held by the state rebuild's copy back 4.2 s"); `slowCause.holders` counts
+  the holders of the stalls since the first slow call, a part or the first other job (sync, self-update, accept-cards, check:<step>).
+  WORKER_BOARD_PARTS_LOG writes each rebuild as a line (the measure).
+- Pinned by `test/stateThreadBoard.test.mjs` (B1579: what goes in holds no store item, chat file or transcript; a write shows within a
+  build, in the thread and with no thread), `test/lightState.test.mjs` (the made light backlog taken as is), `test/rebuildMarks.test
+  .mjs` (the marks, the holder, the thread's store read anew at a new `gen`) and `test/boardSlowCause.test.mjs` (the 21:12:21 case).
+  Mutants: the raw copied in again, the light rows back on the loop, a lost reset. Not in it: fewer rebuilds (chat 1's C), the other
+  jobs' own stalls. Known costs: the fallback's first build in the loop starts cold (its caches of the chat files and transcripts were
+  the thread's), once per failure spell; the loop still reads the store itself for its own calls (and the pause), as before.
+
 ## The boards survive a Claude app update (F10, 2026-11-14)
 
 The person, 2026-11-11 ("Yes, build it"): the Claude app updated itself at 22:42 (AppX Register, "TerminateApplications") and ended
@@ -9489,6 +9536,16 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
     src/bigSuite.mjs; `git diff --quiet`) ends while it waits: before it queues again as ordinary, and at the minute's look while its
     ticket waits in the idle room or the queue (never once it holds a slot). It says so in its log; the board starts a fresh runner on
     the new code at its next look.
+  - The hand-off gap (chat 1, the same day): between the end of the gate's run and the rerun's ticket (0.4-4 s) a waiting run took the
+    free slot about one rerun in ten (13:28:05 a game check; 15:39:07 b1568-after3, 7.5 minutes). At the gate's "runs now" land.ps1
+    starts `tools/one-at-a-time.mjs --hold-place <gate launch + 1 ms> --watch <its pid> --until <stop file>`: a first-class ticket
+    labelled `landing (hand-off)`, right behind the reruns (they keep the gate's own moment) and before everything the gate was before.
+    It never takes a slot; it beats its ticket and leaves it when land.ps1 writes the stop file (after the last rerun, and first in the
+    gate's finally), when land.ps1 ends, or on a signal. A holder killed hard leaves a ticket of a dead process, which every reader
+    drops. Chat 1's review (the net): it also leaves once the landing lock no longer names land.ps1's pid (gone, or another landing's:
+    a PowerShell that died without its tree and whose pid came back would keep a fresh first-class ticket for good; a lock half
+    written by a beat is no reason), and at twice the gate clock (`--lock`, `--max-ms`). The game's copy of the queue tool has no
+    holder (no land.ps1 runs it).
 
 ## F46: a build of the state walks the store once (2026-11-23, chat 4)
 
@@ -9630,3 +9687,23 @@ the refusal and "not found" shapes, the file), test/supervisor/wakeNothingRuns.t
 hand's own failure beside it, the start-up check's chats), test/wakeOutcomesBoard.test.mjs (chat 1's review: the wiring on a running board,
 a hand's slow answer through the hands route to the outcome line, the page's words, the word settled as delivered, the courier's call in
 the state and the file); 16 + 5 mutants red.
+
+## F89: the guard tests first (2026-11-28, chat 2, chat 1's finding)
+
+Four go-lives of 2026-11-28 (the retro tab, B1579, B1586, F74) each lost about an hour of the line on the repo-wide guard tests
+(anyProject, pathGuard, silentCatches, page, milestone): files that read the whole repository for a rule and fail in seconds, but
+only showed in the full gate's result after the slot's wait and the whole run.
+
+- One list: `test/guard-files.json` (src/guardFiles.mjs reads it; a list that cannot be read, names nothing or names a file that is
+  not there throws, so the set never shrinks silently). `node tools/test.mjs --guards` runs those files alone, outside the test slot,
+  in about 10 s, and says `guard set: N files of test/guard-files.json: ...` first.
+- land.ps1 runs that command first, in the gate's worktree, before its gate queues for the test slot (`gateGuards`, bounded by
+  `guardSeconds`, 180). A guard file that fails refuses at once, naming the files ("the guard tests failed on <head> in N s, before
+  the test slot: ..."). A run with no verdict (past its bound, a cut) is a note, and the gate runs them with the rest.
+- roles/worker.md names the same command for a builder before land.ps1, and no guard file (test/guardFiles.test.mjs checks that
+  neither land.ps1 nor the note holds a second copy of the list).
+- Chat 1's core review: the stage is land.ps1's Invoke-GuardStage. The guard run's output goes to a file of its own next to the gate
+  log (`<gate log>.guards.log`) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
+  verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
+  passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
+  pieces: green, red, no verdict (a note, never a refusal), no list.

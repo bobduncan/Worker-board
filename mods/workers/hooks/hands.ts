@@ -116,11 +116,38 @@ function setOf(raw: unknown): HandSet | null {
   return { model, effort: raw.effort }
 }
 
-/** B766: a new worker's job read safely: a title of plain words and the stored task's ids, three at most. */
+/** B1586 (X2): the most task ids a new worker's job keeps: all the board sends (the worker's own two, the shared two). */
+export const SPAWN_TASKS_MAX = 4
+
+/**
+ * B766: a new worker's job read safely: a title of plain words and the stored task's ids. B1586: up to SPAWN_TASKS_MAX, never
+ * three as before: the cut dropped the shared task a login may have alone.
+ */
 function spawnOf(raw: unknown): { title: string; tasks: string[] } | null {
   if (!isRecord(raw) || typeof raw.title !== 'string' || !/^[\w .·:-]{1,60}$/.test(raw.title) || !Array.isArray(raw.tasks)) return null
-  const tasks = raw.tasks.filter((one): one is string => typeof one === 'string' && /^[a-z0-9-]{1,80}$/.test(one)).slice(0, 3)
+  const tasks = raw.tasks.filter((one): one is string => typeof one === 'string' && /^[a-z0-9-]{1,80}$/.test(one)).slice(0, SPAWN_TASKS_MAX)
   return tasks.length === 0 ? null : { title: raw.title, tasks }
+}
+
+/**
+ * B1586: why a new worker did not start, naming each stored task id tried, short enough that the board's cut (rule 8 shows
+ * 120 characters) keeps all four: the ids the app did not find as one group with their shared start written once,
+ * "not found: my-game-project-{worker-6, worker-6-2, start-worker-2, start-worker}", any other answer after it by id.
+ * The board reads the group back (src/hands.mjs `notFoundIds`) and sends those ids no more.
+ */
+export function spawnWhy(tried: { task: string; why: string }[]): string {
+  if (tried.length === 0) return 'no stored start-worker task on this login'
+  // Chat 1's re-review 1: only the app's own words for that id count as missing on this login, never any "not found".
+  const isMissing = (one: { task: string; why: string }) => one.why.includes(`Scheduled task "${one.task}" not found`)
+  const missing = tried.filter(isMissing).map(one => one.task)
+  const other = tried.filter(one => !isMissing(one)).map(one => `${one.task}: ${one.why.slice(0, 60)}`)
+  let head = ''
+  if (missing.length > 0) {
+    let common = missing.length > 1 ? missing.reduce((a, b) => { let n = 0; while (n < a.length && a[n] === b[n]) n += 1; return a.slice(0, n) }) : ''
+    common = common.slice(0, common.lastIndexOf('-') + 1)
+    head = `not found: ${common}{${missing.map(id => id.slice(common.length)).join(', ')}}`
+  }
+  return [head, ...other].filter(Boolean).join('; ').slice(0, 300)
 }
 
 /**

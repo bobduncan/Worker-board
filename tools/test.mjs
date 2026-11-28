@@ -56,20 +56,23 @@ export const priorityWord = value => PRIORITY_WORDS.get(value) ?? `nice ${value}
 /**
  * F68: the command line's words: `--priority=below-normal` (the default; land.ps1's rerun alone names it) or `--priority=normal`, and the
  * test files (all of them when none is named). An unknown priority throws. S9: `--gate` asks for the light check (`gate` true). PURE.
+ * F89: `--guards` asks for the repo-wide guard tests of test/guard-files.json (`guards` true; src/guardFiles.mjs).
  */
 export function cliOf(argv) {
   let priority = LOW
   let gate = false
+  let guards = false
   const files = []
   for (const arg of argv) {
     const asked = /^--priority=(.*)$/.exec(arg)
     if (arg === '--gate') gate = true
+    else if (arg === '--guards') guards = true
     else if (asked === null) files.push(arg)
     else if (asked[1] === 'normal') priority = NORMAL
     else if (asked[1] === 'below-normal') priority = LOW
     else throw new Error(`tools/test.mjs: unknown priority "${asked[1]}" (normal or below-normal)`)
   }
-  return { priority, gate, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
+  return { priority, gate, guards, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
 }
 
 /**
@@ -355,8 +358,25 @@ export function runTests({
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { priority, gate, files } = cliOf(process.argv.slice(2))
-  if (gate) {
+  const { priority, gate, guards, files } = cliOf(process.argv.slice(2))
+  if (guards) {
+    // F89: the guard set alone, outside the test slot (about 10 s): land.ps1's first stage, and a builder's look before land.ps1.
+    // Loaded here, not at the top: the copies of this tool that the light check's tests make need no more files.
+    const { GUARD_LIST, guardFiles } = await import('../src/guardFiles.mjs')
+    let listed = null
+    try {
+      listed = guardFiles(process.cwd())
+    } catch (error) {
+      process.stderr.write(`tools/test.mjs: ${error.message}\n`)
+      process.exit(2)
+    }
+    if (listed === null) {
+      process.stderr.write(`tools/test.mjs: no ${GUARD_LIST} here\n`)
+      process.exit(2)
+    }
+    process.stdout.write(`guard set: ${listed.length} files of ${GUARD_LIST}: ${listed.join(', ')}\n`)
+    runTests({ files: listed, priority }).then((code) => process.exit(code))
+  } else if (gate) {
     const git = (args) => {
       const run = spawnSync('git', args, { cwd: process.cwd(), encoding: 'utf8', windowsHide: true })
       return run.status === 0 ? run.stdout : null
