@@ -16,7 +16,7 @@ import { buildState } from '../src/state.mjs'
 import { decide } from '../src/work/handover.mjs'
 import { factsOf, handOver, heldPause } from '../src/work/handoverBoard.mjs'
 import { parseItem } from '../src/work/item.mjs'
-import { keptDecideWhy, keptFacts, reportNow } from '../src/work/keptDecide.mjs'
+import { keptDecideWhy, keptFacts, pausedInTail, reportNow } from '../src/work/keptDecide.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { PAUSE_FILE } from '../src/work/pause.mjs'
 import { storeFromText } from '../src/work/read.mjs'
@@ -136,10 +136,18 @@ test('a whole read only where the kept state cannot serve: none, older than a mi
   assert.equal(keptDecideWhy({ event: { kind: 'pass' }, last: kept, now: AT, chat: 'Worker 1', roleOf }), 'pass')
   assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, session: 'cli-Worker 1' }), 'kept')
   assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, session: 'cli-new' }), 'unknown')
-  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, tail: '{"text":"Note from Garden - Worker 1: paused for the limit until 18:00"}' }), 'pause note')
-  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, tail: '{"text":"work: B1 is yours"}' }), 'kept')
-  // The rule's own words (HH:MM) in a page the chat read are no pause line.
-  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, tail: 'Note from <your title>: paused for the limit until HH:MM' }), 'kept')
+  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, paused: true }), 'pause note')
+  // The chat's transcript ends with its pause note, as the state's build reads one (limits.mjs PAUSED on the first line): a message
+  // or a work note; work of its own after it, or a later word that says something else, ends it; the rule's words in a page are none.
+  const use = (name, input) => ({ type: 'assistant', at: AT, blocks: [{ type: 'tool_use', name, input }] })
+  const note = text => use('mcp__workers__work', { action: 'note', to: 'main', text })
+  const message = text => use('SendMessage', { to: 'Garden - Lead', message: text })
+  assert.equal(pausedInTail([use('Read', { file_path: 'CLAUDE.md' }), note('Note from Garden - Worker 1: paused for the limit until 18:00\nmore')]), true)
+  assert.equal(pausedInTail([message('Paused for the 5-hour limit until the reset'), use('mcp__ccd_turn__wrap_up', {})]), true)
+  assert.equal(pausedInTail([note('Note from Garden - Worker 1: paused for the limit until 18:00'), use('Bash', { command: 'npm test' })]), false)
+  assert.equal(pausedInTail([note('Note from Garden - Worker 1: paused for the limit until 18:00'), note('For chat 1: B1 ready to land')]), false)
+  assert.equal(pausedInTail([{ type: 'user', at: AT, blocks: [{ type: 'text', text: 'Note from <your title>: paused for the limit until HH:MM' }] }]), false)
+  assert.equal(pausedInTail([]), false)
   // A write since the kept read is no reason: the decision reads the store and the outbox itself.
   assert.ok(kept.readyInputs !== null && typeof kept.readyInputs === 'object')
 })

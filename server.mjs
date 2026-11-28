@@ -74,7 +74,7 @@ import { stallLog, watchLoop } from './src/stalls.mjs'
 import { rebuildMarks, withHolds } from './src/rebuildMarks.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
 import { KEPT_STATE_MS, keptStateWhy } from './src/keptState.mjs'
-import { keptDecideWhy, keptFacts } from './src/work/keptDecide.mjs'
+import { keptDecideWhy, keptFacts, pausedInTail } from './src/work/keptDecide.mjs'
 import { readReports, reportsSaver } from './src/reportsKept.mjs'
 import { seenFromState } from './src/finished.mjs'
 import { areaOf, freshScan, keptTasks, listText, readOn, withStepSizes } from './src/taskTimes.mjs'
@@ -3073,11 +3073,11 @@ async function main(args) {
     return handoverTurn(workDir, () => trackJob(`hand-over ${chat} (${String(event?.kind ?? 'turn').slice(0, 30)})`, async () => {
       const last = readState.last() ?? null
       const ask = { last, now: clock(), chat, roleOf: laneRole, maxMs: KEPT_STATE_MS, event, session }
-      // The core review (finding 1): a "paused for the limit" line in the chat's own transcript tail is read by the whole read.
+      // The core review (finding 1): a chat whose transcript ends with its pause note for the limit is decided after a whole read.
       const first = keptDecideWhy(ask)
       const own = first !== 'kept' ? null : (last.chats ?? []).find(one => one.name === chat && !one.isLeftover)?.session ?? null
       const tail = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own) ? await readTail(join(config.transcripts, `${own}.jsonl`)).catch(() => null) : null
-      const why = first !== 'kept' ? first : keptDecideWhy({ ...ask, tail: tail?.text ?? null })
+      const why = first !== 'kept' ? first : keptDecideWhy({ ...ask, paused: tail === null ? false : pausedInTail(parseTail(tail.text, tail.isCut)) })
       const decideBy = async how => {
         trace?.set({ decideWhy: how })
         if (how !== 'kept') readState.reset()
