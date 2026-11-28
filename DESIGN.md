@@ -5509,7 +5509,8 @@ timers. Now each chat says it (principle 3, know don't guess).
   only from the program `findClaude` resolves (an absolute path to `claude.exe` whose folder names hold no quote or
   other character PowerShell reads) and the UUID; PowerShell starts detached with nothing redirected, so the program
   gets a console of its own (it refuses `--desktop` with redirected output). The server runs the check on its own timer
-  (once a minute, once 10 s after its start, at once after Resume all; while a chat's hands claim, nothing is read),
+  (once a minute, once 10 s after its start, at once after Resume all; while a chat's hands claim, nothing is read;
+  B1568: `WORKER_BOARD_OPEN_CHECK_MS`, for tests only, sets the minute, so a test copy's look never reaches that pass),
   only on the board that delivers and runs the loops, on Windows; each open goes into board.log, the last ten in
   memory. The page says it where the restart banner is: "Opened <chat> at HH:MM to wake the chats." in a quiet line
   for 15 min; after two failed opens (point 3: a login whose guard keeps the mod from loading) the board opens nothing

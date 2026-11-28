@@ -69,7 +69,7 @@ const SPELL = NOW - 40 * MIN
  * A board over a made-up project: Main and Worker 1 report idle (they run), Worker 2 never reported (asleep). `refused`: the wake record
  * holds the live refusal of a hand's send (08:16's, at today's time). `lines` the outbox; `attempts` more attempts of Worker 2's spell.
  */
-async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NOW - 30 * MIN, byModel = false, pause = null, files = {}, facts = {}, launchable = false }) {
+async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NOW - 30 * MIN, byModel = false, pause = null, files = {}, facts = {}, launchable = false, env = {} }) {
   const dir = await mkdtemp(join(tmpdir(), 'board-carry-'))
   const started = []
   t.after(async () => {
@@ -107,7 +107,7 @@ async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NO
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'carry', refreshSeconds: 5, project, port, gamePort: 7340, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
   // Landing 1 ships A off; a board copy that tests A (landing 2) turns it on.
   const launchFile = join(dir, 'launches.jsonl')
-  const { out } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: byModel ? '1' : '0', WORKER_BOARD_OPEN_STUB: launchFile })
+  const { out } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: byModel ? '1' : '0', WORKER_BOARD_OPEN_STUB: launchFile, ...env })
   // Hotfix (2026-11-27): when the board said it listens (its first wake pass is OPEN_FIRST_MS after that), and a way to stop it early.
   const readyAt = Date.now()
   const stopBoard = () => Promise.all(started.map(stop))
@@ -156,7 +156,8 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
     for (let tries = 1; tries <= 3; tries += 1) {
       if (board !== null) await board.stopBoard()
       const pause = { state: 'resuming', since: Date.now() - 4 * MIN, pausedSince: NOW - 60 * MIN, by: 'person' }
-      board = await boardWith(t, { refused: true, pause, files: HELD })
+      // B1568: no minute pass in this board's first 3 minutes (see the look below).
+      board = await boardWith(t, { refused: true, pause, files: HELD, env: { WORKER_BOARD_OPEN_CHECK_MS: String(3 * MIN) } })
       // The board's state has read Main's report (it runs) before the courier calls.
       await new Promise(done => setTimeout(done, 3000))
       await board.json('/api/bridge/wakes-due', {})
@@ -165,10 +166,11 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
     const { words } = board
     // Within 40 s (B1554: 20 s before; a board that starts beside nine others is slower; Main's report in this test goes stale after a minute; then Main no longer covers the list either way).
     // Hotfix: 75 s, for a pass that runs slowly under load.
-    // B1568: but never up to the board's minute pass (OPEN_CHECK_MS after its start): Main's report is stale by then and Main covers
-    // nothing, grace or not, so a word found there proves no grace (with the grace taken out of mainCoversResume it came at 61 s).
+    // B1568: never up to the board's minute pass: Main's report is stale by then and Main covers nothing, grace or not, so a word found
+    // there proves no grace (with the grace taken out of mainCoversResume it came at the 61 s pass). This board's pass is 3 minutes away
+    // (WORKER_BOARD_OPEN_CHECK_MS), past the whole look.
     let found = false
-    for (const end = Math.min(Date.now() + 75_000, board.readyAt + 55_000); Date.now() < end && !found;) {
+    for (const end = Date.now() + 75_000; Date.now() < end && !found;) {
       found = (await words()).some(one => one.command === 'wake-carry' && one.about === 'Worker 2' && typeof one.of !== 'string')
       if (!found) await new Promise(done => setTimeout(done, 250))
     }
