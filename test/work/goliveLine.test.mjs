@@ -247,7 +247,7 @@ test('the replay: three branches in the line, the second refused for its own rea
     assert.deepEqual(started.map(one => one.branch), ['b1-lamps'])
     assert.equal(started[0].by, `go-live line · ${ids[0]} · Lamplighter`)
     const order = calls.map(one => one.args.slice(0, 2).join(' '))
-    assert.ok(order.indexOf('merge --no-edit') < order.indexOf('land.ps1 b1-lamps'), 'merge before land')
+    assert.ok(order.indexOf('merge --no-edit') >= 0 && order.indexOf('merge --no-edit') < order.indexOf('land.ps1 b1-lamps'), 'merge before land')
     assert.ok(order.includes('push -q'), 'the merge is pushed')
     // While it lands, nothing else starts.
     assert.equal((await runner.pass()).did, 'landing')

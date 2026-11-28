@@ -60,3 +60,12 @@ test('every program the board code starts is started hidden (windowsHide: true),
   const missing = codeFiles(ROOT).flatMap(path => unhidden(readFileSync(path, 'utf8')).map(found => `${relative(ROOT, path)}:${found.line}  ${found.call}`))
   assert.deepEqual(missing, [], `add windowsHide: true to:\n${missing.join('\n')}`)
 })
+
+test('P3: the go-live line starts land.ps1 hidden and detached (its start goes through a seam the scan above cannot see)', async () => {
+  const { LAND_SPAWN_OPTIONS, startLand } = await import('../src/goliveRunner.mjs')
+  let options = null
+  startLand({ boardDir: ROOT, branch: 'b1-x', by: 'go-live line', start: (_command, _args, given) => { options = given; return { pid: 1 } } })
+  assert.equal(options.windowsHide, true)
+  assert.equal(options.detached, true)
+  assert.equal(LAND_SPAWN_OPTIONS.windowsHide, true)
+})
