@@ -206,5 +206,6 @@ test('the server: a take while paused hands out only "resume"; it types "resume"
   assert.match(server, /isHolding\(\(await readState\(\)\)\.pause\) \? message => message\.command === 'resume' : message => !isForHandsYet\(message, now, workers\)/)
   assert.match(server, /const retype = isShowOnly \? null : resumeRetypeTo\(state\)/)
   assert.match(server, /retyped\.add\(/)
-  assert.match(server, /keep\.pause = raw\.work\?\.pause \?\? null/)
+  // B1579: from the loop's own read of the store (the state's sources are read in its thread); the demo's from its made-up store.
+  assert.match(server, /keep\.pause = \(demoRaw === null \? \(await mark\.part\('store', \(\) => work\(\)\)\)\?\.pause : demoRaw\.work\?\.pause\) \?\? null/)
 })
