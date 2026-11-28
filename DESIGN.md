@@ -9475,6 +9475,20 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
     `stopInside`, never in a board's folder); the folder's clean-up ends such processes first too (core review 6). B1573's `--slot`
     mode gets the mark too (`--mark`): its "big suite: tests main at <commit> [mark]" line counts only with the run's mark, and the
     last such line names the commit tested; a run that gave way starts over with `--slot`, so it reads main's head again.
+- **P4 follow-up (B1579's rerun, 2026-11-28, chat 1).** B1579's rerun alone (first-class) came at 15:03:28Z, 30 minutes after its
+  gate, and F39's 30-minute lead put five runs that came 14:04-14:26Z ahead of it; the oldest, a big suite, took the slot a second
+  after the gate let go and held it for its whole run while the landing held its lock. That big suite ran pre-P4 code: its runner
+  started at 12:43Z, before P4 went live (13:34Z), and at 14:04Z queued again as an ordinary run with its folder's old copy of
+  one-at-a-time and the old label, so it never gave way.
+  - A rerun keeps its gate's place: land.ps1 notes the moment it launches the gate and gives it to every rerun alone as
+    HEAVY_RUN_CAME_AT, so the rerun's ticket is named, and ranked, as the gate's was (test/landRerunPlace.test.mjs reads the wiring;
+    test/oneAtATime.test.mjs replays 15:26Z and runs a rerun against a ticket that waits since 45 minutes). The place is in the
+    ticket's name, so every copy of the queue code, an old one too, ranks it the same. The gate itself keeps F39's 30-minute lead.
+  - HEAVY_RUN_CAME_AT never reaches the command (one-at-a-time, both repos): a rerun's tests queue their own runs as they come.
+  - A big suite runner whose queue code main changed since its commit (RUNNER_CODE: tools/one-at-a-time.mjs, tools/big-suite.mjs,
+    src/bigSuite.mjs; `git diff --quiet`) ends while it waits: before it queues again as ordinary, and at the minute's look while its
+    ticket waits in the idle room or the queue (never once it holds a slot). It says so in its log; the board starts a fresh runner on
+    the new code at its next look.
 
 ## F46: a build of the state walks the store once (2026-11-23, chat 4)
 
