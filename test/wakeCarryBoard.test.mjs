@@ -165,8 +165,10 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
     const { words } = board
     // Within 40 s (B1554: 20 s before; a board that starts beside nine others is slower; Main's report in this test goes stale after a minute; then Main no longer covers the list either way).
     // Hotfix: 75 s, for a pass that runs slowly under load.
+    // B1568: but never up to the board's minute pass (OPEN_CHECK_MS after its start): Main's report is stale by then and Main covers
+    // nothing, grace or not, so a word found there proves no grace (with the grace taken out of mainCoversResume it came at 61 s).
     let found = false
-    for (const end = Date.now() + 75_000; Date.now() < end && !found;) {
+    for (const end = Math.min(Date.now() + 75_000, board.readyAt + 55_000); Date.now() < end && !found;) {
       found = (await words()).some(one => one.command === 'wake-carry' && one.about === 'Worker 2' && typeof one.of !== 'string')
       if (!found) await new Promise(done => setTimeout(done, 250))
     }
