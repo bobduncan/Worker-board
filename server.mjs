@@ -42,7 +42,7 @@ import { findCodex, makePicture } from './src/codex.mjs'
 import { checkSetting, panelSettings, rebuildsApproved, settingChanged } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf } from './src/work/lists.mjs'
-import { cpuLimiter, helperMask, levelWho, logicalCores, powershell, sessionsOfCards, windowsProcesses } from './src/cpu.mjs'
+import { cpuLimiter, helperMask, levelWho, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild } from './src/lag.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
@@ -2840,7 +2840,17 @@ async function main(args) {
     // cannot read is a loop of its own: the chats of the cards are still limited, and a click on a level still works.
     const cards = await readdir(chatsFolderOf(config)).catch(absentAs([]))
     const listed = (await loops.run('chat-list', () => readState()))?.chats ?? []
-    return [...new Set([...sessionsOfCards(cards), ...listed.filter(chat => !chat.isLeftover && typeof chat.session === 'string').map(chat => chat.session)])]
+    return [...new Set([...sessionsOfCards(cards), ...listed.filter(chat => !chat.isLeftover && typeof chat.session === 'string').map(chat => chat.session), ...await transcriptSessions()])]
+  }
+  // F87 (chat 1's review): every chat of this project, with a card or not: its transcript is in the transcripts folder. Read at most
+  // once a minute (the folder holds every chat's transcript).
+  let transcriptNames = { at: -Infinity, sessions: [] }
+  const transcriptSessions = async () => {
+    if (typeof config.transcripts !== 'string' || config.transcripts === '') return []
+    if (Date.now() - transcriptNames.at < 60_000) return transcriptNames.sessions
+    const names = await readdir(config.transcripts).catch(absentAs([]))
+    transcriptNames = { at: Date.now(), sessions: sessionsOfTranscripts(names) }
+    return transcriptNames.sessions
   }
   // S4 (PC plan): the heavy-run queue's mode file (level, masks, since, who, owner, beat), written by the person's board alone
   // (`heavyModeWriter: true`, chat 1's review): at start, on every level change and as a beat on every CPU pass; removed on a
@@ -2879,6 +2889,7 @@ async function main(args) {
     fence: () => workMask,
     project: config.project,
     onList: listing => lag?.hear(listing),
+    seenFile: heavyMode === null ? null : join(HERE, 'data', 'cpu-seen.json'),
   })
   if (cpu !== null && cpu.available) {
     const applyCpu = () => loops.run('cpu', () => cpu.apply()).then(() => heavyMode?.beat())

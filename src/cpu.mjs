@@ -132,6 +132,14 @@ export function sessionsOfCards(names) {
 }
 
 /**
+ * F87 (chat 1's review, 2026-11-28): the sessions whose transcript sits in the project's transcripts folder (`<session>.jsonl`). So
+ * a chat of this project with no card (the side chats, a chat started by hand) is a root of what the limiter limits and fences too.
+ */
+export function sessionsOfTranscripts(names) {
+  return names.filter(name => name.endsWith('.jsonl')).map(name => name.slice(0, -6)).filter(name => SESSION.test(name))
+}
+
+/**
  * F44: a command line's arguments as Windows splits them (quotes group, `\"` is a quote, backslashes count only before one), the program
  * first: `{ text, quoted }`, `quoted` when the argument opens with a quote, as a prompt does.
  */
@@ -581,7 +589,7 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, fence = () => null, project = '', onList = () => {} }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, fence = () => null, project = '', onList = () => {}, seenFile = null }) {
   const available = platform === 'win32'
   let level = null
   // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
@@ -600,6 +608,26 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   let loose = new Set()
   // F87: the processes seen under a chat in earlier listings (`pid@created`), kept while they live.
   let seen = new Set()
+  // F87 (chat 1's review): `seen` is kept in `seenFile` (a JSON list of pid@created keys), so a restart of the board (a go-live) does
+  // not forget what a chat left behind. Read once, written when it changed; a file that cannot be read is no memory.
+  let seenRead = seenFile === null
+  let seenSaved = ''
+  const readSeen = async () => {
+    if (seenRead) return
+    seenRead = true
+    try {
+      const keys = JSON.parse(await readFile(seenFile, 'utf8'))
+      if (Array.isArray(keys)) seen = new Set(keys.filter(key => typeof key === 'string'))
+      seenSaved = JSON.stringify([...seen].sort())
+    } catch {}
+  }
+  const saveSeen = async () => {
+    if (seenFile === null) return
+    const text = JSON.stringify([...seen].sort())
+    if (text === seenSaved) return
+    seenSaved = text
+    try { await writeAtomic(seenFile, text) } catch {}
+  }
   let count = 0
   let fault = null
   let running = null
@@ -671,7 +699,9 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     const remembered = list.filter(one => loose.has(keyOf(one)) && !inTree.has(one.pid) && !own.has(one.pid))
     // F87: what a chat started whose shell is gone, and project node runs with no parent: limited in Low, fenced in Full.
     const living = new Set(list.map(keyOf))
+    await readSeen()
     seen = new Set([...seen, ...chatDescendants(found)].filter(key => living.has(key)))
+    await saveSeen()
     const adoptedList = adoptedOf(list, { seen, inTree, own, project })
     const adoptedKeys = new Map(adoptedList.map(one => [one.pid, keyOf(one)]))
     const adopted = adoptedList.map(one => ({ ...one, key: keyOf(one), parentKey: adoptedKeys.get(one.parent) ?? null }))

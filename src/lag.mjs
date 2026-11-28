@@ -28,6 +28,8 @@ export const SPIKE_LATE_MS = 40
 export const SPIKE_STALL_MS = 8
 /** A minute counts as one in which work ran when the heavy-run slot was held or project processes used this many cores. */
 export const WORK_CORES = 0.5
+/** A project process that is not the PC's busiest is named beside it only above this many cores (chat 1's review). */
+export const BLAME_CORES = 0.5
 /** In Low a line is written only when a project process used over this many cores. */
 export const LOW_LINE_CORES = 1
 /** Lines older than this are dropped once a day. */
@@ -73,10 +75,11 @@ export function kindsOf({ found = [], adopted = [], boardPids = [] } = {}) {
   const isBrowser = one => ['msedge.exe', 'chrome.exe', 'headless_shell.exe'].includes(lower(one))
   for (const one of found) {
     const chain = ancestors(one)
-    const kind = isChatProcess(one) ? 'chat' : chain.some(isTest) ? 'test run' : isBrowser(one) ? 'browser' : chain.some(at => board.has(at.pid)) ? 'board' : chain.slice(1).some(isChatProcess) ? 'chat helper' : 'other'
+    const kind = isChatProcess(one) ? 'chat' : chain.some(isTest) ? 'test run' : isBrowser(one) ? 'browser' : chain.some(at => board.has(at.pid) || board.has(at.parent)) ? 'board' : chain.slice(1).some(isChatProcess) ? 'chat helper' : 'other'
     kinds.set(one.pid, kind)
   }
   for (const one of adopted) kinds.set(one.pid, 'orphan')
+  for (const pid of board) kinds.set(pid, 'board')
   return kinds
 }
 
@@ -105,20 +108,27 @@ export function loadBetween(before, after, cores) {
 const round2 = x => Math.round(x * 100) / 100
 
 /**
- * The minute's line. `probe` (or null in Low), `load` (loadBetween, or null), `listing` (the limiter's newest: `found`, `adopted`),
- * `gpu` (percent, or null), `held` (the heavy-run slot is taken). `top`: the busiest project process; `pc`: the busiest process of
- * the whole PC, when it is not the project's.
+ * The minute's line. `probe` (or null in Low), `load` (loadBetween, or null), `listing` (the limiter's newest: `list`, `found`,
+ * `adopted`), `gpu` (percent, or null), `held` (the heavy-run slot is taken). The project's processes are what the limiter found
+ * (the chats and what they started), what it adopted (F87) and the board's own (`boardPids`, kind `board`). `top`: the busiest
+ * process of the whole PC, and whether it is the project's (chat 1's review: a spike names the real hog, never a trivial project
+ * process). `project`: the busiest project process besides, only when it used over BLAME_CORES.
  */
 export function lagLine({ at, level, probe = null, load = null, listing = null, gpu = null, held = false, boardPids = [] }) {
+  const board = new Set(boardPids)
+  const listed = listing === null ? [] : [...listing.found, ...listing.adopted]
+  const listedPids = new Set(listed.map(one => one.pid))
   // A chat's own claude.exe counts too (kind `chat`): it runs at Normal on every core.
-  const project = listing === null ? [] : [...listing.found, ...listing.adopted]
+  const project = listing === null ? [] : [...listed, ...listing.list.filter(one => board.has(one.pid) && !listedPids.has(one.pid))]
   const kinds = listing === null ? new Map() : kindsOf({ ...listing, boardPids })
   const coresOf = one => load?.cores.get(one.pid) ?? 0
   const busiest = items => items.reduce((best, one) => (best === null || coresOf(one) > coresOf(best) ? one : best), null)
-  const top = load === null ? null : busiest(project)
-  const projectCores = load === null ? 0 : project.reduce((sum, one) => sum + coresOf(one), 0)
   const projectPids = new Set(project.map(one => one.pid))
-  const pcTop = load === null || listing === null ? null : busiest(listing.list.filter(one => one.pid !== 0 && !projectPids.has(one.pid)))
+  const projectCores = load === null ? 0 : project.reduce((sum, one) => sum + coresOf(one), 0)
+  const top = load === null || listing === null ? null : busiest(listing.list.filter(one => one.pid !== 0))
+  const projectTop = load === null ? null : busiest(project)
+  const isProject = one => projectPids.has(one.pid)
+  const said = one => ({ name: one.name, pid: one.pid, cores: round2(coresOf(one)), project: isProject(one), ...(isProject(one) ? { kind: kinds.get(one.pid) ?? 'other' } : {}) })
   return {
     at: new Date(at).toISOString(),
     level,
@@ -127,8 +137,8 @@ export function lagLine({ at, level, probe = null, load = null, listing = null, 
     gpu: Number.isFinite(gpu) ? gpu : null,
     work: held || projectCores > WORK_CORES,
     projectCores: round2(projectCores),
-    top: top === null || coresOf(top) === 0 ? null : { name: top.name, pid: top.pid, cores: round2(coresOf(top)), kind: kinds.get(top.pid) ?? 'other' },
-    pc: pcTop === null || coresOf(pcTop) === 0 ? null : { name: pcTop.name, pid: pcTop.pid, cores: round2(coresOf(pcTop)) },
+    top: top === null || coresOf(top) === 0 ? null : said(top),
+    project: projectTop === null || projectTop === top || coresOf(projectTop) <= BLAME_CORES ? null : said(projectTop),
   }
 }
 
@@ -166,16 +176,19 @@ export function spikesPerHour(lines) {
   return { workMinutes: counted.length, spikes, perHour: counted.length === 0 ? null : Math.round((10 * spikes * 60) / counted.length) / 10 }
 }
 
-/** The culprits of the spikes, by kind and by program, most first: `[{ kind, name, spikes }]`. */
+/**
+ * The culprits of the spikes, most first: `[{ kind, name, spikes }]`. A spike's culprit is the PC's busiest process in its minute: its
+ * kind when it is the project's, `not the project` when it is not.
+ */
 export function culpritsOf(lines) {
   const counts = new Map()
   for (const line of lines.filter(isSpike)) {
-    const name = line.top?.name ?? line.pc?.name ?? 'unknown'
-    const kind = line.top?.kind ?? (line.pc ? 'not the project' : 'unknown')
-    const key = `${kind}\u0000${name}`
+    const name = line.top?.name ?? 'unknown'
+    const kind = line.top == null ? 'unknown' : line.top.project ? (line.top.kind ?? 'other') : 'not the project'
+    const key = `${kind} ${name}`
     counts.set(key, (counts.get(key) ?? 0) + 1)
   }
-  return [...counts].map(([key, spikes]) => { const [kind, name] = key.split('\u0000'); return { kind, name, spikes } }).sort((a, b) => b.spikes - a.spikes || a.name.localeCompare(b.name))
+  return [...counts].map(([key, spikes]) => { const [kind, name] = key.split(' '); return { kind, name, spikes } }).sort((a, b) => b.spikes - a.spikes || a.name.localeCompare(b.name))
 }
 
 /** The probe's child process (src/lagProbe.mjs): `{ run(): Promise<stats or null>, stop() }`. A child that died is started again. */
@@ -257,11 +270,10 @@ export function lagRecorder({ file, cores, probe, gpu = async () => null, held =
       const current = level()
       const stats = current === 'low' ? null : await probe().catch(() => null)
       const fresh = after !== null && now() - after.at <= LISTING_GAP_MS
-      const line = lagLine({
-        at: now(), level: current, probe: stats, load: fresh ? loadBetween(before, after, cores) : null, listing: fresh ? after : null,
-        gpu: await gpu().catch(() => null), held: held(), boardPids,
-      })
-      if (!isWorthWriting(line)) return null
+      const facts = { at: now(), level: current, probe: stats, load: fresh ? loadBetween(before, after, cores) : null, listing: fresh ? after : null, held: held(), boardPids }
+      // nvidia-smi only for a line that is written (chat 1's review: in Low most minutes write none).
+      if (!isWorthWriting(lagLine(facts))) return null
+      const line = lagLine({ ...facts, gpu: await gpu().catch(() => null) })
       await mkdir(dirname(file), { recursive: true })
       await appendFile(file, `${JSON.stringify(line)}\n`)
       if (now() - tidiedAt > 24 * 60 * 60 * 1000) await tidy().catch(error => log(`Lag recorder: old lines could not be dropped (${error.message}).`))

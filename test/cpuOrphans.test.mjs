@@ -3,12 +3,12 @@
 // what it saw under a chat (pid and start time) and keeps it the chat's after its parent dies; a project node run with no parent is the
 // project's too. A Git-Bash tool the person started themselves is left alone.
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { adoptedOf, chatDescendants, cpuLimiter } from '../src/cpu.mjs'
+import { adoptedOf, chatDescendants, cpuLimiter, sessionsOfTranscripts } from '../src/cpu.mjs'
 
 const A = 'aaaaaaaa-1111-2222-3333-444444444444'
 const CLI = 'D:\\Apps\\claude-code\\2.1.0\\claude.exe --output-format stream-json'
@@ -18,6 +18,8 @@ const IDLE = 4
 const NORMAL = 8
 const NAME = { 4: 'Idle', 6: 'BelowNormal', 8: 'Normal' }
 const PROJECT = 'D:\\Projects\\game'
+// The chat has no card (chat 1's review: the 11-27 find.exe was a side chat's): it is the project's by its transcript alone.
+const TRANSCRIPTS = [`${A}.jsonl`, 'notes.txt', 'memory']
 
 const desktop = { pid: 100, parent: 1, name: 'Claude.exe', commandLine: '"D:\\Apps\\Claude\\Claude.exe"', priority: NORMAL, created: 10 }
 const chat = { pid: 200, parent: 100, name: 'claude.exe', commandLine: `${CLI} --resume=${A}`, priority: NORMAL, created: 20 }
@@ -50,10 +52,10 @@ function fake(list) {
     },
   }
 }
-async function limiterOn(t, windows, { level, clock, onList } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'cpu-f87-'))
+async function limiterOn(t, windows, { level, clock, onList, seenFile = null, dir: given = null } = {}) {
+  const dir = given ?? await mkdtemp(join(tmpdir(), 'cpu-f87-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
-  return cpuLimiter({ file: join(dir, 'cpu.json'), fallback: level, platform: 'win32', cores: 24, sessions: async () => [A], processes: windows.processes, now: () => clock.now, spare: [board.pid], fence: () => WORK, project: PROJECT, onList })
+  return cpuLimiter({ file: join(dir, 'cpu.json'), fallback: level, platform: 'win32', cores: 24, sessions: async () => sessionsOfTranscripts(TRANSCRIPTS), processes: windows.processes, now: () => clock.now, spare: [board.pid], fence: () => WORK, project: PROJECT, onList, seenFile })
 }
 const view = (windows, pid) => { const one = windows.state.get(pid); return [NAME[one.priority], one.eco] }
 const key = one => `${one.pid}@${one.created}`
@@ -135,4 +137,43 @@ test('F87: the lag recorder hears every listing the limiter makes, with what was
   assert.equal(heard[0].level, 'low')
   assert.ok(heard[0].found.some(one => one.pid === find.pid))
   assert.ok(Array.isArray(heard[0].list) && Array.isArray(heard[0].adopted))
+})
+
+test('F87: a chat is the project\'s by its transcript, with no card; a session whose transcript is elsewhere is not', () => {
+  assert.deepEqual(sessionsOfTranscripts([`${A}.jsonl`, 'notes.txt', 'memory', 'x.jsonl']), [A])
+})
+
+test('F87: a parent number given out again pulls nothing in: the person\'s program on a dead helper\'s old pid is no child of it', () => {
+  // find (pid 202) is adopted; a game started BEFORE find whose parent number is 202 had another parent of that number.
+  const olderGame = { pid: 900, parent: find.pid, name: 'game.exe', commandLine: null, priority: NORMAL, created: 15 }
+  const realChild = { pid: 901, parent: find.pid, name: 'grep.exe', commandLine: null, priority: NORMAL, created: 25 }
+  const pids = adoptedOf([find, olderGame, realChild], { seen: new Set([key(find)]), project: PROJECT }).map(one => one.pid)
+  assert.deepEqual(pids.sort(), [find.pid, realChild.pid])
+})
+
+test('F87: what an adopted orphan started is never a chat\'s own process or the board\'s', () => {
+  const startedChat = { pid: 910, parent: find.pid, name: 'claude.exe', commandLine: `${CLI} --resume=${A}`, priority: NORMAL, created: 30 }
+  const startedBoard = { pid: 911, parent: find.pid, name: 'node.exe', commandLine: 'node server.mjs', priority: NORMAL, created: 31 }
+  const pids = adoptedOf([find, startedChat, startedBoard], { seen: new Set([key(find)]), own: new Set([startedBoard.pid]), project: PROJECT }).map(one => one.pid)
+  assert.deepEqual(pids, [find.pid])
+})
+
+test('F87: what a chat left behind is remembered across a board restart (the seen file)', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cpu-f87-seen-'))
+  const seenFile = join(dir, 'cpu-seen.json')
+  const windows = fake([desktop, chat, bash, find, board])
+  const clock = { now: 1_000_000 }
+  const first = await limiterOn(t, windows, { level: 'low', clock, seenFile, dir })
+  await first.apply()
+  assert.ok(JSON.parse(await readFile(seenFile, 'utf8')).includes(key(find)))
+  // The board restarts (a go-live); the shell is gone by then.
+  windows.state.delete(bash.pid)
+  Object.assign(windows.state.get(find.pid), { priority: NORMAL, mask: ALL, eco: false })
+  const second = await limiterOn(t, windows, { level: 'low', clock, seenFile, dir })
+  await second.apply()
+  assert.deepEqual(view(windows, find.pid), ['Idle', true])
+  // It ends: it is forgotten.
+  windows.state.delete(find.pid)
+  await second.apply()
+  assert.deepEqual(JSON.parse(await readFile(seenFile, 'utf8')), [])
 })

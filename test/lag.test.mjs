@@ -20,7 +20,8 @@ const defender = { pid: 500, parent: 1, name: 'MsMpEng.exe', commandLine: null, 
 const idle = { pid: 0, parent: 0, name: 'System Idle Process', commandLine: null, created: null, cpuMs: 0 }
 const found = [
   { ...chat, key: 'c', parentKey: null }, { ...bash, key: 'b', parentKey: 'c' }, { ...vitest, key: 'v', parentKey: 'b' },
-  { ...board, key: 'o', parentKey: null }, { ...probe, key: 'p', parentKey: 'o' },
+  // As the limiter answers: the board itself is left out of `found`; its children name it by its key.
+  { ...probe, key: 'p', parentKey: 'o' },
 ]
 const MIN = 60_000
 const T0 = Date.parse('2026-11-28T10:00:00Z')
@@ -44,19 +45,26 @@ test('lag: kinds: a test run, the board, a chat helper, an orphan (F87)', () => 
   const kinds = kindsOf({ found, adopted: [find], boardPids: [board.pid] })
   assert.equal(kinds.get(vitest.pid), 'test run')
   assert.equal(kinds.get(bash.pid), 'chat helper')
-  assert.equal(kinds.get(probe.pid), 'board')
+  assert.equal(kinds.get(probe.pid), 'board', 'the board\'s child, though the board itself is not in found')
+  assert.equal(kinds.get(board.pid), 'board')
   assert.equal(kinds.get(find.pid), 'orphan')
   assert.equal(kinds.get(chat.pid), 'chat', 'a chat\'s own claude.exe runs on every core: it can be the culprit too')
 })
 
-test('lag: the minute\'s line names the busiest project process and the busiest other one; work when the project used over half a core', () => {
-  const load = { total: 40, cores: new Map([[vitest.pid, 2], [find.pid, 3], [defender.pid, 1.5], [chat.pid, 0.5]]) }
+test('lag: the minute\'s line names the PC\'s busiest process and whether it is the project\'s; a project one beside it only above half a core', () => {
+  const load = { total: 40, cores: new Map([[vitest.pid, 2], [find.pid, 3], [defender.pid, 1.5], [chat.pid, 0.5], [board.pid, 0.25]]) }
   const listing = { list: [chat, bash, vitest, find, board, probe, defender], found, adopted: [find] }
   const line = lagLine({ at: T0, level: 'full', probe: { p99: 15, lateMax: 60, stallMax: 0.3 }, load, listing, gpu: 37, boardPids: [board.pid] })
   assert.deepEqual(line, {
-    at: '2026-11-28T10:00:00.000Z', level: 'full', p99: 15, lateMax: 60, stallMax: 0.3, cpu: 40, gpu: 37, work: true, projectCores: 5.5,
-    top: { name: 'find.exe', pid: find.pid, cores: 3, kind: 'orphan' }, pc: { name: 'MsMpEng.exe', pid: defender.pid, cores: 1.5 },
-  })
+    at: '2026-11-28T10:00:00.000Z', level: 'full', p99: 15, lateMax: 60, stallMax: 0.3, cpu: 40, gpu: 37, work: true, projectCores: 5.75,
+    top: { name: 'find.exe', pid: find.pid, cores: 3, project: true, kind: 'orphan' }, project: null,
+  }, 'the board itself counts as the project\'s')
+  // The PC's hog is not the project's: it is named, and the project's busiest beside it only above the floor.
+  const probe60 = { p99: 15, lateMax: 60, stallMax: 0.3 }
+  const hog = lagLine({ at: T0, level: 'full', probe: probe60, load: { total: 50, cores: new Map([[defender.pid, 6], [vitest.pid, 2]]) }, listing, boardPids: [board.pid] })
+  assert.deepEqual([hog.top, hog.project], [{ name: 'MsMpEng.exe', pid: defender.pid, cores: 6, project: false }, { name: 'node.exe', pid: vitest.pid, cores: 2, project: true, kind: 'test run' }])
+  const trivial = lagLine({ at: T0, level: 'full', probe: probe60, load: { total: 30, cores: new Map([[defender.pid, 6], [vitest.pid, 0.4]]) }, listing, boardPids: [board.pid] })
+  assert.deepEqual([trivial.top.name, trivial.project], ['MsMpEng.exe', null], 'a trivial project process is never blamed')
   const quiet = lagLine({ at: T0, level: 'full', probe: { p99: 15, lateMax: 16, stallMax: 0.3 }, load: { total: 2, cores: new Map([[vitest.pid, 0.2]]) }, listing })
   assert.equal(quiet.work, false)
   assert.equal(lagLine({ at: T0, level: 'full', held: true }).work, true, 'the heavy-run slot taken is work')
@@ -76,9 +84,9 @@ test('lag: spikes per hour count only minutes with a probe while work ran', () =
   assert.deepEqual(spikesPerHour([]), { workMinutes: 0, spikes: 0, perHour: null })
 })
 
-test('lag: the culprits of the spikes, most first; a spike with no project culprit names the PC\'s busiest', () => {
-  const spike = (top, pc = null) => ({ lateMax: 100, stallMax: 0, top, pc })
-  assert.deepEqual(culpritsOf([spike({ name: 'find.exe', kind: 'orphan' }), spike({ name: 'find.exe', kind: 'orphan' }), spike(null, { name: 'MsMpEng.exe' }), { lateMax: 1, stallMax: 0, top: { name: 'x', kind: 'other' } }]), [
+test('lag: the culprits of the spikes, most first: the PC\'s busiest, by its kind when it is the project\'s', () => {
+  const spike = top => ({ lateMax: 100, stallMax: 0, top })
+  assert.deepEqual(culpritsOf([spike({ name: 'find.exe', project: true, kind: 'orphan' }), spike({ name: 'find.exe', project: true, kind: 'orphan' }), spike({ name: 'MsMpEng.exe', project: false }), { lateMax: 1, stallMax: 0, top: { name: 'x', project: true, kind: 'other' } }]), [
     { kind: 'orphan', name: 'find.exe', spikes: 2 }, { kind: 'not the project', name: 'MsMpEng.exe', spikes: 1 },
   ])
 })
@@ -103,7 +111,8 @@ test('lag: the recorder writes a line a minute in Full; in Low no probe, and a l
   const clock = { now: T0 }
   let level = 'full'
   let probes = 0
-  const { file, recorder } = await recorderOn(t, { now: () => clock.now, level: () => level, probe: async () => { probes += 1; return { p99: 15, lateMax: 50, stallMax: 0.2 } }, gpu: async () => 12 })
+  let gpus = 0
+  const { file, recorder } = await recorderOn(t, { now: () => clock.now, level: () => level, probe: async () => { probes += 1; return { p99: 15, lateMax: 50, stallMax: 0.2 } }, gpu: async () => { gpus += 1; return 12 } })
   recorder.hear({ at: clock.now - MIN, list: [chat, bash, vitest, board, probe], found, adopted: [] })
   recorder.hear({ at: clock.now, list: [chat, bash, at(vitest, 30_000), board, probe], found, adopted: [] })
   const line = await recorder.minute()
@@ -114,6 +123,7 @@ test('lag: the recorder writes a line a minute in Full; in Low no probe, and a l
   clock.now += MIN
   recorder.hear({ at: clock.now, list: [chat, bash, at(vitest, 40_000), board, probe], found, adopted: [] })
   assert.equal(await recorder.minute(), null, 'Low, the project quiet (1/6 core): nothing written')
+  assert.equal(gpus, 1, 'no nvidia-smi for a minute that writes no line')
   clock.now += MIN
   recorder.hear({ at: clock.now, list: [chat, bash, at(vitest, 40_000), board, probe, { ...find, cpuMs: 90_000 }], found, adopted: [find] })
   const inGame = await recorder.minute()
@@ -152,7 +162,7 @@ test('lag: the recorder drops old lines at its first minute and once a day after
 
 test('lag: the retrospective\'s row: this week beside last week, marked better or worse', () => {
   const to = T0
-  const line = (daysAgo, lateMax) => JSON.stringify({ at: new Date(to - daysAgo * 24 * 60 * MIN).toISOString(), lateMax, stallMax: 0, work: true, top: { name: 'node.exe', kind: 'test run' } })
+  const line = (daysAgo, lateMax) => JSON.stringify({ at: new Date(to - daysAgo * 24 * 60 * MIN).toISOString(), lateMax, stallMax: 0, work: true, top: { name: 'node.exe', project: true, kind: 'test run' } })
   const text = [line(1, 100), line(1, 10), line(1, 10), line(1, 10), line(8, 100), line(8, 100), line(8, 10), line(8, 10)].join('\n')
   const summary = summaryOf(text, to)
   assert.equal(summary.row, '| lag spikes per hour while work ran | 15 (1 in 0.1 h) [+] | 30 (2 in 0.1 h) |')
