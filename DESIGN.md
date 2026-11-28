@@ -9582,3 +9582,20 @@ lock's `branch` (its `cwd` becomes the branch, `gate` keeps the folder), so b144
 that is unknown, leaves the run as it was, and a branch without a step id stays unmatched. The memory of the last pass keys the branch as
 it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
+
+## The settle room (2026-11-28, chat 2, chat 1's deadlock of 18:33-18:55)
+
+The test queue stood still for twenty minutes with a free slot: B1586's gate waited for b1568-m1 (inside F39's 30-minute lead),
+b1568-m1 ran a worker's copy of the queue tool from that morning (6e18ab56, before P4's order) and waited for two yield runs whose
+tickets it ranked by their moment, and those two had given way and settled, which means no slot while a gate is in the line. P4's
+order puts a settling ticket after every gate, but only copies that know the order read it so.
+
+- A run that gave way waits out its settle time in a room of its own, `<lock>.settle` (one-at-a-time.mjs `settleRoomOf`), never in
+  the queue: no copy of the queue code, old or new, counts a ticket that will not take the slot. Once no gate was seen for the settle
+  time its ticket stands in the queue again, under the same name (the moment it gave way); a gate that comes first sends it back to
+  the room, at every look.
+- The board's view reads the room after the queue and before the idle room: "waits for the gates to settle since HH:MM, gave way to
+  a gate N times" (src/testQueue.mjs, src/supervisor/rules/watch.mjs testQueueWords).
+- Tests: test/oneAtATime.test.mjs replays the case with the real old copy (git show 6e18ab56): a settling yield run, the old copy
+  that came after its give-way, and a gate ranked behind the old copy all go; with the ticket in the queue (the mutant) the old copy
+  waits for good. The game's copy has the same room and test.

@@ -150,6 +150,14 @@ export function idleRoomOf(file) {
   return `${file}.idle`
 }
 /**
+ * Chat 1's deadlock of 2026-11-28 (18:33-18:55): where a run that gave way waits while it settles. Its ticket stood in the queue,
+ * named when it gave way; the new order put it after every gate, but a worker's old copy (before that order) ranked it by its moment,
+ * ahead of itself, and waited for it; it waited for the gate, and the gate for the old copy's run. Out of the queue, no copy counts it.
+ */
+export function settleRoomOf(file) {
+  return `${file}.settle`
+}
+/**
  * P4: the label prefix of a run that waits in the queue as an ordinary run but gives way to a gate. Its command must be safe to kill
  * and run again from the start (mutants in a scratch copy, or put back at their start; a whole test suite).
  */
@@ -563,11 +571,20 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
   // P4, core review 3: a run that gave way and queues again never waits behind its own ticket of before (Windows may refuse a removal).
   dropOwnTickets(queue)
   dropOwnTickets(idleRoomOf(file))
+  dropOwnTickets(settleRoomOf(file))
   // P4 (nit of the core review): after a give-way, no slot until no gate was seen for the settle time (the gaps of a landing).
   const settles = gaveWay !== null && gaveWay.times > 0
   let gateSeenAt = Date.now()
   // S3: an idle run's ticket stays in the room; it is in the queue only for the one look at which it takes its slot.
-  const ticket = ticketIn(idle ? idleRoomOf(file) : queue, came, { label, cwd, first, idle, gaveWay })
+  // Chat 1's deadlock of 2026-11-28: a settling run's ticket waits in the settle room while it settles, and stands in the queue (same
+  // name, same moment) only once it may take a slot; back to the room when a gate comes first (moveTicket, at every look).
+  let ticketFolder = idle ? idleRoomOf(file) : settles ? settleRoomOf(file) : queue
+  let ticket = ticketIn(ticketFolder, came, { label, cwd, first, idle, gaveWay })
+  const moveTicket = (folder) => {
+    if (folder === ticketFolder || !ticket.leave()) return
+    ticket = ticketIn(folder, came, { label, cwd, first, idle, gaveWay })
+    ticketFolder = folder
+  }
   let placed = null
   const watched = new Map()
   const watchedTickets = new Map()
@@ -640,6 +657,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
       // P4: the settle time of a run that gave way: no slot while a gate is in the line, nor for GATE_SETTLE_MS after one was.
       if (settles && gateInLine(file, slots)) gateSeenAt = Date.now()
       const settling = settles && Date.now() - gateSeenAt < (timing.settle ?? GATE_SETTLE_MS)
+      if (settles && !idle) moveTicket(settling ? settleRoomOf(file) : queue)
       // Room is our slots less every run that holds one, ours or beyond (2026-11-11).
       const room = Math.min(free.length, slots - holders.length)
       const running = () => holders.map((one) => `${one.label} in ${one.cwd} (since ${clock(one.since ?? one.startedAt)})`).join('; ')
