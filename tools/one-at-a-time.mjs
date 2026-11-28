@@ -1014,7 +1014,61 @@ export async function runOneAtATime({
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/** The hand-off holder's label in the queue. */
+export const HAND_OFF_LABEL = 'landing (hand-off)'
+
+/**
+ * Chat 1's follow-up (the hand-off gap, 2026-11-28): a landing's first-class place in the queue while its gate's slot passes to its
+ * reruns. Between the end of the gate's run and the rerun's ticket (0.4-4 s) a waiting run took the free slot about one rerun in ten
+ * (13:28:05 a game check; 15:39:07 b1568-after3, which held it 7.5 minutes). land.ps1 starts this at its gate's "runs now", at the
+ * gate's launch + 1 ms (`at`): a first-class ticket right behind the reruns (which keep the gate's own moment) and before every ticket
+ * the gate was before. It never takes a slot. It beats its ticket, and leaves it (and resolves, with why) when the file `until` is
+ * there (land.ps1 writes it after the last rerun and in its finally), when the process `watch` ended, or on a signal.
+ */
+export function holdPlace({ at, watch = null, until = null, label = HAND_OFF_LABEL, cwd = process.cwd(), env = process.env, lookMs = 250, beatMs = BEAT_MS, runs = pidRuns, signals = process, say = (line) => process.stderr.write(`${line}\n`) }) {
+  const ticket = ticketIn(`${lockPath(env)}.queue`, at, { label, cwd, first: true })
+  say(`one-at-a-time: ${label} holds the landing's place in the queue (${ticket.name})`)
+  return new Promise((resolve) => {
+    let beatAt = Date.now()
+    let ended = false
+    const end = async (why) => {
+      if (ended) return
+      ended = true
+      clearInterval(look)
+      for (const name of SIGNALS) signals.off?.(name, onSignal)
+      process.off('exit', onExit)
+      // Windows may refuse the removal while a reader holds the file: tried again for up to 5 s.
+      for (let tries = 0; tries < 50 && !ticket.leave(); tries += 1) await sleep(100)
+      say(`one-at-a-time: ${label} leaves the landing's place (${why})`)
+      resolve(why)
+    }
+    const onSignal = () => end('a signal')
+    const onExit = () => ticket.leave()
+    const look = setInterval(() => {
+      if (until !== null && existsSync(until)) return end('the landing let go')
+      if (watch !== null && !runs(watch)) return end('the landing ended')
+      if (Date.now() - beatAt >= beatMs) {
+        ticket.beat()
+        beatAt = Date.now()
+      }
+    }, lookMs)
+    for (const name of SIGNALS) signals.on?.(name, onSignal)
+    process.on('exit', onExit)
+  })
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === '--hold-place') {
+  // node tools/one-at-a-time.mjs --hold-place <ms> [--watch <pid>] [--until <file>]   (land.ps1's hand-off place)
+  const argv = process.argv.slice(2)
+  const after = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined)
+  const at = Number(after('--hold-place'))
+  const watch = Number(after('--watch'))
+  if (!Number.isInteger(at) || at <= 0) {
+    process.stderr.write('Usage: node tools/one-at-a-time.mjs --hold-place <ms> [--watch <pid>] [--until <file>]\n')
+    process.exit(2)
+  }
+  holdPlace({ at, watch: Number.isInteger(watch) && watch > 0 ? watch : null, until: after('--until') ?? null }).then(() => process.exit(0))
+} else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [label, dashes, ...command] = process.argv.slice(2)
   if (!label || dashes !== '--' || command.length === 0) {
     process.stderr.write('Usage: node tools/one-at-a-time.mjs <label> -- <command and its arguments>\n')

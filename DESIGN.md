@@ -9489,6 +9489,13 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
     src/bigSuite.mjs; `git diff --quiet`) ends while it waits: before it queues again as ordinary, and at the minute's look while its
     ticket waits in the idle room or the queue (never once it holds a slot). It says so in its log; the board starts a fresh runner on
     the new code at its next look.
+  - The hand-off gap (chat 1, the same day): between the end of the gate's run and the rerun's ticket (0.4-4 s) a waiting run took the
+    free slot about one rerun in ten (13:28:05 a game check; 15:39:07 b1568-after3, 7.5 minutes). At the gate's "runs now" land.ps1
+    starts `tools/one-at-a-time.mjs --hold-place <gate launch + 1 ms> --watch <its pid> --until <stop file>`: a first-class ticket
+    labelled `landing (hand-off)`, right behind the reruns (they keep the gate's own moment) and before everything the gate was before.
+    It never takes a slot; it beats its ticket and leaves it when land.ps1 writes the stop file (after the last rerun, and first in the
+    gate's finally), when land.ps1 ends, or on a signal. A holder killed hard leaves a ticket of a dead process, which every reader
+    drops. The game's copy of the queue tool has no holder (no land.ps1 runs it).
 
 ## F46: a build of the state walks the store once (2026-11-23, chat 4)
 

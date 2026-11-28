@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 const LAND = readFileSync(fileURLToPath(new URL('../tools/land.ps1', import.meta.url)), 'utf8')
 
 test('P4 follow-up: the gate notes when it was launched; the rerun alone queues at that place (HEAVY_RUN_CAME_AT), the gate and the mod check at their own', () => {
-  assert.match(LAND, /^function Invoke-GateCommand\(\[string\]\$Command, \[string\]\$WorkDir, \[string\]\$Output, \[long\]\$CameAt = 0\) \{$/m)
+  assert.match(LAND, /^function Invoke-GateCommand\(\[string\]\$Command, \[string\]\$WorkDir, \[string\]\$Output, \[long\]\$CameAt = 0, \[switch\]\$HoldPlace\) \{$/m)
   assert.match(LAND, /^ {2}if \(\$CameAt -gt 0\) \{ \$psi\.EnvironmentVariables\['HEAVY_RUN_CAME_AT'\] = \[string\]\$CameAt \}$/m)
   const calls = [...LAND.matchAll(/^\s*\$(\w+) = Invoke-GateCommand (.+)$/gm)].map((one) => [one[1], one[2].trim()])
   assert.deepEqual(calls.map(([name]) => name), ['code', 'aloneCode', 'modCode'], 'the gate, the rerun alone, the mod check')
@@ -22,4 +22,15 @@ test('P4 follow-up: the gate notes when it was launched; the rerun alone queues 
   // The moment is taken right before the gate's own call, so a rerun stands where the gate stood.
   assert.match(LAND, /^ {4}\$script:gateCameAt = \[DateTimeOffset\]::UtcNow\.ToUnixTimeMilliseconds\(\)\r?\n {4}\$code = Invoke-GateCommand \$gateBoardCommand /m)
   assert.equal(/[^\x00-\x7f]/.test(LAND), false, 'land.ps1 stays ASCII')
+})
+
+test('chat 1\'s follow-up (the hand-off gap): the gate holds the landing\'s place from its "runs now" (its launch + 1 ms, watched by this script); the place is let go after the last rerun and in the gate\'s finally', () => {
+  assert.match(LAND, /^ {4}\$code = Invoke-GateCommand \$gateBoardCommand \$temp \$script:gateLog -HoldPlace$/m, 'the gate holds it')
+  assert.match(LAND, /^function Invoke-GateCommand\(.*\[switch\]\$HoldPlace\) \{$/m)
+  assert.match(LAND, /if \(\$fresh -match 'one-at-a-time: \.\* runs now'\) \{\r?\n {8}\$clockFrom = \$now\r?\n {8}if \(\$HoldPlace\) \{ Start-HandOffPlace \(\$script:gateCameAt \+ 1\) \$WorkDir \}/, 'at the gate\'s "runs now", 1 ms after its launch')
+  assert.match(LAND, /--hold-place \$At --watch \$PID --until/, 'the holder watches this script')
+  assert.match(LAND, /^ {6}Say "note: \$passedAlone"\r?\n {4}\}\r?\n(?: {4}#.*\r?\n)* {4}Stop-HandOffPlace$/m, 'let go once the reruns are over')
+  assert.match(LAND, /^ {2}\} finally \{\r?\n(?: {4}#.*\r?\n)* {4}Stop-HandOffPlace$/m, 'and in the gate\'s finally, first')
+  const calls = [...LAND.matchAll(/Invoke-GateCommand .*-HoldPlace/g)]
+  assert.equal(calls.length, 1, 'only the gate holds a place')
 })

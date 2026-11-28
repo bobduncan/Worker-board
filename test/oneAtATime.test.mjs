@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HOLD_MAX_MS, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale } from '../tools/one-at-a-time.mjs'
+import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-run-test-'))
@@ -1020,4 +1020,72 @@ test('P4 follow-up: the command does not see HEAVY_RUN_CAME_AT (a rerun\'s tests
   const result = await start(newLock(), 'rerun', node('console.log(String(process.env.HEAVY_RUN_CAME_AT))'), { HEAVY_RUN_CAME_AT: String(Date.now() - 60_000) }).done
   assert.equal(result.code, 0, result.err)
   assert.equal(result.out.trim(), 'undefined')
+})
+
+/** The hand-off holder as land.ps1 starts it (`--hold-place <ms> --watch <pid> --until <file>`); `done` resolves when it ends. */
+function holder(lock, at, { watch = process.pid, until } = {}) {
+  const child = spawn(process.execPath, [HELPER, '--hold-place', String(at), '--watch', String(watch), '--until', until], { env: envFor(lock, {}), stdio: ['ignore', 'pipe', 'pipe'] })
+  running.add(child)
+  const run = { child, err: '' }
+  child.stderr.on('data', (data) => (run.err += data))
+  run.done = new Promise((resolve) => child.on('close', (code) => { running.delete(child); resolve({ code, err: run.err }) }))
+  return run
+}
+const handOffTickets = (lock) => {
+  try {
+    return readdirSync(`${lock}.queue`).map((name) => ({ name, ...JSON.parse(readFileSync(join(`${lock}.queue`, name), 'utf8')) })).filter((one) => one.label === HAND_OFF_LABEL)
+  } catch {
+    return []
+  }
+}
+
+test('chat 1\'s follow-up (the hand-off gap): the holder keeps a first-class ticket named at its moment, with a fresh beat, and leaves it at the stop file, or when the process it watches ends', async () => {
+  const lock = newLock()
+  const stop = join(scratch, `stop-${++counter}.txt`)
+  const at = Date.now() - 20 * 60_000
+  const held = holder(lock, at, { until: stop })
+  await until(() => handOffTickets(lock).length === 1, 'the holder\'s ticket')
+  const [ticket] = handOffTickets(lock)
+  assert.equal(ticket.name, `${String(at).padStart(15, '0')}-${String(held.child.pid).padStart(8, '0')}.json`)
+  assert.deepEqual([ticket.first, ticket.order, ticket.startedAt], [true, ORDER_MARK, new Date(at).toISOString()])
+  assert.ok(Date.now() - Date.parse(ticket.beat) < 60_000, ticket.beat)
+  writeFileSync(stop, '')
+  assert.equal((await held.done).code, 0)
+  assert.equal(handOffTickets(lock).length, 0, 'gone at the stop file')
+  assert.match(held.err, /leaves the landing's place \(the landing let go\)/)
+  // The landing it watches ends (killed, say): the holder leaves too.
+  const landing = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1500)'], { stdio: 'ignore' })
+  const orphan = holder(lock, Date.now(), { watch: landing.pid, until: join(scratch, `never-${++counter}.txt`) })
+  await until(() => handOffTickets(lock).length === 1, 'the second holder\'s ticket')
+  assert.equal((await orphan.done).code, 0)
+  assert.equal(handOffTickets(lock).length, 0, 'gone when the landing ended')
+  assert.match(orphan.err, /\(the landing ended\)/)
+})
+
+test('chat 1\'s follow-up, the real case of the gap: with the holder at the gate\'s launch + 1 ms, a run that waits behind the gate does not take the slot between the gate and its rerun; the rerun goes first', async () => {
+  const lock = newLock()
+  const order = join(scratch, `order-${++counter}.txt`)
+  const free = join(scratch, `free-${++counter}.txt`)
+  const stop = join(scratch, `stop-${++counter}.txt`)
+  const note = (name) => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n')`)
+  const launched = Date.now()
+  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(launched) })
+  await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
+  // As land.ps1 at the gate's "runs now": the landing's place, 1 ms after the gate's launch.
+  const held = holder(lock, launched + 1, { until: stop })
+  await until(() => handOffTickets(lock).length === 1, 'the landing\'s place')
+  // b1568-after3 of 15:39:07: a run that waits behind the gate (it came 20 min before it).
+  const check = start(lock, 'b1568-after3', note('check'), { HEAVY_RUN_CAME_AT: String(launched - 20 * 60_000) })
+  await until(() => /waiting for test/.test(check.err), 'the run waiting behind the gate')
+  writeFileSync(free, '')
+  assert.equal((await gate.done).code, 0)
+  // The gap: land.ps1 reads the verdict and writes the rerun's ticket 0.4-4 s later.
+  await pause(1500)
+  assert.equal(existsSync(order), false, 'nobody took the slot in the gap')
+  const rerun = start(lock, 'rerun', note('rerun'), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(launched) })
+  assert.equal((await rerun.done).code, 0, rerun.err)
+  writeFileSync(stop, '')
+  assert.equal((await held.done).code, 0)
+  assert.equal((await check.done).code, 0, check.err)
+  assert.deepEqual(readFileSync(order, 'utf8').trim().split('\n'), ['rerun', 'check'])
 })
