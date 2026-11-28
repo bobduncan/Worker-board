@@ -39,6 +39,13 @@ import { boardFolders, stopInside } from './test.mjs'
 export const STOPPED = 124
 const NODE_MODULES_MARKER = 'happy-dom'
 const UPGRADE_LOOK_MS = 60 * 1000
+/**
+ * P4 follow-up (B1579's rerun, 2026-11-28): the code a waiting big run queues with. A runner started at 12:43 (before P4 went live
+ * at 13:34) queued again at 14:04 with its folder's old copy of one-at-a-time and the old label, so it never gave way, and took the
+ * slot before a landing's rerun. A runner whose code main changed since its commit ends while it still waits; the board starts a
+ * fresh one at its next look.
+ */
+export const RUNNER_CODE = ['tools/one-at-a-time.mjs', 'tools/big-suite.mjs', 'src/bigSuite.mjs']
 /** Core review: at most this many failing files run again alone (a broken shared module fails dozens; the rest stay red). */
 export const RERUNS_MAX = 10
 /** Core review: the log beside the lock goes to `.old` past this size, so it never grows for good. */
@@ -181,6 +188,10 @@ export function bigSuiteSteps(repo, env = process.env) {
       const out = git(['rev-parse', 'refs/heads/main'], repo)
       return out.status === 0 ? out.stdout.trim() : null
     },
+    /** P4 follow-up: whether main's RUNNER_CODE differs from `commit`'s (git diff exits 1); a git that fails says no. */
+    codeMoved(commit) {
+      return git(['diff', '--quiet', commit, 'refs/heads/main', '--', ...RUNNER_CODE], repo).status === 1
+    },
     prepare(folder, commit) {
       if (existsSync(folder)) this.cleanUp(folder)
       git(['worktree', 'prune'], repo)
@@ -194,7 +205,7 @@ export function bigSuiteSteps(repo, env = process.env) {
      * when it took its slot. `upgrade()` true stops an idle run that still waits in the idle room (and only then: core review). `slot`
      * (B1573): the run first checks out main's newest commit in its slot (the big run; a rerun alone keeps the commit tested).
      */
-    run(folder, label, { upgrade, only = [], slot = false }) {
+    run(folder, label, { upgrade, only = [], slot = false, stale = () => false }) {
       return new Promise((resolve) => {
         rotateLog(files.log)
         appendFileSync(files.log, `\n===== big suite ${label} in ${folder} at ${new Date().toISOString()} =====\n`)
@@ -235,6 +246,13 @@ export function bigSuiteSteps(repo, env = process.env) {
             clearInterval(look)
             spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
             resolve({ code: null, output, upgraded: true, ranAt })
+            return
+          }
+          // P4 follow-up: a run that still waits (its ticket in the room or the queue, no slot taken) on code main has changed is ended.
+          if (ranAt === null && stale() && (waitsInRoom(tool.idleRoomOf(lock), label, folder) || waitsInRoom(`${lock}.queue`, label, folder))) {
+            clearInterval(look)
+            spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+            resolve({ code: null, output, stale: true, ranAt })
           }
         }, UPGRADE_LOOK_MS)
         look.unref()
@@ -321,14 +339,24 @@ export async function playOnce({ files, steps, now = Date.now }) {
   let began = started
   let verdict = { outcome: 'could not run', failed: [], why: null }
   let { label, idleUntil } = labelFor({ results: readJson(files.results), now: started })
+  // P4 follow-up (B1579's rerun): this runner's code and its folder's queue tool are `queued`'s; once main changed them, it ends
+  // before it queues (again), and while it waits: the board starts a fresh runner on the new code.
+  const stale = () => steps.codeMoved?.(queued) === true
+  const ended = () => {
+    appendFileSync(files.log, `big suite: main changed the queue code since ${queued.slice(0, 9)}: this runner ends while it waits; the board starts one on the new code\n`)
+    return lost()
+  }
   try {
     steps.prepare(folder, queued)
     if (!touchRunner(files.runner)) return lost()
-    let ran = await steps.run(folder, label, { upgrade: () => label === IDLE_LABEL && now() >= idleUntil, slot: true })
+    let ran = await steps.run(folder, label, { upgrade: () => label === IDLE_LABEL && now() >= idleUntil, slot: true, stale })
+    if (ran.stale) return ended()
     if (ran.upgraded) {
       label = ORDINARY_LABEL
       if (!touchRunner(files.runner)) return lost()
-      ran = await steps.run(folder, label, { upgrade: () => false, slot: true })
+      if (stale()) return ended()
+      ran = await steps.run(folder, label, { upgrade: () => false, slot: true, stale })
+      if (ran.stale) return ended()
     }
     // Core review: a run counts from when it took its slot (an idle run that waited from 23:00 and ran at 01:10 is the night run).
     if (Number.isFinite(ran.ranAt)) began = ran.ranAt
