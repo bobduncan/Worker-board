@@ -2225,7 +2225,7 @@ async function main(args) {
     config.pictureRoots = ROOTS
     store = memoryStore()
     // B1579: the demo's made-up sources go in as they are (src/stateBuild.mjs `rawOf`).
-    readRaw = async () => ({ config: { ...config }, sources: demoSources(clock()) })
+    readRaw = async () => ({ config: { ...config }, sources: await demoSources(clock()) })
     demoSupervisor = madeUp
     demoMods = () => ({ installed: '0.16.0', chats: { Main: '0.16.0', Features: null, Advisor: null } })
   } else {
