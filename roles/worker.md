@@ -158,7 +158,9 @@ step therefore says what it touches ("Touches: ...").
   and never by hand. Run it in the BACKGROUND (the Bash or PowerShell tool's run_in_background) and wait for its notice: the gate takes about ten
   minutes and a foreground call dies after two to ten, which cuts the landing in half (the next run sweeps what it left). It gates the exact head, takes the one landing lock, fast-forwards main, pushes, brings the trial copy
   up, restarts both boards and rolls back with a revert commit when one does not come back. Merge main into your branch
-  first; its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
+  first, then run the repo-wide guard tests in your worktree: `node tools/test.mjs --guards` (about 10 s; the files are
+  `test/guard-files.json`'s, the one list). land.ps1 runs the same set first, before it queues for the test slot, and refuses at
+  once when one fails (F89, 2026-11-28: four go-lives each lost an hour of the line on them). Its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
   Never ask to land (2026-11-09): a `work ask` that asks the person or Autopilot to land, merge to main, go live or put a step's work
   live is refused. Tell chat 1 (board dev) through a note to main (`For chat 1: <step> ready to land, <branch> <hash>, gate <line>`),
   record the wait (below), and land only on its go.
