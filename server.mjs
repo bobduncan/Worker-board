@@ -3078,14 +3078,33 @@ async function main(args) {
       const own = first !== 'kept' ? null : (last.chats ?? []).find(one => one.name === chat && !one.isLeftover)?.session ?? null
       const tail = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own) ? await readTail(join(config.transcripts, `${own}.jsonl`)).catch(() => null) : null
       const why = first !== 'kept' ? first : keptDecideWhy({ ...ask, tail: tail?.text ?? null })
-      trace?.set({ decideWhy: why })
-      if (why !== 'kept') readState.reset()
-      const state = why === 'kept' ? readState.last() : await readState()
-      const lane = (state.chats ?? []).find(one => one.name === chat && !one.isLeftover) ?? null
-      if (lane === null || !onSequence({ ...lane, mod: typeof mod === 'string' ? mod : lane.mod ?? null }, config)) return null
-      const freshen = why !== 'kept' ? null : ({ state: kept, lane: own, items, sent }) => keptFacts({ state: kept, lane: own, items, sent, event, mod, reports, now: clock(), routing: config.routing })
-      const apply = why === 'kept' ? body => workAction(body, 'server', null, { kept: true }) : body => workAction(body, 'server')
-      const done = await handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply, config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }), freshen })
+      const decideBy = async how => {
+        trace?.set({ decideWhy: how })
+        if (how !== 'kept') readState.reset()
+        const state = how === 'kept' ? last : await readState()
+        const lane = (state.chats ?? []).find(one => one.name === chat && !one.isLeftover) ?? null
+        if (lane === null || !onSequence({ ...lane, mod: typeof mod === 'string' ? mod : lane.mod ?? null }, config)) return null
+        // The core review (lens 2, 4): a throw while the kept facts are made fresh comes before any write; that decision is made again
+        // after a whole read (`kept failed`), never lost.
+        const freshen = how !== 'kept' ? null : ({ state: kept, lane: own, items, sent }) => {
+          try {
+            return keptFacts({ state: kept, lane: own, items, sent, event, mod, reports, now: clock(), routing: config.routing })
+          } catch (error) {
+            throw Object.assign(new Error(String(error?.message ?? error)), { isKeptFacts: true })
+          }
+        }
+        const apply = how === 'kept' ? body => workAction(body, 'server', null, { kept: true }) : body => workAction(body, 'server')
+        return handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply, config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }), freshen })
+      }
+      let done
+      try {
+        done = await decideBy(why)
+      } catch (error) {
+        if (error?.isKeptFacts !== true) throw error
+        console.log(`Hand-over: ${chat}'s decision from the kept state failed (${error.message}); decided after a whole read.`)
+        done = await decideBy('kept failed')
+      }
+      if (done === null) return null
       if (done.envelope !== null || done.decision.takeBack !== null || done.decision.give !== null || done.decision.net !== null) {
         work.reset?.()
         readState.reset()

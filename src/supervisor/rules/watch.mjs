@@ -1362,7 +1362,7 @@ function causeWords(cause) {
 function slowestWords(cause) {
   const top = cause.slowest ?? null
   const words = []
-  if (top !== null && typeof top.action === 'string') words.push(`slowest ${top.action}: ${top.part === null ? 'no part marked' : `${PART_WORDS[top.part] ?? top.part} ${top.pct}%`} of its ${top.calls} call${top.calls === 1 ? '' : 's'}`)
+  if (top !== null && typeof top.action === 'string') words.push(`slowest ${top.action}: ${top.part === null || !Number.isFinite(top.pct) ? 'no part marked' : `${PART_WORDS[top.part] ?? top.part} ${top.pct}%`} of its ${top.calls} call${top.calls === 1 ? '' : 's'}`)
   if (Number.isFinite(cause.inFlight)) words.push(`${cause.inFlight} in flight at most`)
   if (Number.isFinite(cause.rebuilds)) words.push(`up to ${cause.rebuilds} state rebuild${cause.rebuilds === 1 ? '' : 's'} in one call`)
   if (Array.isArray(cause.decideWhys) && cause.decideWhys.length > 0) words.push(`hand-overs decided after a whole read: ${cause.decideWhys.map(([why, count]) => `${why} ${count}`).join(', ')}`)

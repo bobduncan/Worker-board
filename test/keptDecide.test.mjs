@@ -112,6 +112,12 @@ test('the chats\' reports as the board holds them now: a newer report of the lan
   const made = keptFacts({ state: kept, lane: laneOf(kept, 'Worker 1'), items: work.items, sent: [], event: { kind: 'turn-ended', since: AT - 1000 }, mod: MOD, reports: reportsOf(AT - 1000, { 'Worker 2': { state: 'busy', since: AT - 2000, at: AT - 2000 } }), now: AT })
   assert.equal(laneOf(made.state, 'Worker 2').report.state, 'busy')
   assert.equal(laneOf(made.state, 'Worker 1').isRunning, true)
+  // A peer whose hand-over is on its way in the outbox (here a restart envelope written since the kept read) is no free peer.
+  assert.equal(laneOf(made.state, 'Worker 2').handover?.state ?? 'free', 'free')
+  const restart = { id: 'r1', at: AT - 3000, to: 'Garden - Worker 2', command: 'handover', state: 'waiting', kind: 'restart', step: null, restart: true }
+  const busyPeer = keptFacts({ state: kept, lane: laneOf(kept, 'Worker 1'), items: work.items, sent: [restart], event: { kind: 'turn-ended', since: AT - 1000 }, mod: MOD, reports: reportsOf(AT - 1000), now: AT })
+  assert.equal(laneOf(busyPeer.state, 'Worker 2').handover.state, 'handing')
+  assert.equal(laneOf(busyPeer.state, 'Worker 1').handover?.state ?? 'free', laneOf(kept, 'Worker 1').handover?.state ?? 'free')
 })
 
 test('a whole read only where the kept state cannot serve: none, older than a minute, a chat it does not know, no ready inputs', () => {
@@ -132,6 +138,8 @@ test('a whole read only where the kept state cannot serve: none, older than a mi
   assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, session: 'cli-new' }), 'unknown')
   assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, tail: '{"text":"Note from Garden - Worker 1: paused for the limit until 18:00"}' }), 'pause note')
   assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, tail: '{"text":"work: B1 is yours"}' }), 'kept')
+  // The rule's own words (HH:MM) in a page the chat read are no pause line.
+  assert.equal(keptDecideWhy({ event: TURN, last: kept, now: AT, chat: 'Worker 1', roleOf, tail: 'Note from <your title>: paused for the limit until HH:MM' }), 'kept')
   // A write since the kept read is no reason: the decision reads the store and the outbox itself.
   assert.ok(kept.readyInputs !== null && typeof kept.readyInputs === 'object')
 })

@@ -12,11 +12,12 @@
 // read anew only where `keptDecideWhy` says so. PURE.
 
 import { KEPT_STATE_MS, keptStateWhy } from '../keptState.mjs'
-import { owedOf } from './handover.mjs'
+import { envelopesOf, owedOf } from './handover.mjs'
 import { readyNow } from './readyNow.mjs'
 
 /** The fixed first line of a worker's note that it paused for the limit (CLAUDE.md part 4; state.mjs reads it as the lane's pause). */
-export const PAUSE_LINE = /paused for the limit until/i
+// The core review (lens 2, 3): the line as a chat writes it, with its time, so the rule's words in a page the chat read do not count.
+export const PAUSE_LINE = /Note from [^\n"]{1,100}: paused for the limit until \d{1,2}:\d\d/
 
 /**
  * Why the kept state may serve a hand-over decision, or why the state is read anew first: 'kept', or keptStateWhy's 'none', 'old' and
@@ -67,9 +68,15 @@ export function reportNow(lane, reports) {
  */
 export function keptFacts({ state, lane, items, sent, event = null, mod = null, reports = null, now, routing = undefined }) {
   const prefix = state.chatPrefix ?? ''
+  // The core review (lens 2, 1): a chat whose hand-over the outbox shows on its way (an envelope waiting or taken, no outcome yet:
+  // a restart, its words back, a task) or settled since the kept read is no free peer: the kept state may still read it free, and
+  // `match` would keep a step for a peer that cannot take it. Left out, the deciding worker may take the step (never twice: the store).
+  const since = Number.isFinite(state.readAt) ? state.readAt : -Infinity
+  const isBusyHand = name => envelopesOf(sent, name, prefix).some(one => (['waiting', 'taken'].includes(one.state) && (one.outcome ?? null) === null) || (Number.isFinite(one.settledAt) && one.settledAt >= since) || one.at >= since)
   const chats = (state.chats ?? []).map(one => {
     const report = reportNow(one, reports)
-    return report === (one.report ?? null) ? one : { ...one, report }
+    const fresh = report === (one.report ?? null) ? one : { ...one, report }
+    return one.name !== lane.name && !one.isLeftover && isBusyHand(one.name) ? { ...fresh, handover: { ...(fresh.handover ?? {}), state: 'handing' } } : fresh
   })
   const kept = chats.find(one => one.name === lane.name && !one.isLeftover) ?? lane
   const version = typeof mod === 'string' ? mod : kept.mod ?? null
