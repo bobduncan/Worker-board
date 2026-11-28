@@ -1,6 +1,7 @@
 // S9: the big suite. Every test file of main, in a worktree of its own in the temporary folder, through the PC's one-at-a-time queue:
-// as `idle:big-suite` (it waits for an idle PC, S3), or as an ordinary `big-suite` run when it is overdue (src/bigSuite.mjs labelFor;
-// an idle run still waiting at that moment is stopped and started anew as an ordinary one). How it works: src/bigSuite.mjs.
+// as `idle:big-suite` (it waits for an idle PC, S3), or as an ordinary `yield:big-suite` run when it is overdue (src/bigSuite.mjs labelFor;
+// an idle run still waiting at that moment is stopped and started anew as an ordinary one). Both give way to a gate (P4) and start
+// over after it. How it works: src/bigSuite.mjs.
 //
 //   node tools/big-suite.mjs --run <main checkout>   (the board starts it when it is due, server.mjs)
 //   node tools/big-suite.mjs --status                 (a gate's start: a red run, the files on probation)
@@ -19,6 +20,7 @@
 // B1575: a stalled run reruns alone the files that failed before the stall (tools/test.mjs's "failed before the stall:" line); the
 // files it left open stay red and are never rerun, and the record keeps them apart (`stalled`). A stall is never green.
 import { spawn, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -31,6 +33,7 @@ import { asRepoPath } from '../src/lightCheck.mjs'
 import { failingFiles, gatePassed } from '../src/landing.mjs'
 import { startEnv } from '../src/keeper.mjs'
 import * as tool from './one-at-a-time.mjs'
+import { boardFolders, stopInside } from './test.mjs'
 
 /** The exit code one-at-a-time gives a run it stopped at its hold cap (S3): such a run could not run, it is no red of main. */
 export const STOPPED = 124
@@ -51,10 +54,25 @@ export function rotateLog(log, maxBytes = LOG_MAX_BYTES) {
 }
 /** one-at-a-time's line when a run takes its slot (F14): until then an idle run only waits, and may be started anew as ordinary. */
 export const RUNS_NOW = /one-at-a-time: .+ runs now/
-/** B1573: the line the `--slot` mode prints once it checked out main's newest commit in the run's worktree. */
-export const TESTS_LINE = /^big suite: tests main at ([0-9a-f]{7,40})\s*$/m
-/** The commit a big run tested, from its TESTS_LINE; null when the run never got that far. PURE. */
-export const testedCommit = output => TESTS_LINE.exec(String(output ?? ''))?.[1] ?? null
+/**
+ * P4, core review 5: one-at-a-time's lines of THIS run, by the run's own mark (HEAVY_RUN_MARK, made fresh for each run and never seen
+ * by the tests: the helper keeps it from its command), at the start of a line. A test that fails and quotes a helper's "gives way" or
+ * "runs now" words is not read as this run's.
+ */
+const escaped = mark => mark.replace(/[^0-9a-f]/gi, '')
+export const runsNowOf = mark => new RegExp(`^one-at-a-time: .+ runs now \\(waited \\d+ s\\) \\[${escaped(mark)}\\]\\r?$`, 'm')
+export const gaveWayOf = mark => new RegExp(`^one-at-a-time: .+ gives way to a gate .*\\[${escaped(mark)}\\]\\r?\\n`, 'gm')
+/**
+ * B1573: the line the `--slot` mode prints once it checked out main's newest commit in the run's worktree. P4 (chat 1's re-check,
+ * 2026-11-27): with the run's mark last, as one-at-a-time's own lines, so a test that quotes such a line is never read as the run's.
+ */
+export const TESTS_LINE = /^big suite: tests main at ([0-9a-f]{7,40})(?: \[[0-9a-f]+\])?\s*$/m
+const testsLinesOf = mark => (mark ? new RegExp(`^big suite: tests main at ([0-9a-f]{7,40}) \\[${escaped(mark)}\\]\\r?$`, 'gm') : new RegExp(TESTS_LINE.source, 'gm'))
+/**
+ * The commit a big run tested, from its last TESTS_LINE (with `mark`, the last with the run's own mark: after a give-way the run starts
+ * over and says it again, so the newest half's commit counts even if a give-way line were missed); null when it never got that far. PURE.
+ */
+export const testedCommit = (output, mark = null) => [...String(output ?? '').matchAll(testsLinesOf(mark))].at(-1)?.[1] ?? null
 const SELF = fileURLToPath(import.meta.url)
 export { RERUN_LABEL }
 
@@ -68,7 +86,7 @@ const firstLine = out => String(out.stderr || out.stdout || out.error?.message |
  * prints TESTS_LINE, then runs `command` there with this process's stdio. Resolves to its exit code; 127 (no TESTS_LINE) when main
  * cannot be read or checked out.
  */
-export function slotRun(repo, folder, command, say = line => console.log(line)) {
+export function slotRun(repo, folder, command, say = line => console.log(line), mark = '') {
   const head = git(['rev-parse', 'refs/heads/main'], repo)
   if (head.status !== 0) {
     say(`big suite: could not read main of ${repo}: ${firstLine(head)}`)
@@ -80,7 +98,7 @@ export function slotRun(repo, folder, command, say = line => console.log(line)) 
     say(`big suite: could not check out main at ${commit.slice(0, 7)}: ${firstLine(moved)}`)
     return Promise.resolve(127)
   }
-  say(`big suite: tests main at ${commit}`)
+  say(`big suite: tests main at ${commit}${mark ? ` [${escaped(mark)}]` : ''}`)
   return new Promise((resolve) => {
     const child = spawn(command[0], command.slice(1), { cwd: folder, stdio: 'inherit', windowsHide: true })
     child.on('error', () => resolve(127))
@@ -180,18 +198,33 @@ export function bigSuiteSteps(repo, env = process.env) {
       return new Promise((resolve) => {
         rotateLog(files.log)
         appendFileSync(files.log, `\n===== big suite ${label} in ${folder} at ${new Date().toISOString()} =====\n`)
+        // P4: every big run is safe to kill and run again (HEAVY_RUN_YIELD), so it gives way to a gate, the idle one too; its own mark.
+        // B1573: a run that gave way starts over with its whole command, so the `--slot` mode reads main's head again at its next turn.
         // B1567: the board starts this runner from its own process, so `env` holds what a keeper hands its board (WORKER_BOARD_CHILD,
         // its key and token): a test's board or keeper would take them for its own (a keeper that never starts its board, F24b).
+        const mark = randomBytes(8).toString('hex')
+        const runsNow = runsNowOf(mark)
+        const gaveWay = gaveWayOf(mark)
         const tests = ['node', 'tools/test.mjs', ...only]
-        const command = slot ? ['node', SELF, '--slot', repo, '--', ...tests] : tests
-        const child = spawn(process.execPath, [path.join(folder, 'tools', 'one-at-a-time.mjs'), label, '--', ...command], { cwd: folder, env: startEnv(env), windowsHide: true })
+        const command = slot ? ['node', SELF, '--slot', repo, '--mark', mark, '--', ...tests] : tests
+        const child = spawn(process.execPath, [path.join(folder, 'tools', 'one-at-a-time.mjs'), label, '--', ...command], { cwd: folder, env: { ...startEnv(env), HEAVY_RUN_YIELD: '1', HEAVY_RUN_MARK: mark }, windowsHide: true })
         let output = ''
         let ranAt = null
         const take = (chunk) => {
           const text = String(chunk)
           output += text
+          // P4: a run that gave way to a gate starts over: what it said before (the half of a stopped suite) is no part of its verdict,
+          // and it holds no slot until its next "runs now" (so an idle one may be started anew as ordinary again). Core review 6: what
+          // the stopped half started outside its tree inside the folder (a keeper or board a test made through WMI) is ended now,
+          // before the command starts over and beside no gate.
+          const gave = [...output.matchAll(gaveWay)].at(-1)
+          if (gave !== undefined) {
+            if (Number.isFinite(ranAt)) stopInside(folder, ranAt, spawnSync, boardFolders(env))
+            output = output.slice(gave.index + gave[0].length)
+            ranAt = null
+          }
           // On the whole output, not the chunk: the line may come in two pieces (verifier).
-          if (ranAt === null && RUNS_NOW.test(output)) ranAt = Date.now()
+          if (ranAt === null && runsNow.test(output)) ranAt = Date.now()
           appendFileSync(files.log, text)
         }
         child.stdout.on('data', take)
@@ -207,15 +240,24 @@ export function bigSuiteSteps(repo, env = process.env) {
         look.unref()
         child.on('error', () => {
           clearInterval(look)
-          resolve({ code: 127, output, ranAt })
+          resolve({ code: 127, output, ranAt, mark })
         })
         child.on('close', (code) => {
           clearInterval(look)
-          resolve({ code: code ?? 1, output, ranAt })
+          resolve({ code: code ?? 1, output, ranAt, mark })
         })
       })
     },
     cleanUp(folder) {
+      // P4, core review 6: first what the run started outside its tree inside the folder and left running (a WMI keeper), made since
+      // the folder was: git cannot remove a folder a process still holds.
+      let since = NaN
+      try {
+        since = statSync(folder).birthtimeMs
+      } catch {
+        // no folder
+      }
+      if (Number.isFinite(since)) stopInside(folder, since, spawnSync, boardFolders(env))
       const junction = path.join(folder, 'node_modules')
       if (existsSync(junction)) {
         spawnSync('cmd.exe', ['/c', 'rmdir', junction], { windowsHide: true })
@@ -292,7 +334,7 @@ export async function playOnce({ files, steps, now = Date.now }) {
     if (Number.isFinite(ran.ranAt)) began = ran.ranAt
     verdict = verdictOf(ran.output, ran.code, folder)
     // B1573: the commit it tested; a run that names none never counts as a run of the queued commit.
-    const tested = testedCommit(ran.output)
+    const tested = testedCommit(ran.output, ran.mark)
     if (tested) commit = tested
     else if (verdict.outcome !== 'could not run') throw new Error('the run named no commit it tested (no "big suite: tests main at" line)')
     // B1575: a stalled run reruns alone only the files that failed before the stall; the open ones stay red.
@@ -373,7 +415,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (lines.length === 0 && !argv.includes('--quiet')) console.log(results.last ? `big suite: ${results.last.outcome} on main at ${String(results.last.commit).slice(0, 7)} (${results.last.at})` : 'big suite: no run yet')
   } else if (argv[0] === '--slot') {
     const at = argv.indexOf('--')
-    slotRun(argv[1], process.cwd(), at > 0 ? argv.slice(at + 1) : []).then((code) => {
+    const head = at > 0 ? argv.slice(0, at) : argv
+    const mark = head.includes('--mark') ? head[head.indexOf('--mark') + 1] ?? '' : ''
+    slotRun(argv[1], process.cwd(), at > 0 ? argv.slice(at + 1) : [], undefined, mark).then((code) => {
       process.exitCode = code
     })
   } else if (argv.includes('--run')) {
