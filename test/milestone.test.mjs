@@ -199,7 +199,8 @@ test('the page: the Advisor tab in four parts under their buttons, the way first
   assert.deepEqual([...html.matchAll(/data-advisor-pane="(\w+)"/g)].map(found => found[1]), ['focus', 'way', 'goals', 'brainstorm', 'plan', 'suggestions', 'refine', 'chat'])
   // Vision (2026-10-19): the fifth tab, the product plan's; the chat still has none of its own.
   // The menu (2026-11-02): five tabs; Vision and Focus share Plan, Design and Bugs share New, Settings is in the gear menu.
-  assert.equal((html.match(/class="tab[^"]*" type="button" data-(?:tab|group)=/g) ?? []).length, 5)
+  // The Retrospective tab (the person, 2026-11-27: "try this retrospective page on the board? after spending"): the sixth.
+  assert.equal((html.match(/class="tab[^"]*" type="button" data-(?:tab|group)=/g) ?? []).length, 6)
   assert.match(script, /const pane = ADVISOR_PANES\.includes\(name\) \? name : advisorFirstPart\(board\?\.advisorParts\)/)
   // The answers: yes to the main chat (since 2026-10-28 carried out by the board), no with its reason to the Advisor;
   // the way is drawn anew while one is sent.

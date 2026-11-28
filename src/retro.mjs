@@ -15,8 +15,6 @@ const RETRO_FILE = /^(\d{4}-\d{2}-\d{2})\.md$/
 /** A run with no page this long after the main chat took the word did not finish. */
 export const RUN_STALE_MS = 3 * 60 * 60 * 1000
 
-/** The pages' folder of a project. */
-export const retroFolderOf = project => join(project, '.claude', 'plans', 'retro')
 
 /**
  * A page's line for the list: the first line of its "In short" section (the page's shape since 2026-11-27, chat 1), else, for

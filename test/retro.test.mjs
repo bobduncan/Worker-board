@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
 
-import { listRetros, mayRun, oneLineOf, readRetro, retroFolderOf, retroWords, RUN_STALE_MS, runView } from '../src/retro.mjs'
+import { listRetros, mayRun, oneLineOf, readRetro, retroWords, RUN_STALE_MS, runView } from '../src/retro.mjs'
+import { retroFolderOf } from '../src/projectPaths.mjs'
 
 /** A page in its shape since 2026-11-27: "In short" first (three lines), no "In one line". */
 const PAGE = (line, extra = '') => `# Weekly retrospective\n\n## 1. In short\n\n- ${line}\n- Second line.\n- Third line.\n\n## 2. The numbers\n\n| number | this week | last week |\n|---|---|---|\n| items done | 41 steps · 12 go-lives | 33 steps · 9 go-lives |\n${extra}`
@@ -17,7 +18,7 @@ const OLD_PAGE = line => `# Weekly retrospective\n\n## 1. In one line\n\n${line}
 async function folderWith(t, pages) {
   const root = await mkdtemp(join(tmpdir(), 'retro-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const folder = retroFolderOf(root)
+  const folder = retroFolderOf({ project: root, data: '', chatHome: '' })
   await mkdir(folder, { recursive: true })
   for (const [date, text, at] of pages) {
     await writeFile(join(folder, `${date}.md`), text)

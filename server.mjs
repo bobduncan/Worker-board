@@ -42,13 +42,13 @@ import { findCodex, makePicture } from './src/codex.mjs'
 import { checkSetting, panelSettings, rebuildsApproved, settingChanged } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf } from './src/work/lists.mjs'
-import { listRetros, mayRun, readRetro, retroFolderOf, retroWords, runView } from './src/retro.mjs'
+import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, logicalCores, powershell, sessionsOfCards, windowsProcesses } from './src/cpu.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
 import { fixHomeFile, homeFilesNow } from './src/homeFiles.mjs'
-import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, localFile, picturesOf, resolveStored, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
+import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, localFile, picturesOf, resolveStored, retroFolderOf, retroSkillOf, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
 import { REFERENCE_BYTES, ideasFolder, referencesFolder, checkDesign, designActivity, designState, picturesActivity, inTurn, parseDesignSettings, promptFor } from './src/design.mjs'
 import { bugsState, fileBug, waitingFolder } from './src/bugs.mjs'
 import { stateFiles as bigSuiteFiles } from './src/bigSuite.mjs'
@@ -2910,8 +2910,8 @@ async function main(args) {
    * the board knows of the run is kept in data/retro-run.json, the button's state comes from it, the word and the pages.
    */
   const RETRO_RUN = join(HERE, 'data', 'retro-run.json')
-  const RETRO_SKILL = join(homedir(), '.claude', 'scheduled-tasks', 'lava-weekly-retrospective', 'SKILL.md')
-  const retroFolder = () => (config.project ? retroFolderOf(config.project) : null)
+  const RETRO_SKILL = retroSkillOf()
+  const retroFolder = () => (config.project ? retroFolderOf(config) : null)
   const readRetroRun = async () => readFile(RETRO_RUN, 'utf8').then(text => JSON.parse(text), error => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
   const retroNow = async () => {
     const folder = retroFolder()
