@@ -9609,6 +9609,13 @@ order puts a settling ticket after every gate, but only copies that know the ord
 - Tests: test/oneAtATime.test.mjs replays the case with the real old copy (git show 6e18ab56): a settling yield run, the old copy
   that came after its give-way, and a gate ranked behind the old copy all go; with the ticket in the queue (the mutant) the old copy
   waits for good. The game's copy has the same room and test.
+- Chat 1's review: new copies read the room as well. An ordinary run adds its tickets to queueOrder (they carry `settles`, so they go
+  after every gate in the line and nothing cycles) and an idle run counts them as waiting, so a run that came after the give-way never
+  takes the slot before the run that settles (S, G, S, X; it was S, G, X, S, and the run never gave way again, so the 3-give-way
+  turn never came). Both readers drop a room ticket whose process is gone or whose beat is stale. Old copies never read the room.
+- Rollout: a yield: run from a worktree on the main of 2026-11-28 between dfcd7d62 and 81713de7 settles in the queue, as before, and
+  can still make the 18:54 cycle with an old copy until it merges main: after this lands, a worker that runs yield: runs merges main
+  first.
 - Next step (chat 1, the same evening; both queue faults of the day came from mixed copies): every caller runs the ONE copy of the queue
   tool in the main checkout (the board's and the game's), never a worktree's own, so a worktree on an old main brings no old queue
   rules. The way: tools/one-at-a-time.mjs becomes a shim that finds the main checkout (`git rev-parse --git-common-dir`, its working

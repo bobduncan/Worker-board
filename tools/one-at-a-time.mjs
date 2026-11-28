@@ -666,7 +666,8 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
         if (placed !== null && placed.leave()) placed = null
         // S3: only when no ticket waits in the queue (a gate, a check, an old copy's run) and this run is the oldest in the room; read
         // with the grace of ticketsSeen, so a ticket that only slept still counts. Our own leftover in the queue does not.
-        const others = ticketsSeen(queue, watchedTickets, timing.beat).filter((one) => one.pid !== process.pid)
+        // Chat 1's review of the settle room: a run that settles waits too, so an idle run that came later never goes before it.
+        const others = [...ticketsSeen(queue, watchedTickets, timing.beat), ...ticketsSeen(settleRoomOf(file), watchedTickets, timing.beat)].filter((one) => one.pid !== process.pid)
         // P4, core review 3: a leftover room ticket of this very run is never older than itself.
         const oldest = ticketsSeen(idleRoomOf(file), watchedTickets, timing.beat).filter((one) => one.pid !== process.pid || one.name === ticket.name)[0]
         if (!settling && placed === null && room > 0 && others.length === 0 && (oldest === undefined || oldest.name === ticket.name)) {
@@ -699,7 +700,10 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
         continue
       }
       // P4, core review 3: a leftover ticket of this very run never stands ahead of it.
-      const order = queueOf(queue).filter((one) => one.name === ticket.name || !one.name.endsWith(ownTicketEnd()))
+      // Chat 1's review of the settle room: the room's tickets are in this order too (they carry `settles`, so they go after every gate
+      // in the line and nothing cycles), so an ordinary run that came later never takes the slot before a run that settles. Old copies
+      // never read the room. queueOf drops a room ticket whose process is gone or whose beat is stale.
+      const order = [...queueOf(queue), ...queueOf(settleRoomOf(file))].filter((one) => one.name === ticket.name || !one.name.endsWith(ownTicketEnd()))
       // F14: a first-class run (a landing's gate) counts only the first-class tickets before it; an ordinary run counts every ticket
       // before it and every first-class one.
       const ahead = aheadOf(order, ticket.name, first)
