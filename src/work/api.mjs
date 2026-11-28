@@ -58,8 +58,9 @@ import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, waitReminder, 
 import { isAskedSide } from './sideWord.mjs'
 import { estimateAtOf, nextPlan, planMinutes, planOf, planText } from './stepPlan.mjs'
 import { askedForOf, takenAtOf, takenForLine } from './held.mjs'
-import { RETIRED_WATCH_RULES, TIMED_STATES, continuationOf, givenBackRefusal, goOnWords, retiredWords } from './holderTimers.mjs'
-import { ACTIVE, parkWords, parkedAfter, workingOnOther } from './parked.mjs'
+import { RETIRED_WATCH_RULES, TIMED_STATES, continuationOf, givenBackRefusal, goOnWords, putDownLine, putDownWords, retiredWords } from './holderTimers.mjs'
+import { ACTIVE, parkWords, parkedAfter, putDownCheck, workingOnOther } from './parked.mjs'
+import { REMOVE_TOOL } from './worktrees.mjs'
 import { routingAction, ROUTING_ACTIONS, ROUTING_READS } from './routing/api.mjs'
 import { writeView } from './view.mjs'
 import { rowWordsOf, rowWordsText } from './rowWords.mjs'
@@ -744,6 +745,8 @@ async function take(body, w) {
   item = put(copy(clearedAtTake(started.item, w)), 'Plan', null)
   // P1: a wait on a chat is the holder's record of its own spell: a take starts anew.
   if (waitsOnOf(item) !== null) item = said(put(item, 'Waits on', null), w, `no longer waits on ${waitsOnOf(found.item).who} at its take`)
+  // F74: a put-down step taken up again (by its builder or another worker) is a held step as any: its line goes.
+  if (valueOf(item, 'Put down') !== null) item = put(item, 'Put down', null)
   // Signals change 7 (B914, 2026-11-02): the take's minutes as a fixed record (`Taken for`), the size of a step without a
   // refine Size; nothing later overwrites it (`work step minutes` moves the Plan's `until` only). A continuation writes it anew.
   put(item, 'Taken for', takenForLine(minutes))
@@ -795,7 +798,7 @@ async function step(body, w) {
     const done = await save(item, found.text, w)
     if (!done.ok) return done
     // P1: the forgotten record: a checkpoint while a wait on a chat stands reminds the holder of it.
-    return changed(item, `${id}: checkpoint ${checkpoint.commit} · ${checkpoint.next}.${asks}${waitReminder(waitsOnOf(item), id)}${await giveBackStopped(item, w)}`)
+    return changed(item, `${id}: checkpoint ${checkpoint.commit} · ${checkpoint.next}.${asks}${waitReminder(waitsOnOf(item), id)}${await giveBackStopped(item, w)}${(await putDownWaiting(item, w)).words}`)
   }
   const names = Array.isArray(body.names) ? body.names.map(one => line(one, 60)).filter(Boolean) : []
   const count = Number.isInteger(Number(body.steps)) && Number(body.steps) > 0 ? Number(body.steps) : null
@@ -811,7 +814,7 @@ async function step(body, w) {
   const item = ordered(asked(checkpoint === null ? planned : said(put(copy(planned), 'Checkpoint', checkpointLine({ ...checkpoint, now: w.now })), w, `checkpoint ${checkpoint.commit} · ${checkpoint.next}`)))
   const done = await save(item, found.text, w)
   if (!done.ok) return done
-  return changed(item, `${id}: ${words}.${checkpoint === null ? estimate?.words ?? '' : ` Checkpoint ${checkpoint.commit} · ${checkpoint.next}.${asks}${await giveBackStopped(item, w)}`}`)
+  return changed(item, `${id}: ${words}.${checkpoint === null ? estimate?.words ?? '' : ` Checkpoint ${checkpoint.commit} · ${checkpoint.next}.${asks}${await giveBackStopped(item, w)}${(await putDownWaiting(item, w)).words}`}`)
 }
 
 /** The states in which a step takes a plan and its minutes (a `work step` with them). */
@@ -860,6 +863,44 @@ async function giveBackStopped(item, w) {
   if (!again.ok) return ''
   const back = await giveBackHeld(again, { chat: w.who, why: `stopped for ${held}: its stop checkpoint is in`, gone: stateOf(item) === 'waiting on you' }, w)
   return back.ok ? ' The step is given back (held for the rethink): you are free for other work.' : ''
+}
+
+/**
+ * F74 (the person's "Yes, simplify", 2026-11-27): the holder of a taken or in-progress step recorded that it only waits (parked.mjs `waitOf`: a
+ * blocker not done, a chat's answer) and its checkpoint is in (a commit, on a branch): the board puts the step down by the SAME give-back as the
+ * holder timers' (`giveBackHeld` with `putDown`: Owner cleared, the record and the checkpoint kept, the head line `Put down: <builder> · <stamp>`),
+ * and the worker is free for new work at once. The step is held off the ready list by its record; when the wait ends it is ready again, nearly
+ * finished (handOut.mjs NEARLY_RANK), its builder preferred while free. Not put down: a step without its checkpoint (the answer says what to
+ * write), one whose branch is none, a record the main chat or the person wrote (the holder's own call only), and the go-live itself (no record:
+ * the landing keeps its worker). Answers a sentence for the worker's answer, '' when nothing was put down.
+ */
+const NO_PUT_DOWN = { done: false, words: '' }
+async function putDownWaiting(item, w) {
+  const id = valueOf(item, 'Id')
+  if (!TIMED_STATES.includes(stateOf(item)) || valueOf(item, 'Owner') === null || !isOwner(item, w.who, w.prefix)) return NO_PUT_DOWN
+  // The one judgement (parked.mjs `putDownCheck`): the record, its writer (the holder's own), the go-live words, the landing lock, a fresh checkpoint.
+  // The landing lock unreadable: not known whether a landing runs: no put-down this time (chat 1's re-check: catch its errors).
+  let landing = null
+  if (typeof w.landingNow === 'function') {
+    try {
+      landing = await Promise.resolve().then(() => w.landingNow())
+    } catch {
+      return NO_PUT_DOWN
+    }
+  }
+  const check = putDownCheck(item, w.store.items, { who: w.who, prefix: w.prefix, landing })
+  if (!check.ok) return { done: false, words: check.why === 'checkpoint' ? ` It stays yours until your checkpoint is in: push the branch and write work step ${id} commit <hash> next <words> (a checkpoint written after this record); then the board puts it down and you get new work.` : '' }
+  // Chat 1's re-check: the commit must be KNOWN to be on the remote (the next worker fetches the branch): the server answers from git before the
+  // call enters the store's queue (`isPushed`, server.mjs `pushedAheadOf`); no answer, or none to ask, counts as not pushed: the step stays.
+  const pushed = typeof w.isPushed === 'function' ? await Promise.resolve().then(() => w.isPushed({ branch: check.branch, commit: check.commit })).catch(() => null) : null
+  if (pushed !== true) {
+    return { done: false, words: ` It stays yours until your checkpoint commit ${check.commit} is on the remote (push ${check.branch}, then write the checkpoint again); then the board puts it down and you get new work.` }
+  }
+  const again = await load(id, w, { kind: ['step'] })
+  if (!again.ok) return NO_PUT_DOWN
+  const back = await giveBackHeld(again, { chat: w.who, why: putDownWords(w.who, check.wait.words), putDown: true }, w)
+  if (!back.ok) return NO_PUT_DOWN
+  return { done: true, words: ` The board put ${id} down: it ${check.wait.words}; you are free: run work next. It comes back first when ${check.wait.on.join(' and ')} ${check.wait.on.length === 1 ? 'is' : 'are'} done, to you when you are free. Remove your task folder for ${id} now with node ${REMOVE_TOOL} <folder> (the next worker makes its own from the branch).` }
 }
 
 /** A checkpoint's fields from work step: `{ ok, commit, next }` (commit "none" when not given), or a refusal. */
@@ -3970,12 +4011,26 @@ async function blockOn(body, w, isBlock) {
   // B542: a `Waits for` naming `on` whose every step is done or dropped no longer holds: unblock clears it too.
   const waits = isBlock ? null : closedWaits(found.item, on, w.store.items)
   const isSame = after.length === before.length && after.every((one, index) => one === before[index])
-  if (isSame && waits === null) return { ok: true, result: { id, text: serializeItem(found.item), changed: false } }
+  if (isSame && waits === null) {
+    // F74: a retried block that changes nothing may still put the step down (its checkpoint came since).
+    const putDown = isBlock ? await putDownWaiting(found.item, w) : NO_PUT_DOWN
+    return putDown.done ? putDownAnswer(id, `${id} blocked by ${on}.`, putDown.words, w) : { ok: true, result: { id, text: `${serializeItem(found.item)}${putDown.words === '' ? '' : `\n${putDown.words.trim()}`}`, changed: false } }
+  }
   let item = copy(found.item)
   if (!isSame) item = said(put(item, 'Blocked by', after.join(' and ')), w, `${isBlock ? 'blocked by' : 'no longer blocked by'} ${on}${serverWhy(body, w)}`)
   if (waits !== null) item = said(put(item, 'Waits for', null), w, `no longer waits for: ${waits}${serverWhy(body, w)}`)
   const done = await save(ordered(item), found.text, w)
-  return done.ok ? changed(ordered(item)) : done
+  if (!done.ok) return done
+  // F74: the holder's own record of a blocker, with its checkpoint in: the board puts the step down (`putDownWaiting`).
+  const putDown = isBlock ? await putDownWaiting(ordered(item), w) : NO_PUT_DOWN
+  if (putDown.done) return putDownAnswer(id, `${id} blocked by ${on}.`, putDown.words, w)
+  return changed(ordered(item), putDown.words === '' ? undefined : `${id} ${isBlock ? 'blocked by' : 'no longer blocked by'} ${on}.${putDown.words}`)
+}
+
+/** F74: the answer after a put-down: the record's words once, the put-down's words, and the step as it stands now (no Owner). */
+async function putDownAnswer(id, lead, putDown, w) {
+  const now = await load(id, w, { kind: ['step'] })
+  return now.ok ? changed(now.item, `${lead}${putDown}`) : { ok: true, result: { id, text: `${lead}${putDown}`, changed: true } }
 }
 
 /**
@@ -5432,10 +5487,13 @@ async function giveBackHeld(found, back, w) {
   if (!isOwner(found.item, chat, w.prefix) || !states.includes(stateOf(found.item))) return refuse(409, `${id} is ${stateOf(found.item)} for ${valueOf(found.item, 'Owner') ?? 'nobody'}: only a step ${states.join(' or ')} for ${chat} is given back.`)
   const moved = move(found.item, 'refined', 'server', w, { ...flowCtx(w, [found.item]), giveBack: id }, ` (${why})`)
   if (!moved.ok) return moved
-  // P1: a give-back ends the holder's wait on a chat with the step.
-  let next = put(put(moved.item, 'Owner', null), 'Waits on', null)
+  // P1: a give-back ends the holder's wait on a chat with the step. F74: a put-down keeps the record (it holds the step off the ready list)
+  // and writes the head line that names the builder (holderTimers.mjs `putDownLine`).
+  let next = put(moved.item, 'Owner', null)
+  next = back?.putDown === true ? put(next, 'Put down', putDownLine(chat, w.now)) : put(next, 'Waits on', null)
   const pinned = valueOf(found.item, 'Pinned')
-  if (pinned !== null && plain(pinned, w.prefix) === plain(chat, w.prefix)) next = said(put(next, 'Pinned', null), w, `unpinned from ${pinned}: given back by the board`)
+  // F74: a put-down keeps the person's pin (the step was started; the pin is its pick), as a QA task is never held for the pick.
+  if (pinned !== null && back?.putDown !== true && plain(pinned, w.prefix) === plain(chat, w.prefix)) next = said(put(next, 'Pinned', null), w, `unpinned from ${pinned}: given back by the board`)
   next = ordered(next)
   const done = await save(next, found.text, w)
   return done.ok ? changed(next, `${id}: given back by the board from ${chat}.`, { givenBack: { id, chat, at: w.now } }) : done

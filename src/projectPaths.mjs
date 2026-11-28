@@ -6,6 +6,7 @@
 // (test/projectPaths.test.mjs proves it). P3 moves the store and the pictures through `dataOf`, `picturesOf` and `resolveStored`.
 // PURE: no file is read here.
 
+import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { projectFile, workFolder } from './config.mjs'
@@ -74,6 +75,11 @@ export const backlogViewOf = config => projectFile(config, 'backlog')
 
 /** The folder of the chats' cards (`<chat home>/.claude/chats`), or '' without a home. */
 export const chatsFolderOf = config => chatFile(config, 'chats')
+
+/** The weekly retrospective's prompt (the app's scheduled task, 2026-11-27): the Retrospective tab's button hands its path to the main chat. */
+/** The weekly retrospective's pages (`YYYY-MM-DD.md`, written by its scheduled task): with the project's other plans. */
+export const retroFolderOf = config => resolveStored(config, '.claude/plans/retro')
+export const retroSkillOf = (home = homedir()) => join(home, '.claude', 'scheduled-tasks', 'lava-weekly-retrospective', 'SKILL.md')
 
 /** The folder name the chats' routines are named after (the chat home's), or ''. */
 export const routineFolderOf = config => (chatHomeOf(config) === '' ? '' : basename(resolve(chatHomeOf(config))))

@@ -16,6 +16,8 @@
 // to a file of their own). A stalled run is a refusal (src/landing.mjs gatePassed), never rerun file by file: node --test held
 // back the results of the files after the open one. The watchdog also ends what the run started outside its tree that names its
 // folder (on a path boundary; never in a folder that is or holds a board's, nor when the list of boards cannot be read).
+// B1575: a second stall line names the files that failed before the stall ("failed before the stall: ..."), which the big suite
+// reruns alone; land.ps1's refusal of a stall stays.
 //
 // F68 (chat 1, 2026-11-25): a gate refusal names the priority of each run. The full run stays low; land.ps1's rerun alone of a failed
 // file asks for its priority by name (`--priority=below-normal` for now: the PC plan keeps Full free of lag until the core fence, S5,
@@ -77,9 +79,10 @@ export function cliOf(argv) {
 export function gateFiles({ root, git, probation = {} }) {
   const all = testFiles(root)
   const spec = readSlowFiles(root)
-  if (spec === null) return { files: all, lines: ['light check: no test/slow-files.json here: every test file runs'] }
-  const picked = lightFiles({ all, spec, changed: changedFiles(git), probation })
-  return { files: picked.files, lines: lightLines({ all, picked }) }
+  const changed = changedFiles(git)
+  if (spec === null) return { files: all, changed, lines: ['light check: no test/slow-files.json here: every test file runs'] }
+  const picked = lightFiles({ all, spec, changed, probation })
+  return { files: picked.files, changed, lines: lightLines({ all, picked }) }
 }
 /** F39: a test that runs longer than this fails (node --test's own timeout). */
 export const TEST_TIMEOUT_MS = 10 * 60 * 1000
@@ -106,7 +109,8 @@ export function openFiles(text) {
     } catch {
       continue
     }
-    if (typeof read?.file !== 'string') continue
+    // B1575: a fail line says nothing of open or ended (failedFiles reads it).
+    if (typeof read?.file !== 'string' || read.at === 'fail') continue
     const one = files.get(read.file) ?? { file: read.file, open: false, tests: new Map() }
     files.set(read.file, one)
     if (read.test === null || read.test === undefined) one.open = read.at === 'start'
@@ -117,15 +121,78 @@ export function openFiles(text) {
 }
 
 /**
+ * P4 (keep the tests fast, the person's yes of 2026-11-26): a new or changed test file over this many seconds is named in the log
+ * (TEST_SLOW_NEW_S gives another, for a test that needs no five-second file to prove it).
+ */
+export const SLOW_NEW_S = 5
+
+/**
+ * P4: how long each test file took, from the reporter's lines (a file's end carries `ms`): `[{ file, seconds }]`, the file as a path
+ * from `cwd` with /, the longest first. PURE.
+ */
+export function fileTimes(text, cwd = process.cwd()) {
+  const times = new Map()
+  for (const line of String(text ?? '').split('\n')) {
+    let read
+    try {
+      read = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (typeof read?.file !== 'string' || read.at !== 'end' || (read.test !== null && read.test !== undefined) || !Number.isFinite(read.ms)) continue
+    const file = relative(cwd, resolve(cwd, read.file)).replace(/\\/g, '/')
+    times.set(file, (times.get(file) ?? 0) + read.ms / 1000)
+  }
+  return [...times].map(([file, seconds]) => ({ file, seconds })).sort((a, b) => b.seconds - a.seconds || (a.file < b.file ? -1 : 1))
+}
+
+/**
+ * P4: the lines at a run's end: every test file with its seconds (the longest first), and with `changed` (a go-live's light check: the
+ * branch's files) the new or changed test files over SLOW_NEW_S seconds, which need one line of reason in the step's report (a report,
+ * not a gate: land.ps1 says it, the go-live goes on). PURE.
+ */
+export function timeLines(times, changed = undefined, slowS = SLOW_NEW_S) {
+  const lines = [`test files by time (seconds), ${times.length} files:`, ...times.map(one => `${one.seconds.toFixed(1).padStart(7)}  ${one.file}`)]
+  if (changed !== undefined && changed !== null) {
+    const mine = new Set(changed.map(one => String(one).replace(/\\/g, '/').toLowerCase()))
+    const slow = times.filter(one => one.seconds > slowS && mine.has(one.file.toLowerCase()))
+    lines.push(`slow new or changed test files (over ${slowS} s): ${slow.length === 0 ? 'none' : slow.map(one => `${one.file} (${one.seconds.toFixed(1)} s)`).join(', ')}`)
+  }
+  return lines
+}
+
+/**
  * F39: the line a stalled run ends with: what happened and the files still open (paths from `cwd`, with /). A stalled run is a
  * refusal (chat 1's review, blocker 2): node --test holds back the output of the files after the earliest unfinished one, so their
  * failures are lost and a rerun of the open files alone proves nothing; src/landing.mjs gatePassed reads this line as the verdict.
+ * B1575: a second line names the files that failed before the stall and are not open (`failed`, from failedFiles): the big suite
+ * reruns those alone (the stall hid them in the big run of 2093e58, 2026-11-27); land.ps1 still refuses a stall without a rerun.
  */
-export function stallLines(open, stallMs, cwd = process.cwd()) {
+export function stallLines(open, stallMs, cwd = process.cwd(), failed = []) {
   const span = stallMs >= 60000 ? `${Math.round(stallMs / 60000)} minutes` : `${Math.round(stallMs / 1000)} seconds`
   const shown = file => relative(cwd, file).replace(/\\/g, '/')
   const named = open.map(one => `${shown(one.file)}${one.tests.length === 0 ? ' (at its top level)' : ` (${one.tests.join('; ')})`}`)
-  return [`stalled: no test output for ${span}; files still open: ${named.length === 0 ? 'none named' : named.join(', ')}`]
+  const openNow = new Set(open.map(one => one.file))
+  const before = failed.filter(file => !openNow.has(file)).map(shown)
+  return [
+    `stalled: no test output for ${span}; files still open: ${named.length === 0 ? 'none named' : named.join(', ')}`,
+    ...(before.length > 0 ? [`failed before the stall: ${before.join(', ')}`] : []),
+  ]
+}
+
+/** B1575: the files the reporter's lines name in a fail line (a failed test, or the file itself), in the order they first failed. PURE. */
+export function failedFiles(text) {
+  const failed = []
+  for (const line of String(text ?? '').split('\n')) {
+    let read
+    try {
+      read = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (read?.at === 'fail' && typeof read.file === 'string' && !failed.includes(read.file)) failed.push(read.file)
+  }
+  return failed
 }
 
 /** F39, review 9: the folders of the boards on this PC (boards.json): a run there never sweeps them. */
@@ -183,7 +250,7 @@ export function stopInside(folder, since, run = spawnSync, boards = boardFolders
   }
 }
 
-function stopTree(child) {
+export function stopTree(child) {
   try {
     if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
     else child.kill('SIGKILL')
@@ -202,6 +269,8 @@ export function runTests({
   files, priority = LOW, cores = os.cpus().length, start = spawn, setPriority = os.setPriority, getPriority = os.getPriority, node = process.execPath,
   timeoutMs = positive(process.env.TEST_TIMEOUT_MS, TEST_TIMEOUT_MS), stallMs = positive(process.env.TEST_STALL_MS, STALL_MS),
   watchMs = positive(process.env.TEST_WATCH_MS, WATCH_MS), out = process.stdout, err = process.stderr, cwd = process.cwd(), env = process.env,
+  // P4: the branch's files on a go-live's light check (the slow new or changed test files are named), undefined elsewhere.
+  changed = undefined,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -257,7 +326,7 @@ export function runTests({
       } catch {
         // nothing reported yet
       }
-      out.write(`\n${stallLines(openFiles(text), stallMs, cwd).join('\n')}\n`)
+      out.write(`\n${stallLines(openFiles(text), stallMs, cwd, failedFiles(text)).join('\n')}\n`)
       stopTree(child)
       stopInside(cwd, began, spawnSync, boardFolders(env))
     }, watchMs)
@@ -266,6 +335,12 @@ export function runTests({
       if (ended) return
       ended = true
       clearInterval(watch)
+      // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
+      try {
+        out.write(`\n${timeLines(fileTimes(readFileSync(events, 'utf8'), cwd), changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
+      } catch {
+        // no reporter's lines: no times
+      }
       try {
         rmSync(folder, { recursive: true, force: true })
       } catch {
@@ -288,6 +363,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     const picked = gateFiles({ root: process.cwd(), git, probation: readJson(stateFiles(lockPath()).results).probation ?? {} })
     for (const line of picked.lines) process.stdout.write(`${line}\n`)
-    runTests({ files: picked.files, priority }).then((code) => process.exit(code))
+    runTests({ files: picked.files, priority, changed: picked.changed ?? null }).then((code) => process.exit(code))
   } else runTests({ files, priority }).then((code) => process.exit(code))
 }

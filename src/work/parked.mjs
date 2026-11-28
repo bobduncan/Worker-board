@@ -13,6 +13,9 @@
 import { sinceMs, valueOf } from './item.mjs'
 import { isHeld } from './askHold.mjs'
 import { isKeptLook } from './keptLook.mjs'
+import { waitsOnOf } from './waitsOn.mjs'
+import { checkpointOf } from './pause.mjs'
+import { logBranchName } from '../landing.mjs'
 
 const MIN = 60_000
 /** A worker resting this long on an open ask of the step it holds in progress: the step moves to waiting on you. */
@@ -65,6 +68,62 @@ export function parkedAfter(item, items = null) {
   if (at < 0 || history.findLastIndex(line => WAIT_LINE.test(line)) > at) return null
   if (items !== null && openAskIds(items, idOf(item)).length > 0) return null
   return history[at].match(PARK_LINE)[1]
+}
+
+/**
+ * F74 (2026-11-27, the simplified design): the RECORD a held step waits on, or null: `blocked` (its `Blocked by` names a step not done or dropped;
+ * a blocker the store lacks is gone: no wait) or `chat` (a `Waits on` record, whoever it names). A wait that stands only in a checkpoint's words
+ * is none; the landing of its own branch is none (the go-live keeps its worker). `{ kind, words, on | who, what, since }`.
+ */
+export function waitOf(item, items) {
+  if (item === null || item === undefined) return null
+  const blockers = (valueOf(item, 'Blocked by') ?? '').match(/\bB\d+\b/g) ?? []
+  const open = blockers.filter(id => { const other = items?.get?.(id); return other !== undefined && !['done', 'dropped'].includes(stateOf(other)) })
+  if (open.length > 0) return { kind: 'blocked', on: open, words: `waits for ${open.join(', ')}` }
+  const wait = waitsOnOf(item)
+  if (wait !== null) return { kind: 'chat', who: wait.who, what: wait.what, since: wait.since, words: `waits on ${wait.who} (${wait.what})` }
+  return null
+}
+
+const RECORD_LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+([^:]{1,80}): (blocked by (B\d+)|waits on )/
+/**
+ * F74 (chat 1's review): the record a step waits on, from its History: the newest "blocked by B<n>" line of one of its open blockers (or the
+ * newest "waits on" line), `{ who, at }`; null when no line says.
+ */
+export function recordOf(item, wait) {
+  if (wait === null || wait === undefined) return null
+  const lines = (item?.sections?.get('History') ?? []).map(String)
+  for (let at = lines.length - 1; at >= 0; at -= 1) {
+    const hit = RECORD_LINE.exec(lines[at])
+    if (hit === null) continue
+    if ((wait.kind === 'chat' && hit[3] === 'waits on ') || (wait.kind === 'blocked' && hit[4] !== undefined && wait.on.includes(hit[4]))) return { who: hit[2].trim(), at: sinceMs(hit[1]) }
+  }
+  return null
+}
+/** Who wrote the record (`recordOf`), or null. */
+export const recordWriterOf = (item, wait) => recordOf(item, wait)?.who ?? null
+
+/**
+ * F74: whether the board puts the step `who` holds down now: `{ ok: true, wait, branch, commit }`, or `{ ok: false, why, wait }` with why
+ * 'none' (no record), 'chat' (chat 1's re-check of 2026-11-27: ONLY a "Blocked by <step>" wait is put down; a wait on a chat keeps its
+ * step as before F74, whatever its words, and the Late card handles a long one), 'landing' (its branch holds the landing lock), 'other'
+ * (the record is not the holder's own: the main chat's, another chat's), 'checkpoint' (no checkpoint with a commit written after that
+ * record and since this holder's take, or a branch of none). The push of the commit is the caller's check (it needs git).
+ */
+export function putDownCheck(item, items, { who, prefix = '', landing = null } = {}) {
+  const wait = waitOf(item, items)
+  if (wait === null) return { ok: false, why: 'none', wait: null }
+  if (wait.kind !== 'blocked' || waitsOnOf(item) !== null) return { ok: false, why: 'chat', wait }
+  const branch = valueOf(item, 'Branch')
+  const hasBranch = typeof branch === 'string' && branch !== '' && branch !== '-' && branch.toLowerCase() !== 'none'
+  if (hasBranch && typeof landing === 'string' && landing !== '' && logBranchName(branch) !== '' && logBranchName(branch) === logBranchName(landing)) return { ok: false, why: 'landing', wait }
+  const record = recordOf(item, wait)
+  if (record === null || plain(record.who, prefix) !== plain(who, prefix)) return { ok: false, why: 'other', wait }
+  const checkpoint = checkpointOf(item)
+  // The first checkpoint after the record (never an older one: an earlier holder's record is not this holder's, so its checkpoint never counts), on a branch.
+  const fresh = checkpoint !== null && /^[0-9a-f]{4,40}$/i.test(checkpoint.commit ?? '') && Number.isFinite(checkpoint.at) && Number.isFinite(record.at) && checkpoint.at >= record.at
+  if (!fresh || !hasBranch) return { ok: false, why: 'checkpoint', wait }
+  return { ok: true, wait, branch, commit: checkpoint.commit }
 }
 
 /** The History words of a park. */
