@@ -15,7 +15,8 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
-import { migrateBacklog } from '../src/work/migrate.mjs'
+import { parseItem } from '../src/work/item.mjs'
+import { migrateBacklog, stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -80,7 +81,7 @@ async function timed(call) {
 }
 
 /** A copy of the board on a made-up project with three chats, started with `env`; its work and report calls. */
-async function boardWith(t, env) {
+async function boardWith(t, env, { workers = ['Digger', 'Delver'], steps = [] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'board-thread-'))
   const started = []
   t.after(async () => {
@@ -95,15 +96,21 @@ async function boardWith(t, env) {
   }
   const chats = join(project, '.claude', 'chats')
   await put(join(chats, 'list.json'), '{"prefix":"Garden - ","main":"Lead"}')
-  const NAMES = { Lead: 'lead-id', Digger: 'digger-id', Delver: 'delver-id' }
+  const NAMES = { Lead: 'lead-id', ...Object.fromEntries(workers.map(name => [name, `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-id`])) }
   for (const [name, id] of Object.entries(NAMES)) {
     await put(join(chats, `${id}.json`), JSON.stringify({ name, role: name === 'Lead' ? 'main' : 'worker', state: 'waiting', task: null, at: NOW - 5 * MIN }))
     await put(join(app, 'a', 'b', `local_${id}.json`), JSON.stringify({ title: `Garden - ${name}`, sessionId: `local_${id}`, cliSessionId: id, cwd: project, isArchived: false, createdAt: name.length, lastActivityAt: NOW - MIN }))
     await put(join(transcripts, `${id}.jsonl`), `${[typed(NOW - 9 * MIN, 'Go on.'), answer(NOW - 8 * MIN, 'On it.')].join('\n')}\n`)
   }
-  await writeStore(join(project, '.claude', 'work'), migrateBacklog('## Garden\n- [ ] B730 Something else (about 1 h)\n', { now: NOW }), undefined, { now: NOW })
+  // B1598: and the ready steps a case gives (`steps`: ids), which go out beyond the focus.
+  const backlog = migrateBacklog('## Garden\n- [ ] B730 Something else (about 1 h)\n', { now: NOW })
+  for (const id of steps) {
+    backlog.items.set(id, parseItem([`Id: ${id}`, 'Kind: step', `Title: Ready step ${id}`, 'State: refined', 'Refined: ready', 'Activity: Garden', `Since: ${stamp(NOW - 30 * MIN)}`, '', '## History', ''].join('\n')))
+    backlog.activities[0].steps.push(id)
+  }
+  await writeStore(join(project, '.claude', 'work'), backlog, undefined, { now: NOW })
   const port = await freePort()
-  await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'thread', project, port, gamePort: 7371, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'), handover: 'sequence' }))
+  await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'thread', project, port, gamePort: 7371, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'), handover: 'sequence', ...(steps.length > 0 ? { handOutBeyondFocus: true } : {}) }))
   await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), ...env })
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   const base = `http://127.0.0.1:${port}`
@@ -136,9 +143,12 @@ async function boardWith(t, env) {
   const report = (name, state) => bridge('report', { chat: name, session: NAMES[name], report: { state, since: Date.now(), background: false, run: 1, seq: ++seq } })
   const work = (name, body, request = requestOf(name)) => ({ request, done: bridge('work', { chat: name, session: NAMES[name], ...body }, request) })
 
-  await until(async () => (await report('Digger', 'busy')).status === 200 && (await report('Delver', 'busy')).status === 200 && (await report('Lead', 'busy')).status === 200, 'every chat\'s report kept')
-  await until(async () => (await work('Delver', { action: 'pause-state' }).done).status === 200, 'the board answers work calls')
-  return { board, work, report, base }
+  await until(async () => {
+    for (const name of Object.keys(NAMES)) if ((await report(name, 'busy')).status !== 200) return false
+    return true
+  }, 'every chat\'s report kept')
+  await until(async () => (await work(workers.at(-1), { action: 'pause-state' }).done).status === 200, 'the board answers work calls')
+  return { board, project, work, report, base }
 }
 
 /** B1579: the page's token the copy is started with (WORKER_BOARD_TOKEN), and its /api/state as the page reads it. */
@@ -197,11 +207,11 @@ test('the 19:50 and 19:55 cases: while a build of 6 s runs in its thread, other 
   const asked = await timed(() => work('Lead', { action: 'pause-state' }).done)
   assert.equal(asked.answered.status, 200, JSON.stringify(asked.answered.body))
   assert.ok(asked.ms < QUICK_MS, `pause-state waited ${asked.ms} ms while a build ran`)
-  // The turn end itself waited for its build (it needs the fresh state), without holding the others.
+  // B1598: the turn end itself is decided from the kept state (the store and the outbox read anew), so it no longer waits for a build.
   const ended = await turn.done
   const turnMs = Date.now() - turnFrom
   assert.equal(ended.status, 200, JSON.stringify(ended.body))
-  assert.ok(turnMs >= BUILD_MS - 500, `the turn end did not wait for its build (${turnMs} ms)`)
+  assert.ok(turnMs < BUILD_MS - 1_000, `the turn end waited ${turnMs} ms: for a build`)
 
   // 19:55: a next sent while a build runs is taken at once (before, 39 s passed before the handler began); it may await the build.
   const busyTurn = work('Delver', { action: 'turn-ended', since: Date.now() - MIN })
@@ -245,4 +255,44 @@ test('chat 1\'s check: a hung thread (10 s, its hang limit 3 s) holds nobody: ca
   const again = await timed(() => work('Digger', { action: 'turn-ended', since: Date.now() - MIN }).done)
   assert.equal(again.answered.status, 200, JSON.stringify(again.answered.body))
   assert.ok(again.ms < STUCK_MS - 2_000, `the turn end after the hang waited ${again.ms} ms`)
+})
+
+test('B1598, the 17:23 case of 11-28: eight turn ends at once while each build takes 6 s are each answered within 2 s, and no step goes twice', { timeout: 400_000 }, async t => {
+  const WORKERS = Array.from({ length: 8 }, (_, index) => `Worker ${index + 1}`)
+  const STEPS = ['B801', 'B802', 'B803']
+  const { board, project, work } = await boardWith(t, { WORKER_BOARD_BUILD_BLOCK_MS: String(BUILD_MS) }, { workers: WORKERS, steps: STEPS })
+  // The eight workers end their turns within a second (at 17:23 the eight came within 17 s and waited 6 to 21 s each, one decision
+  // after another, each on whole rebuilds).
+  const calls = []
+  for (const name of WORKERS) {
+    const from = Date.now()
+    const call = work(name, { action: 'turn-ended', since: Date.now() - MIN })
+    calls.push({ name, request: call.request, done: call.done.then(answered => ({ answered, ms: Date.now() - from })) })
+    await pause(100)
+  }
+  const answers = await Promise.all(calls.map(one => one.done))
+  for (const [index, { answered, ms }] of answers.entries()) {
+    assert.equal(answered.status, 200, `${WORKERS[index]}: ${JSON.stringify(answered.body)}`)
+    assert.ok(ms < 2_000, `${WORKERS[index]}'s turn end was answered after ${ms} ms`)
+  }
+  // The same decisions as before: the three ready steps go to three workers, each once; no worker gets two.
+  const given = answers.map(({ answered }) => answered.body?.handover?.envelope?.step ?? null).filter(step => step !== null)
+  assert.deepEqual([...given].sort(), STEPS)
+  const owners = []
+  for (const id of STEPS) {
+    const text = await readFile(join(project, '.claude', 'work', `${id}.md`), 'utf8')
+    assert.match(text, /^State: queued$/m, `${id}: ${text}`)
+    owners.push(/^Owner: (.+)$/m.exec(text)?.[1])
+  }
+  assert.equal(new Set(owners).size, 3, JSON.stringify(owners))
+  // The call trace names how each decision read the state: from the kept state, no whole read in the answer.
+  let traced = []
+  await until(async () => {
+    traced = (await readFile(join(board, 'data', 'call-trace.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    return calls.every(one => traced.some(line => line.request === one.request))
+  }, 'the trace of the eight turn ends')
+  for (const one of calls) {
+    const line = traced.findLast(each => each.request === one.request)
+    assert.equal(line.decideWhy, 'kept', `${one.name}: ${JSON.stringify(line)}`)
+  }
 })

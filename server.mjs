@@ -74,6 +74,7 @@ import { stallLog, watchLoop } from './src/stalls.mjs'
 import { rebuildMarks, withHolds } from './src/rebuildMarks.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
 import { KEPT_STATE_MS, keptStateWhy } from './src/keptState.mjs'
+import { keptDecideWhy, keptFacts } from './src/work/keptDecide.mjs'
 import { readReports, reportsSaver } from './src/reportsKept.mjs'
 import { seenFromState } from './src/finished.mjs'
 import { areaOf, freshScan, keptTasks, listText, readOn, withStepSizes } from './src/taskTimes.mjs'
@@ -2109,11 +2110,13 @@ async function main(args) {
   const keepStability = isDemo || isShowOnly || workDir === null ? null : stabilityKeeper({ dir: join(HERE, 'data'), clock })
   const workReads = new Set(['next', 'list', 'pause-state', 'route-state', 'health'])
   /** One action on the store; after a change the board reads it anew, and after a report (or a recheck) it runs its own check. */
-  const workAction = async (body, as, trace = null) => {
+  const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
     if (workWriters === null && !workReads.has(body?.action)) return { ok: false, status: 409, why: `This board only shows. Change the work on the board that delivers: http://${HOST}:${recordingPort}/` }
     // Focus 4: a board that only shows reads the main chat's notes without marking them read.
-    const ctx = await workCtx({ kept: body?.action === 'health', chat: as === undefined && typeof body?.chat === 'string' ? body.chat : null, action: body?.action ?? null, of: typeof body?.of === 'string' ? body.of : null, forYou: (Array.isArray(body?.forYou) && body.forYou.length > 0) || (typeof body?.forYouText === 'string' && body.forYouText !== ''), trace })
+    // B1598: `kept`, the hand-over's own moves of a decision made from the kept state (decideFor): their answer reads the store (the
+    // give's guard, its holds), the chats' roles and the standards, as that decision did; never a whole read of their own.
+    const ctx = await workCtx({ kept: kept || body?.action === 'health', chat: as === undefined && typeof body?.chat === 'string' ? body.chat : null, action: body?.action ?? null, of: typeof body?.of === 'string' ? body.of : null, forYou: (Array.isArray(body?.forYou) && body.forYou.length > 0) || (typeof body?.forYouText === 'string' && body.forYouText !== ''), trace })
     // B1139: the call's context is there (a kept state, or the rebuild it waited for).
     trace?.mark('ctx')
     const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }) })
@@ -3057,16 +3060,25 @@ async function main(args) {
   }
   /**
    * T8.5: one decision for a worker on the sequence, carried out (src/work/handoverBoard.mjs), one at a time per store
-   * with the refresh's. The state is read anew first, so what just changed counts. `{ decision, envelope }`.
+   * with the refresh's. `{ decision, envelope }`. B1598 (X93, B1496's way): from the KEPT state (the last whole read), with what a write
+   * since changes read anew for the decision itself: the store and the outbox (handOver), the ready list and the owed clear made from
+   * them, the chats' reports as the board holds them now (src/work/keptDecide.mjs). Before, each decision reset the state and waited
+   * for a whole rebuild (2 to 9 of them in one call at 17:23 on 11-28, when 8 turn ends waited 6 to 21 s for their answers one after
+   * another). A whole rebuild only where `keptDecideWhy` says so (no kept state, older than KEPT_STATE_MS, the chat unknown to it,
+   * no ready inputs); the call's trace names which (`decideWhy`).
    */
-  const decideFor = async (chat, mod, event) => {
+  const decideFor = async (chat, mod, event, trace = null) => {
     if (workDir === null || isShowOnly || workWriters === null) return null
     return handoverTurn(workDir, () => trackJob(`hand-over ${chat} (${String(event?.kind ?? 'turn').slice(0, 30)})`, async () => {
-      readState.reset()
-      const state = await readState()
+      const why = keptDecideWhy({ last: readState.last() ?? null, now: clock(), chat, roleOf: laneRole, maxMs: KEPT_STATE_MS })
+      trace?.set({ decideWhy: why })
+      if (why !== 'kept') readState.reset()
+      const state = why === 'kept' ? readState.last() : await readState()
       const lane = (state.chats ?? []).find(one => one.name === chat && !one.isLeftover) ?? null
       if (lane === null || !onSequence({ ...lane, mod: typeof mod === 'string' ? mod : lane.mod ?? null }, config)) return null
-      const done = await handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply: body => workAction(body, 'server'), config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }) })
+      const freshen = why !== 'kept' ? null : ({ state: kept, lane: own, items, sent }) => keptFacts({ state: kept, lane: own, items, sent, event, mod, reports, now: clock(), routing: config.routing })
+      const apply = why === 'kept' ? body => workAction(body, 'server', null, { kept: true }) : body => workAction(body, 'server')
+      const done = await handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply, config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }), freshen })
       if (done.envelope !== null || done.decision.takeBack !== null || done.decision.give !== null || done.decision.net !== null) {
         work.reset?.()
         readState.reset()
@@ -3499,7 +3511,7 @@ async function main(args) {
     // its set is on its way, that it comes with a take); the mod clears only when an envelope says so. No pull line.
     if (body?.action === 'turn-ended' && done.ok && await sequenceLane(checked.chat, mod) !== null) {
       const since = Number(body.since)
-      const decided = await decideFor(checked.chat, mod, { kind: 'turn-ended', since })
+      const decided = await decideFor(checked.chat, mod, { kind: 'turn-ended', since }, trace)
       trace?.mark('decide')
       // Change 4 (B.2): the woken chat's first turn end was seen, right after the decision that read it.
       if (wakeTurnEnded(wakes, checked.chat, clock())) wakesChanged()

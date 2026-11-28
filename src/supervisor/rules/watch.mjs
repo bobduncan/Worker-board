@@ -1345,12 +1345,28 @@ function causeWords(cause) {
   const verdict = !Number.isFinite(share) ? null : share >= 70 ? 'the board computed' : share <= 30 ? 'the board waited for the PC or the disk' : 'the board computed part of it'
   return `cause: ${cause.calls} slow call${cause.calls === 1 ? '' : 's'} since ${secondsOf(cause.from)}`
     + (cause.parts.length === 0 ? '' : ` waited in ${cause.parts.map(([part, pct]) => `${PART_WORDS[part] ?? part} ${pct}%`).join(', ')}`)
+    + slowestWords(cause)
     + (Number.isFinite(share) ? `; the board's own CPU${cause.build === 'thread' ? ' (its build thread included)' : ''} was ${share}% of their time (${verdict})` : '')
     + (Number.isFinite(cause.loopMax) ? `; the loop held up to ${(cause.loopMax / 1000).toFixed(1)} s` : '')
     + (Number.isFinite(cause.cpuMax) ? `; the PC's CPU up to ${cause.cpuMax}%` : '')
     + (cause.pc !== null && cause.pc !== undefined && cause.pc.top.length > 0 ? `; busiest at ${secondsOf(cause.pc.at)}: ${cause.pc.top.map(one => `${one.name} ${one.cores} cores`).join(', ')}` : '')
     + (cause.build === 'loop' ? '; the newest state was built in the loop (its thread failed)' : cause.build === 'thread' ? '; the state is built in its thread' : '')
     + holderWords(cause.holders)
+}
+
+/**
+ * B1598 (X93, its fifth return): the action that waited longest and its largest part ("turn-ended: the hand-over's decide 78% of its
+ * 16 calls"), the most calls in flight at once, the most state rebuilds in one call, and the hand-over decisions that read the state
+ * anew with why (callTrace.mjs `slowCause`), so the cause is named by code.
+ */
+function slowestWords(cause) {
+  const top = cause.slowest ?? null
+  const words = []
+  if (top !== null && typeof top.action === 'string') words.push(`slowest ${top.action}: ${top.part === null ? 'no part marked' : `${PART_WORDS[top.part] ?? top.part} ${top.pct}%`} of its ${top.calls} call${top.calls === 1 ? '' : 's'}`)
+  if (Number.isFinite(cause.inFlight)) words.push(`${cause.inFlight} in flight at most`)
+  if (Number.isFinite(cause.rebuilds)) words.push(`up to ${cause.rebuilds} state rebuild${cause.rebuilds === 1 ? '' : 's'} in one call`)
+  if (Array.isArray(cause.decideWhys) && cause.decideWhys.length > 0) words.push(`hand-overs decided after a whole read: ${cause.decideWhys.map(([why, count]) => `${why} ${count}`).join(', ')}`)
+  return words.length === 0 ? '' : `; ${words.join('; ')}`
 }
 
 /**

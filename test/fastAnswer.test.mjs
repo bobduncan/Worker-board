@@ -90,7 +90,7 @@ test('the side effects run after the answer, in order: the guard, the supervisor
   // B736's fallback (`readState.last() ?? await readState()`) is the kept state; nothing else of the pull's answer rebuilds.
   assert.doesNotMatch(pullPart.replace(/afterAnswer\(\(\) => loops\.run\('pull-after-answer'[\s\S]*?\}\)\)/, '').replace(/readState\.last\(\) \?\? await readState\(\)/g, ''), /await readState\(\)/, 'no rebuild in the pull answer')
   // turn-ended keeps its decision in the answer (chat 1's review: the mod relies on the answer's handover).
-  assert.match(once, /const decided = await decideFor\(checked\.chat, mod, \{ kind: 'turn-ended', since \}\)/)
+  assert.match(once, /const decided = await decideFor\(checked\.chat, mod, \{ kind: 'turn-ended', since \}, trace\)/)
   // afterAnswer: one queue, started on the next turn of the loop, each through loops.run, a failure never ends the queue.
   const after = bodyOf('  const afterAnswer = run => {')
   assert.match(after, /setImmediate\(next\)/)

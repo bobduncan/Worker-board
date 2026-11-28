@@ -303,7 +303,9 @@ export function sharesOf(calls) {
  * B1535 (X93): what the slow work calls of `lines` since `from` waited on, for the rule board-slow, so a full PC and a busy board
  * read apart: `{ calls, from, parts: [[part, percent]] (the largest four), boardShare (the board's own CPU over the calls' time, in
  * percent: near 100 the board computed, low it waited on the PC or the disk), cpuMax (the PC's CPU share, the most then), loopMax (ms,
- * the loop's longest hold then), pc (`pcTop`'s reading of then, or null) }`; null with no slow call. PURE.
+ * the loop's longest hold then), pc (`pcTop`'s reading of then, or null), and since B1598 slowest (`slowestOf`: the action that waited
+ * longest and its largest part), inFlight (the most calls in flight at one's arrival), rebuilds (the most state rebuilds during one call),
+ * decideWhys (`decideWhysOf`: hand-over decisions that read the state anew, and why) }`; null with no slow call. PURE.
  */
 export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc = null, stalls = [] } = {}) {
   const calls = slowCalls(Array.isArray(lines) ? lines : [], { overMs, from })
@@ -319,7 +321,44 @@ export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc =
   }
   const first = calls[0].arrived
   const reading = pc !== null && typeof pc === 'object' && Number.isFinite(pc.at) && pc.at >= first - PC_TOP_EVERY_MS && Array.isArray(pc.top) ? pc : null
-  return { calls: calls.length, from: first, parts, boardShare, cpuMax: most('cpuMax'), loopMax: most('loopMax'), pc: reading, holders: holdersOf(stalls, first) }
+  return { calls: calls.length, from: first, parts, boardShare, cpuMax: most('cpuMax'), loopMax: most('loopMax'), pc: reading, holders: holdersOf(stalls, first),
+    slowest: slowestOf(calls), inFlight: most('inFlight'), rebuilds: most('rebuilds'), decideWhys: decideWhysOf(calls) }
+}
+
+/**
+ * B1598 (X93, its fifth return): the action whose slow calls waited longest in all, so the rule names it by code: `{ action, calls, part,
+ * pct }`, its calls' count and its own largest part with that part's share of those calls' time; null without a timed call. PURE.
+ */
+export function slowestOf(calls) {
+  const byAction = new Map()
+  for (const call of Array.isArray(calls) ? calls : []) {
+    const ms = Number.isFinite(call?.total) ? call.total : call?.marks?.answered
+    if (!Number.isFinite(ms)) continue
+    const action = typeof call.action === 'string' && call.action !== '' ? call.action : '?'
+    const one = byAction.get(action) ?? { action, ms: 0, list: [] }
+    one.ms += ms
+    one.list.push(call)
+    byAction.set(action, one)
+  }
+  const top = [...byAction.values()].sort((a, b) => b.ms - a.ms)[0]
+  if (top === undefined) return null
+  const shares = sharesOf(top.list)
+  const whole = Object.values(shares).reduce((a, b) => a + b, 0)
+  const [part, ms] = Object.entries(shares).sort((a, b) => b[1] - a[1])[0] ?? [null, 0]
+  return { action: top.action, calls: top.list.length, part, pct: whole > 0 ? Math.round((ms / whole) * 100) : null }
+}
+
+/**
+ * B1598: how the slow calls' hand-over decisions read the state (`decideWhy` of their trace, server.mjs `decideFor`), every reason other
+ * than 'kept' counted: `[[why, count]]`, most first (a decision that waited for a whole rebuild names why). PURE.
+ */
+export function decideWhysOf(calls) {
+  const counts = new Map()
+  for (const call of Array.isArray(calls) ? calls : []) {
+    if (typeof call?.decideWhy !== 'string' || call.decideWhy === 'kept') continue
+    counts.set(call.decideWhy, (counts.get(call.decideWhy) ?? 0) + 1)
+  }
+  return [...counts].sort((a, b) => b[1] - a[1])
 }
 
 /**
