@@ -39,8 +39,8 @@ export function startLand({ boardDir, branch, by, start = spawn }) {
   return Number.isInteger(child.pid) ? child.pid : null
 }
 
-/** The `-By` of a landing the line starts: "go-live line · <step> · <worker>". */
-export const lineBy = item => `go-live line · ${item.step} · ${item.by || 'its builder'}`
+/** The `-By` of a landing the line starts, ASCII only (it goes through a command line): "go-live line - <step> - <worker>". */
+export const lineBy = item => `go-live line - ${item.step} - ${item.by || 'its builder'}`
 
 /**
  * Merges origin/main into the item's head in a temporary worktree and pushes the result to the branch: `{ ok: true, head }` (the head

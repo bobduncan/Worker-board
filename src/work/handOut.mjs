@@ -223,7 +223,8 @@ export function oldQueued(items) {
 /** The states in which a step holds its worker for the hand-out: given (queued) or under way. */
 const HOLDS_WORKER = ['queued', 'taken', 'in progress']
 /** A step given (queued) or under way: its Touches count against a task to give. */
-const COUNTS_FOR_TOUCHES = ['queued', ...UNDER_WAY]
+// P3: a step in the go-live line still holds its files until it is live: a second step on them would come back with a merge conflict.
+const COUNTS_FOR_TOUCHES = ['queued', ...UNDER_WAY, 'in line']
 const holdsOf = (items, name, prefix) => [...items.values()].some(item => kindOf(item) === 'step' && HOLDS_WORKER.includes(stateOf(item))
   && plain(valueOf(item, 'Owner'), prefix) === plain(name, prefix))
 const isWorkerLane = lane => lane.isMain !== true && lane.isLeftover !== true

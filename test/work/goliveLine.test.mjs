@@ -245,7 +245,7 @@ test('the replay: three branches in the line, the second refused for its own rea
     // Pass 1: the first is merged with main (a new head, pushed) and land.ps1 started for it.
     assert.equal((await runner.pass()).did, 'started')
     assert.deepEqual(started.map(one => one.branch), ['b1-lamps'])
-    assert.equal(started[0].by, `go-live line · ${ids[0]} · Lamplighter`)
+    assert.equal(started[0].by, `go-live line - ${ids[0]} - Lamplighter`)
     const order = calls.map(one => one.args.slice(0, 2).join(' '))
     assert.ok(order.indexOf('merge --no-edit') >= 0 && order.indexOf('merge --no-edit') < order.indexOf('land.ps1 b1-lamps'), 'merge before land')
     assert.ok(order.includes('push -q'), 'the merge is pushed')
@@ -366,6 +366,25 @@ test('a runner made anew mid-landing (the board restarted) reads the landing fro
   }
 })
 
+test('a step in the go-live line still holds its files: a step on the same files is not given until it is live', async () => {
+  const { store, remote, done } = await setUp()
+  try {
+    const id = await taken(store, 'b1-lamps')
+    remote.set('b1-lamps', hex(1))
+    assert.equal((await store.lamplighter(lineBody(id, 'b1-lamps', hex(1)))).ok, true)
+    const same = await store.partner({ ...LAMP, title: 'More lamps on the same files' })
+    const all = await items(store.dir)
+    all.get(id).sections.set('Touches', ['worker-board/src/lamps.mjs'])
+    all.get(same.result.id).sections.set('Touches', ['worker-board/src/lamps.mjs'])
+    assert.equal(valueOf(all.get(id), 'State'), 'in line')
+    const { ready, held } = readyList(all, { now: NOW + 3_600_000 })
+    assert.equal(ready.some(one => one.id === same.result.id), false)
+    assert.ok(held.some(one => one.id === same.result.id))
+  } finally {
+    await done()
+  }
+})
+
 test('a returned step comes first in the hand-out and to its builder when free, else to the next free worker', async () => {
   const { store, data, remote, done } = await setUp()
   try {
@@ -426,7 +445,7 @@ test('land.ps1 is started detached and hidden with no pipes, and unref-ed, so it
   const pid = startLand({ boardDir: 'C:/b', branch: 'b1-lamps', by: lineBy({ step: 'B1', by: 'Worker 3' }), start: (command, args, options) => { seen.push({ command, args, options }); return child } })
   assert.equal(pid, 321)
   assert.equal(seen[0].command, 'powershell')
-  assert.deepEqual(seen[0].args, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join('C:/b', 'tools', 'land.ps1'), 'b1-lamps', '-By', 'go-live line · B1 · Worker 3'])
+  assert.deepEqual(seen[0].args, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join('C:/b', 'tools', 'land.ps1'), 'b1-lamps', '-By', 'go-live line - B1 - Worker 3'])
   assert.equal(seen[0].options.detached, true)
   assert.equal(seen[0].options.windowsHide, true)
   assert.equal(seen[0].options.stdio, 'ignore')
