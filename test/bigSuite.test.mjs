@@ -1054,6 +1054,25 @@ test('P4 follow-up (B1579, 2026-11-28): a runner whose queue code main changed e
     assert.deepEqual(calls, ['prepare c1abcdef0000', `run ${IDLE_LABEL}`, 'cleanUp'], 'no restart as ordinary on the old code; the folder goes')
     assert.ok(moved.every((one) => one === 'c1abcdef0000'), 'judged against the commit it queued on')
     assert.match(readFileSync(files.log, 'utf8'), /^big suite: main changed the queue code since c1abcdef0: this runner ends while it waits; the board starts one on the new code$/m)
+    // Chat 1's review: no loop. The fresh runner the board starts next makes its folder at main's new head, so it queues with the new
+    // queue tool, is not ended for it, and runs (as ordinary at once: the ended runner recorded no start, so the run is overdue).
+    const fresh = []
+    clock = Date.now() + 4 * HOUR
+    const next = await playOnce({
+      files, now: () => clock,
+      steps: fakeSteps(fresh, {
+        mainHead: () => head,
+        codeMoved: (commit) => { moved.push(commit); return head !== commit },
+        run: async (folder, label, { stale }) => {
+          fresh.push(`run ${label} in ${folder.slice(-9)}`)
+          assert.equal(stale(), false, 'the fresh runner\'s own look finds its code current')
+          return { code: 0, output: GREEN }
+        },
+      }),
+    })
+    assert.deepEqual(fresh, ['prepare c2p4live000', `run ${ORDINARY_LABEL} in ${'c2p4live000'.slice(0, 9)}`, 'cleanUp'], 'the fresh runner queues on the new main and runs')
+    assert.equal(next.outcome, 'passed')
+    assert.equal(moved.at(-1), 'c2p4live000', 'judged against its own commit, the new main')
     // A run that was ended waiting (its ticket still in the queue) ends the runner too, with no verdict recorded.
     const before = readFileSync(files.results, 'utf8')
     const calls2 = []
