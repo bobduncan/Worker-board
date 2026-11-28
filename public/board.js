@@ -1883,6 +1883,22 @@ function drawStoreNote(state) {
   if (shown !== null) note.textContent = shown.text
 }
 
+// golive:start
+/** P3 (chat 1's third look, D): the note on top while the go-live line is stopped (amber: it needs Main), or null. */
+function lineStoppedNote(line) {
+  const why = typeof line?.stopped?.why === 'string' && line.stopped.why !== '' ? line.stopped.why : null
+  return why === null ? null : `Go-live line stopped: ${why} — Main: line-go`
+}
+// golive:end
+
+/** P3: the note on top while the go-live line is stopped (see `lineStoppedNote`). */
+function drawLineNote(state) {
+  const text = lineStoppedNote(state.goliveLine ?? null)
+  const note = $('line-note')
+  note.hidden = text === null
+  if (text !== null) note.textContent = text
+}
+
 /** B404: the note on top when a background loop of the board keeps failing ("Delivery failing since 23:10 (...)"). */
 function drawLoopsNote(state) {
   const line = typeof state.loops?.line === 'string' && state.loops.line !== '' ? state.loops.line : null
@@ -23911,6 +23927,7 @@ function draw(state) {
   drawSettingsIgnoredNote(state)
   drawHomeFilesNote(state)
   drawLoopsNote(state)
+  drawLineNote(state)
   drawCpu(state)
   drawMainGame(state)
   drawLimits(state)

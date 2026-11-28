@@ -3200,12 +3200,14 @@ async function lineUp(body, w) {
 }
 
 /** A step of the line as the main chat or the person names it: its item and the step, or the refusal. */
-async function lineStep(body, w, { notLanding = true } = {}) {
+async function lineStep(body, w, { notLanding = true, orLost = false } = {}) {
   if (typeof w.lineFile !== 'string' || w.lineFile === '') return refuse(409, NO_LINE)
   const found = await load(body.id, w, { kind: ['step'] })
   if (!found.ok) return found
   const id = valueOf(found.item, 'Id')
   const kept = itemFor(await readLine(w.lineFile), id)
+  // Chat 1's third look (E): a step "in line" whose line lost its item (the rule line-lost) may still be taken out.
+  if (kept === null && orLost && stateOf(found.item) === 'in line') return { ok: true, found, id, kept: null }
   if (kept === null) return refuse(409, `${id} is not in the go-live line.`)
   if (notLanding && kept.state === 'landing') return refuse(409, `${id} lands now (${kept.branch}): wait for its landing's end.`)
   return { ok: true, found, id, kept }
@@ -3246,7 +3248,7 @@ async function lineMove(body, w) {
  * ("taken out of the line by <who>"), its Branch kept, first in the hand-out and to its builder when free; the builder gets a note.
  */
 async function lineOut(body, w) {
-  const named = await lineStep(body, w)
+  const named = await lineStep(body, w, { orLost: true })
   if (!named.ok) return named
   const why = `taken out of the line by ${w.who}`
   const moved = move(named.found.item, 'refined', w.role, w, undefined, ` (${why})`)

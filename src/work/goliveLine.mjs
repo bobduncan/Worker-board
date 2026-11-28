@@ -20,13 +20,14 @@ export const LINE_FILE = 'golive-line.json'
 export const lineFileOf = dataDir => join(dataDir, LINE_FILE)
 /** A landing whose land.ps1 is gone this long with no landings line counts as a fault (its landing ended without a word). */
 export const GONE_MS = 20 * 60_000
-/** A refusal of land.ps1 that only says the slot is busy: the item stays first and is tried at the next pass. */
-export const SLOT_BUSY = /land after it|slot taken/i
 /**
- * The change's own refusal (land.ps1's words): a gate failure whose test file failed again when run alone, or the mod gate's failure. Only
- * these return the step to its builder; every other refusal is the PC's or the checkout's (a fault).
+ * Chat 1's third look: a landings line is read by its `kind` alone (src/landing.mjs landingKind, written by land.ps1), never by its
+ * words: own-gate returns the step, rolled-back returns it too (never merged with main again: main holds its revert), slot-busy and
+ * own-merge (main moved after the runner's own merge) try again at once, landed lands, and pc-fault, an unknown kind or a line without one
+ * (written before the field) is a fault.
  */
-export const OWN_REFUSAL = /\bfailed again \(|\bthe mod gate failed on\b/
+export const RETURNS = ['own-gate', 'rolled-back']
+export const AGAIN = ['slot-busy', 'own-merge']
 /** The waits after a fault in a row, then the line stops. */
 export const FAULT_BACKOFF_MS = [2 * 60_000, 5 * 60_000, 10 * 60_000]
 export const FAULTS_TO_STOP = 3
@@ -136,10 +137,10 @@ export const withGoOn = line => ({ ...line, faults: 0, lastFault: null, stopped:
 const isItems = (item, landing) => lower(landing?.branch) === lower(item.branch) && (landing?.head === null || landing?.head === undefined || lower(landing.head) === lower(item.head))
 
 /**
- * What became of a landing item, from the landings lines (`landings`: `{ at (ms), branch, head, result, why, after, gateLog }`):
- * `{ kind: 'landed', line }`, `{ kind: 'again', line }` (refused only because the slot was busy: it stays first),
- * `{ kind: 'returned', why, gateLog, line }` (the change's own refusal, OWN_REFUSAL), `{ kind: 'fault', why, gateLog, line }` (any other
- * refusal, a rollback, or a landing that ended with no line GONE_MS after its land.ps1 went: `line` null then), `{ kind: 'gone' }` (its
+ * What became of a landing item, from the landings lines (`landings`: `{ at (ms), branch, head, result, kind, why, after, gateLog }`), by
+ * the line's `kind` alone (RETURNS, AGAIN): `{ kind: 'landed', line }`, `{ kind: 'again', line }` (the slot was busy, or main moved after
+ * the runner's merge: it stays first), `{ kind: 'returned', why, gateLog, line }` (own-gate, or rolled-back: "rolled back: <why>"),
+ * `{ kind: 'fault', why, gateLog, line }` (pc-fault, no kind, or a landing that ended with no line GONE_MS after its land.ps1 went: `line` null), `{ kind: 'gone' }` (its
  * land.ps1 runs no more: `goneAt` to record), or null (it still lands). Only a line for the item's branch AND head at or after its start counts, so an
  * older landing of the same branch never decides it; the newest such line decides. `runs(pid)` whether its land.ps1 still runs.
  */
@@ -149,11 +150,13 @@ export function landingResult(item, landings, { now, runs = () => true, goneMs =
   const mine = (Array.isArray(landings) ? landings : []).filter(one => Number.isFinite(one?.at) && one.at >= started && isItems(item, one)).sort((a, b) => b.at - a.at)
   const line = mine[0]
   if (line !== undefined) {
-    if (line.result === 'landed') return { kind: 'landed', line }
-    if (line.result === 'refused' && SLOT_BUSY.test(String(line.why ?? ''))) return { kind: 'again', line }
-    const why = `${line.result === 'refused' ? 'refused' : line.result}: ${text(line.why) || 'no reason named'}`
+    const kind = typeof line.kind === 'string' ? line.kind : 'pc-fault'
+    if (kind === 'landed') return { kind: 'landed', line }
+    if (AGAIN.includes(kind)) return { kind: 'again', line }
+    const words = text(line.why) || 'no reason named'
+    const why = kind === 'rolled-back' ? `rolled back: ${words}` : `${line.result === 'refused' ? 'refused' : line.result}: ${words}`
     const gateLog = typeof line.gateLog === 'string' && line.gateLog !== '' ? line.gateLog : null
-    return { kind: line.result === 'refused' && OWN_REFUSAL.test(String(line.why ?? '')) ? 'returned' : 'fault', why, gateLog, line }
+    return { kind: RETURNS.includes(kind) ? 'returned' : 'fault', why, gateLog, line }
   }
   const isRunning = Number.isInteger(item.pid) && runs(item.pid)
   if (isRunning) return null
@@ -182,7 +185,7 @@ export function landingsOf(words) {
       const read = JSON.parse(one)
       const at = Date.parse(read?.at)
       if (!Number.isFinite(at) || typeof read.branch !== 'string') continue
-      lines.push({ at, by: read.by ?? null, branch: read.branch, head: typeof read.head === 'string' ? read.head : null, result: read.result ?? 'unknown', why: read.why ?? null, after: typeof read.after === 'string' ? read.after : null, gateLog: typeof read.gateLog === 'string' ? read.gateLog : null })
+      lines.push({ at, by: read.by ?? null, branch: read.branch, head: typeof read.head === 'string' ? read.head : null, result: read.result ?? 'unknown', kind: typeof read.kind === 'string' ? read.kind : null, why: read.why ?? null, after: typeof read.after === 'string' ? read.after : null, gateLog: typeof read.gateLog === 'string' ? read.gateLog : null })
     } catch {
       // a torn line: left out
     }

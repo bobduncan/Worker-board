@@ -59,14 +59,13 @@ export const lineBy = item => `go-live line - ${item.step} - ${item.by || 'its b
  * (land.ps1 lands `refs/heads/<branch>` of the main checkout).
  */
 export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpdir(), id = () => randomBytes(4).toString('hex'), onPush = async () => {} }) {
+  // The branch is looked at alone first, never in one fetch with main: a branch gone from origin fails nothing else.
   const listed = await git(['ls-remote', 'origin', `refs/heads/${item.branch}`], { cwd: boardDir })
   if (listed.code !== 0) return { ok: false, why: `origin could not be read: ${listed.err || listed.out || `code ${listed.code}`}` }
   const remote = (listed.out.split(/\s+/)[0] ?? '').toLowerCase()
   if (remote === '') return { conflict: true, why: `${item.branch} is gone from origin`, files: [] }
   const base = remote === item.head.toLowerCase() || remote === item.pushing ? remote : null
   if (base === null) return { conflict: true, why: `${item.branch} moved on origin after it went in the line (${remote.slice(0, 8)}, not ${item.head.slice(0, 8)}): put it in the line again`, files: [] }
-  const fetchedMain = await git(['fetch', '-q', 'origin', 'main'], { cwd: boardDir })
-  if (fetchedMain.code !== 0) return { ok: false, why: `fetch of main from origin failed: ${fetchedMain.err || fetchedMain.out || `code ${fetchedMain.code}`}` }
   const fetched = await git(['fetch', '-q', 'origin', item.branch], { cwd: boardDir })
   if (fetched.code !== 0) return { ok: false, why: `fetch of ${item.branch} from origin failed: ${fetched.err || fetched.out || `code ${fetched.code}`}` }
   const dir = join(tempRoot, `golive-${item.step}-${id()}`)
@@ -83,6 +82,13 @@ export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpd
     }
     const head = (await git(['rev-parse', 'HEAD'], { cwd: dir })).out.toLowerCase()
     if (!/^[0-9a-f]{40}$/.test(head)) return { ok: false, why: 'the merged head could not be read' }
+    // Chat 1's third look (A): never push a merge that no longer holds the item's own changes: its head must be in the merge, and the
+    // merge's tree must differ from main's (a main that reverted this very change fast-forwards the branch onto the revert).
+    const holds = await git(['merge-base', '--is-ancestor', base, head], { cwd: dir })
+    if (holds.code !== 0) return { ok: false, why: `the merge of ${item.branch} does not hold its own head ${base.slice(0, 8)}` }
+    const trees = await Promise.all([git(['rev-parse', `${head}^{tree}`], { cwd: dir }), git(['rev-parse', 'refs/remotes/origin/main^{tree}'], { cwd: dir })])
+    if (trees.some(one => one.code !== 0 || one.out === '')) return { ok: false, why: 'the trees of the merge and of main could not be read' }
+    if (trees[0].out === trees[1].out) return { conflict: true, why: `merging origin/main into ${item.branch} leaves none of its own changes (main holds them, or a revert of them): nothing was pushed`, files: [] }
     if (head !== remote) {
       await onPush(head)
       const pushed = await git(['push', '-q', 'origin', `HEAD:refs/heads/${item.branch}`], { cwd: dir })
@@ -97,12 +103,27 @@ export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpd
   }
 }
 
-/** Whether origin/main already holds `head` (a landing whose line was lost landed all the same): true, false, or null (git did not answer). */
-export async function mainHas(head, { git = gitCall, boardDir }) {
+/**
+ * Chat 1's third look (C): whether origin/main already holds the item's head and kept it: `{ landed: true, merged }` (merged: the head,
+ * a commit of main since land.ps1 only fast-forwards), `{ landed: false }`, or `{ error }` (git did not answer). Kept means no landing
+ * revert of this branch followed it on main: land.ps1 is the one way a board change goes live and the one that reverts a landing, always
+ * with the subject "Revert the landing of <branch> (...)" (tools/land.ps1 Invoke-Rollback), so its subject after the head says it. Fetches
+ * main itself (alone, never with the branch).
+ */
+export async function landedOnMain(item, { git = gitCall, boardDir }) {
   const fetched = await git(['fetch', '-q', 'origin', 'main'], { cwd: boardDir })
-  if (fetched.code !== 0) return null
-  const known = await git(['merge-base', '--is-ancestor', head, 'refs/remotes/origin/main'], { cwd: boardDir })
-  return known.code === 0 ? true : known.code === 1 ? false : null
+  if (fetched.code !== 0) return { error: `fetch of main from origin failed: ${fetched.err || fetched.out || `code ${fetched.code}`}` }
+  const heads = [...new Set([item.head, item.pushing].filter(one => typeof one === 'string' && one !== ''))]
+  for (const head of heads) {
+    const known = await git(['merge-base', '--is-ancestor', head, 'refs/remotes/origin/main'], { cwd: boardDir })
+    if (known.code === 1) continue
+    if (known.code !== 0) return { error: `main could not be compared with ${head.slice(0, 8)}` }
+    const after = await git(['log', '--format=%s', `${head}..refs/remotes/origin/main`], { cwd: boardDir })
+    if (after.code !== 0) return { error: 'main\'s log could not be read' }
+    const reverted = after.out.split(/\r?\n/).some(subject => subject.startsWith(`Revert the landing of ${item.branch} (`))
+    return reverted ? { landed: false, reverted: true } : { landed: true, merged: head }
+  }
+  return { landed: false }
 }
 
 /**
@@ -159,8 +180,11 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
     }
     if (result.kind === 'landed') return landed(item, result.line.after ?? item.head, result.line.at)
     if (result.kind === 'returned') return giveBack(item, { why: result.why, gateLog: result.gateLog, failing: await failingOf(result.gateLog) })
-    // A landing that ended with no line may have landed all the same: origin/main holds its head.
-    if (result.line === null && await mainHas(item.head, { git, boardDir }) === true) return landed(item, item.head, now())
+    // A landing that ended with no line may have landed all the same: origin/main holds its head, kept.
+    if (result.line === null) {
+      const onMain = await landedOnMain(item, { git, boardDir })
+      if (onMain.landed === true) return landed(item, onMain.merged, now())
+    }
     return fault(item, result.why)
   }
 
@@ -188,6 +212,10 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
     if (next === null) return { did: 'none', why: line.items.length === 0 ? 'the line is empty' : 'no item may land now' }
     // A fault's wait: the item stays first and the line waits for it.
     if (Number.isFinite(next.retryAt) && now() < next.retryAt) return { did: 'none', step: next.step, why: `${next.step} is tried again after its fault (${next.lastError ?? 'a fault'})` }
+    // C: already on origin/main and kept (its line was lost, or it landed by hand): landed, before any merge or return.
+    const onMain = await landedOnMain(next, { git, boardDir })
+    if (typeof onMain.error === 'string') return fault(next, onMain.error)
+    if (onMain.landed === true) return landed(next, onMain.merged, now())
     const merged = await mergeMain(next, { git, boardDir, tempRoot, onPush: head => updateLine(file, kept => withChange(kept, next.step, { pushing: head })) })
     if (merged.conflict === true) return giveBack(next, { why: merged.why })
     if (merged.ok !== true) return fault(next, merged.why)

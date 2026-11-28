@@ -245,11 +245,25 @@ function lineLost(view, ctx) {
     if (ms <= LINE_LOST_MINUTES * MIN) continue
     found.push({
       rule: 'line-lost', key, subject: id,
-      text: `${id} is in the go-live line by its state, but the line holds no item for it: nothing will land it`,
+      text: `${id} is in the go-live line by its state, but the line holds no item for it: nothing will land it. Main: work line-out ${id} (back to its builder first)`,
       evidence: `${id} in line since ${valueOf(item, 'Since') ?? 'a time not known'}; the line holds ${line.items.map(one => one.step).join(', ') || 'nothing'}`,
     })
   }
   return found
+}
+
+/**
+ * P3 (chat 1's third look, D): the go-live line stopped after its faults in a row (its file's `stopped`): one finding for the board (key
+ * `line-stopped board`) for as long as it stays stopped, so its incident stands until the main chat's or the person's line-go.
+ */
+function lineStopped(view) {
+  const stopped = view.goliveLine?.stopped ?? null
+  if (stopped === null || typeof stopped?.why !== 'string') return []
+  return [{
+    rule: 'line-stopped', key: 'line-stopped board', subject: 'board',
+    text: `the go-live line stopped after its faults in a row: ${stopped.why}. Main: work line-go once it is fixed`,
+    evidence: `stopped since ${Number.isFinite(stopped.at) ? clockOf(stopped.at) : 'a time not known'}; ${view.goliveLine.items.length} item(s) wait in it`,
+  }]
 }
 
 /** B1160 part 2: how long free workers may idle while every waiting step is held back by a Touches overlap before the rule names it. */
@@ -1770,6 +1784,7 @@ const SKIPS_HELD = view => SKIPS_ON_PAUSE_OR_LIMIT(view) ?? (Array.isArray(view.
 export const WATCH_RULES = [
   { id: 'stale-suspended', kind: 'watch', says: 'a worker "suspended" after its limit came back', check: staleSuspended, skips: SKIPS_ON_PAUSE },
   { id: 'ready-while-free', kind: 'watch', says: 'a ready task waits while a worker is free', check: readyWhileFree, skips: SKIPS_ON_PAUSE_OR_LIMIT },
+  { id: 'line-stopped', kind: 'watch', says: 'the go-live line stopped after three faults in a row, until line-go', check: lineStopped },
   { id: 'line-lost', kind: 'watch', says: 'a step in the go-live line by its state that the line holds no item for, over 5 min', check: lineLost },
   { id: 'overlap-idle', kind: 'watch', says: 'free workers idle over 30 min while every waiting step shares its files with a step under way', check: overlapIdle, skips: SKIPS_ON_PAUSE_OR_LIMIT },
   { id: 'working-not-running', kind: 'watch', says: 'a worker whose card says it works while its chat makes no call and writes nothing', check: workingNotRunning, skips: SKIPS_ON_PAUSE_OR_LIMIT },

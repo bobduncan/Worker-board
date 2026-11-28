@@ -224,8 +224,10 @@ test('the landings line has the fields in a fixed order, one line of plain ASCII
   })
   assert.ok(!line.includes('\n'))
   const read = JSON.parse(line)
-  assert.deepEqual(Object.keys(read), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'why', 'boards', 'cold', 'gateLog', 'branches'])
+  // P3: `kind`, the machine-readable result beside `result` (landingKind), never parsed from `why`.
+  assert.deepEqual(Object.keys(read), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'kind', 'why', 'boards', 'cold', 'gateLog', 'branches'])
   assert.equal(read.result, 'landed')
+  assert.equal(read.kind, 'landed')
   // 2026-11-09: the branches, empty when the run gave none; as given otherwise.
   assert.deepEqual(read.branches, { swept: [], kept: [], landed: null })
   const withBranches = JSON.parse(landingLine({ at: 'A', by: 'b', branch: 'c', head: 'h', before: 'b', after: 'a', result: 'landed', branches: { swept: ['old'], kept: ['ahead (not fully merged into main)'], landed: { remote: 'removed', local: 'kept: checked out in x' } } }))
@@ -288,7 +290,7 @@ test('a gate verdict names the failing files and nothing more when it passed', (
   const failed = gateVerdict(['✖ failing tests:', 'test at test/a.test.mjs:1:1', 'ℹ fail 1'].join('\n'), 'board', 1)
   assert.deepEqual([failed.ok, failed.files], [false, ['test/a.test.mjs']])
   assert.deepEqual(gateVerdict(BOARD_PASS, 'board', 0), { ok: true, why: null })
-  assert.deepEqual(Object.keys(gateVerdict('no summary at all', 'board', 0)), ['ok', 'why'], 'no files to name without a failing list')
+  assert.deepEqual(Object.keys(gateVerdict('no summary at all', 'board', 0)), ['ok', 'why', 'cause'], 'no files to name without a failing list')
 })
 
 test('the lock\'s heartbeat: a refresh gives the lock a new time, so a live landing never looks stale; only its holder may refresh', () => {

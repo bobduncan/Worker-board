@@ -9702,3 +9702,16 @@ A landing gone 20 min without a line whose head origin/main holds counts as land
 plain window; the watch rule line-lost names a step in line the line holds no item for. A step in the line still holds its Touches.
 Tests: test/work/goliveLine.test.mjs (the replay of three branches, one refused for its own reason; faults, stop and go; stale reads; gone
 branches; holds during the merge; restart; the hand-out; the page and the rules), test/backlogBlocks.test.mjs, test/refine.test.mjs.
+
+### Chat 1's third look at P3 (3af4681a, 2026-11-28)
+
+The runner reads a landing only by the landings line's `kind` (src/landing.mjs `landingKind`, made by tools/landing.mjs log-line from the
+line's result and the `stage` land.ps1's `Refuse <why> <stage>` names; land.ps1 only passes the stage on): landed, slot-busy (the lock is
+another's), own-merge (main moved after the runner's merge: tried again at once), own-gate (a test file failed again alone, or the mod
+gate's tests failed: the gate verdict's `cause` "tests", never a stop, a stall, a cap, no summary or an exit code), rolled-back (also
+rollback-failed), pc-fault (every other refusal; a line without a kind). Only own-gate and rolled-back return the step ("rolled back:
+<why>", never merged with main again); test/landingKind.test.mjs holds the table of all 39 Refuse paths of land.ps1. A merge that no
+longer holds the item's head, or whose tree is main's (main reverted the change), is never pushed: the step is returned. A head origin/main
+already holds with no "Revert the landing of <branch> (" after it (land.ps1's own revert subject) is landed at once, before any merge or
+return. A stopped line is the Supervisor rule line-stopped until line-go and an amber note on top of the board; line-out also takes a
+step in line whose item is gone, the action line-lost names.

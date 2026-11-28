@@ -106,6 +106,8 @@ function Git-Line($Result) { if ($Result.err -ne '') { return (($Result.err -spl
 $script:refused = $false
 $script:result = 'refused'
 $script:why = $null
+# P3: where a refusal came from (src/landing.mjs landingKind makes the line's `kind` of it); none: a fault of the PC or the checkout.
+$script:stage = $null
 $script:exitCode = 1
 $script:headFull = $null
 $script:beforeFull = $null
@@ -159,9 +161,10 @@ $landingsDir = $null
 
 function Say([string]$Text) { [Console]::Out.WriteLine($Text) }
 function Short([string]$Sha) { if ($null -eq $Sha -or $Sha.Length -le 7) { return $Sha } else { return $Sha.Substring(0, 7) } }
-function Refuse([string]$Why) {
+function Refuse([string]$Why, [string]$Stage = 'pc-fault') {
   $script:refused = $true
   $script:why = $Why
+  $script:stage = $Stage
   throw 'land-refused'
 }
 
@@ -492,8 +495,8 @@ function Test-Ready([bool]$AfterGate) {
   $script:beforeFull = $before.out
   $contains = Invoke-Git $mainDir @('merge-base', '--is-ancestor', 'refs/heads/main', $script:headFull)
   if ($contains.code -eq 1) {
-    if ($AfterGate) { Refuse 'main moved during the gate: merge and land again' }
-    Refuse "merge main into $Branch first"
+    if ($AfterGate) { Refuse 'main moved during the gate: merge and land again' 'own-merge' }
+    Refuse "merge main into $Branch first" 'own-merge'
   }
   if ($contains.code -ne 0) { Refuse "main could not be compared with ${Branch}: $(Git-Line $contains)" }
   if ($script:headFull -eq $script:beforeFull) { Refuse "nothing to land: $Branch is at main's head ($(Short $script:headFull)) already" }
@@ -804,6 +807,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output)
       try { Update-LockBeat $true } catch {
         $script:refused = $false
         $script:why = $null
+        $script:stage = $null
         Start-Sleep -Milliseconds 1000
         try { Update-LockBeat $true } catch { Stop-GateTree $process; throw }
       }
@@ -932,7 +936,7 @@ function Invoke-Gate {
         $aloneSeen += $aloneAt
         Remove-Item -LiteralPath $aloneLog -ErrorAction SilentlyContinue
         if ($null -eq $alone.json) { Refuse "the gate failed on ${failedOn}: $why; the rerun alone $aloneAt of $file could not be read: $($alone.err) (see $($script:gateLog))" }
-        if (-not $alone.json.ok) { Refuse "the gate failed on ${failedOn}: $why; rerun alone ${aloneAt}: $file failed again ($($alone.json.why)) (see $($script:gateLog))" }
+        if (-not $alone.json.ok) { Refuse "the gate failed on ${failedOn}: $why; rerun alone ${aloneAt}: $file failed again ($($alone.json.why)) (see $($script:gateLog))" $(if ($alone.json.cause -eq 'tests') { 'own-gate' } else { 'pc-fault' }) }
       }
       $passedAlone = "$($files.Count) test file(s) failed under load (full run $fullAt), all passed alone ($((@($aloneSeen) | Select-Object -Unique) -join '; ')): the gate counts as passed"
       [System.IO.File]::AppendAllText($script:gateLog, "`r`nrerun: $passedAlone`r`n")
@@ -954,7 +958,7 @@ function Invoke-Gate {
       $modChecked = Invoke-Landing @('gate-check', '--kind', 'mod', '--file', $modLog, '--exit', "$modCode")
       Remove-Item -LiteralPath $modLog -ErrorAction SilentlyContinue
       if ($null -eq $modChecked.json) { Refuse "the mod gate's result could not be read: $($modChecked.err) (see $($script:gateLog))" }
-      if (-not $modChecked.json.ok) { Refuse "the mod gate failed on $(Short $script:headFull): $(Get-GateWhy $modChecked) (see $($script:gateLog))" }
+      if (-not $modChecked.json.ok) { Refuse "the mod gate failed on $(Short $script:headFull): $(Get-GateWhy $modChecked) (see $($script:gateLog))" $(if ($modChecked.json.cause -eq 'tests') { 'own-gate' } else { 'pc-fault' }) }
     }
   } finally {
     # The junction FIRST, with rmdir: never a recursive delete through it (it points at the main checkout's node_modules). Then,
@@ -1134,7 +1138,7 @@ function Write-LandingLine {
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     $fields = [ordered]@{
       at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'); by = $By; branch = $Branch; head = $script:headFull; before = $script:beforeFull
-      after = $script:afterFull; trial = $script:trialFull; result = $script:result; why = $script:why; boards = @($script:boardsAfter); cold = [bool]$Cold; gateLog = $script:gateLog
+      after = $script:afterFull; trial = $script:trialFull; result = $script:result; stage = $script:stage; why = $script:why; boards = @($script:boardsAfter); cold = [bool]$Cold; gateLog = $script:gateLog
       branches = [ordered]@{ swept = @($script:branches.swept); kept = @($script:branches.kept); landed = $script:branches.landed }
     }
     $file = Join-Path $script:work 'fields.json'
@@ -1172,7 +1176,7 @@ function Invoke-Run {
   New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
   $took = Invoke-Landing @('lock-take', '--file', $lockFile, '--by', $By, '--branch', $Branch, '--pid', "$PID", '--stale-minutes', "$lockStaleMinutes", '--check-pid', 'yes')
   if ($null -eq $took.json) { Refuse "the landing lock could not be taken: $($took.err) $($took.out)" }
-  if (-not $took.json.ok) { Refuse $took.json.why }
+  if (-not $took.json.ok) { Refuse $took.json.why 'slot-busy' }
   $script:lockToken = @{ pid = $PID; at = $took.json.at }
   if ($took.json.broke) { Say $took.json.broke }
   # 3. The gate on the exact head, under the lock.
