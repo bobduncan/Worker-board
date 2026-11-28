@@ -37,11 +37,10 @@ export const DEFAULT_FLOW = {
       { from: 'review', to: 'review', by: ['worker', 'advisor', 'main'], then: 'check: base equals remote, branch gone, result named' },
       // P3, the go-live line (chat 1's go, 2026-11-28): a reviewed board branch waits in the line, its worker free (src/work/goliveLine.mjs).
       // The worker puts it in (the work action `line`); the line lands it (→ review, the check as after a report) or returns it
-      // (→ refined, first in the hand-out); the main chat or the person takes it out (→ in progress for its worker).
+      // (→ refined, first in the hand-out); the main chat or the person takes it out (→ refined as well, back to its builder first).
       { from: 'in progress', to: 'in line', by: 'worker' },
       { from: 'in line', to: 'review', by: 'server', then: 'check: base equals remote, branch gone, result named' },
-      { from: 'in line', to: 'refined', by: 'server' },
-      { from: 'in line', to: 'in progress', by: ['main', 'person'] },
+      { from: 'in line', to: 'refined', by: ['server', 'main', 'person'] },
       { from: '*', to: 'done', by: 'person' },
       // The review of Autopilot v2 (2026-11-04): the person's Undo of an Accept decided for them puts the step back in review.
       { from: 'done', to: 'review', by: 'person' },

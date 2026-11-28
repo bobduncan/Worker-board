@@ -18,8 +18,12 @@ import { givenBackOf } from './work/holderTimers.mjs'
 /** The Workers mod that can run a clear the board names (`canClear` of the state's `clearOwed`). */
 export const CLEAR_MOD = '0.17.0'
 
-/** A History line that reports a step: its move to review, or a report again. */
-const REPORTED = / → review\b|: reported again\b/
+/**
+ * A History line that reports a step: its move to review, or a report again. P3 (chat 1's review, 6): or its builder's move into the
+ * go-live line, the moment its step ends for it (the landing's own move to review later is the board's, and owes no second clear);
+ * a board check that fails after the landing so goes back to the builder (`handedBackOf`), never to nobody.
+ */
+const REPORTED = /(?<!in line) → review\b|: reported again\b| → in line\b/
 /** "- 2026-10-24 18:21 Worker 4: in progress → review": when, and who wrote it. */
 const LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d) ([^:]{1,80}):/
 

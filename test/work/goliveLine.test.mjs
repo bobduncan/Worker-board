@@ -1,7 +1,10 @@
 // P3, the go-live line (chat 1's go, 2026-11-28): a reviewed board branch waits in one line that lands branches one at a time with
 // tools/land.ps1, its worker free at once. The pure rules (src/work/goliveLine.mjs), the work actions (`line`, `line-hold`, `line-move`,
-// `line-out`, the board's `line-landed` and `line-returned`), the hand-out (in line holds nobody; a returned step goes first, to its
-// builder) and the runner (src/goliveRunner.mjs) replayed with a fake land command and a fake git. Made-up samples only.
+// `line-out`, `line-go`, the board's `line-landed`, `line-returned` and `line-stopped`), the hand-out (in line holds nobody; a returned
+// step goes first, to its builder) and the runner (src/goliveRunner.mjs) replayed with a fake land command and a fake git. Chat 1's core
+// review (2026-11-28): the line file is the truth, only the change's own refusal returns a step, faults back off and stop the line, a
+// refusal without a head counts by branch, a branch gone from origin returns only its item, a hold during the merge stops the start.
+// Made-up samples only.
 
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -9,11 +12,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { handedBackOf, lastReportOf } from '../../src/clearOwed.mjs'
 import { goliveRunner, LAND_SPAWN_OPTIONS, lineBy, mergeMain, modeLevel, startLand } from '../../src/goliveRunner.mjs'
-import { ENDED_WITHOUT_LINE, GONE_MS, landingResult, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, withHeld, withItem, withMoved } from '../../src/work/goliveLine.mjs'
+import { leftOutWhy } from '../../src/stepStatus.mjs'
+import { buildView } from '../../src/supervisor/view.mjs'
+import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
+import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
+import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, landingResult, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
 import { idleWorkers, match, readyList, RETURNED_RANK } from '../../src/work/handOut.mjs'
 import { valueOf } from '../../src/work/item.mjs'
+import { stamp } from '../../src/work/migrate.mjs'
 import { LAMP, NOW, fresh, item, items, remove } from '../qaKit.mjs'
 import { queueFor } from '../queueFor.mjs'
 
@@ -22,14 +31,16 @@ const MISS = ['pass: a lamp at every bench', 'fail: warm yellow light, never whi
 const history = one => one.sections.get('History') ?? []
 const hex = n => String(n).repeat(40).slice(0, 40)
 const GO = 'go for the lamps · 15:24'
+/** land.ps1's words for the change's own refusal: a test file that failed again alone. */
+const OWN = 'the gate failed on 22222222: the summary says fail 1; rerun alone 1/1: test/lamps.test.mjs failed again (the summary says fail 1) (see C:/b/data/landings/b2.log)'
 
 /** A store, a data folder for the line, and the board's git as `line` reads it (`remote`: branch → head; `worktrees`: branch → paths). */
-async function setUp() {
+async function setUp(more = {}) {
   const data = await mkdtemp(join(tmpdir(), 'golive-data-'))
   const remote = new Map()
   const worktrees = new Map()
   const lineGit = async ({ branch }) => ({ remoteHead: remote.get(branch) ?? null, worktrees: worktrees.get(branch) ?? [] })
-  const store = await fresh({ lineFile: lineFileOf(data), lineGit })
+  const store = await fresh({ lineFile: lineFileOf(data), lineGit, ...more })
   return { store, data, remote, worktrees, done: async () => { await remove(store.dir); await rm(data, { recursive: true, force: true }) } }
 }
 
@@ -44,9 +55,21 @@ async function taken(store, branch, owner = 'Lamplighter', chat = 'lamplighter')
   return id
 }
 const lineBody = (id, branch, head, more = {}) => ({ action: 'line', id, branch, head, go: GO, result: 'Every path has a warm lamp.', points: POINTS, ...more })
+/** Steps lined in order by the one builder: their ids. */
+async function lined(store, remote, branches) {
+  const ids = []
+  for (const [branch, head] of branches) {
+    const id = await taken(store, branch)
+    remote.set(branch, head)
+    const done = await store.lamplighter(lineBody(id, branch, head))
+    assert.equal(done.ok, true, done.why)
+    ids.push(id)
+  }
+  return ids
+}
 
 test('the line keeps its order: last in, a hold skips an item, a move puts one in front of another, one lands at a time', () => {
-  let line = { items: [] }
+  let line = parseLine('')
   for (const step of ['B1', 'B2', 'B3']) line = withItem(line, { step, branch: `${step.toLowerCase()}-x`, head: hex(step.at(1)), by: 'Worker 1', at: NOW, go: GO })
   assert.deepEqual(line.items.map(one => one.step), ['B1', 'B2', 'B3'])
   assert.equal(nextItem(line).step, 'B1')
@@ -54,34 +77,50 @@ test('the line keeps its order: last in, a hold skips an item, a move puts one i
   line = withMoved(line, 'B3', 'B1')
   assert.deepEqual(line.items.map(one => one.step), ['B3', 'B1', 'B2'])
   assert.equal(placeOf(line, 'B2'), 3)
-  // One at a time: while one lands, nothing is next.
-  const landing = { items: line.items.map((one, index) => (index === 1 ? { ...one, state: 'landing', pid: 7, startedAt: NOW } : one)) }
+  const landing = { ...line, items: line.items.map((one, index) => (index === 1 ? { ...one, state: 'landing', pid: 7, startedAt: NOW } : one)) }
   assert.equal(nextItem(landing), null)
-  // Its file's words read back; a broken item is left out.
   assert.deepEqual(parseLine(JSON.stringify({ items: [...line.items, { step: 'nope' }] })).items.map(one => one.step), ['B3', 'B1', 'B2'])
 })
 
-test('a landing is decided by its branch AND head at or after its start; "land after it" keeps it; a gone land.ps1 is returned after 20 minutes', () => {
+test('a landing: branch AND head in its window; a refusal before land.ps1 read the head counts by branch; only the change\'s own refusal returns', () => {
   const item = { step: 'B1', branch: 'b1-x', head: hex(1), state: 'landing', pid: 9, startedAt: NOW }
   const at = NOW + 60_000
-  // An older landing of the same branch, and a landing of another head, decide nothing.
   assert.equal(landingResult(item, [{ at: NOW - 1, branch: 'b1-x', head: hex(1), result: 'landed' }, { at, branch: 'b1-x', head: hex(2), result: 'landed' }], { now: at }), null)
   assert.equal(landingResult(item, [{ at, branch: 'B1-X', head: hex(1), result: 'landed', after: hex(3) }], { now: at }).kind, 'landed')
   assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', why: 'Worker 2 lands b2-x since 10:42: land after it' }], { now: at }).kind, 'again')
-  const own = landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', why: 'the gate fails', gateLog: 'C:/b/data/landings/x.log' }], { now: at })
-  assert.deepEqual([own.kind, own.why, own.gateLog], ['returned', 'refused: the gate fails', 'C:/b/data/landings/x.log'])
-  assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'rolled-back', why: 'the canary did not come back' }], { now: at }).kind, 'returned')
-  // No line: running is null; gone is said once, then returned 20 minutes later.
+  // Review 3: a refusal logged before land.ps1 read the head (head null) is the item's by its branch, in its window only.
+  assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: null, result: 'refused', why: 'the main checkout is not clean: x' }], { now: at }).kind, 'fault')
+  assert.equal(landingResult(item, [{ at: NOW - 1, branch: 'b1-x', head: null, result: 'refused', why: 'x' }], { now: at, runs: () => true }), null)
+  // Review 2: the change's own refusal returns; the PC's or the checkout's is a fault.
+  const own = landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', why: OWN, gateLog: 'C:/b/data/landings/x.log' }], { now: at })
+  assert.deepEqual([own.kind, own.gateLog], ['returned', 'C:/b/data/landings/x.log'])
+  assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', why: 'the mod gate failed on 11111111: 1 fail' }], { now: at }).kind, 'returned')
+  for (const why of ['the landing lock could not be taken: x', 'the gate cannot start: git worktree add failed: x', 'the gate failed on 1111: no summary line in the output', 'fast-forward refused: x']) {
+    assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', why }], { now: at }).kind, 'fault', why)
+  }
+  assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'rolled-back', why: 'the canary did not come back' }], { now: at }).kind, 'fault')
+  // No line: running is null; gone is said once, then a fault GONE_MS later.
   assert.equal(landingResult(item, [], { now: at, runs: () => true }), null)
   assert.equal(landingResult(item, [], { now: at, runs: () => false }).kind, 'gone')
   assert.equal(landingResult({ ...item, goneAt: at }, [], { now: at + GONE_MS - 1, runs: () => false }), null)
-  assert.deepEqual(landingResult({ ...item, goneAt: at }, [], { now: at + GONE_MS, runs: () => false }).why, ENDED_WITHOUT_LINE)
-  // What holds a start.
+  assert.deepEqual([landingResult({ ...item, goneAt: at }, [], { now: at + GONE_MS, runs: () => false }).kind, landingResult({ ...item, goneAt: at }, [], { now: at + GONE_MS, runs: () => false }).why], ['fault', ENDED_WITHOUT_LINE])
   assert.equal(startHold({ paused: true }), 'Pause all is on')
   assert.match(startHold({ level: 'low' }), /not full/)
   assert.match(startHold({ lockBusy: 'Worker 2 lands b2-x' }), /a landing runs/)
+  assert.match(startHold({ stopped: { why: 'x', at: NOW } }), /the line is stopped after 3 faults/)
   assert.equal(startHold({}), null)
   assert.equal(returnedField({ why: 'refused: the gate fails', gateLog: 'x.log', failing: ['test/a.test.mjs'] }), 'refused: the gate fails · x.log · failing: test/a.test.mjs')
+})
+
+test('faults back off 2, 5 and 10 minutes and the third in a row stops the line; a landed or own result counts from none again', () => {
+  let line = withItem(parseLine(''), { step: 'B1', branch: 'b1-x', head: hex(1), by: 'Worker 1', at: NOW, go: GO })
+  line = withFault(line, 'B1', 'the lock', NOW)
+  assert.deepEqual([line.faults, line.items[0].retryAt - NOW, line.stopped], [1, FAULT_BACKOFF_MS[0], null])
+  line = withFault(line, 'B1', 'the lock', NOW)
+  assert.equal(line.items[0].retryAt - NOW, FAULT_BACKOFF_MS[1])
+  line = withFault(line, 'B1', 'the lock again', NOW)
+  assert.deepEqual([line.faults, line.stopped?.why], [3, 'the lock again'])
+  assert.equal(withSettled(withFault(parseLine(''), 'B9', 'x', NOW)).faults, 0)
 })
 
 test('line puts the owner\'s pushed branch in the line: in line, no Waits on, the review wait and the entry in History, the item last in the file', async () => {
@@ -91,18 +130,32 @@ test('line puts the owner\'s pushed branch in the line: in line, no Waits on, th
     const wait = await store.lamplighter({ action: 'block', id, on: 'chat 1', why: 'its review and go to land' })
     assert.equal(wait.ok, true, wait.why)
     remote.set('b-lamps', hex('a'))
-    const lined = await store.lamplighter(lineBody(id, 'b-lamps', hex('a').slice(0, 8)))
-    assert.equal(lined.ok, true, lined.why)
-    assert.match(lined.result.text, /place 1: you are free/)
+    const lined_ = await store.lamplighter(lineBody(id, 'b-lamps', hex('a').slice(0, 8)))
+    assert.equal(lined_.ok, true, lined_.why)
+    assert.match(lined_.result.text, /place 1: you are free/)
     const step = await item(store.dir, id)
     assert.equal(valueOf(step, 'State'), 'in line')
     assert.equal(valueOf(step, 'Waits on'), null)
     assert.equal(valueOf(step, 'Owner'), 'Lamplighter')
     assert.ok(history(step).some(one => /Lamplighter: review running: waited \d+ min on chat 1 \(its review and go to land, since \d\d:\d\d\) before the go-live line/.test(one)), history(step).join('\n'))
-    assert.ok(history(step).some(one => one.includes(`In the go-live line since`) && one.includes(`(go: ${GO}; place 1)`)))
+    assert.ok(history(step).some(one => one.includes('In the go-live line since') && one.includes(`(go: ${GO}; place 1)`)))
     assert.ok(step.sections.get('Self-check').length > 0, 'the self-check is kept as a report keeps it')
     const line = await readLine(lineFileOf(data))
     assert.deepEqual(line.items.map(one => [one.step, one.branch, one.head, one.by, one.go, one.state]), [[id, 'b-lamps', hex('a'), 'Lamplighter', GO, 'waiting']])
+  } finally {
+    await done()
+  }
+})
+
+test('line on a flow without the go-live line answers the fallback words first', async () => {
+  const { store, done } = await setUp()
+  try {
+    const id = await taken(store, 'b-lamps')
+    const old = { step: { ...DEFAULT_FLOW.step, moves: DEFAULT_FLOW.step.moves.filter(one => one.to !== 'in line' && one.from !== 'in line') } }
+    await writeFile(join(store.dir, 'flow.json'), JSON.stringify(old))
+    const refused = await store.spare(lineBody(id, 'b-lamps', hex('a')))
+    assert.equal(refused.status, 409)
+    assert.match(refused.why, /keeps no go-live line: land with tools\/land\.ps1 and report as before/)
   } finally {
     await done()
   }
@@ -113,30 +166,23 @@ test('line refuses a non-owner, an unpushed head, a live worktree, no go, and a 
   try {
     const id = await taken(store, 'b-lamps')
     remote.set('b-lamps', hex('a'))
-    // Not the owner: the report's own words.
     const other = await store.spare(lineBody(id, 'b-lamps', hex('a')))
     const otherReport = await store.spare({ action: 'report', id, result: 'Every path has a warm lamp.', points: POINTS })
     assert.deepEqual([other.ok, other.status, other.why], [false, 409, otherReport.why])
-    // Not pushed: origin has no branch, or another head.
     remote.delete('b-lamps')
     assert.match((await store.lamplighter(lineBody(id, 'b-lamps', hex('a')))).why, /not on the board's origin: push it first/)
     remote.set('b-lamps', hex('b'))
     assert.match((await store.lamplighter(lineBody(id, 'b-lamps', hex('a')))).why, /origin has b-lamps at bbbbbbbb, not aaaaaaaa: push your last commit first/)
     remote.set('b-lamps', hex('a'))
-    // A worktree of the branch left.
     worktrees.set('b-lamps', ['C:/Web/x/worker-board-b-lamps'])
     assert.match((await store.lamplighter(lineBody(id, 'b-lamps', hex('a')))).why, /a worktree of b-lamps is still there \(C:\/Web\/x\/worker-board-b-lamps\): remove it first/)
     worktrees.delete('b-lamps')
-    // chat 1's go is quoted with its time.
     assert.match((await store.lamplighter(lineBody(id, 'b-lamps', hex('a'), { go: 'yes' }))).why, /Quote chat 1's go/)
-    // No self-check: the report's refusal, word for word.
     const noSelf = await store.lamplighter(lineBody(id, 'b-lamps', hex('a'), { points: [] }))
     const noSelfReport = await store.lamplighter({ action: 'report', id, result: 'Every path has a warm lamp.', points: [] })
     assert.deepEqual([noSelf.status, noSelf.why], [noSelfReport.status, noSelfReport.why])
-    // A first self-check miss: refused as report refuses it, and kept on the step; nothing in the line.
     const miss = await store.lamplighter(lineBody(id, 'b-lamps', hex('a'), { points: MISS }))
     assert.deepEqual([miss.ok, miss.status], [false, 409])
-    assert.match(miss.why, /Fix it in this step now|fails|miss/i)
     assert.equal(valueOf(await item(store.dir, id), 'State'), 'in progress')
     assert.equal((await readLine(lineFileOf(data))).items.length, 0)
   } finally {
@@ -151,9 +197,9 @@ test('a report refuses the same first self-check miss with the same words (one s
     const a = await taken(one.store, 'b-lamps')
     const b = await taken(two.store, 'b-lamps')
     one.remote.set('b-lamps', hex('a'))
-    const lined = await one.store.lamplighter(lineBody(a, 'b-lamps', hex('a'), { points: MISS }))
+    const lined_ = await one.store.lamplighter(lineBody(a, 'b-lamps', hex('a'), { points: MISS }))
     const reported = await two.store.lamplighter({ action: 'report', id: b, result: 'Every path has a warm lamp.', points: MISS })
-    assert.deepEqual([lined.status, lined.why.replaceAll(a, 'B?')], [reported.status, reported.why.replaceAll(b, 'B?')])
+    assert.deepEqual([lined_.status, lined_.why.replaceAll(a, 'B?')], [reported.status, reported.why.replaceAll(b, 'B?')])
   } finally {
     await one.done()
     await two.done()
@@ -163,9 +209,7 @@ test('a report refuses the same first self-check miss with the same words (one s
 test('in line is in no hold set: a worker whose only step is in line is idle for the hand-out', async () => {
   const { store, remote, done } = await setUp()
   try {
-    const id = await taken(store, 'b-lamps')
-    remote.set('b-lamps', hex('a'))
-    assert.equal((await store.lamplighter(lineBody(id, 'b-lamps', hex('a')))).ok, true)
+    const [id] = await lined(store, remote, [['b-lamps', hex('a')]])
     const all = await items(store.dir)
     // The kit's B1 is queued for Lamplighter from its backlog: left out, so only the step in the line is Lamplighter's.
     all.delete('B1')
@@ -173,83 +217,92 @@ test('in line is in no hold set: a worker whose only step is in line is idle for
     assert.equal(holdingOf(all, 'Lamplighter', ''), undefined)
     const lane = { name: 'Lamplighter', state: 'free', isRunning: true, report: { state: 'idle', since: 1 } }
     assert.deepEqual(idleWorkers([lane], { items: all }).map(one => one.name), ['Lamplighter'])
-    // And it takes its next step at once.
     const next = await taken(store, 'b-more')
     assert.equal(valueOf(await item(store.dir, next), 'State'), 'in progress')
+    assert.ok(id)
+  } finally {
+    await done()
+  }
+})
+
+test('review 6: the line call is the builder\'s report (its clear owed); a board check that fails after the landing goes back to the builder', async () => {
+  const { store, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b-lamps', hex('a')]])
+    assert.equal(lastReportOf(await items(store.dir), 'Lamplighter')?.id, id)
+    assert.equal((await store.server({ action: 'line-landed', id, merged: hex('a'), at: NOW + 120_000 })).ok, true)
+    assert.equal((await store.server({ action: 'check', id, passed: false, lines: ['the branch b-lamps is still there'] })).ok, true)
+    assert.equal(handedBackOf(await items(store.dir), 'Lamplighter')?.id, id)
   } finally {
     await done()
   }
 })
 
 /** A fake git for the runner: every call recorded; `heads` the branches on origin, `conflicts` the branches whose merge conflicts. */
-function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls }) {
+function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMerge = async () => {}, mainHolds = new Set(), fails = new Set() }) {
   let cwdBranch = null
   return async (args, { cwd } = {}) => {
     calls.push({ args, cwd })
     const [verb] = args
-    if (verb === 'fetch') return { code: 0, out: '', err: '' }
-    if (verb === 'rev-parse' && args[1] === '--verify') {
-      const branch = args[3].replace('refs/remotes/origin/', '').replace('^{commit}', '')
-      return heads.has(branch) ? { code: 0, out: heads.get(branch), err: '' } : { code: 1, out: '', err: '' }
+    if (fails.has(args.slice(0, 3).join(' '))) return { code: 1, out: '', err: 'could not' }
+    if (verb === 'ls-remote') {
+      const branch = args[2].replace('refs/heads/', '')
+      return { code: 0, out: heads.has(branch) ? `${heads.get(branch)}\trefs/heads/${branch}` : '', err: '' }
     }
+    if (verb === 'fetch') return { code: 0, out: '', err: '' }
     if (verb === 'worktree' && args[1] === 'add') {
       cwdBranch = [...heads].find(([, head]) => head === args.at(-1))?.[0] ?? null
       return { code: 0, out: '', err: '' }
     }
-    if (verb === 'merge' && args[1] === '--no-edit') return conflicts.has(cwdBranch) ? { code: 1, out: '', err: 'CONFLICT' } : { code: 0, out: '', err: '' }
+    if (verb === 'merge' && args[1] === '--no-edit') {
+      await onMerge(cwdBranch)
+      return conflicts.has(cwdBranch) ? { code: 1, out: '', err: 'CONFLICT' } : { code: 0, out: '', err: '' }
+    }
     if (verb === 'diff') return { code: 0, out: 'src/a.mjs\nsrc/b.mjs', err: '' }
     if (verb === 'rev-parse' && args[1] === 'HEAD') return { code: 0, out: merged.get(cwdBranch) ?? heads.get(cwdBranch), err: '' }
+    if (verb === 'merge-base') return { code: mainHolds.has(args[2]) ? 0 : 1, out: '', err: '' }
     return { code: 0, out: '', err: '' }
   }
 }
 
 /** A runner over the store with fakes, and the landings file that its fake land.ps1 runs write to. */
-function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false, level = 'full', started, calls, lands = new Map() }) {
+function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false, level = 'full', started, calls, onMerge, mainHolds, runs = () => true, stepState = null, fails }) {
   const landings = join(data, 'landings.jsonl')
   return goliveRunner({
-    dataDir: data, boardDir: 'C:/fake/board', git: fakeGit({ heads, conflicts, merged, calls }), tempRoot: data,
+    dataDir: data, boardDir: 'C:/fake/board', git: fakeGit({ heads, conflicts, merged, calls, onMerge, mainHolds, fails }), tempRoot: data,
     runLand: ({ branch, by }) => {
       started.push({ branch, by, at: clock.now })
       calls.push({ args: ['land.ps1', branch] })
       return 4000 + started.length
     },
-    now: () => clock.now, paused: async () => paused, level: async () => level, lockBusy: () => null, runs: () => true,
-    stepState: async id => valueOf(await item(store.dir, id), 'State'),
+    now: () => clock.now, paused: async () => paused, level: async () => level, lockBusy: () => null, runs,
+    stepState: stepState ?? (async id => valueOf(await item(store.dir, id), 'State')),
     apply: body => store.later(clock.now - NOW)(body),
     readLog: async path => (path.endsWith('b2.log') ? 'not ok 1 - lamps\n  location: \'C:/b/test/lamps.test.mjs:12:3\'\n' : null),
-    readLandings: async () => (await readFile(landings, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(one => ({ ...JSON.parse(one), at: Date.parse(JSON.parse(one).at) })),
-    lands,
+    readLandings: async () => (await readFile(landings, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(one => ({ head: null, ...JSON.parse(one), at: Date.parse(JSON.parse(one).at) })),
   })
 }
 const landLine = async (data, line) => writeFile(join(data, 'landings.jsonl'), `${JSON.stringify(line)}\n`, { flag: 'a' })
+const notesTo = async (store, to) => [...(await items(store.dir)).values()].filter(one => valueOf(one, 'Kind') === 'note' && valueOf(one, 'To') === to).map(one => String(valueOf(one, 'Text')))
 
 test('the replay: three branches in the line, the second refused for its own reason; the first and third land in order without anyone', async () => {
   const { store, data, remote, done } = await setUp()
   try {
-    const heads = new Map()
-    const ids = []
-    // One worker builds all three: each `line` frees it for the next step.
-    for (const [index, branch] of ['b1-lamps', 'b2-lamps', 'b3-lamps'].entries()) {
-      const id = await taken(store, branch)
-      heads.set(branch, hex(index + 1))
-      remote.set(branch, hex(index + 1))
-      const lined = await store.lamplighter(lineBody(id, branch, hex(index + 1)))
-      assert.equal(lined.ok, true, lined.why)
-      ids.push(id)
-    }
+    const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)], ['b3-lamps', hex(3)]])
+    const ids = await lined(store, remote, [...heads])
     const clock = { now: NOW + 10 * 60_000 }
     const started = []
     const calls = []
     const merged = new Map([['b1-lamps', hex(7)]])
     const runner = runnerOf({ store, data, heads, merged, clock, started, calls })
-    // Pass 1: the first is merged with main (a new head, pushed) and land.ps1 started for it.
     assert.equal((await runner.pass()).did, 'started')
     assert.deepEqual(started.map(one => one.branch), ['b1-lamps'])
     assert.equal(started[0].by, `go-live line - ${ids[0]} - Lamplighter`)
     const order = calls.map(one => one.args.slice(0, 2).join(' '))
     assert.ok(order.indexOf('merge --no-edit') >= 0 && order.indexOf('merge --no-edit') < order.indexOf('land.ps1 b1-lamps'), 'merge before land')
+    assert.ok(order.indexOf('ls-remote origin') < order.indexOf('fetch -q'), 'the branch is looked at before any fetch')
     assert.ok(order.includes('push -q'), 'the merge is pushed')
-    // While it lands, nothing else starts.
+    assert.equal((await readLine(lineFileOf(data))).items[0].pushing, hex(7), 'the head is recorded before the push')
     assert.equal((await runner.pass()).did, 'landing')
     clock.now += 12 * 60_000
     await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(7), result: 'landed', after: hex(7), by: started[0].by })
@@ -257,21 +310,18 @@ test('the replay: three branches in the line, the second refused for its own rea
     const first = await item(store.dir, ids[0])
     assert.equal(valueOf(first, 'State'), 'review')
     assert.ok(history(first).some(one => /server: Went live \S+ \S+ as 77777777 \(waited \d+ min in the line\)/.test(one)), history(first).join('\n'))
-    assert.ok((first.sections.get('Context') ?? []).some(one => one.includes(`Reported by Lamplighter`) && one.includes(`(merged ${hex(7)})`)))
+    assert.ok((first.sections.get('Context') ?? []).some(one => one.includes('Reported by Lamplighter') && one.includes(`(merged ${hex(7)})`)))
     assert.ok(history(first).some(one => one.endsWith('server: check pending')))
-    // Pass: the second starts; its gate fails for its own reason.
     assert.equal((await runner.pass()).did, 'started')
     clock.now += 11 * 60_000
-    await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b2-lamps', head: hex(2), result: 'refused', why: 'the gate fails on test/lamps.test.mjs', gateLog: 'C:/b/data/landings/b2.log' })
+    await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b2-lamps', head: hex(2), result: 'refused', why: OWN, gateLog: 'C:/b/data/landings/b2.log' })
     assert.equal((await runner.pass()).did, 'returned')
     const second = await item(store.dir, ids[1])
     assert.equal(valueOf(second, 'State'), 'refined')
     assert.equal(valueOf(second, 'Owner'), null)
     assert.equal(valueOf(second, 'Branch'), 'b2-lamps', 'the Branch is kept')
-    assert.equal(valueOf(second, 'Returned'), 'refused: the gate fails on test/lamps.test.mjs · C:/b/data/landings/b2.log · failing: C:/b/test/lamps.test.mjs')
-    const words = [...(await items(store.dir)).values()].filter(one => valueOf(one, 'Kind') === 'note' && valueOf(one, 'To') === 'Lamplighter')
-    assert.ok(words.some(one => String(valueOf(one, 'Text')).startsWith(`${ids[1]} came back from the go-live line`)), 'the builder gets a word')
-    // The third lands next.
+    assert.equal(valueOf(second, 'Returned'), `refused: ${OWN.replace(/ · /g, ', ')} · C:/b/data/landings/b2.log · failing: C:/b/test/lamps.test.mjs`)
+    assert.ok((await notesTo(store, 'Lamplighter')).some(one => one.startsWith(`${ids[1]} came back from the go-live line`)), 'the builder gets a word')
     assert.equal((await runner.pass()).did, 'started')
     clock.now += 10 * 60_000
     await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b3-lamps', head: hex(3), result: 'landed', after: hex(3) })
@@ -289,13 +339,7 @@ test('"land after it" keeps the item first, waiting, and the next pass starts it
   const { store, data, remote, done } = await setUp()
   try {
     const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
-    const ids = []
-    for (const branch of heads.keys()) {
-      const id = await taken(store, branch)
-      remote.set(branch, heads.get(branch))
-      assert.equal((await store.lamplighter(lineBody(id, branch, heads.get(branch)))).ok, true)
-      ids.push(id)
-    }
+    const ids = await lined(store, remote, [...heads])
     const clock = { now: NOW + 10 * 60_000 }
     const started = []
     const runner = runnerOf({ store, data, heads, clock, started, calls: [] })
@@ -313,32 +357,150 @@ test('"land after it" keeps the item first, waiting, and the next pass starts it
   }
 })
 
-test('a merge conflict returns the step, its Branch kept; Pause all and a Low CPU mode start nothing', async () => {
+test('review 2: a fault keeps the item first and backs off; three in a row stop the line and tell Main; line-go lets it go on', async () => {
   const { store, data, remote, done } = await setUp()
   try {
-    const id = await taken(store, 'b1-lamps')
-    remote.set('b1-lamps', hex(1))
-    assert.equal((await store.lamplighter(lineBody(id, 'b1-lamps', hex(1)))).ok, true)
+    const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    const ids = await lined(store, remote, [...heads])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    const runner = runnerOf({ store, data, heads, clock, started, calls: [] })
+    const fault = async () => {
+      assert.equal((await runner.pass()).did, 'started')
+      clock.now += 60_000
+      await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: null, result: 'refused', why: 'the landing lock could not be taken: busy' })
+      return runner.pass()
+    }
+    assert.equal((await fault()).did, 'fault')
+    let line = await readLine(lineFileOf(data))
+    assert.deepEqual([line.items[0].step, line.items[0].state, line.faults], [ids[0], 'waiting', 1])
+    assert.equal(valueOf(await item(store.dir, ids[0]), 'State'), 'in line', 'never returned for a fault')
+    // Within its wait nothing starts, also not the second item.
+    assert.equal((await runner.pass()).did, 'none')
+    clock.now += FAULT_BACKOFF_MS[0]
+    assert.equal((await fault()).did, 'fault')
+    clock.now += FAULT_BACKOFF_MS[1]
+    assert.equal((await fault()).did, 'stopped')
+    line = await readLine(lineFileOf(data))
+    assert.ok(line.stopped !== null)
+    assert.ok((await notesTo(store, 'main')).some(one => one.startsWith('The go-live line stopped after 3 faults in a row: refused: the landing lock could not be taken')))
+    clock.now += 60 * 60_000
+    assert.match((await runner.pass()).why, /the line is stopped/)
+    assert.equal(started.length, 3)
+    assert.equal((await store.lamplighter({ action: 'line-go' })).status, 403)
+    assert.equal((await store.keeper({ action: 'line-go' })).ok, true)
+    assert.equal((await runner.pass()).did, 'started')
+    clock.now += 60_000
+    await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(1) })
+    assert.equal((await runner.pass()).did, 'landed')
+    assert.equal((await readLine(lineFileOf(data))).faults, 0)
+  } finally {
+    await done()
+  }
+})
+
+test('review 1: a stale store read never deletes an item; only the step\'s own file saying done or dropped does', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
     const heads = new Map([['b1-lamps', hex(1)]])
+    const [id] = await lined(store, remote, [...heads])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    // A read from before the line (in progress) passes it over and keeps its item.
+    const stale = runnerOf({ store, data, heads, clock, started, calls: [], stepState: async () => 'in progress' })
+    assert.equal((await stale.pass()).did, 'none')
+    assert.deepEqual((await readLine(lineFileOf(data))).items.map(one => one.step), [id])
+    assert.deepEqual(started, [])
+    const dropped = runnerOf({ store, data, heads, clock, started, calls: [], stepState: async () => 'dropped' })
+    await dropped.pass()
+    assert.deepEqual((await readLine(lineFileOf(data))).items, [])
+  } finally {
+    await done()
+  }
+})
+
+test('review 1: the watch rule line-lost names a step in line that the line holds no item for, after 5 minutes', () => {
+  const at = NOW + 60 * 60_000
+  const step = { head: new Map([['Id', 'B7'], ['Kind', 'step'], ['Title', 'Lamps'], ['State', 'in line'], ['Since', stamp(at - 30 * 60_000)]]), sections: new Map() }
+  const rule = WATCH_RULES.find(one => one.id === 'line-lost')
+  const run = (line, seenAgo) => rule.check(buildView({ state: { chats: [], goliveLine: line }, items: new Map([['B7', step]]), now: at }), { seen: new Map([['line-lost B7', at - seenAgo]]), observed: [] })
+  assert.deepEqual(run({ items: [] }, 10 * 60_000).map(one => [one.rule, one.key, one.subject]), [['line-lost', 'line-lost B7', 'B7']])
+  assert.deepEqual(run({ items: [] }, 2 * 60_000), [])
+  assert.deepEqual(run({ items: [{ step: 'B7' }] }, 10 * 60_000), [])
+  assert.deepEqual(run(null, 10 * 60_000), [], 'a board that runs no line')
+})
+
+test('review 4: a branch gone from origin returns only its item; the next one lands', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    const ids = await lined(store, remote, [...heads])
+    heads.delete('b1-lamps')
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    const calls = []
+    const runner = runnerOf({ store, data, heads, clock, started, calls })
+    const look = await runner.pass()
+    assert.deepEqual([look.did, look.why], ['returned', 'b1-lamps is gone from origin'])
+    assert.ok(!calls.some(one => one.args[0] === 'fetch'), 'no fetch before the branch was looked at')
+    assert.equal(valueOf(await item(store.dir, ids[0]), 'State'), 'refined')
+    assert.equal((await runner.pass()).did, 'started')
+    assert.deepEqual(started.map(one => one.branch), ['b2-lamps'])
+  } finally {
+    await done()
+  }
+})
+
+test('review 5: a hold or a take-out while the branch merges stops the start of land.ps1', async () => {
+  for (const how of ['hold', 'out']) {
+    const { store, data, remote, done } = await setUp()
+    try {
+      const heads = new Map([['b1-lamps', hex(1)]])
+      const [id] = await lined(store, remote, [...heads])
+      const clock = { now: NOW + 10 * 60_000 }
+      const started = []
+      const onMerge = async () => {
+        const answer = how === 'hold' ? await store.keeper({ action: 'line-hold', id, on: 'on' }) : await store.keeper({ action: 'line-out', id })
+        assert.equal(answer.ok, true, answer.why)
+      }
+      const runner = runnerOf({ store, data, heads, clock, started, calls: [], onMerge })
+      assert.equal((await runner.pass()).did, 'none')
+      assert.deepEqual(started, [], how)
+    } finally {
+      await done()
+    }
+  }
+})
+
+test('a landing gone without a line whose head origin/main holds already landed; a merge conflict returns the step, its Branch kept; Pause and Low start nothing', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    const ids = await lined(store, remote, [...heads])
     const clock = { now: NOW + 10 * 60_000 }
     for (const hold of [{ paused: true }, { level: 'low' }]) {
       const started = []
-      const runner = runnerOf({ store, data, heads, clock, started, calls: [], ...hold })
-      const look = await runner.pass()
+      const look = await runnerOf({ store, data, heads, clock, started, calls: [], ...hold }).pass()
       assert.equal(look.did, 'none')
       assert.deepEqual(started, [])
     }
+    let alive = true
     const started = []
+    const runner = runnerOf({ store, data, heads, clock, started, calls: [], runs: () => alive, mainHolds: new Set([hex(1)]) })
+    assert.equal((await runner.pass()).did, 'started')
+    alive = false
+    assert.equal((await runner.pass()).did, 'gone')
+    clock.now += GONE_MS
+    assert.equal((await runner.pass()).did, 'landed')
+    assert.equal(valueOf(await item(store.dir, ids[0]), 'State'), 'review')
     const calls = []
-    const runner = runnerOf({ store, data, heads, conflicts: new Set(['b1-lamps']), clock, started, calls })
-    const look = await runner.pass()
-    assert.equal(look.did, 'returned')
-    assert.deepEqual(started, [], 'no land.ps1 for a conflict')
+    const conflicting = runnerOf({ store, data, heads, conflicts: new Set(['b2-lamps']), clock, started, calls })
+    assert.equal((await conflicting.pass()).did, 'returned')
     assert.ok(calls.some(one => one.args.join(' ') === 'merge --abort'))
-    const step = await item(store.dir, id)
+    const step = await item(store.dir, ids[1])
     assert.equal(valueOf(step, 'State'), 'refined')
-    assert.equal(valueOf(step, 'Branch'), 'b1-lamps')
-    assert.equal(valueOf(step, 'Returned'), 'merging origin/main into b1-lamps conflicts in src/a.mjs, src/b.mjs · no gate log · failing: none named')
+    assert.equal(valueOf(step, 'Branch'), 'b2-lamps')
+    assert.equal(valueOf(step, 'Returned'), 'merging origin/main into b2-lamps conflicts in src/a.mjs, src/b.mjs · no gate log · failing: none named')
     assert.deepEqual((await readLine(lineFileOf(data))).items, [])
   } finally {
     await done()
@@ -348,17 +510,14 @@ test('a merge conflict returns the step, its Branch kept; Pause all and a Low CP
 test('a runner made anew mid-landing (the board restarted) reads the landing from the file and picks up its result', async () => {
   const { store, data, remote, done } = await setUp()
   try {
-    const id = await taken(store, 'b1-lamps')
-    remote.set('b1-lamps', hex(1))
-    assert.equal((await store.lamplighter(lineBody(id, 'b1-lamps', hex(1)))).ok, true)
     const heads = new Map([['b1-lamps', hex(1)]])
+    const [id] = await lined(store, remote, [...heads])
     const clock = { now: NOW + 10 * 60_000 }
     const started = []
     assert.equal((await runnerOf({ store, data, heads, clock, started, calls: [] }).pass()).did, 'started')
     clock.now += 15 * 60_000
     await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(1) })
-    const again = runnerOf({ store, data, heads, clock, started, calls: [] })
-    assert.equal((await again.pass()).did, 'landed')
+    assert.equal((await runnerOf({ store, data, heads, clock, started, calls: [] }).pass()).did, 'landed')
     assert.equal(valueOf(await item(store.dir, id), 'State'), 'review')
     assert.equal(started.length, 1, 'never landed twice')
   } finally {
@@ -366,64 +525,34 @@ test('a runner made anew mid-landing (the board restarted) reads the landing fro
   }
 })
 
-test('a step in the go-live line still holds its files: a step on the same files is not given until it is live', async () => {
+test('a returned step comes first in the hand-out and to its builder when free, else to the next free worker', async () => {
   const { store, remote, done } = await setUp()
   try {
-    const id = await taken(store, 'b1-lamps')
-    remote.set('b1-lamps', hex(1))
-    assert.equal((await store.lamplighter(lineBody(id, 'b1-lamps', hex(1)))).ok, true)
-    const same = await store.partner({ ...LAMP, title: 'More lamps on the same files' })
-    const all = await items(store.dir)
-    all.get(id).sections.set('Touches', ['worker-board/src/lamps.mjs'])
-    all.get(same.result.id).sections.set('Touches', ['worker-board/src/lamps.mjs'])
-    assert.equal(valueOf(all.get(id), 'State'), 'in line')
-    const { ready, held } = readyList(all, { now: NOW + 3_600_000 })
-    assert.equal(ready.some(one => one.id === same.result.id), false)
-    assert.ok(held.some(one => one.id === same.result.id))
-  } finally {
-    await done()
-  }
-})
-
-test('a returned step comes first in the hand-out and to its builder when free, else to the next free worker', async () => {
-  const { store, data, remote, done } = await setUp()
-  try {
-    const id = await taken(store, 'b1-lamps')
-    remote.set('b1-lamps', hex(1))
-    assert.equal((await store.lamplighter(lineBody(id, 'b1-lamps', hex(1)))).ok, true)
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
     assert.equal((await store.server({ action: 'line-returned', id, why: 'refused: the gate fails', gateLog: 'x.log', failing: ['test/a.test.mjs'] })).ok, true)
-    // A fix and a plain step beside it.
     const fix = await store.partner({ ...LAMP, title: 'A fix of the lamps' })
     const other = await store.partner({ ...LAMP, title: 'More lamps' })
     const all = await items(store.dir)
-    const fixItem = all.get(fix.result.id)
-    fixItem.head.set('Priority', 'fix')
+    all.get(fix.result.id).head.set('Priority', 'fix')
     const { ready } = readyList(all, { now: NOW + 3_600_000 })
     assert.equal(ready[0].id, id)
     assert.equal(ready[0].rank, RETURNED_RANK)
     assert.ok(ready.findIndex(one => one.id === fix.result.id) > 0 && ready.some(one => one.id === other.result.id))
     assert.equal(ready[0].prefers, 'Lamplighter')
     assert.equal(ready[0].keptFor, null, 'a preference, never a wait')
-    const lamplighter = { name: 'Lamplighter', isRunning: true }
-    const spare = { name: 'Spare', isRunning: true }
-    assert.deepEqual(match({ ready, idle: [spare, lamplighter], items: all }).find(one => one.id === id).chat, 'Lamplighter')
-    assert.deepEqual(match({ ready, idle: [spare], items: all }).find(one => one.id === id).chat, 'Spare')
-    assert.ok(data)
+    assert.equal(match({ ready, idle: [{ name: 'Spare', isRunning: true }, { name: 'Lamplighter', isRunning: true }], items: all }).find(one => one.id === id).chat, 'Lamplighter')
+    assert.equal(match({ ready, idle: [{ name: 'Spare', isRunning: true }], items: all }).find(one => one.id === id).chat, 'Spare')
+    // Never held for the person's pick: it was started already.
+    assert.equal(readyList(all, { now: NOW + 3_600_000, beyondFocus: false }).ready[0].id, id)
   } finally {
     await done()
   }
 })
 
-test('line-out takes a step back to in progress for its worker; line-move and line-hold are the main chat\'s and the person\'s', async () => {
+test('line-out gives the step back to refined as returned (its builder first); line-move and line-hold are the main chat\'s and the person\'s', async () => {
   const { store, data, remote, done } = await setUp()
   try {
-    const ids = []
-    for (const branch of ['b1-lamps', 'b2-lamps']) {
-      const id = await taken(store, branch)
-      remote.set(branch, branch === 'b1-lamps' ? hex(1) : hex(2))
-      assert.equal((await store.lamplighter(lineBody(id, branch, remote.get(branch)))).ok, true)
-      ids.push(id)
-    }
+    const ids = await lined(store, remote, [['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
     assert.equal((await store.lamplighter({ action: 'line-move', id: ids[1], before: ids[0] })).status, 403)
     assert.equal((await store.keeper({ action: 'line-move', id: ids[1], before: ids[0] })).ok, true)
     assert.deepEqual((await readLine(lineFileOf(data))).items.map(one => one.step), [ids[1], ids[0]])
@@ -432,11 +561,42 @@ test('line-out takes a step back to in progress for its worker; line-move and li
     const out = await store.keeper({ action: 'line-out', id: ids[0] })
     assert.equal(out.ok, true, out.why)
     const step = await item(store.dir, ids[0])
-    assert.deepEqual([valueOf(step, 'State'), valueOf(step, 'Owner')], ['in progress', 'Lamplighter'])
+    assert.deepEqual([valueOf(step, 'State'), valueOf(step, 'Owner'), valueOf(step, 'Branch')], ['refined', null, 'b1-lamps'])
+    assert.equal(valueOf(step, 'Returned'), 'taken out of the line by Keeper · no gate log · failing: none named')
+    assert.equal(readyList(await items(store.dir), { now: NOW + 3_600_000 }).ready.find(one => one.id === ids[0]).prefers, 'Lamplighter')
     assert.deepEqual((await readLine(lineFileOf(data))).items.map(one => one.step), [ids[1]])
   } finally {
     await done()
   }
+})
+
+test('a step in the go-live line still holds its files: a step on the same files is not given until it is live', async () => {
+  const { store, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const same = await store.partner({ ...LAMP, title: 'More lamps on the same files' })
+    const all = await items(store.dir)
+    all.get(id).sections.set('Touches', ['worker-board/src/lamps.mjs'])
+    all.get(same.result.id).sections.set('Touches', ['worker-board/src/lamps.mjs'])
+    const { ready, held } = readyList(all, { now: NOW + 3_600_000 })
+    assert.equal(ready.some(one => one.id === same.result.id), false)
+    const hold = held.find(one => one.id === same.result.id)
+    assert.match(hold.why, /in the go-live line/)
+    // Review 7: the free signal knows it: the held step's files belong to a step someone has.
+    assert.match(leftOutWhy({ id: same.result.id, kind: 'held', why: hold.why }, { items: all, skip: new Map() }) ?? '', /is at work/)
+  } finally {
+    await done()
+  }
+})
+
+test('review 7: the Supervisor\'s ready-while-free rule waits like the hand-out for a step in the go-live line', () => {
+  const at = NOW
+  const head = (id, state, more = {}) => ({ head: new Map(Object.entries({ Id: id, Kind: 'step', Title: id, State: state, Since: stamp(at - 3_600_000), ...more })), sections: new Map([['Context', ['  Touches: src/a.mjs']]]) })
+  const store = new Map([['B5', head('B5', 'refined', { Refined: 'ready' })], ['B6', head('B6', 'in line', { Owner: 'Mason' })]])
+  const painter = { name: 'Painter', isMain: false, isLeftover: false, state: 'free', isRunning: true, onSequence: true, handover: { state: 'free', why: null, step: null }, report: { state: 'idle', since: at - 40 * 60_000, background: false, at } }
+  const view = buildView({ state: { chats: [painter], readyList: { ready: [{ id: 'B5', rank: 2, keptFor: null, keptUntil: null, pinned: null }], held: [] } }, items: store, now: at })
+  const rule = WATCH_RULES.find(one => one.id === 'ready-while-free')
+  assert.deepEqual(rule.check(view, { seen: new Map([['ready-while-free Painter', at - 30 * 60_000]]), observed: [] }), [])
 })
 
 test('land.ps1 is started detached and hidden with no pipes, and unref-ed, so it outlives the board and opens no window', () => {
@@ -453,22 +613,32 @@ test('land.ps1 is started detached and hidden with no pipes, and unref-ed, so it
   assert.ok(seen.includes('unref'))
 })
 
-test('the merge leaves no worktree behind, and a branch that moved on origin after the entry is returned', async () => {
-  const calls = []
+test('the merge leaves no worktree behind; a branch that moved on origin is returned, one the runner pushed itself is its own', async () => {
   const heads = new Map([['b1-lamps', hex(5)]])
-  const moved = await mergeMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls }), boardDir: 'C:/b', tempRoot: 'C:/t' })
+  const moved = await mergeMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [] }), boardDir: 'C:/b', tempRoot: 'C:/t' })
   assert.equal(moved.conflict, true)
   assert.match(moved.why, /moved on origin after it went in the line/)
-  const calls2 = []
-  const ok = await mergeMain({ step: 'B1', branch: 'b1-lamps', head: hex(5) }, { git: fakeGit({ heads, calls: calls2 }), boardDir: 'C:/b', tempRoot: 'C:/t', id: () => 'x' })
+  const own = await mergeMain({ step: 'B1', branch: 'b1-lamps', head: hex(1), pushing: hex(5) }, { git: fakeGit({ heads, calls: [] }), boardDir: 'C:/b', tempRoot: 'C:/t' })
+  assert.deepEqual(own, { ok: true, head: hex(5) })
+  const calls = []
+  const ok = await mergeMain({ step: 'B1', branch: 'b1-lamps', head: hex(5) }, { git: fakeGit({ heads, calls }), boardDir: 'C:/b', tempRoot: 'C:/t', id: () => 'x' })
   assert.deepEqual(ok, { ok: true, head: hex(5) })
-  const words = calls2.map(one => one.args.join(' '))
+  const words = calls.map(one => one.args.join(' '))
   assert.ok(!words.some(one => one.startsWith('push')), 'nothing to push when main is in it already')
   assert.ok(words.includes(`update-ref refs/heads/b1-lamps ${hex(5)}`))
   assert.ok(words.includes(`worktree remove --force ${join('C:/t', 'golive-B1-x')}`))
 })
 
-test('the CPU mode: the mode file\'s level, else the board\'s own', async () => {
+test('the CPU mode: the mode file\'s level, else the board\'s own; updateLine keeps the line\'s faults', async () => {
   assert.equal(await modeLevel({ modeFile: 'x', read: async () => JSON.stringify({ level: 'low' }) }), 'low')
   assert.equal(await modeLevel({ modeFile: 'x', read: async () => { throw new Error('none') }, fallback: () => 'full' }), 'full')
+  const data = await mkdtemp(join(tmpdir(), 'golive-file-'))
+  try {
+    const file = lineFileOf(data)
+    await updateLine(file, line => withFault(withItem(line, { step: 'B1', branch: 'b', head: hex(1) }), 'B1', 'x', NOW))
+    await updateLine(file, line => withHeld(line, 'B1', true))
+    assert.equal((await readLine(file)).faults, 1)
+  } finally {
+    await rm(data, { recursive: true, force: true })
+  }
 })

@@ -53,7 +53,7 @@ import { HELD, afterPause, checkpointLine, isHolding, pauseAnswer, pauseFacts, s
 import { LANDING_ASK_WHY, landingAskOf } from './landingAsk.mjs'
 import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
 import { LANDED_KIND, landedByOwner, landedHistoryLine, landedWaitOf, landedWord } from './landedWait.mjs'
-import { IN_LINE_WORDS, inLineWords, itemFor, lineBuilderOf, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
+import { IN_LINE_WORDS, inLineWords, itemFor, lineBuilderOf, stoppedWords, withGoOn, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
 import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, waitReminder, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
 import { isAskedSide } from './sideWord.mjs'
 import { estimateAtOf, nextPlan, planMinutes, planOf, planText } from './stepPlan.mjs'
@@ -77,7 +77,7 @@ export { overlapsIn, sinceMs }
 export const isReadAction = action => READS.has(action)
 
 const READS = new Set(['next', 'list', 'pause-state', 'health', ...ROUTING_READS])
-const CHANGES = new Set(['incident', 'incident-fix', 'incident-told', 'incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'take', 'step', 'ask', 'withdraw', 'answered-in-chat', 'read', 'note', 'report', 'block', 'unblock', 'new', 'queue', 'pin', 'add-to-queue', 'remove-from-queue', 'close', 'drop', 'refine', 'refined', 'answer', 'tick', 'delete', 'refine-answer', 'refine-accept', 'check', 'checked', 'instruction', 'turn-ended', 'pull', 'advance', 'requeue', 'unqueue', 'recheck', 'undo', 'touches', 'rename', 'pause-all', 'resume-all', 'resumed', 'end-resume', 'overturn', 'seen', 'approve-recaps', 'partner-answer', 'escalate', 'partner-answers', 'obsolete-check', 'obsolete', 'obsolete-close', 'recheck-stuck', 'recheck-base', 'retire-queue', 'qa-task', 'qa-end', 'words', 'rethink-hold', 'rethink-free', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'autopilot-undo', 'recap-answered', 'holds-ended', 'asset', 'line', 'line-hold', 'line-move', 'line-out', 'line-landed', 'line-returned'])
+const CHANGES = new Set(['incident', 'incident-fix', 'incident-told', 'incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'take', 'step', 'ask', 'withdraw', 'answered-in-chat', 'read', 'note', 'report', 'block', 'unblock', 'new', 'queue', 'pin', 'add-to-queue', 'remove-from-queue', 'close', 'drop', 'refine', 'refined', 'answer', 'tick', 'delete', 'refine-answer', 'refine-accept', 'check', 'checked', 'instruction', 'turn-ended', 'pull', 'advance', 'requeue', 'unqueue', 'recheck', 'undo', 'touches', 'rename', 'pause-all', 'resume-all', 'resumed', 'end-resume', 'overturn', 'seen', 'approve-recaps', 'partner-answer', 'escalate', 'partner-answers', 'obsolete-check', 'obsolete', 'obsolete-close', 'recheck-stuck', 'recheck-base', 'retire-queue', 'qa-task', 'qa-end', 'words', 'rethink-hold', 'rethink-free', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'autopilot-undo', 'recap-answered', 'holds-ended', 'asset', 'line', 'line-hold', 'line-move', 'line-out', 'line-go', 'line-landed', 'line-returned', 'line-stopped'])
 /**
  * Focus 2: the partner's drafts of the focus goal's goal definition and how. They change the goal map, not the store: the
  * board's `goalDraft` (src/focus.mjs) writes them; only the chat the list names the partner (role advisor) sends them.
@@ -90,7 +90,7 @@ const OFF_VIEW = new Set(['incident', 'incident-fix', 'incident-told', 'incident
 /** What only the person does, on the board's page; and what only the server does. */
 // The Backlog tab's blocks (2026-10-25): the person's "Add to queue" and "Remove" are the page's alone, never a chat's.
 const PERSON = new Set(['answer', 'read', 'tick', 'delete', 'refine-answer', 'refine-accept', 'recheck', 'undo', 'pause-all', 'resume-all', 'end-resume', 'overturn', 'seen', 'partner-answers', 'obsolete-check', 'obsolete-close', 'autopilot-undo', 'add-to-queue', 'remove-from-queue'])
-const SERVER = new Set(['incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'incident-told', 'check', 'advance', 'resumed', 'approve-recaps', 'recheck-stuck', 'recheck-base', 'route-confirm', 'quality-job-result', 'retire-queue', 'qa-task', 'qa-end', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'recap-answered', 'holds-ended', 'line-landed', 'line-returned'])
+const SERVER = new Set(['incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'incident-told', 'check', 'advance', 'resumed', 'approve-recaps', 'recheck-stuck', 'recheck-base', 'route-confirm', 'quality-job-result', 'retire-queue', 'qa-task', 'qa-end', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'recap-answered', 'holds-ended', 'line-landed', 'line-returned', 'line-stopped'])
 /** Who may do what the flow does not decide (the default flow's table, spec section 5). */
 const ROLES = {
   // refine-stop-tone: the partner, a hold in words on a step nobody holds yet (and its clear), nothing else (blockOn).
@@ -138,6 +138,7 @@ const ROLES = {
   'line-hold': ['main', 'person'],
   'line-move': ['main', 'person'],
   'line-out': ['main', 'person'],
+  'line-go': ['main', 'person'],
 }
 /**
  * The supervisor: what its chat may do. It reads, and files incidents; it never changes anything else (spec, section 5).
@@ -3147,6 +3148,8 @@ const inLineSince = item => sinceMs((item.sections.get('History') ?? []).map(one
  */
 async function lineUp(body, w) {
   if (typeof w.lineFile !== 'string' || w.lineFile === '') return refuse(409, NO_LINE)
+  // Chat 1's review: a project whose flow.json has no go-live line yet answers the fallback, before any other check.
+  if (!(w.store.flow?.step?.moves ?? []).some(one => one.to === 'in line')) return refuse(409, NO_LINE)
   const found = await load(body.id, w, { kind: ['step'] })
   if (!found.ok) return found
   const pre = await reportPrecheck(found, body, w)
@@ -3238,19 +3241,39 @@ async function lineMove(body, w) {
   return done.ok ? changed(item, `${named.id} is place ${place} of the go-live line.`, { line: { place } }) : done
 }
 
-/** P3: the main chat or the person takes an item out of the line: the step goes back in progress for its worker. */
+/**
+ * P3: the main chat or the person takes an item out of the line (chat 1's review): the step goes back to refined as a returned one
+ * ("taken out of the line by <who>"), its Branch kept, first in the hand-out and to its builder when free; the builder gets a note.
+ */
 async function lineOut(body, w) {
   const named = await lineStep(body, w)
   if (!named.ok) return named
-  const moved = move(named.found.item, 'in progress', w.role, w, undefined, ' (taken out of the go-live line)')
+  const why = `taken out of the line by ${w.who}`
+  const moved = move(named.found.item, 'refined', w.role, w, undefined, ` (${why})`)
   if (!moved.ok) return moved
-  const item = ordered(moved.item)
+  const builder = lineBuilderOf(named.found.item) ?? valueOf(named.found.item, 'Owner')
+  const item = ordered(put(put(put(moved.item, 'Owner', null), 'Waits on', null), 'Returned', returnedField({ why })))
   const done = await save(item, named.found.text, w)
   if (!done.ok) return done
   await updateLine(w.lineFile, kept => withoutItem(kept, named.id))
-  const owner = valueOf(item, 'Owner')
-  if (owner !== null) await makeNote(w, owner, [`${named.id} was taken out of the go-live line by ${w.who}: it is in progress for you again.`], named.id)
-  return changed(item, `${named.id} is out of the go-live line, in progress for ${owner ?? 'nobody'}.`)
+  if (builder !== null) await makeNote(w, builder, [returnedWord(named.id, why)], named.id)
+  return changed(item, `${named.id} is out of the go-live line (${why}): first in the hand-out, to ${builder ?? 'a free worker'} when free.`, { returned: { id: named.id, builder, why } })
+}
+
+/** P3: the main chat or the person lets a line go on that stopped after its faults (its faults counted from none). */
+async function lineGo(body, w) {
+  if (typeof w.lineFile !== 'string' || w.lineFile === '') return refuse(409, NO_LINE)
+  const before = await readLine(w.lineFile)
+  if (before.stopped === null && before.faults === 0) return { ok: true, result: { text: 'The go-live line runs: nothing to let go on.', changed: false } }
+  await updateLine(w.lineFile, kept => withGoOn(kept))
+  return { ok: true, result: { text: `The go-live line goes on${before.stopped === null ? '' : ` (it stopped for: ${before.stopped.why})`}.`, changed: true } }
+}
+
+/** P3, the board's own: the line stopped after its faults in a row; Main gets one note naming the fault. */
+async function lineStopped(body, w) {
+  const why = line(body.why, 300) || 'a fault'
+  await makeNote(w, 'main', [stoppedWords(why)], null)
+  return { ok: true, result: { text: 'Main was told the go-live line stopped.', changed: true } }
 }
 
 /**
@@ -6016,6 +6039,8 @@ const CHANGE = {
   'line-hold': lineHold,
   'line-move': lineMove,
   'line-out': lineOut,
+  'line-go': lineGo,
+  'line-stopped': lineStopped,
   'line-landed': lineLanded,
   'line-returned': lineReturned,
   'holds-ended': holdsEnded,

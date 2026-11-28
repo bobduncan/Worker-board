@@ -179,8 +179,8 @@ function staleSuspended(view, ctx) {
   return found
 }
 
-/** The states whose Touches hold a ready task back from the hand-out: given or under way (work/handOut.mjs `match`). */
-const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you']
+/** The states whose Touches hold a ready task back from the hand-out: given, under way, or in the go-live line (work/handOut.mjs `match`). */
+const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 'in line']
 
 /**
  * 3. Redesign Part 2 (2026-10-25, its Done when: "a task waits while a worker is free"): a ready task (the view's
@@ -218,6 +218,35 @@ function readyWhileFree(view, ctx) {
       rule: 'ready-while-free', key, subject: lane.name,
       text: `${lane.name} free for ${minutes(ms)} min while ${ids.length} ready task${ids.length === 1 ? '' : 's'} wait${ids.length === 1 ? 's' : ''}: ${ids.slice(0, 8).join(', ')}${ids.length > 8 ? ', ...' : ''}`,
       evidence: `waiting tasks: ${ids.slice(0, 8).join(', ')}${ids.length > 8 ? ` (and ${ids.length - 8} more)` : ''}; free by its report: ${lane.name} since ${Number.isFinite(lane.report?.since) ? clockOf(lane.report.since) : 'a time not known'} (its hand-over: ${typeof lane.handover?.why === 'string' && lane.handover.why.includes(BAN_WHY_MARK) ? lane.handover.why : 'free'})`,
+    })
+  }
+  return found
+}
+
+/** P3: how long a step may stand "in line" with no item in the go-live line before the rule names it (a line call writes both at once). */
+export const LINE_LOST_MINUTES = 5
+
+/**
+ * P3 (chat 1's core review, 1): a step "in line" whose go-live line holds no item for it, for longer than LINE_LOST_MINUTES: nothing will
+ * ever land it, and nothing gives it back. One finding per step (key `line-lost <step>`), for the main chat: take it out (work line-out)
+ * or put it in again. Only on a board that runs the line (its view carries the line).
+ */
+function lineLost(view, ctx) {
+  const line = view.goliveLine
+  if (line === null || line === undefined) return []
+  const kept = new Set(line.items.map(one => one.step))
+  const found = []
+  for (const item of stepsOf(view).filter(one => stateOf(one) === 'in line')) {
+    const id = valueOf(item, 'Id')
+    if (kept.has(id)) continue
+    const key = `line-lost ${id}`
+    // Counted from when the rule first saw the item missing (a line call writes the step, then its item, a moment later).
+    const ms = lasted(view, ctx, key)
+    if (ms <= LINE_LOST_MINUTES * MIN) continue
+    found.push({
+      rule: 'line-lost', key, subject: id,
+      text: `${id} is in the go-live line by its state, but the line holds no item for it: nothing will land it`,
+      evidence: `${id} in line since ${valueOf(item, 'Since') ?? 'a time not known'}; the line holds ${line.items.map(one => one.step).join(', ') || 'nothing'}`,
     })
   }
   return found
@@ -1741,6 +1770,7 @@ const SKIPS_HELD = view => SKIPS_ON_PAUSE_OR_LIMIT(view) ?? (Array.isArray(view.
 export const WATCH_RULES = [
   { id: 'stale-suspended', kind: 'watch', says: 'a worker "suspended" after its limit came back', check: staleSuspended, skips: SKIPS_ON_PAUSE },
   { id: 'ready-while-free', kind: 'watch', says: 'a ready task waits while a worker is free', check: readyWhileFree, skips: SKIPS_ON_PAUSE_OR_LIMIT },
+  { id: 'line-lost', kind: 'watch', says: 'a step in the go-live line by its state that the line holds no item for, over 5 min', check: lineLost },
   { id: 'overlap-idle', kind: 'watch', says: 'free workers idle over 30 min while every waiting step shares its files with a step under way', check: overlapIdle, skips: SKIPS_ON_PAUSE_OR_LIMIT },
   { id: 'working-not-running', kind: 'watch', says: 'a worker whose card says it works while its chat makes no call and writes nothing', check: workingNotRunning, skips: SKIPS_ON_PAUSE_OR_LIMIT },
   { id: 'opus-wait', kind: 'watch', says: 'an Opus step waiting for Opus too long', check: opusWait, skips: SKIPS_ON_PAUSE_OR_LIMIT },

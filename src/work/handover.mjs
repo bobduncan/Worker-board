@@ -63,7 +63,8 @@ const WAKING = ['waiting-sender', 'on-its-way', 'sent', 'launched']
 /** The states in which a step is its worker's work now. */
 const HOLDS = ['taken', 'in progress', 'waiting on you']
 /** A History line that reports a step: its move to review, or a report again (as clearOwed.mjs reads it). */
-const REPORTED = / → review\b|: reported again\b/
+// P3: the builder's move into the go-live line is its report (clearOwed.mjs says why).
+const REPORTED = / → review\b|: reported again\b| → in line\b/
 const CHECKED = /\bserver: check (?:passed|failed)\b/
 const LINE_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):/
 

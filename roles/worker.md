@@ -171,6 +171,8 @@ step therefore says what it touches ("Touches: ...").
   (merging main itself first); when it lands yours the step goes to review with the merged hash, checked as after a report. When
   it is refused, it comes back to you as nearly finished work (`Returned: <why> · <gate log> · failing: <files>`, its branch
   kept), first in the hand-out: fix it, then put it in the line again (after chat 1's go on the fix). A game step reports as before.
+  If `line` is refused as unknown (an older board or Workers mod, or "This board keeps no go-live line"), land with land.ps1 and
+  report as before.
 - A word "the person's words at HH:MM on G<n>: re-ask or withdraw Q<n>, or say it still stands" (rule 15, 2026-11-09): the person said something in some chat that may change your open ask Q<n>; the board
   holds it (Route asker: it asks nobody and blocks nothing) until you answer the word, within an hour of the board's running time.
   Read the person's words (`work next`, or the step's "Your words"), then do ONE of three: re-ask what is still open (`work ask`, the

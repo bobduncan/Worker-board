@@ -9681,3 +9681,24 @@ Chat 1's re-check of fd6b6720 (2026-11-27): between two READY put-down steps on 
 lower id) holds the other, never both ways (guards.mjs `isNewerPutDown`), so one of them goes out; a blocked put-down step is still held by a
 ready one. The push check names the step's own branch: the commit must be on origin's branch of that name (server.mjs `isPushed` with
 `branch`), not on any remote branch.
+
+## P3: the go-live line (2026-11-28, chat 1's go; the delivery review's proposal 3)
+
+A reviewed board branch no longer waits on its worker for the one landing slot. After chat 1's go the worker calls `work line` (api.mjs
+`lineUp`: the report's own checks, `reportPrecheck`, shared with `report`; then the branch on origin at the named head and no worktree of it
+left): the step moves in progress → in line (a state in no hold set, no Waits on) and its item goes last in `data/golive-line.json`
+(src/work/goliveLine.mjs, the file is the line's truth). The worker is free at once; its move into the line counts as its report for the
+clear and for a check that fails later (clearOwed.mjs, handover.mjs `REPORTED`). The runner (src/goliveRunner.mjs, the mode-writer board
+only, every 30 s) lands one at a time: never while the line is stopped, Pause all is on, the CPU mode is not full or a landing holds the
+lock. It looks at the branch on origin first (`ls-remote`), merges origin/main itself in a temp worktree (the head recorded as `pushing`
+before the push), re-reads the item just before land.ps1 (a hold or take-out during the merge stops the start), starts land.ps1 detached
+and hidden, and reads the result from landings.jsonl by branch and head in the landing's window (a refusal without a head by branch).
+Landed: `line-landed`, the report's done-path for the builder, "Went live ... (waited N min in the line)". Only the change's own refusal
+(a test file that failed again alone, the mod gate) or a merge conflict, a branch gone or moved, returns the step (`line-returned`:
+refined, `Returned: <why> · <gate log> · failing: <files>`, Branch kept, rank -2 in the hand-out, its builder preferred). Any other result
+is a fault: the item stays first and waits 2, 5 then 10 min; three in a row stop the line and Main gets a note (`line-go` lets it go on).
+A landing gone 20 min without a line whose head origin/main holds counts as landed. Main and the person hold, move or take out an item
+(`line-hold`, `line-move`, `line-out`: back to refined as returned). The page shows "In the go-live line, place N" under In progress, with a
+plain window; the watch rule line-lost names a step in line the line holds no item for. A step in the line still holds its Touches.
+Tests: test/work/goliveLine.test.mjs (the replay of three branches, one refused for its own reason; faults, stop and go; stale reads; gone
+branches; holds during the merge; restart; the hand-out; the page and the rules), test/backlogBlocks.test.mjs, test/refine.test.mjs.

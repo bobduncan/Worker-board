@@ -3213,7 +3213,7 @@ const WORK_TOOL = {
     + '"line" ("id", "branch", "head", "go", "result", "merged", and the self-check "points", "score", "evidence" as for report): after chat 1\'s go on a board branch, '
     + 'pushed and its worktree removed, the step goes in the go-live line instead of land.ps1 and report: you are free at once; the line lands it (then it is in review, '
     + 'checked as after a report) or gives it back to you. "line-hold" ("id", "on" on or off), "line-move" ("id", "before"), "line-out" ("id"): the main chat holds, '
-    + 'reorders or takes a step out of the line. '
+    + 'reorders or takes a step out of the line (back to its builder first); "line-go": the main chat lets the line go on after it stopped on three faults. '
     + '"partner-answer" ("id", "text", "why"): the partner answers an ask the board routed to it for the person ("text" its '
     + 'answer, normally the advice; "why" one line); the asking chat is woken as with the person\'s answer, and the answer '
     + 'stands in the partner\'s daily note with an Undo. "escalate" ("id", "why"): the partner hands a routed ask to the person. '

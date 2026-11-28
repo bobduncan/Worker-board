@@ -4,7 +4,11 @@
 // as after a report) or returns it (→ refined with a `Returned` field, first in the hand-out, to its builder when free).
 //
 // This module is the plain logic and the line's file: `<data dir>/golive-line.json`, `{ items: [{ step, branch, head, by, at, go,
-// result, held, state: 'waiting' | 'landing', pid?, startedAt?, goneAt? }] }`, in the line's order. The work API (`line`, `line-hold`,
+// result, held, state: 'waiting' | 'landing', pid?, startedAt?, goneAt?, retryAt?, pushing? }], faults, lastFault, stopped }`, in the
+// line's order. The file is the line's truth: an item leaves it only by a work action or a result the runner read.
+// Chat 1's core review (2026-11-28): only the change's own refusal returns a step (a test file that failed again alone, the mod gate, a
+// merge conflict); a fault of the PC or the checkout keeps the item first and tries again after 2, 5 and 10 minutes, and three faults in
+// a row stop the line (no starts) until the main chat or the person lets it go on (`line-go`); Main gets a note naming the fault. The work API (`line`, `line-hold`,
 // `line-move`, `line-out`) and the board's runner (src/goliveRunner.mjs) change it, one change at a time in the board's process.
 
 import { randomBytes } from 'node:crypto'
@@ -14,10 +18,18 @@ import { dirname, join } from 'node:path'
 /** The line's file in the board's data folder. */
 export const LINE_FILE = 'golive-line.json'
 export const lineFileOf = dataDir => join(dataDir, LINE_FILE)
-/** A landing whose land.ps1 is gone this long with no landings line is returned (its landing ended without a word). */
+/** A landing whose land.ps1 is gone this long with no landings line counts as a fault (its landing ended without a word). */
 export const GONE_MS = 20 * 60_000
 /** A refusal of land.ps1 that only says the slot is busy: the item stays first and is tried at the next pass. */
 export const SLOT_BUSY = /land after it|slot taken/i
+/**
+ * The change's own refusal (land.ps1's words): a gate failure whose test file failed again when run alone, or the mod gate's failure. Only
+ * these return the step to its builder; every other refusal is the PC's or the checkout's (a fault).
+ */
+export const OWN_REFUSAL = /\bfailed again \(|\bthe mod gate failed on\b/
+/** The waits after a fault in a row, then the line stops. */
+export const FAULT_BACKOFF_MS = [2 * 60_000, 5 * 60_000, 10 * 60_000]
+export const FAULTS_TO_STOP = 3
 /** The words of a landing that ended with no landings line. */
 export const ENDED_WITHOUT_LINE = "the go-live line's landing ended without a line"
 /** The History words, so the measures read them back (the brief's "Measure"). */
@@ -40,11 +52,13 @@ function itemOf(raw) {
   if (typeof raw.given === 'string' && raw.given !== '') one.given = raw.given
   if (typeof raw.merged === 'string' && raw.merged !== '') one.merged = raw.merged
   if (Number.isFinite(raw.whole)) one.whole = raw.whole
+  if (Number.isFinite(raw.retryAt)) one.retryAt = raw.retryAt
+  if (typeof raw.pushing === 'string' && /^[0-9a-f]{40}$/i.test(raw.pushing)) one.pushing = raw.pushing.toLowerCase()
   if (typeof raw.lastError === 'string' && raw.lastError !== '') one.lastError = raw.lastError
   return one
 }
 
-/** The line from its file's text: `{ items }`, an empty line for none or a text that is no line. */
+/** The line from its file's text: `{ items, faults, lastFault, stopped }`, an empty line for none or a text that is no line. */
 export function parseLine(words) {
   let raw = null
   try {
@@ -54,8 +68,11 @@ export function parseLine(words) {
   }
   const items = Array.isArray(raw?.items) ? raw.items.map(itemOf).filter(one => one !== null) : []
   // One item per step: the first stands.
-  return { items: items.filter((one, index) => items.findIndex(other => other.step === one.step) === index) }
+  const stopped = raw?.stopped !== null && typeof raw?.stopped === 'object' && typeof raw.stopped.why === 'string' ? { why: raw.stopped.why, at: Number.isFinite(raw.stopped.at) ? raw.stopped.at : null } : null
+  return { items: items.filter((one, index) => items.findIndex(other => other.step === one.step) === index), faults: Number.isInteger(raw?.faults) && raw.faults > 0 ? raw.faults : 0, lastFault: typeof raw?.lastFault === 'string' ? raw.lastFault : null, stopped }
 }
+/** An empty line. */
+export const EMPTY_LINE = Object.freeze({ items: [], faults: 0, lastFault: null, stopped: null })
 
 /** The item of a step, or null. */
 export const itemFor = (line, step) => line.items.find(one => one.step === step) ?? null
@@ -69,16 +86,17 @@ export const nextItem = line => (landingOf(line) !== null ? null : line.items.fi
 /** The line with the step's item put last (a new entry; a step already in it keeps its place, with the new facts). */
 export function withItem(line, item) {
   const known = itemFor(line, item.step)
-  if (known !== null) return { items: line.items.map(one => (one.step === item.step ? { ...one, ...item, held: one.held, state: one.state === 'landing' ? 'landing' : 'waiting' } : one)) }
-  return { items: [...line.items, { held: false, state: 'waiting', ...item }] }
+  if (known !== null) return { ...line, items: line.items.map(one => (one.step === item.step ? { ...one, ...item, held: one.held, state: one.state === 'landing' ? 'landing' : 'waiting' } : one)) }
+  return { ...line, items: [...line.items, { held: false, state: 'waiting', ...item }] }
 }
 /** The line without the step's item. */
-export const withoutItem = (line, step) => ({ items: line.items.filter(one => one.step !== step) })
+export const withoutItem = (line, step) => ({ ...line, items: line.items.filter(one => one.step !== step) })
 /** The line with the step's item held (`on` true) or let go. */
-export const withHeld = (line, step, on) => ({ items: line.items.map(one => (one.step === step ? { ...one, held: on === true } : one)) })
+export const withHeld = (line, step, on) => ({ ...line, items: line.items.map(one => (one.step === step ? { ...one, held: on === true } : one)) })
 /** The line with the step's item changed by `change` (an object of fields; a field set to undefined is removed). */
 export function withChange(line, step, change) {
   return {
+    ...line,
     items: line.items.map(one => {
       if (one.step !== step) return one
       const next = { ...one, ...change }
@@ -93,17 +111,36 @@ export function withMoved(line, step, before = null) {
   if (item === null || item.step === before) return line
   const rest = line.items.filter(one => one.step !== step)
   const at = before === null ? -1 : rest.findIndex(one => one.step === before)
-  return { items: at < 0 ? [...rest, item] : [...rest.slice(0, at), item, ...rest.slice(at)] }
+  return { ...line, items: at < 0 ? [...rest, item] : [...rest.slice(0, at), item, ...rest.slice(at)] }
 }
 
-/** Whether a landings line is the item's: its branch (any case) and the head it lands. */
-const isItems = (item, landing) => lower(landing?.branch) === lower(item.branch) && lower(landing?.head) === lower(item.head)
+/**
+ * A fault of the PC or the checkout on the step's item: it goes back to waiting, first, tried again after the next wait of
+ * FAULT_BACKOFF_MS; the line counts the faults in a row and stops at FAULTS_TO_STOP (`stopped`, with the fault's words).
+ */
+export function withFault(line, step, why, now) {
+  const faults = (line.faults ?? 0) + 1
+  const wait = FAULT_BACKOFF_MS[Math.min(faults, FAULT_BACKOFF_MS.length) - 1]
+  const changed = withChange(line, step, { state: 'waiting', pid: undefined, startedAt: undefined, goneAt: undefined, retryAt: now + wait, lastError: why })
+  return { ...changed, faults, lastFault: why, stopped: faults >= FAULTS_TO_STOP ? { why, at: now } : line.stopped ?? null }
+}
+/** A landed result or the change's own refusal: the faults in a row start again from none. */
+export const withSettled = line => ({ ...line, faults: 0, lastFault: null })
+/** The main chat's or the person's go after a stop: the line goes on, its faults counted from none. */
+export const withGoOn = line => ({ ...line, faults: 0, lastFault: null, stopped: null, items: line.items.map(one => { const next = { ...one }; delete next.retryAt; return next }) })
+
+/**
+ * Whether a landings line is the item's: its branch (any case) and the head it lands. A refusal logged before land.ps1 read the head
+ * (head null) is the item's by its branch alone: the window (at or after the start) keeps an older one out.
+ */
+const isItems = (item, landing) => lower(landing?.branch) === lower(item.branch) && (landing?.head === null || landing?.head === undefined || lower(landing.head) === lower(item.head))
 
 /**
  * What became of a landing item, from the landings lines (`landings`: `{ at (ms), branch, head, result, why, after, gateLog }`):
  * `{ kind: 'landed', line }`, `{ kind: 'again', line }` (refused only because the slot was busy: it stays first),
- * `{ kind: 'returned', why, gateLog, line }` (refused for its own reason, rolled back), `{ kind: 'gone' }` (its land.ps1 ran no more:
- * `goneAt` to record), or null (it still lands). Only a line for the item's branch AND head at or after its start counts, so an
+ * `{ kind: 'returned', why, gateLog, line }` (the change's own refusal, OWN_REFUSAL), `{ kind: 'fault', why, gateLog, line }` (any other
+ * refusal, a rollback, or a landing that ended with no line GONE_MS after its land.ps1 went: `line` null then), `{ kind: 'gone' }` (its
+ * land.ps1 runs no more: `goneAt` to record), or null (it still lands). Only a line for the item's branch AND head at or after its start counts, so an
  * older landing of the same branch never decides it; the newest such line decides. `runs(pid)` whether its land.ps1 still runs.
  */
 export function landingResult(item, landings, { now, runs = () => true, goneMs = GONE_MS } = {}) {
@@ -114,16 +151,19 @@ export function landingResult(item, landings, { now, runs = () => true, goneMs =
   if (line !== undefined) {
     if (line.result === 'landed') return { kind: 'landed', line }
     if (line.result === 'refused' && SLOT_BUSY.test(String(line.why ?? ''))) return { kind: 'again', line }
-    return { kind: 'returned', why: `${line.result === 'refused' ? 'refused' : line.result}: ${text(line.why) || 'no reason named'}`, gateLog: typeof line.gateLog === 'string' && line.gateLog !== '' ? line.gateLog : null, line }
+    const why = `${line.result === 'refused' ? 'refused' : line.result}: ${text(line.why) || 'no reason named'}`
+    const gateLog = typeof line.gateLog === 'string' && line.gateLog !== '' ? line.gateLog : null
+    return { kind: line.result === 'refused' && OWN_REFUSAL.test(String(line.why ?? '')) ? 'returned' : 'fault', why, gateLog, line }
   }
   const isRunning = Number.isInteger(item.pid) && runs(item.pid)
   if (isRunning) return null
   if (!Number.isFinite(item.goneAt)) return { kind: 'gone' }
-  return now - item.goneAt >= goneMs ? { kind: 'returned', why: ENDED_WITHOUT_LINE, gateLog: null, line: null } : null
+  return now - item.goneAt >= goneMs ? { kind: 'fault', why: ENDED_WITHOUT_LINE, gateLog: null, line: null } : null
 }
 
-/** Why the runner starts no landing now, or null when it may: Pause all, a CPU mode not full, a landing lock held. */
-export function startHold({ paused = false, level = 'full', lockBusy = null } = {}) {
+/** Why the runner starts no landing now, or null when it may: the line stopped after its faults, Pause all, a CPU mode not full, a landing lock held. */
+export function startHold({ stopped = null, paused = false, level = 'full', lockBusy = null } = {}) {
+  if (stopped !== null && stopped !== undefined) return `the line is stopped after ${FAULTS_TO_STOP} faults in a row (${stopped.why}): work line-go lets it go on`
   if (paused) return 'Pause all is on'
   if (level !== 'full') return `the CPU mode is ${level || 'unknown'}, not full`
   if (lockBusy !== null && lockBusy !== undefined && lockBusy !== false) return `a landing runs (${lockBusy})`
@@ -167,6 +207,8 @@ export const inLineWords = (at, go, place) => `${IN_LINE_WORDS} ${at} (go: ${go}
 export const wentLiveWords = (at, after, waitedMs) => `${WENT_LIVE_WORDS} ${at} as ${String(after ?? '').slice(0, 8) || 'its head'} (waited ${minutes(waitedMs)} min in the line)`
 /** The review's wait, written at the entry: "review running: waited 42 min on chat 1 (its review and go to land, since 14:40) before the go-live line". */
 export const reviewWaitWords = (wait, nowMs) => `review running: waited ${minutes(nowMs - wait.since)} min on ${wait.who} (${wait.what}, since ${wait.at.slice(11)}) before the go-live line`
+/** Main's note when the line stops after its faults. */
+export const stoppedWords = why => `The go-live line stopped after ${FAULTS_TO_STOP} faults in a row: ${why}. Nothing lands until you fix it and say work line-go.`
 /** The builder's word when the line returns its step. */
 export const returnedWord = (id, why) => `${id} came back from the go-live line (${why}): it is first in the hand-out, to you when you are free; its branch is kept.`
 
@@ -178,14 +220,14 @@ export async function readLine(file) {
   try {
     return parseLine(await readFile(file, 'utf8'))
   } catch (error) {
-    if (error?.code === 'ENOENT') return { items: [] }
+    if (error?.code === 'ENOENT') return { ...EMPTY_LINE, items: [] }
     throw error
   }
 }
 async function writeLine(file, line) {
   await mkdir(dirname(file), { recursive: true })
   const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  await writeFile(temp, `${JSON.stringify({ items: line.items }, null, 1)}\n`)
+  await writeFile(temp, `${JSON.stringify({ items: line.items, faults: line.faults ?? 0, lastFault: line.lastFault ?? null, stopped: line.stopped ?? null }, null, 1)}\n`)
   await rename(temp, file)
 }
 /**

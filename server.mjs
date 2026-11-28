@@ -150,7 +150,7 @@ import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
 import { itemsOf, storeKeeper } from './src/work/read.mjs'
 import { requestKeeper } from './src/work/requests.mjs'
-import { readAutopilotClearedFile, readObsoleteFile, readStore } from './src/work/store.mjs'
+import { readAutopilotClearedFile, readItemFile, readObsoleteFile, readStore } from './src/work/store.mjs'
 import { obsoleteView, openItemsOf } from './src/work/obsolete.mjs'
 import { evidenceLanes, obsoleteEvidence } from './src/work/obsoleteEvidence.mjs'
 import { giveBackHeld, stoppedChats, takeFor } from './src/work/outboxSweep.mjs'
@@ -2955,9 +2955,10 @@ async function main(args) {
         if (holder === null || holder.ageMs >= STALE_LOCK_MS || (Number.isInteger(holder.pid) && !pidRuns(holder.pid))) return null
         return `${holder.by} lands ${holder.branch}`
       },
+      // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
       stepState: async id => {
-        const stored = await work()
-        return stored?.ok === true && stored.items?.has(id) ? stored.items.get(id).head.get('State') ?? null : null
+        const file = await readItemFile(workDir, id).catch(() => null)
+        return file?.item?.head?.get('State') ?? null
       },
       apply: async body => {
         const done = await workAction(body, 'server')

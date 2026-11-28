@@ -347,7 +347,8 @@ export const plainStatusOf = state => ({ kind: state ?? 'unknown', label: state 
 export const FREE_SIGNAL_MINUTES = 10
 const UNSTARTED = ['new', 'refined']
 /** The states of a blocker that someone has (given, at work, in review): a step it blocks is that one's, not the signal's. */
-const BLOCKER_AT_WORK = ['queued', 'taken', 'in progress', 'waiting on you', 'review']
+// P3: a step in the go-live line holds its files until it is live (handOut.mjs COUNTS_FOR_TOUCHES): someone has it.
+const BLOCKER_AT_WORK = ['queued', 'taken', 'in progress', 'waiting on you', 'in line', 'review']
 
 /** The goal and the goals under it in the goal map's nodes (`children`). B1295: the review-held rule reads it too (watch.mjs). */
 export function focusGoalsOf(focus, nodes) {
