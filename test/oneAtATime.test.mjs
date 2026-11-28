@@ -998,8 +998,13 @@ test('P4 follow-up, the real case against a run that really waits since 45 min (
   const waiting = join(queue, `${String(came).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`)
   writeFileSync(waiting, JSON.stringify({ pid: process.pid, label: 'check', cwd: scratch, startedAt: new Date(came).toISOString(), order: ORDER_MARK, beat: new Date().toISOString() }))
   try {
-    const rerun = start(lock, 'rerun', node(`require('fs').writeFileSync(${JSON.stringify(order)}, 'rerun')`), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(Date.now() - 20 * 60_000) })
+    const keptAt = Date.now() - 20 * 60_000
+    const rerun = start(lock, 'rerun', node(`require('fs').writeFileSync(${JSON.stringify(order)}, 'rerun')`), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(keptAt) })
     await until(() => /waiting for test/.test(rerun.err), 'the rerun waiting behind its gate')
+    // Chat 1's review: its ticket says when it came (the gate's place), with a beat of now, so no look takes it for stale.
+    const kept = readdirSync(queue).map((one) => JSON.parse(readFileSync(join(queue, one), 'utf8'))).find((one) => one.label === 'rerun')
+    assert.equal(kept.startedAt, new Date(keptAt).toISOString())
+    assert.ok(Date.now() - Date.parse(kept.beat) < 60_000, `a fresh beat: ${kept.beat}`)
     writeFileSync(free, '')
     assert.equal((await gate.done).code, 0)
     // At its own arrival it ranks 30 min back, behind the ticket of 45 min: it would wait for good (a mutant: this bound fails).

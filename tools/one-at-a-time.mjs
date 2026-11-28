@@ -513,7 +513,9 @@ function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay
   // P4: a run that gave way to a gate carries how often in a row and since when, for whoever reads the queue.
   const gave = gaveWay !== null && gaveWay.times > 0 ? { gaveWay: gaveWay.times, gaveWaySince: gaveWay.since } : {}
   const textOf = (beat) => JSON.stringify({ pid: process.pid, label, cwd, startedAt: new Date(at).toISOString(), ...(first ? { first: true } : {}), ...(idle ? { idle: true } : {}), ...gave, order: ORDER_MARK, beat })
-  let text = textOf(new Date(at).toISOString())
+  // P4 follow-up, chat 1's review: the first beat is now, also for a ticket that keeps an older place (HEAVY_RUN_CAME_AT): a beat as
+  // old as its gate read as stale, and a look before its next beat removed the ticket. startedAt stays when it came.
+  let text = textOf(new Date().toISOString())
   createLock(file, text)
   return {
     name,
