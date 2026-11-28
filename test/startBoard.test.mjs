@@ -141,7 +141,9 @@ const RACE_FAKE = "const http = require('node:http'); const [port, delay] = proc
  * its start and answers every request from then on. A winner up at a fixed time raced the loser's end under a full suite's load: the
  * loser's keeper had not ended yet when the winner answered, so the script took the winner's board for its own.
  */
-const RELEASE_FAKE = "const http = require('node:http'); const fs = require('node:fs'); const [port, flag] = process.argv.slice(-2); http.createServer((q, r) => { const answer = () => fs.existsSync(flag) ? r.end('<title>Worker board</title>') : setTimeout(answer, 100); answer() }).listen(Number(port), '127.0.0.1')"
+// A request that came before the flag gets no board page (an empty answer): one held until the flag would answer a look the script
+// began while its keeper still lived, and the script would take the winner's board for its own (seen once under load after a merge).
+const RELEASE_FAKE = "const http = require('node:http'); const fs = require('node:fs'); const [port, flag] = process.argv.slice(-2); http.createServer((q, r) => r.end(fs.existsSync(flag) ? '<title>Worker board</title>' : '')).listen(Number(port), '127.0.0.1')"
 /** A made-up board of this folder on `port` that answers after `delayMs`; resolves once it listens. */
 async function fakeBoard(t, port, delayMs, script = FAKE) {
   // Its command line is the demo's own board's (this folder's server.mjs, --demo, the port): what start-board.mjs --demo looks for.
@@ -349,6 +351,8 @@ test('F10, re-check item 2: a keeper that loses the port race (another keeper\'s
     lost = existsSync(logFile) && readFileSync(logFile).subarray(from).toString('utf8').includes(`Port ${port} is in use`)
   }
   while (!ended && lost && await keepers() !== '0') await new Promise(done => setTimeout(done, 200))
+  // Two seconds past the keeper's end: every look the script begins from then on sees its keeper gone first (it checks that, then looks).
+  await new Promise(done => setTimeout(done, 2000))
   writeFileSync(flag, '')
   const { status, stdout, stderr } = await said
   assert.ok(lost, `the keeper lost the race: its board's "Port ${port} is in use" line (the script ended first: ${stdout} ${stderr})`)
