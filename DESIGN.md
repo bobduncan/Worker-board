@@ -9686,3 +9686,23 @@ lock's `branch` (its `cwd` becomes the branch, `gate` keeps the folder), so b144
 that is unknown, leaves the run as it was, and a branch without a step id stays unmatched. The memory of the last pass keys the branch as
 it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
+
+## F89: the guard tests first (2026-11-28, chat 2, chat 1's finding)
+
+Four go-lives of 2026-11-28 (the retro tab, B1579, B1586, F74) each lost about an hour of the line on the repo-wide guard tests
+(anyProject, pathGuard, silentCatches, page, milestone): files that read the whole repository for a rule and fail in seconds, but
+only showed in the full gate's result after the slot's wait and the whole run.
+
+- One list: `test/guard-files.json` (src/guardFiles.mjs reads it; a list that cannot be read, names nothing or names a file that is
+  not there throws, so the set never shrinks silently). `node tools/test.mjs --guards` runs those files alone, outside the test slot,
+  in about 10 s, and says `guard set: N files of test/guard-files.json: ...` first.
+- land.ps1 runs that command first, in the gate's worktree, before its gate queues for the test slot (`gateGuards`, bounded by
+  `guardSeconds`, 180). A guard file that fails refuses at once, naming the files ("the guard tests failed on <head> in N s, before
+  the test slot: ..."). A run with no verdict (past its bound, a cut) is a note, and the gate runs them with the rest.
+- roles/worker.md names the same command for a builder before land.ps1, and no guard file (test/guardFiles.test.mjs checks that
+  neither land.ps1 nor the note holds a second copy of the list).
+- Chat 1's core review: the stage is land.ps1's Invoke-GuardStage. The guard run's output goes to a file of its own next to the gate
+  log (`<gate log>.guards.log`) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
+  verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
+  passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
+  pieces: green, red, no verdict (a note, never a refusal), no list.

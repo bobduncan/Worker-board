@@ -43,7 +43,7 @@
 #  Exit 0 only for `landed`. Exit 1 refused, 2 rolled back, 3 rollback failed. Every run adds one line to data/landings.jsonl.
 #
 # -Config <json file> is for tests only: { main, boards: [{ dir, port }], remote, trialRemote, gateBoard, gateMod, gateFile ({file}
-# in it is the test file run again alone), claudeExe, dataDir, tempRoot, nodeModules, nodeModulesMarker, comeBackSeconds, pollMs, gateMinutes, gateQueueMinutes, pushTimeoutSeconds, lockStaleMinutes, lockBeatSeconds,
+# in it is the test file run again alone), claudeExe, dataDir, tempRoot, nodeModules, nodeModulesMarker, comeBackSeconds, pollMs, gateMinutes, gateQueueMinutes, gateGuards, guardSeconds, pushTimeoutSeconds, lockStaleMinutes, lockBeatSeconds,
 # processesFile, connectionsFile, claudeProcesses, printBoards, printClaude, failAfter }. Without it the defaults are the PC's real boards: the
 # main checkout (the repository's first working tree) with the port the PC's list of boards gives it, and each trial copy (a board
 # of that list that is a clone of the main checkout: its remote `local`). The boards chosen are said on every run.
@@ -146,6 +146,9 @@ $pollMs = 2000
 $gateMinutes = [double]60
 # F14: how long a gate may wait for its one-at-a-time slot before it is stopped (the clock above counts only once it holds the slot).
 $gateQueueMinutes = [double]120
+# F89: the guard tests' command (test/guard-files.json) and how long they may take before the gate goes on without them.
+$gateGuardsCommand = 'node tools/test.mjs --guards'
+$guardSeconds = 180
 $pushTimeoutSeconds = 300
 $lockStaleMinutes = 15
 # F39: how often the gate beats the landing lock (taken before the gate).
@@ -268,6 +271,8 @@ function Initialize-Settings {
   $script:pollMs = [int](Get-Setting 'pollMs' 2000)
   $script:gateMinutes = [double](Get-Setting 'gateMinutes' 60)
   $script:gateQueueMinutes = [double](Get-Setting 'gateQueueMinutes' 120)
+  $script:gateGuardsCommand = [string](Get-Setting 'gateGuards' 'node tools/test.mjs --guards')
+  $script:guardSeconds = [int](Get-Setting 'guardSeconds' 180)
   $script:pushTimeoutSeconds = [int](Get-Setting 'pushTimeoutSeconds' 300)
   $script:lockStaleMinutes = [int](Get-Setting 'lockStaleMinutes' 15)
   $script:lockBeatSeconds = [double](Get-Setting 'lockBeatSeconds' 60)
@@ -778,6 +783,34 @@ function Stop-GateTree([System.Diagnostics.Process]$Root) {
 # gate was launched (HEAVY_RUN_CAME_AT), so whatever waited behind the gate waits behind its reruns too, in every copy of the queue
 # code (the place is in the ticket's name). B1579's rerun came 30 minutes after the gate and ranked behind five runs that came
 # 14:04-14:26: the big suite took the slot for its whole run while the landing held its lock.
+# F89 (2026-11-28, chat 1): the repo-wide guard tests first (test/guard-files.json, the one list: tools/test.mjs --guards runs it,
+# roles/worker.md names the command), in the gate's worktree, before the gate queues for the test slot. Four go-lives of that day
+# (the retro tab, B1579, B1586, F74) each lost about an hour of the line on what this set finds in about 10 s. A guard file that
+# fails refuses at once (own-gate). A run that says nothing readable (past $Seconds, a cut) is a note: the gate runs them with the
+# rest. Chat 1's core review: their output goes to a file of its own next to the gate log, and the gate log gets one pointer line,
+# so the gate's verdict and its priority are read from the full run alone (a guard summary hid a full run that wrote none).
+function Invoke-GuardStage([string]$WorkDir, [string]$GateLog, [string]$Command, [int]$Seconds, [string]$Head) {
+  if (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'test\guard-files.json'))) { return }
+  $guardLog = "$GateLog.guards.log"
+  $from = Get-Date
+  $guards = Invoke-Native 'cmd.exe' @() $WorkDir $Seconds "/s /c `"$Command`""
+  $span = [int]((Get-Date) - $from).TotalSeconds
+  [System.IO.File]::WriteAllText($guardLog, "$($guards.out)`r`n$($guards.err)`r`n")
+  $checked = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $guardLog, '--exit', "$($guards.code)")
+  $failed = @()
+  if ($null -ne $checked.json -and $null -ne $checked.json.PSObject.Properties['files']) { $failed = @($checked.json.files) }
+  if ($null -ne $checked.json -and -not $checked.json.ok -and $failed.Count -gt 0) {
+    [System.IO.File]::AppendAllText($GateLog, "guards: $($failed.Count) file(s) red in $span s: $($failed -join ', ') (their output: $guardLog)`r`n")
+    Refuse "the guard tests failed on $Head in $span s, before the test slot: $($failed -join ', ') (run $Command; their output: $guardLog)" 'own-gate'
+  }
+  if ($null -ne $checked.json -and $checked.json.ok) {
+    [System.IO.File]::AppendAllText($GateLog, "guards: green in $span s (their output: $guardLog)`r`n")
+    return
+  }
+  $why = if ($guards.err -ne '') { (($guards.err -split "`n")[0]).Trim() } else { 'no summary' }
+  [System.IO.File]::AppendAllText($GateLog, "guards: no verdict in $span s: $why (their output: $guardLog)`r`n")
+  Say "note: the guard tests gave no verdict in $span s ($why): the gate runs them with the rest"
+}
 # Chat 1's follow-up (the hand-off gap, 2026-11-28): between the end of the gate's run and its rerun's ticket (0.4-4 s) a waiting
 # run took the free slot about one rerun in ten (13:28:05 a game check; 15:39:07 b1568-after3, 7.5 minutes). -HoldPlace starts,
 # at the gate's "runs now", a first-class ticket at the gate's launch + 1 ms (tools/one-at-a-time.mjs --hold-place): right behind
@@ -933,6 +966,8 @@ function Invoke-Gate {
         }
       }
     }
+    # F89 (2026-11-28, chat 1): the repo-wide guard tests first, before the gate queues for the test slot (Invoke-GuardStage).
+    Invoke-GuardStage $temp $script:gateLog $gateGuardsCommand $guardSeconds (Short $script:headFull)
     # The board's own tests.
     [System.IO.File]::AppendAllText($script:gateLog, "gate: $gateBoardCommand`r`n")
     $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
