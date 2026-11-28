@@ -124,7 +124,10 @@ export function lagLine({ at, level, probe = null, load = null, listing = null, 
   const coresOf = one => load?.cores.get(one.pid) ?? 0
   const busiest = items => items.reduce((best, one) => (best === null || coresOf(one) > coresOf(best) ? one : best), null)
   const projectPids = new Set(project.map(one => one.pid))
-  const projectCores = load === null ? 0 : project.reduce((sum, one) => sum + coresOf(one), 0)
+  // Chat 1's second review: only the helpers (test runs, builds, tools) count toward work and Low's gate; the board and the chats'
+  // own CLIs (about 0.7 core each, always) are named, never counted.
+  const isHelper = one => !['board', 'chat'].includes(kinds.get(one.pid))
+  const projectCores = load === null ? 0 : project.filter(isHelper).reduce((sum, one) => sum + coresOf(one), 0)
   const top = load === null || listing === null ? null : busiest(listing.list.filter(one => one.pid !== 0))
   const projectTop = load === null ? null : busiest(project)
   const isProject = one => projectPids.has(one.pid)
@@ -138,7 +141,7 @@ export function lagLine({ at, level, probe = null, load = null, listing = null, 
     work: held || projectCores > WORK_CORES,
     projectCores: round2(projectCores),
     top: top === null || coresOf(top) === 0 ? null : said(top),
-    project: projectTop === null || projectTop === top || coresOf(projectTop) <= BLAME_CORES ? null : said(projectTop),
+    project: projectTop === null || projectTop.pid === top?.pid || coresOf(projectTop) <= BLAME_CORES ? null : said(projectTop),
   }
 }
 
@@ -178,17 +181,19 @@ export function spikesPerHour(lines) {
 
 /**
  * The culprits of the spikes, most first: `[{ kind, name, spikes }]`. A spike's culprit is the PC's busiest process in its minute: its
- * kind when it is the project's, `not the project` when it is not.
+ * kind when it is the project's, `not the project` when it is not; `none clear` when it used no more than BLAME_CORES.
  */
 export function culpritsOf(lines) {
   const counts = new Map()
   for (const line of lines.filter(isSpike)) {
-    const name = line.top?.name ?? 'unknown'
-    const kind = line.top == null ? 'unknown' : line.top.project ? (line.top.kind ?? 'other') : 'not the project'
-    const key = `${kind} ${name}`
+    // Chat 1's second review: below BLAME_CORES the busiest process explains nothing (a driver, the GPU): none clear.
+    const clear = line.top != null && line.top.cores > BLAME_CORES
+    const name = clear ? line.top.name : 'none clear'
+    const kind = !clear ? 'none clear' : line.top.project ? (line.top.kind ?? 'other') : 'not the project'
+    const key = `${kind}\u0000${name}`
     counts.set(key, (counts.get(key) ?? 0) + 1)
   }
-  return [...counts].map(([key, spikes]) => { const [kind, name] = key.split(' '); return { kind, name, spikes } }).sort((a, b) => b.spikes - a.spikes || a.name.localeCompare(b.name))
+  return [...counts].map(([key, spikes]) => { const [kind, name] = key.split('\u0000'); return { kind, name, spikes } }).sort((a, b) => b.spikes - a.spikes || a.name.localeCompare(b.name))
 }
 
 /** The probe's child process (src/lagProbe.mjs): `{ run(): Promise<stats or null>, stop() }`. A child that died is started again. */

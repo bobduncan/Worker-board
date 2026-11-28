@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { culpritsOf, isSpike, keepRecent, kindsOf, lagLine, lagRecorder, linesOf, loadBetween, nvidiaGpu, probeChild, spikesPerHour, SPIKE_LATE_MS, SPIKE_STALL_MS } from '../src/lag.mjs'
+import { culpritsOf, isSpike, isWorthWriting, keepRecent, kindsOf, lagLine, lagRecorder, linesOf, loadBetween, nvidiaGpu, probeChild, spikesPerHour, SPIKE_LATE_MS, SPIKE_STALL_MS } from '../src/lag.mjs'
 import { summaryOf } from '../tools/lag-summary.mjs'
 
 const A = 'aaaaaaaa-1111-2222-3333-444444444444'
@@ -56,9 +56,15 @@ test('lag: the minute\'s line names the PC\'s busiest process and whether it is 
   const listing = { list: [chat, bash, vitest, find, board, probe, defender], found, adopted: [find] }
   const line = lagLine({ at: T0, level: 'full', probe: { p99: 15, lateMax: 60, stallMax: 0.3 }, load, listing, gpu: 37, boardPids: [board.pid] })
   assert.deepEqual(line, {
-    at: '2026-11-28T10:00:00.000Z', level: 'full', p99: 15, lateMax: 60, stallMax: 0.3, cpu: 40, gpu: 37, work: true, projectCores: 5.75,
+    at: '2026-11-28T10:00:00.000Z', level: 'full', p99: 15, lateMax: 60, stallMax: 0.3, cpu: 40, gpu: 37, work: true, projectCores: 5,
     top: { name: 'find.exe', pid: find.pid, cores: 3, project: true, kind: 'orphan' }, project: null,
-  }, 'the board itself counts as the project\'s')
+  }, 'the board and the chat\'s own CLI are named, never counted as work')
+  // The board and a chat's CLI alone (always about a core between them) are no work, and in Low no reason for a line.
+  const always = lagLine({ at: T0, level: 'low', load: { total: 5, cores: new Map([[board.pid, 0.7], [chat.pid, 0.8]]) }, listing, boardPids: [board.pid] })
+  assert.deepEqual([always.work, always.projectCores, always.top.name], [false, 0, 'claude.exe'])
+  assert.equal(isWorthWriting(always), false)
+  const busyBoard = lagLine({ at: T0, level: 'full', load: { total: 9, cores: new Map([[board.pid, 2]]) }, listing, boardPids: [board.pid] })
+  assert.deepEqual(busyBoard.top, { name: 'node.exe', pid: board.pid, cores: 2, project: true, kind: 'board' }, 'the board is the project\'s when it is the hog')
   // The PC's hog is not the project's: it is named, and the project's busiest beside it only above the floor.
   const probe60 = { p99: 15, lateMax: 60, stallMax: 0.3 }
   const hog = lagLine({ at: T0, level: 'full', probe: probe60, load: { total: 50, cores: new Map([[defender.pid, 6], [vitest.pid, 2]]) }, listing, boardPids: [board.pid] })
@@ -86,9 +92,11 @@ test('lag: spikes per hour count only minutes with a probe while work ran', () =
 
 test('lag: the culprits of the spikes, most first: the PC\'s busiest, by its kind when it is the project\'s', () => {
   const spike = top => ({ lateMax: 100, stallMax: 0, top })
-  assert.deepEqual(culpritsOf([spike({ name: 'find.exe', project: true, kind: 'orphan' }), spike({ name: 'find.exe', project: true, kind: 'orphan' }), spike({ name: 'MsMpEng.exe', project: false }), { lateMax: 1, stallMax: 0, top: { name: 'x', project: true, kind: 'other' } }]), [
+  assert.deepEqual(culpritsOf([spike({ name: 'find.exe', project: true, kind: 'orphan', cores: 3 }), spike({ name: 'find.exe', project: true, kind: 'orphan', cores: 3 }), spike({ name: 'MsMpEng.exe', project: false, cores: 2 }), { lateMax: 1, stallMax: 0, top: { name: 'x', project: true, kind: 'other', cores: 1 } }]), [
     { kind: 'orphan', name: 'find.exe', spikes: 2 }, { kind: 'not the project', name: 'MsMpEng.exe', spikes: 1 },
   ])
+  // A 0.15-core chat on top of a driver's spike explains nothing.
+  assert.deepEqual(culpritsOf([spike({ name: 'claude.exe', project: true, kind: 'chat', cores: 0.15 })]), [{ kind: 'none clear', name: 'none clear', spikes: 1 }])
 })
 
 test('lag: rotation drops lines older than 30 days and rows that are no line', () => {
@@ -162,7 +170,7 @@ test('lag: the recorder drops old lines at its first minute and once a day after
 
 test('lag: the retrospective\'s row: this week beside last week, marked better or worse', () => {
   const to = T0
-  const line = (daysAgo, lateMax) => JSON.stringify({ at: new Date(to - daysAgo * 24 * 60 * MIN).toISOString(), lateMax, stallMax: 0, work: true, top: { name: 'node.exe', project: true, kind: 'test run' } })
+  const line = (daysAgo, lateMax) => JSON.stringify({ at: new Date(to - daysAgo * 24 * 60 * MIN).toISOString(), lateMax, stallMax: 0, work: true, top: { name: 'node.exe', project: true, kind: 'test run', cores: 2 } })
   const text = [line(1, 100), line(1, 10), line(1, 10), line(1, 10), line(8, 100), line(8, 100), line(8, 10), line(8, 10)].join('\n')
   const summary = summaryOf(text, to)
   assert.equal(summary.row, '| lag spikes per hour while work ran | 15 (1 in 0.1 h) [+] | 30 (2 in 0.1 h) |')

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { adoptedOf, chatDescendants, cpuLimiter, sessionsOfTranscripts } from '../src/cpu.mjs'
+import { adoptedOf, chatDescendants, cpuLimiter, fileTimeOf, isSessionlessCli, sessionlessChats, sessionsOfTranscripts } from '../src/cpu.mjs'
 
 const A = 'aaaaaaaa-1111-2222-3333-444444444444'
 const CLI = 'D:\\Apps\\claude-code\\2.1.0\\claude.exe --output-format stream-json'
@@ -145,7 +145,7 @@ test('F87: a chat is the project\'s by its transcript, with no card; a session w
 
 test('F87: a parent number given out again pulls nothing in: the person\'s program on a dead helper\'s old pid is no child of it', () => {
   // find (pid 202) is adopted; a game started BEFORE find whose parent number is 202 had another parent of that number.
-  const olderGame = { pid: 900, parent: find.pid, name: 'game.exe', commandLine: null, priority: NORMAL, created: 15 }
+  const olderGame = { pid: 900, parent: find.pid, name: 'node.exe', commandLine: null, priority: NORMAL, created: 15 }
   const realChild = { pid: 901, parent: find.pid, name: 'grep.exe', commandLine: null, priority: NORMAL, created: 25 }
   const pids = adoptedOf([find, olderGame, realChild], { seen: new Set([key(find)]), project: PROJECT }).map(one => one.pid)
   assert.deepEqual(pids.sort(), [find.pid, realChild.pid])
@@ -176,4 +176,34 @@ test('F87: what a chat left behind is remembered across a board restart (the see
   windows.state.delete(find.pid)
   await second.apply()
   assert.deepEqual(JSON.parse(await readFile(seenFile, 'utf8')), [])
+})
+
+// The live shape (2026-11-28, Worker 8, pid 81168): the app's CLI for a chat started since the app's restart names no session.
+const LIVE_CLI = String.raw`C:\Users\p\AppData\Local\Claude-Data\claude_x\claude-code\2.1.330\9424831ad51c\claude.exe --output-format stream-json --verbose --input-format stream-json --model=default --permission-prompt-tool=stdio --setting-sources=user,project,local --permission-mode=auto`
+const START = Date.parse('2026-11-28T10:58:17Z')
+
+test('F87: a session-less chat CLI whose transcript was born in its first minute is this project\'s chat, and its helpers are limited', async t => {
+  const cli = { pid: 81168, parent: 100, name: 'claude.exe', commandLine: LIVE_CLI, priority: NORMAL, created: fileTimeOf(START) }
+  const shell = { pid: 81169, parent: 81168, name: 'bash.exe', commandLine: null, priority: NORMAL, created: fileTimeOf(START + 30_000) }
+  const appRenderer = { pid: 104968, parent: 100, name: 'Claude.exe', commandLine: String.raw`"D:\Apps\Claude\Claude.exe" --type=renderer`, priority: NORMAL, created: fileTimeOf(START) }
+  assert.equal(isSessionlessCli(cli), true)
+  assert.equal(isSessionlessCli(appRenderer), false, 'the desktop app\'s own processes are no chat')
+  assert.equal(isSessionlessCli({ ...cli, commandLine: `${LIVE_CLI} -p "say hi"` }), false, 'a one-off -p is no chat')
+  // Live: its transcript was born 16 s after it started.
+  assert.deepEqual([...sessionlessChats([cli, appRenderer], [START + 16_000])], [cli.pid])
+  assert.deepEqual([...sessionlessChats([cli], [START + 61_000, START - 5000])], [], 'no transcript of this project in its first minute: another project\'s chat')
+  const windows = fake([desktop, cli, shell, board])
+  const dir = await mkdtemp(join(tmpdir(), 'cpu-f87-cli-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const cpu = cpuLimiter({ file: join(dir, 'cpu.json'), fallback: 'low', platform: 'win32', cores: 24, sessions: async () => [], births: async () => [START + 16_000], processes: windows.processes, now: () => START + 120_000, spare: [board.pid], fence: () => WORK, project: PROJECT })
+  await cpu.apply()
+  assert.deepEqual(view(windows, shell.pid), ['Idle', true], 'its shell is limited in Low')
+  assert.deepEqual(view(windows, cli.pid), ['BelowNormal', false], 'the chat itself is kept as a chat (F44)')
+})
+
+test('F87: a browser or a game a chat opened for the person is never adopted after the chat\'s shell ends', () => {
+  const edge = { pid: 920, parent: 201, name: 'msedge.exe', commandLine: String.raw`"C:\Program Files\Edge\msedge.exe" https://example.org`, priority: NORMAL, created: 40 }
+  const game = { pid: 921, parent: 201, name: 'game.exe', commandLine: null, priority: NORMAL, created: 41 }
+  const seen = new Set([key(edge), key(game), key(find)])
+  assert.deepEqual(adoptedOf([edge, game, find], { seen, project: PROJECT }).map(one => one.pid), [find.pid])
 })

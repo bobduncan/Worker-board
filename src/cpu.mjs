@@ -213,8 +213,36 @@ export function sessionOf(commandLine) {
  * `claude -p --resume <id>` a tool started answers once and ends, so it is limited with the tree that started it.
  */
 export function isChatProcess(one) {
+  if (one?.isChat === true) return true
   if (String(one.name).toLowerCase() !== 'claude.exe' || sessionOf(one.commandLine) === null) return false
   return !commandArgs(one.commandLine).slice(1).some(arg => !arg.quoted && (arg.text === '-p' || arg.text === '--print'))
+}
+
+/**
+ * F87 (chat 1's second review, 2026-11-28): a chat the app started since its last restart runs its CLI with no --resume and no
+ * --session-id: a `claude.exe` that speaks stream-json (the desktop app's own processes never do) and is no one-off (`-p`).
+ */
+export function isSessionlessCli(one) {
+  if (String(one?.name).toLowerCase() !== 'claude.exe' || typeof one.commandLine !== 'string' || sessionOf(one.commandLine) !== null) return false
+  const args = commandArgs(one.commandLine).slice(1).filter(arg => !arg.quoted).map(arg => arg.text)
+  return args.includes('--input-format') && args.includes('--output-format') && !args.includes('-p') && !args.includes('--print')
+}
+
+/** How long after a CLI starts its chat's transcript may be born, for the CLI to count as that project's chat (live: 16 to 19 s). */
+export const TRANSCRIPT_BIRTH_MS = 60_000
+
+/**
+ * F87: the session-less CLIs that are this project's chats: a transcript of the project's folder was born (`births`, ms) within
+ * TRANSCRIPT_BIRTH_MS after the CLI started (its `created`, FILETIME). Their process numbers.
+ */
+export function sessionlessChats(list, births = []) {
+  const born = births.filter(Number.isFinite)
+  if (born.length === 0) return new Set()
+  const startOf = one => (Number.isFinite(one.created) ? one.created / 10_000 - 11_644_473_600_000 : NaN)
+  return new Set(list.filter(isSessionlessCli).filter(one => {
+    const start = startOf(one)
+    return Number.isFinite(start) && born.some(at => at >= start - 1000 && at <= start + TRANSCRIPT_BIRTH_MS)
+  }).map(one => one.pid))
 }
 
 /**
@@ -237,7 +265,7 @@ export function isProjectTool(one) {
  * it started after its parent, so a process number Windows gave out again leads nowhere. Parents come before their
  * children in the answer. The desktop app's command line names no session, and it is no child of a chat.
  */
-export function chosenProcesses(list, sessions, { boardPids = [] } = {}) {
+export function chosenProcesses(list, sessions, { boardPids = [], chatPids = new Set() } = {}) {
   const board = new Set(boardPids.filter(Number.isInteger))
   const wanted = new Set(sessions)
   const children = new Map()
@@ -245,7 +273,8 @@ export function chosenProcesses(list, sessions, { boardPids = [] } = {}) {
     if (!children.has(one.parent)) children.set(one.parent, [])
     children.get(one.parent).push(one)
   }
-  const isRoot = one => (String(one.name).toLowerCase() === 'claude.exe' && wanted.has(sessionOf(one.commandLine))) || board.has(one.pid) || isProjectTool(one)
+  // F87: a session-less chat CLI of this project (`chatPids`) is a root and a chat, as one with a session.
+  const isRoot = one => (String(one.name).toLowerCase() === 'claude.exe' && wanted.has(sessionOf(one.commandLine))) || chatPids.has(one.pid) || board.has(one.pid) || isProjectTool(one)
   const chosen = []
   const seen = new Set()
   const queue = list.filter(isRoot).map(one => ({ one, parentKey: null }))
@@ -254,7 +283,7 @@ export function chosenProcesses(list, sessions, { boardPids = [] } = {}) {
     if (seen.has(one.pid)) continue
     seen.add(one.pid)
     const key = keyOf(one)
-    chosen.push({ ...one, key, parentKey })
+    chosen.push({ ...one, key, parentKey, ...(chatPids.has(one.pid) ? { isChat: true } : {}) })
     for (const child of children.get(one.pid) ?? []) {
       if (child.pid === one.pid) continue
       if (Number.isFinite(child.created) && Number.isFinite(one.created) && child.created < one.created) continue
@@ -445,6 +474,13 @@ export function chatDescendants(chosen) {
  * tool the person started themselves was never under a chat and names no project folder: it is left alone. A board (isBoardStart)
  * whose starter is gone is never adopted by its command line: a board keeps every core (F24).
  */
+/**
+ * F87 (chat 1's second review): what may be adopted at all: a tool's program (STRANDED_NAMES, as F44's guard), a Git-Bash or
+ * Unix tool (`find /` was the 11-27 culprit), or a project tool. A browser or a game a chat opened for the person is theirs: never.
+ */
+const SHELL_TOOL_NAMES = new Set(['find.exe', 'grep.exe', 'rg.exe', 'sed.exe', 'awk.exe', 'gawk.exe', 'xargs.exe', 'sort.exe', 'head.exe', 'tail.exe', 'cat.exe', 'wc.exe', 'ls.exe', 'du.exe', 'tar.exe', 'gzip.exe', 'curl.exe', 'timeout.exe', 'sleep.exe', 'tee.exe', 'cut.exe', 'tr.exe', 'uniq.exe', 'diff.exe', 'cp.exe', 'mv.exe', 'rm.exe', 'mkdir.exe', 'npm.exe', 'npx.exe', 'tsc.exe', 'esbuild.exe', 'magick.exe', 'ffprobe.exe', 'codex.exe'])
+export const isAdoptable = one => STRANDED_NAMES.has(String(one?.name).toLowerCase()) || SHELL_TOOL_NAMES.has(String(one?.name).toLowerCase()) || isProjectTool(one)
+
 export function adoptedOf(list, { seen = new Set(), inTree = new Set(), own = new Set(), project = '' } = {}) {
   const byPid = new Map(list.map(one => [one.pid, one]))
   const parentOf = one => {
@@ -452,7 +488,7 @@ export function adoptedOf(list, { seen = new Set(), inTree = new Set(), own = ne
     if (parent === undefined || parent.pid === one.pid) return null
     return Number.isFinite(parent.created) && Number.isFinite(one.created) && parent.created > one.created ? null : parent
   }
-  const free = one => !inTree.has(one.pid) && !own.has(one.pid) && !isChatProcess(one)
+  const free = one => !inTree.has(one.pid) && !own.has(one.pid) && !isChatProcess(one) && !isSessionlessCli(one) && isAdoptable(one)
   const isRoot = one => free(one) && (seen.has(keyOf(one)) || (String(one.name).toLowerCase() === 'node.exe' && parentOf(one) === null && !isBoardStart(one) && inProject(one.commandLine, project)))
   const found = new Set(list.filter(isRoot).map(one => one.pid))
   for (let grew = true; grew;) {
@@ -589,7 +625,7 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, fence = () => null, project = '', onList = () => {}, seenFile = null }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, fence = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [] }) {
   const available = platform === 'win32'
   let level = null
   // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
@@ -690,7 +726,9 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     fault = null
     // The board's own processes are roots of what is chosen (their children are limited), never limited themselves.
     const own = new Set(spare.filter(Number.isInteger))
-    const found = chosenProcesses(list, await sessions(), { boardPids: spare }).filter(one => !own.has(one.pid))
+    // F87: the session-less chat CLIs, by their transcript's birth; a failing read is none this pass.
+    const chatPids = sessionlessChats(list, await Promise.resolve().then(births).catch(() => []))
+    const found = chosenProcesses(list, await sessions(), { boardPids: spare, chatPids }).filter(one => !own.has(one.pid))
     // F44: under Low a chat's own process is kept at BelowNormal on all cores; what it starts is limited. Full's `found` gives it Normal back.
     const chats = current === 'low' ? found.filter(isChatProcess) : []
     // F44: outside any tree: what a chat started whose starter is gone, and what the board limited or gave back before.

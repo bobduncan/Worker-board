@@ -2845,12 +2845,23 @@ async function main(args) {
   // F87 (chat 1's review): every chat of this project, with a card or not: its transcript is in the transcripts folder. Read at most
   // once a minute (the folder holds every chat's transcript).
   let transcriptNames = { at: -Infinity, sessions: [] }
+  // F87 (chat 1's second review): when each transcript was born (ms), each file asked once; a session-less chat CLI is matched to it.
+  const transcriptBirth = new Map()
   const transcriptSessions = async () => {
     if (typeof config.transcripts !== 'string' || config.transcripts === '') return []
     if (Date.now() - transcriptNames.at < 60_000) return transcriptNames.sessions
     const names = await readdir(config.transcripts).catch(absentAs([]))
     transcriptNames = { at: Date.now(), sessions: sessionsOfTranscripts(names) }
+    for (const session of transcriptNames.sessions) {
+      if (transcriptBirth.has(session)) continue
+      const info = await stat(join(config.transcripts, `${session}.jsonl`)).catch(() => null)
+      transcriptBirth.set(session, info === null ? NaN : info.birthtimeMs)
+    }
     return transcriptNames.sessions
+  }
+  const transcriptBirths = async () => {
+    await transcriptSessions()
+    return [...transcriptBirth.values()].filter(Number.isFinite)
   }
   // S4 (PC plan): the heavy-run queue's mode file (level, masks, since, who, owner, beat), written by the person's board alone
   // (`heavyModeWriter: true`, chat 1's review): at start, on every level change and as a beat on every CPU pass; removed on a
@@ -2890,6 +2901,7 @@ async function main(args) {
     project: config.project,
     onList: listing => lag?.hear(listing),
     seenFile: heavyMode === null ? null : join(HERE, 'data', 'cpu-seen.json'),
+    births: transcriptBirths,
   })
   if (cpu !== null && cpu.available) {
     const applyCpu = () => loops.run('cpu', () => cpu.apply()).then(() => heavyMode?.beat())
