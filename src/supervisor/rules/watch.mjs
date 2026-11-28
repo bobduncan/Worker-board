@@ -261,7 +261,7 @@ function lineStopped(view) {
   if (stopped === null || typeof stopped?.why !== 'string') return []
   return [{
     rule: 'line-stopped', key: 'line-stopped board', subject: 'board',
-    text: `the go-live line stopped after its faults in a row: ${stopped.why}. Main: work line-go once it is fixed`,
+    text: `the go-live line stopped ${stopped.reason === 'rollback-failed' ? 'after a failed rollback' : 'after its faults in a row'}: ${stopped.why}. Main: work line-go once it is fixed`,
     evidence: `stopped since ${Number.isFinite(stopped.at) ? clockOf(stopped.at) : 'a time not known'}; ${view.goliveLine.items.length} item(s) wait in it`,
   }]
 }

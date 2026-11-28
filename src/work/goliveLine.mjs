@@ -21,10 +21,10 @@ export const lineFileOf = dataDir => join(dataDir, LINE_FILE)
 /** A landing whose land.ps1 is gone this long with no landings line counts as a fault (its landing ended without a word). */
 export const GONE_MS = 20 * 60_000
 /**
- * Chat 1's third look: a landings line is read by its `kind` alone (src/landing.mjs landingKind, written by land.ps1), never by its
- * words: own-gate returns the step, rolled-back returns it too (never merged with main again: main holds its revert), slot-busy and
- * own-merge (main moved after the runner's own merge) try again at once, landed lands, and pc-fault, an unknown kind or a line without one
- * (written before the field) is a fault.
+ * A landings line is read by its `kind` alone (src/landing.mjs landingKind, written by land.ps1), never by its words: landed lands;
+ * own-gate returns the step; rolled-back returns it AND counts a fault (never merged with main again: main holds its revert);
+ * rollback-failed returns it and stops the line at once; slot-busy tries again at once; own-merge, pc-fault, an unknown kind or a line
+ * without one (written before the field) is a fault (the backoff, three in a row stop the line).
  */
 export const RETURNS = ['own-gate', 'rolled-back', 'rollback-failed']
 // Chat 1's third check (5): own-merge (main moved after the runner's merge, or local main is ahead of origin) is a fault, tried again
@@ -58,6 +58,7 @@ function itemOf(raw) {
   if (typeof raw.merged === 'string' && raw.merged !== '') one.merged = raw.merged
   if (Number.isFinite(raw.whole)) one.whole = raw.whole
   if (Number.isFinite(raw.retryAt)) one.retryAt = raw.retryAt
+  if (Number.isFinite(raw.counted)) one.counted = raw.counted
   if (typeof raw.pushing === 'string' && /^[0-9a-f]{40}$/i.test(raw.pushing)) one.pushing = raw.pushing.toLowerCase()
   if (typeof raw.lastError === 'string' && raw.lastError !== '') one.lastError = raw.lastError
   return one
@@ -73,7 +74,7 @@ export function parseLine(words) {
   }
   const items = Array.isArray(raw?.items) ? raw.items.map(itemOf).filter(one => one !== null) : []
   // One item per step: the first stands.
-  const stopped = raw?.stopped !== null && typeof raw?.stopped === 'object' && typeof raw.stopped.why === 'string' ? { why: raw.stopped.why, at: Number.isFinite(raw.stopped.at) ? raw.stopped.at : null } : null
+  const stopped = raw?.stopped !== null && typeof raw?.stopped === 'object' && typeof raw.stopped.why === 'string' ? { why: raw.stopped.why, at: Number.isFinite(raw.stopped.at) ? raw.stopped.at : null, reason: raw.stopped.reason === 'rollback-failed' ? 'rollback-failed' : 'faults' } : null
   return { items: items.filter((one, index) => items.findIndex(other => other.step === one.step) === index), faults: Number.isInteger(raw?.faults) && raw.faults > 0 ? raw.faults : 0, lastFault: typeof raw?.lastFault === 'string' ? raw.lastFault : null, stopped }
 }
 /** An empty line. */
@@ -127,12 +128,12 @@ export function withFault(line, step, why, now) {
   const faults = (line.faults ?? 0) + 1
   const wait = FAULT_BACKOFF_MS[Math.min(faults, FAULT_BACKOFF_MS.length) - 1]
   const changed = withChange(line, step, { state: 'waiting', pid: undefined, startedAt: undefined, goneAt: undefined, retryAt: now + wait, lastError: why })
-  return { ...changed, faults, lastFault: why, stopped: faults >= FAULTS_TO_STOP ? { why, at: now } : line.stopped ?? null }
+  return { ...changed, faults, lastFault: why, stopped: faults >= FAULTS_TO_STOP ? { why, at: now, reason: 'faults' } : line.stopped ?? null }
 }
 /** A fault of the line whose item has left it (a rollback): the faults in a row count it; `stopNow` (a failed rollback) stops the line at once. */
-export function withLineFault(line, why, now, stopNow = false) {
+export function withLineFault(line, why, now, stopNow = false, reason = 'faults') {
   const faults = (line.faults ?? 0) + 1
-  return { ...line, faults, lastFault: why, stopped: stopNow || faults >= FAULTS_TO_STOP ? { why, at: now } : line.stopped ?? null }
+  return { ...line, faults, lastFault: why, stopped: stopNow || faults >= FAULTS_TO_STOP ? { why, at: now, reason: stopNow ? reason : 'faults' } : line.stopped ?? null }
 }
 /** A landed result or the change's own refusal: the faults in a row start again from none. */
 export const withSettled = line => ({ ...line, faults: 0, lastFault: null })
@@ -175,7 +176,7 @@ export function landingResult(item, landings, { now, runs = () => true, goneMs =
 
 /** Why the runner starts no landing now, or null when it may: the line stopped after its faults, Pause all, a CPU mode not full, a landing lock held. */
 export function startHold({ stopped = null, paused = false, level = 'full', lockBusy = null } = {}) {
-  if (stopped !== null && stopped !== undefined) return `the line is stopped after ${FAULTS_TO_STOP} faults in a row (${stopped.why}): work line-go lets it go on`
+  if (stopped !== null && stopped !== undefined) return `the line is stopped ${stopped.reason === 'rollback-failed' ? 'after a failed rollback' : `after ${FAULTS_TO_STOP} faults in a row`} (${stopped.why}): work line-go lets it go on`
   if (paused) return 'Pause all is on'
   if (level !== 'full') return `the CPU mode is ${level || 'unknown'}, not full`
   if (lockBusy !== null && lockBusy !== undefined && lockBusy !== false) return `a landing runs (${lockBusy})`
@@ -220,7 +221,9 @@ export const wentLiveWords = (at, after, waitedMs) => `${WENT_LIVE_WORDS} ${at} 
 /** The review's wait, written at the entry: "review running: waited 42 min on chat 1 (its review and go to land, since 14:40) before the go-live line". */
 export const reviewWaitWords = (wait, nowMs) => `review running: waited ${minutes(nowMs - wait.since)} min on ${wait.who} (${wait.what}, since ${wait.at.slice(11)}) before the go-live line`
 /** Main's note when the line stops after its faults. */
-export const stoppedWords = why => `The go-live line stopped after ${FAULTS_TO_STOP} faults in a row: ${why}. Nothing lands until you fix it and say work line-go.`
+export const stoppedWords = (why, reason = 'faults') => `The go-live line stopped${reason === 'rollback-failed' ? '' : ` after ${FAULTS_TO_STOP} faults in a row`}: ${why}. Nothing lands until you fix it and say work line-go.`
+/** The stop's words when a rollback failed (its own reason, never "after 3 faults"). */
+export const ROLLBACK_FAILED_WORDS = 'the rollback failed: main or a board may be broken'
 /** The builder's word when the line returns its step. */
 export const returnedWord = (id, why) => `${id} came back from the go-live line (${why}): it is first in the hand-out, to you when you are free; its branch is kept.`
 

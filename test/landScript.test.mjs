@@ -940,11 +940,11 @@ test('the gate runs without colour (NO_COLOR, no FORCE_COLOR) and a refusal name
   world.config({ gateBoard: `${world.gate('board-fail-files')} --priority=below-normal`, gateFile: `${world.gate('board-fail')} --priority=normal {file}` })
   const failed = await world.land('feat2')
   assert.equal(failed.status, 1)
-  assert.match(lines(failed.out).at(-1), /^refused: the gate failed on [0-9a-f]{7} \(full run at below normal priority\): the summary says fail 2; failing test files: test\/alpha\.test\.mjs, test\/beta\.test\.mjs; rerun alone at normal priority: test\/alpha\.test\.mjs failed again \(the summary says fail 2\); rerun alone at normal priority: test\/beta\.test\.mjs failed again \(the summary says fail 2\) \(see /)
+  assert.match(lines(failed.out).at(-1), /^refused: the gate failed on [0-9a-f]{7} \(full run at below normal priority\): the summary says fail 2; failing test files: test\/alpha\.test\.mjs, test\/beta\.test\.mjs; rerun alone at normal priority: test\/alpha\.test\.mjs failed again \(the summary says fail 2\) \(see /)
   const log = readFileSync(world.landings().at(-1).gateLog, 'utf8')
   assert.match(log, /===== rerun alone: test\/alpha\.test\.mjs =====/)
-  // P3 (chat 1's third check, 1): every failing file is rerun alone, also after one failed again.
-  assert.match(log, /===== rerun alone: test\/beta\.test\.mjs =====/)
+  // P3: the first file that fails its own tests again ends the reruns (own-gate is certain then).
+  assert.doesNotMatch(log, /rerun alone: test\/beta/, 'the first file that fails again on its tests ends the reruns')
   assert.deepEqual(readdirSync(world.tmp), [])
   assert.equal(world.worktrees(), 1)
 })

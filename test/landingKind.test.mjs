@@ -57,14 +57,15 @@ test('every refusal path of land.ps1 is in the table, with the stage that gives 
   assert.match(SCRIPT, /result = \$script:result; stage = \$script:stage; why = \$script:why/)
 })
 
-test('third check 1: land.ps1 runs EVERY failing file again alone before it refuses, own-gate when any alone run failed its tests', () => {
+test('third check 1: land.ps1 reruns the failing files alone while each that failed again was the PC\'s, and stops at the first own failure (own-gate)', () => {
   const from = SCRIPT.indexOf('      foreach ($file in $files) {')
   const to = SCRIPT.indexOf('\n      }\n', from)
   assert.ok(from > 0 && to > from)
   const loop = SCRIPT.slice(from, to)
-  assert.doesNotMatch(loop, /Refuse /, 'no refusal inside the loop: the next file is always rerun')
+  assert.doesNotMatch(loop, /Refuse /, 'no refusal inside the loop: a PC failure goes on to the next file')
+  assert.equal([...loop.matchAll(/\bbreak\b/g)].length, 1, 'the one break: after an own failure')
   assert.match(loop, /if \(\$null -eq \$alone\.json\) \{ \$againAlone \+= "the rerun alone \$aloneAt of \$file could not be read: \$\(\$alone\.err\)"; continue \}/)
-  assert.match(loop, /\$againAlone \+= "rerun alone \$\{aloneAt\}: \$file failed again \(\$\(\$alone\.json\.why\)\)"\n {10}if \(\$alone\.json\.cause -eq 'tests'\) \{ \$ownAlone = \$true \}/)
+  assert.match(loop, /\$againAlone \+= "rerun alone \$\{aloneAt\}: \$file failed again \(\$\(\$alone\.json\.why\)\)"\n {10}if \(\$alone\.json\.cause -eq 'tests'\) \{ \$ownAlone = \$true; break \}/)
   assert.match(SCRIPT.slice(from - 80, from), /\$againAlone = @\(\)\n {6}\$ownAlone = \$false\n$/)
   assert.match(SCRIPT.slice(to, to + 260), /if \(\$againAlone\.Count -gt 0\) \{ Refuse "the gate failed on \$\{failedOn\}: \$why; \$\(\$againAlone -join '; '\) \(see \$\(\$script:gateLog\)\)" \$\(if \(\$ownAlone\) \{ 'own-gate' \} else \{ 'pc-fault' \}\) \}/)
 })

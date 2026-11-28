@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { failingFiles, pidRuns } from './landing.mjs'
-import { itemFor, landingOf, landingResult, landingsOf, lineFileOf, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
+import { ROLLBACK_FAILED_WORDS, itemFor, landingOf, landingResult, landingsOf, lineFileOf, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
 export const LINE_EVERY_MS = 30_000
@@ -188,10 +188,20 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
   const rolledBack = async (item, result) => {
     const back = await giveBack(item, { why: result.why, gateLog: result.gateLog, failing: [], settles: false })
     const stopNow = result.stop === true
-    const line = await updateLine(file, kept => withLineFault(kept, result.why, now(), stopNow))
-    if (line.stopped !== null && line.stopped !== undefined) await apply({ action: 'line-stopped', why: stopNow ? `${result.why}: main or a board may be broken` : result.why })
-    else await apply({ action: 'line-stopped', why: result.why, text: `The go-live line rolled ${item.step} back (${result.why}); it went back to its builder. ${line.faults} fault(s) in a row now: the line stops at three.` })
-    return { ...back, did: line.stopped !== null && line.stopped !== undefined ? 'stopped' : back.did }
+    const why = stopNow ? ROLLBACK_FAILED_WORDS : result.why
+    // Counted and told once per landing: a give-back the store refused leaves the item for the next pass, marked with its start.
+    let counts = false
+    const line = await updateLine(file, kept => {
+      const still = itemFor(kept, item.step)
+      if (item.counted === item.startedAt || (still !== null && still.counted === item.startedAt)) return kept
+      counts = true
+      const next = withLineFault(kept, why, now(), stopNow, stopNow ? 'rollback-failed' : 'faults')
+      return still === null ? next : withChange(next, item.step, { counted: item.startedAt })
+    })
+    const isStopped = line.stopped !== null && line.stopped !== undefined
+    if (counts && isStopped) await apply({ action: 'line-stopped', why, text: stoppedWords(why, line.stopped.reason) })
+    else if (counts) await apply({ action: 'line-stopped', why, text: `The go-live line rolled ${item.step} back (${result.why}); it went back to its builder. ${line.faults} fault(s) in a row now: the line stops at three.` })
+    return { ...back, did: isStopped ? 'stopped' : back.did }
   }
   const landed = async (item, merged, at) => {
     const done = await apply({ action: 'line-landed', id: item.step, merged, at, result: item.result, whole: item.whole, inLineAt: item.at })

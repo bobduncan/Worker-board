@@ -273,7 +273,7 @@ function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMe
 }
 
 /** A runner over the store with fakes, and the landings file that its fake land.ps1 runs write to. */
-function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false, level = 'full', started, calls, onMerge, mainHolds, runs = () => true, stepState = null, fails, mainLog, sameTree }) {
+function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false, level = 'full', started, calls, onMerge, mainHolds, runs = () => true, stepState = null, fails, mainLog, sameTree, apply = null }) {
   const landings = join(data, 'landings.jsonl')
   return goliveRunner({
     dataDir: data, boardDir: 'C:/fake/board', git: fakeGit({ heads, conflicts, merged, calls, onMerge, mainHolds, fails, mainLog, sameTree }), tempRoot: data,
@@ -284,7 +284,7 @@ function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false
     },
     now: () => clock.now, paused: async () => paused, level: async () => level, lockBusy: () => null, runs,
     stepState: stepState ?? (async id => valueOf(await item(store.dir, id), 'State')),
-    apply: body => store.later(clock.now - NOW)(body),
+    apply: apply ?? (body => store.later(clock.now - NOW)(body)),
     readLog: async path => (path.endsWith('b2.log') ? 'not ok 1 - lamps\n  location: \'C:/b/test/lamps.test.mjs:12:3\'\n' : null),
     readLandings: async () => (await readFile(landings, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(one => ({ head: null, ...JSON.parse(one), at: Date.parse(JSON.parse(one).at) })),
   })
@@ -752,6 +752,12 @@ test('third check 3: a rollback returns the step without its failing files, coun
       assert.equal(line.stopped !== null, stops, result)
       const notes = await notesTo(store, 'main')
       assert.ok(notes.some(one => (stops ? /main or a board may be broken/ : new RegExp(`rolled ${ids[0]} back`)).test(one)), notes.join('\n'))
+      // Final fix 3: a failed rollback's stop says its own reason, never "after 3 faults".
+      if (stops) {
+        assert.ok(!notes.some(one => /after 3 faults/.test(one)), notes.join('\n'))
+        assert.equal(line.stopped.why, 'the rollback failed: main or a board may be broken')
+        assert.match((await runner.pass()).why, /the line is stopped after a failed rollback/)
+      }
     } finally {
       await done()
     }
@@ -775,6 +781,33 @@ test('third check 3: a rollback after a fault is the second fault in a row, neve
     await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(1), result: 'rolled-back', why: 'the canary did not come back' })
     assert.equal((await runner.pass()).did, 'returned')
     assert.equal((await readLine(lineFileOf(data))).faults, 2)
+  } finally {
+    await done()
+  }
+})
+
+test('final fix 2: a rollback whose give-back the store refuses is counted and told once per landing, not on every pass', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const [id] = await lined(store, remote, [...heads])
+    const clock = { now: NOW + 10 * 60_000 }
+    let refusals = 2
+    const apply = body => (body.action === 'line-returned' && refusals-- > 0 ? { ok: false, status: 500, why: 'the file could not be written' } : store.later(clock.now - NOW)(body))
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [], apply })
+    assert.equal((await runner.pass()).did, 'started')
+    clock.now += 60_000
+    await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(1), result: 'rolled-back', why: 'the canary did not come back' })
+    assert.equal((await runner.pass()).did, 'error')
+    clock.now += 30_000
+    assert.equal((await runner.pass()).did, 'error')
+    assert.equal((await readLine(lineFileOf(data))).faults, 1, 'one fault for the one landing')
+    assert.equal((await readLine(lineFileOf(data))).stopped, null)
+    clock.now += 30_000
+    assert.equal((await runner.pass()).did, 'returned')
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'refined')
+    assert.equal((await readLine(lineFileOf(data))).faults, 1)
+    assert.equal((await notesTo(store, 'main')).filter(one => one.includes(`rolled ${id} back`)).length, 1, 'Main told once')
   } finally {
     await done()
   }

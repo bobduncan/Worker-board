@@ -8251,8 +8251,10 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   run's output goes to `data/landings/<time>-<branch>.log`, which a refusal names, with the failing test files. **A run that
   fails under load** (2026-11-07: row-words was refused twice by live-board tests that pass alone, different sets each time; two
   gates at once give EBUSY on a board folder): each failing test file is run again ALONE, one at a time, once (`node --test <file>`
-  in the gate worktree, setting `gateFile`), its output appended to the log under `===== rerun alone: <file> =====`; the first that
-  fails again refuses ("rerun alone: <file> failed again (<why>)"); all passing counts as passed, with the log line "N test
+  in the gate worktree, setting `gateFile`), its output appended to the log under `===== rerun alone: <file> =====`. P3: the reruns go on
+  while every file that failed again failed for the PC (its verdict's `cause` pc: a timeout, a cancellation, a stall, no summary); the
+  first that fails its own tests (cause tests) ends them, and the refusal names every rerun that failed ("rerun alone: <file> failed again
+  (<why>)"), its stage own-gate, else pc-fault; all passing counts as passed, with the log line "N test
   file(s) failed under load, all passed alone". Never a second full run, and no rerun for a run that names no files (no summary,
   a crash). F68 (chat 1, 2026-11-25): the rerun alone goes through the queue first-class, so it never runs beside another heavy run
   (`node tools/one-at-a-time.mjs rerun -- node tools/test.mjs --priority=below-normal <file>`), and a refusal names each run's
@@ -9707,10 +9709,14 @@ branches; holds during the merge; restart; the hand-out; the page and the rules)
 
 The runner reads a landing only by the landings line's `kind` (src/landing.mjs `landingKind`, made by tools/landing.mjs log-line from the
 line's result and the `stage` land.ps1's `Refuse <why> <stage>` names; land.ps1 only passes the stage on): landed, slot-busy (the lock is
-another's), own-merge (main moved after the runner's merge: tried again at once), own-gate (a test file failed again alone, or the mod
-gate's tests failed: the gate verdict's `cause` "tests", never a stop, a stall, a cap, no summary or an exit code), rolled-back (also
-rollback-failed), pc-fault (every other refusal; a line without a kind). Only own-gate and rolled-back return the step ("rolled back:
-<why>", never merged with main again); test/landingKind.test.mjs holds the table of all 39 Refuse paths of land.ps1. A merge that no
+another's: tried again at once), own-merge (main moved after the runner's merge, or local main is ahead of origin: a fault), own-gate (a
+test file failed again alone, or the mod gate's tests failed: the gate verdict's `cause` "tests", never a stop, a stall, a cap, no
+summary, an exit code, or a run whose every failure is a timeout or a cancellation), rolled-back, rollback-failed, pc-fault (every
+other refusal; a line without a kind: a fault). own-gate returns the step; rolled-back returns it ("rolled back: <why>", never merged
+with main again, no failing files named) AND counts one fault toward the stop, once per landing, with a note to Main; rollback-failed
+returns it and stops the line at once ("the rollback failed: main or a board may be broken"). Main holding a landing revert of the
+branch that no newer revert undid is never merged: the step is returned to revert that revert. test/landingKind.test.mjs holds the table
+of all 38 Refuse paths of land.ps1 and the shape of its rerun loop (rerun while every failure was the PC's). A merge that no
 longer holds the item's head, or whose tree is main's (main reverted the change), is never pushed: the step is returned. A head origin/main
 already holds with no "Revert the landing of <branch> (" after it (land.ps1's own revert subject) is landed at once, before any merge or
 return. A stopped line is the Supervisor rule line-stopped until line-go and an amber note on top of the board; line-out also takes a

@@ -19,8 +19,9 @@
 #  2. The gate: `npm test` (and, when the branch touches mods/workers/, the app's `claude.exe plugin test .`) on the exact head in
 #     a temporary worktree with a junction to the main checkout's node_modules, with NO_COLOR=1; the run's own summary line must
 #     say fail 0. The output goes to data/landings/<time>-<branch>.log; a refusal names the failing test files. A full run that
-#     fails gets each failing test file run again alone, one at a time, once (the live-board tests flake under load); the first that
-#     fails again refuses, all passing counts as passed and the log says so. Never a second full run. The gate runs
+#     fails gets each failing test file run again alone, one at a time, once (the live-board tests flake under load), while every one that
+#     failed again did so for the PC; the first that fails its own tests ends the reruns and refuses (own-gate), a refusal after the last
+#     rerun is pc-fault; all passing counts as passed and the log says so. Never a second full run. The gate runs
 #     under the lock (F39: taken before it, beaten every minute while it runs).
 #  3. One landing at a time: data/landing.lock, taken BEFORE the gate (F39) with phase "gate", then "land" once main is about to
 #     move; refreshed every minute during the gate and at every phase after (a heartbeat). A lock whose land.ps1 is gone, or older
@@ -912,7 +913,8 @@ function Invoke-Gate {
     if ($null -eq $checked.json) { Refuse "the gate's result could not be read: $($checked.err) (see $($script:gateLog))" }
     if (-not $checked.json.ok) {
       # The live-board tests flake under load (two gates at once: EBUSY on a board folder, a board that is slow to stop). A run that
-      # names its failing files gets each of them run again ALONE, one at a time, once; the first that fails again refuses the landing.
+      # names its failing files gets each of them run again ALONE, one at a time, once. P3: the reruns go on while every one that failed
+      # again failed for the PC (cause pc: a timeout, a stall); the first that fails its own tests ends them (own-gate is then certain).
       # Never a second full run (chat 1's rule, 2026-11-07).
       $why = Get-GateWhy $checked
       # F68: which priority each run had, so a refusal says whether the file also failed alone at normal priority.
@@ -937,11 +939,11 @@ function Invoke-Gate {
         $aloneAt = Get-RunPriority $aloneLog
         $aloneSeen += $aloneAt
         Remove-Item -LiteralPath $aloneLog -ErrorAction SilentlyContinue
-        # P3: every failing file is run again alone; the refusal comes after the last (own-gate when any alone run failed its tests).
+        # P3: the refusal comes after the reruns: own-gate at the first alone run that failed its tests, else pc-fault after the last.
         if ($null -eq $alone.json) { $againAlone += "the rerun alone $aloneAt of $file could not be read: $($alone.err)"; continue }
         if (-not $alone.json.ok) {
           $againAlone += "rerun alone ${aloneAt}: $file failed again ($($alone.json.why))"
-          if ($alone.json.cause -eq 'tests') { $ownAlone = $true }
+          if ($alone.json.cause -eq 'tests') { $ownAlone = $true; break }
         }
       }
       if ($againAlone.Count -gt 0) { Refuse "the gate failed on ${failedOn}: $why; $($againAlone -join '; ') (see $($script:gateLog))" $(if ($ownAlone) { 'own-gate' } else { 'pc-fault' }) }
