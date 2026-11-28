@@ -1100,7 +1100,10 @@ just like now". The picture is `art-inbox/worker-board/b124/2026-10-14-b124-resu
   the task folders hold every login's routines, so a folder is no proof this login has one: an id a hand's why says was
   not found (`notFoundIds`) is kept in data/spawn-not-found.json with its SKILL.md's time and sent no more until that file
   changes (`usableTasks`); the read reaches the next worker's number above maxWorkers too; the mod's why groups the ids
-  not found under their shared start, so all four fit rule 8's 120 characters; a failure clears once a new id may be tried), so the mod's rename of a worker's own routine to its own title changes nothing and the board runs
+  not found under their shared start, so all four fit rule 8's 120 characters; a failure clears once a new id may be tried. Chat 1's re-review: the memory is kept per account (the board's at hand-out,
+  `rememberNotFound`), as each login has its own task list, and counts only the app's exact 'Scheduled task "<id>" not
+  found' for that id; the setup check reads the tasks through it, so its line names the routines the closed spawn's why
+  points to; above maxWorkers the why names the limit instead), so the mod's rename of a worker's own routine to its own title changes nothing and the board runs
   a worker's routine only when that worker has no chat; a PC without the per-worker routines goes on with the shared
   task. The setup check (`src/codeJobs.mjs`) reads the stored ids of both, counts a routine as a stored task, and
   while some slots have one and others not, says "needs routines for Worker 4, 5" on the "Start a new worker" row

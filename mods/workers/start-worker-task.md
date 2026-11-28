@@ -39,7 +39,8 @@ shared task only after them. B1586: the board sends only the ids it finds stored
 and the mod tries each and names every one in its why when none starts; when none is stored for the new worker the
 board closes the word at once, its why ("Worker 6 has no routine of its own yet: the setup check's line makes it") on
 the setup check's "Start a new worker" row. The task folders hold every login's routines, so an id a hand found missing
-on its login is remembered and not sent again until its file changes (made again on this login). The board runs a worker's own routine only when that worker has no chat. The new chat
+on its login (the app's own words 'Scheduled task "<id>" not found') is remembered for that account only and not
+sent again there until its file changes (made again on that login); the setup check counts it as missing too. The board runs a worker's own routine only when that worker has no chat. The new chat
 joins the list by itself and reports idle, and the board hands it a task. This needs the app to allow the chat's code
 `mcp__scheduled-tasks__update_scheduled_task` and `mcp__scheduled-tasks__run_scheduled_task` with no question (allow
 rules in the project's `.claude/settings.local.json`; the mod checks them with `$.tool.check`). Without them the word
