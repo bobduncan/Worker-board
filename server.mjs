@@ -3076,8 +3076,10 @@ async function main(args) {
       // The core review (finding 1): a chat whose transcript ends with its pause note for the limit is decided after a whole read.
       const first = keptDecideWhy(ask)
       const own = first !== 'kept' ? null : (last.chats ?? []).find(one => one.name === chat && !one.isLeftover)?.session ?? null
-      const tail = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own) ? await readTail(join(config.transcripts, `${own}.jsonl`)).catch(() => null) : null
-      const why = first !== 'kept' ? first : keptDecideWhy({ ...ask, paused: tail === null ? false : pausedInTail(parseTail(tail.text, tail.isCut)) })
+      // A tail that cannot be read is no "not paused": that decision reads anew (`tail unread`, with its why in board.log).
+      const tail = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own) ? await readTail(join(config.transcripts, `${own}.jsonl`)).catch(error => ({ unread: String(error?.message ?? error) })) : null
+      if (typeof tail?.unread === 'string') console.log(`Hand-over: ${chat}'s transcript tail could not be read (${tail.unread}); decided after a whole read.`)
+      const why = first !== 'kept' ? first : typeof tail?.unread === 'string' ? 'tail unread' : keptDecideWhy({ ...ask, paused: tail === null ? false : pausedInTail(parseTail(tail.text, tail.isCut)) })
       const decideBy = async how => {
         trace?.set({ decideWhy: how })
         if (how !== 'kept') readState.reset()
