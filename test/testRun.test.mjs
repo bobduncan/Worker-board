@@ -10,7 +10,8 @@ import os from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { failingFiles, gateVerdict } from '../src/landing.mjs'
-import { LOW, NORMAL, STALL_MS, TEST_TIMEOUT_MS, boardFolders, cliOf, halfTheCores, holdsBoard, insidePattern, openFiles, priorityWord, runTests, stallLines, stopInside } from '../tools/test.mjs'
+import { LOW, NORMAL, SLOW_NEW_S, STALL_MS, TEST_TIMEOUT_MS, boardFolders, cliOf, failedFiles, fileTimes, halfTheCores, holdsBoard, insidePattern, openFiles, priorityWord, runTests, stallLines, stopInside, timeLines } from '../tools/test.mjs'
+import openFilesReporter from '../tools/openFilesReporter.mjs'
 
 // Hotfix (2026-11-27): these tests judge runTests on its own, never inside the fence of the run around them. A gate inside the live
 // fence (S5) gives them HEAVY_RUN_PRIORITY, HEAVY_RUN_MASK and HEAVY_RUN_CORES, and runTests reads process.env by default: F68's
@@ -142,6 +143,36 @@ test('F39: the files still open, from the reporter\'s lines, and the lines a sta
   assert.equal(verdict.ok, false)
   assert.match(verdict.why, /^the test run stalled \(stalled: no test output for 15 minutes; files still open: test\/a\.test\.mjs/)
   assert.equal(verdict.files, undefined)
+})
+
+test('B1575: the reporter\'s fail lines name the files that failed before a stall; an open file is not named twice; a fail line opens or ends nothing', () => {
+  const lines = [
+    { at: 'start', file: 'C:/b/test/a.test.mjs', test: null }, { at: 'fail', file: 'C:/b/test/a.test.mjs' }, { at: 'end', file: 'C:/b/test/a.test.mjs', test: null },
+    { at: 'start', file: 'C:/b/test/b.test.mjs', test: null }, { at: 'fail', file: 'C:/b/test/b.test.mjs' }, { at: 'fail', file: 'C:/b/test/a.test.mjs' },
+    { at: 'start', file: 'C:/b/test/c.test.mjs', test: null }, { at: 'end', file: 'C:/b/test/c.test.mjs', test: null },
+  ].map(one => JSON.stringify(one)).join('\n')
+  const open = openFiles(lines)
+  assert.deepEqual(open, [{ file: 'C:/b/test/b.test.mjs', tests: [] }], 'a fail line keeps b open (mutant: read as an end)')
+  assert.deepEqual(failedFiles(lines), ['C:/b/test/a.test.mjs', 'C:/b/test/b.test.mjs'])
+  assert.deepEqual(stallLines(open, 15 * 60 * 1000, 'C:/b', failedFiles(lines)), [
+    'stalled: no test output for 15 minutes; files still open: test/b.test.mjs (at its top level)',
+    'failed before the stall: test/a.test.mjs',
+  ])
+  assert.equal(stallLines(open, 15 * 60 * 1000, 'C:/b', ['C:/b/test/b.test.mjs']).length, 1, 'only open files failed: no second line')
+  // land.ps1 still refuses the stall and names no file to rerun.
+  const verdict = gateVerdict(stallLines(open, 15 * 60 * 1000, 'C:/b', failedFiles(lines)).join('\n'), 'board', 1)
+  assert.deepEqual([verdict.ok, verdict.files], [false, undefined])
+})
+
+test('B1575, for real: a file that fails a test and ends, then a file that hangs at its top level: the stall names both apart', { timeout: 200_000 }, async t => {
+  const { folder, file: hangs } = hangFolder(t, 'hangs.test.mjs', "import { test } from 'node:test'\ntest('ok', () => {})\nsetInterval(() => {}, 1000)\nawait new Promise(() => {})\n")
+  const fails = join(folder, 'fails.test.mjs').replace(/\\/g, '/')
+  writeFileSync(fails, "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\ntest('breaks', () => assert.equal(1, 2))\n")
+  const { seen, stream } = sink()
+  const code = await runTests({ files: [fails, hangs], cores: 4, start: realStart(), setPriority: () => {}, timeoutMs: 60_000, stallMs: 8000, watchMs: 250, out: stream, err: stream, cwd: folder })
+  assert.equal(code, 1)
+  assert.match(seen.text, /^stalled: no test output for 8 seconds; files still open: hangs\.test\.mjs \(at its top level\)$/m)
+  assert.match(seen.text, /^failed before the stall: fails\.test\.mjs$/m)
 })
 
 test('F39, the real case: a test that hangs inside itself and leaves a timer (taskWindowPage, 2026-11-21) ends the run at the watchdog, naming its file', { timeout: 200_000 }, async t => {
@@ -328,4 +359,40 @@ test('F68, the real case: land.ps1\'s own rerun command, started from a normal p
   assert.match(said, /one-at-a-time: rerun runs now/, 'through the queue')
   assert.match(said, /^test run: priority below normal$/m)
   assert.equal(Number(readFileSync(seen, 'utf8')), os.constants.priority.PRIORITY_BELOW_NORMAL, 'the test file ran at below normal')
+})
+
+// P4 (keep the tests fast, the person's yes of 2026-11-26): each run lists every test file's seconds, and a go-live's light check names
+// the new or changed test files over 5 s (a report, not a gate).
+test('P4: the reporter gives a file\'s end its time; a test\'s end gets none', async () => {
+  const events = async function * () {
+    yield { type: 'test:dequeue', data: { file: 'C:/r/test/a.test.mjs', nesting: 0, name: 'a.test.mjs' } }
+    yield { type: 'test:complete', data: { file: 'C:/r/test/a.test.mjs', nesting: 1, name: 'a case', details: { duration_ms: 40 } } }
+    yield { type: 'test:complete', data: { file: 'C:/r/test/a.test.mjs', nesting: 0, name: 'a.test.mjs', details: { duration_ms: 1234.5 } } }
+  }
+  const lines = []
+  for await (const line of openFilesReporter(events())) lines.push(JSON.parse(line))
+  assert.deepEqual(lines, [
+    { at: 'start', file: 'C:/r/test/a.test.mjs', test: null },
+    { at: 'end', file: 'C:/r/test/a.test.mjs', test: 'a case' },
+    { at: 'end', file: 'C:/r/test/a.test.mjs', test: null, ms: 1234.5 },
+  ])
+})
+
+test('P4: every test file with its seconds, the longest first; on a go-live the branch\'s test files over 5 s are named, else "none"', () => {
+  const cwd = 'C:/r'
+  const text = [
+    { at: 'start', file: 'C:/r/test/a.test.mjs', test: null },
+    { at: 'end', file: 'C:/r/test/a.test.mjs', test: 'a case' },
+    { at: 'end', file: 'C:/r/test/a.test.mjs', test: null, ms: 6200 },
+    { at: 'end', file: String.raw`C:\r\test\work\b.test.mjs`, test: null, ms: 7400 },
+    { at: 'end', file: 'C:/r/test/c.test.mjs', test: null, ms: 300 },
+  ].map(one => JSON.stringify(one)).join('\n')
+  const times = fileTimes(text, cwd)
+  assert.deepEqual(times.map(one => [one.file, one.seconds]), [['test/work/b.test.mjs', 7.4], ['test/a.test.mjs', 6.2], ['test/c.test.mjs', 0.3]])
+  assert.deepEqual(timeLines(times), ['test files by time (seconds), 3 files:', '    7.4  test/work/b.test.mjs', '    6.2  test/a.test.mjs', '    0.3  test/c.test.mjs'])
+  // a go-live: the branch changed a (slow) and c (fast); b is slow but not the branch's
+  assert.equal(timeLines(times, [String.raw`test\a.test.mjs`, 'test/c.test.mjs', 'src/x.mjs']).at(-1), 'slow new or changed test files (over 5 s): test/a.test.mjs (6.2 s)')
+  assert.equal(timeLines(times, ['src/x.mjs']).at(-1), 'slow new or changed test files (over 5 s): none')
+  assert.equal(timeLines(times, null).length, 4, 'not a go-live: no such line')
+  assert.equal(SLOW_NEW_S, 5)
 })
