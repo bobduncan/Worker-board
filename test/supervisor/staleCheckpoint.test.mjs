@@ -320,7 +320,8 @@ test('B1601: a Waits on chat 1 within its 90 min is quiet; the quiet time counts
   // past the limit 130 min ago: a case, naming the wait
   const found = check(standing(90 + 130))
   assert.deepEqual(found.map(one => one.subject), ['B1577'])
-  assert.ok(found[0].evidence.endsWith(`; waited on chat 1 (its go to land) until ${clock(ago(130))}`), found[0].evidence)
+  // chat 1's review: a wait still standing past its limit reads as standing, with when its limit passed
+  assert.ok(found[0].evidence.endsWith(`; waits on chat 1 (its go to land) since ${clock(ago(220))}, past its limit at ${clock(ago(130))}`), found[0].evidence)
   assert.match(lineOfStep(healthSummary(standing(90 + 130), NOW), 'B1577'), /^- ! B1577/)
 })
 
@@ -338,7 +339,7 @@ test('B1601: a cleared wait counts from its clear, or from its limit when it ran
   assert.equal(late.length, 1)
   assert.ok(late[0].evidence.endsWith(`; waited on chat 1 (its go to land) until ${clock(ago(130))}`), late[0].evidence)
   // waited 340 min, cleared 60 min ago: its limit ended 310 min ago, so the clear gives no fresh 120 min
-  const long = check(view(by(ago(400), 60, { Since: stamp(ago(600)), Checkpoint: checkpoint('f17fecde', 'waiting on chat 1', ago(500)) })))
+  const long = check(view(by(ago(400), 60, { Since: stamp(ago(600)), Checkpoint: checkpoint('f17fecde', 'waiting on chat 1', ago(330)) })))
   assert.equal(long.length, 1)
   assert.match(long[0].evidence, new RegExp(`until ${clock(ago(310))}$`))
   assert.deepEqual(check(view(cleared(`server: landed 4ba4f404 by Lava Tactics - Worker 7 at ${clock(ago(100))}: no longer waits on chat 1 (its go to land, since ${stamp(ago(150))})`, 100))), [])
@@ -359,4 +360,20 @@ test('B1601: the supervisor hands the board\'s waitOnMinutes to the stale-checkp
   }).health()
   assert.match(await health({ waitOnMinutes: 30 }), /- ! B1577 in progress/)
   assert.match(await health({}), /- B1577 in progress/)
+})
+
+// Chat 1's review of b696f85a: a wait renewed again and again (unblocked and blocked anew, another chat, a new why) would restart its
+// 90 min each time. Capped like the test queue: past 3 x checkpointMinutes (6 h) of running time from the last checkpoint, a wait on a
+// chat excuses nothing, and the case names it.
+test('B1601 (review): a wait on a chat excuses at most 6 h after the last checkpoint, also a fresh one; under that it holds', () => {
+  const renewed = checkpointAgo => view(onChat({ Since: stamp(ago(600)), Checkpoint: checkpoint('f17fecde', 'waiting on chat 1', ago(checkpointAgo)), 'Waits on': waitsOn('chat 1', 'its go to land', ago(30)) }))
+  assert.deepEqual(check(renewed(350)), [])
+  const found = check(renewed(370))
+  assert.deepEqual(found.map(one => one.subject), ['B1577'])
+  assert.ok(found[0].evidence.endsWith(`; waits on chat 1 (its go to land) since ${clock(ago(30))} (a wait excuses at most 6 h after the last checkpoint)`), found[0].evidence)
+  // a renewed wait that ended (cleared 10 min ago) gives no fresh 120 min past the cap either
+  const cleared = checkpointAgo => view(items(item(Object.fromEntries(onChat({ Since: stamp(ago(600)), Checkpoint: checkpoint('f17fecde', 'waiting on chat 1', ago(checkpointAgo)) }).get('B1577').head),
+    { History: [`- ${stamp(ago(10))} Picker: no longer waits on chat 1 (its go to land, since ${stamp(ago(40))})`] })))
+  assert.deepEqual(check(cleared(350)), [])
+  assert.equal(check(cleared(370)).length, 1)
 })

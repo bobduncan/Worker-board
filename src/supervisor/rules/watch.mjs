@@ -1049,10 +1049,10 @@ export function checkpointLate(item, view) {
   const WAIT_CLEARED = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]{1,80}: (?:landed \S+ by .{1,80}? at \d\d:\d\d: )?no longer waits on (.+?)(?: \((.*), since (\d{4}-\d{2}-\d{2} \d{2}:\d{2})\)| at its take)?$/
 
   /**
-   * B1601 (X271): the step's wait on a chat (`Waits on`, waitsOn.mjs), as stale-checkpoint reads it: `{ standing: true }` while one stands
-   * within the limit (`waitOnMinutes` of the board's running time, as the person's Late counts it: the person's pauses and the board's
-   * off spells left out), else `{ standing: false, words, until }` for the newest wait that ended (`until` the limit's end or the clear,
-   * whichever came first), or null for none.
+   * B1601 (X271): the step's wait on a chat (`Waits on`, waitsOn.mjs), as stale-checkpoint reads it: `{ standing: true, words }` while
+   * one stands within the limit (`waitOnMinutes` of the board's running time, as the person's Late counts it: the person's pauses and the
+   * board's off spells left out), else `{ standing: false, words, until }`: one still standing past its limit (`until` the limit's end), or
+   * the newest that ended (`until` the limit's end or the clear, whichever came first); null for none. `words` for the evidence.
    */
   function chatWaitOf(item, view) {
     const limit = (Number.isInteger(view.settings.waitOnMinutes) && view.settings.waitOnMinutes >= 1 ? view.settings.waitOnMinutes : WAIT_ON_MINUTES) * MIN
@@ -1068,11 +1068,14 @@ export function checkpointLate(item, view) {
       }
       return high
     }
-    const words = (who, what) => `waited on ${who}${what ? ` (${what})` : ''}`
+    const named = (who, what) => `${who}${what ? ` (${what})` : ''}`
     const standing = waitsOnOf(item)
     if (standing !== null) {
-      if (running(standing.since) < limit) return { standing: true }
-      return { standing: false, words: words(standing.who, standing.what), until: limitEnd(standing.since) }
+      const words = `waits on ${named(standing.who, standing.what)} since ${clockOf(standing.since)}`
+      if (running(standing.since) < limit) return { standing: true, words }
+      // Chat 1's review: a wait that still stands past its limit reads as standing, not as ended.
+      const until = limitEnd(standing.since)
+      return { standing: false, words: `${words}, past its limit at ${clockOf(until)}`, until }
     }
     const cleared = (item.sections?.get('History') ?? []).map(line => WAIT_CLEARED.exec(line)).filter(Boolean).at(-1)
     if (cleared === undefined) return null
@@ -1080,17 +1083,23 @@ export function checkpointLate(item, view) {
     if (!Number.isFinite(at)) return null
     const since = sinceMs(cleared[4])
     const until = Number.isFinite(since) && since <= at && running(since) - running(at) >= limit ? limitEnd(since) : at
-    return { standing: false, words: words(cleared[2], cleared[3]), until }
+    return { standing: false, words: `waited on ${named(cleared[2], cleared[3])} until ${clockOf(until)}`, until }
   }
   const chatWait = chatWaitOf(item, view)
-  if (chatWait?.standing === true) return null
+  // Chat 1's review: capped like the queue (queueExcuseOf): a wait renewed again and again (unblocked and blocked anew, another chat, a
+  // new why) would restart its excuse each time; past QUEUE_EXCUSE_TIMES x checkpointMinutes of running time from the last checkpoint
+  // (or the stretch's start) a wait on a chat excuses nothing, neither its standing nor its end, so a chat that loops on waits is named.
+  const waitCap = QUEUE_EXCUSE_TIMES * view.settings.checkpointMinutes * MIN
+  const waitCapped = chatWait !== null && counted(written ?? began) > waitCap
+  if (chatWait?.standing === true && !waitCapped) return null
   // B1571: once its last blocker ended, the quiet time counts from then (its done or dropped Since while still named, or
   // the step's own "no longer blocked by B<n>" line: a done blocker leaves its Blocked by, B574), like the queue's seenAt.
   // B1601: so does a wait on a chat, from its end ("no longer waits on", or its limit), and the case names the wait it had.
   const block = blockEndedAt(item, view.items)
-  const waited = [block === null ? null : { words: `blocked by ${block.id}`, until: block.at }, chatWait]
+  const ended = [block === null ? null : { words: `blocked by ${block.id} until ${clockOf(block.at)}`, until: block.at }, waitCapped ? null : chatWait]
     .filter(one => one !== null && one.until > (written ?? began)).sort((a, b) => b.until - a.until)[0] ?? null
-  const from = Math.max(written ?? began, excused.seenAt ?? 0, waited?.until ?? 0)
+  const waited = waitCapped ? { words: `${chatWait.words} (a wait excuses at most ${lasting(waitCap)} after the last checkpoint)`, until: null } : ended
+  const from = Math.max(written ?? began, excused.seenAt ?? 0, ended?.until ?? 0)
   const quiet = counted(from)
   // B1175 (X196): `stopped` is the time its lane stood stopped since the checkpoint (the quiet time already leaves it out).
   const late = { step: view.now - began, since: written ?? began, checkpoint, quiet, stopped: standingStillMs(view, owner.name, afterPause(view, from)), queueSeen: excused.seenAt !== null && excused.seenAt > (written ?? began) ? excused.seenAt : null, waited }
@@ -1222,7 +1231,7 @@ function staleCheckpoint(view) {
       // start without one), so a close holds while that checkpoint stands (the old case, 2 h); a newer one gone quiet is a new case.
       rule: 'stale-checkpoint', key: `stale-checkpoint ${id}`, subject: id, text, since: late.since,
       evidence: `in progress since ${clockOf(sinceMs(valueOf(item, 'Since')))}; ${checkpoint === null ? 'no checkpoint in its record'
-        : `checkpoint ${checkpoint.commit ?? 'none'} · ${checkpoint.next} at ${Number.isFinite(checkpoint.at) ? clockOf(checkpoint.at) : 'a time not known'}`}; worked ${lasting(late.quiet)} since then, stopped ${lasting(late.stopped)} meanwhile${late.queueSeen === null ? '' : `; its test run left the test queue at ${clockOf(late.queueSeen)}`}${late.waited === null ? '' : `; ${late.waited.words} until ${clockOf(late.waited.until)}`}`,
+        : `checkpoint ${checkpoint.commit ?? 'none'} · ${checkpoint.next} at ${Number.isFinite(checkpoint.at) ? clockOf(checkpoint.at) : 'a time not known'}`}; worked ${lasting(late.quiet)} since then, stopped ${lasting(late.stopped)} meanwhile${late.queueSeen === null ? '' : `; its test run left the test queue at ${clockOf(late.queueSeen)}`}${late.waited === null ? '' : `; ${late.waited.words}`}`,
     })
   }
   return found
