@@ -14,7 +14,7 @@ import {
   readJson, recordRun, stateFiles, statusLines, touchRunner,
 } from '../src/bigSuite.mjs'
 import { BIG_SUITE_STALE_MS, NOT_RUN_STEP_AFTER, RETRY_MS, bigSuitePass, owedOf } from '../src/bigSuitePass.mjs'
-import { RERUNS_MAX, RERUN_LABEL, RUNS_NOW, STOPPED, bigSuiteSteps, playOnce, repoTestPath, runner, stalledFiles, verdictOf, waitsInRoom } from '../tools/big-suite.mjs'
+import { RERUNS_MAX, RERUN_LABEL, RUNS_NOW, STOPPED, bigSuiteSteps, playOnce, repoTestPath, runner, slotRun, stalledFiles, testedCommit, verdictOf, waitsInRoom } from '../tools/big-suite.mjs'
 import * as tool from '../tools/one-at-a-time.mjs'
 
 const HOUR = 60 * 60 * 1000
@@ -135,6 +135,9 @@ test('S9: a big run\'s verdict: stopped at the hold cap is "could not run", neve
   const stall = 'stalled: no test output for 15 minutes; files still open: test/b.test.mjs (waits), test\\c.test.mjs (x)'
   assert.deepEqual(stalledFiles(stall), ['test/b.test.mjs', 'test/c.test.mjs'])
   assert.deepEqual(verdictOf(`${stall}\n`, 1).failed, ['test/b.test.mjs', 'test/c.test.mjs'])
+  // B1575: the files that failed before the stall are named apart, never the open ones twice.
+  const before = verdictOf(`${stall}\nfailed before the stall: test/a.test.mjs, test/b.test.mjs\n`, 1)
+  assert.deepEqual([before.failed, before.stalled, before.before], [['test/b.test.mjs', 'test/c.test.mjs', 'test/a.test.mjs'], ['test/b.test.mjs', 'test/c.test.mjs'], ['test/a.test.mjs']])
   assert.equal(verdictOf('could not start\n', 127).outcome, 'could not run')
 })
 
@@ -143,8 +146,10 @@ const world = () => {
   const lock = join(dir, 'heavy.lock')
   return { dir, lock, files: stateFiles(lock) }
 }
-const GREEN = 'ℹ tests 1\nℹ fail 0\n'
-const red = (...files) => `✖ failing tests:\n${files.map(file => `test at ${file}:1:1`).join('\n')}\nℹ tests 9\nℹ fail ${files.length}\n`
+// B1573: a big run says the commit it tested once it has its slot (the fakes test main's head, c1abcdef0000).
+const TESTED = 'big suite: tests main at c1abcdef0000\n'
+const GREEN = `${TESTED}ℹ tests 1\nℹ fail 0\n`
+const red = (...files) => `${TESTED}✖ failing tests:\n${files.map(file => `test at ${file}:1:1`).join('\n')}\nℹ tests 9\nℹ fail ${files.length}\n`
 const fakeSteps = (calls, over = {}) => ({
   mainHead: () => 'c1abcdef0000',
   prepare: (folder, commit) => calls.push(`prepare ${commit}`),
@@ -210,6 +215,70 @@ test('S9, core review: each failing file runs again alone once; one that passes 
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// B1575, the real case: the big run of 2093e58 (2026-11-27, 15:42) stalled with landScript.test.mjs open at its top level after the
+// carry, F24b and sweep files had failed; it reran nothing, so those were hidden. Mutants: the stall kept out of the rerun (old
+// `!verdict.stalled`), the open file rerun too, a stall whose reruns all pass counted green, `stalled` dropped from the record.
+test('B1575: a stalled big run reruns alone the files that failed before the stall; the open ones stay red, not rerun, kept apart in the record', async () => {
+  const { dir, files } = world()
+  try {
+    ours(files)
+    const stall = (open, before) => `${TESTED}✖ a set of 5,200 files (247769.3128ms)\n\nstalled: no test output for 15 minutes; files still open: ${open}\n${before ? `failed before the stall: ${before}\n` : ''}`
+    const calls = []
+    const steps = fakeSteps(calls, {
+      run: async (folder, label, { only = [] } = {}) => {
+        calls.push(`run ${label}${only.length > 0 ? ` ${only.join(' ')}` : ''}`)
+        if (only.length === 0) return { code: 1, output: stall('test/landScript.test.mjs (at its top level)', 'test/carryGit.test.mjs, test\\cpuStartIdle.test.mjs, test/landScript.test.mjs') }
+        return only[0] === 'test/carryGit.test.mjs' ? { code: 0, output: GREEN } : { code: 1, output: red(only[0]) }
+      },
+    })
+    const run = await playOnce({ files, steps })
+    assert.deepEqual(calls, ['prepare c1abcdef0000', `run ${ORDINARY_LABEL}`, `run ${RERUN_LABEL} test/carryGit.test.mjs`, `run ${RERUN_LABEL} test/cpuStartIdle.test.mjs`, 'cleanUp'])
+    assert.deepEqual([run.outcome, run.failed, run.flaky, run.stalled], ['failed', ['test/landScript.test.mjs', 'test/cpuStartIdle.test.mjs'], ['test/carryGit.test.mjs'], ['test/landScript.test.mjs']])
+    assert.equal(run.before, undefined, 'the rerun list is no part of the record')
+    const last = readJson(files.results).last
+    assert.deepEqual([last.failed, last.stalled, last.flaky], [run.failed, ['test/landScript.test.mjs'], ['test/carryGit.test.mjs']])
+    assert.deepEqual(Object.keys(readJson(files.results).probation).sort(), ['test/cpuStartIdle.test.mjs', 'test/landScript.test.mjs'])
+    // Every file rerun passes: a stall is still red, with its open file.
+    const still = await playOnce({ files, steps: fakeSteps([], { run: async (folder, label, { only = [] } = {}) => (only.length === 0 ? { code: 1, output: stall('test/landScript.test.mjs (at its top level)', 'test/carryGit.test.mjs') } : { code: 0, output: GREEN }) }) })
+    assert.deepEqual([still.outcome, still.failed, still.flaky], ['failed', ['test/landScript.test.mjs'], ['test/carryGit.test.mjs']])
+    // A stall that named no open file and whose reruns pass is red too (with no file to put on probation).
+    const blind = await playOnce({ files, steps: fakeSteps([], { run: async (folder, label, { only = [] } = {}) => (only.length === 0 ? { code: 1, output: stall('none named', 'test/carryGit.test.mjs') } : { code: 0, output: GREEN }) }) })
+    assert.deepEqual([blind.outcome, blind.failed, blind.stalled], ['failed', [], []])
+    // A stall with nothing failed before it: no rerun at all.
+    const lone = []
+    const quiet = await playOnce({ files, steps: fakeSteps(lone, { run: async (folder, label, { only = [] } = {}) => { lone.push(only.join(' ')); return { code: 1, output: stall('test/landScript.test.mjs (at its top level)', null) } } }) })
+    assert.deepEqual([quiet.outcome, quiet.failed, lone], ['failed', ['test/landScript.test.mjs'], ['prepare c1abcdef0000', '', 'cleanUp']])
+    // Chat 1's review: a rerun that could not run (the hold cap) after a stall stays red; the stall is no "could not run" and its
+    // open file goes on probation (mutant: the throw kept for stalls).
+    writeFileSync(files.results, JSON.stringify({ last: { commit: 'c0', outcome: 'passed', at: iso(Date.now() - HOUR) }, lastGreen: 'c0' }))
+    const capped = await playOnce({ files, steps: fakeSteps([], { run: async (folder, label, { only = [] } = {}) => (only.length === 0 ? { code: 1, output: stall('test/landScript.test.mjs (at its top level)', 'test/carryGit.test.mjs') } : { code: STOPPED, output: '' }) }) })
+    assert.deepEqual([capped.outcome, capped.failed], ['failed', ['test/landScript.test.mjs', 'test/carryGit.test.mjs']])
+    const after = readJson(files.results)
+    assert.deepEqual([after.last.outcome, Object.keys(after.probation).sort()], ['failed', ['test/carryGit.test.mjs', 'test/landScript.test.mjs']])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('B1575: the fix step of a stalled run says per file whether it was rerun: left open (not rerun), or failed again alone', () => {
+  const both = fixStepOf({ run: { commit: 'c4abcdef', failed: ['test/landScript.test.mjs', 'test/a.test.mjs'], stalled: ['test/landScript.test.mjs'], at: 'T' }, lastGreen: null, goLives: [], log: 'L' }).text
+  assert.match(both[0], /failed on main at c4abcde, in a run that stalled: the files it left open were not rerun, the others failed again when run alone\./)
+  assert.ok(both.includes('Left open in a stalled run (not rerun): test/landScript.test.mjs.'), both.join('\n'))
+  assert.ok(both.includes('Failed again when run alone: test/a.test.mjs.'), both.join('\n'))
+  // The board files only the files no open step names (bigSuitePass): the stalled file alone.
+  const open = fixStepOf({ run: { commit: 'c4abcdef', failed: ['test/landScript.test.mjs'], stalled: ['test/landScript.test.mjs', 'test/b.test.mjs'], at: 'T' }, lastGreen: null, goLives: [], log: 'L' }).text
+  assert.match(open[0], /in a run that stalled: the files it left open were not rerun\./)
+  assert.ok(open.includes('Left open in a stalled run (not rerun): test/landScript.test.mjs.'))
+  assert.ok(!open.some(line => line.startsWith('Failed again when run alone')))
+  // A stall that named no open file says it stalled (chat 1's nit).
+  const blind = fixStepOf({ run: { commit: 'c4abcdef', failed: [], stalled: [], why: 'the test run stalled (stalled: no test output for 15 minutes; files still open: none named)', at: 'T' }, lastGreen: null, goLives: [], log: 'L' }).text
+  assert.match(blind[0], /in a run that stalled with no open file named \(see the log\)\./)
+  // No stall: the line as before.
+  const plain = fixStepOf({ run: { commit: 'c4abcdef', failed: ['test/a.test.mjs'], at: 'T' }, lastGreen: null, goLives: [], log: 'L' }).text
+  assert.match(plain[0], /failed on main at c4abcde, and each failing file failed again when run alone\./)
+  assert.ok(!plain.some(line => /stalled run/.test(line)))
 })
 
 test('S9: a runner whose file another took over keeps its hands off: at every phase it stops, records nothing, and removes its folder only when the new runner plays another commit', async () => {
@@ -683,4 +752,98 @@ test('S9, verifier: the server\'s pass is one at a time with a hung time above i
   assert.match(server, /const lookAtBigSuite = \(\) => loops\.single\('big-suite'/)
   assert.match(server, /\}, \{ staleMs: BIG_SUITE_STALE_MS \}\)\n\s*setInterval\(lookAtBigSuite, BIG_SUITE_LOOK_MS\)/)
   assert.ok(BIG_SUITE_STALE_MS > 10 * 60000)
+})
+
+test('B1573 (X264): a run queued at main A that gets its slot after main moved to B tests, records and reruns B; main unmoved records A; a run naming no commit could not run', async () => {
+  const { dir, files } = world()
+  const A = 'a1a1a1a1a1a1'
+  const B = 'b2b2b2b2b2b2'
+  try {
+    ours(files)
+    const calls = []
+    const moved = await playOnce({
+      files,
+      steps: fakeSteps(calls, {
+        mainHead: (() => { let n = 0; return () => (n++ === 0 ? A : B) })(),
+        prepare: (folder, commit) => calls.push(`prepare ${commit}`),
+        run: async (folder, label, { only = [], slot = false } = {}) => {
+          calls.push(`run ${only.length > 0 ? only.join(' ') : label}${slot ? ' in its slot' : ''}`)
+          if (only.length > 0) return { code: 1, output: `✖ failing tests:\ntest at ${only[0]}:1:1\nℹ tests 1\nℹ fail 1\n` }
+          return { code: 1, output: `big suite: tests main at ${B}\n✖ failing tests:\ntest at test/a.test.mjs:1:1\nℹ tests 9\nℹ fail 1\n` }
+        },
+      }),
+    })
+    assert.deepEqual(calls, [`prepare ${A}`, `run ${ORDINARY_LABEL} in its slot`, 'run test/a.test.mjs', 'cleanUp'], 'the folder is made at A; only the big run checks out in its slot, the rerun alone stays on what it tested')
+    assert.equal(moved.commit, B)
+    const results = readJson(files.results)
+    assert.equal(results.last.commit, B, 'the record names the commit tested, not the one queued')
+    assert.equal(results.redSince, B)
+    assert.equal(results.probation['test/a.test.mjs'].commit, B)
+    // a green run of B: lastGreen is B
+    const green = await playOnce({ files, steps: fakeSteps([], { mainHead: () => A, run: async () => ({ code: 0, output: `big suite: tests main at ${B}\nℹ tests 1\nℹ fail 0\n` }) }) })
+    assert.deepEqual([green.outcome, readJson(files.results).lastGreen], ['passed', B])
+    // main unmoved: A, as before
+    const same = await playOnce({ files, steps: fakeSteps([], { mainHead: () => A, run: async () => ({ code: 0, output: `big suite: tests main at ${A}\nℹ tests 1\nℹ fail 0\n` }) }) })
+    assert.equal(readJson(files.results).last.commit, A)
+    assert.equal(same.commit, A)
+    // a green summary with no line naming the commit: never a green of the queued commit
+    const blind = await playOnce({ files, steps: fakeSteps([], { mainHead: () => B, run: async () => ({ code: 0, output: 'ℹ tests 1\nℹ fail 0\n' }) }) })
+    assert.equal(blind.outcome, 'could not run')
+    assert.match(blind.why, /named no commit it tested/)
+    assert.equal(readJson(files.results).lastGreen, A, 'the last green stays the one before')
+    assert.equal(testedCommit('one-at-a-time: x runs now\nbig suite: tests main at 0123456789abcdef0123456789abcdef01234567\n'), '0123456789abcdef0123456789abcdef01234567')
+    assert.equal(testedCommit('no line'), null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('B1573, the real case (Windows): a worktree made at A runs in its slot at main\'s newest B, junction whole, and its clean-up removes the junction first', { skip: process.platform !== 'win32' && 'junctions are Windows\'', timeout: 60_000 }, async () => {
+  const { dir, lock } = world()
+  const repo = join(dir, 'repo')
+  try {
+    mkdirSync(join(repo, 'node_modules', 'happy-dom'), { recursive: true })
+    mkdirSync(join(repo, 'tools'), { recursive: true })
+    writeFileSync(join(repo, 'node_modules', 'happy-dom', 'marker.txt'), 'keep me')
+    writeFileSync(join(repo, '.gitignore'), 'node_modules\n')
+    writeFileSync(join(repo, 'tools', 'one-at-a-time.mjs'), readFileSync(HELPER, 'utf8'))
+    const testFile = version => `import { readFileSync } from 'node:fs'\nconsole.log('version ${version}')\nconsole.log('junction: ' + readFileSync('node_modules/happy-dom/marker.txt', 'utf8'))\nconsole.log('ℹ tests 1')\nconsole.log('ℹ fail 0')\n`
+    const git = (...args) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', windowsHide: true })
+    const commit = (version) => {
+      writeFileSync(join(repo, 'tools', 'test.mjs'), testFile(version))
+      git('add', '-A')
+      assert.equal(git('commit', '-q', '-m', version).status, 0)
+    }
+    assert.equal(git('init', '-q', '-b', 'main').status, 0)
+    commit('A')
+    const { NODE_TEST_CONTEXT: _context, HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, ...plain } = process.env
+    const steps = bigSuiteSteps(repo, { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50' })
+    const A = steps.mainHead()
+    const folder = join(dir, 'board-big-suite-slot')
+    steps.prepare(folder, A)
+    // main moves while the run waits for the PC
+    commit('B')
+    const B = steps.mainHead()
+    assert.notEqual(A, B)
+    const ran = await steps.run(folder, ORDINARY_LABEL, { upgrade: () => false, slot: true })
+    assert.equal(ran.code, 0, ran.output)
+    assert.equal(testedCommit(ran.output), B, ran.output)
+    assert.match(ran.output, /^version B$/m, 'the tests of B ran')
+    assert.match(ran.output, /^junction: keep me$/m, 'the junction still reaches the checkout\'s node_modules')
+    assert.equal(verdictOf(ran.output, ran.code, folder).outcome, 'passed')
+    assert.equal(spawnSync('git', ['rev-parse', 'HEAD'], { cwd: folder, encoding: 'utf8', windowsHide: true }).stdout.trim(), B)
+    // a rerun alone keeps B, also when main moved again meanwhile
+    commit('C')
+    const again = await steps.run(folder, RERUN_LABEL, { upgrade: () => false, only: ['test/x.test.mjs'] })
+    assert.match(again.output, /^version B$/m)
+    // main unreadable: no line, so the run could not run
+    const said = []
+    assert.equal(await slotRun(join(dir, 'no-repo'), folder, ['node', '-e', '0'], line => said.push(line)), 127)
+    assert.equal(testedCommit(said.join('\n')), null)
+    steps.cleanUp(folder)
+    assert.equal(existsSync(folder), false, 'the worktree is gone')
+    assert.equal(readFileSync(join(repo, 'node_modules', 'happy-dom', 'marker.txt'), 'utf8'), 'keep me', 'the target of the junction is whole')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
