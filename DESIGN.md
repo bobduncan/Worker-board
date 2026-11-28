@@ -9599,3 +9599,9 @@ order puts a settling ticket after every gate, but only copies that know the ord
 - Tests: test/oneAtATime.test.mjs replays the case with the real old copy (git show 6e18ab56): a settling yield run, the old copy
   that came after its give-way, and a gate ranked behind the old copy all go; with the ticket in the queue (the mutant) the old copy
   waits for good. The game's copy has the same room and test.
+- Next step (chat 1, the same evening; both queue faults of the day came from mixed copies): every caller runs the ONE copy of the queue
+  tool in the main checkout (the board's and the game's), never a worktree's own, so a worktree on an old main brings no old queue
+  rules. The way: tools/one-at-a-time.mjs becomes a shim that finds the main checkout (`git rev-parse --git-common-dir`, its working
+  tree) and runs that copy when it is not itself, falling back to its own when there is none; npm test, tools/test.mjs and the notes
+  keep calling it as they do. It reaches only worktrees that merge main after it lands, and a worktree's own tests of the tool keep
+  importing their own copy. Not in this change: it changes who decides every run on the PC, and wants its own review.
