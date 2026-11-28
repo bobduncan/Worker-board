@@ -61,7 +61,26 @@ test('S9: the board\'s own list: every slow file is a test file here, every glob
   assert.deepEqual(unmatched, [], 'a glob that matches nothing guards nothing')
   // the files over 60 s on a quiet PC (the quiet gates of 11-25; core review: the loaded one made ten fast files look slow)
   assert.equal(Object.keys(spec.files).length, 15)
-  assert.equal(Object.keys(spec.files)[0], 'test/landScript.test.mjs', 'longest first')
+  assert.equal(Object.keys(spec.files)[0], 'test/landScriptFull.test.mjs', 'longest first')
+})
+
+// B1595 (2026-11-28): the landing test in two tiers. Its core (test/landScript.test.mjs) is no slow file: every go-live runs it. Its
+// other real runs (test/landScriptFull.test.mjs) are: a change to the script, its fixtures or the made-up world runs them; a change
+// elsewhere leaves them to the big suite.
+test('B1595: the landing core runs in every go-live; the full landing file runs when the change touches the script, its fixtures or the world', () => {
+  const spec = readSlowFiles(ROOT)
+  const all = testFiles(ROOT)
+  assert.ok(all.includes('test/landScript.test.mjs') && all.includes('test/landScriptFull.test.mjs'))
+  assert.equal(spec.files['test/landScript.test.mjs'], undefined, 'the core is no slow file')
+  const full = 'test/landScriptFull.test.mjs'
+  for (const changed of [['tools/land.ps1'], ['fixtures/land/server.mjs'], ['test/landWorld.mjs'], ['test/runTree.mjs'], ['src/landing.mjs']]) {
+    const picked = lightFiles({ all, spec, changed })
+    assert.ok(picked.files.includes(full), `${changed} runs the full landing file`)
+    assert.ok(picked.files.includes('test/landScript.test.mjs'), `${changed} runs the core`)
+  }
+  const elsewhere = lightFiles({ all, spec, changed: ['src/state.mjs'] })
+  assert.ok(elsewhere.files.includes('test/landScript.test.mjs'), 'a change elsewhere still runs the core')
+  assert.ok(!elsewhere.files.includes(full) && elsewhere.left.includes(full), 'and leaves the full landing file to the big suite')
 })
 
 test('S9: without test/slow-files.json every test file runs, and the log says so', () => {
