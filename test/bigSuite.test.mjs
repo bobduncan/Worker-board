@@ -14,7 +14,7 @@ import {
   readJson, recordRun, stateFiles, statusLines, touchRunner,
 } from '../src/bigSuite.mjs'
 import { BIG_SUITE_STALE_MS, NOT_RUN_STEP_AFTER, RETRY_MS, bigSuitePass, owedOf } from '../src/bigSuitePass.mjs'
-import { RERUNS_MAX, RERUN_LABEL, RUNS_NOW, STOPPED, bigSuiteSteps, gaveWayOf, playOnce, repoTestPath, runner, runsNowOf, slotRun, stalledFiles, testedCommit, verdictOf, waitsInRoom } from '../tools/big-suite.mjs'
+import { RERUNS_MAX, RERUN_LABEL, RUNNER_CODE, RUNS_NOW, STOPPED, bigSuiteSteps, gaveWayOf, playOnce, repoTestPath, runner, runsNowOf, slotRun, stalledFiles, testedCommit, verdictOf, waitsInRoom } from '../tools/big-suite.mjs'
 import * as tool from '../tools/one-at-a-time.mjs'
 
 const HOUR = 60 * 60 * 1000
@@ -1023,5 +1023,94 @@ test('P4 with B1573 (chat 1, 2026-11-27), the real case (Windows): a big run in 
     assert.equal(readFileSync(join(repo, 'node_modules', 'happy-dom', 'marker.txt'), 'utf8'), 'keep me', 'the target of the junction is whole')
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+test('P4 follow-up (B1579, 2026-11-28): a runner whose queue code main changed ends while it waits: at the idle run\'s restart as ordinary (no second run), and when its run says it was ended waiting; it says so and its folder goes', async () => {
+  const { dir, files } = world()
+  try {
+    // The live case: queued at 12:43 on a commit before P4 went live (13:34); main changed the queue code before the 14:04 restart.
+    writeFileSync(files.results, JSON.stringify({ last: { at: iso(Date.now() - HOUR), commit: 'c0' }, lastStart: iso(Date.now() - HOUR) }))
+    ours(files)
+    let clock = Date.now()
+    let head = 'c1abcdef0000'
+    const calls = []
+    const moved = []
+    const restarted = await playOnce({
+      files, now: () => clock,
+      steps: fakeSteps(calls, {
+        mainHead: () => head,
+        codeMoved: (commit) => { moved.push(commit); return head !== commit },
+        run: async (folder, label, { upgrade }) => {
+          calls.push(`run ${label}`)
+          clock += 4 * HOUR
+          head = 'c2p4live000'
+          assert.equal(upgrade(), true)
+          return { code: null, output: '', upgraded: true }
+        },
+      }),
+    })
+    assert.equal(restarted, null, 'nothing ran')
+    assert.deepEqual(calls, ['prepare c1abcdef0000', `run ${IDLE_LABEL}`, 'cleanUp'], 'no restart as ordinary on the old code; the folder goes')
+    assert.ok(moved.every((one) => one === 'c1abcdef0000'), 'judged against the commit it queued on')
+    assert.match(readFileSync(files.log, 'utf8'), /^big suite: main changed the queue code since c1abcdef0: this runner ends while it waits; the board starts one on the new code$/m)
+    // Chat 1's review: no loop. The fresh runner the board starts next makes its folder at main's new head, so it queues with the new
+    // queue tool, is not ended for it, and runs (as ordinary at once: the ended runner recorded no start, so the run is overdue).
+    const fresh = []
+    clock = Date.now() + 4 * HOUR
+    const next = await playOnce({
+      files, now: () => clock,
+      steps: fakeSteps(fresh, {
+        mainHead: () => head,
+        codeMoved: (commit) => { moved.push(commit); return head !== commit },
+        run: async (folder, label, { stale }) => {
+          fresh.push(`run ${label} in ${folder.slice(-9)}`)
+          assert.equal(stale(), false, 'the fresh runner\'s own look finds its code current')
+          return { code: 0, output: GREEN }
+        },
+      }),
+    })
+    assert.deepEqual(fresh, ['prepare c2p4live000', `run ${ORDINARY_LABEL} in ${'c2p4live000'.slice(0, 9)}`, 'cleanUp'], 'the fresh runner queues on the new main and runs')
+    assert.equal(next.outcome, 'passed')
+    assert.equal(moved.at(-1), 'c2p4live000', 'judged against its own commit, the new main')
+    // A run that was ended waiting (its ticket still in the queue) ends the runner too, with no verdict recorded.
+    const before = readFileSync(files.results, 'utf8')
+    const calls2 = []
+    const waited = await playOnce({ files, steps: fakeSteps(calls2, { mainHead: () => 'c1abcdef0000', codeMoved: () => false, run: async (folder, label) => { calls2.push(`run ${label}`); return { code: null, output: '', stale: true } } }) })
+    assert.equal(waited, null)
+    assert.equal(readFileSync(files.results, 'utf8'), before, 'no record of a run that never ran')
+    assert.equal(calls2.length, 2, 'one queued run, no second')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('P4 follow-up, real git: codeMoved says yes only when main changed the queue or runner code since the commit (another file: no; a commit git does not know: no)', () => {
+  const { dir, lock } = world()
+  const repo = join(dir, 'repo')
+  try {
+    mkdirSync(join(repo, 'tools'), { recursive: true })
+    mkdirSync(join(repo, 'src'), { recursive: true })
+    for (const file of [...RUNNER_CODE, 'tools/other.mjs']) writeFileSync(join(repo, file), '// one\n')
+    const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true })
+    const commit = (message) => assert.equal(git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-am', message).status, 0)
+    assert.equal(git('init', '-q', '-b', 'main').status, 0)
+    git('add', '-A')
+    commit('one')
+    const steps = bigSuiteSteps(repo, { ...process.env, HEAVY_RUN_LOCK: lock })
+    const queued = steps.mainHead()
+    assert.equal(steps.codeMoved(queued), false, 'main is the commit')
+    writeFileSync(join(repo, 'tools', 'other.mjs'), '// two\n')
+    commit('another file')
+    assert.equal(steps.codeMoved(queued), false, 'a file the runner does not run')
+    for (const file of RUNNER_CODE) {
+      writeFileSync(join(repo, file), `// changed ${file}\n`)
+      commit(file)
+      assert.equal(steps.codeMoved(queued), true, file)
+      assert.equal(steps.codeMoved(steps.mainHead()), false)
+    }
+    assert.equal(steps.codeMoved('0123456789abcdef0123456789abcdef01234567'), false, 'a commit git does not know')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
