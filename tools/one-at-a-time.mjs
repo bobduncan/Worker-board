@@ -150,6 +150,14 @@ export function idleRoomOf(file) {
   return `${file}.idle`
 }
 /**
+ * Chat 1's deadlock of 2026-11-28 (18:33-18:55): where a run that gave way waits while it settles. Its ticket stood in the queue,
+ * named when it gave way; the new order put it after every gate, but a worker's old copy (before that order) ranked it by its moment,
+ * ahead of itself, and waited for it; it waited for the gate, and the gate for the old copy's run. Out of the queue, no copy counts it.
+ */
+export function settleRoomOf(file) {
+  return `${file}.settle`
+}
+/**
  * P4: the label prefix of a run that waits in the queue as an ordinary run but gives way to a gate. Its command must be safe to kill
  * and run again from the start (mutants in a scratch copy, or put back at their start; a whole test suite).
  */
@@ -513,7 +521,9 @@ function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay
   // P4: a run that gave way to a gate carries how often in a row and since when, for whoever reads the queue.
   const gave = gaveWay !== null && gaveWay.times > 0 ? { gaveWay: gaveWay.times, gaveWaySince: gaveWay.since } : {}
   const textOf = (beat) => JSON.stringify({ pid: process.pid, label, cwd, startedAt: new Date(at).toISOString(), ...(first ? { first: true } : {}), ...(idle ? { idle: true } : {}), ...gave, order: ORDER_MARK, beat })
-  let text = textOf(new Date(at).toISOString())
+  // P4 follow-up, chat 1's review: the first beat is now, also for a ticket that keeps an older place (HEAVY_RUN_CAME_AT): a beat as
+  // old as its gate read as stale, and a look before its next beat removed the ticket. startedAt stays when it came.
+  let text = textOf(new Date().toISOString())
   createLock(file, text)
   return {
     name,
@@ -553,18 +563,28 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
   mkdirSync(path.dirname(file), { recursive: true })
   const queue = `${file}.queue`
   mkdirSync(queue, { recursive: true })
-  // A test's seam (HEAVY_RUN_CAME_AT, ms): the moment its ticket says it came, to stand for a run that came long before (today's case).
+  // HEAVY_RUN_CAME_AT (ms): the moment its ticket says it came. A test's seam (a run that came long before), and land.ps1's (P4 follow-up,
+  // B1579, 2026-11-28): a landing's rerun and mod check keep the place of its gate. Never passed on to the command (see below).
   const came = timing.cameAt ?? Date.now()
   // P4: the words of a run that gave way three times or more in a row, in every waiting line.
   const gaveSaid = gaveWay === null ? '' : gaveWayWords(gaveWay.times, gaveWay.since)
   // P4, core review 3: a run that gave way and queues again never waits behind its own ticket of before (Windows may refuse a removal).
   dropOwnTickets(queue)
   dropOwnTickets(idleRoomOf(file))
+  dropOwnTickets(settleRoomOf(file))
   // P4 (nit of the core review): after a give-way, no slot until no gate was seen for the settle time (the gaps of a landing).
   const settles = gaveWay !== null && gaveWay.times > 0
   let gateSeenAt = Date.now()
   // S3: an idle run's ticket stays in the room; it is in the queue only for the one look at which it takes its slot.
-  const ticket = ticketIn(idle ? idleRoomOf(file) : queue, came, { label, cwd, first, idle, gaveWay })
+  // Chat 1's deadlock of 2026-11-28: a settling run's ticket waits in the settle room while it settles, and stands in the queue (same
+  // name, same moment) only once it may take a slot; back to the room when a gate comes first (moveTicket, at every look).
+  let ticketFolder = idle ? idleRoomOf(file) : settles ? settleRoomOf(file) : queue
+  let ticket = ticketIn(ticketFolder, came, { label, cwd, first, idle, gaveWay })
+  const moveTicket = (folder) => {
+    if (folder === ticketFolder || !ticket.leave()) return
+    ticket = ticketIn(folder, came, { label, cwd, first, idle, gaveWay })
+    ticketFolder = folder
+  }
   let placed = null
   const watched = new Map()
   const watchedTickets = new Map()
@@ -637,6 +657,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
       // P4: the settle time of a run that gave way: no slot while a gate is in the line, nor for GATE_SETTLE_MS after one was.
       if (settles && gateInLine(file, slots)) gateSeenAt = Date.now()
       const settling = settles && Date.now() - gateSeenAt < (timing.settle ?? GATE_SETTLE_MS)
+      if (settles && !idle) moveTicket(settling ? settleRoomOf(file) : queue)
       // Room is our slots less every run that holds one, ours or beyond (2026-11-11).
       const room = Math.min(free.length, slots - holders.length)
       const running = () => holders.map((one) => `${one.label} in ${one.cwd} (since ${clock(one.since ?? one.startedAt)})`).join('; ')
@@ -645,7 +666,8 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
         if (placed !== null && placed.leave()) placed = null
         // S3: only when no ticket waits in the queue (a gate, a check, an old copy's run) and this run is the oldest in the room; read
         // with the grace of ticketsSeen, so a ticket that only slept still counts. Our own leftover in the queue does not.
-        const others = ticketsSeen(queue, watchedTickets, timing.beat).filter((one) => one.pid !== process.pid)
+        // Chat 1's review of the settle room: a run that settles waits too, so an idle run that came later never goes before it.
+        const others = [...ticketsSeen(queue, watchedTickets, timing.beat), ...ticketsSeen(settleRoomOf(file), watchedTickets, timing.beat)].filter((one) => one.pid !== process.pid)
         // P4, core review 3: a leftover room ticket of this very run is never older than itself.
         const oldest = ticketsSeen(idleRoomOf(file), watchedTickets, timing.beat).filter((one) => one.pid !== process.pid || one.name === ticket.name)[0]
         if (!settling && placed === null && room > 0 && others.length === 0 && (oldest === undefined || oldest.name === ticket.name)) {
@@ -678,7 +700,10 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
         continue
       }
       // P4, core review 3: a leftover ticket of this very run never stands ahead of it.
-      const order = queueOf(queue).filter((one) => one.name === ticket.name || !one.name.endsWith(ownTicketEnd()))
+      // Chat 1's review of the settle room: the room's tickets are in this order too (they carry `settles`, so they go after every gate
+      // in the line and nothing cycles), so an ordinary run that came later never takes the slot before a run that settles. Old copies
+      // never read the room. queueOf drops a room ticket whose process is gone or whose beat is stale.
+      const order = [...queueOf(queue), ...queueOf(settleRoomOf(file))].filter((one) => one.name === ticket.name || !one.name.endsWith(ownTicketEnd()))
       // F14: a first-class run (a landing's gate) counts only the first-class tickets before it; an ordinary run counts every ticket
       // before it and every first-class one.
       const ahead = aheadOf(order, ticket.name, first)
@@ -914,8 +939,9 @@ export async function runOneAtATime({
       const ownerPid = env.HEAVY_RUN_HELD === '1' && env.HEAVY_RUN_PID ? env.HEAVY_RUN_PID : String(process.pid)
       const exited = new Promise((resolve) => {
         forceExit = () => resolve(signalExit(signalled))
-        // P4 (nit of the core review): nor HEAVY_RUN_YIELD or the caller's mark: the runs the command starts are its own.
-        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, ...plain } = env
+        // P4 (nit of the core review): nor HEAVY_RUN_YIELD or the caller's mark: the runs the command starts are its own. P4 follow-up: nor
+        // HEAVY_RUN_CAME_AT (a rerun's tests would queue their own runs at the gate's place, as the 11-27 fence leaked).
+        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, ...plain } = env
         // S5: the fence's priority; a run under another keeps the one it was born with (an idle fence is never lifted).
         const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : null
         child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
@@ -1010,7 +1036,82 @@ export async function runOneAtATime({
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/** The hand-off holder's label in the queue. */
+export const HAND_OFF_LABEL = 'landing (hand-off)'
+
+/**
+ * Chat 1's follow-up (the hand-off gap, 2026-11-28): a landing's first-class place in the queue while its gate's slot passes to its
+ * reruns. Between the end of the gate's run and the rerun's ticket (0.4-4 s) a waiting run took the free slot about one rerun in ten
+ * (13:28:05 a game check; 15:39:07 b1568-after3, which held it 7.5 minutes). land.ps1 starts this at its gate's "runs now", at the
+ * gate's launch + 1 ms (`at`): a first-class ticket right behind the reruns (which keep the gate's own moment) and before every ticket
+ * the gate was before. It never takes a slot. It beats its ticket, and leaves it (and resolves, with why) when the file `until` is
+ * there (land.ps1 writes it after the last rerun and in its finally), when the process `watch` ended, or on a signal.
+ * Chat 1's review (the net): also once the landing lock `lock` no longer names `watch` (gone, or another landing's: a PowerShell that
+ * died without its tree and whose pid came back would otherwise keep a fresh first-class ticket for good, and the next gate behind
+ * it), and at `maxMs` after it began. A lock that cannot be read for a moment (a beat being written) counts as still ours.
+ */
+/** Whether the landing lock `file` names `pid`: false when it is gone or names another; null when it cannot be read just now. */
+export function lockNames(file, pid) {
+  let text
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (error) {
+    return error?.code === 'ENOENT' ? false : null
+  }
+  try {
+    return Number(JSON.parse(text)?.pid) === pid
+  } catch {
+    return null
+  }
+}
+export function holdPlace({ at, watch = null, until = null, lock = null, maxMs = null, label = HAND_OFF_LABEL, cwd = process.cwd(), env = process.env, lookMs = 250, beatMs = BEAT_MS, runs = pidRuns, signals = process, say = (line) => process.stderr.write(`${line}\n`) }) {
+  const ticket = ticketIn(`${lockPath(env)}.queue`, at, { label, cwd, first: true })
+  say(`one-at-a-time: ${label} holds the landing's place in the queue (${ticket.name})`)
+  const began = Date.now()
+  return new Promise((resolve) => {
+    let beatAt = Date.now()
+    let ended = false
+    const end = async (why) => {
+      if (ended) return
+      ended = true
+      clearInterval(look)
+      for (const name of SIGNALS) signals.off?.(name, onSignal)
+      process.off('exit', onExit)
+      // Windows may refuse the removal while a reader holds the file: tried again for up to 5 s.
+      for (let tries = 0; tries < 50 && !ticket.leave(); tries += 1) await sleep(100)
+      say(`one-at-a-time: ${label} leaves the landing's place (${why})`)
+      resolve(why)
+    }
+    const onSignal = () => end('a signal')
+    const onExit = () => ticket.leave()
+    const look = setInterval(() => {
+      if (until !== null && existsSync(until)) return end('the landing let go')
+      if (watch !== null && !runs(watch)) return end('the landing ended')
+      if (lock !== null && watch !== null && lockNames(lock, watch) === false) return end('the landing lock is not its landing\'s')
+      if (maxMs !== null && Date.now() - began >= maxMs) return end(`its cap of ${Math.round(maxMs / 60_000)} min`)
+      if (Date.now() - beatAt >= beatMs) {
+        ticket.beat()
+        beatAt = Date.now()
+      }
+    }, lookMs)
+    for (const name of SIGNALS) signals.on?.(name, onSignal)
+    process.on('exit', onExit)
+  })
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === '--hold-place') {
+  // node tools/one-at-a-time.mjs --hold-place <ms> [--watch <pid>] [--until <file>] [--lock <landing lock>] [--max-ms <ms>]   (land.ps1's)
+  const argv = process.argv.slice(2)
+  const after = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined)
+  const at = Number(after('--hold-place'))
+  const watch = Number(after('--watch'))
+  if (!Number.isInteger(at) || at <= 0) {
+    process.stderr.write('Usage: node tools/one-at-a-time.mjs --hold-place <ms> [--watch <pid>] [--until <file>] [--lock <file>] [--max-ms <ms>]\n')
+    process.exit(2)
+  }
+  const maxMs = Number(after('--max-ms'))
+  holdPlace({ at, watch: Number.isInteger(watch) && watch > 0 ? watch : null, until: after('--until') ?? null, lock: after('--lock') || null, maxMs: Number.isFinite(maxMs) && maxMs > 0 ? maxMs : null }).then(() => process.exit(0))
+} else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [label, dashes, ...command] = process.argv.slice(2)
   if (!label || dashes !== '--' || command.length === 0) {
     process.stderr.write('Usage: node tools/one-at-a-time.mjs <label> -- <command and its arguments>\n')
