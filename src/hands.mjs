@@ -279,14 +279,76 @@ export const workerTaskIds = (folder, n) => {
 }
 
 /**
- * T12: the next new worker as a hand job needs it, `{ title, tasks }`: its title and the task ids the hand tries in order,
+ * T12: the next new worker as a hand job needs it, `{ title, tasks, why }`: its title and the task ids the hand tries in order,
  * the worker's own routine first (its title is already its name, so the rename is no change), the shared task only as the
  * fallback, so a PC without the per-worker routines goes on working.
+ * B1586 (X2, 2026-11-28 11:50: three spawns of Worker 6 failed "not found", routines stored for Workers 1-5 only): only the
+ * ids `stored` holds (the stored tasks' ids the setup check read, codeJobs.mjs `readCodeJobs`), never a blind guess; none
+ * stored: `tasks` empty and `why` says so, and the server closes the spawn word at once with it. Without `stored` (an array)
+ * every id, as before.
  */
-export function nextSpawn(names, prefix, folder) {
+export function nextSpawn(names, prefix, folder, stored = null) {
   const { title, n } = nextWorker(names, prefix)
-  return { title, tasks: [...workerTaskIds(folder, n), ...startTaskIds(folder)] }
+  const all = [...workerTaskIds(folder, n), ...startTaskIds(folder)]
+  const tasks = Array.isArray(stored) ? all.filter(id => stored.includes(id)) : all
+  const why = tasks.length > 0 ? null : `Worker ${n} has no routine of its own yet: the setup check's line makes it`
+  return { title, tasks, why }
 }
+
+/**
+ * B1586 (chat 1's review 1): the task ids of a failed spawn job (`tasks`, the ids it was sent) that the hand's why says the
+ * app did not find on its login: the mod's group "not found: <start>{a, b}" (0.37.1, `spawnWhy`) or the app's own words
+ * 'Scheduled task "<id>" not found' (an older mod names its last answer only). The task folders on disk hold every login's
+ * routines, so a folder there is no proof this login has it: the board remembers these ids (`usableTasks`).
+ */
+export function notFoundIds(why, tasks = []) {
+  const text = String(why ?? '')
+  const found = new Set()
+  for (const group of text.matchAll(/not found: ([a-z0-9-]*)\{([^}]*)\}/g)) {
+    for (const part of group[2].split(',')) found.add(`${group[1]}${part.trim()}`)
+  }
+  // Chat 1's re-review 1: an older mod's why counts only as the app's exact words for that id, never any "not found".
+  return tasks.filter(id => found.has(id) || text.includes(`Scheduled task "${id}" not found`))
+}
+
+/**
+ * B1586: the stored ids (`stored`, the setup check's read) a spawn may send: all but those a hand found missing on its login
+ * (`notFound`, id to the time of its SKILL.md then), until that file changes (`times`, id to its time now): a routine made
+ * again on this login is tried again.
+ */
+export const usableTasks = (stored = [], times = {}, notFound = {}) => stored.filter(id => !(id in notFound) || notFound[id] !== times[id])
+
+/**
+ * B1586 (chat 1's re-review 1): the memory with `missing` (ids a hand found missing) kept under the account `login` they were
+ * sent on, each with its file's time now (`times`; an id with no time is not kept): a new object, the other accounts untouched.
+ */
+export function rememberNotFound(all = {}, login, missing = [], times = {}) {
+  const own = { ...(all[login] ?? {}) }
+  for (const id of missing) if (Number.isFinite(times[id])) own[id] = times[id]
+  return { ...all, [login]: own }
+}
+
+/** B1586: the not-found memory read from its file's text, `{ <account>: { <id>: <time> } }`; anything else left out. */
+export function notFoundOf(text) {
+  let read
+  try {
+    read = JSON.parse(text ?? '')
+  } catch {
+    return {}
+  }
+  const all = {}
+  for (const [key, ids] of Object.entries(read !== null && typeof read === 'object' && !Array.isArray(read) ? read : {})) {
+    if (ids === null || typeof ids !== 'object' || Array.isArray(ids)) continue
+    all[key] = Object.fromEntries(Object.entries(ids).filter(([, at]) => Number.isFinite(at)))
+  }
+  return all
+}
+
+/** B1586 (chat 1's re-review 2): why a new worker above the board's limit has no routine: the setup check makes none for it. */
+export const aboveLimitWhy = (n, max) => `Worker ${n} is above the board's limit of ${Number.isInteger(max) ? max : 5} workers (maxWorkers) and has no routine; raise the limit, then the setup check's line makes it`
+
+/** B1586: a worker's spawn word (no routine of its own: the Product owner's names one) waiting for a hand. */
+export const isWaitingSpawn = message => message?.command === 'spawn' && message.state === 'waiting' && (message.routine ?? null) === null
 
 /**
  * The jobs for the chat `caller` (its name) out of the hand words it took (`taken`, the outbox's): `{ jobs, back }`.
@@ -311,7 +373,8 @@ export function handJobs({ caller, taken = [], lanes = [], now, spawn = null, us
       // The Product owner (2026-10-31): a spawn word that names a routine of its own (talkPartner.mjs `ownerStartWords`) runs
       // that routine, the owner's, not the next worker's.
       const own = routineOf(message)
-      const made = own ?? spawn
+      // B1586: a spawn with no stored task id to try is none (the server closed its word already, with its why).
+      const made = own ?? (spawn !== null && spawn.tasks.length > 0 ? spawn : null)
       if (made === null || spawning) back.push(message.id)
       else jobs.push({ id: message.id, chat: made.title, spawn: { title: made.title, tasks: [...made.tasks] } })
       spawning = true
