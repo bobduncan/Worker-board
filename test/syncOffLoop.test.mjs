@@ -16,7 +16,7 @@ import { slowCause } from '../src/callTrace.mjs'
 import { powershell, windowsProcesses } from '../src/cpu.mjs'
 import { gitRunner } from '../src/folders.mjs'
 import { heldBy, holderWords, rebuildMarks, withHolds } from '../src/rebuildMarks.mjs'
-import { MOST_FAILURES, spawnThread } from '../src/spawnThread.mjs'
+import { MOST_FAILURES, queueOf, spawnThread } from '../src/spawnThread.mjs'
 import { stallOf, stallWords } from '../src/stallWords.mjs'
 import { runRules, runRulesApart, syncRunner } from '../src/supervisor/loop.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
@@ -268,4 +268,38 @@ test('review lens 2: the rules of one run judge the outbox as it stood at the ru
   await runner.run()
   assert.deepEqual(states, ['waiting', 'waiting'])
   assert.equal(live[0].state, 'delivered', 'the store\'s own record changed meanwhile')
+})
+
+test('chat 1\'s review: the thread starts one child per turn, in order, so a batch never eats the first ones\' time limits', async () => {
+  const turns = []
+  const started = []
+  const jobs = queueOf(job => started.push(job), next => turns.push(next))
+  jobs.push('a')
+  jobs.push('b')
+  jobs.push('c')
+  assert.deepEqual(started, [], 'nothing starts in the turn that queued it')
+  assert.equal(turns.length, 1, 'one turn asked for, not one per job')
+  turns.shift()()
+  assert.deepEqual(started, ['a'])
+  turns.shift()()
+  assert.deepEqual(started, ['a', 'b'])
+  jobs.push('d')
+  assert.equal(turns.length, 1, 'a job queued while the queue turns asks for no second turn')
+  turns.shift()()
+  turns.shift()()
+  assert.deepEqual(started, ['a', 'b', 'c', 'd'])
+  turns.shift()()
+  assert.equal(turns.length, 0, 'an empty queue stops turning')
+  jobs.push('e')
+  assert.equal(turns.length, 1)
+  turns.shift()()
+  assert.deepEqual(started, ['a', 'b', 'c', 'd', 'e'])
+  // A real batch through the thread: every child answers its own words.
+  const thread = spawnThread()
+  try {
+    const answers = await Promise.all([1, 2, 3, 4, 5, 6].map(n => thread.run(process.execPath, ['-e', `process.stdout.write("${n}")`])))
+    assert.deepEqual(answers.map(one => one.stdout), ['1', '2', '3', '4', '5', '6'])
+  } finally {
+    await thread.close()
+  }
 })

@@ -347,15 +347,15 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     // B1302 (X211): the PC's test queue now, and the last time each folder was seen in it (kept in the memory, so a restart keeps it).
     const queue = await lookTestQueue(ports)
     memory.queueSeen = queueSeenAfter(memory.queueSeen, queue, now)
-    // The looks in the order the view always took them (the outbox before the git looks, the live facts after), the view then built
-    // in one timed block.
-    // Review lens 2: a copy of each word, as the outbox stood now: with a turn of the loop between rules, the outbox's own records
+    // The git and PowerShell looks first (seconds, in the children's thread), then what the rules judge against: chat 1's review, the
+    // outbox read just before the rules, so a word the reconciler sent during the looks is seen as sent and never sent twice.
+    const looks = { leftovers: await lookLeftovers(ports, items, now), browsers: await lookBrowsers(ports, browsers, now), bases: await lookBases(ports), branches: await lookBranches(ports) }
+    const mods = typeof ports.mods === 'function' ? await ports.mods() : null
+    const live = lookLive(ports)
+    const refused = ports.refused()
+    // Review lens 2: a copy of each word, as the outbox stands now: with a turn of the loop between rules, the outbox's own records
     // (changed in place by say, take and update) would let two rules of one run judge the same word in two states.
     const outbox = ports.outbox().map(one => (one !== null && typeof one === 'object' ? { ...one } : one))
-    const refused = ports.refused()
-    const looks = { leftovers: await lookLeftovers(ports, items, now), browsers: await lookBrowsers(ports, browsers, now), bases: await lookBases(ports), branches: await lookBranches(ports) }
-    const live = lookLive(ports)
-    const mods = typeof ports.mods === 'function' ? await ports.mods() : null
     const view = mark.sync('view', () => buildView({
       state, items, assets, testQueue: { runs: queue, seen: memory.queueSeen }, outbox, keep: ports.keep, refused, ...looks, live,
       repairs: memory.repairs, mods, settings: ports.settings ?? {}, now,

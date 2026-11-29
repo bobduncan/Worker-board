@@ -8,10 +8,12 @@
 // The fallback: when no thread can start, or it ended MOST_FAILURES times in a row, the children are made on the loop as before, and
 // each start's time on the loop is told to `block` (the rebuild marks), so a stall it makes still names its holder. A child the
 // thread held when it ended answers as one that failed (`error` names it): its caller reads it as git or PowerShell not answering.
-// One rule, one place (chat 1's condition): `runChild` is the board's one way to start git and PowerShell children (always
-// windowsHide: no console window pops up), wherever it runs: here in the children's thread (sync), and in-process as `runHere`
-// (folders.mjs `gitRunner()`, cpu.mjs `powershell` without a thread: the state thread's git reads, which already run off the loop
-// in the state thread, and the board's other git and PowerShell looks, as before).
+// One rule, one place (chat 1's condition): `runChild` is how folders.mjs `gitRunner` and cpu.mjs `powershell` start their children
+// (always windowsHide: no console window pops up), wherever it runs: here in the children's thread (sync), and in-process as `runHere`
+// (without a thread: the state thread's git reads, which already run off the loop in the state thread, and the board's other looks
+// through those two). Other git and PowerShell starters keep their own code (DESIGN.md, "The Supervisor's sync off the loop", lists
+// them). Chat 1's review: the thread starts one child per turn of its loop (`queueOf`), so a batch of 15 starts no longer eats the
+// first ones' time limits (measured: 14 of 16 reads answered within their limit, against 4 of 16 with all started at once).
 
 import { spawn } from 'node:child_process'
 import { setPriority } from 'node:os'
@@ -109,13 +111,42 @@ const jobOf = (file, args, { timeoutMs = 20_000, input = null, maxBuffer = MAX_B
 export const runHere = (file, args, options) => new Promise(resolve => { runChild(jobOf(file, args, options), TOOLS, resolve) })
 
 /** The thread's code: `runChild` as text, answering each job by its id. */
+/**
+ * Chat 1's review: the jobs one start per turn of a loop: `push(job)` queues one; `start(job)` runs it (a child's start blocks the
+ * loop it runs in), the next one after `later` (setImmediate), so the answers, kills and time limits of the children already started
+ * run between two starts, and each child's time limit counts from its own start. SELF-CONTAINED (the thread's code as text too).
+ */
+export function queueOf(start, later = setImmediate) {
+  const waiting = []
+  let turning = false
+  const next = () => {
+    const job = waiting.shift()
+    if (job === undefined) {
+      turning = false
+      return
+    }
+    start(job)
+    later(next)
+  }
+  return {
+    push(job) {
+      waiting.push(job)
+      if (turning) return
+      turning = true
+      later(next)
+    },
+  }
+}
+
 const SOURCE = `const { parentPort } = require('node:worker_threads')
 const { spawn } = require('node:child_process')
 const { setPriority } = require('node:os')
 const { performance } = require('node:perf_hooks')
 const runChild = ${runChild.toString()}
+const queueOf = ${queueOf.toString()}
 const tools = { spawn, setPriority, clock: () => performance.now() }
-parentPort.on('message', ({ id, job }) => { runChild(job, tools, answer => parentPort.postMessage({ id, answer })) })`
+const jobs = queueOf(({ id, job }) => { runChild(job, tools, answer => parentPort.postMessage({ id, answer })) })
+parentPort.on('message', message => jobs.push(message))`
 
 /**
  * The board's thread for children. `run(file, args, { timeoutMs, input, maxBuffer, priority })` answers `{ code, stdout, stderr,

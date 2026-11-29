@@ -8166,9 +8166,13 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   `powershell`) for the state thread's git reads (already off the loop in the state thread) and the board's other looks. Each stream's
   output is counted in bytes on its own (execFile's maxBuffer; PowerShell's answer is never cut, 256 MB); a child killed for its time or
   output answers at its exit or 2 s after the kill (a launcher's grandchild may hold its pipes); a pipe's EPIPE never throws.
-  Still starting on the loop: the CPU keeper's listing every refresh, and sync's rare repairs (a leftover's clean-up through
-  worktrees.mjs `gitWrite`, a leaked browser's close through browsers.mjs); carry/git.mjs, holders.mjs and keeperStart.mjs keep their
-  own starters.
+  The thread starts one child per turn of its loop (`queueOf`, chat 1's review: a batch of 16 git reads answered 14 within their 5 s
+  limit, against 4 when all started at once), and sync reads the outbox just before its rules, after the looks. Still starting on
+  the loop: the CPU keeper's listing every refresh (through `powershell`, in-process). Git and PowerShell starters with code of their
+  own (not through `runChild`): server.mjs `gitOf` (the board's own git), src/codex.mjs (its PowerShell look-up), src/work/worktrees.mjs
+  `gitWrite` (a leftover's clean-up, a sync repair), src/supervisor/browsers.mjs (a leaked browser's close, a sync repair),
+  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat), src/carry/git.mjs (the carry's git),
+  src/providers/elevenlabs-key.mjs (reg).
 - **One rule per turn** (src/supervisor/loop.mjs `runRulesApart`): the repair and watch rules run one per turn of the loop (`setImmediate`
   between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
 - **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory
