@@ -207,3 +207,30 @@ test('N2/N1 wiring: the limiter stamps each listing with the time before the cal
   const server = await readFile(join(HERE, '..', 'server.mjs'), 'utf8')
   assert.match(server, /listFor: \(\) => awayKeepers\?\.wantsListing\(\) \?\? false/)
 })
+
+test('N2: each listing the limiter hands on carries the time taken before the call', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'away3-'))
+  try {
+    const clock = { now: T0 }
+    const seen = []
+    const limiter = cpuLimiter({
+      file: join(dir, 'cpu.json'), platform: 'win32', cores: 8, sessions: async () => [], now: () => clock.now, awayHere: true,
+      processes: { list: async () => { clock.now += 700; return [] }, set: async changes => changes.map(one => one.pid) },
+      onList: listing => seen.push(listing),
+    })
+    await limiter.away({ on: true }, 'x')
+    assert.equal(seen[0].takenAt, T0)
+    assert.ok(seen[0].at > seen[0].takenAt)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('N4: with no scripts the "no keepers" note shows only while Away is on', async () => {
+  const made = keepers({ dir: 'K:\keep', now: () => T0, exists: () => false, run: async () => '' })
+  assert.equal(made.note(), null)
+  await made.sync(AWAY, { list: [] })
+  assert.equal(made.note(), 'No keepers here: the PC may sleep.')
+  await made.sync(null, null)
+  assert.equal(made.note(), null)
+})
