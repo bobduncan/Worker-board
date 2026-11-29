@@ -151,6 +151,14 @@ export function idleRoomOf(file) {
   return `${file}.idle`
 }
 /**
+ * Chat 1's deadlock of 2026-11-28 (18:33-18:55): where a run that gave way waits while it settles. Its ticket stood in the queue,
+ * named when it gave way; the new order put it after every gate, but a worker's old copy (before that order) ranked it by its moment,
+ * ahead of itself, and waited for it; it waited for the gate, and the gate for the old copy's run. Out of the queue, no copy counts it.
+ */
+export function settleRoomOf(file) {
+  return `${file}.settle`
+}
+/**
  * P4: the label prefix of a run that waits in the queue as an ordinary run but gives way to a gate. Its command must be safe to kill
  * and run again from the start (mutants in a scratch copy, or put back at their start; a whole test suite).
  */
@@ -564,11 +572,20 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
   // P4, core review 3: a run that gave way and queues again never waits behind its own ticket of before (Windows may refuse a removal).
   dropOwnTickets(queue)
   dropOwnTickets(idleRoomOf(file))
+  dropOwnTickets(settleRoomOf(file))
   // P4 (nit of the core review): after a give-way, no slot until no gate was seen for the settle time (the gaps of a landing).
   const settles = gaveWay !== null && gaveWay.times > 0
   let gateSeenAt = Date.now()
   // S3: an idle run's ticket stays in the room; it is in the queue only for the one look at which it takes its slot.
-  const ticket = ticketIn(idle ? idleRoomOf(file) : queue, came, { label, cwd, first, idle, gaveWay })
+  // Chat 1's deadlock of 2026-11-28: a settling run's ticket waits in the settle room while it settles, and stands in the queue (same
+  // name, same moment) only once it may take a slot; back to the room when a gate comes first (moveTicket, at every look).
+  let ticketFolder = idle ? idleRoomOf(file) : settles ? settleRoomOf(file) : queue
+  let ticket = ticketIn(ticketFolder, came, { label, cwd, first, idle, gaveWay })
+  const moveTicket = (folder) => {
+    if (folder === ticketFolder || !ticket.leave()) return
+    ticket = ticketIn(folder, came, { label, cwd, first, idle, gaveWay })
+    ticketFolder = folder
+  }
   let placed = null
   const watched = new Map()
   const watchedTickets = new Map()
@@ -641,6 +658,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
       // P4: the settle time of a run that gave way: no slot while a gate is in the line, nor for GATE_SETTLE_MS after one was.
       if (settles && gateInLine(file, slots)) gateSeenAt = Date.now()
       const settling = settles && Date.now() - gateSeenAt < (timing.settle ?? GATE_SETTLE_MS)
+      if (settles && !idle) moveTicket(settling ? settleRoomOf(file) : queue)
       // Room is our slots less every run that holds one, ours or beyond (2026-11-11).
       const room = Math.min(free.length, slots - holders.length)
       const running = () => holders.map((one) => `${one.label} in ${one.cwd} (since ${clock(one.since ?? one.startedAt)})`).join('; ')
@@ -649,7 +667,8 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
         if (placed !== null && placed.leave()) placed = null
         // S3: only when no ticket waits in the queue (a gate, a check, an old copy's run) and this run is the oldest in the room; read
         // with the grace of ticketsSeen, so a ticket that only slept still counts. Our own leftover in the queue does not.
-        const others = ticketsSeen(queue, watchedTickets, timing.beat).filter((one) => one.pid !== process.pid)
+        // Chat 1's review of the settle room: a run that settles waits too, so an idle run that came later never goes before it.
+        const others = [...ticketsSeen(queue, watchedTickets, timing.beat), ...ticketsSeen(settleRoomOf(file), watchedTickets, timing.beat)].filter((one) => one.pid !== process.pid)
         // P4, core review 3: a leftover room ticket of this very run is never older than itself.
         const oldest = ticketsSeen(idleRoomOf(file), watchedTickets, timing.beat).filter((one) => one.pid !== process.pid || one.name === ticket.name)[0]
         if (!settling && placed === null && room > 0 && others.length === 0 && (oldest === undefined || oldest.name === ticket.name)) {
@@ -682,7 +701,10 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
         continue
       }
       // P4, core review 3: a leftover ticket of this very run never stands ahead of it.
-      const order = queueOf(queue).filter((one) => one.name === ticket.name || !one.name.endsWith(ownTicketEnd()))
+      // Chat 1's review of the settle room: the room's tickets are in this order too (they carry `settles`, so they go after every gate
+      // in the line and nothing cycles), so an ordinary run that came later never takes the slot before a run that settles. Old copies
+      // never read the room. queueOf drops a room ticket whose process is gone or whose beat is stale.
+      const order = [...queueOf(queue), ...queueOf(settleRoomOf(file))].filter((one) => one.name === ticket.name || !one.name.endsWith(ownTicketEnd()))
       // F14: a first-class run (a landing's gate) counts only the first-class tickets before it; an ordinary run counts every ticket
       // before it and every first-class one.
       const ahead = aheadOf(order, ticket.name, first)

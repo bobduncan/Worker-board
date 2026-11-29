@@ -73,10 +73,20 @@ function collectTestQueue({ tool, env, now, runs, read, list }) {
   // S3: the runs that wait for an idle PC (the tool's idle room), after every ticket, oldest first: `idle` marks them, and `since` is
   // when they came, so the board can say "waiting for an idle PC since 14:02". One that holds a slot or stands in the queue for its
   // one look is counted there.
+  // Chat 1's deadlock of 2026-11-28: a run that gave way and settles waits in the tool's settle room, never in the queue (no copy of the
+  // queue code counts it there); after the queue, with how often it gave way.
+  let settled = 0
+  if (typeof tool.settleRoomOf === 'function') {
+    const settling = ticketsOf(tool.settleRoomOf(file)).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
+    settling.forEach(({ info }, index) => {
+      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', settles: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + index, ...gaveWayOf(info) })
+    })
+    settled = settling.length
+  }
   if (typeof tool.idleRoomOf === 'function') {
     const idle = ticketsOf(tool.idleRoomOf(file)).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
     idle.forEach(({ info }, index) => {
-      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', idle: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + index, ...gaveWayOf(info) })
+      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', idle: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + settled + index, ...gaveWayOf(info) })
     })
   }
   return found
