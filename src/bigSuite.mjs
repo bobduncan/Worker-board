@@ -115,7 +115,7 @@ export function recordRun(results, run) {
   if (run.outcome === 'failed') {
     for (const [file, held] of Object.entries(probation)) probation[file] = { ...held, greens: 0 }
     // Chat 1's core review (2026-11-29): with the cases it failed alone (src/landing.mjs redOnMainExcuse reads them in a go-live).
-    for (const file of entry.failed) probation[file] = { since: run.at, commit: run.commit, greens: 0, cases: entry.cases[String(file).replace(/\\/g, '/')] ?? [] }
+    for (const file of entry.failed) probation[file] = { since: run.at, commit: run.commit, greens: 0, cases: entry.cases[String(file).replace(/\\/g, '/')] ?? null }
   } else {
     for (const [file, held] of Object.entries(probation)) {
       const greens = (held.greens ?? 0) + 1

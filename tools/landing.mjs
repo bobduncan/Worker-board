@@ -13,14 +13,16 @@
 // or nothing at all (PowerShell's pipeline of nothing).
 
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { readJson, stateFiles } from '../src/bigSuite.mjs'
-import { lockPath } from './one-at-a-time.mjs'
 import { STALE_LOCK_MS, asciiJson, pidRuns, gateVerdict, inspectorDecision, landingLine, redOnMainExcuse, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
 
 const MIN = 60_000
+
+/** The big suite's results beside the PC's test lock (tools/one-at-a-time.mjs lockPath, src/bigSuite.mjs stateFiles). */
+export const bigSuiteRecord = (env = process.env) => `${env.HEAVY_RUN_LOCK || join(tmpdir(), 'one-heavy-run.lock')}.board-big-suite.json`
 
 /** The `--name value` pairs of the arguments. */
 function options(args) {
@@ -68,7 +70,15 @@ export function command(name, args) {
   }
   if (name === 'red-on-main') {
     // The big suite's results lie beside the PC's test lock (HEAVY_RUN_LOCK, or the temp folder's), as every gate reads them.
-    const record = readJson(stateFiles(lockPath()).results)
+    // Node's own modules only (land.ps1 copies this file and src/landing.mjs aside and runs them from there): the record's path is
+    // built here as tools/one-at-a-time.mjs lockPath and src/bigSuite.mjs stateFiles build it (test/landProbation.test.mjs holds
+    // the two to the same path).
+    let record = {}
+    try {
+      record = JSON.parse(readFileSync(bigSuiteRecord(), 'utf8'))
+    } catch {
+      record = {}
+    }
     say(redOnMainExcuse({ gateLog: readText(need(given, 'gate-log')), file: need(given, 'of'), aloneOutput: readText(need(given, 'alone-log')), record }))
     return 0
   }

@@ -1131,8 +1131,8 @@ test('chat 1\'s core review (2026-11-29): a red big run records the cases each f
     })
     assert.equal(run.outcome, 'failed')
     const results = readJson(files.results)
-    assert.deepEqual(results.last.cases, { 'test/wakeCarryBoard.test.mjs': ["chat 1's re-check 1: past the grace"] })
-    assert.deepEqual(results.probation['test/wakeCarryBoard.test.mjs'].cases, ["chat 1's re-check 1: past the grace"])
+    assert.deepEqual(results.last.cases, { 'test/wakeCarryBoard.test.mjs': { names: ["chat 1's re-check 1: past the grace"], tests: 3 } })
+    assert.deepEqual(results.probation['test/wakeCarryBoard.test.mjs'].cases, { names: ["chat 1's re-check 1: past the grace"], tests: 3 })
     assert.equal(results.probation['test/flaky.test.mjs'], undefined, 'a file that passed alone is no red')
   } finally {
     rmSync(dir, { recursive: true, force: true })

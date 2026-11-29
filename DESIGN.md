@@ -9673,7 +9673,11 @@ the gate counts as passed, only when both hold:
   by name, never by line) are a non-empty subset of the cases the big suite recorded red for it: tools/big-suite.mjs records each
   file's cases from its rerun alone, on the run's record (`last.cases`) and on its probation entry (`cases`).
 
-A rerun that names no case (a stall, the cap, the queue's bound) and a new break in the same file stay refused. src/landing.mjs
+Chat 1's re-check: names are compared with their counts (startupCheck.test.mjs has twin names in two describes), a "case"
+named as its own file (a load failure, a crash) is none, and the record keeps the alone run's test count with its names
+(`{ names, tests }`): a go-live's alone run that ran fewer tests (a crash after the recorded case) is refused. tools/landing.mjs
+stays on node's own modules (land.ps1 copies it and src/landing.mjs aside): it builds the record's path itself (`bigSuiteRecord`), and a
+test holds it to src/bigSuite.mjs stateFiles(lockPath()) and runs the copied-aside pair. A rerun that names no case (a stall, the cap, the queue's bound) and a new break in the same file stay refused. src/landing.mjs
 redOnMainExcuse decides; `node tools/landing.mjs red-on-main --gate-log <log> --alone-log <log> --of <file>` answers land.ps1
 (Get-RedOnMainExcuse, in the rerun loop, while the alone log is there). Until the next red big run records cases, nothing is excused.
 Tests: test/landProbation.test.mjs (B1582's rerun alone, the case rules, the CLI, the loop's wiring, land.ps1's own function in
