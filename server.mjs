@@ -45,7 +45,7 @@ import { askCardOf } from './src/work/lists.mjs'
 import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild } from './src/lag.mjs'
-import { keepAwakeDirOf, keepers } from './src/away.mjs'
+import { keepAwakeDirOf, keepers, ownedFile } from './src/away.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
@@ -2925,7 +2925,7 @@ async function main(args) {
   const lagProbe = heavyMode === null ? null : probeChild()
   let lag = null
   // The Away switch's keepers (the person's keeper pair): the mode-writer board only; they start through the hidden PowerShell helper.
-  const awayKeepers = heavyMode === null ? null : keepers({ dir: keepAwakeDirOf(config), run: script => powershell(script, '', 30_000) })
+  const awayKeepers = heavyMode === null ? null : keepers({ dir: keepAwakeDirOf(config), run: script => powershell(script, '', 30_000), owned: ownedFile(join(HERE, 'data', 'away-keepers.json')) })
   const cpu = isDemo || historyFrom !== undefined || config.project === '' ? null : cpuLimiter({
     file: join(HERE, 'data', 'cpu.json'),
     fallback: isShowOnly ? 'full' : config.cpuLimit,
@@ -2942,6 +2942,7 @@ async function main(args) {
     },
     note: () => coreMapNote,
     awayNote: () => awayKeepers?.note() ?? null,
+    awayHere: awayKeepers !== null,
     fence: () => workMask,
     project: config.project,
     onList: listing => {
@@ -3801,7 +3802,7 @@ async function main(args) {
       return setupAction(setupFile, body, { config, checks: providerChecks, now: clock() })
     }),
     ...retroActions(),
-    cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, or it shows the history of another board.' } : body?.away !== undefined ? cpu.away({ on: body.away, until: body.until, weekStopAt: body.weekStopAt }, body?.who ?? null) : cpu.set(body?.level, body?.who ?? null)),
+    cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, or it shows the history of another board.' } : body?.away !== undefined && body?.level !== undefined ? { ok: false, status: 400, why: 'Send level or away, not both.' } : body?.away !== undefined ? cpu.away({ on: body.away, until: body.until, weekStopAt: body.weekStopAt }, body?.who ?? null) : cpu.set(body?.level, body?.who ?? null)),
     // T5.2 A6b: the person's click on a home file's line; the board never writes these by itself.
     homeFile: async body => {
       if (isDemo || isShowOnly || dataOf(config) === null) return { ok: false, status: 409, why: 'This board keeps no home files: its data is in the project folder.' }

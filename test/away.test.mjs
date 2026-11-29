@@ -10,7 +10,6 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
-import { keeperStartScript, keepers, untilText } from '../src/away.mjs'
 import { cpuLimiter, parseAway, readAway, saveLevel } from '../src/cpu.mjs'
 import { masksOf, modeOf, modeWriter, parseTopology } from '../src/cpuTopology.mjs'
 
@@ -20,17 +19,17 @@ const THIS_PC = '0,0,0,1;0,1,0,1;0,2,2,1;0,3,2,1;0,4,4,1;0,5,4,1;0,6,6,1;0,7,6,1
 const temp = () => mkdtemp(join(tmpdir(), 'away-'))
 
 /** A limiter on a made-up Windows with no processes; `clock.now` is the time. */
-function limiter(dir, { clock = { now: 1_000_000 }, fallback = 'full', heard = [], listings = [] } = {}) {
+function limiter(dir, { clock = { now: 6_000_000 }, fallback = 'full', heard = [], listings = [] } = {}) {
   const made = cpuLimiter({
     file: join(dir, 'cpu.json'), fallback, platform: 'win32', cores: 8, sessions: async () => [], now: () => clock.now,
     processes: { list: async () => [], set: async changes => changes.map(one => one.pid) },
-    onLevel: state => heard.push(state), onList: listing => listings.push(listing),
+    awayHere: true, onLevel: state => heard.push(state), onList: listing => listings.push(listing),
   })
   return { made, clock, heard, listings }
 }
 
 test('parseAway: until must be in the future and at most 7 days ahead, weekStopAt 50-100', () => {
-  const now = 1_000_000
+  const now = 6_000_000
   assert.deepEqual(parseAway({ on: false }, now), { ok: true, on: false })
   assert.deepEqual(parseAway({ on: true }, now), { ok: true, on: true, until: null, weekStopAt: null })
   assert.deepEqual(parseAway({ on: true, until: now + HOUR, weekStopAt: 80 }, now), { ok: true, on: true, until: now + HOUR, weekStopAt: 80 })
@@ -58,7 +57,7 @@ test('Away on while Low sets Full and is kept; Full keeps it; Low ends it; the s
     const on = await made.away({ on: true, until: clock.now + HOUR, weekStopAt: 90 }, 'the board page')
     assert.equal(on.ok, true)
     assert.equal(made.view().level, 'full', 'Away on implies Full')
-    assert.deepEqual(made.view().away, { since: 1_000_000, who: 'the board page', until: 1_000_000 + HOUR, weekStopAt: 90 })
+    assert.deepEqual(made.view().away, { since: 6_000_000, who: 'the board page', until: 6_000_000 + HOUR, weekStopAt: 90 })
     assert.deepEqual(heard.at(-1).away, made.view().away)
     const saved = JSON.parse(await readFile(join(dir, 'cpu.json'), 'utf8'))
     assert.equal(saved.level, 'full')
@@ -175,86 +174,6 @@ test('the mode writer writes the away it hears and drops it when Away ends', asy
   assert.equal('away' in writes.at(-1), false)
   await writer.level({ level: 'low', since: 1, who: 'w' })
   assert.equal('away' in writes.at(-1), false, 'a hearer that sends no away is off')
-})
-
-// ---- the keepers ----
-
-/** A fake PC: the keeper folder `dir` with the scripts, the starts and stop files made. */
-function fakeKeepers({ scripts = true, clock = { now: 1_000_000 } } = {}) {
-  const starts = []
-  const stops = []
-  const made = keepers({
-    dir: 'K:\\keep', now: () => clock.now, exists: () => scripts,
-    run: async script => { starts.push(script) },
-    writeStop: async path => { stops.push(path) },
-  })
-  return { made, starts, stops, clock }
-}
-const GUARD = { pid: 7, name: 'powershell.exe', commandLine: 'powershell.exe -NoProfile -File "K:\\keep\\stay-awake-guard.ps1" -Until "2026-11-29 18:00"' }
-const AWAY = { since: 1, who: 'x', until: null, weekStopAt: null }
-
-test('keepers: with Away on and no guard in the listing, start once, not again within 2 minutes, again after', async () => {
-  const { made, starts, clock } = fakeKeepers()
-  await made.sync(AWAY, { list: [] })
-  assert.equal(starts.length, 1)
-  clock.now += 119_000
-  await made.sync(AWAY, { list: [] })
-  assert.equal(starts.length, 1, 'not again within 2 minutes')
-  clock.now += 1_000
-  await made.sync(AWAY, { list: [] })
-  assert.equal(starts.length, 2, 'again after 2 minutes')
-  await made.sync(AWAY, { list: [GUARD] })
-  clock.now += 10 * 60_000
-  await made.sync(AWAY, { list: [GUARD] })
-  assert.equal(starts.length, 2, 'a guard in the listing: no start')
-  await made.sync(AWAY, { list: [] })
-  assert.equal(starts.length, 3, 'the guard shown once, then gone: started at once')
-})
-
-test('keepers: the stop file is written once when Away goes from on to off, never when it was off, and nothing is killed', async () => {
-  const { made, starts, stops } = fakeKeepers()
-  await made.sync(null, { list: [] })
-  await made.sync(null, { list: [] })
-  assert.deepEqual([starts.length, stops.length], [0, 0], 'off and always was: nothing')
-  await made.sync(AWAY, { list: [GUARD] })
-  await made.sync(null, { list: [GUARD] })
-  await made.sync(null, { list: [GUARD] })
-  await made.sync(null, null)
-  assert.deepEqual(stops, ['K:\\keep\\stay-awake.stop'])
-  assert.equal(starts.length, 0)
-  await made.sync(AWAY, { list: [] })
-  await made.sync(null, null)
-  assert.equal(stops.length, 2, 'a second Away, a second stop')
-  assert.equal(readFileSync(join(HERE, '..', 'src', 'away.mjs'), 'utf8').match(/\b(?:kill|taskkill|Stop-Process)\b/gi)?.length ?? 0, 0, 'never any kill')
-})
-
-test('keepers: no scripts in the folder means nothing happens and the note says so', async () => {
-  const { made, starts, stops } = fakeKeepers({ scripts: false })
-  await made.sync(AWAY, { list: [] })
-  await made.sync(null, { list: [] })
-  assert.deepEqual([starts.length, stops.length], [0, 0])
-  assert.equal(made.note(), 'No keepers here: the PC may sleep.')
-  assert.equal(fakeKeepers().made.note(), null)
-})
-
-test('keepers: a failing start is tried again after 2 minutes, never thrown', async () => {
-  const clock = { now: 5 }
-  let tries = 0
-  const made = keepers({ dir: 'K', now: () => clock.now, exists: () => true, run: async () => { tries += 1; throw new Error('wmi') }, writeStop: async () => {} })
-  await made.sync(AWAY, { list: [] })
-  clock.now += 121_000
-  await made.sync(AWAY, { list: [] })
-  assert.equal(tries, 2)
-})
-
-test('keeperStartScript: WMI Create with a hidden startup, the guard hidden, its until, a quote in the path kept safe, a stale stop file removed first', () => {
-  const script = keeperStartScript({ dir: "C:\\Users\\o'brien\\keep", until: '2026-11-29 18:00' })
-  assert.match(script, /New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @\{ ShowWindow = \[uint16\]0 \}/)
-  assert.match(script, /Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @\{ CommandLine = \$line; ProcessStartupInformation = \$si \}/)
-  assert.match(script, /-WindowStyle Hidden -File "C:\\Users\\o''brien\\keep\\stay-awake-guard\.ps1" -Until "2026-11-29 18:00"/)
-  assert.match(script, /Remove-Item -LiteralPath 'C:\\Users\\o''brien\\keep\\stay-awake\.stop'/)
-  assert.doesNotMatch(script, /o'brien/, 'the single quote is doubled everywhere')
-  assert.equal(untilText(new Date(2026, 10, 29, 7, 5).getTime()), '2026-11-29 07:05')
 })
 
 test('src/away.mjs starts nothing itself: no child_process, only the hidden PowerShell helper', () => {

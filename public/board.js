@@ -731,7 +731,17 @@ function cpuView(cpu, pending = null) {
   const count = pending !== null ? '' : (awayOn && level === 'full' ? awayLine : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${set}`)
   const map = typeof cpu.coreMap === 'string' && cpu.coreMap !== '' ? ` ${cpu.coreMap}` : ''
   const title = `${level === 'full' ? 'Claude runs at full power.' : `Applies to everything the project started, the board included: ${processes(cpu.count)} now.`}${map}`
-  return { level, away: awayOn, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
+  return { level, away: awayOn, awayAvailable: cpu.awayAvailable === true, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
+}
+/** What the until box holds: the time Away runs until while it is on; else what the person typed, unless that time has passed (then empty). */
+function awayUntilValue(away, until, current, now) {
+  const two = n => String(n).padStart(2, '0')
+  if (away === true && Number.isFinite(until)) {
+    const at = new Date(until)
+    return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`
+  }
+  if (current !== '' && !(new Date(current).getTime() > now)) return ''
+  return current
 }
 // cpu:end
 
@@ -849,17 +859,14 @@ function drawCpu(state) {
     button.classList.toggle('is-on', isOn)
     button.setAttribute('aria-pressed', String(isOn))
     button.disabled = shown.disabled
-    button.hidden = state.cpu.available !== true
+    button.hidden = state.cpu.available !== true || (button.dataset.cpu === 'away' && shown.awayAvailable !== true)
   }
   // The optional until time beside Away: shows the one that is on, and is read at the click on Away.
   const untilBox = $('cpu-away-until')
   if (untilBox !== null) {
-    untilBox.hidden = state.cpu.available !== true
+    untilBox.hidden = state.cpu.available !== true || shown.awayAvailable !== true
     untilBox.disabled = shown.disabled || shown.away === true
-    if (shown.away === true && shown.until !== null) {
-      const at = new Date(shown.until)
-      untilBox.value = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}T${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
-    }
+    untilBox.value = awayUntilValue(shown.away, shown.until, untilBox.value, Date.now())
   }
 }
 

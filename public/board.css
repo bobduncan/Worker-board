@@ -92,6 +92,10 @@ button, textarea, select { font: inherit; color: inherit; }
 .cpu-level:hover { color: var(--text); }
 .cpu-level.is-on { background: var(--inset); color: var(--text); border-color: #3a4a63; }
 .cpu-level:disabled { cursor: default; }
+/* The optional until time beside Away: the level buttons' border, radius and font, a gap from them. */
+.cpu-until { margin-left: 8px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--muted); font: inherit; }
+.cpu-until[hidden] { display: none; }
+.cpu-until:disabled { cursor: default; }
 .cpu-count { margin-left: 8px; color: var(--muted); }
 /* B-max: "Workers at most", a number between its "−" and "+"; the button at an end of the range is dimmed. */
 .cpu-number { min-width: 36px; padding: 5px 0; border: solid var(--line); border-width: 1px 0; color: var(--text); text-align: center; font-variant-numeric: tabular-nums; }

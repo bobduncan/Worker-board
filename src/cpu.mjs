@@ -122,6 +122,8 @@ export function parseAway({ on, until = null, weekStopAt = null } = {}, now) {
     if (!Number.isFinite(end)) return refuse('The until time is not a time.')
     if (end <= now) return refuse('The until time has passed: pick a time ahead.')
     if (end > now + AWAY_MAX_MS) return refuse('The until time is more than 7 days ahead.')
+    // Up to the next whole minute (the guard reads minutes).
+    end = Math.ceil(end / 60_000) * 60_000
   }
   let stop = null
   if (weekStopAt !== null && weekStopAt !== undefined && weekStopAt !== '') {
@@ -691,7 +693,7 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, fence = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [] }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayHere = false, fence = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [] }) {
   const available = platform === 'win32'
   let level = null
   // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
@@ -747,14 +749,29 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     log(line)
   }
 
+  // Every write of cpu.json (a level, the Away switch, its expiry) goes down one chain, each writing the state as it is when its turn comes.
+  let saving = Promise.resolve()
+  const persist = () => {
+    saving = saving.catch(() => {}).then(() => saveLevel(file, level, since ?? now(), who, away))
+    return saving
+  }
+
   const load = async () => {
     if (level === null) {
       level = await readLevel(file, fallback)
       since = await readLevelAt(file)
       who = await readLevelWho(file)
       away = await readAway(file)
+      // A kept Away that cannot stand is dropped: with Low, past its until, or an until further than 7 days (+ a minute of rounding).
+      const kept = away
+      if (away !== null && (level === 'low' || (away.until !== null && (away.until <= now() || away.until > now() + AWAY_MAX_MS + 60_000)))) away = null
+      if (away !== null && away.weekStopAt !== null && !(away.weekStopAt >= 50 && away.weekStopAt <= 100)) away = { ...away, weekStopAt: null }
       if (level === 'low') lowSince = since ?? now()
-      heard()
+      try {
+        if (JSON.stringify(away) !== JSON.stringify(kept)) await persist()
+      } finally {
+        heard()
+      }
     }
     return level
   }
@@ -764,8 +781,11 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     // Away with an until ends by itself at that time; saved and told like any change.
     if (away !== null && away.until !== null && now() >= away.until) {
       away = null
-      await saveLevel(file, current, since ?? now(), who, null)
-      heard()
+      try {
+        await persist()
+      } finally {
+        heard()
+      }
     }
     if (available && current === 'full' && !isFreed) {
       // B440: done only when Windows took every one of them; a slow or failed call is tried again on the next pass.
@@ -875,7 +895,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     return running
   }
 
-  const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note(), away, awayNote: awayNote() })
+  const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note(), away, awayNote: awayNote(), awayAvailable: available && awayHere })
 
   return {
     available,
@@ -896,7 +916,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
         restore = RESTORE_PASSES
         isFreed = false
       }
-      await saveLevel(file, next, since, who, away)
+      await persist()
       heard()
       await apply()
       return { ok: true, result: view() }
@@ -906,6 +926,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       const parsed = parseAway(call, now())
       if (!parsed.ok) return parsed
       if (!available) return { ok: false, status: 409, why: 'Not available here: the board sets the CPU on Windows only.' }
+      if (parsed.on && !awayHere) return { ok: false, status: 409, why: "Away runs on the PC's first board: switch it there." }
       const before = await load()
       const name = typeof by === 'string' && by !== '' ? by : null
       if (parsed.on) {
@@ -920,7 +941,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       } else {
         away = null
       }
-      await saveLevel(file, level, since ?? now(), who, away)
+      await persist()
       heard()
       await apply()
       return { ok: true, result: view() }
