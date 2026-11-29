@@ -56,20 +56,23 @@ export const priorityWord = value => PRIORITY_WORDS.get(value) ?? `nice ${value}
 /**
  * F68: the command line's words: `--priority=below-normal` (the default; land.ps1's rerun alone names it) or `--priority=normal`, and the
  * test files (all of them when none is named). An unknown priority throws. S9: `--gate` asks for the light check (`gate` true). PURE.
+ * F89: `--guards` asks for the repo-wide guard tests of test/guard-files.json (`guards` true; src/guardFiles.mjs).
  */
 export function cliOf(argv) {
   let priority = LOW
   let gate = false
+  let guards = false
   const files = []
   for (const arg of argv) {
     const asked = /^--priority=(.*)$/.exec(arg)
     if (arg === '--gate') gate = true
+    else if (arg === '--guards') guards = true
     else if (asked === null) files.push(arg)
     else if (asked[1] === 'normal') priority = NORMAL
     else if (asked[1] === 'below-normal') priority = LOW
     else throw new Error(`tools/test.mjs: unknown priority "${asked[1]}" (normal or below-normal)`)
   }
-  return { priority, gate, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
+  return { priority, gate, guards, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
 }
 
 /**
@@ -79,9 +82,10 @@ export function cliOf(argv) {
 export function gateFiles({ root, git, probation = {} }) {
   const all = testFiles(root)
   const spec = readSlowFiles(root)
-  if (spec === null) return { files: all, lines: ['light check: no test/slow-files.json here: every test file runs'] }
-  const picked = lightFiles({ all, spec, changed: changedFiles(git), probation })
-  return { files: picked.files, lines: lightLines({ all, picked }) }
+  const changed = changedFiles(git)
+  if (spec === null) return { files: all, changed, lines: ['light check: no test/slow-files.json here: every test file runs'] }
+  const picked = lightFiles({ all, spec, changed, probation })
+  return { files: picked.files, changed, lines: lightLines({ all, picked }) }
 }
 /** F39: a test that runs longer than this fails (node --test's own timeout). */
 export const TEST_TIMEOUT_MS = 10 * 60 * 1000
@@ -117,6 +121,47 @@ export function openFiles(text) {
     else one.tests.set(read.test, (one.tests.get(read.test) ?? 1) - 1)
   }
   return [...files.values()].filter(one => one.open).map(one => ({ file: one.file, tests: [...one.tests].filter(([, n]) => n > 0).map(([name]) => name) }))
+}
+
+/**
+ * P4 (keep the tests fast, the person's yes of 2026-11-26): a new or changed test file over this many seconds is named in the log
+ * (TEST_SLOW_NEW_S gives another, for a test that needs no five-second file to prove it).
+ */
+export const SLOW_NEW_S = 5
+
+/**
+ * P4: how long each test file took, from the reporter's lines (a file's end carries `ms`): `[{ file, seconds }]`, the file as a path
+ * from `cwd` with /, the longest first. PURE.
+ */
+export function fileTimes(text, cwd = process.cwd()) {
+  const times = new Map()
+  for (const line of String(text ?? '').split('\n')) {
+    let read
+    try {
+      read = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (typeof read?.file !== 'string' || read.at !== 'end' || (read.test !== null && read.test !== undefined) || !Number.isFinite(read.ms)) continue
+    const file = relative(cwd, resolve(cwd, read.file)).replace(/\\/g, '/')
+    times.set(file, (times.get(file) ?? 0) + read.ms / 1000)
+  }
+  return [...times].map(([file, seconds]) => ({ file, seconds })).sort((a, b) => b.seconds - a.seconds || (a.file < b.file ? -1 : 1))
+}
+
+/**
+ * P4: the lines at a run's end: every test file with its seconds (the longest first), and with `changed` (a go-live's light check: the
+ * branch's files) the new or changed test files over SLOW_NEW_S seconds, which need one line of reason in the step's report (a report,
+ * not a gate: land.ps1 says it, the go-live goes on). PURE.
+ */
+export function timeLines(times, changed = undefined, slowS = SLOW_NEW_S) {
+  const lines = [`test files by time (seconds), ${times.length} files:`, ...times.map(one => `${one.seconds.toFixed(1).padStart(7)}  ${one.file}`)]
+  if (changed !== undefined && changed !== null) {
+    const mine = new Set(changed.map(one => String(one).replace(/\\/g, '/').toLowerCase()))
+    const slow = times.filter(one => one.seconds > slowS && mine.has(one.file.toLowerCase()))
+    lines.push(`slow new or changed test files (over ${slowS} s): ${slow.length === 0 ? 'none' : slow.map(one => `${one.file} (${one.seconds.toFixed(1)} s)`).join(', ')}`)
+  }
+  return lines
 }
 
 /**
@@ -227,6 +272,8 @@ export function runTests({
   files, priority = LOW, cores = os.cpus().length, start = spawn, setPriority = os.setPriority, getPriority = os.getPriority, node = process.execPath,
   timeoutMs = positive(process.env.TEST_TIMEOUT_MS, TEST_TIMEOUT_MS), stallMs = positive(process.env.TEST_STALL_MS, STALL_MS),
   watchMs = positive(process.env.TEST_WATCH_MS, WATCH_MS), out = process.stdout, err = process.stderr, cwd = process.cwd(), env = process.env,
+  // P4: the branch's files on a go-live's light check (the slow new or changed test files are named), undefined elsewhere.
+  changed = undefined,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -291,6 +338,12 @@ export function runTests({
       if (ended) return
       ended = true
       clearInterval(watch)
+      // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
+      try {
+        out.write(`\n${timeLines(fileTimes(readFileSync(events, 'utf8'), cwd), changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
+      } catch {
+        // no reporter's lines: no times
+      }
       try {
         rmSync(folder, { recursive: true, force: true })
       } catch {
@@ -305,14 +358,31 @@ export function runTests({
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { priority, gate, files } = cliOf(process.argv.slice(2))
-  if (gate) {
+  const { priority, gate, guards, files } = cliOf(process.argv.slice(2))
+  if (guards) {
+    // F89: the guard set alone, outside the test slot (about 10 s): land.ps1's first stage, and a builder's look before land.ps1.
+    // Loaded here, not at the top: the copies of this tool that the light check's tests make need no more files.
+    const { GUARD_LIST, guardFiles } = await import('../src/guardFiles.mjs')
+    let listed = null
+    try {
+      listed = guardFiles(process.cwd())
+    } catch (error) {
+      process.stderr.write(`tools/test.mjs: ${error.message}\n`)
+      process.exit(2)
+    }
+    if (listed === null) {
+      process.stderr.write(`tools/test.mjs: no ${GUARD_LIST} here\n`)
+      process.exit(2)
+    }
+    process.stdout.write(`guard set: ${listed.length} files of ${GUARD_LIST}: ${listed.join(', ')}\n`)
+    runTests({ files: listed, priority }).then((code) => process.exit(code))
+  } else if (gate) {
     const git = (args) => {
       const run = spawnSync('git', args, { cwd: process.cwd(), encoding: 'utf8', windowsHide: true })
       return run.status === 0 ? run.stdout : null
     }
     const picked = gateFiles({ root: process.cwd(), git, probation: readJson(stateFiles(lockPath()).results).probation ?? {} })
     for (const line of picked.lines) process.stdout.write(`${line}\n`)
-    runTests({ files: picked.files, priority }).then((code) => process.exit(code))
+    runTests({ files: picked.files, priority, changed: picked.changed ?? null }).then((code) => process.exit(code))
   } else runTests({ files, priority }).then((code) => process.exit(code))
 }

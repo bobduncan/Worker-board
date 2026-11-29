@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { ARCHIVE_TOOL, CAN_TOOLS, EFFORT_TOOL, HAND_CALL_MS, HANDS_DONE_PATH, HANDS_PATH, LIST_TOOL, MODEL_TOOL, SEND_TOOL, TASK_RUN_TOOL, TASK_UPDATE_TOOL, UNARCHIVE_TOOL, USAGE_TOOL, NO_ANSWER_WHY, NO_SESSION_WHY, NOT_TRIED_WHY, archivedOf, canFrom, isNoSession, mayClaim, parseJobs, plainResult, raceJob, sendResult, setResult, usageResult } from './hands'
+import { ARCHIVE_TOOL, CAN_TOOLS, EFFORT_TOOL, HAND_CALL_MS, HANDS_DONE_PATH, HANDS_PATH, LIST_TOOL, MODEL_TOOL, SEND_TOOL, TASK_RUN_TOOL, TASK_UPDATE_TOOL, UNARCHIVE_TOOL, USAGE_TOOL, NO_ANSWER_WHY, NO_SESSION_WHY, NOT_TRIED_WHY, archivedOf, canFrom, isNoSession, mayClaim, parseJobs, plainResult, raceJob, sendResult, setResult, spawnWhy, usageResult } from './hands'
 
 // B753: the board's hands in code: the jobs the board hands this chat, and what the app's tool answered for each.
 describe('the board\'s hands', () => {
@@ -92,6 +92,22 @@ describe('the board\'s hands', () => {
       { id: 'a', to: 'local_w1', chat: 'Worker 1', restart: { keep: ['local_main', 'local_w1'] } },
       { id: 'b', chat: 'Studio · Worker 6', spawn: { title: 'Studio · Worker 6', tasks: ['my-project-start-worker-2', 'my-project-start-worker'] } },
     ])
+  })
+
+  // B1586 (X2, 2026-11-28 11:50: Worker 6's spawn failed naming start-worker-2 only): all four ids the board sends are kept,
+  // and the why names each one tried.
+  test('a new worker keeps all four task ids the board sends; the why names each id tried', () => {
+    const four = ['p-worker-6', 'p-worker-6-2', 'p-start-worker-2', 'p-start-worker']
+    expect(parseJobs(JSON.stringify({ jobs: [{ id: 'f', spawn: { title: 'Worker 6', tasks: [...four, 'p-extra'] } }] }))).toEqual([{ id: 'f', chat: 'Worker 6', spawn: { title: 'Worker 6', tasks: four } }])
+    // Chat 1's review 4: all four stay visible within rule 8's 120 characters, with this project's long folder name.
+    const real = ['my-game-project-worker-11', 'my-game-project-worker-11-2', 'my-game-project-start-worker-2', 'my-game-project-start-worker']
+    const why = spawnWhy(real.map(task => ({ task, why: `Scheduled task "${task}" not found` })))
+    expect(why).toBe('not found: my-game-project-{worker-11, worker-11-2, start-worker-2, start-worker}')
+    expect(why.length <= 120).toBe(true)
+    expect(spawnWhy([{ task: 'p-worker-6', why: 'Scheduled task "p-worker-6" not found.' }, { task: 'p-start-worker', why: 'refused by the app' }])).toBe('not found: {p-worker-6}; p-start-worker: refused by the app')
+    // Chat 1's re-review 1: only the app's own words for that id count as missing; any other "not found" is its own answer.
+    expect(spawnWhy([{ task: 'p-worker-6', why: 'Session not found' }])).toBe('p-worker-6: Session not found')
+    expect(spawnWhy([])).toBe('no stored start-worker task on this login')
   })
 
   test('a tool plain answer: done unless it refused or said it failed; the archived ids out of the app list', () => {

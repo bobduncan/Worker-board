@@ -35,7 +35,7 @@ export function readTestQueue({ tool, env = process.env, now = Date.now(), runs 
 }
 
 function collectTestQueue({ tool, env, now, runs, read, list }) {
-  const { BEAT_STALE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, lockPath, queueOrder, slotCountOf, slotPath, slotsOf, whyStale } = tool
+  const { BEAT_STALE_MS, TICKET_MAX_AGE_MS, lockPath, orderEntry, queueOrder, slotCountOf, slotPath, slotsOf, whyStale } = tool
   const file = lockPath(env)
   const found = []
   const running = []
@@ -61,24 +61,39 @@ function collectTestQueue({ tool, env, now, runs, read, list }) {
     }
   }
   const tickets = ticketsOf(`${file}.queue`)
-  const order = queueOrder(tickets.map(one => ({ name: one.name, first: one.info.first === true, fair: one.info.order === ORDER_MARK })))
+  // P4: each ticket as the helper itself reads it (its orderEntry: a settling run goes after every gate), so the view shows the order runs go in.
+  const order = queueOrder(tickets.map(one => orderEntry(one.name, one.info)))
   // In the order they go (F39's queueOrder), not the order of the file names.
   for (const { name, info } of order.map(one => tickets.find(ticket => ticket.name === one.name))) {
     // A run that already holds a slot has left the queue (its ticket goes when it takes its turn): not counted twice.
     if (running.some(one => one.pid === info.pid)) continue
-    found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', since: Date.parse(info.startedAt), ahead: running.length + order.findIndex(one => one.name === name) })
+    // P4, core review 4: a run that gave way to a gate waits since it first came, and says how often it gave way.
+    found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.findIndex(one => one.name === name), ...gaveWayOf(info) })
   }
   // S3: the runs that wait for an idle PC (the tool's idle room), after every ticket, oldest first: `idle` marks them, and `since` is
   // when they came, so the board can say "waiting for an idle PC since 14:02". One that holds a slot or stands in the queue for its
   // one look is counted there.
+  // Chat 1's deadlock of 2026-11-28: a run that gave way and settles waits in the tool's settle room, never in the queue (no copy of the
+  // queue code counts it there); after the queue, with how often it gave way.
+  let settled = 0
+  if (typeof tool.settleRoomOf === 'function') {
+    const settling = ticketsOf(tool.settleRoomOf(file)).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
+    settling.forEach(({ info }, index) => {
+      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', settles: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + index, ...gaveWayOf(info) })
+    })
+    settled = settling.length
+  }
   if (typeof tool.idleRoomOf === 'function') {
     const idle = ticketsOf(tool.idleRoomOf(file)).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
     idle.forEach(({ info }, index) => {
-      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', idle: true, since: Date.parse(info.startedAt), ahead: running.length + order.length + index })
+      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', idle: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + settled + index, ...gaveWayOf(info) })
     })
   }
   return found
 }
+
+/** P4: how often a waiting run gave way to a gate in a row (its ticket's `gaveWay`), as `{ gaveWay }`, or nothing. */
+const gaveWayOf = info => (Number.isInteger(info?.gaveWay) && info.gaveWay > 0 ? { gaveWay: info.gaveWay } : {})
 
 /** F56: the folder of a landing's gate, as tools/land.ps1 names it in the temp folder: `land-gate-` and 8 hex characters. */
 export const LAND_GATE = /^land-gate-[0-9a-f]{8}$/

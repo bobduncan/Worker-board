@@ -108,7 +108,9 @@ test('every work call is counted with the rebuilds that started during it, and t
   // B1139 (one clock): from the chat's send, by its request id (a repeat counts once).
   assert.match(stall, /const from = callFrom\(\{ sent: sentAtOf\(request\), begun, answered, startedAt \}\)/)
   assert.match(stall, /workCalls\.note\(\{ action, chat, ms: answered - from, rebuilds: rebuilds - rebuildsBefore, at: begun, request \}\)/)
-  assert.match(server, /const readState = cached\(\(\) => readAfterSleep\(built => trackJob\('state rebuild', async \(\) => \{\n\s+rebuilds \+= 1/)
+  // B1579: the rebuild is its own function, marked part by part (src/rebuildMarks.mjs), and counted at its start.
+  assert.match(server, /const rebuild = async \(built, mark\) => \{\n\s+rebuilds \+= 1/)
+  assert.match(server, /const readState = cached\(\(\) => readAfterSleep\(built => trackJob\('state rebuild', async \(\) => \{\n\s+const mark = marks\.begin\(\)\n\s+try \{\n\s+return await rebuild\(built, mark\)/)
   assert.match(server, /workCalls: workCalls\.today\(clock\(\)\),/)
   assert.match(server, /await workCalls\.load\(\)/)
   // The state carries the figures; the view and the health summary say them in one line, odd once a call took over 5 s.

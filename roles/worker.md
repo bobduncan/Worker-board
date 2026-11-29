@@ -158,7 +158,9 @@ step therefore says what it touches ("Touches: ...").
   and never by hand. Run it in the BACKGROUND (the Bash or PowerShell tool's run_in_background) and wait for its notice: the gate takes about ten
   minutes and a foreground call dies after two to ten, which cuts the landing in half (the next run sweeps what it left). It gates the exact head, takes the one landing lock, fast-forwards main, pushes, brings the trial copy
   up, restarts both boards and rolls back with a revert commit when one does not come back. Merge main into your branch
-  first; its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
+  first, then run the repo-wide guard tests in your worktree: `node tools/test.mjs --guards` (about 10 s; the files are
+  `test/guard-files.json`'s, the one list). land.ps1 runs the same set first, before it queues for the test slot, and refuses at
+  once when one fails (F89, 2026-11-28: four go-lives each lost an hour of the line on them). Its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
   Never ask to land (2026-11-09): a `work ask` that asks the person or Autopilot to land, merge to main, go live or put a step's work
   live is refused. Tell chat 1 (board dev) through a note to main (`For chat 1: <step> ready to land, <branch> <hash>, gate <line>`),
   record the wait (below), and land only on its go.
@@ -260,6 +262,10 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   file says who moves a step and when; the board refuses a move it does not allow and says why.
 - `npm test` (2026-11-11) runs at low priority on half the PC's cores and waits its turn: one heavy run at a time on the
   PC, across every chat and landing. A "waiting for ..." line is that queue: let it wait, never start a second run.
+- Long background runs of your own (mutant runs, measures) go through the queue with the `yield:` prefix
+  (`node tools/one-at-a-time.mjs yield:<name> -- <command>`): such a run is stopped when a go-live needs the slot and starts over
+  later, so its command must be safe to kill and rerun (mutants in a scratch copy, or put back at its start). Never an
+  ordinary label for them: an ordinary run keeps the slot while a go-live waits (P4, 2026-11-27).
 - Tests bite (B527): when your change touches a test file, make the mutant before you report: in a scratch copy
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that

@@ -1093,7 +1093,17 @@ just like now". The picture is `art-inbox/worker-board/b124/2026-10-14-b124-resu
   routines, one per worker slot up to `maxWorkers` (5 unless set), made once: `<folder>-worker-N` titled
   "<prefix>Worker N" (`workerTaskIds`; "-2" for a second login, as for the shared task). The hands route gives the
   spawn job the new worker's own ids first and the shared task's after them (`nextSpawn`: the lowest free number, its
-  title and the ids), so the mod's rename of a worker's own routine to its own title changes nothing and the board runs
+  title and the ids; B1586 (X2, 2026-11-28: three spawns of Worker 6 failed "not found" with routines stored for Workers
+  1-5 only): only the ids the setup check found stored (`readCodeJobs`, read again before a word is closed), and with
+  none for the new worker the spawn word is closed at once with its why, which the "Start a new worker" row shows as
+  `spawnFail` and board.log names; the mod keeps all four ids, not three, and its why names each id tried. Chat 1's review:
+  the task folders hold every login's routines, so a folder is no proof this login has one: an id a hand's why says was
+  not found (`notFoundIds`) is kept in data/spawn-not-found.json with its SKILL.md's time and sent no more until that file
+  changes (`usableTasks`); the read reaches the next worker's number above maxWorkers too; the mod's why groups the ids
+  not found under their shared start, so all four fit rule 8's 120 characters; a failure clears once a new id may be tried. Chat 1's re-review: the memory is kept per account (the board's at hand-out,
+  `rememberNotFound`), as each login has its own task list, and counts only the app's exact 'Scheduled task "<id>" not
+  found' for that id; the setup check reads the tasks through it, so its line names the routines the closed spawn's why
+  points to; above maxWorkers the why names the limit instead), so the mod's rename of a worker's own routine to its own title changes nothing and the board runs
   a worker's routine only when that worker has no chat; a PC without the per-worker routines goes on with the shared
   task. The setup check (`src/codeJobs.mjs`) reads the stored ids of both, counts a routine as a stored task, and
   while some slots have one and others not, says "needs routines for Worker 4, 5" on the "Start a new worker" row
@@ -8101,6 +8111,43 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
   `test/appChatsCache.test.mjs` and `test/boardSlowCause.test.mjs` (the live calls of 19:50 to 19:55). Left for later steps (chat 1):
   fewer rebuilds, the decide without a whole rebuild (B1496), the O(n²) fix scans of a build.
 
+**B1579 (X93, the rest, chat 1's decision B, 2026-11-27): the thread reads its own sources and makes the light rows.** After B1535
+the loop still stalled 2-6 s every few minutes (8.6 an hour over 1 s, one of 11.2 s at 21:12:21), nearly all with a rebuild in flight.
+The rebuild marks (below) on a copy of the board on the live data named the part: reading the sources kept the loop busy 6.3-7.9 s
+every second rebuild (the transcripts' look-backs, the chat files, the store's parse), the copy into the thread 62-166 ms, the state's
+copy back 33-66 ms (logs/b1579-parts-before.jsonl).
+
+- **What goes in** (src/stateBuild.mjs): the loop hands the thread only small facts it keeps itself: config, where to read the working
+  folders and branches (the thread runs those git reads too, `gitFacts`, kept a minute as the loop kept them: after the first change the
+  copy's measure showed their 15 git starts a minute keeping the loop busy 2.3-9.7 s, as a start blocks the loop on Windows), the app's account (the loop still follows the app's folder and account and files their asks), the
+  asset requests, the plan-writes log's path, the store's folder and `gen` (how often the loop's store read was reset), and its memory
+  facts as options (outbox, words, history lines, wakes, stalls, mods). The thread runs `readSources` itself; the store's items, the
+  chats' files and the transcripts are never copied in. ONE `rawOf`/`buildFrom` for both ways: the fallback (no thread, a hang, a newer
+  server in the folder) runs the very same reading in the loop with the loop's own store read, as before B1535.
+- **Freshness as before**: every write's `work.reset()` counts `gen` up; a build with a new `gen` drops the thread's kept store read
+  AND its shared listing (work/store.mjs `forgetListing`: the loop's write drops the listing only in the loop's process, and a listing
+  of 1.5 s shared across a write hid a new step for the 30 s of the thread's read, found by the board test), so a write shows in the
+  next state. The loop's own `work()` reads stay the loop's (the pause for the outbox's late words is read there). The thread keeps its
+  own file-stamp caches (appChats.mjs, the transcripts' starts and look-backs), so a new thread reads all once, then only what changed.
+- **The state comes back as bytes** (v8 `serialize` in the thread, its buffer moved, `deserialize` timed on the loop), with the **light
+  backlog made in the thread** (state.mjs `lightBacklogOf`, `{ sign, backlog }`, its open rows the very rows of the backlog, so they are
+  copied once): /api/state takes it when the page's asked steps are the build's, and makes no light row (no hash of a finished step)
+  on the loop; another sign (an ask only the page's state adds) or a fallback's state makes them there as before. `fullStepOf` still
+  answers a whole row; `lightBacklog` never goes to the page.
+- **The rebuild marks** (src/rebuildMarks.mjs): each rebuild's parts on the loop (`app`, `sources`, `assets`, `store`, `copyIn`,
+  `build` in the loop, `copyBack`, `after`, and the page's `light` and `json`). A part in one block (`copyIn`, `copyBack`, `light`,
+  `json`) is timed by its own clock and kept with when it ran (10 minutes); an awaited part by the loop's busy time then, for the
+  measure only: it counts whatever else blocked the loop, so it never holds a stall (review lens 2). Each loop stall in the state
+  carries `held`, the longest block of 100 ms or more that ran within it (from the timer's last run), and board-slow's evidence names it ("held by the state rebuild's copy back 4.2 s"); `slowCause.holders` counts
+  the holders of the stalls since the first slow call, a part or the first other job (sync, self-update, accept-cards, check:<step>).
+  WORKER_BOARD_PARTS_LOG writes each rebuild as a line (the measure).
+- Pinned by `test/stateThreadBoard.test.mjs` (B1579: what goes in holds no store item, chat file or transcript; a write shows within a
+  build, in the thread and with no thread), `test/lightState.test.mjs` (the made light backlog taken as is), `test/rebuildMarks.test
+  .mjs` (the marks, the holder, the thread's store read anew at a new `gen`) and `test/boardSlowCause.test.mjs` (the 21:12:21 case).
+  Mutants: the raw copied in again, the light rows back on the loop, a lost reset. Not in it: fewer rebuilds (chat 1's C), the other
+  jobs' own stalls. Known costs: the fallback's first build in the loop starts cold (its caches of the chat files and transcripts were
+  the thread's), once per failure spell; the loop still reads the store itself for its own calls (and the pause), as before.
+
 ## The boards survive a Claude app update (F10, 2026-11-14)
 
 The person, 2026-11-11 ("Yes, build it"): the Claude app updated itself at 22:42 (AppX Register, "TerminateApplications") and ended
@@ -9292,9 +9339,9 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
     and its health line says "waits for an idle PC since 14:02". A folder's running run, then a run waiting its turn, is named
     before an older idle job of the same folder.
   - The run log marks idle runs (`idle: true`).
-- **An idle run that took the slot keeps it.** A gate that comes right after it waits until it ends, for up to the idle run's
-  whole time and never past the cap. S9's big suite holds about 15 minutes on a quiet PC (more under load). Measured in test/oneAtATime.test.mjs: a gate that came
-  with 1537 ms of the idle run left began its command after 1676 ms, so the wait beyond the time left was a poll and a node start.
+- **An idle run that took the slot keeps it**, as an ordinary run does: a gate that comes right after it waits until it ends, never
+  past the cap (measured in test/oneAtATime.test.mjs: the wait beyond the run's time left is a poll and a node start). Only a run that
+  says its command is safe to kill and rerun gives way to a gate (P4, 2026-11-27, below): the big suite does, its idle run too.
 - **The cap counts the time awake; a sleep is no hang** (chat 1's review). The holder also reads the wall clock at every beat
   (HEAVY_RUN_BEAT_MS, 60 s) against when it took the slot, less the time the PC slept. A sleep is a gap between two beats well over
   the beat (`sleepGapOf`: 3 beats, at least the beat plus 2 minutes), because the holder only waits on its command, so nothing else
@@ -9352,7 +9399,8 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
   folder.
   - It is a worktree like land.ps1's gate: the main checkout's node_modules as a junction. At the end the junction goes first (rmdir,
     never a recursive delete), then the marker package is checked, then `git worktree remove` without force.
-  - It runs through the queue as `idle:big-suite` (S3: it waits for an idle PC), or as an ordinary `big-suite` run once it is overdue.
+  - It runs through the queue as `idle:big-suite` (S3: it waits for an idle PC), or as an ordinary `yield:big-suite` run once it is
+    overdue. Both give way to a gate (P4).
     Overdue means 4 hours after the last start, or from 05:00 while the night run has not run. An idle run still waiting in the idle
     room at that moment (its ticket there, not only no "runs now" line yet: core review; a room that cannot be read counts as waiting)
     is stopped and started again as an ordinary one. A run counts from when it took its slot, so an idle run that waited from 23:00
@@ -9364,7 +9412,7 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
     keeps them apart (`stalled`), and a stall stays red even when every rerun passes. A rerun alone that could not run after a
     stall stays red too (chat 1's review: a throw recorded the stall as "could not run" and kept the old green). The fix step says per file "left open in a
     stalled run (not rerun)" or "failed again when run alone".
-  - Core review: each file that failed in the full run runs again alone once (`big-suite-rerun`, as land.ps1 does). One that passes
+  - Core review: each file that failed in the full run runs again alone once (`yield:big-suite-rerun`, as land.ps1 does). One that passes
     alone is flaky: it is recorded, but it is no red and gets no fix step and no probation. Only the files that fail again are red.
     In 8 of the last 9 full gates a file failed that then passed alone. At most 10 files run again alone (a broken shared module fails
     dozens: the rest stay red). A rerun alone that could not run makes the whole big run "could not run", because it proves nothing.
@@ -9423,6 +9471,81 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
     Now that the big suite no longer runs after every landing, that is rare.
   - The long poles stay: landScript (about 13 min, when land.ps1 or the landing code changes) and wakeNoHandsBoard (about 11 min, on a
     server change). S10 shortens those.
+
+## P4: keep the tests fast (2026-11-27, chat 2, review proposal 4, the person's yes of 2026-11-26)
+
+The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.2 min) while the tests grew 32%. In the latest go-live
+5% of the tests took 94% of the test time. The test diet and the light check cut it now; this keeps it from creeping back.
+
+- **Every run lists its test files by time** (tools/test.mjs `fileTimes`, `timeLines`). After node --test's own summary: "test files by
+  time (seconds), N files:", then each file with its seconds, the longest first. The time is the file's run as a whole, from the second
+  reporter (tools/openFilesReporter.mjs: a file's end now carries `ms`, node --test's duration of the file). So every go-live log, every
+  big run's log and every worker's run show where the time goes.
+- **A go-live names the slow new or changed test files.** On the light check (`--gate`), the files the branch changed (the same
+  `main...HEAD` diff as the light check) that took over 5 s (`SLOW_NEW_S`) get one line: "slow new or changed test files (over 5 s):
+  test/x.test.mjs (7.2 s)", or "none".
+  - land.ps1 says it in the landing's output: "note: slow new or changed test files (over 5 s): ...; give one line of reason for
+    each in the step's report".
+  - It is a report, not a gate: the go-live goes on (the brief).
+- Which tests run where stays the speed plan's rule: the light check per go-live, the big suite when idle.
+- **Background work gives way to a gate** (chat 1, 2026-11-27: a mutant run, queued as an ordinary run, held the slot 28 minutes
+  while a go-live's rerun waited, and the whole line stood still).
+  - Who gives way (tools/one-at-a-time.mjs `givesWay`): a run whose command is safe to kill and run again from the start, and says
+    so: the `yield:` prefix (it waits in the queue as an ordinary run, not for an idle PC: a builder's mutants in a scratch copy or
+    put back at their start) or HEAVY_RUN_YIELD=1 (big-suite.mjs gives it to every big run, so its idle run gives way too; the overdue
+    one is `yield:big-suite`, its reruns alone `yield:big-suite-rerun`). A plain idle run keeps its slot (core review 7: a measure,
+    a trial or an in-place mutant was never asked to survive a kill). A first-class run (a gate, its rerun) never gives way, nor does
+    a run under another (HEAVY_RUN_HELD); the command sees neither HEAVY_RUN_YIELD nor the caller's mark.
+  - When: while it holds the slot it looks every quarter poll (1.25 s at the default 5 s poll, never more often than every 250 ms)
+    whether a first-class ticket waits in the queue and no slot is free (`gateWaits`), also when older ordinary tickets go first in
+    the queue's own order (queueOrder: one 30+ minutes older than the gate). Those then run, and the gate right after them (chat 1,
+    2026-11-27, in place of core review 2's "only when the gate is next": a gate waited 50 minutes behind a yield run that kept its
+    slot for one ordinary run ahead of the gate; stopping a background run costs only its restart).
+  - How: it stops its command's whole tree (taskkill /T /F), and once the command ended gives the slot back, trying again for up to
+    10 s while a reader holds the slot file open (core review 1; a slot file that names the waiting run itself is free to it). It says
+    "gives way to a gate (its command starts over at its next turn)", writes a record to the run log, and waits again where it came
+    from: the idle room, or the back of the queue, never behind its own ticket of before (core review 3). It takes no slot until no
+    gate was seen for a minute (HEAVY_RUN_SETTLE_MS; a gate's lock says `first`), so the gaps between a landing's gate and its reruns
+    do not stop it again. While it settles its ticket goes after every gate in the line, and after what goes before one (queueOrder,
+    by the ticket's `gaveWay`; one reader for the helper and the board's view, `orderEntry`; chat 1's re-check, 2026-11-27: ranked by
+    when it came, a gate 30+ minutes younger waited on it while it waited on the gate, until the landing's queue bound). At its next
+    turn the command starts over. A command that does not end within 5 s ends the run (125) instead of a second copy. Measured: a gate
+    takes the slot at its first look after the one it came with.
+  - From the third time in a row its lines (the give-way line and every waiting line) add "gave way to a gate N times in a row, not
+    finished since HH:MM"; its ticket carries `gaveWay` and `gaveWaySince`, which the board's queue view reads (src/testQueue.mjs:
+    waiting since it first came, "gave way to a gate N times"). Its next turn with no gate in the line is its own ("keeps this turn"):
+    a gate that comes then waits for it, so a gate can never starve it (core review 4).
+  - The big suite (tools/big-suite.mjs) gives each run a fresh mark (HEAVY_RUN_MARK), which ends the helper's "runs now" and "gives
+    way" lines, and reads only lines with that mark at a line's start: a failing test that quotes such words is no give-way (core
+    review 5). At a give-way what the stopped half said is dropped, so its verdict and its start are the new run's, and what it
+    started outside its tree inside the folder since its start (a keeper or board a test made through WMI) is ended (tools/test.mjs
+    `stopInside`, never in a board's folder); the folder's clean-up ends such processes first too (core review 6). B1573's `--slot`
+    mode gets the mark too (`--mark`): its "big suite: tests main at <commit> [mark]" line counts only with the run's mark, and the
+    last such line names the commit tested; a run that gave way starts over with `--slot`, so it reads main's head again.
+- **P4 follow-up (B1579's rerun, 2026-11-28, chat 1).** B1579's rerun alone (first-class) came at 15:03:28Z, 30 minutes after its
+  gate, and F39's 30-minute lead put five runs that came 14:04-14:26Z ahead of it; the oldest, a big suite, took the slot a second
+  after the gate let go and held it for its whole run while the landing held its lock. That big suite ran pre-P4 code: its runner
+  started at 12:43Z, before P4 went live (13:34Z), and at 14:04Z queued again as an ordinary run with its folder's old copy of
+  one-at-a-time and the old label, so it never gave way.
+  - A rerun keeps its gate's place: land.ps1 notes the moment it launches the gate and gives it to every rerun alone as
+    HEAVY_RUN_CAME_AT, so the rerun's ticket is named, and ranked, as the gate's was (test/landRerunPlace.test.mjs reads the wiring;
+    test/oneAtATime.test.mjs replays 15:26Z and runs a rerun against a ticket that waits since 45 minutes). The place is in the
+    ticket's name, so every copy of the queue code, an old one too, ranks it the same. The gate itself keeps F39's 30-minute lead.
+  - HEAVY_RUN_CAME_AT never reaches the command (one-at-a-time, both repos): a rerun's tests queue their own runs as they come.
+  - A big suite runner whose queue code main changed since its commit (RUNNER_CODE: tools/one-at-a-time.mjs, tools/big-suite.mjs,
+    src/bigSuite.mjs; `git diff --quiet`) ends while it waits: before it queues again as ordinary, and at the minute's look while its
+    ticket waits in the idle room or the queue (never once it holds a slot). It says so in its log; the board starts a fresh runner on
+    the new code at its next look.
+  - The hand-off gap (chat 1, the same day): between the end of the gate's run and the rerun's ticket (0.4-4 s) a waiting run took the
+    free slot about one rerun in ten (13:28:05 a game check; 15:39:07 b1568-after3, 7.5 minutes). At the gate's "runs now" land.ps1
+    starts `tools/one-at-a-time.mjs --hold-place <gate launch + 1 ms> --watch <its pid> --until <stop file>`: a first-class ticket
+    labelled `landing (hand-off)`, right behind the reruns (they keep the gate's own moment) and before everything the gate was before.
+    It never takes a slot; it beats its ticket and leaves it when land.ps1 writes the stop file (after the last rerun, and first in the
+    gate's finally), when land.ps1 ends, or on a signal. A holder killed hard leaves a ticket of a dead process, which every reader
+    drops. Chat 1's review (the net): it also leaves once the landing lock no longer names land.ps1's pid (gone, or another landing's:
+    a PowerShell that died without its tree and whose pid came back would keep a fresh first-class ticket for good; a lock half
+    written by a beat is no reason), and at twice the gate clock (`--lock`, `--max-ms`). The game's copy of the queue tool has no
+    holder (no land.ps1 runs it).
 
 ## F46: a build of the state walks the store once (2026-11-23, chat 4)
 
@@ -9516,3 +9639,53 @@ lock's `branch` (its `cwd` becomes the branch, `gate` keeps the folder), so b144
 that is unknown, leaves the run as it was, and a branch without a step id stays unmatched. The memory of the last pass keys the branch as
 it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
+
+## The settle room (2026-11-28, chat 2, chat 1's deadlock of 18:33-18:55)
+
+The test queue stood still for twenty minutes with a free slot: B1586's gate waited for b1568-m1 (inside F39's 30-minute lead),
+b1568-m1 ran a worker's copy of the queue tool from that morning (6e18ab56, before P4's order) and waited for two yield runs whose
+tickets it ranked by their moment, and those two had given way and settled, which means no slot while a gate is in the line. P4's
+order puts a settling ticket after every gate, but only copies that know the order read it so.
+
+- A run that gave way waits out its settle time in a room of its own, `<lock>.settle` (one-at-a-time.mjs `settleRoomOf`), never in
+  the queue: no copy of the queue code, old or new, counts a ticket that will not take the slot. Once no gate was seen for the settle
+  time its ticket stands in the queue again, under the same name (the moment it gave way); a gate that comes first sends it back to
+  the room, at every look.
+- The board's view reads the room after the queue and before the idle room: "waits for the gates to settle since HH:MM, gave way to
+  a gate N times" (src/testQueue.mjs, src/supervisor/rules/watch.mjs testQueueWords).
+- Tests: test/oneAtATime.test.mjs replays the case with the real old copy (git show 6e18ab56): a settling yield run, the old copy
+  that came after its give-way, and a gate ranked behind the old copy all go; with the ticket in the queue (the mutant) the old copy
+  waits for good. The game's copy has the same room and test.
+- Chat 1's review: new copies read the room as well. An ordinary run adds its tickets to queueOrder (they carry `settles`, so they go
+  after every gate in the line and nothing cycles) and an idle run counts them as waiting, so a run that came after the give-way never
+  takes the slot before the run that settles (S, G, S, X; it was S, G, X, S, and the run never gave way again, so the 3-give-way
+  turn never came). Both readers drop a room ticket whose process is gone or whose beat is stale. Old copies never read the room.
+- Rollout: a yield: run from a worktree on the main of 2026-11-28 between dfcd7d62 and 81713de7 settles in the queue, as before, and
+  can still make the 18:54 cycle with an old copy until it merges main: after this lands, a worker that runs yield: runs merges main
+  first.
+- Next step (chat 1, the same evening; both queue faults of the day came from mixed copies): every caller runs the ONE copy of the queue
+  tool in the main checkout (the board's and the game's), never a worktree's own, so a worktree on an old main brings no old queue
+  rules. The way: tools/one-at-a-time.mjs becomes a shim that finds the main checkout (`git rev-parse --git-common-dir`, its working
+  tree) and runs that copy when it is not itself, falling back to its own when there is none; npm test, tools/test.mjs and the notes
+  keep calling it as they do. It reaches only worktrees that merge main after it lands, and a worktree's own tests of the tool keep
+  importing their own copy. Not in this change: it changes who decides every run on the PC, and wants its own review.
+
+## F89: the guard tests first (2026-11-28, chat 2, chat 1's finding)
+
+Four go-lives of 2026-11-28 (the retro tab, B1579, B1586, F74) each lost about an hour of the line on the repo-wide guard tests
+(anyProject, pathGuard, silentCatches, page, milestone): files that read the whole repository for a rule and fail in seconds, but
+only showed in the full gate's result after the slot's wait and the whole run.
+
+- One list: `test/guard-files.json` (src/guardFiles.mjs reads it; a list that cannot be read, names nothing or names a file that is
+  not there throws, so the set never shrinks silently). `node tools/test.mjs --guards` runs those files alone, outside the test slot,
+  in about 10 s, and says `guard set: N files of test/guard-files.json: ...` first.
+- land.ps1 runs that command first, in the gate's worktree, before its gate queues for the test slot (`gateGuards`, bounded by
+  `guardSeconds`, 180). A guard file that fails refuses at once, naming the files ("the guard tests failed on <head> in N s, before
+  the test slot: ..."). A run with no verdict (past its bound, a cut) is a note, and the gate runs them with the rest.
+- roles/worker.md names the same command for a builder before land.ps1, and no guard file (test/guardFiles.test.mjs checks that
+  neither land.ps1 nor the note holds a second copy of the list).
+- Chat 1's core review: the stage is land.ps1's Invoke-GuardStage. The guard run's output goes to a file of its own next to the gate
+  log (`<gate log>.guards.log`) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
+  verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
+  passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
+  pieces: green, red, no verdict (a note, never a refusal), no list.
