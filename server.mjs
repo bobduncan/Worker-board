@@ -148,7 +148,7 @@ import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimP
 import { FILES as WORKTREE_FILES, cleanLeftover, findLeftovers, stepLeftovers } from './src/work/worktrees.mjs'
 import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
-import { itemsOf, storeKeeper } from './src/work/read.mjs'
+import { itemsOf, keptItemsOf, storeKeeper } from './src/work/read.mjs'
 import { requestKeeper } from './src/work/requests.mjs'
 import { readAutopilotClearedFile, readObsoleteFile, readStore } from './src/work/store.mjs'
 import { obsoleteView, openItemsOf } from './src/work/obsolete.mjs'
@@ -5303,8 +5303,7 @@ async function main(args) {
         // its own at every run; a keeper that cannot read falls back to a read that fails as before.
         items: async () => {
           await slowRead()
-          const kept = storeWork === null ? null : await storeWork()
-          return kept?.ok === true ? kept.items : (await readStore(workDir)).items
+          return keptItemsOf(storeWork, () => readStore(workDir))
         },
         marks: syncMarks,
         // B736 (X89: work health timed out twice while the board was busy): the health summary reads what the board has.

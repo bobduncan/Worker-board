@@ -52,6 +52,16 @@ export function storeKeeper({ dir, clock = Date.now, fs, rereadMs = REREAD_MS })
   return keeper
 }
 
+/**
+ * B1603 (X93): the store's items for a reader that may share the board's read (the Supervisor's sync): the keeper's (`storeKeeper`:
+ * read anew after each write's reset, and at least every REREAD_MS), never its `last()`, which still holds a read from before a write;
+ * when the keeper cannot read (or there is none), `readFresh()` (a whole read, which throws as before).
+ */
+export async function keptItemsOf(keeper, readFresh) {
+  const kept = typeof keeper === 'function' ? await keeper() : null
+  return kept?.ok === true ? kept.items : (await readFresh()).items
+}
+
 /** A path in a command line: quoted when it holds a space. */
 const quoted = path => (/\s/.test(path) ? `"${path}"` : path)
 
