@@ -372,12 +372,26 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
 
       test('A (landing 2, on in this copy), the real case on the board: Worker 2 asleep with an answer waiting, the hands\' sends refused: ONE carry word to a free chat, none twice', { timeout: 240_000 }, async t => {
         const answerWord = { id: 'answer000000001', at: NOW - MIN, to: 'Worker 2', ask: 'chat:Worker 2', step: null, title: null, version: null, verdict: null, text: 'Yes, go on.', state: 'waiting' }
-        const { claim, words } = await boardWith(t, { refused: true, lines: [answerWord], byModel: true })
+        const { claim, words, json, checkNow } = await boardWith(t, { refused: true, lines: [answerWord], byModel: true })
+        // B1568: the free chats run the whole case, as running chats do: they report again every 10 s (a carrier counts only with a report
+        // of the last minute). And the page's Check runs a pass once their reports and Worker 2's are in: the pass 10 s after the start
+        // came before them under load (Worker 2's lane unknown: no need), and the minute's found the carriers stale (no word, 2026-11-29).
+        let seq = 1
+        const heartbeat = setInterval(() => {
+          seq += 1
+          for (const [chat, session] of [['Main', 'main-id'], ['Worker 1', 'w1-id']]) void json('/api/bridge/report', { chat, session, report: { state: 'idle', since: NOW - 2 * MIN, seq, run: 1 } }).catch(() => {})
+        }, 10_000)
+        t.after(() => clearInterval(heartbeat))
         let carried = []
-        await until(async () => {
+        const isCarried = async () => {
           carried = (await words()).filter(one => one.command === 'wake-carry')
           return carried.length > 0
-        }, 'a carry word')
+        }
+        for (const end = Date.now() + 150_000; Date.now() < end && !(await isCarried());) {
+          await checkNow()
+          for (const look = Date.now() + 10_000; Date.now() < look && !(await isCarried());) await new Promise(done => setTimeout(done, 250))
+        }
+        assert.ok(carried.length > 0, 'a carry word')
         assert.equal(carried.length, 1)
         assert.ok(['Main', 'Worker 1'].includes(carried[0].to), carried[0].to)
         assert.deepEqual([carried[0].about, carried[0].session, carried[0].forModel], ['Worker 2', 'local_w2', true])
