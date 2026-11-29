@@ -23,6 +23,8 @@ export const OPEN_ASK_MS = 24 * 60 * 60 * 1000
 export const START_FAILED_NOTE = 'The keepers did not start: the PC may sleep.'
 export const STOP_FAILED_NOTE = 'The keepers did not end: the PC may stay awake.'
 export const STILL_AWAKE_NOTE = 'The PC still stays awake: a keeper a chat started runs'
+/** How long after the person switched Away off a chat's keeper pair is told (plain information, chat 1's re-check). */
+export const STILL_AWAKE_MS = 10 * 60_000
 
 /** The name that makes the board's pair its own (the scripts' `-Name`). */
 export const PAIR_NAME = 'away'
@@ -104,6 +106,8 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
   // No fresh listing has been read yet: after a restart one is wanted once, to find a pair that ran on while the board was down.
   let seen = false
   let others = ''
+  // When Away last went from on to off in this run (ms), or null: a chat's pair is told only in the minutes after it.
+  let offAt = null
   let isOn = false
   let chain = Promise.resolve()
   const here = () => exists(join(dir, 'stay-awake-guard.ps1'))
@@ -165,14 +169,17 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
       if (!here()) return isOn ? 'No keepers here: the PC may sleep.' : null
       if (stopFailed) return STOP_FAILED_NOTE
       if (isOn) return startFailed ? START_FAILED_NOTE : null
-      return others === '' ? null : others
+      return null
     },
+    /** Plain information, never the problem note: a chat's keeper pair, in the minutes after the person switched Away off. */
+    info: () => (!isOn && offAt !== null && now() - offAt < STILL_AWAKE_MS && others !== '' ? others : null),
     sync(away, listing = null) {
       const on = away !== null && away !== undefined
       if (on) {
         stopPending = false
       } else if (isOn) {
         stopPending = true
+        offAt = now()
       }
       isOn = on
       chain = chain.then(() => step(away, listing)).catch(() => {})

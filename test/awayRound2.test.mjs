@@ -86,6 +86,23 @@ test('N4: the page shows the keepers\' note whatever the Away state', async () =
   assert.match(script, /shown\?\.awayNote/)
 })
 
+test('chat 1\'s re-check: a chat\'s keeper pair is quiet information in the CPU line (never the problem banner), and the until box is written only when its value differs', async () => {
+  const script = await readFile(join(HERE, '..', 'public', 'board.js'), 'utf8')
+  const page = {}
+  vm.runInNewContext(`${script.slice(script.indexOf('// cpu:start'), script.indexOf('// cpu:end'))}\nthis.cpuView = cpuView`, page)
+  const info = 'The PC still stays awake: a keeper a chat started runs until 18:00.'
+  const cpu = { available: true, level: 'full', count: 0, fault: null, cores: 24, lowCores: 2, away: null, awayNote: null, awayInfo: info }
+  const shown = page.cpuView(cpu)
+  assert.equal(shown.awayNote, null)
+  assert.match(shown.count, /full power · The PC still stays awake: a keeper a chat started runs until 18:00\./)
+  assert.doesNotMatch(page.cpuView({ ...cpu, awayInfo: null }).count, /still stays awake/)
+  assert.match(script, /if \(untilBox\.value !== next\) untilBox\.value = next/)
+  const limiter = await readFile(join(HERE, '..', 'src', 'cpu.mjs'), 'utf8')
+  assert.match(limiter, /awayInfo: awayInfo\(\)/)
+  const server = await readFile(join(HERE, '..', 'server.mjs'), 'utf8')
+  assert.match(server, /awayInfo: \(\) => awayKeepers\?\.info\(\) \?\? null/)
+})
+
 test('N6: a kept Away on a board that cannot end it (no keepers there) is dropped and saved when read', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'away3-'))
   try {

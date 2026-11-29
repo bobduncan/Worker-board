@@ -728,7 +728,9 @@ function cpuView(cpu, pending = null) {
   const endAt = Number.isFinite(until) ? new Date(until) : null
   const endDay = endAt === null || endAt.toDateString() === new Date().toDateString() ? '' : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][endAt.getDay()]} ${endAt.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][endAt.getMonth()]} `
   const awayLine = `Away: full power, the PC stays awake ${endAt === null ? 'until you switch Away off' : `until ${endDay}${two(endAt.getHours())}:${two(endAt.getMinutes())}`}`
-  const count = pending !== null ? '' : (awayOn && level === 'full' ? awayLine : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${set}`)
+  // A chat's keeper pair after the person switched Away off: plain information in this quiet line, never the problem banner.
+  const info = !awayOn && typeof cpu.awayInfo === 'string' && cpu.awayInfo !== '' ? ` · ${cpu.awayInfo}` : ''
+  const count = pending !== null ? '' : (awayOn && level === 'full' ? awayLine : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${set}${info}`)
   const map = typeof cpu.coreMap === 'string' && cpu.coreMap !== '' ? ` ${cpu.coreMap}` : ''
   const title = `${level === 'full' ? 'Claude runs at full power.' : `Applies to everything the project started, the board included: ${processes(cpu.count)} now.`}${map}`
   return { level, away: awayOn, awayNote: typeof cpu.awayNote === 'string' && cpu.awayNote !== '' ? cpu.awayNote : null, awayAvailable: cpu.awayAvailable === true, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
@@ -876,7 +878,9 @@ function drawCpu(state) {
   if (untilBox !== null) {
     untilBox.hidden = state.cpu.available !== true || shown.awayAvailable !== true
     untilBox.disabled = shown.disabled || shown.away === true
-    untilBox.value = awayUntilValue(shown.away, shown.until, untilBox.value, Date.now(), { focused: document.activeElement === untilBox, edited: untilEdited })
+    // Written only when it differs: a half-typed datetime-local reads '' and writing it again wipes the typed fields (chat 1).
+    const next = awayUntilValue(shown.away, shown.until, untilBox.value, Date.now(), { focused: document.activeElement === untilBox, edited: untilEdited })
+    if (untilBox.value !== next) untilBox.value = next
     untilEdited = false
   }
 }

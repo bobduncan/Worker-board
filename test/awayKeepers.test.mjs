@@ -205,17 +205,22 @@ test('the old ownership file is removed once, at the first call', async () => {
   assert.equal(gone.length, 1)
 })
 
-test('after Away is off, a keeper pair the person\'s chats started is told, with its until; the note goes when Away is on', async () => {
-  const { made } = fake()
+test('a keeper pair a chat started is plain information (info, never the problem note), told only in the 10 minutes after the person switches Away off', async () => {
+  const clock = { now: T0 }
+  const { made } = fake({ clock })
+  // Never Away in this run: a chat's pair all night is not told at all.
   await made.sync(null, { list: [PERSON_KEEPER] })
-  assert.equal(made.note(), 'The PC still stays awake: a keeper a chat started runs until 18:00.')
-  await made.sync(null, { list: [proc(9, 'powershell.exe -File "K:\\keep\\stay-awake-guard.ps1"')] })
-  assert.equal(made.note(), 'The PC still stays awake: a keeper a chat started runs.')
-  await made.sync(null, { list: [BOARD_GUARD] })
-  assert.equal(made.note(), null)
-  await made.sync(null, { list: [PERSON_GUARD] })
+  assert.deepEqual([made.note(), made.info()], [null, null])
   await made.sync(AWAY, { list: [BOARD_GUARD] })
-  assert.equal(made.note(), null)
+  assert.equal(made.info(), null)
+  await made.sync(null, { list: [PERSON_KEEPER] })
+  assert.deepEqual([made.note(), made.info()], [null, 'The PC still stays awake: a keeper a chat started runs until 18:00.'])
+  await made.sync(null, { list: [proc(9, 'powershell.exe -File "K:\\keep\\stay-awake-guard.ps1"')] })
+  assert.equal(made.info(), 'The PC still stays awake: a keeper a chat started runs.')
+  clock.now += 10 * 60_000
+  assert.equal(made.info(), null)
+  await made.sync(AWAY, { list: [BOARD_GUARD, PERSON_GUARD] })
+  assert.equal(made.info(), null)
 })
 
 test('keeperStartScript: WMI Create with a hidden startup, the guard hidden and named away, its until, a quote in the path kept safe, the pair\'s own stop file removed first, the answer printed', () => {

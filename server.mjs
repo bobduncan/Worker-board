@@ -2942,6 +2942,7 @@ async function main(args) {
     },
     note: () => coreMapNote,
     awayNote: () => awayKeepers?.note() ?? null,
+    awayInfo: () => awayKeepers?.info() ?? null,
     awayHere: awayKeepers !== null,
     listFor: () => awayKeepers?.wantsListing() ?? false,
     fence: () => workMask,
