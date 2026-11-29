@@ -9660,14 +9660,24 @@ only showed in the full gate's result after the slot's wait and the whole run.
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
 
-## A file red on main is reported, not refused (2026-11-29, chat 2, chat 1's finding)
+## A file red on main is reported, not refused (2026-11-29, chat 2, chat 1's finding and core review)
 
 B1582's go-live (2026-11-28 22:14) and B1593's (21:10) were refused only on wakeCarryBoard's "chat 1's re-check 1", which failed on
-main too and failed alone (a known flake, B1568's to fix): a test that is red on main refused every unrelated go-live until it was
-fixed. Now a file that ran in the gate only for its probation (the light check's line "light check: runs <file> (probation)": the
-big suite's own red record, and the branch does not touch its area, which would say "(area)") and fails again alone is reported in
-the gate log and the landing's note, and the gate counts as passed; any other file that fails again alone refuses as before.
-src/landing.mjs `ranForProbation` reads it, `node tools/landing.mjs ran-for-probation --file <gate log> --of <file>` answers land.ps1
-(`Test-RanForProbation`, in its rerun loop). The risk taken: a branch that breaks a probation file in a new way outside its area is
-not stopped by it; the big suite keeps the file red and files its fix step. Tests: test/landProbation.test.mjs (the lines of B1593's
-gate, the CLI, the loop's wiring, and land.ps1's own Test-RanForProbation run in PowerShell).
+main too and failed alone (a known flake, B1568's to fix): a test red on main refused every unrelated go-live until it was fixed.
+The rule matches the failing CASE, not why the file ran (it ran for an area in B1582's gate and for a light-check change in B1593's;
+and a file on probation may well be green on main). A file that fails again alone is reported in the gate log and the note, and
+the gate counts as passed, only when both hold:
+
+- the gate's own "big suite: RED on main at <sha>: <files>" line names it, and
+- the rerun alone's failing cases (src/landing.mjs failingCases: the "test at" line and the "✖ <name>" after it, its time left off,
+  by name, never by line) are a non-empty subset of the cases the big suite recorded red for it: tools/big-suite.mjs records each
+  file's cases from its rerun alone, on the run's record (`last.cases`) and on its probation entry (`cases`).
+
+A rerun that names no case (a stall, the cap, the queue's bound) and a new break in the same file stay refused. src/landing.mjs
+redOnMainExcuse decides; `node tools/landing.mjs red-on-main --gate-log <log> --alone-log <log> --of <file>` answers land.ps1
+(Get-RedOnMainExcuse, in the rerun loop, while the alone log is there). Until the next red big run records cases, nothing is excused.
+Tests: test/landProbation.test.mjs (B1582's rerun alone, the case rules, the CLI, the loop's wiring, land.ps1's own function in
+PowerShell) and test/bigSuite.test.mjs (a red run records the cases).
+
+- For P3 (chat 4): when its rerun block ("every failing file rerun, one refusal after the last") merges, this `continue` stays ahead
+  of its `$againAlone +=` and its cause-'tests' break: an excused file never counts toward that refusal.

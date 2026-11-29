@@ -48,15 +48,42 @@ export const asciiJson = value => JSON.stringify(value).replace(/[\u0080-￿]/g,
 /** The text without terminal colour and cursor codes (`ESC [ ... letter`): with FORCE_COLOR a summary line starts with one. */
 export const stripAnsi = text => String(text ?? '').replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
 
+/** A test file's path as one key: forward slashes. */
+const fileKey = file => String(file ?? '').replace(/\\/g, '/')
+
 /**
- * Chat 1 (2026-11-29): whether `file` ran in this gate only because the big suite put it on probation (the light check's line
- * "light check: runs <file> (probation)"): red on main by the big suite's own record, and the branch does not touch its area (a
- * touched area says "(area)"). B1582's and B1593's go-lives were refused on wakeCarryBoard alone, red on main as well and failing
- * alone: such a file is reported, never the branch's refusal. Paths match with either slash.
+ * Chat 1's core review (2026-11-29): the failing cases of a node --test run's output, per file: `{ <file>: [names] }`. A case is the
+ * "test at <file>:<line>:<col>" line and the "✖ <name>" line after it, its time ("(81324.3431ms)") left off; compared by name, never
+ * by line number. A run that stalled, hit its cap or never ran names none.
  */
-export function ranForProbation(log, file) {
-  const wanted = String(file ?? '').replace(/\\/g, '/')
-  return [...stripAnsi(log).matchAll(/^light check: runs (\S+) \(probation\)\s*$/gm)].some(one => one[1].replace(/\\/g, '/') === wanted)
+export function failingCases(output) {
+  const cases = {}
+  for (const one of stripAnsi(output).replace(/\r\n/g, '\n').matchAll(/^test at (.+?):\d+:\d+\s*\n\s*✖ (.+?)\s*$/gm)) {
+    const name = one[2].replace(/\s*\(\d+(?:\.\d+)?ms\)$/, '')
+    const key = fileKey(one[1])
+    if (!(cases[key] ??= []).includes(name)) cases[key].push(name)
+  }
+  return cases
+}
+
+/**
+ * Chat 1 (2026-11-29, its core review): whether a file that failed again alone in a go-live is red on main the same way, so it is
+ * reported, not the branch's refusal. B1582's and B1593's go-lives were refused on wakeCarryBoard's "chat 1's re-check 1", a
+ * flake that failed on main too. Both must hold: (a) the gate's own "big suite: RED on main at <sha>: <files>" line names the
+ * file, and (b) the rerun alone's failing cases are a non-empty subset of the cases the big suite recorded red for it (`record`: the
+ * big suite's results, its last run's `cases`, else the file's probation entry's). A rerun that names no case (a stall, a cap, a
+ * queue timeout) and a new break in the same file stay refused. `{ excused, why }`. PURE.
+ */
+export function redOnMainExcuse({ gateLog, file, aloneOutput, record }) {
+  const key = fileKey(file)
+  const red = /^big suite: RED on main at ([0-9a-f]+)(?: \(last green: [0-9a-f]+\))?: (.+?)\s*$/m.exec(stripAnsi(gateLog))
+  if (red === null || !red[2].split(', ').map(fileKey).includes(key)) return { excused: false, why: 'not red on main by this gate\'s big suite line' }
+  const failed = failingCases(aloneOutput)[key] ?? []
+  if (failed.length === 0) return { excused: false, why: 'the rerun alone names no failing case' }
+  const known = record?.last?.cases?.[key] ?? record?.probation?.[key]?.cases ?? []
+  const fresh = failed.filter(name => !known.includes(name))
+  if (fresh.length > 0) return { excused: false, why: `a case the big suite did not record red: ${fresh[0]}` }
+  return { excused: true, why: `red on main at ${red[1]} with the same case${failed.length === 1 ? '' : 's'} (${failed.join('; ')})` }
 }
 
 /**

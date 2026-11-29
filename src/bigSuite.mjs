@@ -107,14 +107,15 @@ export function labelFor({ results, now }) {
  * result and says so (`couldNotRun`). PURE.
  */
 export function recordRun(results, run) {
-  const entry = { commit: run.commit, outcome: run.outcome, at: run.at, seconds: run.seconds, failed: run.failed ?? [], flaky: run.flaky ?? [], stalled: run.stalled ?? [], why: run.why ?? null, label: run.label ?? null }
+  const entry = { commit: run.commit, outcome: run.outcome, at: run.at, seconds: run.seconds, failed: run.failed ?? [], flaky: run.flaky ?? [], stalled: run.stalled ?? [], why: run.why ?? null, label: run.label ?? null, cases: run.cases ?? {} }
   const lastStart = run.at
   // Core review: the could-not-runs in a row (a suite that never finishes never turns red: the board files a step after 3).
   if (run.outcome === 'could not run') return { ...results, lastStart, lastTry: entry, couldNotRun: entry, notRunInRow: (results.notRunInRow ?? 0) + 1, notRunSince: results.notRunSince ?? run.at }
   const probation = { ...(results.probation ?? {}) }
   if (run.outcome === 'failed') {
     for (const [file, held] of Object.entries(probation)) probation[file] = { ...held, greens: 0 }
-    for (const file of entry.failed) probation[file] = { since: run.at, commit: run.commit, greens: 0 }
+    // Chat 1's core review (2026-11-29): with the cases it failed alone (src/landing.mjs redOnMainExcuse reads them in a go-live).
+    for (const file of entry.failed) probation[file] = { since: run.at, commit: run.commit, greens: 0, cases: entry.cases[String(file).replace(/\\/g, '/')] ?? [] }
   } else {
     for (const [file, held] of Object.entries(probation)) {
       const greens = (held.greens ?? 0) + 1
