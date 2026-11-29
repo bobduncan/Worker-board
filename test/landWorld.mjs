@@ -120,7 +120,10 @@ export async function makeWorld(t, { live = false } = {}) {
     let errors = ''
     child.stderr.on('data', chunk => { errors += chunk })
     world.started.push(child)
-    for (let tries = 0; tries < 100 && child.exitCode === null && (await boardState(port)) === null; tries += 1) await sleep(100)
+    // B1595: up to 2 minutes (it was 100 tries, about 10 s when it answers nothing at once): with several landings at once
+    // on a busy PC a made-up board took longer to listen, and the case failed before its landing began.
+    const until = Date.now() + 120_000
+    while (Date.now() < until && child.exitCode === null && (await boardState(port)) === null) await sleep(100)
     const ended = child.exitCode === null ? '' : `; it ended with ${child.exitCode}: ${errors.trim().slice(-400)}`
     assert.notEqual(await boardState(port), null, `the made-up board on ${port} did not start${ended}`)
     child.stderr.unref?.()
