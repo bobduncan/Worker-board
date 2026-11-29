@@ -131,7 +131,20 @@ async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NO
   const token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
   const state = () => fetch(`${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json())
   const launches = () => readFile(launchFile, 'utf8').then(text => text.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)), () => [])
-  return { out, call, json, claim, words, record, state, launches, readyAt, stopBoard }
+  /**
+   * B1568: the page's Check button, and its end: a check ends with a wake pass (src/startupCheckRun.mjs `afterApply`); a check already
+   * running when asked ends with one too, after the ask. So a pass runs after the calls made before this, whatever the board's timers did.
+   */
+  const checkNow = async () => {
+    const asked = Date.now()
+    const reply = await fetch(`${base}/api/check`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': token, Origin: base }, body: '{}' })
+    assert.equal(reply.status, 200, await reply.text())
+    await until(async () => {
+      const check = (await state()).check ?? null
+      return check !== null && check.running !== true && (check.at >= asked || check.trigger === 'start')
+    }, 'the check done', 120_000)
+  }
+  return { out, call, json, claim, words, record, state, launches, readyAt, stopBoard, checkNow }
 }
 
 /** The page's word to wake Worker 2 (a B577 wake word): a hand's job, but only while the app runs the hands' sends. */
@@ -147,28 +160,19 @@ const HELD = { B12: `Id: B12\nKind: step\nTitle: Plant the hedge\nState: in prog
 // The delivery pass runs at every refresh (the settings' 5 s here, not the 30 s of every day).
 describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
   // The one case that needs the wake pass 10 s after the start to find its courier call already made: it runs first and alone, as it did before the others ran side by side.
-  test('chat 1\'s re-check 1: past the grace the holder that still has not started gets the courier\'s word', { timeout: 240_000 }, async t => {
-    // Hotfix (2026-11-27): the case holds only when the courier's call comes before the board's first wake pass (OPEN_FIRST_MS after its
-    // start); a call after it missed that pass, and its word did not come at the minute's pass either (round 2 alone inside the fence).
-    // So a start too slow for that gets a fresh board, up to three. The retry repeats only a spoiled premise, never the assertion:
-    // the word is checked once, on the board whose courier call came in time (or on the third).
-    let board = null
-    for (let tries = 1; tries <= 3; tries += 1) {
-      if (board !== null) await board.stopBoard()
-      const pause = { state: 'resuming', since: Date.now() - 4 * MIN, pausedSince: NOW - 60 * MIN, by: 'person' }
-      // B1568: no minute pass in this board's first 3 minutes (see the look below).
-      board = await boardWith(t, { refused: true, pause, files: HELD, env: { WORKER_BOARD_OPEN_CHECK_MS: String(3 * MIN) } })
-      // The board's state has read Main's report (it runs) before the courier calls.
-      await new Promise(done => setTimeout(done, 3000))
-      await board.json('/api/bridge/wakes-due', {})
-      if (Date.now() - board.readyAt < OPEN_FIRST_MS - 1000) break
-    }
-    const { words } = board
-    // Within 40 s (B1554: 20 s before; a board that starts beside nine others is slower; Main's report in this test goes stale after a minute; then Main no longer covers the list either way).
-    // Hotfix: 75 s, for a pass that runs slowly under load.
-    // B1568: never up to the board's minute pass: Main's report is stale by then and Main covers nothing, grace or not, so a word found
-    // there proves no grace (with the grace taken out of mainCoversResume it came at the 61 s pass). This board's pass is 3 minutes away
-    // (WORKER_BOARD_OPEN_CHECK_MS), past the whole look.
+  test('chat 1\'s re-check 1: past the grace the holder that still has not started gets the courier\'s word', { timeout: 300_000 }, async t => {
+    const pause = { state: 'resuming', since: Date.now() - 4 * MIN, pausedSince: NOW - 60 * MIN, by: 'person' }
+    // B1568: no minute pass in this board's first 3 minutes (WORKER_BOARD_OPEN_CHECK_MS): by the minute Main's report is stale and Main
+    // covers nothing, grace or not, so a word made there proves no grace (with the grace taken out of mainCoversResume it came at 61 s).
+    const { json, words, checkNow } = await boardWith(t, { refused: true, pause, files: HELD, env: { WORKER_BOARD_OPEN_CHECK_MS: String(3 * MIN) } })
+    // The board's state has read Main's report (it runs) before the courier calls.
+    await new Promise(done => setTimeout(done, 3000))
+    await json('/api/bridge/wakes-due', {})
+    // B1568: the word comes at a wake pass after the courier's call. The pass 10 s after the start came before the call on a slow start,
+    // or found no word under load (the hotfix's three fresh boards still failed go-lives on 2026-11-28): the page's Check button runs one
+    // after the call, whatever the timers did (in place of those retries).
+    await checkNow()
+    // Within 75 s (B1554: 20 s, then 40 s; the hotfix: 75 s, for a pass that runs slowly under load); the minute pass is past it.
     let found = false
     for (const end = Date.now() + 75_000; Date.now() < end && !found;) {
       found = (await words()).some(one => one.command === 'wake-carry' && one.about === 'Worker 2' && typeof one.of !== 'string')
