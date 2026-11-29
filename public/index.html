@@ -43,6 +43,8 @@
           <span class="cpu-label" id="cpu-label">CPU for Claude</span>
           <button class="cpu-level" type="button" data-cpu="full" title="Claude runs at full power: normal priority, all cores">Full</button>
           <button class="cpu-level" type="button" data-cpu="low" title="Everything the project started runs at the lowest priority, on two cores: never slows a game or other programs">Low</button>
+          <button class="cpu-level" type="button" data-cpu="away" title="Away: full power, and the PC stays awake until the time you pick (or until you switch Away off)">Away</button>
+          <input type="datetime-local" id="cpu-away-until" class="cpu-until" aria-label="Away until (optional)" title="Away until (optional): empty keeps the PC awake until you switch Away off">
           <span class="cpu-count" id="cpu-count"></span>
         </div>
         <div class="cpu board-setting autopilot-setting" id="autopilot" role="group" aria-label="Autopilot" hidden>

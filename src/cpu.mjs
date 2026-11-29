@@ -83,10 +83,52 @@ export async function readLevelWho(file) {
   }
 }
 
-/** Keeps the level in data/cpu.json, so it survives a restart; S4: with who set it, when known. */
-export async function saveLevel(file, level, now, who = null) {
+/** The Away switch kept in data/cpu.json (`away: { since, who, until, weekStopAt }`), or null: no key, or a broken one, is off. */
+export async function readAway(file) {
+  try {
+    return awayOf(JSON.parse(await readFile(file, 'utf8')).away)
+  } catch {
+    return null
+  }
+}
+
+/** An `away` object as it is kept: `{ since, who, until, weekStopAt }` (null for what is not set), or null. */
+export function awayOf(value) {
+  if (value === null || typeof value !== 'object') return null
+  const number = one => (Number.isFinite(one) ? one : null)
+  return { since: number(value.since), who: typeof value.who === 'string' && value.who !== '' ? value.who : null, until: number(value.until), weekStopAt: number(value.weekStopAt) }
+}
+
+/** Keeps the level in data/cpu.json, so it survives a restart; S4: with who set it, when known; `away` (the Away switch) only when on. */
+export async function saveLevel(file, level, now, who = null, away = null) {
   await mkdir(dirname(file), { recursive: true })
-  await writeAtomic(file, `${JSON.stringify({ level, at: now, ...(who ? { who } : {}) })}\n`)
+  await writeAtomic(file, `${JSON.stringify({ level, at: now, ...(who ? { who } : {}), ...(away ? { away } : {}) })}\n`)
+}
+
+/** Away may be switched on for at most this long ahead (ms). */
+export const AWAY_MAX_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * A call for the Away switch: `{ on, until?, weekStopAt? }` (until: ms or a date text; weekStopAt: 50-100). Answers `{ ok, on, until,
+ * weekStopAt }` or `{ ok: false, status: 400, why }` with a one-line why.
+ */
+export function parseAway({ on, until = null, weekStopAt = null } = {}, now) {
+  const refuse = why => ({ ok: false, status: 400, why })
+  if (typeof on !== 'boolean') return refuse('Away is true or false.')
+  if (!on) return { ok: true, on: false }
+  let end = null
+  if (until !== null && until !== undefined && until !== '') {
+    end = typeof until === 'number' ? until : Date.parse(until)
+    if (!Number.isFinite(end)) return refuse('The until time is not a time.')
+    if (end <= now) return refuse('The until time has passed: pick a time ahead.')
+    if (end > now + AWAY_MAX_MS) return refuse('The until time is more than 7 days ahead.')
+  }
+  let stop = null
+  if (weekStopAt !== null && weekStopAt !== undefined && weekStopAt !== '') {
+    if (!(typeof weekStopAt === 'number' && weekStopAt >= 50 && weekStopAt <= 100)) return refuse('The week stop is a number from 50 to 100.')
+    stop = weekStopAt
+  }
+  return { ok: true, on: true, until: end, weekStopAt: stop }
 }
 
 /**
@@ -649,14 +691,14 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, fence = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [] }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, fence = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [] }) {
   const available = platform === 'win32'
   let level = null
   // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
   let fencedAt = -Infinity
   // S4: the level, since when and by whom, to the board (which writes the heavy-run queue's mode file). Never awaited: the first
   // pass, which gives the board its own Normal priority back (F24), waits on nothing; the board's writer records its own failures.
-  const heard = () => { onLevel({ level, since, who }) }
+  const heard = () => { onLevel({ level, since, who, away }) }
   let restore = 0
   let applied = new Map()
   // F44: since when Low is on (ms), kept through Full's passes, and the processes outside any tree the board limited or gave back
@@ -665,6 +707,8 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   // S4: when the level was set and by whom (the panel shows it: F69's open part). `onLevel` hears every level, at start and on a change.
   let since = null
   let who = null
+  // The Away switch: null is off; kept in cpu.json beside the level, read once with it.
+  let away = null
   let loose = new Set()
   // F87: the processes seen under a chat in earlier listings (`pid@created`), kept while they live.
   let seen = new Set()
@@ -708,6 +752,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       level = await readLevel(file, fallback)
       since = await readLevelAt(file)
       who = await readLevelWho(file)
+      away = await readAway(file)
       if (level === 'low') lowSince = since ?? now()
       heard()
     }
@@ -716,6 +761,12 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
 
   async function once() {
     const current = await load()
+    // Away with an until ends by itself at that time; saved and told like any change.
+    if (away !== null && away.until !== null && now() >= away.until) {
+      away = null
+      await saveLevel(file, current, since ?? now(), who, null)
+      heard()
+    }
     if (available && current === 'full' && !isFreed) {
       // B440: done only when Windows took every one of them; a slow or failed call is tried again on the next pass.
       const own = boardChanges(spare, cores)
@@ -732,7 +783,8 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     // S8: Full does nothing between its passes, and nothing at all on a PC without a core map (or a board that is not the mode
     // writer): then only the restore passes after Low run, as before S8.
     const fenceMask = current === 'full' ? fence() : null
-    const isFencePass = fenceMask !== null && now() - fencedAt >= FULL_FENCE_MS
+    // Away lists the processes too (every 30 s) so the keepers hear it, with no fence when there is no core map.
+    const isFencePass = (fenceMask !== null || (current === 'full' && away !== null)) && now() - fencedAt >= FULL_FENCE_MS
     if (!available || (current === 'full' && restore === 0 && !isFencePass)) {
       count = 0
       fault = null
@@ -770,7 +822,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     const outside = [...new Map([...remembered, ...orphans, ...adopted].map(one => [one.pid, { ...one, key: keyOf(one), parentKey: one.parentKey ?? null }])).values()]
     const chosen = current === 'low' ? [...found.filter(one => !isChatProcess(one)), ...outside] : [...found, ...adopted]
     // The lag recorder reads every listing the limiter makes (no listing of its own).
-    try { onList({ list, found, adopted, level: current, at: now() }) } catch {}
+    try { onList({ list, found, adopted, level: current, away, at: now() }) } catch {}
     const fenceable = current === 'full' && fenceMask !== null ? fenceableKeys(chosen, { own, project }) : new Set()
     const { changes } = current === 'full' ? fullChanges(chosen, applied, cores, { fenceMask, isRestore: restore > 0, fenceable }) : changesFor(chosen, current, applied, cores)
     const slowed = list.filter(one => own.has(one.pid) && one.priority !== BASE_PRIORITY.Normal).map(one => one.pid)
@@ -823,7 +875,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     return running
   }
 
-  const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note() })
+  const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note(), away, awayNote: awayNote() })
 
   return {
     available,
@@ -837,12 +889,38 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       level = next
       since = now()
       who = typeof by === 'string' && by !== '' ? by : null
+      // Low ends Away; Full keeps it as it is.
+      if (next === 'low') away = null
       if (next === 'low' && before !== 'low') lowSince = since
       if (next === 'full' && before !== 'full') {
         restore = RESTORE_PASSES
         isFreed = false
       }
-      await saveLevel(file, next, since, who)
+      await saveLevel(file, next, since, who, away)
+      heard()
+      await apply()
+      return { ok: true, result: view() }
+    },
+    /** The Away switch: on implies Full (a switch from Low restores as `set('full')` does); off keeps the level. */
+    async away(call, by = null) {
+      const parsed = parseAway(call, now())
+      if (!parsed.ok) return parsed
+      if (!available) return { ok: false, status: 409, why: 'Not available here: the board sets the CPU on Windows only.' }
+      const before = await load()
+      const name = typeof by === 'string' && by !== '' ? by : null
+      if (parsed.on) {
+        if (before !== 'full') {
+          level = 'full'
+          since = now()
+          who = name
+          restore = RESTORE_PASSES
+          isFreed = false
+        }
+        away = { since: now(), who: name, until: parsed.until, weekStopAt: parsed.weekStopAt }
+      } else {
+        away = null
+      }
+      await saveLevel(file, level, since ?? now(), who, away)
       heard()
       await apply()
       return { ok: true, result: view() }

@@ -222,6 +222,8 @@ export const DEFAULTS = {
   advisorParts: ['focus', 'goals', 'brainstorm'],
   /** B311, B735: the CPU for Claude until the person picks one on the board (data/cpu.json): "full" or "low" ("off", "gentle" and "strong" of before read as full, full and low). */
   cpuLimit: 'full',
+  /** The Away switch's keepers (stay-awake-guard.ps1 and stay-awake.ps1): their folder; "" is ~/.claude/keep-awake. */
+  keepAwakeDir: '',
   /**
    * B354: the project's kinds of work, each `{ kind, done, reference, look? }`: its name, its definition of done and its
    * reference folder, paths inside the project written with /; `look: true` (B451) marks a kind whose result the player
@@ -517,6 +519,7 @@ export function parseConfig(text, env) {
   config.morningSkipPercent = Math.min(config.morningSkipPercent, 100)
   if (isAdvisorParts(raw.advisorParts) && raw.advisorParts.length > 0) config.advisorParts = [...new Set(raw.advisorParts)]
   if (cpuLevelOf(raw.cpuLimit) !== null) config.cpuLimit = cpuLevelOf(raw.cpuLimit)
+  if (typeof raw.keepAwakeDir === 'string') config.keepAwakeDir = raw.keepAwakeDir.trim()
   // T5.2 P4: where the project's pictures live (a project key) and this PC's path to that folder (a PC key); left out, none.
   config.pictures = isPictures(raw.pictures) ? { ...raw.pictures } : null
   config.picturesHome = typeof raw.picturesHome === 'string' ? raw.picturesHome.trim() : ''
@@ -589,6 +592,7 @@ export function configProblem(fileText) {
   if (has('runGame') && !(Array.isArray(raw.runGame) && raw.runGame.every(word => typeof word === 'string' && word !== ''))) return wrong('runGame', 'a list of words, the program first')
   if (has('advisorParts') && !(isAdvisorParts(raw.advisorParts) && raw.advisorParts.length > 0)) return wrong('advisorParts', `a list of one or more of the Focus tab's parts: ${ADVISOR_PARTS.join(', ')}`)
   if (has('cpuLimit') && cpuLevelOf(raw.cpuLimit) === null) return wrong('cpuLimit', '"full" or "low"')
+  if (has('keepAwakeDir') && typeof raw.keepAwakeDir !== 'string') return wrong('keepAwakeDir', 'a folder path, or "" for ~/.claude/keep-awake')
   if (has('appAccount') && !(typeof raw.appAccount === 'string' && (raw.appAccount.trim() === '' || ACCOUNT.test(raw.appAccount.trim())))) return wrong('appAccount', 'the id of a Claude account folder (8-4-4-4-12 letters and digits), or ""')
   if (has('browsersRule') && typeof raw.browsersRule !== 'boolean') return wrong('browsersRule', 'true or false')
   if (has('heavyModeWriter') && typeof raw.heavyModeWriter !== 'boolean') return wrong('heavyModeWriter', 'true or false')

@@ -139,8 +139,10 @@ export function modeFileOf(env = process.env) {
 export const MODE_BEAT_STALE_MS = 2 * 60 * 1000
 
 /** The mode file's content: the level, the masks in hex, their thread counts, since when and by whom, its owner and its beat. */
-export function modeOf({ level, masks, since, who, owner, beat }) {
-  return { level, masks: hexOf(masks), threads: { work: masks.threads.work, low: masks.threads.low }, since, who, ...owner, beat }
+export function modeOf({ level, masks, since, who, away = null, owner, beat }) {
+  // `away` (the Away switch) is written only when on.
+  const on = away ? { away: { since: away.since ?? null, who: away.who ?? null, until: away.until ?? null, weekStopAt: away.weekStopAt ?? null } } : {}
+  return { level, masks: hexOf(masks), threads: { work: masks.threads.work, low: masks.threads.low }, since, who, ...on, ...owner, beat }
 }
 
 /**
@@ -170,8 +172,8 @@ export function modeWriter({ file, owner, now = Date.now, write = writeAtomic, r
     return chain
   }
   return {
-    level({ level, since, who }) {
-      state = { level, since, who }
+    level({ level, since, who, away = null }) {
+      state = { level, since, who, away }
       return flush()
     },
     masks(found) {

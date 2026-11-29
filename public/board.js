@@ -712,7 +712,9 @@ function drawModNote(state) {
  */
 function cpuView(cpu, pending = null) {
   if (cpu === null || cpu === undefined) return null
-  const level = pending ?? cpu.level
+  // The Away switch is no level: a click on it is pending as 'away' and shows the opposite of what is on.
+  const level = pending === null || pending === 'away' ? cpu.level : pending
+  const awayOn = pending === 'away' ? !(cpu.away ?? null) : (cpu.away ?? null) !== null
   if (cpu.available !== true) return { level: null, disabled: true, label: 'CPU for Claude: not available here', count: '', title: 'The board sets the CPU for Claude on Windows only.', note: null }
   const processes = n => `${n} process${n === 1 ? '' : 'es'}`
   // S4 (F69's open part): who set the level and when, once the board knows it.
@@ -720,10 +722,16 @@ function cpuView(cpu, pending = null) {
   const today = at !== null && at.toDateString() === new Date().toDateString()
   const day = at === null || today ? '' : `${at.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} `
   const set = pending === null && at !== null && typeof cpu.who === 'string' && cpu.who !== '' ? ` · set ${day}${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')} by ${cpu.who}` : ''
-  const count = pending !== null ? '' : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${set}`
+  // Away: full power and the PC kept awake, until the chosen time or until Away is switched off.
+  const two = n => String(n).padStart(2, '0')
+  const until = cpu.away?.until
+  const endAt = Number.isFinite(until) ? new Date(until) : null
+  const endDay = endAt === null || endAt.toDateString() === new Date().toDateString() ? '' : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][endAt.getDay()]} ${endAt.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][endAt.getMonth()]} `
+  const awayLine = `Away: full power, the PC stays awake ${endAt === null ? 'until you switch Away off' : `until ${endDay}${two(endAt.getHours())}:${two(endAt.getMinutes())}`}${typeof cpu.awayNote === 'string' && cpu.awayNote !== '' ? `. ${cpu.awayNote}` : ''}`
+  const count = pending !== null ? '' : (awayOn && level === 'full' ? awayLine : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${set}`)
   const map = typeof cpu.coreMap === 'string' && cpu.coreMap !== '' ? ` ${cpu.coreMap}` : ''
   const title = `${level === 'full' ? 'Claude runs at full power.' : `Applies to everything the project started, the board included: ${processes(cpu.count)} now.`}${map}`
-  return { level, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
+  return { level, away: awayOn, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
 }
 // cpu:end
 
@@ -837,11 +845,21 @@ function drawCpu(state) {
   $('cpu-count').textContent = shown.count
   box.title = shown.title
   for (const button of box.querySelectorAll('[data-cpu]')) {
-    const isOn = button.dataset.cpu === shown.level
+    const isOn = button.dataset.cpu === 'away' ? shown.away === true : button.dataset.cpu === shown.level
     button.classList.toggle('is-on', isOn)
     button.setAttribute('aria-pressed', String(isOn))
     button.disabled = shown.disabled
     button.hidden = state.cpu.available !== true
+  }
+  // The optional until time beside Away: shows the one that is on, and is read at the click on Away.
+  const untilBox = $('cpu-away-until')
+  if (untilBox !== null) {
+    untilBox.hidden = state.cpu.available !== true
+    untilBox.disabled = shown.disabled || shown.away === true
+    if (shown.away === true && shown.until !== null) {
+      const at = new Date(shown.until)
+      untilBox.value = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}T${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+    }
   }
 }
 
@@ -1092,13 +1110,19 @@ let cpuPending = null
 
 $('cpu').addEventListener('click', async event => {
   const button = event.target.closest('[data-cpu]')
-  if (button === null || board === null || sending.has('cpu') || board.cpu?.level === button.dataset.cpu) return
+  const isAway = button !== null && button.dataset.cpu === 'away'
+  if (button === null || board === null || sending.has('cpu') || (!isAway && board.cpu?.level === button.dataset.cpu)) return
   cpuPending = button.dataset.cpu
+  // Away sends the opposite of what is on, with the optional until time (a local time from the box).
+  const on = (board.cpu?.away ?? null) !== null
+  const untilText = $('cpu-away-until')?.value ?? ''
+  const until = untilText === '' ? null : new Date(untilText).getTime()
+  const body = isAway ? { away: !on, ...(!on && Number.isFinite(until) ? { until } : {}) } : { level: cpuPending }
   sending.add('cpu')
   problems.delete('cpu')
   drawCpu(board)
   try {
-    const answer = await fetch('/api/cpu', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': TOKEN }, body: JSON.stringify({ level: cpuPending }) })
+    const answer = await fetch('/api/cpu', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': TOKEN }, body: JSON.stringify(body) })
     if (!answer.ok) throw new Error((await answer.text()).trim() || `refused (${answer.status})`)
     board.cpu = await answer.json()
   } catch (error) {
