@@ -88,7 +88,6 @@ export function ownedFile(file) {
 export function keepers({ dir, run, writeStop = path => writeFile(path, ''), now = Date.now, exists = existsSync, owned: store = { read: async () => null, write: async () => {}, clear: async () => {} } }) {
   let owned = null
   let loaded = false
-  let latest = null
   let startedAt = -Infinity
   let startFailed = false
   let stopSince = null
@@ -149,14 +148,12 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), now
     }
     owned = { pid, at: now() }
     try { await store.write(owned) } catch {}
-    // Away went off during the start (one chain: its call waits behind this one): end what just started at once.
-    if (latest === null) return stop(null)
+    // Away went off during the start: its call waits behind this one on the chain, and its step stops the guard just owned.
   }
 
   return {
     note: () => (here() ? (stopFailed ? STOP_FAILED_NOTE : startFailed ? START_FAILED_NOTE : null) : 'No keepers here: the PC may sleep.'),
     sync(away, listing = null) {
-      latest = away ?? null
       chain = chain.then(() => step(away, listing)).catch(() => {})
       return chain
     },

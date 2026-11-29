@@ -56,6 +56,14 @@ test('keepers: a guard that already runs is the person\'s: none started, none ow
   assert.deepEqual([starts.length, stops.length, store.value, made.owned()], [0, 0, null, null])
 })
 
+test('keepers: an owned guard that is gone while another runs is forgotten: the person guard is never stopped', async () => {
+  const { made, stops, store } = fakeKeepers({ saved: { pid: 4321, at: 5 } })
+  await made.sync(AWAY, { list: [GUARD] })
+  assert.deepEqual([made.owned(), store.value], [null, null])
+  await made.sync(null, null)
+  assert.equal(stops.length, 0)
+})
+
 test('keepers: Away that was never on writes nothing, and nothing is ever killed', async () => {
   const { made, starts, stops } = fakeKeepers()
   await made.sync(null, { list: [] })
