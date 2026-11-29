@@ -8,6 +8,10 @@
 // The fallback: when no thread can start, or it ended MOST_FAILURES times in a row, the children are made on the loop as before, and
 // each start's time on the loop is told to `block` (the rebuild marks), so a stall it makes still names its holder. A child the
 // thread held when it ended answers as one that failed (`error` names it): its caller reads it as git or PowerShell not answering.
+// One rule, one place (chat 1's condition): `runChild` is the board's one way to start git and PowerShell children (always
+// windowsHide: no console window pops up), wherever it runs: here in the children's thread (sync), and in-process as `runHere`
+// (folders.mjs `gitRunner()`, cpu.mjs `powershell` without a thread: the state thread's git reads, which already run off the loop
+// in the state thread, and the board's other git and PowerShell looks, as before).
 
 import { spawn } from 'node:child_process'
 import { setPriority } from 'node:os'
@@ -45,38 +49,62 @@ export function runChild(job, tools, reply) {
   }
   let out = ''
   let err = ''
-  let size = 0
   let error = null
   let done = false
+  let grace = null
   const finish = code => {
     if (done) return
     done = true
     clearTimeout(timer)
+    clearTimeout(grace)
     reply({ code, stdout: out, stderr: err, error })
   }
-  const timer = setTimeout(() => {
-    error ??= 'timeout'
+  // Review lens 1: a child killed for its time or its output answers even when a grandchild keeps its pipes open (Git for Windows'
+  // cmd\git.exe is a launcher: killed, its git.exe may hold stdout, and 'close' never comes): at its exit, or 2 s after the kill.
+  const stop = why => {
+    error ??= why
     child.kill()
-  }, job.timeoutMs)
-  const take = add => chunk => {
-    size += chunk.length
-    if (size > job.maxBuffer) {
-      error ??= 'maxBuffer'
-      child.kill()
-      return
+    grace ??= setTimeout(() => finish(null), 2000)
+  }
+  const timer = setTimeout(() => stop('timeout'), job.timeoutMs)
+  // Each stream on its own, in bytes, as execFile counts its maxBuffer.
+  const take = add => {
+    let size = 0
+    return chunk => {
+      size += Buffer.byteLength(chunk)
+      if (size > job.maxBuffer) {
+        stop('maxBuffer')
+        return
+      }
+      add(chunk)
     }
-    add(chunk)
   }
   child.stdout.setEncoding('utf8').on('data', take(chunk => { out += chunk }))
   child.stderr.setEncoding('utf8').on('data', take(chunk => { err += chunk }))
+  // Review lens 1: a pipe's error (EPIPE: the child ended before it read its input) is never thrown: the child's end answers.
+  for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe?.on('error', () => {})
   child.on('error', failure => {
     error ??= String(failure?.message ?? failure)
     finish(null)
+  })
+  child.on('exit', code => {
+    if (error !== null) finish(code)
   })
   child.on('close', code => finish(code))
   if (typeof job.input === 'string') child.stdin.end(job.input)
   return started
 }
+
+/** The real tools of `runChild`. */
+const TOOLS = { spawn, setPriority, clock: () => performance.now() }
+/** A job with its defaults, the same for both ways. */
+const jobOf = (file, args, { timeoutMs = 20_000, input = null, maxBuffer = MAX_BUFFER, priority = null } = {}) => ({ file, args: [...args], input, timeoutMs, maxBuffer, priority })
+
+/**
+ * `runChild` in this process, with the same answer as the thread's `run`: `runHere(file, args, options)` → `{ code, stdout, stderr,
+ * error }`. For a caller already off the loop (the state thread) or one whose start the loop may pay (the board's other looks).
+ */
+export const runHere = (file, args, options) => new Promise(resolve => { runChild(jobOf(file, args, options), TOOLS, resolve) })
 
 /** The thread's code: `runChild` as text, answering each job by its id. */
 const SOURCE = `const { parentPort } = require('node:worker_threads')
@@ -92,7 +120,7 @@ parentPort.on('message', ({ id, job }) => { runChild(job, tools, answer => paren
  * error }` (never throws); `onLoop()` whether the children are made on the loop now (no thread); `close()` ends the thread.
  * `block(part, ms)`: a start made on the loop (the fallback), for the marks. `makeWorker` and `tools` are the tests'.
  */
-export function spawnThread({ makeWorker = () => new Worker(SOURCE, { eval: true }), tools = { spawn, setPriority, clock: () => performance.now() }, block = null } = {}) {
+export function spawnThread({ makeWorker = () => new Worker(SOURCE, { eval: true }), tools = TOOLS, block = null } = {}) {
   let worker = null
   let failures = 0
   let next = 0
@@ -134,8 +162,8 @@ export function spawnThread({ makeWorker = () => new Worker(SOURCE, { eval: true
     if (typeof block === 'function') block('process start', ms)
   })
   return {
-    run(file, args, { timeoutMs = 20_000, input = null, maxBuffer = MAX_BUFFER, priority = null } = {}) {
-      const job = { file, args: [...args], input, timeoutMs, maxBuffer, priority }
+    run(file, args, options) {
+      const job = jobOf(file, args, options)
       const made = thread()
       if (made === null) return onLoop(job)
       return new Promise(resolve => {

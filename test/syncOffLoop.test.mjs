@@ -119,7 +119,15 @@ test('a child from the thread answers as one from the loop, and its start is nev
     assert.deepEqual(blocks, [], 'no start was made on the loop')
     // git through the thread answers as git from the loop.
     const here = ['-C', process.cwd(), 'rev-parse', 'HEAD']
-    assert.equal(await gitRunner(thread.run)(here), await gitRunner()(here))
+    const head = await gitRunner(thread.run)(here)
+    assert.match(head, /^[0-9a-f]{40}\r?\n$/)
+    assert.equal(head, await gitRunner()(here))
+    // A child that ends before it reads its input (EPIPE on its stdin) answers, and the thread lives on.
+    assert.equal((await thread.run(process.execPath, ['-e', 'process.exit(0)'], { input: 'x'.repeat(4 * 1024 * 1024) })).code, 0)
+    assert.equal((await thread.run(process.execPath, ['-e', 'process.stdout.write("still")'])).stdout, 'still')
+    // Each stream counts its own bytes against maxBuffer, as execFile counts them.
+    assert.deepEqual(await thread.run(process.execPath, ['-e', 'process.stdout.write("é".repeat(40)); process.stderr.write("e".repeat(60))'], { maxBuffer: 80 }), { code: 0, stdout: 'é'.repeat(40), stderr: 'e'.repeat(60), error: null })
+    assert.equal((await thread.run(process.execPath, ['-e', 'process.stdout.write("é".repeat(41))'], { maxBuffer: 80 })).error, 'maxBuffer')
     assert.equal(await gitRunner(thread.run)(['-C', process.cwd(), 'rev-parse', 'no-such-ref-b1603']), null)
   } finally {
     await thread.close()
@@ -164,9 +172,32 @@ test('git and PowerShell through a thread: the same flags, priority, input and a
   const [[file, args, options]] = asked
   assert.equal(file, 'powershell.exe')
   assert.deepEqual(args.slice(-2), ['-Command', 'Get-Process'])
-  assert.deepEqual(options, { input: '[1]', timeoutMs: 9000, priority: 10 })
+  assert.deepEqual(options, { input: '[1]', timeoutMs: 9000, maxBuffer: 256 * 1024 * 1024, priority: 10 })
   await assert.rejects(powershell('x', '', 9000, run({ code: 1, stdout: '', stderr: 'Access denied\nmore', error: null })), /^Error: Access denied$/)
-  await assert.rejects(powershell('x', '', 9000, run({ code: null, stdout: '', stderr: '', error: 'timeout' })), /^Error: timeout$/)
+  await assert.rejects(powershell('x', '', 9000, run({ code: null, stdout: '', stderr: '', error: 'timeout' })), /^Error: PowerShell did not answer in 9 s$/)
+})
+
+test('one runner for every git and PowerShell start: always windowsHide (no console window), in the thread and in this process', async () => {
+  const made = []
+  const fake = (file, args, options) => {
+    made.push([file, options.windowsHide])
+    const child = new EventEmitter()
+    child.pid = 1
+    child.kill = () => {}
+    const pipe = () => Object.assign(new EventEmitter(), { setEncoding() { return this }, end() {} })
+    Object.assign(child, { stdin: pipe(), stdout: pipe(), stderr: pipe() })
+    setImmediate(() => child.emit('close', 0))
+    return child
+  }
+  const tools = { spawn: fake, setPriority: () => {}, clock: () => 0 }
+  // The fallback on the loop and the thread's code are the same runChild; the default runners (no thread) go through it too.
+  const thread = spawnThread({ makeWorker: () => { throw new Error('none') }, tools })
+  await gitRunner(thread.run)(['status'])
+  await powershell('x', '', 1000, thread.run)
+  assert.deepEqual(made, [['git', true], ['powershell.exe', true]])
+  assert.equal(gitRunner().length, 1)
+  assert.match(String(gitRunner), /run = runHere/, 'the board\'s other git looks (and the state thread\'s) start through the same runner')
+  assert.match(String(powershell), /run = runHere/)
 })
 
 test('sync reads the store the board keeps: a write and its reset show at the next run, never the read from before it', async () => {
