@@ -143,4 +143,5 @@ test('R4: the until box keeps what the person types (focus or an edit since the 
   assert.match(script, /activeElement/)
   assert.match(script, /addEventListener\('input'/)
   assert.match(script, /awayUntilRefusal\(/)
+  assert.match(script, /awayUntilRefusal\([^]*?if \(refusal !== null\) return\n[^]*?cpuPending = button\.dataset\.cpu/, 'a refused time returns before anything is sent')
 })
