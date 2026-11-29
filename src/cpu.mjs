@@ -458,8 +458,18 @@ export const MASK_SCRIPT = [
   'ConvertTo-Json -Compress @($out)',
 ].join('; ')
 
-/** Runs a PowerShell script, with `input` on its standard input; answers its output. */
-export function powershell(script, input = '', timeoutMs = 20_000) {
+/**
+ * Runs a PowerShell script, with `input` on its standard input; answers its output. B1603: `run` (src/spawnThread.mjs `run`) starts it
+ * from the children's thread, so its start never holds the board's loop (the same priority, timeout and answer); without it, from the loop.
+ */
+export function powershell(script, input = '', timeoutMs = 20_000, run = null) {
+  if (typeof run === 'function') {
+    return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { input, timeoutMs, priority: osConstants.priority.PRIORITY_BELOW_NORMAL })
+      .then(done => {
+        if (done.error === null && done.code === 0) return done.stdout
+        throw new Error(done.error ?? (done.stderr.trim().split('\n')[0] || `PowerShell ended with ${done.code}`))
+      })
+  }
   return new Promise((resolve, reject) => {
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true })
     // A board at Low runs at Idle and its child starts at Idle too, starved on a busy PC before the script lowers itself:
@@ -515,7 +525,8 @@ export function parseMasks(text) {
 
 /** The one function that talks to Windows; tests give their own. */
 export const windowsProcesses = {
-  list: async () => parseListing(await powershell(LIST_SCRIPT)),
+  /** B1603: `run`, the children's thread (src/spawnThread.mjs), for a listing that must not hold the loop (the Supervisor's sync). */
+  list: async (run = null) => parseListing(await powershell(LIST_SCRIPT, '', 20_000, run)),
   masks: async pids => parseMasks(await powershell(MASK_SCRIPT, JSON.stringify(pids))),
   set: async changes => {
     const out = await powershell(SET_SCRIPT, JSON.stringify(changes.map(({ pid, priority, affinity, eco }) => ({ pid, priority, affinity, eco: eco === true }))))

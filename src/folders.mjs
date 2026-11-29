@@ -73,8 +73,18 @@ export async function readBranches(repos, run) {
   return [...new Set(lists.flatMap(list => list.split('\n').map(line => line.trim()).filter(line => line !== '')))]
 }
 
-/** Runs git without a shell. `--no-optional-locks` keeps `status` from taking the index lock a chat may need. */
-export function gitRunner() {
+/**
+ * Runs git without a shell. `--no-optional-locks` keeps `status` from taking the index lock a chat may need. Answers its output, or
+ * null when it failed. B1603: `run` (src/spawnThread.mjs `run`) starts git from the children's thread, so its start never holds the
+ * board's loop; without it git starts from the loop, as before.
+ */
+export function gitRunner(run = null) {
+  if (typeof run === 'function') {
+    return async args => {
+      const done = await run('git', ['--no-optional-locks', ...args], { timeoutMs: GIT_SECONDS * 1000, maxBuffer: 4 * 1024 * 1024 })
+      return done.error === null && done.code === 0 ? done.stdout : null
+    }
+  }
   return args => new Promise(resolve => {
     execFile('git', ['--no-optional-locks', ...args], { timeout: GIT_SECONDS * 1000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
       (error, stdout) => resolve(error === null ? stdout : null))
