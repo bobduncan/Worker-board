@@ -1195,6 +1195,8 @@ export function testQueueWords(run) {
   if (run.state === 'running') return `its test run goes since ${clockOf(run.since)}`
   // P4, core review 4: a run that gave way to a gate says how often, so one that never finishes shows.
   const gave = Number.isInteger(run.gaveWay) && run.gaveWay > 0 ? `, gave way to a gate ${run.gaveWay} time${run.gaveWay === 1 ? '' : 's'}` : ''
+  // Chat 1's deadlock of 2026-11-28: a run that gave way settles out of the queue (the tool's settle room) until no gate was seen.
+  if (run.settles === true) return `waits for the gates to settle since ${clockOf(run.since)}${gave}`
   return run.idle === true ? `waits for an idle PC since ${clockOf(run.since)}${gave}` : `waits in the test queue since ${clockOf(run.since)}, ${run.ahead} ahead${gave}`
 }
 
