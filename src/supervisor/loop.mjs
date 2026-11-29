@@ -297,6 +297,8 @@ export function withRun(spans, now, status) {
  * its `cleanLeftover` (both left out: no such check); leaked browsers: `processes()` the PC's processes with their threads (cpu.mjs) and `closeBrowser(one)` browsers.mjs `closeLeaked` (both left out: no such check). `run({ asked, subject })` answers `{ at, asked, subject, rows, fine,
  * newAt, findings }` (`subject` the chat "Check now" in its menu named, or null; `newAt` when a repair finding last came
  * that the run before did not have, or null);
+ * B1603: `marks` (src/rebuildMarks.mjs `job('sync')`) times the run's synchronous parts as blocks of sync's (the view, each rule, the
+ * memory JSON), and `pause()` is the turn of the loop before each rule (`nextTurn`); both optional.
  * `shown(now)` is what the page shows: the newest run that was asked or found something (more than what it only lists,
  * Left), for an hour, else null. `rules` are the repair rules it runs over the view and carries out, in their order.
  *
