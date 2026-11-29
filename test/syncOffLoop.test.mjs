@@ -303,3 +303,17 @@ test('chat 1\'s review: the thread starts one child per turn, in order, so a bat
     await thread.close()
   }
 })
+
+test('chat 1\'s review: the rules see the outbox as it stands after the looks, so a word sent during them is seen as sent', async () => {
+  const live = [{ id: 'w1', to: 'Worker 2', state: 'waiting' }]
+  let seen = null
+  const rule = { id: 'counts', kind: 'watch', says: 'x', check: view => { seen = view.outbox.map(one => one.id); return [] } }
+  const runner = syncRunner({
+    state: async () => ({ chats: [] }), items: async () => new Map(), outbox: () => live, refused: () => [],
+    apply: async () => ({ ok: true, result: {} }), wake: async () => null, noted: { load: async () => [], save: async () => {} }, now: () => AT,
+    // The git looks take seconds; the reconciler sends a word meanwhile.
+    bases: async () => { live.push({ id: 'w2', to: 'Worker 3', state: 'waiting' }); return [] },
+  }, [], [rule])
+  await runner.run()
+  assert.deepEqual(seen, ['w1', 'w2'])
+})
