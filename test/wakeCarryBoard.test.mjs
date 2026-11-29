@@ -69,7 +69,7 @@ const SPELL = NOW - 40 * MIN
  * A board over a made-up project: Main and Worker 1 report idle (they run), Worker 2 never reported (asleep). `refused`: the wake record
  * holds the live refusal of a hand's send (08:16's, at today's time). `lines` the outbox; `attempts` more attempts of Worker 2's spell.
  */
-async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NOW - 30 * MIN, byModel = false, pause = null, files = {}, facts = {}, launchable = false, env = {} }) {
+async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NOW - 30 * MIN, byModel = false, pause = null, files = {}, facts = {}, launchable = false }) {
   const dir = await mkdtemp(join(tmpdir(), 'board-carry-'))
   const started = []
   t.after(async () => {
@@ -107,7 +107,7 @@ async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NO
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'carry', refreshSeconds: 5, project, port, gamePort: 7340, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
   // Landing 1 ships A off; a board copy that tests A (landing 2) turns it on.
   const launchFile = join(dir, 'launches.jsonl')
-  const { out } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: byModel ? '1' : '0', WORKER_BOARD_OPEN_STUB: launchFile, ...env })
+  const { out } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: byModel ? '1' : '0', WORKER_BOARD_OPEN_STUB: launchFile })
   // Hotfix (2026-11-27): when the board said it listens (its first wake pass is OPEN_FIRST_MS after that), and a way to stop it early.
   const readyAt = Date.now()
   const stopBoard = () => Promise.all(started.map(stop))
@@ -144,7 +144,9 @@ async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NO
       return check !== null && check.running !== true && (check.at >= asked || check.trigger === 'start')
     }, 'the check done', 120_000)
   }
-  return { out, call, json, claim, words, record, state, launches, readyAt, stopBoard, checkNow }
+  /** B1568: the person's Resume all on this running board: pause.json as the board writes it. */
+  const resumeNow = record => put(join(project, '.claude', 'work', 'pause.json'), JSON.stringify(record))
+  return { out, call, json, claim, words, record, state, launches, readyAt, stopBoard, checkNow, resumeNow }
 }
 
 /** The page's word to wake Worker 2 (a B577 wake word): a hand's job, but only while the app runs the hands' sends. */
@@ -159,27 +161,44 @@ const HELD = { B12: `Id: B12\nKind: step\nTitle: Plant the hedge\nState: in prog
 // minute), so they run side by side: the four that wait for the minute start first, and the file takes about as long as the longest of them, not the sum of all twenty.
 // The delivery pass runs at every refresh (the settings' 5 s here, not the 30 s of every day).
 describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
-  // The one case that needs the wake pass 10 s after the start to find its courier call already made: it runs first and alone, as it did before the others ran side by side.
-  test('chat 1\'s re-check 1: past the grace the holder that still has not started gets the courier\'s word', { timeout: 300_000 }, async t => {
-    const pause = { state: 'resuming', since: Date.now() - 4 * MIN, pausedSince: NOW - 60 * MIN, by: 'person' }
-    // B1568: no minute pass in this board's first 3 minutes (WORKER_BOARD_OPEN_CHECK_MS): by the minute Main's report is stale and Main
-    // covers nothing, grace or not, so a word made there proves no grace (with the grace taken out of mainCoversResume it came at 61 s).
-    const { json, words, checkNow } = await boardWith(t, { refused: true, pause, files: HELD, env: { WORKER_BOARD_OPEN_CHECK_MS: String(3 * MIN) } })
+  // B1568: it runs first and alone, as it did before the others ran side by side. Until B1568 it was "past the grace the holder that
+  // still has not started gets the courier's word" on a board started while resuming: that premise raced the board's start (below), so
+  // the grace's bite is test/wakeCarry.test.mjs `mainCoversResume` (red with the grace taken out), and this case is the board's own flow.
+  test('chat 1\'s re-check 1, on the board: Resume all on a running board, the asleep holder that has not started gets ONE courier word', { timeout: 300_000 }, async t => {
+    const { json, words, state, checkNow, resumeNow } = await boardWith(t, { refused: true, files: HELD })
+    // B1568: Resume all comes to the running board once it heard its chats, as the person's click does. A board that starts while resuming
+    // reads its lanes unknown until their reports come, and an unknown lane counts as started (pause.mjs `runsTurn`): the resume then ended
+    // in the board's first seconds, before its word was made (the flake under load: no word at all, 2026-11-29).
+    await until(async () => (await state()).chats?.find(lane => lane.name === 'Worker 2')?.asleep === true, 'Worker 2 read asleep')
+    await resumeNow({ state: 'resuming', since: Date.now() - 4 * MIN, pausedSince: NOW - 60 * MIN, by: 'person' })
+    await until(async () => (await state()).pause?.waiting?.some(one => one.chat === 'Worker 2') === true, 'the resume waiting for Worker 2', 120_000)
+    // B1568: Main runs the whole case, as a running Main does: it reports again every 10 s (this resume began 4 minutes ago: past the
+    // grace in which Main's list covers its holders).
+    let seq = 1
+    const heartbeat = setInterval(() => void json('/api/bridge/report', { chat: 'Main', session: 'main-id', report: { state: 'idle', since: NOW - 2 * MIN, seq: ++seq, run: 1 } }).catch(() => {}), 10_000)
+    t.after(() => clearInterval(heartbeat))
     // The board's state has read Main's report (it runs) before the courier calls.
     await new Promise(done => setTimeout(done, 3000))
     await json('/api/bridge/wakes-due', {})
     // B1568: the word comes at a wake pass after the courier's call. The pass 10 s after the start came before the call on a slow start,
-    // or found no word under load (the hotfix's three fresh boards still failed go-lives on 2026-11-28): the page's Check button runs one
-    // after the call, whatever the timers did (in place of those retries).
-    await checkNow()
-    // Within 75 s (B1554: 20 s, then 40 s; the hotfix: 75 s, for a pass that runs slowly under load); the minute pass is past it.
+    // and under load a check can end without its pass (its state read past the bound): the page's Check button, pressed again until the
+    // word came, runs passes after the call whatever the timers did (in place of the hotfix's fresh boards).
+    const isWord = async () => (await words()).some(one => one.command === 'wake-carry' && one.about === 'Worker 2' && typeof one.of !== 'string')
     let found = false
-    for (const end = Date.now() + 75_000; Date.now() < end && !found;) {
-      found = (await words()).some(one => one.command === 'wake-carry' && one.about === 'Worker 2' && typeof one.of !== 'string')
-      if (!found) await new Promise(done => setTimeout(done, 250))
+    for (const end = Date.now() + 150_000; Date.now() < end && !found;) {
+      await checkNow()
+      for (const look = Date.now() + 10_000; Date.now() < look && !found;) {
+        found = await isWord()
+        if (!found) await new Promise(done => setTimeout(done, 250))
+      }
     }
-    assert.ok(found, 'the courier\'s word for the holder, past the grace')
-    assert.deepEqual((await words()).filter(one => one.command === 'wake-carry' && one.about === 'Worker 2').map(one => one.for), ['resume'])
+    assert.ok(found, 'the courier\'s word for the holder')
+    // ONE word, never a second at the next pass. On a running board the resume's envelope for the holder comes first (its need is the
+    // envelope); the resume list's need ('resume') when none came yet: either is the holder's one word.
+    await checkNow()
+    const carried = (await words()).filter(one => one.command === 'wake-carry' && one.about === 'Worker 2')
+    assert.equal(carried.length, 1, JSON.stringify(carried))
+    assert.ok(['envelope', 'resume'].includes(carried[0].for), JSON.stringify(carried[0]))
   })
 
   describe("the other cases run side by side", { concurrency: 2 }, () => {

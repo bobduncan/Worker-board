@@ -183,9 +183,6 @@ const FOLDERS_MS = 60_000
 // B917 (X93): 2 s rarely covered the chats' 5-second pings and the page's 10-second polls (207 rebuilds in 10 min on
 // 2026-11-02); every change through the board still resets it, so a change shows at once.
 const STATE_MS = Number(process.env.WORKER_BOARD_STATE_MS) > 0 ? Number(process.env.WORKER_BOARD_STATE_MS) : 5_000
-// B1568: the opener's wake pass every OPEN_CHECK_MS; a test copy sets it longer (WORKER_BOARD_OPEN_CHECK_MS), so its look ends
-// before that pass. Never set on a real board.
-const OPEN_EVERY_MS = Number(process.env.WORKER_BOARD_OPEN_CHECK_MS) > 0 ? Number(process.env.WORKER_BOARD_OPEN_CHECK_MS) : OPEN_CHECK_MS
 /**
  * B1011: a test's file that gets one line for each rebuild of the state, so a copy of the board shows end to end what forces a
  * rebuild (with WORKER_BOARD_STATE_MS long, only a reset does). '' (none) on a real board.
@@ -4939,7 +4936,7 @@ async function main(args) {
   if (!isDemo && bridgeKey !== null && !isShowOnly) {
     const lookToOpen = () => loops.run('opener', () => wakePass())
     setTimeout(lookToOpen, OPEN_FIRST_MS)
-    setInterval(lookToOpen, OPEN_EVERY_MS)
+    setInterval(lookToOpen, OPEN_CHECK_MS)
     // The wait line (T22, the review of 2026-11-02, 2a): the turns and results the lines see are kept on their words also while
     // no page asks for the state (a turn that ended at night is still "answered" in the morning, never "on it" again).
     setInterval(() => void keepWaitsNow(), WAITS_KEEP_MS)
