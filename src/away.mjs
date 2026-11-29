@@ -151,15 +151,32 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
     try { await writeStop(stopFile) } catch {}
   }
 
+  /** A start that timed out may still have made its guard: adopt one born after the start began, within 2 minutes. */
+  async function adopt(guards) {
+    if (owned !== null || adoptFrom === null || now() - adoptFrom >= RESTART_AFTER_MS) return
+    const born = guards.find(one => bornAfter(one, adoptFrom))
+    if (born === undefined) return
+    await own(born, adoptFrom)
+    adoptFrom = null
+  }
+
   async function step(away, rawListing) {
-    if (!here()) return
     if (!loaded) {
       loaded = true
       try { owned = await store.read() } catch { owned = null }
     }
+    // The keeper scripts are gone: nothing can be stopped or started, so no guard is owned any more.
+    if (!here()) {
+      if (owned !== null) await forget()
+      return
+    }
     // A listing taken before the last start returned does not show what that start made: it says nothing.
     const listing = rawListing !== null && Array.isArray(rawListing?.list) && (rawListing.takenAt ?? now()) >= readyAt ? rawListing : null
-    if (away === null || away === undefined) return stop(listing)
+    if (away === null || away === undefined) {
+      startFailed = false
+      if (listing !== null) await adopt(listing.list.filter(isGuard))
+      return stop(listing)
+    }
     // Away on (again): a stop in progress ends and its stop file is taken back; the guard that is still running is simply kept.
     if (stopSince !== null) {
       try { await removeStop(stopFile) } catch {}
@@ -171,14 +188,7 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
     const mine = guards.find(isOurs)
     if (mine !== undefined) await confirm(mine)
     else if (owned !== null) await forget()
-    // A start that timed out may still have made its guard: adopt one born after the start began, within 2 minutes.
-    if (owned === null && adoptFrom !== null && now() - adoptFrom < RESTART_AFTER_MS) {
-      const born = guards.find(one => bornAfter(one, adoptFrom))
-      if (born !== undefined) {
-        await own(born, adoptFrom)
-        adoptFrom = null
-      }
-    }
+    await adopt(guards)
     if (guards.length > 0) {
       startFailed = false
       startedAt = -Infinity
@@ -203,14 +213,14 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
   }
 
   return {
-    note: () => (here() ? (stopFailed ? STOP_FAILED_NOTE : startFailed ? START_FAILED_NOTE : null) : (isOn ? 'No keepers here: the PC may sleep.' : null)),
+    note: () => (here() ? (stopFailed ? STOP_FAILED_NOTE : startFailed && isOn ? START_FAILED_NOTE : null) : (isOn ? 'No keepers here: the PC may sleep.' : null)),
     sync(away, listing = null) {
       isOn = away !== null && away !== undefined
       chain = chain.then(() => step(away, listing)).catch(() => {})
       return chain
     },
-    /** True while the keepers have work that needs a listing: a guard owned (also while it is being stopped). */
-    wantsListing: () => owned !== null,
+    /** True while the keepers have work that needs a listing: a guard owned (also while it is being stopped, until that gives up) or an adoption pending. */
+    wantsListing: () => here() && ((owned !== null && !stopFailed) || (adoptFrom !== null && now() - adoptFrom < RESTART_AFTER_MS)),
     owned: () => owned,
   }
 }

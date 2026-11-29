@@ -234,3 +234,63 @@ test('N4: with no scripts the "no keepers" note shows only while Away is on', as
   await made.sync(null, null)
   assert.equal(made.note(), null)
 })
+
+test('R1: Away off clears the failed-start note, and that note shows only while Away is on', async () => {
+  const { made } = fake({ answer: '' })
+  await made.sync(AWAY, { list: [] })
+  assert.equal(made.note(), 'The keepers did not start: the PC may sleep.')
+  await made.sync(null, null)
+  assert.equal(made.note(), null)
+  await made.sync(AWAY, { list: [] })
+  assert.equal(made.note(), null, 'the old failure is not told again when Away comes back, before a new start')
+})
+
+test('R2: a failed start followed by Away off: a guard born after it within 2 minutes is adopted and stopped; listings go on until then', async () => {
+  const { made, stops, clock } = fake({ answer: '' })
+  await made.sync(AWAY, { list: [] })
+  await made.sync(null, null)
+  assert.equal(made.wantsListing(), true, 'the adoption is pending')
+  clock.now += 30_000
+  await made.sync(null, { list: [guard(900, T0 + 10_000)] })
+  assert.equal(made.owned()?.pid, 900)
+  assert.deepEqual(stops, [STOP])
+  const late = fake({ answer: '' })
+  await late.made.sync(AWAY, { list: [] })
+  await late.made.sync(null, null)
+  late.clock.now += 121_000
+  await late.made.sync(null, { list: [guard(901, late.clock.now - 1_000)] })
+  assert.deepEqual([late.made.owned(), late.stops.length, late.made.wantsListing()], [null, 0, false], 'after 2 minutes: nothing')
+})
+
+test('R3: listings stop once the stop has given up, and when the keeper scripts are gone (owned is forgotten)', async () => {
+  const { made, clock } = fake()
+  await made.sync(AWAY, { list: [] })
+  await made.sync(null, null)
+  clock.now += 60_000
+  await made.sync(null, { list: [guard(4321, T0 + 500)] })
+  assert.equal(made.wantsListing(), true)
+  clock.now += 10 * 60_000
+  await made.sync(null, { list: [guard(4321, T0 + 500)] })
+  assert.equal(made.note(), 'The keepers did not end: the PC may stay awake.')
+  assert.equal(made.wantsListing(), false, 'given up')
+  let scripts = true
+  const store = { value: null }
+  const gone = keepers({
+    dir: 'K:\keep', now: () => T0, exists: () => scripts, run: async () => '0 4321', writeStop: async () => {}, removeStop: async () => {},
+    owned: { read: async () => store.value, write: async one => { store.value = one }, clear: async () => { store.value = null } },
+  })
+  await gone.sync(AWAY, { list: [] })
+  assert.equal(gone.wantsListing(), true)
+  scripts = false
+  await gone.sync(null, null)
+  assert.deepEqual([gone.wantsListing(), gone.owned(), store.value], [false, null, null])
+})
+
+test('R3: the moment the scripts are gone no listing is wanted, before any sync has noticed', async () => {
+  let scripts = true
+  const made = keepers({ dir: 'K:\keep', now: () => T0, exists: () => scripts, run: async () => '0 4321', writeStop: async () => {}, removeStop: async () => {} })
+  await made.sync(AWAY, { list: [] })
+  assert.equal(made.wantsListing(), true)
+  scripts = false
+  assert.equal(made.wantsListing(), false)
+})
