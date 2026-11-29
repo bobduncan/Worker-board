@@ -693,7 +693,7 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayHere = false, fence = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [] }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayHere = false, listFor = () => false, fence = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [] }) {
   const available = platform === 'win32'
   let level = null
   // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
@@ -764,7 +764,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       away = await readAway(file)
       // A kept Away that cannot stand is dropped: with Low, past its until, or an until further than 7 days (+ a minute of rounding).
       const kept = away
-      if (away !== null && (level === 'low' || (away.until !== null && (away.until <= now() || away.until > now() + AWAY_MAX_MS + 60_000)))) away = null
+      if (away !== null && (!awayHere || level === 'low' || (away.until !== null && (away.until <= now() || away.until > now() + AWAY_MAX_MS + 60_000)))) away = null
       if (away !== null && away.weekStopAt !== null && !(away.weekStopAt >= 50 && away.weekStopAt <= 100)) away = { ...away, weekStopAt: null }
       if (level === 'low') lowSince = since ?? now()
       try {
@@ -804,7 +804,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     // writer): then only the restore passes after Low run, as before S8.
     const fenceMask = current === 'full' ? fence() : null
     // Away lists the processes too (every 30 s) so the keepers hear it, with no fence when there is no core map.
-    const isFencePass = (fenceMask !== null || (current === 'full' && away !== null)) && now() - fencedAt >= FULL_FENCE_MS
+    const isFencePass = (fenceMask !== null || (current === 'full' && (away !== null || listFor()))) && now() - fencedAt >= FULL_FENCE_MS
     if (!available || (current === 'full' && restore === 0 && !isFencePass)) {
       count = 0
       fault = null
@@ -813,6 +813,8 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     // S8, chat 1's review: the pass counts from its start, so a slow or failing listing waits its 30 s too (no back-to-back WMI).
     if (isFencePass) fencedAt = now()
     let list
+    // The time the snapshot is taken, before the call: the keepers must not read a snapshot older than what they just did as news.
+    const takenAt = now()
     try {
       list = await processes.list()
     } catch (error) {
@@ -842,7 +844,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     const outside = [...new Map([...remembered, ...orphans, ...adopted].map(one => [one.pid, { ...one, key: keyOf(one), parentKey: one.parentKey ?? null }])).values()]
     const chosen = current === 'low' ? [...found.filter(one => !isChatProcess(one)), ...outside] : [...found, ...adopted]
     // The lag recorder reads every listing the limiter makes (no listing of its own).
-    try { onList({ list, found, adopted, level: current, away, at: now() }) } catch {}
+    try { onList({ list, found, adopted, level: current, away, takenAt, at: now() }) } catch {}
     const fenceable = current === 'full' && fenceMask !== null ? fenceableKeys(chosen, { own, project }) : new Set()
     const { changes } = current === 'full' ? fullChanges(chosen, applied, cores, { fenceMask, isRestore: restore > 0, fenceable }) : changesFor(chosen, current, applied, cores)
     const slowed = list.filter(one => own.has(one.pid) && one.priority !== BASE_PRIORITY.Normal).map(one => one.pid)

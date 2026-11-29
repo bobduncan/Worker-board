@@ -2943,6 +2943,7 @@ async function main(args) {
     note: () => coreMapNote,
     awayNote: () => awayKeepers?.note() ?? null,
     awayHere: awayKeepers !== null,
+    listFor: () => awayKeepers?.wantsListing() ?? false,
     fence: () => workMask,
     project: config.project,
     onList: listing => {

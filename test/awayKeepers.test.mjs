@@ -7,6 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { keeperStartScript, keepers, startedPid, untilText } from '../src/away.mjs'
+import { fileTimeOf } from '../src/cpu.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 
@@ -23,8 +24,8 @@ function fakeKeepers({ scripts = true, clock = { now: 6_000_000 }, answer = '0 4
   })
   return { made, starts, stops, clock, store }
 }
-const guardOf = pid => ({ pid, name: 'powershell.exe', commandLine: 'powershell.exe -NoProfile -File "K:\\keep\\stay-awake-guard.ps1" -Until "2026-11-29 18:00"' })
-const GUARD = guardOf(7)
+const guardOf = (pid, bornMs = 6_000_500) => ({ pid, name: 'powershell.exe', created: fileTimeOf(bornMs), createdText: String(fileTimeOf(bornMs)), commandLine: 'powershell.exe -NoProfile -File "K:\\keep\\stay-awake-guard.ps1" -Until "2026-11-29 18:00"' })
+const GUARD = guardOf(7, 1_000_000)
 const OURS = guardOf(4321)
 const AWAY = { since: 1, who: 'x', until: null, weekStopAt: null }
 const STOP = 'K:\\keep\\stay-awake.stop'
@@ -96,8 +97,10 @@ test('keepers: Away off with an owned guard writes the stop file, again on each 
 })
 
 test('keepers: the owned guard is remembered through a restart, and Away found off stops it', async () => {
-  const { made, stops } = fakeKeepers({ saved: { pid: 4321, at: 5 } })
+  const { made, stops } = fakeKeepers({ saved: { pid: 4321, created: String(fileTimeOf(5_900_000)), at: 5_900_000 } })
   await made.sync(null, null)
+  assert.equal(stops.length, 0, 'a listing must confirm it first')
+  await made.sync(null, { list: [guardOf(4321, 5_900_000)] })
   assert.deepEqual(stops, [STOP])
   assert.equal(made.owned().pid, 4321)
 })
@@ -138,7 +141,6 @@ test('keepers: calls run one after another; Away off during a start ends what th
 test('keepers: no scripts in the folder means nothing happens and the note says so', async () => {
   const { made, starts, stops } = fakeKeepers({ scripts: false })
   await made.sync(AWAY, { list: [] })
-  await made.sync(null, { list: [] })
   assert.deepEqual([starts.length, stops.length], [0, 0])
   assert.equal(made.note(), 'No keepers here: the PC may sleep.')
   assert.equal(fakeKeepers().made.note(), null)

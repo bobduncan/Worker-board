@@ -727,11 +727,11 @@ function cpuView(cpu, pending = null) {
   const until = cpu.away?.until
   const endAt = Number.isFinite(until) ? new Date(until) : null
   const endDay = endAt === null || endAt.toDateString() === new Date().toDateString() ? '' : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][endAt.getDay()]} ${endAt.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][endAt.getMonth()]} `
-  const awayLine = `Away: full power, the PC stays awake ${endAt === null ? 'until you switch Away off' : `until ${endDay}${two(endAt.getHours())}:${two(endAt.getMinutes())}`}${typeof cpu.awayNote === 'string' && cpu.awayNote !== '' ? `. ${cpu.awayNote}` : ''}`
+  const awayLine = `Away: full power, the PC stays awake ${endAt === null ? 'until you switch Away off' : `until ${endDay}${two(endAt.getHours())}:${two(endAt.getMinutes())}`}`
   const count = pending !== null ? '' : (awayOn && level === 'full' ? awayLine : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${set}`)
   const map = typeof cpu.coreMap === 'string' && cpu.coreMap !== '' ? ` ${cpu.coreMap}` : ''
   const title = `${level === 'full' ? 'Claude runs at full power.' : `Applies to everything the project started, the board included: ${processes(cpu.count)} now.`}${map}`
-  return { level, away: awayOn, awayAvailable: cpu.awayAvailable === true, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
+  return { level, away: awayOn, awayNote: typeof cpu.awayNote === 'string' && cpu.awayNote !== '' ? cpu.awayNote : null, awayAvailable: cpu.awayAvailable === true, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
 }
 /** What the until box holds: the time Away runs until while it is on; else what the person typed, unless that time has passed (then empty). */
 function awayUntilValue(away, until, current, now) {
@@ -846,7 +846,8 @@ function drawCpu(state) {
   box.hidden = shown === null
   const note = $('cpu-note')
   const problem = problems.get('cpu') ?? null
-  const noteText = problem ?? shown?.note ?? null
+  // The keepers' note (a start or an end that failed) shows whatever the Away state is.
+  const noteText = [problem ?? shown?.note ?? null, shown?.awayNote ?? null].filter(one => one !== null).join(' ') || null
   note.hidden = noteText === null
   if (noteText !== null) note.textContent = noteText
   drawSettings(state, shown)

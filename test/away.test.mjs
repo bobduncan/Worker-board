@@ -201,7 +201,7 @@ test('the page has an Away button and an until input, and says plainly what Away
   assert.match(page.cpuView({ ...cpu, away: { since: 1, who: 'x', until: later.getTime(), weekStopAt: null } }).count, /stays awake until [A-Za-z]{3} [0-9]{1,2} [A-Za-z]{3} 18:00/)
   const open = page.cpuView({ ...cpu, away: { since: 1, who: 'x', until: null, weekStopAt: null } })
   assert.match(open.count, /^Away: full power, the PC stays awake until you switch Away off/)
-  assert.match(page.cpuView({ ...cpu, away: { since: 1, who: 'x', until: null }, awayNote: 'No keepers here: the PC may sleep.' }).count, /No keepers here: the PC may sleep\./)
+  assert.equal(page.cpuView({ ...cpu, away: { since: 1, who: 'x', until: null }, awayNote: 'No keepers here: the PC may sleep.' }).awayNote, 'No keepers here: the PC may sleep.')
   // A click on Away sends the opposite of what is on.
   assert.match(script, /away: !on/)
   assert.doesNotMatch(html, /data-cpu="away"[^>]*(amber|orange|red)/)

@@ -13,6 +13,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import { fileTimeOf } from './cpu.mjs'
 import { writeAtomic } from './write.mjs'
 
 /** A start that did not show in a listing is not repeated for this long (ms). */
@@ -62,13 +63,13 @@ export function startedPid(output) {
   return found !== null && Number(found[1]) === 0 && Number(found[2]) > 0 ? Number(found[2]) : null
 }
 
-/** The board's own memory of the guard it started, in a file (`{ pid, at }`), so a restart still knows it. */
+/** The board's own memory of the guard it started, in a file (`{ pid, created, at }`), so a restart still knows it. */
 export function ownedFile(file) {
   return {
     read: async () => {
       try {
         const one = JSON.parse(await readFile(file, 'utf8'))
-        return Number.isInteger(one?.pid) && one.pid > 0 ? { pid: one.pid, at: Number.isFinite(one.at) ? one.at : 0 } : null
+        return Number.isInteger(one?.pid) && one.pid > 0 ? { pid: one.pid, created: typeof one.created === 'string' && one.created !== '' ? one.created : null, at: Number.isFinite(one.at) ? one.at : 0 } : null
       } catch {
         return null
       }
@@ -78,60 +79,106 @@ export function ownedFile(file) {
   }
 }
 
+/** A process's start time as a listing gives it (a text), or ''. */
+const createdKey = one => String(one?.createdText ?? one?.created ?? '')
+/** Whether a process was born at or after `ms` (a clock time), with 2 s of slack for the two clocks. */
+const bornAfter = (one, ms) => Number.isFinite(Number(one?.created)) && Number(one.created) >= fileTimeOf(ms) - 20_000_000
+
 /**
  * `sync(away, listing)` on every CPU listing (and on every level change, with no listing). Calls run one after another.
- * Away on and no guard in the listing: start one, not again within 2 minutes, and own it when WMI says it started. A guard that
- * runs and is not the board's: nothing. Away off (also found expired after a restart): when the board owns a guard, write the
- * stop file, and again on each later listing that still shows it, for 10 minutes. Without the scripts in `dir` it does nothing and
- * `note()` says so. `run(script)` runs a PowerShell script (hidden) and answers its output, `writeStop(path)` makes the stop file.
+ * A guard is a process run with `-File "<dir>\stay-awake-guard.ps1"` (never the board's own starter, which runs -Command). It is the
+ * board's only by pid AND start time, fixed by the first listing after the start. Away on and no guard in the listing: start one, not
+ * again within 2 minutes; a start that failed or timed out adopts a guard born after it began within those 2 minutes. A guard that
+ * runs and is not the board's is the person's: nothing. A listing taken before the last start returned says nothing. Away off: when
+ * the board owns a guard, write the stop file, and again on each later listing that shows it, for 10 minutes; after a restart only
+ * once a listing confirms pid and start time. Away on again takes the stop file back. Without the scripts in `dir` it does nothing and
+ * `note()` says so while Away is on. `run(script)` runs a PowerShell script (hidden) and answers its output; `writeStop(path)` and
+ * `removeStop(path)` make and take back the stop file.
  */
-export function keepers({ dir, run, writeStop = path => writeFile(path, ''), now = Date.now, exists = existsSync, owned: store = { read: async () => null, write: async () => {}, clear: async () => {} } }) {
+export function keepers({ dir, run, writeStop = path => writeFile(path, ''), removeStop = path => rm(path, { force: true }), now = Date.now, exists = existsSync, owned: store = { read: async () => null, write: async () => {}, clear: async () => {} } }) {
   let owned = null
+  // True once this process itself fixed the guard (started it, adopted it, or saw it in a listing): then a stop needs no new listing.
+  let trusted = false
   let loaded = false
   let startedAt = -Infinity
+  let readyAt = -Infinity
+  let adoptFrom = null
   let startFailed = false
   let stopSince = null
   let stopFailed = false
+  let isOn = false
   let chain = Promise.resolve()
   const here = () => exists(join(dir, 'stay-awake-guard.ps1'))
-  const isGuard = one => /stay-awake-guard\.ps1/i.test(String(one?.commandLine ?? ''))
+  const escaped = `${dir}\\stay-awake-guard.ps1`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const guardLine = new RegExp(`-File\\s+"?${escaped}`, 'i')
+  const isGuard = one => { const line = String(one?.commandLine ?? ''); return guardLine.test(line) && !/\s-Command\b/i.test(line) }
+  const isOurs = one => owned !== null && isGuard(one) && one.pid === owned.pid && (owned.created !== null ? createdKey(one) === owned.created : bornAfter(one, owned.at))
   const stopFile = join(dir, 'stay-awake.stop')
   const forget = async () => {
     owned = null
+    trusted = false
     stopSince = null
     stopFailed = false
     try { await store.clear() } catch {}
+  }
+  const own = async (one, at) => {
+    owned = { pid: one.pid, created: createdKey(one) || null, at }
+    trusted = true
+    try { await store.write(owned) } catch {}
+  }
+  const confirm = async one => {
+    trusted = true
+    if (owned.created !== null) return
+    owned = { ...owned, created: createdKey(one) || null }
+    try { await store.write(owned) } catch {}
   }
 
   /** The stop of an owned guard: once at the first call, again on every listing that still shows it, up to 10 minutes. */
   async function stop(listing) {
     if (owned === null) return
-    if (listing !== null && Array.isArray(listing.list)) {
-      if (!listing.list.some(one => one.pid === owned.pid && isGuard(one))) return forget()
+    if (listing !== null) {
+      const mine = listing.list.find(isOurs)
+      if (mine === undefined) return forget()
+      await confirm(mine)
       if (stopSince !== null && now() - stopSince >= STOP_GIVE_UP_MS) {
         stopFailed = true
         return
       }
-    } else if (stopSince !== null) {
+    } else if (!trusted || stopSince !== null) {
       return
     }
     if (stopSince === null) stopSince = now()
     try { await writeStop(stopFile) } catch {}
   }
 
-  async function step(away, listing) {
+  async function step(away, rawListing) {
     if (!here()) return
     if (!loaded) {
       loaded = true
       try { owned = await store.read() } catch { owned = null }
     }
+    // A listing taken before the last start returned does not show what that start made: it says nothing.
+    const listing = rawListing !== null && Array.isArray(rawListing?.list) && (rawListing.takenAt ?? now()) >= readyAt ? rawListing : null
     if (away === null || away === undefined) return stop(listing)
-    // Away on (again): a stop in progress ends; the guard that is still running is simply kept.
+    // Away on (again): a stop in progress ends and its stop file is taken back; the guard that is still running is simply kept.
+    if (stopSince !== null) {
+      try { await removeStop(stopFile) } catch {}
+    }
     stopSince = null
     stopFailed = false
-    if (listing === null || !Array.isArray(listing.list)) return
+    if (listing === null) return
     const guards = listing.list.filter(isGuard)
-    if (owned !== null && !guards.some(one => one.pid === owned.pid)) await forget()
+    const mine = guards.find(isOurs)
+    if (mine !== undefined) await confirm(mine)
+    else if (owned !== null) await forget()
+    // A start that timed out may still have made its guard: adopt one born after the start began, within 2 minutes.
+    if (owned === null && adoptFrom !== null && now() - adoptFrom < RESTART_AFTER_MS) {
+      const born = guards.find(one => bornAfter(one, adoptFrom))
+      if (born !== undefined) {
+        await own(born, adoptFrom)
+        adoptFrom = null
+      }
+    }
     if (guards.length > 0) {
       startFailed = false
       startedAt = -Infinity
@@ -139,24 +186,31 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), now
     }
     if (now() - startedAt < RESTART_AFTER_MS) return
     startedAt = now()
+    adoptFrom = null
     let output = ''
     try { output = await run(keeperStartScript({ dir, until: untilText(away.until ?? now() + OPEN_ASK_MS) })) } catch {}
+    readyAt = now()
     const pid = startedPid(output)
     if (pid === null) {
       startFailed = true
+      adoptFrom = startedAt
       return
     }
-    owned = { pid, at: now() }
+    startFailed = false
+    owned = { pid, created: null, at: startedAt }
+    trusted = true
     try { await store.write(owned) } catch {}
-    // Away went off during the start: its call waits behind this one on the chain, and its step stops the guard just owned.
   }
 
   return {
-    note: () => (here() ? (stopFailed ? STOP_FAILED_NOTE : startFailed ? START_FAILED_NOTE : null) : 'No keepers here: the PC may sleep.'),
+    note: () => (here() ? (stopFailed ? STOP_FAILED_NOTE : startFailed ? START_FAILED_NOTE : null) : (isOn ? 'No keepers here: the PC may sleep.' : null)),
     sync(away, listing = null) {
+      isOn = away !== null && away !== undefined
       chain = chain.then(() => step(away, listing)).catch(() => {})
       return chain
     },
+    /** True while the keepers have work that needs a listing: a guard owned (also while it is being stopped). */
+    wantsListing: () => owned !== null,
     owned: () => owned,
   }
 }
