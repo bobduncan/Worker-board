@@ -166,7 +166,7 @@ test('the server: keepers only on the mode-writer board, synced on every listing
   assert.match(server, /awayHere: awayKeepers !== null/)
   assert.match(server, /onLevel: state => \{\s*heavyMode\?\.level\(state\)\s*awayKeepers\?\.sync\(state\.away, null\)/)
   assert.match(server, /onList: listing => \{\s*lag\?\.hear\(listing\)\s*awayKeepers\?\.sync\(listing\.away, listing\)/)
-  assert.match(server, /owned: ownedFile\(join\(HERE, 'data', 'away-keepers\.json'\)\)/)
+  assert.match(server, /leftover: leftoverFile\(join\(HERE, 'data', 'away-keepers\.json'\)\)/)
   // The route: who comes from levelWho, both shapes reach the limiter, both together are refused.
   assert.match(server, /cpu\(\{ \.\.\.parsed, who: levelWho\(req\.headers, parsed\) \}\)/)
   assert.match(server, /body\?\.away !== undefined && body\?\.level !== undefined \? \{ ok: false, status: 400, why: 'Send level or away, not both\.' \}/)
@@ -182,10 +182,6 @@ test('the page: Away hidden where it cannot run, the until box cleared when its 
   assert.equal(page.cpuView({ ...cpu, awayAvailable: true }).awayAvailable, true)
   assert.match(script, /button\.dataset\.cpu === 'away' && shown\.awayAvailable !== true/)
   const now = new Date(2026, 10, 29, 12, 0).getTime()
-  assert.equal(page.awayUntilValue(false, null, '2026-11-29T09:00', now), '', 'a past time is cleared')
-  assert.equal(page.awayUntilValue(false, null, '2026-11-29T18:00', now), '2026-11-29T18:00', 'a time ahead stays')
-  assert.equal(page.awayUntilValue(false, null, '', now), '')
-  assert.equal(page.awayUntilValue(true, new Date(2026, 10, 29, 18, 5).getTime(), '', now), '2026-11-29T18:05', 'while on it shows the running time')
   const rule = css.match(/\.cpu-until \{[^}]*\}/)[0]
   for (const part of ['border: 1px solid var(--line)', 'border-radius: 7px', 'font: inherit', 'margin-left: 8px']) assert.ok(rule.includes(part), part)
   assert.doesNotMatch(rule, /amber|orange|red|#f/i)

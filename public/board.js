@@ -733,15 +733,24 @@ function cpuView(cpu, pending = null) {
   const title = `${level === 'full' ? 'Claude runs at full power.' : `Applies to everything the project started, the board included: ${processes(cpu.count)} now.`}${map}`
   return { level, away: awayOn, awayNote: typeof cpu.awayNote === 'string' && cpu.awayNote !== '' ? cpu.awayNote : null, awayAvailable: cpu.awayAvailable === true, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
 }
-/** What the until box holds: the time Away runs until while it is on; else what the person typed, unless that time has passed (then empty). */
-function awayUntilValue(away, until, current, now) {
+/**
+ * What the until box holds on a redraw (every poll): what the person is typing while the box has focus or was edited since the last
+ * draw; else, while Away runs, the time it runs until; else what is in it. A past time is never emptied silently.
+ */
+function awayUntilValue(away, until, current, now, { focused = false, edited = false } = {}) {
+  if (focused || edited) return current
   const two = n => String(n).padStart(2, '0')
   if (away === true && Number.isFinite(until)) {
     const at = new Date(until)
     return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`
   }
-  if (current !== '' && !(new Date(current).getTime() > now)) return ''
   return current
+}
+
+/** The one-line refusal beside the until box when its time has passed (or is now), else null; an empty box is no until. */
+function awayUntilRefusal(text, now) {
+  if (text === '' || new Date(text).getTime() > now) return null
+  return 'That time has passed: pick a later one or empty the box.'
 }
 // cpu:end
 
@@ -867,7 +876,8 @@ function drawCpu(state) {
   if (untilBox !== null) {
     untilBox.hidden = state.cpu.available !== true || shown.awayAvailable !== true
     untilBox.disabled = shown.disabled || shown.away === true
-    untilBox.value = awayUntilValue(shown.away, shown.until, untilBox.value, Date.now())
+    untilBox.value = awayUntilValue(shown.away, shown.until, untilBox.value, Date.now(), { focused: document.activeElement === untilBox, edited: untilEdited })
+    untilEdited = false
   }
 }
 
@@ -1115,11 +1125,26 @@ $('settings').addEventListener('keydown', event => {
 
 /** The level being sent, lit at once. */
 let cpuPending = null
+/** The until box was typed in since the last draw: the next draw leaves its text alone. */
+let untilEdited = false
+$('cpu-away-until')?.addEventListener('input', () => {
+  untilEdited = true
+  const refusal = $('cpu-away-refusal')
+  if (refusal !== null) refusal.hidden = true
+})
 
 $('cpu').addEventListener('click', async event => {
   const button = event.target.closest('[data-cpu]')
   const isAway = button !== null && button.dataset.cpu === 'away'
   if (button === null || board === null || sending.has('cpu') || (!isAway && board.cpu?.level === button.dataset.cpu)) return
+  // Away on with a time that has passed: say so beside the box and send nothing.
+  const refusal = isAway && (board.cpu?.away ?? null) === null ? awayUntilRefusal($('cpu-away-until')?.value ?? '', Date.now()) : null
+  const refusalBox = $('cpu-away-refusal')
+  if (refusalBox !== null) {
+    refusalBox.hidden = refusal === null
+    refusalBox.textContent = refusal ?? ''
+  }
+  if (refusal !== null) return
   cpuPending = button.dataset.cpu
   // Away sends the opposite of what is on, with the optional until time (a local time from the box).
   const on = (board.cpu?.away ?? null) !== null

@@ -1,4 +1,5 @@
-// The Away switch's keepers: the board owns only the guard it started, ends it reliably, and says when a start or an end failed.
+// The Away switch's keepers: the board runs a pair of its own (-Name away, its own stop file) and sees, starts and stops only that.
+// The scripts are never run here: only their text and made-up listings.
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -6,172 +7,229 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { keeperStartScript, keepers, startedPid, untilText } from '../src/away.mjs'
-import { fileTimeOf } from '../src/cpu.mjs'
+import { isBoardPair, keeperStartScript, keepers, startedPid, untilText } from '../src/away.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
+const T0 = 6_000_000
+const STOP = 'K:\\keep\\stay-awake-away.stop'
+const AWAY = { since: 1, who: 'x', until: null, weekStopAt: null }
 
-/** A fake PC: the keeper folder with the scripts, WMI answering "0 4321" to a start, the stop files written, the owned-guard file in memory. */
-function fakeKeepers({ scripts = true, clock = { now: 6_000_000 }, answer = '0 4321', saved = null } = {}) {
+const guardLine = tail => `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "K:\\keep\\stay-awake-guard.ps1" -Until "2026-11-29 18:00"${tail}`
+const keeperLine = tail => `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "K:\\keep\\stay-awake.ps1" -Until 2026-11-29T18:00${tail}`
+const proc = (pid, commandLine) => ({ pid, name: 'powershell.exe', commandLine })
+const BOARD_GUARD = proc(4321, guardLine(' -Name away'))
+const BOARD_KEEPER = proc(4322, keeperLine(' -Name away'))
+const PERSON_GUARD = proc(7, guardLine(''))
+const PERSON_KEEPER = proc(8, keeperLine(''))
+
+/** Keepers on a fake PC: WMI answers `answer` to a start, `startTakes` ms pass during it; the stop files written and taken back are listed. */
+function fake({ answer = '0 4321', startTakes = 0, scripts = true, clock = { now: T0 } } = {}) {
   const starts = []
   const stops = []
-  const store = { value: saved }
+  const removed = []
+  const gone = []
   const made = keepers({
     dir: 'K:\\keep', now: () => clock.now, exists: () => scripts,
-    run: async script => { starts.push(script); return typeof answer === 'function' ? answer() : answer },
+    run: async script => { starts.push(script); clock.now += startTakes; return typeof answer === 'function' ? answer() : answer },
     writeStop: async path => { stops.push(path) },
-    owned: { read: async () => store.value, write: async one => { store.value = one }, clear: async () => { store.value = null } },
+    removeStop: async path => { removed.push(path) },
+    leftover: async () => { gone.push(1) },
   })
-  return { made, starts, stops, clock, store }
+  return { made, starts, stops, removed, gone, clock }
 }
-const guardOf = (pid, bornMs = 6_000_500) => ({ pid, name: 'powershell.exe', created: fileTimeOf(bornMs), createdText: String(fileTimeOf(bornMs)), commandLine: 'powershell.exe -NoProfile -File "K:\\keep\\stay-awake-guard.ps1" -Until "2026-11-29 18:00"' })
-const GUARD = guardOf(7, 1_000_000)
-const OURS = guardOf(4321)
-const AWAY = { since: 1, who: 'x', until: null, weekStopAt: null }
-const STOP = 'K:\\keep\\stay-awake.stop'
 
-test('keepers: with Away on and no guard in the listing, start once and own it, not again within 2 minutes, again after', async () => {
-  const { made, starts, clock, store } = fakeKeepers()
+test('the board\'s pair is any keeper script with -Name away, in any spelling; nothing else', () => {
+  for (const name of ['-Name away', '-Name "away"', "-Name 'away'", '-name AWAY']) {
+    assert.equal(isBoardPair(proc(1, guardLine(` ${name}`))), true, name)
+    assert.equal(isBoardPair(proc(1, keeperLine(` ${name}`))), true, name)
+  }
+  for (const tail of ['', ' -Name other', ' -Name awayx', ' -Name "away2"']) assert.equal(isBoardPair(proc(1, guardLine(tail))), false, tail)
+  assert.equal(isBoardPair(proc(1, 'powershell.exe -NoProfile -Command $line = \'powershell.exe -File "K:\\keep\\stay-awake-guard.ps1" -Name away\'')), false, 'the board\'s own starter')
+  assert.equal(isBoardPair(proc(1, 'node.exe C:\\tools\\other.js -Name away')), false)
+})
+
+test('Away on and no board pair in the listing: start once, not again within 2 minutes, again after; a listed pair needs no start; a pair that vanished is started at once', async () => {
+  const { made, starts, clock } = fake()
   await made.sync(AWAY, { list: [] })
   assert.equal(starts.length, 1)
-  assert.deepEqual([store.value.pid, made.owned().pid], [4321, 4321], 'the owned guard is kept in the file')
   clock.now += 119_000
   await made.sync(AWAY, { list: [] })
-  assert.equal(starts.length, 1, 'not again within 2 minutes')
+  assert.equal(starts.length, 1)
   clock.now += 1_000
   await made.sync(AWAY, { list: [] })
-  assert.equal(starts.length, 2, 'again after 2 minutes')
-  await made.sync(AWAY, { list: [OURS] })
+  assert.equal(starts.length, 2)
+  await made.sync(AWAY, { list: [BOARD_GUARD] })
   clock.now += 10 * 60_000
-  await made.sync(AWAY, { list: [OURS] })
-  assert.equal(starts.length, 2, 'a guard in the listing: no start')
+  await made.sync(AWAY, { list: [BOARD_GUARD, BOARD_KEEPER] })
+  assert.equal(starts.length, 2)
   await made.sync(AWAY, { list: [] })
-  assert.equal(starts.length, 3, 'the guard shown once, then gone: started at once')
+  assert.equal(starts.length, 3)
 })
 
-test('keepers: a guard that already runs is the person\'s: none started, none owned, and Away off writes no stop file', async () => {
-  const { made, starts, stops, store } = fakeKeepers()
-  await made.sync(AWAY, { list: [GUARD] })
-  await made.sync(null, { list: [GUARD] })
+test('the person\'s own pair and the board\'s starter are never seen as ours: Away on still starts its own pair, Away off writes nothing', async () => {
+  const starter = proc(50, 'powershell.exe -NonInteractive -Command $line = \'powershell.exe -File "K:\\keep\\stay-awake-guard.ps1" -Name away\'')
+  const { made, starts, stops } = fake()
+  await made.sync(AWAY, { list: [PERSON_GUARD, PERSON_KEEPER, starter] })
+  assert.equal(starts.length, 1)
+  assert.match(starts[0], /-Name away/)
+  await made.sync(null, { list: [PERSON_GUARD, PERSON_KEEPER] })
+  assert.deepEqual(stops, [], 'a pair without -Name away is never stopped')
+})
+
+test('Away off writes the pair\'s own stop file once, again on each listing that still shows the pair, gives up after 10 minutes with a note, and is done when the pair is gone', async () => {
+  const { made, stops, clock } = fake()
+  await made.sync(AWAY, { list: [] })
   await made.sync(null, null)
-  assert.deepEqual([starts.length, stops.length, store.value, made.owned()], [0, 0, null, null])
-})
-
-test('keepers: an owned guard that is gone while another runs is forgotten: the person guard is never stopped', async () => {
-  const { made, stops, store } = fakeKeepers({ saved: { pid: 4321, at: 5 } })
-  await made.sync(AWAY, { list: [GUARD] })
-  assert.deepEqual([made.owned(), store.value], [null, null])
+  assert.deepEqual(stops, [STOP], 'never stay-awake.stop')
   await made.sync(null, null)
-  assert.equal(stops.length, 0)
+  assert.equal(stops.length, 1, 'no listing: not again')
+  assert.equal(made.wantsListing(), true)
+  clock.now += 30_000
+  await made.sync(null, { list: [BOARD_GUARD, BOARD_KEEPER] })
+  assert.equal(stops.length, 2)
+  clock.now += 9 * 60_000 - 30_001
+  await made.sync(null, { list: [BOARD_KEEPER] })
+  assert.equal(stops.length, 3)
+  clock.now = T0 + 10 * 60_000 - 1
+  await made.sync(null, { list: [BOARD_KEEPER] })
+  assert.equal(stops.length, 4, 'still writing at 9:59')
+  clock.now += 1
+  await made.sync(null, { list: [BOARD_KEEPER] })
+  assert.equal(stops.length, 4, 'given up')
+  assert.equal(made.note(), 'The keepers did not end: the PC may stay awake.')
+  assert.equal(made.wantsListing(), false)
+  const done = fake()
+  await done.made.sync(AWAY, { list: [] })
+  await done.made.sync(null, null)
+  done.clock.now += 130_000
+  await done.made.sync(null, { list: [BOARD_GUARD] })
+  await done.made.sync(null, { list: [] })
+  assert.equal(done.made.wantsListing(), false, 'the pair is gone')
+  await done.made.sync(null, { list: [] })
+  assert.equal(done.stops.length, 2)
 })
 
-test('keepers: Away that was never on writes nothing, and nothing is ever killed', async () => {
-  const { made, starts, stops } = fakeKeepers()
+test('Away that was never on writes nothing', async () => {
+  const { made, stops, starts } = fake()
+  await made.sync(null, null)
   await made.sync(null, { list: [] })
-  await made.sync(null, null)
-  assert.deepEqual([starts.length, stops.length], [0, 0])
+  assert.deepEqual([stops.length, starts.length], [0, 0])
   assert.equal(readFileSync(join(HERE, '..', 'src', 'away.mjs'), 'utf8').match(/\b(?:kill|taskkill|Stop-Process)\b/gi)?.length ?? 0, 0, 'never any kill')
 })
 
-test('keepers: Away off with an owned guard writes the stop file, again on each listing that still shows it, gives up after 10 minutes with a note, clears when it is gone', async () => {
-  const { made, stops, clock, store } = fakeKeepers()
-  await made.sync(AWAY, { list: [] })
+test('after a restart with Away off, one listing is wanted, and a board pair still listed is stopped the same way', async () => {
+  const { made, stops } = fake()
+  assert.equal(made.wantsListing(), true, 'nothing read yet')
   await made.sync(null, null)
+  assert.equal(stops.length, 0)
+  assert.equal(made.wantsListing(), true)
+  await made.sync(null, { list: [BOARD_GUARD, BOARD_KEEPER] })
   assert.deepEqual(stops, [STOP])
-  await made.sync(null, null)
-  assert.equal(stops.length, 1, 'no listing: not again')
-  clock.now += 60_000
-  await made.sync(null, { list: [OURS] })
-  assert.equal(stops.length, 2, 'the keeper deleted the stop file but still runs: written again')
-  clock.now += 9 * 60_000 - 1
-  await made.sync(null, { list: [OURS] })
-  assert.equal(stops.length, 3)
-  clock.now += 1
-  await made.sync(null, { list: [OURS] })
-  assert.equal(stops.length, 3, 'after 10 minutes: no more')
-  assert.equal(made.note(), 'The keepers did not end: the PC may stay awake.')
-  await made.sync(null, { list: [] })
-  assert.deepEqual([made.owned(), store.value, made.note()], [null, null, null], 'gone: forgotten, the note goes')
-  await made.sync(null, { list: [] })
-  assert.equal(stops.length, 3)
+  const clean = fake()
+  await clean.made.sync(null, { list: [PERSON_GUARD] })
+  assert.deepEqual([clean.stops.length, clean.made.wantsListing()], [0, false])
 })
 
-test('keepers: the owned guard is remembered through a restart, and Away found off stops it', async () => {
-  const { made, stops } = fakeKeepers({ saved: { pid: 4321, created: String(fileTimeOf(5_900_000)), at: 5_900_000 } })
-  await made.sync(null, null)
-  assert.equal(stops.length, 0, 'a listing must confirm it first')
-  await made.sync(null, { list: [guardOf(4321, 5_900_000)] })
-  assert.deepEqual(stops, [STOP])
-  assert.equal(made.owned().pid, 4321)
-})
-
-test('keepers: Away on again while a stop is being written ends the stop and starts as usual', async () => {
-  const { made, starts, stops, clock } = fakeKeepers()
+test('Away on again while a stop is being written takes the pair\'s stop file back at once, once', async () => {
+  const { made, removed, starts } = fake()
   await made.sync(AWAY, { list: [] })
   await made.sync(null, null)
-  await made.sync(null, { list: [OURS] })
-  assert.equal(stops.length, 2)
-  await made.sync(AWAY, { list: [OURS] })
-  await made.sync(AWAY, { list: [OURS] })
-  assert.equal(stops.length, 2, 'no more stop files')
+  assert.equal(removed.length, 0)
+  await made.sync(AWAY, { list: [BOARD_GUARD] })
+  assert.deepEqual(removed, [STOP])
+  await made.sync(AWAY, { list: [BOARD_GUARD] })
+  assert.equal(removed.length, 1)
   assert.equal(starts.length, 1)
-  clock.now += 130_000
-  await made.sync(AWAY, { list: [] })
-  assert.equal(starts.length, 2, 'the guard ended: a new one starts (its script removes the leftover stop file)')
 })
 
-test('keepers: calls run one after another; Away off during a start ends what the start made, once', async () => {
+test('calls run one after another: Away off during a start writes the stop once after it returns; a listing taken before it returned says nothing', async () => {
   let release
   const starts = []
   const stops = []
+  const clock = { now: T0 }
   const made = keepers({
-    dir: 'K:\\keep', now: () => 6_000_000, exists: () => true,
-    run: script => new Promise(done => { starts.push(script); release = () => done('0 99') }),
+    dir: 'K:\\keep', now: () => clock.now, exists: () => true,
+    run: script => new Promise(done => { starts.push(script); release = () => { clock.now += 1_000; done('0 99') } }),
     writeStop: async path => { stops.push(path) },
   })
   const on = made.sync(AWAY, { list: [] })
   const off = made.sync(null, null)
   await new Promise(done => setImmediate(done))
-  assert.equal(stops.length, 0, 'the stop waits for the start to return')
+  assert.equal(stops.length, 0)
   release()
   await Promise.all([on, off])
-  assert.deepEqual([starts.length, stops.length, made.owned()?.pid], [1, 1, 99])
+  assert.deepEqual([starts.length, stops], [1, [STOP]])
+  // Stale: a snapshot from during the start, after the 2 minutes: ignored, so no second start; a fresh one starts again.
+  const a = fake({ startTakes: 1_000 })
+  await a.made.sync(AWAY, { list: [] })
+  a.clock.now += 130_000
+  await a.made.sync(AWAY, { list: [], takenAt: T0 + 500 })
+  assert.equal(a.starts.length, 1)
+  await a.made.sync(AWAY, { list: [], takenAt: a.clock.now })
+  assert.equal(a.starts.length, 2)
 })
 
-test('keepers: no scripts in the folder means nothing happens and the note says so', async () => {
-  const { made, starts, stops } = fakeKeepers({ scripts: false })
-  await made.sync(AWAY, { list: [] })
-  assert.deepEqual([starts.length, stops.length], [0, 0])
-  assert.equal(made.note(), 'No keepers here: the PC may sleep.')
-  assert.equal(fakeKeepers().made.note(), null)
-})
-
-test('keepers: a failed start (WMI refused, no pid, or a throw) is told in the note until a listing shows a guard, and tried again after 2 minutes', async () => {
-  for (const answer of ['8 0', '', () => { throw new Error('wmi') }]) {
-    const { made, starts, clock, store } = fakeKeepers({ answer })
+test('a failed start (WMI refused, no answer, or a throw) is told while Away is on, cleared by a good start or by Away off, and tried again after 2 minutes', async () => {
+  for (const answer of ['8 0', '', () => { throw new Error('timeout') }]) {
+    const { made, starts, clock } = fake({ answer })
     await made.sync(AWAY, { list: [] })
     assert.equal(made.note(), 'The keepers did not start: the PC may sleep.')
-    assert.equal(made.owned(), null)
-    assert.equal(store.value, null)
     clock.now += 121_000
     await made.sync(AWAY, { list: [] })
     assert.equal(starts.length, 2)
-    await made.sync(AWAY, { list: [GUARD] })
-    assert.equal(made.note(), null, 'a guard shows: the note goes')
+    await made.sync(null, null)
+    assert.equal(made.note(), null)
   }
+  let answer = ''
+  const { made, clock } = fake({ answer: () => answer })
+  await made.sync(AWAY, { list: [] })
+  clock.now += 121_000
+  answer = '0 4321'
+  await made.sync(AWAY, { list: [] })
+  assert.equal(made.note(), null, 'a good start clears it')
 })
 
-test('keeperStartScript: WMI Create with a hidden startup, the guard hidden, its until, a quote in the path kept safe, a stale stop file removed first, the answer printed', () => {
+test('without the scripts nothing happens, no listing is wanted, and the note says so only while Away is on', async () => {
+  const { made, starts, stops } = fake({ scripts: false })
+  assert.equal(made.note(), null)
+  await made.sync(AWAY, { list: [] })
+  assert.equal(made.note(), 'No keepers here: the PC may sleep.')
+  await made.sync(null, { list: [BOARD_GUARD] })
+  assert.deepEqual([starts.length, stops.length, made.wantsListing(), made.note()], [0, 0, false, null])
+})
+
+test('the old ownership file is removed once, at the first call', async () => {
+  const { made, gone } = fake()
+  await made.sync(null, null)
+  await made.sync(AWAY, { list: [] })
+  assert.equal(gone.length, 1)
+})
+
+test('after Away is off, a keeper pair the person\'s chats started is told, with its until; the note goes when Away is on', async () => {
+  const { made } = fake()
+  await made.sync(null, { list: [PERSON_KEEPER] })
+  assert.equal(made.note(), 'The PC still stays awake: a keeper a chat started runs until 18:00.')
+  await made.sync(null, { list: [proc(9, 'powershell.exe -File "K:\\keep\\stay-awake-guard.ps1"')] })
+  assert.equal(made.note(), 'The PC still stays awake: a keeper a chat started runs.')
+  await made.sync(null, { list: [BOARD_GUARD] })
+  assert.equal(made.note(), null)
+  await made.sync(null, { list: [PERSON_GUARD] })
+  await made.sync(AWAY, { list: [BOARD_GUARD] })
+  assert.equal(made.note(), null)
+})
+
+test('keeperStartScript: WMI Create with a hidden startup, the guard hidden and named away, its until, a quote in the path kept safe, the pair\'s own stop file removed first, the answer printed', () => {
   const script = keeperStartScript({ dir: "C:\\Users\\o'brien\\keep", until: '2026-11-29 18:00' })
   assert.match(script, /New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @\{ ShowWindow = \[uint16\]0 \}/)
   assert.match(script, /Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @\{ CommandLine = \$line; ProcessStartupInformation = \$si \}/)
-  assert.match(script, /-WindowStyle Hidden -File "C:\\Users\\o''brien\\keep\\stay-awake-guard\.ps1" -Until "2026-11-29 18:00"/)
-  assert.match(script, /Remove-Item -LiteralPath 'C:\\Users\\o''brien\\keep\\stay-awake\.stop'/)
+  assert.match(script, /-WindowStyle Hidden -File "C:\\Users\\o''brien\\keep\\stay-awake-guard\.ps1" -Until "2026-11-29 18:00" -Name away'/)
+  assert.match(script, /Remove-Item -LiteralPath 'C:\\Users\\o''brien\\keep\\stay-awake-away\.stop'/)
+  assert.doesNotMatch(script, /stay-awake\.stop/, 'the person\'s own stop file is never touched')
   assert.doesNotMatch(script, /o'brien/, 'the single quote is doubled everywhere')
-  assert.doesNotMatch(script, /Out-Null/, 'the WMI answer is printed, not thrown away')
+  assert.doesNotMatch(script, /Out-Null/)
   assert.match(script, /Write-Output[^\n]*ReturnValue[^\n]*ProcessId/)
   assert.equal(startedPid('0 4321'), 4321)
   assert.equal(startedPid('8 0'), null)
-  assert.equal(startedPid('2 77'), null, 'a refusal with a pid is no start')
+  assert.equal(startedPid('2 77'), null)
   assert.equal(untilText(new Date(2026, 10, 29, 7, 5).getTime()), '2026-11-29 07:05')
 })
