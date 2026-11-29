@@ -25,26 +25,33 @@ const REREAD_MS = 30_000
  * The server's reader, one per board: `() → work`, called at every refresh. `work` is `readStore`'s answer with `ok:
  * true` and `dir` (also for a folder that is not there: `exists: false`), or `{ ok: false, dir, code }` when the folder
  * cannot be read. A good read is kept for `rereadMs`; `reset()` (after a change through the work API) drops it. A
- * failed read is never kept: the next refresh tries again.
+ * failed read is never kept: the next refresh tries again. B1603 (review lens 2): a read that began before a `reset()` is given to
+ * its caller but never kept, so no read from before a write is served after it (the Supervisor's incidents read the keeper since).
  */
 export function storeKeeper({ dir, clock = Date.now, fs, rereadMs = REREAD_MS }) {
   let kept = null
   let last = null
   let readAt = 0
+  let resets = 0
   const keeper = async () => {
     const now = clock()
     if (kept !== null && now - readAt < rereadMs) return kept
+    const round = resets
     try {
-      kept = { ok: true, dir, ...(await readStore(dir, fs)) }
-      last = kept
-      readAt = now
-      return kept
+      const read = { ok: true, dir, ...(await readStore(dir, fs)) }
+      last = read
+      if (round === resets) {
+        kept = read
+        readAt = now
+      }
+      return read
     } catch (error) {
-      kept = null
+      if (round === resets) kept = null
       return { ok: false, dir, code: error?.code ?? error?.message ?? 'unknown' }
     }
   }
   keeper.reset = () => {
+    resets += 1
     kept = null
   }
   /** B736: the store as last read, or null: for a read that must not wait (the health summary). */

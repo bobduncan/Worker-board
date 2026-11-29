@@ -80,8 +80,9 @@ export async function readBranches(repos, run) {
  * state thread's git reads, already off the loop there; the board's other looks, as before).
  */
 export function gitRunner(run = runHere) {
+  const start = typeof run === 'function' ? run : runHere
   return async args => {
-    const done = await run('git', ['--no-optional-locks', ...args], { timeoutMs: GIT_SECONDS * 1000, maxBuffer: 4 * 1024 * 1024 })
+    const done = await start('git', ['--no-optional-locks', ...args], { timeoutMs: GIT_SECONDS * 1000, maxBuffer: 4 * 1024 * 1024 })
     return done.error === null && done.code === 0 ? done.stdout : null
   }
 }

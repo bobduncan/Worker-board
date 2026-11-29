@@ -349,7 +349,9 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     memory.queueSeen = queueSeenAfter(memory.queueSeen, queue, now)
     // The looks in the order the view always took them (the outbox before the git looks, the live facts after), the view then built
     // in one timed block.
-    const outbox = ports.outbox()
+    // Review lens 2: a copy of each word, as the outbox stood now: with a turn of the loop between rules, the outbox's own records
+    // (changed in place by say, take and update) would let two rules of one run judge the same word in two states.
+    const outbox = ports.outbox().map(one => (one !== null && typeof one === 'object' ? { ...one } : one))
     const refused = ports.refused()
     const looks = { leftovers: await lookLeftovers(ports, items, now), browsers: await lookBrowsers(ports, browsers, now), bases: await lookBases(ports), branches: await lookBranches(ports) }
     const live = lookLive(ports)

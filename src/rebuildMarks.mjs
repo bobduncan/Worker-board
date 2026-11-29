@@ -56,8 +56,9 @@ export const HOLD_WORDS = {
  * block is `rule <id>`). PURE.
  */
 export function holderWords(held) {
-  const words = HOLD_WORDS[typeof held?.job === 'string' ? held.job : 'rebuild'] ?? { owner: `${held.job}'s`, parts: {} }
-  return `${words.owner} ${words.parts[held.part] ?? held.part}`
+  const job = typeof held?.job === 'string' ? held.job : 'rebuild'
+  const words = Object.hasOwn(HOLD_WORDS, job) ? HOLD_WORDS[job] : { owner: `${job}'s`, parts: {} }
+  return `${words.owner} ${Object.hasOwn(words.parts, held.part) ? words.parts[held.part] : held.part}`
 }
 
 /**

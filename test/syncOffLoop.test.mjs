@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { slowCause } from '../src/callTrace.mjs'
-import { powershell } from '../src/cpu.mjs'
+import { powershell, windowsProcesses } from '../src/cpu.mjs'
 import { gitRunner } from '../src/folders.mjs'
 import { heldBy, holderWords, rebuildMarks, withHolds } from '../src/rebuildMarks.mjs'
 import { MOST_FAILURES, spawnThread } from '../src/spawnThread.mjs'
@@ -221,4 +221,51 @@ test('sync reads the store the board keeps: a write and its reset show at the ne
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('review lens 2: no thread given (null) is the default runner, never a call of null: the CPU keeper\'s listing still works', async () => {
+  assert.equal(await gitRunner(null)(['-C', process.cwd(), 'rev-parse', 'HEAD']), await gitRunner()(['-C', process.cwd(), 'rev-parse', 'HEAD']))
+  if (process.platform === 'win32') {
+    assert.equal((await powershell('Write-Output 7', '', 20_000, null)).trim(), '7')
+    assert.ok((await windowsProcesses.list()).some(one => one.pid === process.pid))
+  }
+})
+
+test('review lens 2: a keeper read that began before a write\'s reset is answered but never kept, so the next read is fresh', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'b1603-race-'))
+  try {
+    const item = id => ({ head: new Map([['Id', id], ['Kind', 'step'], ['Title', id], ['State', 'new']]), sections: new Map() })
+    await writeStore(dir, { items: new Map([['B1', item('B1')]]), activities: [] })
+    let release
+    const gate = new Promise(done => { release = done })
+    let held = true
+    const real = await import('node:fs/promises')
+    const fs = { readFile: real.readFile, writeFile: real.writeFile, rename: real.rename, rm: real.rm, mkdir: real.mkdir, open: real.open, stat: real.stat, readdir: async (...args) => { const names = await real.readdir(...args); if (held) { held = false; await gate } return names } }
+    const keeper = storeKeeper({ dir, clock: () => 0, fs })
+    // A read starts (a state build, a chat's call) and lists the store; then a write lands and resets the keeper.
+    const early = keeper()
+    await new Promise(done => setTimeout(done, 50))
+    // The board's write, through the same files (a write drops the shared listing, work/store.mjs B917).
+    await writeItem(dir, item('B2'), fs)
+    keeper.reset()
+    release()
+    assert.deepEqual([...(await early).items.keys()], ['B1'], 'the early read answers its caller with what it listed')
+    assert.deepEqual([...(await keeper()).items.keys()].sort(), ['B1', 'B2'], 'and is not kept: the next read is anew')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('review lens 2: the rules of one run judge the outbox as it stood at the run\'s start, also when a word changes between rules', async () => {
+  const live = [{ id: 'w1', to: 'Worker 2', state: 'waiting' }]
+  const states = []
+  const first = { id: 'first', kind: 'watch', says: 'x', check: view => { states.push(view.outbox[0].state); setImmediate(() => { live[0].state = 'delivered' }); return [] } }
+  const second = { id: 'second', kind: 'watch', says: 'y', check: view => { states.push(view.outbox[0].state); return [] } }
+  const runner = syncRunner({
+    state: async () => ({ chats: [] }), items: async () => new Map(), outbox: () => live, refused: () => [],
+    apply: async () => ({ ok: true, result: {} }), wake: async () => null, noted: { load: async () => [], save: async () => {} }, now: () => AT,
+  }, [], [first, second])
+  await runner.run()
+  assert.deepEqual(states, ['waiting', 'waiting'])
+  assert.equal(live[0].state, 'delivered', 'the store\'s own record changed meanwhile')
 })

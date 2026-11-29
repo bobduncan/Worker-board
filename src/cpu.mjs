@@ -465,7 +465,8 @@ export const MASK_SCRIPT = [
  * before the script lowers itself: the child gets BelowNormal at once, from outside (2026-10-27: a switch back to Full took minutes).
  */
 export function powershell(script, input = '', timeoutMs = 20_000, run = runHere) {
-  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { input, timeoutMs, maxBuffer: POWERSHELL_MAX_BUFFER, priority: osConstants.priority.PRIORITY_BELOW_NORMAL })
+  // Lens 2: null (no thread given, `windowsProcesses.list()`) is the default runner too, never a call of null.
+  return (typeof run === 'function' ? run : runHere)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { input, timeoutMs, maxBuffer: POWERSHELL_MAX_BUFFER, priority: osConstants.priority.PRIORITY_BELOW_NORMAL })
     .then(done => {
       if (done.error === null && done.code === 0) return done.stdout
       if (done.error === 'timeout') throw new Error(`PowerShell did not answer in ${Math.round(timeoutMs / 1000)} s`)
@@ -504,7 +505,7 @@ export function parseMasks(text) {
 /** The one function that talks to Windows; tests give their own. */
 export const windowsProcesses = {
   /** B1603: `run`, the children's thread (src/spawnThread.mjs), for a listing that must not hold the loop (the Supervisor's sync). */
-  list: async (run = null) => parseListing(await powershell(LIST_SCRIPT, '', 20_000, run)),
+  list: async (run = runHere) => parseListing(await powershell(LIST_SCRIPT, '', 20_000, run)),
   masks: async pids => parseMasks(await powershell(MASK_SCRIPT, JSON.stringify(pids))),
   set: async changes => {
     const out = await powershell(SET_SCRIPT, JSON.stringify(changes.map(({ pid, priority, affinity, eco }) => ({ pid, priority, affinity, eco: eco === true }))))
