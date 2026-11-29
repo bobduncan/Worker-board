@@ -49,11 +49,13 @@ export const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], {
 export const lines = text => text.replace(/\r/g, '').split('\n').filter(line => line !== '')
 
 /** What a made-up board answers: `{ commit, since }`, null when it does not answer. */
+// B1595: 10 s per answer, not 3: with several landings at once a board that runs answered late, and a state read as
+// "down" made a case fail. A board that is down refuses at once; no made-up board hangs.
 export async function boardState(port) {
   try {
-    const page = await (await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(3000) })).text()
+    const page = await (await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(10_000) })).text()
     const token = page.match(/name="board-token" content="([^"]+)"/)[1]
-    return (await (await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { 'X-Board-Token': token }, signal: AbortSignal.timeout(3000) })).json()).version
+    return (await (await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { 'X-Board-Token': token }, signal: AbortSignal.timeout(10_000) })).json()).version
   } catch {
     return null
   }
