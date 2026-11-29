@@ -122,6 +122,11 @@ test('a child from the thread answers as one from the loop, and its start is nev
     const head = await gitRunner(thread.run)(here)
     assert.match(head, /^[0-9a-f]{40}\r?\n$/)
     assert.equal(head, await gitRunner()(here))
+    // Lens 1: a child killed for its time answers although a grandchild keeps its pipes open (a launcher such as cmd\git.exe).
+    const grand = "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 6000)'], { stdio: 'inherit' }); setTimeout(() => {}, 6000)"
+    const from = Date.now()
+    assert.equal((await thread.run(process.execPath, ['-e', grand], { timeoutMs: 300 })).error, 'timeout')
+    assert.ok(Date.now() - from < 5000, 'answered at the kill, not when the grandchild ends')
     // A child that ends before it reads its input (EPIPE on its stdin) answers, and the thread lives on.
     assert.equal((await thread.run(process.execPath, ['-e', 'process.exit(0)'], { input: 'x'.repeat(4 * 1024 * 1024) })).code, 0)
     assert.equal((await thread.run(process.execPath, ['-e', 'process.stdout.write("still")'])).stdout, 'still')

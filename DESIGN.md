@@ -8161,13 +8161,14 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   a message each way. Its code is `runChild` as text (`eval`), so a landing's newer code never loads into a running board. A thread that
   ends answers its children as failed (git or PowerShell not answering: the rules wait); after MOST_FAILURES ends in a row, or when no
   thread starts, the children start on the loop as before and each start is a block of the marks ("sync's process start on the loop").
-  **One runner** (chat 1's condition, one rule in one place): `runChild` is the board's one way to start git and PowerShell (always
-  windowsHide, pinned by a test), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
+  **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner` and `powershell` start git and
+  PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
   `powershell`) for the state thread's git reads (already off the loop in the state thread) and the board's other looks. Each stream's
   output is counted in bytes on its own (execFile's maxBuffer; PowerShell's answer is never cut, 256 MB); a child killed for its time or
   output answers at its exit or 2 s after the kill (a launcher's grandchild may hold its pipes); a pipe's EPIPE never throws.
-  Still starting on the loop: the CPU keeper's listing every refresh and a leftover's clean-up (carry/git.mjs, keeperStart.mjs and
-  browsers.mjs keep their own starters).
+  Still starting on the loop: the CPU keeper's listing every refresh, and sync's rare repairs (a leftover's clean-up through
+  worktrees.mjs `gitWrite`, a leaked browser's close through browsers.mjs); carry/git.mjs, holders.mjs and keeperStart.mjs keep their
+  own starters.
 - **One rule per turn** (src/supervisor/loop.mjs `runRulesApart`): the repair and watch rules run one per turn of the loop (`setImmediate`
   between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
 - **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory

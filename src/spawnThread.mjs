@@ -57,6 +57,8 @@ export function runChild(job, tools, reply) {
     done = true
     clearTimeout(timer)
     clearTimeout(grace)
+    // The verifier: a child killed for its time or output lets go of its pipes, which a grandchild may still hold open.
+    if (error !== null) for (const pipe of [child.stdout, child.stderr]) pipe?.destroy()
     reply({ code, stdout: out, stderr: err, error })
   }
   // Review lens 1: a child killed for its time or its output answers even when a grandchild keeps its pipes open (Git for Windows'
