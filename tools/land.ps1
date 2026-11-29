@@ -789,6 +789,13 @@ function Stop-GateTree([System.Diagnostics.Process]$Root) {
 # fails refuses at once (own-gate). A run that says nothing readable (past $Seconds, a cut) is a note: the gate runs them with the
 # rest. Chat 1's core review: their output goes to a file of its own next to the gate log, and the gate log gets one pointer line,
 # so the gate's verdict and its priority are read from the full run alone (a guard summary hid a full run that wrote none).
+# Chat 1 (2026-11-29): whether a test file ran in this gate only for its probation (red on main by the big suite's own record, its
+# area untouched by the branch: src/landing.mjs ranForProbation). One that fails again alone is reported, not the branch's refusal.
+function Test-RanForProbation([string]$GateLog, [string]$File) {
+  $asked = Invoke-Landing @('ran-for-probation', '--file', $GateLog, '--of', $File)
+  return ($null -ne $asked.json -and $asked.json.probation -eq $true)
+}
+
 function Invoke-GuardStage([string]$WorkDir, [string]$GateLog, [string]$Command, [int]$Seconds, [string]$Head) {
   if (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'test\guard-files.json'))) { return }
   $guardLog = "$GateLog.guards.log"
@@ -990,6 +997,7 @@ function Invoke-Gate {
       $fullAt = Get-RunPriority $script:gateLog
       $failedOn = "$(Short $script:headFull) (full run $fullAt)"
       $aloneSeen = @()
+      $redOnMain = @()
       $files = @()
       if ($null -ne $checked.json.PSObject.Properties['files']) { $files = @($checked.json.files) }
       if ($files.Count -eq 0) { Refuse "the gate failed on ${failedOn}: $why (see $($script:gateLog))" }
@@ -1007,9 +1015,18 @@ function Invoke-Gate {
         $aloneSeen += $aloneAt
         Remove-Item -LiteralPath $aloneLog -ErrorAction SilentlyContinue
         if ($null -eq $alone.json) { Refuse "the gate failed on ${failedOn}: $why; the rerun alone $aloneAt of $file could not be read: $($alone.err) (see $($script:gateLog))" }
-        if (-not $alone.json.ok) { Refuse "the gate failed on ${failedOn}: $why; rerun alone ${aloneAt}: $file failed again ($($alone.json.why)) (see $($script:gateLog))" }
+        if (-not $alone.json.ok) {
+          # Chat 1 (2026-11-29): red on main as well and outside the branch's area (it ran only for its probation): reported, not refused.
+          if (Test-RanForProbation $script:gateLog $file) {
+            $redOnMain += $file
+            [System.IO.File]::AppendAllText($script:gateLog, "`r`nrerun: $file failed again alone ($($alone.json.why)); it ran only for its probation (red on main by the big suite's record): reported, not refused`r`n")
+            continue
+          }
+          Refuse "the gate failed on ${failedOn}: $why; rerun alone ${aloneAt}: $file failed again ($($alone.json.why)) (see $($script:gateLog))"
+        }
       }
       $passedAlone = "$($files.Count) test file(s) failed under load (full run $fullAt), all passed alone ($((@($aloneSeen) | Select-Object -Unique) -join '; ')): the gate counts as passed"
+      if ($redOnMain.Count -gt 0) { $passedAlone = "$($files.Count) test file(s) failed (full run $fullAt): $($files.Count - $redOnMain.Count) passed alone ($((@($aloneSeen) | Select-Object -Unique) -join '; ')), and $($redOnMain.Count) failed alone as on main, on probation and outside this branch's area ($($redOnMain -join ', ')): reported, the gate counts as passed" }
       [System.IO.File]::AppendAllText($script:gateLog, "`r`nrerun: $passedAlone`r`n")
       Say "note: $passedAlone"
     }

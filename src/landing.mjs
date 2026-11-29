@@ -49,6 +49,17 @@ export const asciiJson = value => JSON.stringify(value).replace(/[\u0080-￿]/g,
 export const stripAnsi = text => String(text ?? '').replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
 
 /**
+ * Chat 1 (2026-11-29): whether `file` ran in this gate only because the big suite put it on probation (the light check's line
+ * "light check: runs <file> (probation)"): red on main by the big suite's own record, and the branch does not touch its area (a
+ * touched area says "(area)"). B1582's and B1593's go-lives were refused on wakeCarryBoard alone, red on main as well and failing
+ * alone: such a file is reported, never the branch's refusal. Paths match with either slash.
+ */
+export function ranForProbation(log, file) {
+  const wanted = String(file ?? '').replace(/\\/g, '/')
+  return [...stripAnsi(log).matchAll(/^light check: runs (\S+) \(probation\)\s*$/gm)].some(one => one[1].replace(/\\/g, '/') === wanted)
+}
+
+/**
  * The test files a gate run names as failing, once each, in order: the runner's "failing tests" list ("test at <file>:<line>:<col>")
  * and the `location:` of a "not ok" in the tap reporter. A chat may rerun one of them alone (a known flake) and never retries by itself.
  */

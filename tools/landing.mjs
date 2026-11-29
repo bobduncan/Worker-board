@@ -2,6 +2,7 @@
 // Each command prints one line of ASCII JSON; its exit code is the verdict: 0 ok, 1 not ok, 2 a wrong call.
 //
 //   node tools/landing.mjs gate-check --kind board|mod --file <gate log> [--exit <code>]
+//   node tools/landing.mjs ran-for-probation --file <gate log> --of <test file>   (chat 1, 2026-11-29: { probation })
 //   node tools/landing.mjs lock-take --file <lock> --by <chat> --branch <branch> --pid <pid> [--stale-minutes 15] [--check-pid yes]
 //   node tools/landing.mjs lock-refresh --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave> [--phase land]
 //   node tools/landing.mjs lock-release --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave>
@@ -15,7 +16,7 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { STALE_LOCK_MS, asciiJson, pidRuns, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
+import { STALE_LOCK_MS, asciiJson, pidRuns, gateVerdict, inspectorDecision, landingLine, ranForProbation, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
 
 const MIN = 60_000
 
@@ -63,6 +64,10 @@ export function command(name, args) {
     say(result)
     return result.ok ? 0 : 1
   }
+  if (name === 'ran-for-probation') {
+    say({ probation: ranForProbation(readText(need(given, 'file')), need(given, 'of')) })
+    return 0
+  }
   if (name === 'lock-take') {
     const staleMs = given['stale-minutes'] === undefined ? STALE_LOCK_MS : Number(given['stale-minutes']) * MIN
     const by = need(given, 'by')
@@ -96,7 +101,7 @@ export function command(name, args) {
     process.stdout.write(`${line}\n`)
     return 0
   }
-  throw new Error(`a wrong call: the command ${name} is not one of gate-check, lock-take, lock-refresh, lock-release, inspect, log-line`)
+  throw new Error(`a wrong call: the command ${name} is not one of gate-check, ran-for-probation, lock-take, lock-refresh, lock-release, inspect, log-line`)
 }
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
