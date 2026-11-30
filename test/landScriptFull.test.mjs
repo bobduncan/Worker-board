@@ -15,7 +15,7 @@ import { LAND_TEST } from '../src/goliveFiles.mjs'
 import { failingFiles, hhmm } from '../src/landing.mjs'
 import { HAND_OFF_LABEL } from '../tools/one-at-a-time.mjs'
 import { assertCleanedUp, cleanEnv, copiedAside, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep } from './landWorld.mjs'
-import { runTree } from './runTree.mjs'
+import { endRuns, runTree } from './runTree.mjs'
 
 /** One check: files of this repository for a made-up branch, as `world.branch` takes them. */
 const filesOf = (...files) => Object.fromEntries(files.map(file => [file, readFileSync(join(ROOT, file), 'utf8')]))
@@ -373,17 +373,17 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
-  /** A world for a test that also fails on main: main has a guard list, and `plan(files)` says what each run of a file does. */
+  /** A world for a test that also fails on main: main has a guard list, and `plan(files, change)` says what each run of a file does. */
   const compareWorld = async (t, more = {}) => {
     const world = await makeWorld(t)
     world.mainHas({ 'test/guard-files.json': JSON.stringify({ files: ['test/guard.test.mjs'] }), 'test/guard.test.mjs': '// a made-up guard test\n' })
     await world.boards()
     const plan = join(world.root, 'plan.json')
-    world.plan = (files) => {
+    world.plan = (files, change = 'feature.txt') => {
       rmSync(`${plan}.log`, { force: true })
-      writeFileSync(plan, JSON.stringify(files))
+      writeFileSync(plan, JSON.stringify({ change, files }))
     }
-    world.ran = () => readFileSync(`${plan}.log`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    world.ran = () => (existsSync(`${plan}.log`) ? readFileSync(`${plan}.log`, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [])
     world.compare = (changes = {}) => world.config({
       gateBoard: `${world.gate('board-fail-files')} --priority=below-normal`, gateGuards: world.gate('board-pass'), gateFile: `${world.gate('compare')} "${plan}" {file} --priority=normal`, ...more, ...changes,
     })
@@ -421,7 +421,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const log = readFileSync(line.gateLog, 'utf8')
     const main = world.before.slice(0, 7)
     assert.deepEqual(log.match(/^===== .+ =====/gm), [`rerun alone: ${ALPHA}`, `on main ${main}: ${ALPHA}`, `rerun alone: ${BETA}`, `on main ${main}: ${BETA}`, `last try: ${BETA}`].map(words => `===== ${words} =====`))
-    assert.equal(log.match(/^teardown: the junction is gone/gm).length, 2, 'both worktrees')
+    assert.deepEqual([...log.matchAll(/^teardown: the junction is gone .*; (.+) is removed\r?$/gm)].map(one => one[1]), ["main's worktree", 'the gate worktree'])
     assertCleanedUp(world)
   })
 
@@ -457,7 +457,8 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
   })
 
   // Mutants: the end of the time on main refuses as own-gate, or gives a last try; another run named; a worktree that cannot be made ends the
-  // go-live, or excuses the file, or is tried again for the next file; main's worktree left behind after a stop.
+  // go-live, or excuses the file; main's worktree left behind after a stop; a teardown of main's that ends early keeps the gate's own from
+  // going, or refuses nothing.
   test("A run on main that is stopped at the reruns' limit is could-not-check, and its worktree goes too; a worktree that cannot be made means not compared, for each file, and never ends the go-live", LONG, async t => {
     const world = await compareWorld(t)
     world.branch('feat')
@@ -481,6 +482,40 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     }
     assert.deepEqual(world.landings().at(-1).lastTry, [ALPHA, BETA].map(file => ({ file, ok: true })))
     assertCleanedUp(world)
+    // Main's teardown ends early: the go-live is refused, says so, and the gate's own worktree is gone all the same. The next one takes main's.
+    const before = git(world.main, 'rev-parse', 'HEAD')
+    world.branch('more', { 'more.txt': 'more\n' })
+    world.compare({ failAfter: 'main-teardown' })
+    world.plan({ [ALPHA]: { alone: ['a'], main: ['a'] }, [BETA]: { alone: [] } }, 'more.txt')
+    const left = await world.land('more')
+    assert.equal(left.status, 1, left.out)
+    assert.match(lines(left.out).at(-1), /^refused: the teardown of main's worktree .*land-gate-[0-9a-f]{8} ended early: a fault made on purpose at main's teardown$/)
+    assert.deepEqual([git(world.main, 'rev-parse', 'HEAD'), world.worktrees(), world.landings().at(-1).excused.length], [before, 2, 1])
+    const gateFolder = world.ran().find(one => one.which === 'alone').cwd
+    assert.equal(existsSync(gateFolder), false, "the gate's own is gone")
+    world.compare({ gateBoard: world.gate('board-pass') })
+    const next = await world.land('more')
+    assert.equal(next.status, 0, next.out)
+    assertCleanedUp(world)
+  })
+
+  // Mutants: another name for main's worktree, no owner beside it.
+  test("A go-live that is cut off during main's run: the next one takes both its worktrees away, and the shared node_modules is whole", LONG, async t => {
+    const world = await compareWorld(t)
+    const head = world.branch('feat')
+    world.plan({ [ALPHA]: { alone: ['a'], main: 'hang' } })
+    const cut = world.land('feat')
+    for (const end = Date.now() + 120_000; Date.now() < end && !world.ran().some(one => one.which === 'main');) await sleep(100)
+    endRuns(world.runs)
+    const { out } = await cut
+    assert.deepEqual([world.ran().at(-1)?.which, world.worktrees()], ['main', 3], out)
+    world.plan({ [ALPHA]: { alone: [] }, [BETA]: { alone: [] } })
+    const next = await world.land('feat')
+    assert.equal(next.status, 0, next.out)
+    assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
+    assert.equal(lines(next.out).filter(line => line.startsWith('note: removed the gate worktree ')).length, 2, next.out)
+    assert.deepEqual([readdirSync(world.tmp).filter(name => name.startsWith('land-gate-')), world.worktrees()], [[], 1])
+    assert.equal(existsSync(join(world.main, 'node_modules', 'marker.txt')), true)
   })
 
   // Mutants: never made, made again the same day, in the main run, before its verdict, a red, stalled or late one refuses, no limit of its

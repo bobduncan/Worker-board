@@ -1184,6 +1184,7 @@ function Add-GateCheckout($Checkout, [string]$Commit) {
 function Remove-GateCheckout($Checkout) {
   $path = $Checkout.path
   $why = $null
+  if ($failAfter -match 'main-teardown' -and $Checkout.name -eq "main's worktree") { throw "a fault made on purpose at main's teardown" }
   # F39: first what the gate left running inside it (a WMI-started board of a test): it would hold the folder.
   $left = @(Stop-FolderProcesses $path)
   if ($left.Count -gt 0) { Add-Words $script:gateLog "`r`nteardown: ended $($left.Count) process(es) the gate left in $($Checkout.name): $($left -join ', ')`r`n" }
@@ -1209,10 +1210,10 @@ function Remove-GateCheckout($Checkout) {
 }
 
 # A test that also fails on main (2026-11-30, src/compareWithMain.mjs): runs $File alone in $WorkDir, with a heading of its own in the gate
-# log, and has the run written down from its own log and its reporter's lines alone. Gives back that file (`out`), what gate-check says
-# of the run, its priority and its reporter's lines.
+# log, and has the run written down from its own log and its reporter's lines alone: $Stem names both, so a log that cannot be removed
+# never gets another run's words. Gives back that file (`out`), what gate-check says of the run, its priority and its reporter's lines.
 function Invoke-FileRun([string]$Heading, [string]$File, [string]$WorkDir, [string]$Stem) {
-  $log = "$($script:gateLog).alone"
+  $log = "$($script:gateLog).$Stem"
   $events = Join-Path $script:work "events-$Stem.jsonl"
   $out = Join-Path $script:work "run-$Stem.json"
   Add-Words $script:gateLog "`r`n===== $Heading =====`r`n"

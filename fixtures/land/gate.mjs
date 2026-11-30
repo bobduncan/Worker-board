@@ -61,16 +61,17 @@ else if (mode === 'board-hang-open' || mode === 'board-stall-open') {
     process.exitCode = 1
   }
 }
-// A test that also fails on main: one file (`to`) alone. `from` is the plan: for each file what its run `alone`, on `main` and its `last`
-// try do: the cases that fail (none: it passes; one whose name starts with "late" times out), or 'hang'. Only the change has feature.txt.
-// Each run is noted in `from`.log.
+// A test that also fails on main: one file (`to`) alone. `from` is the plan: `change`, a file that only the change has, and
+// for each of `files` what its run `alone`, on `main` and its `last` try do: the cases that fail (none: it passes; one whose name starts
+// with "late" times out), or 'hang'. Each run is noted in `from`.log.
 else if (mode === 'compare') {
   const log = `${from}.log`
+  const plan = JSON.parse(readFileSync(from, 'utf8'))
   const seen = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
-  const which = !existsSync('feature.txt') ? 'main' : seen.some(one => one.file === to && one.which === 'alone') ? 'last' : 'alone'
+  const which = !existsSync(plan.change) ? 'main' : seen.some(one => one.file === to && one.which === 'alone') ? 'last' : 'alone'
   const { HEAVY_RUN_FIRST: first, HEAVY_RUN_CAME_AT: cameAt } = process.env
   appendFileSync(log, `${JSON.stringify({ file: to, which, cwd: process.cwd(), owner: existsSync(`${process.cwd()}.owner`), linked: existsSync('node_modules/marker.txt'), first, cameAt })}\n`)
-  const does = JSON.parse(readFileSync(from, 'utf8'))[to][which]
+  const does = plan.files[to][which]
   if (does === 'hang') {
     console.error('one-at-a-time: rerun runs now (waited 0 s)')
     setTimeout(() => {}, 120000)

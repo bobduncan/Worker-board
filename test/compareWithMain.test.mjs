@@ -236,6 +236,96 @@ test("the real commands: run-result writes a run, rerun-step answers with nextSt
   }
 })
 
+// A log that could not be removed (the run before still holds it) would be gone on with: main's red run would then count as the last
+// try's. Mutants: one log for all runs, one events file for all runs, one result for all runs.
+test("land.ps1's own Invoke-FileRun: each run has its own log, reporter's lines and result, also when the log of the run before could not be removed", { timeout: 60_000, skip: process.platform !== 'win32' && 'land.ps1 is a Windows PowerShell script' }, () => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'compare-run-'))
+  try {
+    const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
+    const from = land.indexOf('function Invoke-FileRun(')
+    assert.ok(from > 0)
+    const harness = join(dir, 'run.ps1')
+    writeFileSync(harness, [
+      "$ErrorActionPreference = 'Stop'",
+      'Set-StrictMode -Version 2.0',
+      land.slice(from, land.indexOf('\n}\n', from) + 3),
+      `$script:work = '${dir.replace(/'/g, "''")}'`,
+      "$script:gateLog = Join-Path $script:work 'gate.log'; $script:changedFile = 'changed'",
+      'function Add-Words([string]$Path, [string]$Text) {}',
+      'function Add-FileBytes([string]$To, [string]$From) {}',
+      "function Get-RunPriority([string]$Path) { return 'p' }",
+      'function Get-Said($Json, [string]$Name) { return $null }',
+      'function Remove-Item { }',
+      "function Invoke-RerunAlone([string]$File, [string]$WorkDir, [string]$Log, [string]$Events) { [System.IO.File]::AppendAllText($Log, \"$WorkDir`n\"); [System.IO.File]::AppendAllText($Events, \"$WorkDir`n\"); return 0 }",
+      'function Invoke-Landing([string[]]$Ask) {',
+      "  if ($Ask[0] -eq 'run-result') { $at = [array]::IndexOf($Ask, '--file') + 1; $events = [array]::IndexOf($Ask, '--events') + 1; $out = [array]::IndexOf($Ask, '--out') + 1",
+      '    [Console]::Out.WriteLine(([System.IO.File]::ReadAllText($Ask[$at]) -replace "`n", ",") + " " + ([System.IO.File]::ReadAllText($Ask[$events]) -replace "`n", ",") + " " + (Split-Path -Leaf $Ask[$out])) }',
+      '  return @{ code = 0; json = $null; err = "" }',
+      '}',
+      "foreach ($one in 'alone', 'main', 'last') { $null = Invoke-FileRun \"a $one\" 'f' $one \"1-$one\" }",
+    ].join('\r\n'))
+    const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+    const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ['alone', 'main', 'last'].map(one => `${one}, ${one}, run-1-${one}.json`), ran.stdout + ran.stderr)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// git deletes through a junction in a worktree it removes (2026-11-07). Mutants: the junction counts as made only after mklink said so, git removes
+// the worktree first, the why of mklink lost.
+test("land.ps1's own checkouts: a junction whose making timed out may be there all the same, so it goes before git removes the worktree", { timeout: 60_000, skip: process.platform !== 'win32' && 'land.ps1 is a Windows PowerShell script' }, () => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'compare-link-'))
+  try {
+    const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
+    const fn = (name) => {
+      const from = land.indexOf(`function ${name}`)
+      assert.ok(from > 0, name)
+      return land.slice(from, land.indexOf('\n}\n', from) + 3)
+    }
+    const harness = join(dir, 'link.ps1')
+    writeFileSync(harness, [
+      "$ErrorActionPreference = 'Stop'",
+      'Set-StrictMode -Version 2.0',
+      ...['New-GateCheckout', 'Add-GateCheckout', 'Remove-GateCheckout'].map(fn),
+      `$tempRoot = '${dir.replace(/'/g, "''")}'`,
+      "$mainDir = 'main'; $nodeModules = Join-Path $tempRoot 'shared'; $nodeModulesMarker = 'marker.txt'; $script:gateLog = 'log'; $script:gateCheckouts = @()",
+      "$failAfter = ''",
+      '$null = New-Item -ItemType Directory -Path $nodeModules; [System.IO.File]::WriteAllText((Join-Path $nodeModules "marker.txt"), "x")',
+      'function Write-Utf8([string]$Path, [string]$Text) { [System.IO.File]::WriteAllText($Path, $Text) }',
+      'function Add-Words([string]$Path, [string]$Text) {}',
+      'function Say([string]$Text) { [Console]::Out.WriteLine($Text) }',
+      'function Git-Line($Result) { return $Result.err }',
+      'function Stop-FolderProcesses([string]$Folder) { return @() }',
+      'function Get-NodeModulesWhy([string]$When) { return $null }',
+      // mklink makes it, but its answer comes too late.
+      'function Invoke-Native([string]$File, [string[]]$ArgList, [string]$WorkDir, [int]$TimeoutSec, [string]$RawArgs) {',
+      '  cmd.exe /c ($RawArgs.Substring(3)) | Out-Null',
+      "  return @{ code = -1; out = ''; err = 'timed out' }",
+      '}',
+      'function Invoke-Git([string]$Dir, [string[]]$GitArgs) {',
+      '  if ($GitArgs[1] -eq "add") { $null = New-Item -ItemType Directory -Path $GitArgs[3] }',
+      '  if ($GitArgs[1] -eq "remove") { [Console]::Out.WriteLine("git removes it, with a junction: $(Test-Path -LiteralPath (Join-Path $GitArgs[2] \'node_modules\'))") }',
+      "  return @{ code = 0; out = ''; err = '' }",
+      '}',
+      '$checkout = New-GateCheckout "a worktree"',
+      '"not made: $(Add-GateCheckout $checkout \'abc\')"',
+      '"there all the same: $(Test-Path -LiteralPath (Join-Path $checkout.path \'node_modules\'))"',
+      '"left: $($null -ne (Remove-GateCheckout $checkout))"',
+      '"shared: $(Test-Path -LiteralPath (Join-Path $nodeModules \'marker.txt\'))"',
+    ].join('\r\n'))
+    const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+    const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
+      'not made: the node_modules junction failed: timed out', 'there all the same: True', 'git removes it, with a junction: False', 'left: False', 'shared: True',
+    ], ran.stdout + ran.stderr)
+  } finally {
+    // Should the test fail, the link goes alone first: never a recursive delete through it.
+    for (const name of readdirSync(dir).filter(one => one.startsWith('land-gate-') && !one.endsWith('.owner'))) spawnSync('cmd.exe', ['/d', '/c', 'rmdir', join(dir, name, 'node_modules')], { windowsHide: true })
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // Two red files in one go-live: each is asked by itself, and the first refused one ends it (land.ps1 asks them in order).
 test('two red files are asked each by itself: one excused and one refused; a file that is never compared is refused at once with the reason, without a run on main or a last try', () => {
   assert.equal(stepOf({ alone: red([A]), main: red([A]) }), 'excused')

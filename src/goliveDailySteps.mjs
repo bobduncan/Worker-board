@@ -12,9 +12,8 @@ import { fileRedSteps } from './redStep.mjs'
 export const DAILY_LOOK_MS = 10 * 60 * 1000
 /** A pass that runs longer than this is hung (loops.single): above the look, so two passes never run side by side. */
 export const DAILY_STALE_MS = 30 * 60 * 1000
-/** The title of every step of the daily run (dailyOwed's), so an open one is found again. */
+/** The title of every step of the daily run (dailyOwed's), so an open one is found again. (An excused test's owes its own: redCovers.) */
 const TITLE = /^Daily check: /
-const EXCUSED_TITLE = /^Also fails on main: /
 
 /**
  * One pass: `landings` is data/landings.jsonl, `filed` the board's own record of what it filed; `read`, `make`, `now` and `say` as
@@ -27,9 +26,9 @@ export async function dailyStepsPass({ landings, filed, read, make, now = Date.n
   } catch {
     // no go-live has landed or been refused here
   }
-  const file = (owed, title, why) => fileRedSteps({ owed, filed, title, by: `Filed by the board itself (${why}), not by the person.`, read, make, now, say })
-  const daily = await file(dailyOwed(text, now), TITLE, 'the daily check of the go-live script')
-  return [...daily, ...await file(excusedOwed(text, now), EXCUSED_TITLE, 'a go-live ran the failed test on main')]
+  const file = (owed, why, title) => fileRedSteps({ owed, filed, title, by: `Filed by the board itself (${why}), not by the person.`, read, make, now, say })
+  const daily = await file(dailyOwed(text, now), 'the daily check of the go-live script', TITLE)
+  return [...daily, ...await file(excusedOwed(text, now), 'a go-live ran the failed test on main')]
 }
 
 /**
