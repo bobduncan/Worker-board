@@ -54,6 +54,7 @@ test('F95, the real sleeps: the clock counts the minutes before each sleep and a
   }
 })
 
+const LOOKS_MAX = 300
 /**
  * runTests with a child of its own and a wall clock that moves one minute at every read (a look, an output): `at` maps a read's
  * number to what happens then (`sleep` ms the clock jumps at that read; `say` the child writes a line, right after a sleep of
@@ -81,6 +82,8 @@ async function play(at, step = MIN) {
       })
     }
     if (todo.end !== undefined) setImmediate(() => child.emit('close', todo.end))
+    // A watchdog that never ends the run fails here, after a few seconds (a clock that stands still hung this test until its file's limit).
+    if (reads === LOOKS_MAX) setImmediate(() => child.emit('close', 99))
     return time
   }
   const out = {
@@ -99,6 +102,7 @@ async function play(at, step = MIN) {
     // No list of boards: the watchdog's sweep does nothing (it fails closed).
     env: { WORKER_BOARD_HOME: join(os.tmpdir(), `no-boards-${process.pid}`) },
   })
+  assert.ok(reads < LOOKS_MAX, `the watchdog never ended a run that should have ended or stalled (${LOOKS_MAX} looks)`)
   return { code, text, stalledAt, reads }
 }
 
@@ -181,33 +185,36 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
     writeFileSync(harness, [
       "$ErrorActionPreference = 'Stop'",
       'Set-StrictMode -Version 2.0',
-      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Invoke-Landing', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Write-SleptNote', 'Invoke-GateCommand'].map(fn),
+      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Invoke-Landing', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Write-SleptNote', 'Invoke-GateCommand'].map(fn),
       "function Update-LockBeat([bool]$MustHold = $false, [string]$Phase = '') {}",
       'function Stop-GateTree([System.Diagnostics.Process]$Root) { Stop-Tree $Root.Id }',
       `$script:work = ${psWord(ROOT)}`,
       `$node = ${psWord(process.execPath)}`,
       `$dir = ${psWord(dir)}`,
       '$pollMs = 50; $lockBeatSeconds = 1000000000; $gateMinutes = [double]60; $gateQueueMinutes = [double]120',
-      '$script:gateCameAt = 0; $script:sleepGapMs = $null',
+      '$script:gateCameAt = 0; $script:sleepGapMs = $null; $script:sleptTotalMs = [double]0',
       // Asked before the clock below takes over.
       '"gap=$(Get-SleepGapMs)"',
       // The wall clock: $step seconds at every read, and five hours more at read $jumpAt (a sleep of the PC).
-      'function Get-Date { $script:calls += 1; $script:clock = $script:clock.AddSeconds($script:step); if ($script:calls -eq $script:jumpAt) { $script:clock = $script:clock.AddHours(5) }; return $script:clock }',
+      'function Get-Date { $script:calls += 1; $script:clock = $script:clock.AddSeconds($script:step); if ($script:calls -eq $script:jumpAt) { $script:clock = $script:clock.AddHours(5) }; if ($script:calls -eq $script:againAt) { $script:clock = $script:clock.AddHours(2) }; return $script:clock }',
       // Called at the moment the gate's clock starts: from then on each read is $slowStep seconds (110: under the threshold, so no sleep).
       'function Start-HandOffPlace([long]$At, [string]$WorkDir) { $script:slotAt = $script:calls; $script:step = $script:slowStep }',
-      'function Play([string]$Name, [string]$First, [int]$JumpAt, [double]$SlowStep, [string]$Words) {',
-      "  $script:calls = 0; $script:slotAt = 0; $script:clock = [datetime]'2026-11-30T09:41:41'; $script:step = 1; $script:slowStep = $SlowStep; $script:jumpAt = $JumpAt",
+      'function Play([string]$Name, [string]$First, [int]$JumpAt, [double]$SlowStep, [string]$Words, [int]$AgainAt = 0) {',
+      "  $script:calls = 0; $script:slotAt = 0; $script:clock = [datetime]'2026-11-30T09:41:41'; $script:step = 1; $script:slowStep = $SlowStep; $script:jumpAt = $JumpAt; $script:againAt = $AgainAt",
       '  $log = Join-Path $dir "$Name.log"',
+      '  $script:gateLog = Join-Path $dir "$Name.gate.log"',
+      '  [System.IO.File]::WriteAllText($script:gateLog, "")',
       // Written before the launch, so the first look reads it.
       '  [System.IO.File]::WriteAllText($log, "$First`r`n")',
       '  $code = Invoke-GateCommand "`"$node`" child.mjs $Words" $dir $log 0 -HoldPlace',
       '  $text = [System.IO.File]::ReadAllText($log)',
       '  $tail = ($text.Trim() -split "`n")[-1].Trim()',
-      '  "$Name notes=$(([regex]::Matches($text, "note: the PC slept 30[0-2] minutes during this run; its clocks left that out")).Count)"',
+      '  "$Name gatelog=$([System.IO.File]::ReadAllText($script:gateLog).Trim())"',
       '  "$Name code=$code looks=$($script:calls - $script:slotAt) said=$tail"',
       '}',
       "Play 'sleptGate' 'one-at-a-time: gate runs now (waited 0 s)' 10 1 '2000'",
       "Play 'sleptQueue' 'waiting for yield:other in C:\\x (since 09:00)' 10 1 '2000'",
+      "Play 'twoSleeps' 'one-at-a-time: gate runs now (waited 0 s)' 10 1 '2500' 15",
       "Play 'slowGate' 'one-at-a-time: gate runs now (waited 0 s)' 0 110 '60000'",
       "Play 'slowAfterSleep' 'one-at-a-time: gate runs now (waited 0 s)' 10 110 '60000'",
       "Play 'sleptBeforeSlot' 'waiting for yield:other in C:\\x (since 09:00)' 5 110 '60000 one-at-a-time:_gate_runs_now'",
@@ -219,8 +226,17 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
     assert.match(ran.stdout, new RegExp(`^gap=${sleepGapOf(50)}\\r?$`, 'm'), said)
     assert.equal(of('sleptGate')[1], '7', `a gate that spans a sleep ends with its own code: ${said}`)
     assert.equal(of('sleptQueue')[1], '7', `so does one that waits for its slot: ${said}`)
-    for (const [name, notes] of [['sleptGate', 1], ['sleptQueue', 1], ['slowGate', 0], ['slowAfterSleep', 1], ['sleptBeforeSlot', 1]]) assert.match(ran.stdout, new RegExp(`^${name} notes=${notes}\\r?$`, 'm'), `${name}: the log says what was left out: ${said}`)
-    assert.equal((ran.stdout.match(/^note: the PC slept 30[0-2] minutes during this run; its clocks left that out\r?$/gm) ?? []).length, 4, 'and so do the script\'s own words')
+    assert.equal(of('twoSleeps')[1], '7', said)
+    // Each stretch with its length and when it began is said at once; the gate log has them all, with the go-live's total so far.
+    const spoken = [...ran.stdout.matchAll(/^note: the clocks of this run leave out (\d+) minutes from \d\d:\d\d:\d\d \(the PC slept, or a look hung\)\r?$/gm)].map(one => Number(one[1]))
+    assert.deepEqual(spoken.map(one => Math.round(one / 60)), [5, 5, 5, 2, 5, 5], said)
+    const logged = name => new RegExp(`^${name} gatelog=(.*?)\\r?$`, 'm').exec(ran.stdout)?.[1] ?? assert.fail(`${name}: ${said}`)
+    const note = text => /^note: the clocks of this run left out (.+); in this go-live so far: (\d+) minutes$/.exec(text) ?? assert.fail(text)
+    assert.equal(logged('slowGate'), '', 'nothing left out, nothing said')
+    assert.match(note(logged('sleptGate'))[1], /^30\d minutes from 09:4\d:\d\d$/)
+    assert.match(note(logged('twoSleeps'))[1], /^30\d minutes from 09:4\d:\d\d, 12\d minutes from 14:4\d:\d\d$/)
+    const totals = ['sleptGate', 'sleptQueue', 'twoSleeps', 'slowAfterSleep', 'sleptBeforeSlot'].map(name => Math.round(Number(note(logged(name))[2]) / 60))
+    assert.deepEqual(totals, [5, 10, 17, 22, 27], 'the total grows over the commands of one go-live (the gate, its reruns)')
     // 60 minutes at 110 s a look: the 33rd look after the clock started (the sleeps add none, before the slot or after it).
     for (const name of ['slowGate', 'slowAfterSleep', 'sleptBeforeSlot']) {
       const [, code, looks, words] = of(name)

@@ -869,13 +869,23 @@ function Get-SleepGapMs {
   }
   return $script:sleepGapMs
 }
-# F95: says how much time asleep the clocks left out, in the script's words and the command's log (which what the gate left running may
-# still hold: then the script's words stand alone).
-function Write-SleptNote([string]$Output, [double]$SleptMs) {
-  if ($SleptMs -le 0) { return }
-  $text = "the PC slept $(Span-Words ([math]::Max(1, [math]::Round($SleptMs / 60000)))) during this run; its clocks left that out"
-  Say "note: $text"
-  try { [System.IO.File]::AppendAllText($Output, "`r`nnote: $text`r`n") } catch { $null = $_ }
+# F95 (chat 1): every stretch the clocks leave out is said at once, with its length, so a look that hung (it counts as a sleep too)
+# cannot go unseen. At the command's end the gate log gets them all, with the go-live's total so far; a rerun's own log goes away.
+# (What the gate left running may still hold the log for a moment; the script's words stand all the same.)
+$script:sleptTotalMs = [double]0
+function Get-SleptMinutes([double]$Ms) { return (Span-Words ([math]::Max(1, [math]::Round($Ms / 60000)))) }
+function Get-SleptStretch([datetime]$From, [double]$Ms) {
+  $text = "$(Get-SleptMinutes $Ms) from $($From.ToString('HH:mm:ss'))"
+  Say "note: the clocks of this run leave out $text (the PC slept, or a look hung)"
+  return $text
+}
+function Write-SleptNote([string[]]$Stretches, [double]$SleptMs) {
+  if ($null -eq $Stretches -or $Stretches.Count -eq 0) { return }
+  $script:sleptTotalMs += $SleptMs
+  $text = "note: the clocks of this run left out $($Stretches -join ', '); in this go-live so far: $(Get-SleptMinutes $script:sleptTotalMs)"
+  for ($try = 0; $try -lt 5; $try += 1) {
+    try { [System.IO.File]::AppendAllText($script:gateLog, "`r`n$text`r`n"); return } catch { Start-Sleep -Milliseconds 200 }
+  }
 }
 function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace) {
   $sleepGap = Get-SleepGapMs
@@ -905,10 +915,14 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   $lookAt = $launched
   $sleptMs = [double]0
   $sleptBefore = [double]0
+  $stretches = @()
   while (-not $process.WaitForExit($pollMs)) {
     $now = Get-Date
     $gap = ($now - $lookAt).TotalMilliseconds
-    if ($gap -gt $sleepGap) { $sleptMs += $gap - $pollMs }
+    if ($gap -gt $sleepGap) {
+      $sleptMs += $gap - $pollMs
+      $stretches += Get-SleptStretch $lookAt ($gap - $pollMs)
+    }
     $lookAt = $now
     # F39: the landing lock's beat while the gate runs (it is taken before the gate), once a minute.
     # A lock lost during the gate (another landing broke it) ends the gate: never gate on without the lock (F39, review).
@@ -937,13 +951,13 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
     }
     if ($null -ne $clockFrom -and (($now - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 -gt $gateMinutes) {
       Stop-GateTree $process
-      Write-SleptNote $Output $sleptMs
+      Write-SleptNote $stretches $sleptMs
       [System.IO.File]::AppendAllText($Output, "`r`nthe gate ran longer than $(Span-Words $gateMinutes) after it got its slot and was stopped`r`n")
       return -1
     }
     if ($null -eq $clockFrom -and (($now - $launched).TotalMilliseconds - $sleptMs) / 60000 -gt $gateQueueMinutes) {
       Stop-GateTree $process
-      Write-SleptNote $Output $sleptMs
+      Write-SleptNote $stretches $sleptMs
       [System.IO.File]::AppendAllText($Output, "`r`nthe gate waited longer than $(Span-Words $gateQueueMinutes) for the one-at-a-time slot and was stopped`r`n")
       return -1
     }
@@ -951,8 +965,11 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   $process.WaitForExit()
   # A sleep right before the end shows only now.
   $gap = ((Get-Date) - $lookAt).TotalMilliseconds
-  if ($gap -gt $sleepGap) { $sleptMs += $gap - $pollMs }
-  Write-SleptNote $Output $sleptMs
+  if ($gap -gt $sleepGap) {
+    $sleptMs += $gap - $pollMs
+    $stretches += Get-SleptStretch $lookAt ($gap - $pollMs)
+  }
+  Write-SleptNote $stretches $sleptMs
   return $process.ExitCode
 }
 

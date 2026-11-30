@@ -8324,7 +8324,9 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   stopped within 10 s of a wake). A gap between two looks over the queue's own threshold (`sleepGapOf`, below) is a sleep, and a
   sleep before the slot gives no extra time after it. PowerShell cannot import the threshold, so the script asks for it once
   (`tools/landing.mjs awake-gap`; tools/one-at-a-time.mjs is copied aside with the helper for it). Without an answer it says so,
-  and both bounds count every minute, as before. The script and the gate's log say how much time each run left out. A busy PC whose
+  and both bounds count every minute, as before. Each stretch left out is said at once, with its length and start (a look that hung
+  over 2 minutes counts as a sleep too, so it must not go unseen), and at each command's end the gate log gets them all, with the
+  go-live's total so far. A busy PC whose
   looks come just under the threshold is no sleep, so a hung gate is still stopped. A test follows the script's own copy lines and
   every import of what they copy. Tests: test/awakeClock.test.mjs.
   Past either bound the whole tree is killed (taskkill /T, then the leftover descendants by their parent chain) BEFORE the log line
@@ -9444,10 +9446,10 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
   - or is on probation.
   A change to the light check itself (test/slow-files.json, src/lightCheck.mjs, tools/test.mjs, and src/bigSuite.mjs,
   src/awakeClock.mjs and tools/one-at-a-time.mjs, which it loads) runs every slow file, so a branch is never judged by a list it changed.
-  F90 (2026-11-30): such a tool counts as unchanged, also for the areas, when only whole-line `//` comments changed since the branch
-  left main (chat 1: no other change). B1593's three-line header comment made its gate run every slow file, and it passed the
-  60-minute clock. Both versions must have the same other lines and the same code (`codeOf`), which proves that each such line is
-  a comment (in a template it is text). `codeOf` prints a text as Node's own parser does, without comments
+  F90 (2026-11-30): such a tool counts as unchanged, also for the areas, when its code is the same as where the branch left main:
+  only comments or the space around the code changed. B1593's three-line header comment made its gate run every slow file, and it
+  passed the 60-minute clock. The code is compared, not the text (chat 1): a line break that changes the meaning is a change of
+  code, as is a `//` line in a template. `codeOf` prints a text as Node's own parser does, without comments
   (`module.stripTypeScriptTypes`, transform mode; an experimental API). No slow test file reads one of these tools as text
   (checked 2026-11-30); one that does must still run on any change to it. When it is not sure, every slow file runs: a syntax error, a Node without it,
   anything it reads as a type (strip mode then changes the text: `f(a < b, c > (d))` reads as one call), a new or deleted tool. The

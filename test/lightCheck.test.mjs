@@ -174,8 +174,8 @@ test('S9, core review: a change to the light check itself (its list, its choice,
 })
 
 // F90, the real case: B1593's three-line header comment in tools/one-at-a-time.mjs made its gate run every slow file (2026-11-29).
-// Mutants: every change counts (today), the strip check left out, a missing side or an unsure text counts as the same code, any
-// comment counts (chat 1: only whole lines of //), the code is not compared, the globs still see the file, a list file compared too.
+// Mutants: every change counts (today), the strip check left out, a missing side or an unsure text counts as the same code,
+// the code is not compared, the globs still see the file, a list file compared too.
 test('F90: two texts have the same code only when comments or the space around the code changed; anything unsure is not the same', () => {
   const same = (one, two) => codeOf(one) !== null && codeOf(one) === codeOf(two)
   assert.ok(same('// a\nx()\n', '// b\n// c\n\nx() // d\n'), 'line comments, also after code, and empty lines')
@@ -189,7 +189,19 @@ test('F90: two texts have the same code only when comments or the space around t
     ['function f() { return /*\n*/ 1 }\n', 'function f() { return /* */ 1 }\n', 'a comment whose line end ends a return'],
     ["import { a } from './a.mjs'\nx()\n", 'x()\n', 'an import nobody uses (it still loads)'],
     ["'use strict'\nx()\n", 'x()\n', 'a directive'],
+    // Chat 1 (2026-11-30): a line break that changes the meaning is a change of code.
+    ['function f() { return 1 }\n', 'function f() { return\n1 }\n', 'a line break after return'],
+    ['const a = b\n(c)\n', 'const a = b;\n(c)\n', 'a line that starts with ( after one without a semicolon'],
+    ['const a = b\n[0].f()\n', 'const a = b;\n[0].f()\n', 'a line that starts with [ after one without a semicolon'],
+    ['x++\ny\n', 'x\n++y\n', 'a line break before ++'],
+    ['async function f() {}\n', 'async\nfunction f() {}\n', 'a line break after async'],
+    ['for (;;) { if (x) break\n}\n', 'a: for (;;) { if (x) break a\n}\n', 'a label'],
+    ['const r = /[/]"a/g\n', 'const r = /[/]"a/\n', 'the flags of a regular expression with a quote and a slash'],
+    ['const t = `a ${b /* c */} // d`\n', 'const t = `a ${b} // e`\n', 'the text of a template after its code'],
   ]) assert.equal(same(one, two), false, why)
+  // The same breaks where they change nothing, and a comment inside a template's code.
+  assert.ok(same('const a = b // x\n(c)\n', 'const a = b /* y */\n\n(c)\n'), 'still one call')
+  assert.ok(same('const t = `a ${b /* c */}`\n', 'const t = `a ${b}`\n'), 'a comment in the code of a template')
   // Read as types, one call with two arguments loses its `< b, c >`: not sure, so never the same.
   assert.equal(codeOf('f(a < b, c > (d))\n'), null)
   assert.equal(same('f(a < b, c > (d))\n', 'f(a < e, c > (d))\n'), false)
@@ -200,14 +212,13 @@ test('F90: two texts have the same code only when comments or the space around t
   for (const own of LIGHT_CHECK_FILES.filter(file => file.endsWith('.mjs'))) assert.notEqual(codeOf(readFileSync(join(ROOT, own), 'utf8')), null, own)
 })
 
-test('F90: a light-check tool in which only whole-line // comments changed counts as unchanged; another file, the slow list, a new or deleted tool and one that cannot be read never do', () => {
+test('F90: a light-check tool with the same code counts as unchanged; another file, the slow list, a new or deleted tool and one that cannot be read never do', () => {
   const queue = readFileSync(join(ROOT, 'tools', 'one-at-a-time.mjs'), 'utf8')
   const commented = `// B1593: a run counts as a step's by its folder or by a label naming it (b1582-mutant2), so a run\n//   started from the project folder needs the step in its label.\n${queue}`
   const sides = (old, now) => ({ changed: ['tools/one-at-a-time.mjs'], before: () => old, after: () => now })
   assert.deepEqual(sameCodeFiles(sides(queue, commented)), ['tools/one-at-a-time.mjs'], 'B1593\'s comment')
   assert.deepEqual(sameCodeFiles(sides(queue, commented.replace('export const FIRST_LEAD_MS = 30', 'export const FIRST_LEAD_MS = 31'))), [], 'a comment and a number')
-  // Chat 1: no other change, also where the code stays the same.
-  for (const [now, why] of [['x() // b\n', 'a comment after code'], ['\nx() // a\n', 'an empty line'], ['/** b */\nx() // a\n', 'a block comment']]) assert.deepEqual(sameCodeFiles(sides('x() // a\n', now)), [], why)
+  for (const [now, why] of [['x() // b\n', 'a comment after code'], ['\nx() // a\n', 'an empty line'], ['/** b */\nx() // a\n', 'a block comment']]) assert.deepEqual(sameCodeFiles(sides('x() // a\n', now)), ['tools/one-at-a-time.mjs'], why)
   assert.deepEqual(sameCodeFiles(sides('const t = `\n// a\n`\n', 'const t = `\n// b\n`\n')), [], 'a // line in a template is text')
   assert.deepEqual(sameCodeFiles(sides('x(\n// a\n)\n', 'x(\n// b\n// c\n)\n')), ['tools/one-at-a-time.mjs'], 'a // line in the middle of code')
   assert.deepEqual(sameCodeFiles(sides(null, queue)), [], 'a new tool')
@@ -247,7 +258,7 @@ test('F90, the real case: node tools/test.mjs --gate runs no slow file for a com
     const comment = gate()
     assert.equal(comment.status, 0, comment.stdout + comment.stderr)
     assert.match(comment.stdout, /^light check: 1 of 3 test files; 2 slow file\(s\) left to the big suite$/m)
-    assert.match(comment.stdout, /^light check: tools\/one-at-a-time\.mjs counts as unchanged \(only whole-line \/\/ comments changed\)$/m)
+    assert.match(comment.stdout, /^light check: tools\/one-at-a-time\.mjs counts as unchanged \(only comments or the space around its code changed\)$/m)
     assert.doesNotMatch(comment.stdout, /^light check: runs /m)
     assert.doesNotMatch(comment.stdout + comment.stderr, /ExperimentalWarning/)
     writeFileSync(tool, `// one\n${before}\nexport const ADDED = 1\n`)

@@ -1438,24 +1438,38 @@ test('F95, the real case: steps.run\'s rerun alone and the slot mode stop at the
     "import { spawn } from 'node:child_process'", "import { writeFileSync } from 'node:fs'",
     "const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 100000)'], { stdio: 'ignore', windowsHide: true })",
     "writeFileSync('child.pid', String(child.pid))",
+    // Outside the tree too (its launcher ends), in the run's folder: how a test's board started through WMI looks.
+    "const launcher = \"const { spawn } = require('node:child_process'); const one = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 100000)', process.cwd()], { detached: true, stdio: 'ignore', windowsHide: true }); one.unref(); require('node:fs').writeFileSync('outside.pid', String(one.pid))\"",
+    "spawn(process.execPath, ['-e', launcher], { stdio: 'ignore', windowsHide: true })",
     "console.log(`limits: ${process.env.HEAVY_RUN_MAX_MS ?? 'none'} ${process.env.BIG_SUITE_MAX_MS ?? 'none'}`)",
     'setTimeout(() => {}, 100000)',
   ]
   const { dir, lock, folder, env } = bigWorld(hang)
-  const gone = async (pid) => {
-    for (const end = Date.now() + 10_000; Date.now() < end; await new Promise(done => setTimeout(done, 100))) {
+  let other = null
+  const gone = async (pid, ms = 10_000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await new Promise(done => setTimeout(done, 100))) {
       try { process.kill(pid, 0) } catch { return true }
     }
     return false
   }
   try {
     const { HEAVY_RUN_MAX_MS: _max, ...plain } = env
-    const ran = await bigSuiteSteps(dir, { ...plain, BIG_SUITE_MAX_MS: '3000' }).run(folder, RERUN_LABEL, { upgrade: () => false, only: ['test/x.test.mjs'] })
+    // Another run in a slot of its own, of two.
+    const elsewhere = join(dir, 'elsewhere')
+    mkdirSync(elsewhere)
+    other = spawn(process.execPath, [HELPER, 'other', '--', 'node', '-e', 'setTimeout(() => {}, 100000)'], { cwd: elsewhere, env: { ...plain, HEAVY_RUN_SLOTS: '2' }, stdio: 'ignore', windowsHide: true })
+    await untilFile(lock)
+    const holds = JSON.parse(readFileSync(lock, 'utf8'))
+    assert.deepEqual([holds.label, holds.pid], ['other', other.pid])
+    const ran = await bigSuiteSteps(dir, { ...plain, HEAVY_RUN_SLOTS: '2', BIG_SUITE_MAX_MS: '5000' }).run(folder, RERUN_LABEL, { upgrade: () => false, only: ['test/x.test.mjs'] })
     assert.equal(ran.code, STOPPED, ran.output)
     assert.match(ran.output, /^limits: none none$/m, 'the tests see neither limit')
-    assert.deepEqual(verdictOf(ran.output, ran.code, folder), { outcome: 'could not run', failed: [], why: 'stopped after 3 seconds awake, its limit' })
-    assert.equal(existsSync(lock), false, 'the slot is free')
-    assert.equal(await gone(Number(readFileSync(join(folder, 'child.pid'), 'utf8'))), true, 'what the tests started ended')
+    assert.deepEqual(verdictOf(ran.output, ran.code, folder), { outcome: 'could not run', failed: [], why: 'stopped after 5 seconds awake, its limit' })
+    assert.equal(existsSync(tool.slotPath(lock, 2)), false, 'its slot is free')
+    const still = JSON.parse(readFileSync(lock, 'utf8'))
+    assert.deepEqual([still.label, still.pid, still.since], ['other', other.pid, holds.since], 'the other run keeps its slot')
+    assert.equal(await gone(other.pid, 500), false, 'and runs on')
+    for (const name of ['child.pid', ...(process.platform === 'win32' ? ['outside.pid'] : [])]) assert.equal(await gone(Number(readFileSync(join(folder, name), 'utf8'))), true, `what the tests started ended: ${name}`)
     // The slot mode, in a real repository's worktree.
     const repo = join(dir, 'repo')
     const work = join(dir, 'board-big-suite-slot')
@@ -1475,6 +1489,7 @@ test('F95, the real case: steps.run\'s rerun alone and the slot mode stop at the
     assert.deepEqual(owedOf(results, {}).map(one => one.kind), ['not run'])
     assert.ok(statusLines(results).some(line => /could not run main at a \(stopped after 60 minutes awake, its limit\)/.test(line)))
   } finally {
+    if (other !== null) stopTree(other)
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
 })
