@@ -14,7 +14,7 @@
 // process needs it. Elsewhere the control says "not available here" and nothing runs.
 
 import { readFile, mkdir } from 'node:fs/promises'
-import { spawn } from 'node:child_process'
+import { runHere } from './spawnThread.mjs'
 import { constants as osConstants, cpus, setPriority } from 'node:os'
 import { dirname } from 'node:path'
 
@@ -341,6 +341,41 @@ export function isHeavyRun(one) {
 }
 
 /**
+ * The heavy runs in a listing, as Low's end gives them back (2026-11-30): a Map of pid to 'run' (a launcher that stands under no other)
+ * or 'under' (all a launcher started, however deep). By the parents in the whole listing, so also a run whose chat is gone; a
+ * parent younger than its child is another process that got its number.
+ */
+export function heavyTrees(list) {
+  const byPid = new Map(list.map(one => [one.pid, one]))
+  const parentOf = one => {
+    const parent = byPid.get(one.parent)
+    return parent !== undefined && !(parent.created > one.created) ? parent : undefined
+  }
+  const trees = new Map()
+  for (const one of list) {
+    const passed = new Set([one.pid])
+    let above = parentOf(one)
+    while (above !== undefined && !passed.has(above.pid) && !isHeavyRun(above)) {
+      passed.add(above.pid)
+      above = parentOf(above)
+    }
+    if (above !== undefined && isHeavyRun(above) && !passed.has(above.pid)) trees.set(one.pid, 'under')
+    else if (isHeavyRun(one)) trees.set(one.pid, 'run')
+  }
+  return trees
+}
+
+/**
+ * What the end of Low sets for a process of a heavy run (`kind`, of heavyTrees): its run's own Full fence (S5), the work cores
+ * (`heavyMask`), and below normal for all a launcher started. The launcher itself stays at Normal, as its fence leaves it. Only for what
+ * is still at Low's Idle: what a later run, or a gate's test, set itself in Full is left alone (S8), so the answer may be null.
+ */
+export function heavyRestore(one, kind, heavyMask) {
+  if (one.priority !== null && one.priority > BASE_PRIORITY.Idle) return null
+  return { priority: kind === 'run' ? 'Normal' : 'BelowNormal', affinity: heavyMask }
+}
+
+/**
  * S8 (chat 1, 2026-11-27): a board starting (start-board.mjs, or server.mjs with its keeper): never fenced with what started it. A
  * board a chat starts may begin at Idle on Low's cores (F24) and raises itself only once its code has loaded; it must keep every core.
  */
@@ -397,12 +432,20 @@ export function fenceableKeys(chosen, { own = new Set(), project = '' } = {}) {
  * would stay Idle); the cores of the `fenceable` ones are the work cores (`fenceMask`) at once, the others all cores. Between restores
  * only the cores of what is fenceable and not fenced yet: `priority: null` leaves the priority as it is. Each change names the
  * process's start (`created`), so a PID Windows gave out again in between is passed over (SET_SCRIPT).
+ * 2026-11-30: a restore gave a heavy run that was going when Low ended Normal on all cores, the person's too, until it ended. Now each
+ * process of one (`heavy`, as heavyTrees answers) gets its run's own Full fence (heavyRestore). Without its cores (`heavyMask` null: no
+ * core map, or a board that is not the mode writer) there is no fence: as before.
  */
-export function fullChanges(chosen, applied, cores, { fenceMask = null, isRestore = false, fenceable = new Set() } = {}) {
+export function fullChanges(chosen, applied, cores, { fenceMask = null, isRestore = false, fenceable = new Set(), heavy = new Map(), heavyMask = null } = {}) {
   const allCores = affinityMask(cores, 'full')
   const onWork = one => fenceMask !== null && fenceable.has(one.key)
   const change = (one, priority, affinity) => ({ pid: one.pid, key: one.key, priority, affinity, eco: false, ...(one.createdText ? { created: one.createdText } : {}) })
-  if (isRestore) return { changes: chosen.map(one => change(one, 'Normal', onWork(one) ? fenceMask : allCores)) }
+  const restored = one => {
+    if (heavyMask === null || !heavy.has(one.pid)) return change(one, 'Normal', onWork(one) ? fenceMask : allCores)
+    const back = heavyRestore(one, heavy.get(one.pid), heavyMask)
+    return back === null ? null : change(one, back.priority, back.affinity)
+  }
+  if (isRestore) return { changes: chosen.map(restored).filter(one => one !== null) }
   return { changes: chosen.filter(one => onWork(one) && applied.get(one.key) !== FENCED).map(one => change(one, null, fenceMask)) }
 }
 
@@ -573,34 +616,23 @@ export const MASK_SCRIPT = [
   'ConvertTo-Json -Compress @($out)',
 ].join('; ')
 
-/** Runs a PowerShell script, with `input` on its standard input; answers its output. */
-export function powershell(script, input = '', timeoutMs = 20_000) {
-  return new Promise((resolve, reject) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true })
-    // A board at Low runs at Idle and its child starts at Idle too, starved on a busy PC before the script lowers itself:
-    // the board gives the child BelowNormal at once, from outside (2026-10-27: a switch back to Full took minutes).
-    try {
-      setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL)
-    } catch {
-      // Already gone, or not allowed: the script lowers itself as before.
-    }
-    let out = ''
-    let err = ''
-    const timer = setTimeout(() => child.kill(), timeoutMs)
-    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
-    child.stderr.setEncoding('utf8').on('data', chunk => { err += chunk })
-    child.on('error', error => {
-      clearTimeout(timer)
-      reject(error)
+/**
+ * Runs a PowerShell script, with `input` on its standard input; answers its output. B1603: through the board's one child runner
+ * (src/spawnThread.mjs `runChild`, windowsHide): `run` the children's thread's `run` (sync: its start never holds the board's loop), or by
+ * default `runHere`, in this process, as before. A board at Low runs at Idle and its child starts at Idle too, starved on a busy PC
+ * before the script lowers itself: the child gets BelowNormal at once, from outside (2026-10-27: a switch back to Full took minutes).
+ */
+export function powershell(script, input = '', timeoutMs = 20_000, run = runHere) {
+  // Lens 2: null (no thread given, `windowsProcesses.list()`) is the default runner too, never a call of null.
+  return (typeof run === 'function' ? run : runHere)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { input, timeoutMs, maxBuffer: POWERSHELL_MAX_BUFFER, priority: osConstants.priority.PRIORITY_BELOW_NORMAL })
+    .then(done => {
+      if (done.error === null && done.code === 0) return done.stdout
+      if (done.error === 'timeout') throw new Error(`PowerShell did not answer in ${Math.round(timeoutMs / 1000)} s`)
+      throw new Error(done.error ?? (done.stderr.trim().split('\n')[0] || `PowerShell ended with ${done.code}`))
     })
-    child.on('close', code => {
-      clearTimeout(timer)
-      if (code === 0) resolve(out)
-      else reject(new Error(err.trim().split('\n')[0] || `PowerShell ended with ${code}`))
-    })
-    child.stdin.end(input)
-  })
 }
+/** B1603: a PowerShell answer is never cut (before the one runner it had no limit); a listing of every process is a few MB at most. */
+const POWERSHELL_MAX_BUFFER = 256 * 1024 * 1024
 
 /** A listing's JSON as processes; one process comes back as an object, not a list. */
 export function parseListing(text) {
@@ -630,7 +662,8 @@ export function parseMasks(text) {
 
 /** The one function that talks to Windows; tests give their own. */
 export const windowsProcesses = {
-  list: async () => parseListing(await powershell(LIST_SCRIPT)),
+  /** B1603: `run`, the children's thread (src/spawnThread.mjs), for a listing that must not hold the loop (the Supervisor's sync). */
+  list: async (run = runHere) => parseListing(await powershell(LIST_SCRIPT, '', 20_000, run)),
   masks: async pids => parseMasks(await powershell(MASK_SCRIPT, JSON.stringify(pids))),
   set: async changes => {
     const out = await powershell(SET_SCRIPT, JSON.stringify(changes.map(({ pid, priority, affinity, eco }) => ({ pid, priority, affinity, eco: eco === true }))))
@@ -649,7 +682,7 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, fence = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [] }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, fence = () => null, heavyFence = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [] }) {
   const available = platform === 'win32'
   let level = null
   // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
@@ -772,7 +805,10 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     // The lag recorder reads every listing the limiter makes (no listing of its own).
     try { onList({ list, found, adopted, level: current, at: now() }) } catch {}
     const fenceable = current === 'full' && fenceMask !== null ? fenceableKeys(chosen, { own, project }) : new Set()
-    const { changes } = current === 'full' ? fullChanges(chosen, applied, cores, { fenceMask, isRestore: restore > 0, fenceable }) : changesFor(chosen, current, applied, cores)
+    // The end of Low: the cores of a heavy run's own fence, and which processes are one's.
+    const heavyMask = current === 'full' && restore > 0 ? heavyFence() : null
+    const heavy = heavyMask === null ? new Map() : heavyTrees(list)
+    const { changes } = current === 'full' ? fullChanges(chosen, applied, cores, { fenceMask, isRestore: restore > 0, fenceable, heavy, heavyMask }) : changesFor(chosen, current, applied, cores)
     const slowed = list.filter(one => own.has(one.pid) && one.priority !== BASE_PRIORITY.Normal).map(one => one.pid)
     if (current === 'low' && slowed.length > 0) changes.push(...boardChanges(slowed, cores))
     const kept = chatChanges(chats, applied, cores)
@@ -788,7 +824,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       }
       // F87: what Full adopted is in `chosen`: its restore (with the fence) is in `changes`, never overwritten with all cores here.
       const inChosen = new Set(chosen.map(one => one.pid))
-      stranded = [...given.values()].filter(one => !inChosen.has(one.pid)).map(one => ({ pid: one.pid, key: keyOf(one), priority: 'Normal', affinity: affinityMask(cores, 'full'), eco: false, ...(one.createdText ? { created: one.createdText } : {}) }))
+      stranded = fullChanges([...given.values()].filter(one => !inChosen.has(one.pid)).map(one => ({ ...one, key: keyOf(one) })), applied, cores, { isRestore: true, heavy, heavyMask }).changes
     }
     // The chats first: a pass cut short must not leave them starved.
     const sets = [...kept, ...changes, ...stranded]
@@ -800,7 +836,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
         // Each process is tried once per level; the next level, or a new process, tries again. A chat's own process is tried each pass.
       }
     }
-    if (stranded.length > 0) tell(`CPU for Claude: ${stranded.length} process${stranded.length === 1 ? '' : 'es'} Low left behind ${stranded.length === 1 ? 'is' : 'are'} back at Normal on all cores.`)
+    if (stranded.length > 0) tell(`CPU for Claude: ${stranded.length} process${stranded.length === 1 ? '' : 'es'} Low left behind ${stranded.length === 1 ? 'is' : 'are'} given back.`)
     const alive = new Set(list.map(keyOf))
     loose = new Set([...loose, ...(current === 'low' ? outside.map(one => one.key) : stranded.map(one => one.key))].filter(key => alive.has(key)))
     const inUse = new Set([...chosen, ...chats].map(one => one.key))

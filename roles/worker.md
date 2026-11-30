@@ -82,7 +82,7 @@ into your chat, are in `protocol.md` beside this file: keep to them, or the boar
   in the store: your checkpoint (`work step` with `commit` and `next`), the report itself (what the user gets now,
   where the work is), and every question for the user as an ask (`work ask`). A question left only in your answer's
   words keeps you from being cleared, and so does a subagent or background command still running when your turn ends
-  (one you stopped with TaskStop no longer counts, B930; B739: after your report, while you hold no step, the board types you one line about it, once: `B<n> is reported; your background work still runs:
+  (one you stopped with TaskStop no longer counts, B930; B739: after your report, while you hold no step and your background work has run on for 11 minutes, the board types you one line about it, once: `B<n> is reported; your background work still runs:
   stop it or wait for it, then end your turn`; do that, and your next task's hand-over can clear you).
 - Write to the user as the project's `CLAUDE.md` says, when it has one, else as the board's `examples/CLAUDE.md` says (a
   new project gets it as its own, B320). The board reads your answer's closing block
@@ -158,7 +158,9 @@ step therefore says what it touches ("Touches: ...").
   and never by hand. Run it in the BACKGROUND (the Bash or PowerShell tool's run_in_background) and wait for its notice: the gate takes about ten
   minutes and a foreground call dies after two to ten, which cuts the landing in half (the next run sweeps what it left). It gates the exact head, takes the one landing lock, fast-forwards main, pushes, brings the trial copy
   up, restarts both boards and rolls back with a revert commit when one does not come back. Merge main into your branch
-  first; its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
+  first, then run the repo-wide guard tests in your worktree: `node tools/test.mjs --guards` (about 10 s; the files are
+  `test/guard-files.json`'s, the one list). land.ps1 runs the same set first, before it queues for the test slot, and refuses at
+  once when one fails (F89, 2026-11-28: four go-lives each lost an hour of the line on them). Its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
   Never ask to land (2026-11-09): a `work ask` that asks the person or Autopilot to land, merge to main, go live or put a step's work
   live is refused. Tell chat 1 (board dev) through a note to main (`For chat 1: <step> ready to land, <branch> <hash>, gate <line>`),
   record the wait (below), and land only on its go.
@@ -188,8 +190,10 @@ step therefore says what it touches ("Touches: ...").
 - A change to the Workers mod (B570): raise its version (plugin.json and `MOD_VERSION`), and after your merge bring it
   onto the PC once: `claude plugin marketplace update <marketplace>` and `claude plugin update <mod>@<marketplace>`
   (the CLI by its path; when the app asks the person to allow them, that is their word). Then ask the person for
-  nothing more: the board has every chat restarted on it between its steps (an idle chat at once, a busy one after its
-  report), and asks the person only for a chat it could not restart. Never write "restart the chats" in a report.
+  nothing more: a running chat may load it by itself (an idle one within seconds, one in a turn at that turn's end;
+  its background work, turn and questions go on since 0.38.1), the board has every chat that still runs the older one
+  restarted between its steps (an idle chat at once, a busy one after its report), and asks the person only for a chat
+  it could not restart. Never write "restart the chats" in a report.
 
 ## A task on the worker board itself
 
@@ -263,7 +267,9 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
 - Long background runs of your own (mutant runs, measures) go through the queue with the `yield:` prefix
   (`node tools/one-at-a-time.mjs yield:<name> -- <command>`): such a run is stopped when a go-live needs the slot and starts over
   later, so its command must be safe to kill and rerun (mutants in a scratch copy, or put back at its start). Never an
-  ordinary label for them: an ordinary run keeps the slot while a go-live waits (P4, 2026-11-27).
+  ordinary label for them: an ordinary run keeps the slot while a go-live waits (P4, 2026-11-27). A run started from the
+  project folder names its step in the label (`yield:b<id>-mutant1`, `check-b<id>`): the stale-checkpoint rule knows your
+  queued run by its folder or its label, so without the step in either it counts you as quiet (B1593, X268).
 - Tests bite (B527): when your change touches a test file, make the mutant before you report: in a scratch copy
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that

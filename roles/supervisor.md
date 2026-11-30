@@ -63,7 +63,7 @@ weekly at 90% or more). For an old low reading (X47, X55, X56: readings of 2% an
 decision, and the app writes its usage file only while it is in use.
 
 When `work health` itself does not answer (it timed out), file nothing for that: the rule board-slow names a board that
-answers work calls after the chats gave up, and board-deaf one that hears no chat (B736). `work health` answers from what
+answers work calls after the chats gave up, and board-deaf one that hears no chat for over 10 min of its running time (B736; a PC sleep or a board stop is left out, B1617). `work health` answers from what
 the board has and never waits for a change in the store's queue, so a time-out is the board being stuck, which those
 rules say. Board-slow's evidence cites the board's stall log (B934, `data/stalls.json`): each stall over 2 s with the
 requests and the board's own jobs that ran during it, so its finding already says what held the board. Harm is the bar (B1011):
@@ -83,7 +83,14 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
 - A worker that works has a step (its card names one); one that works for long with none is odd.
 - A step in progress gets a checkpoint or a commit now and then; hours with neither is odd. The health summary shows
   each one's last checkpoint, and the rule stale-checkpoint names one its worker works on (busy) for 2 h with no
-  checkpoint: a chat that may loop. A stopped one is the board's timers' (above), never that rule's.
+  checkpoint: a chat that may loop. A stopped one is the board's timers' (above), never that rule's. A step blocked by
+  a step not yet done or dropped waits on purpose (B1571, X263): that rule skips it, and once its blocker ended counts
+  its quiet time from then. So does a step whose worker recorded a wait on a chat (`Waits on`), while the wait stands
+  within the board's wait limit (B1601, X271); once the wait was cleared or ran past that limit (the person's Late), its
+  quiet time counts from then, and the finding names the wait it had ("waited on chat 1 (its go to land) until 18:10").
+  Like the queue, a wait excuses at most 6 h (3 x the checkpoint limit) after the last checkpoint, also a renewed one.
+  A run of its step in the PC's test queue (by folder or by a label naming the step) excuses it for a while; a close
+  of yours holds while the same checkpoint stands, at most 2 h (the old case, OLD_CASE_MS; B1593), and a newer checkpoint that goes quiet again opens it anew.
 - A step moves forward: queued, taken, in progress, review, done. One that goes back and forth (queued again, taken
   again, its check failing again) is odd.
 - The board hands out all work (redesign Part 2, 2026-10-25; since T8.5 by one hand-over at the worker's turn end): a
@@ -220,7 +227,7 @@ A note the board files for the person about an incident names it (`Incidents: X1
      itself when the rule names when its case began; it comes back only for a case newer than the fix, or when the old case
      outlives the fix by 2 h ("old case outlived its fix": then it is a structural fix).
    - **B736, a board stall counts for no chat**: a stretch in which the board heard no chat (its stall or restart) counts for
-     none of working-not-running and handover-held, and the rules board-deaf and board-slow name the board itself: such an
+     none of working-not-running and handover-held (a PC sleep inside it is taken off once, B1617), and the rules board-deaf and board-slow name the board itself: such an
      incident about a chat right after a board restart is a fault again, never closed as "a restart" (X73 was, and came back).
    - **B883, never close an incident whose step still stands** (X117: closed 13:18 as no fault, came back 13:21, fix B883 at
      13:22): a step in review below its bar is not done until the person says so; the board brings them a card "Accept B<n>

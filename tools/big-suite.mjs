@@ -170,7 +170,7 @@ export function verdictOf(output, code, folder = null) {
  */
 export function waitsInRoom(room, label, folder) {
   try {
-    return readdirSync(room).some(name => {
+    return readdirSync(room).filter(name => name.endsWith('.json')).some(name => {
       const ticket = readJson(path.join(room, name), null)
       return ticket?.label === label && path.resolve(String(ticket.cwd ?? '')).toLowerCase() === path.resolve(folder).toLowerCase()
     })

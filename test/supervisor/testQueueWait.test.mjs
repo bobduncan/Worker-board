@@ -14,7 +14,7 @@ import { healthSummary } from '../../src/supervisor/health.mjs'
 import { memoryOf, queueSeenAfter } from '../../src/supervisor/loop.mjs'
 import { WATCH_RULES, checkpointLate, testQueueOf, testQueueWords } from '../../src/supervisor/rules/watch.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
-import { asLandingRun, folderKey, isFolderOf, readTestQueue } from '../../src/testQueue.mjs'
+import { asLandingRun, folderKey, isFolderOf, isRunOf, isSeenKeyOf, readTestQueue } from '../../src/testQueue.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import * as tool from '../../tools/one-at-a-time.mjs'
 
@@ -225,6 +225,28 @@ test('P4, core review 4: a waiting run that gave way to a gate is read as waitin
   }
 })
 
+test('chat 1\'s deadlock of 2026-11-28: a run that settles (its ticket in the tool\'s settle room) is read as waiting for the gates to settle, after the queue and before the idle room', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'testq-'))
+  try {
+    const lock = path.join(dir, 'one-heavy-run.lock')
+    const queue = `${lock}.queue`
+    const settle = tool.settleRoomOf(lock)
+    const room = tool.idleRoomOf(lock)
+    for (const folder of [queue, settle, room]) mkdirSync(folder)
+    const now = at(18, 54)
+    const iso = ms => new Date(ms).toISOString()
+    const put = (folder, name, body) => writeFileSync(path.join(folder, name), JSON.stringify(body))
+    put(queue, '000000000000034-00009840.json', { pid: 9840, label: 'test', cwd: 'C:\\Temp\\land-gate-2eaa7b5e', startedAt: iso(at(17, 34)), first: true, order: 2, beat: iso(at(18, 53)) })
+    put(settle, '000000000000019-00011668.json', { pid: 11668, label: 'yield:f88-carry', cwd: 'C:\\Work', startedAt: iso(at(15, 19)), gaveWay: 1, gaveWaySince: iso(at(15, 7)), order: 2, beat: iso(at(18, 53)) })
+    put(room, '000000000000002-00000033.json', { pid: 33, label: 'idle:big-suite', cwd: 'C:\\Work\\board-big-suite-def', startedAt: iso(at(14, 2)), idle: true, order: 2, beat: iso(at(18, 53)) })
+    const found = readTestQueue({ tool, env: { HEAVY_RUN_LOCK: lock }, now, runs: () => true })
+    assert.deepEqual(found.map(one => [one.label, one.ahead, one.settles === true, one.idle === true]), [['test', 0, false, false], ['yield:f88-carry', 1, true, false], ['idle:big-suite', 2, false, true]])
+    assert.equal(testQueueWords(found[1]), 'waits for the gates to settle since 15:07, gave way to a gate 1 time')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('readTestQueue with F39 tickets: a beat keeps a holder at work, a stale beat drops a ticket, a first-class ticket goes 30 min earlier, the holder keeps its since', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'testq-'))
   try {
@@ -293,7 +315,8 @@ test('F56: a waiting land-gate ticket while the lock names b1442-sandbox: no cas
   }
   // the memory of the last pass keys the branch, as it keys a folder: the ticket gone at 12:40 is no case until 120 min after that pass
   const seen = queueSeenAfter(new Map(), [gateTicket()], at(12, 28))
-  assert.deepEqual([...seen.keys()], ['b1442-sandbox'])
+  // B1593: beside its label's key ('label:test', which names no step)
+  assert.deepEqual([...seen.keys()], ['b1442-sandbox', 'label:test'])
   assert.deepEqual(check(view(at(12, 40), { queue: [], seen, store: items(landingStep()) })), [])
 })
 
@@ -301,4 +324,56 @@ test('F56: the server reads the queue with the landing lock beside it', async ()
   const { readFile } = await import('node:fs/promises')
   const server = await readFile(new URL('../../server.mjs', import.meta.url), 'utf8')
   assert.match(server, /testQueue: async \(\) => readTestQueue\(\{ tool: await import\('\.\/tools\/one-at-a-time\.mjs'\), now: clock\(\), landing: lockHolder\(join\(HERE, 'data', 'landing\.lock'\), clock\(\)\) \}\)/)
+})
+
+// B1593 (the fix of X268: B1582 of Worker 8, checkpoint 12:10, sat 2 h without one while its three runs waited 38-48 min each in the
+// queue; they were started from the project folder, labelled b1582-startBoard, b1582-mutant1, b1582-mutant2, so no folder named the
+// step and stale-checkpoint opened at 14:11). A run counts as the step's by its folder OR its label.
+const x268 = () => item({
+  Id: 'B1582', Kind: 'step', Title: 'Fix the board start under load', State: 'in progress', Since: stamp(at(11, 59)), Owner: 'Picker',
+  Checkpoint: `none · read the alone log, then the mutants · ${stamp(at(12, 10))}:00`,
+})
+const PROJECT = 'C:\\Work\\project'
+
+test('X268: a ticket from the project folder labelled b1582-mutant2 excuses B1582 at 14:11; one labelled b15820-x, or with no step in its label, does not', () => {
+  const store = items(x268())
+  assert.deepEqual(check(view(at(14, 11), { store })).map(one => one.subject), ['B1582'], 'as it was: no queue, a case')
+  const board = view(at(14, 11), { store, queue: [ticket(PROJECT, at(13, 32), { label: 'b1582-mutant2' })] })
+  assert.deepEqual(check(board), [])
+  assert.equal(testQueueOf(x268(), board).run.label, 'b1582-mutant2')
+  for (const label of ['b15820-mutant2', 'test', '']) {
+    const other = view(at(14, 11), { store, queue: [ticket(PROJECT, at(13, 32), { label })] })
+    assert.deepEqual(check(other).map(one => one.subject), ['B1582'], label)
+  }
+  assert.equal(isRunOf({ cwd: PROJECT, label: 'B1582-startBoard' }, ['B1582']), true, 'either case')
+  assert.equal(isRunOf({ cwd: PROJECT, label: 'b158-x' }, ['B1582']), false)
+})
+
+test('X268: the memory keeps the label too, so the quiet time counts from the last pass that saw the labelled run', () => {
+  const seen = queueSeenAfter(new Map(), [ticket(PROJECT, at(13, 32), { label: 'b1582-mutant2' })], at(14, 20))
+  assert.deepEqual([...seen.keys()].sort(), ['c:/work/project', 'label:b1582-mutant2'])
+  assert.equal(isSeenKeyOf('label:b1582-mutant2', ['B1582']), true)
+  assert.equal(isSeenKeyOf('label:b15820-mutant2', ['B1582']), false)
+  assert.equal(isSeenKeyOf('c:/work/project', ['B1582']), false, 'the project folder names no step')
+  const store = items(x268())
+  assert.deepEqual(check(view(at(14, 25), { store, seen })), [], 'run gone at 14:20: quiet since then')
+  assert.deepEqual(check(view(at(16, 21), { store, seen })).map(one => one.subject), ['B1582'], '121 min after the last pass: a case')
+})
+
+// B1593 meets B1571 (chat 1's review): a step blocked by an open step waits on purpose; once its blocker is done, a run of it that
+// waits in the queue by label (from the project folder) still excuses it, and without one it is named, its case since its checkpoint.
+test('B1593 + B1571: a blocked step whose run waits by label is quiet; done blocker + labelled run quiet; done blocker, no run: named since its checkpoint', () => {
+  const blocked = () => item({
+    Id: 'B1582', Kind: 'step', Title: 'Fix the board start under load', State: 'in progress', Since: stamp(at(11, 59)), Owner: 'Picker',
+    'Blocked by': 'B1535', Checkpoint: `none · wait for B1535, then the mutants · ${stamp(at(12, 10))}:00`,
+  })
+  const blocker = (state, since) => item({ Id: 'B1535', Kind: 'step', Title: 'Another step', State: state, Since: stamp(since), Owner: 'Walker' })
+  const run = [ticket(PROJECT, at(13, 32), { label: 'b1582-mutant2' })]
+  assert.deepEqual(check(view(at(14, 11), { store: items(blocked(), blocker('in progress', at(11, 0))), queue: run })), [], 'blocked and queued')
+  assert.deepEqual(check(view(at(14, 11), { store: items(blocked(), blocker('in progress', at(11, 0))) })), [], 'blocked alone')
+  const done = items(blocked(), blocker('done', at(12, 0)))
+  assert.deepEqual(check(view(at(14, 11), { store: done, queue: run })), [], 'blocker done 131 min ago, the labelled run excuses it')
+  const named = check(view(at(14, 11), { store: done }))
+  assert.deepEqual(named.map(one => one.subject), ['B1582'], 'blocker done 131 min ago, no run: named')
+  assert.equal(named[0].since, at(12, 10))
 })
