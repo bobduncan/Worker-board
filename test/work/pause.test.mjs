@@ -232,6 +232,51 @@ test('the facts of a resume: who has not started a turn since, and when every ho
   assert.deepEqual(pauseAnswer({ pause: null, items, lanes: back, prefix: '', chat: 'Main', role: 'main' }), { state: 'running', since: null, forChat: { holds: [], mustStop: false }, resumeList: [] })
 })
 
+// B1611 (found in B1568's own board log): a board started during Resume all read every lane unknown in its first state, the resume
+// counted an unknown lane as started (the pause's "it may run a turn"), and ended within 5 seconds, before anybody was woken.
+test('B1611: a lane the board cannot read has not started: the resume waits for each holder; a pause still takes it as one that may run', () => {
+  const step = (id, owner) => ({ head: new Map([['Id', id], ['Kind', 'step'], ['State', 'in progress'], ['Owner', owner]]), sections: new Map() })
+  const items = new Map([['B1', step('B1', 'Board')], ['B2', step('B2', 'Support')]])
+  const unknown = LANES.map(lane => ({ ...lane, state: 'unknown', isRunning: null, turnAt: null, report: null, heldBy: null, isTurnOpen: false }))
+  const resuming = { state: 'resuming', since: NOW, by: 'person' }
+  const facts = lanes => pauseFacts({ pause: resuming, items, lanes })
+  assert.deepEqual([facts(unknown).waiting, facts(unknown).isResumed], [[{ chat: 'Board', ids: ['B1'] }, { chat: 'Support', ids: ['B2'] }], false])
+  // Whom the main chat and the board's wakes read it from: neither has started.
+  assert.deepEqual(pauseAnswer({ pause: resuming, items, lanes: unknown, chat: 'Main', role: 'main' }).resumeList.map(one => [one.chat, one.hasStarted]), [['Board', false], ['Support', false]])
+  // After the resume ended by the time, a restarted board goes on naming who did not start.
+  const ended = { state: 'running', since: NOW + 20 * MIN, resumedSince: NOW, notStarted: [{ chat: 'Board', ids: ['B1'] }] }
+  assert.deepEqual(pauseFacts({ pause: ended, items, lanes: unknown, now: NOW + 25 * MIN }).notStarted, [{ chat: 'Board', ids: ['B1'] }])
+  // A real sign counts, whatever the lane's state: a turn since the resume, or one its transcript shows open now (unknown so: only a
+  // chat whose link is gone, read from its transcript).
+  const sign = more => facts(unknown.map(lane => (lane.name === 'Board' ? { ...lane, ...more } : lane))).waiting.map(one => one.chat)
+  assert.deepEqual(sign({ turnAt: NOW + MIN }), ['Support'])
+  assert.deepEqual(sign({ isTurnOpen: true }), ['Support'])
+  assert.deepEqual(sign({ turnAt: NOW - MIN }), ['Board', 'Support'])
+  // Reports that stopped with background work running are no sign either: nothing says it still runs.
+  assert.deepEqual(sign({ report: { state: 'idle', background: true, at: NOW - 5 * MIN } }), ['Board', 'Support'])
+  // Pause all is as careful as ever: a chat the board cannot read may run a turn, so it is not safe to restart.
+  const pausing = pauseFacts({ pause: { state: 'pausing', since: NOW, by: 'person' }, items: new Map(), lanes: unknown })
+  assert.deepEqual([pausing.working, pausing.isSafe], [['Main', 'Board', 'Support'], false])
+})
+
+test('B1611: what a lane says from before the board started, or before its chat fell asleep, is no sign that it started since the resume', () => {
+  const step = (id, owner) => ({ head: new Map([['Id', id], ['Kind', 'step'], ['State', 'in progress'], ['Owner', owner]]), sections: new Map() })
+  const items = new Map([['B1', step('B1', 'Board')]])
+  const waits = more => pauseFacts({ pause: { state: 'resuming', since: NOW, by: 'person' }, items, lanes: LANES.map(lane => (lane.name === 'Board' ? { ...lane, isTurnOpen: false, heldBy: null, ...more } : lane)) }).waiting.length === 1
+  // A report kept over the board's start (`heardAt`, its own time) reads as heard at the start: working for its first 30 seconds.
+  const kept = { state: 'busy', background: false, at: NOW + 2 * MIN, heardAt: NOW - 40 * MIN }
+  assert.equal(waits({ report: kept, isTurnOpen: true }), true)
+  // Also one the last board heard since the resume: its chat says it again within seconds when it still runs.
+  assert.equal(waits({ report: { ...kept, heardAt: NOW + MIN }, isTurnOpen: true }), true)
+  assert.equal(waits({ report: { ...kept, state: 'idle', background: true }, between: 'background work', heldBy: 'background' }), true)
+  // Heard by this board: it runs now. Or its turn began since the resume.
+  assert.equal(waits({ report: { state: 'busy', background: false, at: NOW + 2 * MIN }, isTurnOpen: true }), false)
+  assert.equal(waits({ report: { state: 'idle', background: true, at: NOW + 2 * MIN }, between: 'background work', heldBy: 'background' }), false)
+  assert.equal(waits({ report: kept, turnAt: NOW + MIN }), false)
+  // Asleep with an ask open: the background work of its last report ended with its process.
+  assert.equal(waits({ state: 'waiting', isRunning: false, asleep: true, report: { state: 'idle', background: true, at: NOW - 40 * MIN } }), true)
+})
+
 test('a broken pause.json is no pause', async () => {
   const { dir, board } = await fresh()
   try {

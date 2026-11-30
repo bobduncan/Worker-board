@@ -48,7 +48,7 @@ import { holdsRefine } from './work/refineWait.mjs'
 import { newestRefines, refineAsk, removalAsk } from './work/askOpen.mjs'
 export { refineAsk } from './work/askOpen.mjs'
 import { recapsOf } from './work/recap.mjs'
-import { afterPause, checkpointOf, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
+import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
 import { AWAY_LINE } from './appAccount.mjs'
 import { lateWaitOf, recapSuspension, waitSuspension, waitsOnOf } from './work/waitsOn.mjs'
 import { isAskedSide, isLimitFull, sideClosesOf, sideFullMarkOf, sideKeepOf, sideKeptOf, sideKeyOf, sideStateOf, sideWordOf } from './work/sideWord.mjs'
@@ -2048,7 +2048,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     && String(one.head.get('Owner') ?? '').replace(prefix, '').trim().toLowerCase() === name.toLowerCase() && sinceMs(one.head.get('Since')) >= busyAt)
   // B736 (X73, X87): while the board itself hears no chat (hearing.mjs) though chats write their conversations, a lane
   // is read as it was when the board last heard any chat, for up to DEAF_KEEP_MS: a stall or a restart of the board is
-  // no chat's fault. A chat silent on its own before then stays as silent as it was.
+  // no chat's fault. A chat silent on its own before then stays as silent as it was. B1617: this keep is WALL time on
+  // purpose (a sleep inside the stretch counts, so after a sleep the lanes read as now); board-deaf counts running time.
   const ranSince = at => Object.values(raw.tails ?? {}).some(tail => Number.isFinite(tail?.modifiedAt) && tail.modifiedAt > at)
   const deaf = !(reports instanceof Map) ? [] : deafSpans(hearing, { now, appStartedAt: raw.appStartedAt ?? null, ranSince })
   const deafNow = deaf.find(span => span.to === now && Number.isFinite(hearing?.open?.from) && span.from === hearing.open.from) ?? null
@@ -2664,10 +2665,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // process runs while resuming and it has not, the board types "resume" into it).
     main: main === undefined ? null : {
       name: main.name, title: context.main.mainTitle ?? main.name, session: main.appSessionId ?? null, isRunning: runningOf(main.name),
-      hasActed: (() => {
-        const lane = chats.find(one => one.isMain)
-        return lane !== undefined && ((lane.state === 'working' && (lane.between ?? null) === null) || (Number.isFinite(lane.turnAt) && Number.isFinite(pauseRecord.since) && lane.turnAt >= pauseRecord.since))
-      })(),
+      // B1611: pause.mjs `hasActedSince`: not by a busy report kept from before the board's start.
+      hasActed: hasActedSince(chats.find(one => one.isMain), pauseRecord.since),
     },
     typedAt: main === undefined || !Number.isFinite(pauseRecord.since) ? null
       : sent.findLast(message => message.to === main.name && message.command === 'resume' && Number.isFinite(message.at) && message.at >= pauseRecord.since)?.at ?? null,
