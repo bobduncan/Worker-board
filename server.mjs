@@ -5090,7 +5090,7 @@ async function main(args) {
         for (const resume of resumes) await store.say({ id: randomBytes(8).toString('hex'), at: now, ...resume, state: 'waiting' })
         if (resumes.length > 0) readState.reset()
         // B739 (X91): a worker that reported its step and ended its turn with background work still running is told once.
-        const running = reportedBackgroundDue(state, sentNow())
+        const running = reportedBackgroundDue(state, sentNow(), now)
         for (const words of running) await store.say({ id: randomBytes(8).toString('hex'), at: now, ...words, state: 'waiting' })
         if (running.length > 0) readState.reset()
         // B742 (X95, X96): the week reached the person's stop line: each working worker is told once to bring its work to a safe point.
