@@ -48,6 +48,8 @@ export const LOOP_WORDS = {
   'bridge-note': 'telling the chats where the board is',
   // T5.2 A6b (chat 1's review of B467): the chat home's rules files, read for the note on top; shown until a read goes well again.
   'home-files': 'reading the chat home\'s rules files',
+  // F74: the put-down's push check, asked of git before a `step` or `block` call enters the store's queue (server.mjs `pushedAheadOf`).
+  'put-down-push': 'asking git whether a put-down step\'s commit is on the remote',
   // B640: the newest limit readings of the chats, kept with the project.
   'limit-readings': 'keeping the limit readings',
   // T13: the chats' last reports, kept in data/reports.json so a restart keeps each chat's state.

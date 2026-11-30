@@ -2132,16 +2132,19 @@ async function main(args) {
   const keepStability = isDemo || isShowOnly || workDir === null ? null : stabilityKeeper({ dir: join(HERE, 'data'), clock })
   const workReads = new Set(['next', 'list', 'pause-state', 'route-state', 'health'])
   /** One action on the store; after a change the board reads it anew, and after a report (or a recheck) it runs its own check. */
-  /** F74: the commit a `step` or `block` call may put a step down on (the body's, else the step's checkpoint), and whether git finds it on a remote branch. */
+  /**
+   * F74: the commit a `step` or `block` call may put a step down on (the body's, else the step's checkpoint), and whether git finds it
+   * on a remote branch. A store or git that fails is no silent null (B467): the loop 'put-down-push' records it, and the API counts
+   * no answer as not pushed.
+   */
   const pushedAheadOf = async body => {
     if (workDir === null || !['step', 'block'].includes(body?.action) || typeof body?.id !== 'string') return null
     if (body.action === 'block' && !/^b\d+$/i.test(String(body.on ?? ''))) return null
-    const read = await readStore(workDir).catch(() => null)
-    const item = read?.items?.get(body.id) ?? null
+    const item = (await readStore(workDir)).items.get(body.id) ?? null
     const commit = /^[0-9a-f]{4,40}$/i.test(String(body.commit ?? '')) ? String(body.commit) : checkpointOf(item)?.commit ?? null
     if (item === null || commit === null || !/^[0-9a-f]{4,40}$/i.test(commit)) return null
     const branch = item.head.get('Branch') ?? null
-    return { commit, pushed: (await isPushed({ commit, branch: typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null }).catch(() => null)) === true }
+    return { commit, pushed: (await isPushed({ commit, branch: typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null })) === true }
   }
   const workAction = async (body, as, trace = null) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
@@ -2152,7 +2155,7 @@ async function main(args) {
     trace?.mark('ctx')
     // F74 (chat 1's re-check): the put-down's push check asks git here, before the call enters the store's queue, for the one commit the
     // call is about (the checkpoint's); the API reads the answer, and none counts as not pushed.
-    const pushedAhead = await pushedAheadOf(body).catch(() => null)
+    const pushedAhead = (await loops.run('put-down-push', () => pushedAheadOf(body))) ?? null
     const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null) }) })
     trace?.mark('action')
     // T9.1.1: a result check is a Quality Assurance task the work API makes itself (api.mjs `qaStep`): no word to the Advisor.
