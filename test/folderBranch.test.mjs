@@ -41,12 +41,12 @@ test('a main checkout, worktrees, a detached HEAD, a packed and a missing ref, a
   await same(tree, 'step/b13')
   assert.equal(await branchAt(main, read), `(none, at commit ${git(main, 'rev-parse', `--short=${SHORT_COMMIT}`, 'HEAD')})`)
   // A worktree that names its git folder from itself (worktree.useRelativePaths, git 2.48). Git hides the file on Windows, and a
-  // hidden file is not written over.
+  // hidden file is not written over. It names the folder of "my tree" my-tree.
   await rm(join(tree, '.git'))
-  await writeFile(join(tree, '.git'), 'gitdir: ../main/.git/worktrees/my tree\n')
+  await writeFile(join(tree, '.git'), 'gitdir: ../main/.git/worktrees/my-tree\n')
   await same(tree, 'step/b13')
-  // Its git folder is gone, then the folder itself.
-  await rm(join(main, '.git', 'worktrees', 'my tree'), { recursive: true, force: true, maxRetries: 5 })
+  // Its git folder is gone (no `force`: a wrong name must fail here), then the folder itself.
+  await rm(join(main, '.git', 'worktrees', 'my-tree'), { recursive: true, maxRetries: 5 })
   assert.equal(await branchAt(tree, read), UNKNOWN)
   await rm(tree, { recursive: true, force: true, maxRetries: 5 })
   assert.equal(await branchAt(tree, read), UNKNOWN)
