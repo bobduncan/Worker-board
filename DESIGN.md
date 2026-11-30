@@ -9792,9 +9792,21 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   tried again after an hour. It can be called by itself.
 - **Old copies and old files.** Other worktrees keep their own light check until they merge main, and it reads the full run's old
   state beside the PC's test lock (`<lock>.board-big-suite.*`). So those files stay until all have merged. This code reads none of them
-  (a test puts an old one beside its lock). A full run that is under way when the boards restart goes on and gives way to go-lives as
-  before; the new board starts none. If it has to start over in its slot, its tools/big-suite.mjs is gone from the main checkout, so it
-  should end as "could not run". Nothing sweeps a `board-big-suite-*` folder it leaves: those go by hand, its node_modules link first.
+  (a test puts an old one beside its lock), and no code of this copy starts a full run or names those files (a test reads all of it).
+  What copies of before can still do (read in the code of main 287d5295):
+  - **A full run that has started** plays one run and starts no other. While it waits for its slot it ends by itself once main has
+    this code, which removes its runner (its `codeMoved`): a line in the log, and its folder and runner file let go. One that already
+    runs its tests goes on to its end, its reruns too, and writes its result, its log and its runner file once more.
+  - **The main board until its restart** (seconds after the fast-forward) could still find a run due. Its runner is gone by then, so
+    only an error gets into the log.
+  - **Another worktree starts none by itself.** Only a board started the full run: the first in its list of boards, or one whose
+    config.json has `bigSuite: true`, and never one in the temporary folder. A board started from an old worktree with a list of its
+    own, where it is the first, would do it, and so does `node tools/big-suite.mjs --run <folder>` by hand. Both use the PC's real
+    lock and state files.
+  - A rollback of this change brings all of the old code back.
+
+  So the old files go only when no old run is alive and no old copy is left that could start one. A `board-big-suite-*` folder that
+  is left goes by hand, its node_modules link first.
 - On a day without a go-live, no full check runs (accepted in the brief).
 
 ## P4: keep the tests fast (2026-11-27, chat 2, review proposal 4, the person's yes of 2026-11-26)

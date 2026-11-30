@@ -3,7 +3,7 @@
 // (src/goliveFiles.mjs).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -153,4 +153,23 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
+})
+
+// Chat 1, 2026-11-30: no copy with one check in it may start the full run again or write its state files. This test covers the code of
+// its own copy; copies of before are named in DESIGN.md ("Old copies and old files"), as no test here can change them.
+// Mutants: a start put back in server.mjs, a state file written in src/ or tools/, a module of it put back, comments read too.
+test('no code of this copy starts the old full run or names its state files, and its modules are gone', () => {
+  const old = /big-?suite/i
+  const codeOf = text => text.split('\n').filter(line => !/^\s*(?:\/\/|\/?\*)/.test(line)).join('\n')
+  assert.match(codeOf("const run = 'tools/big-suite.mjs'"), old)
+  assert.match(codeOf('const file = `${lock}.board-big-suite.json`'), old)
+  assert.doesNotMatch(codeOf('// tools/big-suite.mjs\n/** bigSuite */\n * big-suite'), old)
+  const below = dir => readdirSync(join(ROOT, dir), { recursive: true }).map(name => `${dir}/${String(name).replace(/\\/g, '/')}`)
+  const code = [...['src', 'tools', 'public', 'mods'].flatMap(below), 'server.mjs', 'start-board.mjs', 'package.json']
+    .filter(name => !name.includes('/node_modules/') && /\.(?:[cm]?js|tsx?|ps1|json)$/.test(name))
+  for (const name of ['server.mjs', 'src/redStep.mjs', 'tools/land.ps1', 'tools/one-at-a-time.mjs']) assert.ok(code.includes(name), name)
+  assert.deepEqual(code.filter(name => old.test(name)), [], 'its modules are gone')
+  // Labels of other runs in tests and comments are no start; what is left is code.
+  const named = code.filter(name => old.test(codeOf(readFileSync(join(ROOT, name), 'utf8').replace(/\r\n/g, '\n').replace(/^\s*#.*$/gm, ''))))
+  assert.deepEqual(named, [])
 })
