@@ -8379,10 +8379,14 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
   the PC's CPU, its busiest programs then (`pcTop`: two process listings 3 s apart on a slow call, at most every 2 minutes) and where
   the state is built.
 - Pinned by `test/stateThread.test.mjs` (the same state as the loop's; the loop free while a build holds its thread 1.5 s, held by
-  the same build in the loop; the fallback for a thread that throws, ends, cannot copy or hangs, said once), `test/stateThreadBoard
-  .test.mjs` (the 19:50 and 19:55 cases through a copy of the board: while a build of 6 s runs, a note and a pause-state answer within
-  1 s, the turn end awaits its build (since B1598 it is decided from the kept state and does not), the trace shows the calls taken
-  at once and the loop never held over 1 s),
+  the same build in the loop; the fallback for a thread that throws, ends, cannot copy or hangs, said once). B1644: "free" is judged
+  without the clock, as a busy PC gave a free loop gaps of 586 to 2397 ms (three go-live checks of 2026-11-30, limit 500 ms): the
+  build ends only once it saw the loop's timer tick 10 times (a loop that waits for it never ticks: "the loop's timer ticked only 0
+  times", after 30 s), and the loop's own CPU time stays under 700 ms ("the loop worked for 1500 ms while the thread built"). A loop
+  that only sleeps for a fixed time passes both. `test/stateThreadBoard.test.mjs` (the 19:50 and 19:55 cases through a copy of the
+  board: while a build of 10 s runs, a note answers and a next is taken within 7.5 s (a held call waits 8.5 s at least, F88; was a 6 s build and
+  1 s limits), the turn end awaits its build (since B1598 it is decided from the kept state and does not), the trace shows the
+  calls taken at once and the loop never held 7.5 s or more; a held call fails as "the loop was held <n> ms"),
   `test/appChatsCache.test.mjs` and `test/boardSlowCause.test.mjs` (the live calls of 19:50 to 19:55). Left for later steps (chat 1):
   fewer rebuilds, the decide without a whole rebuild (B1496), the O(n²) fix scans of a build.
 

@@ -70,27 +70,54 @@ test('a raw with the chat files\' texts (an older read, the tests\') builds the 
   assert.deepEqual(fromTexts.chats, buildState(RAW, OPTIONS).chats)
 })
 
+/** B1644: the build in the thread ends only once the loop's timer ticked this often since it began ... */
+const TICKS = 10
+/** ... or after this long (only a loop that waits for the build, or is held this long, gets here). */
+const TICKS_LIMIT_MS = 30_000
+/** B1644: the most CPU time the loop's thread may use during a build in the thread. */
+const LOOP_CPU_MS = 700
+
+// B1644: this case failed three go-live checks on 2026-11-30 (the loop "held" 2397, 1045 and 586 ms) and passed alone each time. It
+// took the longest gap of a 20 ms timer by the clock, limit 500 ms: on a busy PC a loop that gets no CPU shows the same gap as a held
+// one, at times a longer one than the build, so no limit on the gap tells the two apart. Two proofs without the clock instead:
+// - A, the loop does not wait for the build: the build ends only once it saw the loop's timer tick TICKS times since it began. A loop
+//   that waits for it never ticks, so the build ends at TICKS_LIMIT_MS with too few ticks. On a busy PC the ticks only come later.
+// - B, the loop does not work meanwhile: its thread's own CPU time (process.threadCpuUsage) stays under LOOP_CPU_MS; time it waits for
+//   the CPU does not count. A loop that works for 1.5 s still ticks after it, so A alone passes there.
+// Neither sees a loop that only sleeps for a fixed time (no such call in src/stateThread.mjs); a busy PC's clock cannot either.
 test('the 19:50 case: a build that holds its thread for 1.5 s leaves the loop free; the same build in the loop holds it', { timeout: 60_000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'state-thread-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const slow = await threadFile(dir, 'slow.mjs', `import { parentPort } from 'node:worker_threads'
-parentPort.on('message', ({ id }) => {
-  for (const end = Date.now() + 1500; Date.now() < end;) {}
-  parentPort.postMessage({ id, state: { built: 'in the thread' } })
+  const ticks = new Int32Array(new SharedArrayBuffer(4))
+  const slow = await threadFile(dir, 'slow.mjs', `import { parentPort, workerData } from 'node:worker_threads'
+parentPort.on('message', ({ id, raw }) => {
+  const from = Atomics.load(workerData, 0)
+  const seen = () => Atomics.load(workerData, 0) - from
+  const start = Date.now()
+  while (Date.now() - start < raw.holdMs || (seen() < raw.ticks && Date.now() - start < ${TICKS_LIMIT_MS})) {}
+  parentPort.postMessage({ id, state: { built: 'in the thread', ticks: seen() } })
 })
 `)
   const inLoop = () => {
     holdBuild(1500)
     return { built: 'in the loop' }
   }
-  const builder = stateThread({ inLoop, file: slow })
+  const builder = stateThread({ inLoop, file: slow, start: url => new Worker(url, { workerData: ticks }) })
   t.after(() => builder.close())
   // The thread's first start, out of the way of the measure.
-  await builder.build({}, {})
-  const threaded = await loopHeld(() => builder.build({}, {}))
-  assert.deepEqual(threaded.answer, { built: 'in the thread' })
-  assert.ok(threaded.most < 500, `the loop was held ${threaded.most} ms while the thread built`)
-  // The same build once the thread is off (it cannot start): the loop is held as before B1535.
+  await builder.build({ holdMs: 1500, ticks: 0 }, {})
+  const timer = setInterval(() => Atomics.add(ticks, 0, 1), 20)
+  t.after(() => clearInterval(timer))
+  const cpu = process.threadCpuUsage()
+  const threaded = await loopHeld(() => builder.build({ holdMs: 1500, ticks: TICKS }, {}))
+  const { user, system } = process.threadCpuUsage(cpu)
+  clearInterval(timer)
+  const cpuMs = Math.round((user + system) / 1000)
+  t.diagnostic(`19:50 case: ${threaded.answer.ticks} ticks, ${cpuMs} ms CPU of the loop, longest gap ${threaded.most} ms`)
+  assert.equal(threaded.answer.built, 'in the thread')
+  assert.ok(threaded.answer.ticks >= TICKS, `the loop's timer ticked only ${threaded.answer.ticks} times while the thread built: the loop waited for the build`)
+  assert.ok(cpuMs < LOOP_CPU_MS, `the loop worked for ${cpuMs} ms while the thread built`)
+  // The same build once the thread is off (it cannot start): the loop is held as before B1535. By the clock: a busy PC only adds to it.
   const off = stateThread({ inLoop, start: () => { throw new Error('no thread here') } })
   const looped = await loopHeld(() => off.build({}, {}))
   assert.deepEqual(looped.answer, { built: 'in the loop' })
