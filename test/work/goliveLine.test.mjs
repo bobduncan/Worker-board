@@ -1357,9 +1357,12 @@ test('could-not-check: the landings line is read by its kind alone, with the fil
   const read = landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'could-not-check', why: 'stalled for 10 min', open: ['test/a.test.mjs', 'test/b.test.mjs'], gateLog: 'x.log' }], { now: at })
   assert.deepEqual([read.kind, read.why, read.open, read.gateLog], ['unchecked', 'could not be checked: stalled for 10 min', ['test/a.test.mjs', 'test/b.test.mjs'], 'x.log'])
   assert.deepEqual(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'could-not-check', why: '' }], { now: at }).open, [])
-  // The file's line: `open`, or `files`, as one-check writes it.
-  const lines = landingsOf([JSON.stringify({ at: new Date(at).toISOString(), branch: 'b1-x', head: hex(1), result: 'refused', kind: 'could-not-check', files: ['test/c.test.mjs'] }), JSON.stringify({ at: new Date(at).toISOString(), branch: 'b1-x', result: 'landed' })].join('\n'))
-  assert.deepEqual(lines.map(one => one.open), [['test/c.test.mjs'], []])
+  // The file's line, as one-check writes it (chat 2, 472ae65a): the open files in `stop.open`; `stop` null when unreadable; an own-gate
+  // line with `stop` set is still read by its kind.
+  const iso = new Date(at).toISOString()
+  const lines = landingsOf([JSON.stringify({ at: iso, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'could-not-check', stop: { run: 'rerun', by: 'stall', file: 'test/c.test.mjs', open: ['test/c.test.mjs'], quietMin: 15 } }), JSON.stringify({ at: iso, branch: 'b1-x', result: 'refused', kind: 'could-not-check', stop: null }), JSON.stringify({ at: iso, branch: 'b1-x', result: 'refused', kind: 'own-gate', why: 'the main run hung', stop: { run: 'main', by: 'limit', file: null, open: ['test/d.test.mjs'], quietMin: 6 } }), JSON.stringify({ at: iso, branch: 'b1-x', result: 'landed' })].join('\n'))
+  assert.deepEqual(lines.map(one => one.open), [['test/c.test.mjs'], [], ['test/d.test.mjs'], []])
+  assert.equal(landingResult(item, [lines[2]], { now: at }).kind, 'returned', 'own-gate with a stop still goes back to the builder')
 })
 
 test('the review of B1629 (chat 1): a refresh after work line names no move for the step, and the board advance refuses to move it; only the line does', async () => {

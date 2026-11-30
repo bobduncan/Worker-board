@@ -32,7 +32,9 @@ export const RETURNS = ['own-gate', 'rolled-back', 'rollback-failed']
 export const AGAIN = ['slot-busy']
 /**
  * Chat 1 (2026-11-30, with one-check): a run that reached its 20-minute limit or stalled: the change is not to blame. The item goes back
- * once, first in the line, with no fault counted; the second time it is held and Main is told once, with the files the check left open.
+ * once, first in the line, with no fault counted; the second time it is held and Main is told once, with the files the check left open
+ * (one-check 472ae65a, chat 2: `stop.open` on the landings line; `stop` is null when land.ps1 could not read what the stop meant, and an
+ * own-gate line may carry `stop` too, so the kind alone decides).
  */
 export const UNCHECKED = ['could-not-check']
 /** The kinds of a rollback: the step is returned AND the line counts a fault (rollback-failed stops it at once). */
@@ -238,7 +240,7 @@ export function landingsOf(words) {
       const read = JSON.parse(one)
       const at = Date.parse(read?.at)
       if (!Number.isFinite(at) || typeof read.branch !== 'string') continue
-      lines.push({ at, by: read.by ?? null, branch: read.branch, head: typeof read.head === 'string' ? read.head : null, result: read.result ?? 'unknown', kind: typeof read.kind === 'string' ? read.kind : null, why: read.why ?? null, after: typeof read.after === 'string' ? read.after : null, gateLog: typeof read.gateLog === 'string' ? read.gateLog : null, open: [read.open, read.files, read.openFiles].find(Array.isArray)?.map(String) ?? [] })
+      lines.push({ at, by: read.by ?? null, branch: read.branch, head: typeof read.head === 'string' ? read.head : null, result: read.result ?? 'unknown', kind: typeof read.kind === 'string' ? read.kind : null, why: read.why ?? null, after: typeof read.after === 'string' ? read.after : null, gateLog: typeof read.gateLog === 'string' ? read.gateLog : null, open: Array.isArray(read.stop?.open) ? read.stop.open.map(String) : [] })
     } catch {
       // a torn line: left out
     }
