@@ -13,7 +13,7 @@ import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { valueOf } from '../../src/work/item.mjs'
 import { itemOfStep } from '../../src/work/read.mjs'
 import { reconcile } from '../../src/work/reconcile.mjs'
-import { agreedPoints, hasTriedBefore, owesResultCheck, reviewWaitOf } from '../../src/work/resultCheck.mjs'
+import { agreedPoints, hasTriedBefore, owesResultCheck, reportOwes, reviewWaitOf } from '../../src/work/resultCheck.mjs'
 import { readStore, share } from '../../src/work/store.mjs'
 import { findStuck } from '../../src/supervisor/rules/repair.mjs'
 import { queueFor } from '../queueFor.mjs'
@@ -337,6 +337,20 @@ test('a new report works it out again, but never drops a check that is owed and 
   ok(await report(store, passed, 5 * MIN))
   assert.equal((await said(store, passed)).at(-2), 'server: owes no result check: no agreed points and no Standard to check')
 }))
+
+test('a check owed as its step went in the go-live line stays owed when the line lands it', () => {
+  const step = (state, lines, sections = []) => ({ head: new Map([['Id', 'B9'], ['Kind', 'step'], ['State', state]]), sections: new Map([...sections, ['History', lines.map(one => `- 2026-10-27 09:01 ${one}`)]]) })
+  const atWorkLines = ['Lamplighter: taken → in progress']
+  const built = step('in progress', atWorkLines, [['What we build', POINTS]])
+  assert.equal(reportOwes(built, new Map()), 'owes a result check: 2 agreed points')
+  const inLine = [...atWorkLines, 'Lamplighter: in progress → in line', `server: ${reportOwes(built, new Map())}`]
+  // Its points are emptied while it waits in the line.
+  const waiting = step('in line', inLine)
+  assert.equal(owesResultCheck(waiting, new Map()), true)
+  const landed = reportOwes(waiting, new Map())
+  assert.equal(landed, 'owes a result check: the one owed since its last report has not passed')
+  assert.equal(owesResultCheck(step('review', [...inLine, 'server: in line → review', `server: ${landed}`, 'server: check pending']), new Map()), true)
+})
 
 test('a board restart between the report and its check changes nothing: the record is in the file', () => withStore(async store => {
   const id = await atWork(store)

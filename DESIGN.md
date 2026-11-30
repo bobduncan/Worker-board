@@ -3309,8 +3309,9 @@ worker for another try, until the attempts stall; only then the person's call, w
     closes the step it fixes too). `owesResultCheck` is the one rule for whether a step in review owes a result check. The
     report fixes it from the points and the Standard as they stand then and writes it in History, right before "check
     pending": "owes a result check: 2 agreed points" (or "its Standard asks for it"), or "owes no result check: ..."
-    (`reportOwes`; a line, not a key of the head, so an older board still reads the file). The newest such line since the last
-    report decides. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
+    (`reportOwes`; a line, not a key of the head, so an older board still reads the file). The newest such line since the step
+    was last handed in decides: by its report, or by its move to "in line" in a flow with a go-live line, which writes the
+    line then and again as it lands. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
     nor do points written into a step that owed none.
     An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
     with no partner. A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays

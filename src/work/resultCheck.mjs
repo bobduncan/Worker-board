@@ -102,9 +102,15 @@ export function resultCheckSummary(item) {
 /** B1629: the report's record in History: "owes a result check: ..." or "owes no result check: ...". */
 const OWES = /^owes (a|no) result check\b/
 
-/** When the step was last reported (ms): its last report line's own minute; NaN when it never was. */
-function reportedAtMs(item) {
-  const line = historyOf(item).filter(one => REPORTED.test(wordsOf(one))).at(-1)
+/**
+ * B1629: a History line with which a step was handed in: a report, or (in a flow with a go-live line) the move to "in line", which
+ * its builder makes with all that a report needs; the line's landing then moves it to review.
+ */
+const HANDED_IN = /^(?:\S[^:]* → (?:review|in line)\b|reported again\b)/
+
+/** When the step was last handed in (ms): that History line's own minute; NaN when it never was. */
+function handedInAtMs(item) {
+  const line = historyOf(item).filter(one => HANDED_IN.test(wordsOf(one))).at(-1)
   return line === undefined ? Number.NaN : sinceMs(line.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1])
 }
 
@@ -121,26 +127,27 @@ function reportedAtMs(item) {
  */
 export function owesResultCheck(item, items) {
   if (item?.head !== undefined && valueOf(item, 'Checks') !== null) return false
-  const kept = sinceReport(item).map(one => OWES.exec(one)).filter(Boolean).at(-1)
+  const words = historyOf(item).map(wordsOf)
+  const kept = words.slice(Math.max(0, words.findLastIndex(one => HANDED_IN.test(one)))).map(one => OWES.exec(one)).filter(Boolean).at(-1)
   if (kept !== undefined) return kept[1] === 'a'
   if (needsResultCheck(item)) return true
   const id = item?.head === undefined ? null : valueOf(item, 'Id')
-  const at = reportedAtMs(item)
+  const at = handedInAtMs(item)
   return id !== null && [...(items?.values() ?? [])].some(one => valueOf(one, 'Checks') === id && !(madeAtMs(one) < at))
 }
 
 /**
  * B1629: the record a report writes in History (`owesResultCheck` reads it). Worked out anew at every report, from the step's
  * points as they stand (the last agreed ones while a refine round is open, `setRefine`) and its Standard. A check that the step
- * (`before`, as it was when it was reported) owed since an earlier report, and that has not passed, nor its fix, stays owed
- * whatever they say now.
+ * (`before`, as it was when it was reported) owed since it was handed in before, and that has not passed, nor its fix, stays owed
+ * whatever they say now. (A flow with a go-live line writes it as the step goes in the line, and again as the line lands it.)
  */
 export function reportOwes(before, items) {
   if (needsResultCheck(before)) {
     const points = agreedPoints(before).filter(one => !/^Not in it\b/i.test(one)).length
     return `owes a result check: ${points === 0 ? 'its Standard asks for it' : `${points} agreed point${points === 1 ? '' : 's'}`}`
   }
-  const isStillOwed = Number.isFinite(reportedAtMs(before)) && owesResultCheck(before, items) && resultCheckOf(before) !== 'passed' && !fixesThrough(before, items)
+  const isStillOwed = Number.isFinite(handedInAtMs(before)) && owesResultCheck(before, items) && resultCheckOf(before) !== 'passed' && !fixesThrough(before, items)
   return isStillOwed ? 'owes a result check: the one owed since its last report has not passed' : 'owes no result check: no agreed points and no Standard to check'
 }
 
