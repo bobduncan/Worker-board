@@ -13,7 +13,7 @@
 // (what it sees now; the loop keeps those and forgets the rest). PURE.
 
 import { linkGoneNames, wordLanesOf } from '../../modGone.mjs'
-import { PART_WORDS as REBUILD_PART_WORDS } from '../../rebuildMarks.mjs'
+import { holderWords as heldWords } from '../../rebuildMarks.mjs'
 import { isCarryWord, plainWhy } from '../../wakeCarry.mjs'
 import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord } from '../../work/holderTimers.mjs'
@@ -1362,7 +1362,9 @@ function causeWords(cause) {
 function holderWords(holders) {
   if (!Array.isArray(holders) || holders.length === 0) return ''
   const named = holders.map(([holder, count]) => {
-    const who = holder.startsWith('job:') ? (holder === 'job:' ? 'nothing named' : `the job ${holder.slice(4)}`) : `the state rebuild's ${REBUILD_PART_WORDS[holder] ?? holder}`
+    // B1603: a part of another job's marks is '<job>:<part>' (callTrace.mjs `holdersOf`), named by the marks' one table of words.
+    const [job, part] = holder.includes(':') ? [holder.slice(0, holder.indexOf(':')), holder.slice(holder.indexOf(':') + 1)] : [null, holder]
+    const who = holder.startsWith('job:') ? (holder === 'job:' ? 'nothing named' : `the job ${holder.slice(4)}`) : heldWords({ job: job ?? undefined, part })
     return `${who} ${count}`
   })
   return `; the loop stalls then were held by ${named.join(', ')}`

@@ -3928,7 +3928,8 @@ stuck that day was found by the person. They are now one list in the board, each
   head), before the board types `check sync`
   into the main chat, which gets the list's answer as `Board's own check (HH:MM): ...` and checks what the list does not
   know (roles/main.md, "Check sync"). One run at a time (`syncRunner`). Nothing that wakes a chat while the person
-  pauses.
+  pauses. B1603: its git and PowerShell children start from a thread of their own, its rules run one per turn of the loop, and
+  its parts are timed in the rebuild marks ("The Supervisor's sync off the loop", below).
 - **How it fixes**: unblock and requeue through the work API as the board (`server` may now do both; the History line
   ends "(the board's sync check: <why>)"); a wake is a `work` line of kind `sync` sent once per finding
   (`sendOnce`, key `sync <finding>`), which the board does not withdraw as stale and which carries `syncKey`, so the
@@ -8148,6 +8149,43 @@ copy back 33-66 ms (logs/b1579-parts-before.jsonl).
   jobs' own stalls. Known costs: the fallback's first build in the loop starts cold (its caches of the chat files and transcripts were
   the thread's), once per failure spell; the loop still reads the store itself for its own calls (and the pause), as before.
 
+**B1603 (X93, its sixth return, 2026-11-29): the Supervisor's sync off the loop.** B1579's proof hour (11-28 20:03-21:03) still had four
+loop stalls over 1 s (2.3, 2.3, 3.4, 3.7 s), all with sync in flight on its 3-minute grid (one with sync alone), none held by a rebuild
+part. Measured on this PC: one git start blocks the loop that makes it 0.4-1.7 s (10 starts from the loop: its longest gap 1012 ms; the
+same from a worker thread: 17 ms), and a sync run made about 15 git starts (base-equal's 3 per repository, faults-gone's 4, the
+leftover worktrees' listing and their last-used looks) and one PowerShell listing (browsers), several in one `Promise.all`; its rules ran
+~240 ms in one block, the store read's blocks stayed under 20 ms (logs/b1603-bench.mjs, logs/b1603/thread-probe.mjs).
+
+- **The children's thread** (src/spawnThread.mjs `spawnThread`): one worker thread starts sync's children (git through `gitRunner(run)`,
+  PowerShell through `powershell(..., run)` and `windowsProcesses.list(run)`) and hands back `{ code, stdout, stderr, error }`; the loop pays
+  a message each way. Its code is `runChild` as text (`eval`), so a landing's newer code never loads into a running board. A thread that
+  ends answers its children as failed (git or PowerShell not answering: the rules wait); after MOST_FAILURES ends in a row, or when no
+  thread starts, the children start on the loop as before and each start is a block of the marks ("sync's process start on the loop").
+  **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner` and `powershell` start git and
+  PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
+  `powershell`) for the state thread's git reads (already off the loop in the state thread) and the board's other looks. Each stream's
+  output is counted in bytes on its own (execFile's maxBuffer; PowerShell's answer is never cut, 256 MB); a child killed for its time or
+  output answers at its exit or 2 s after the kill (a launcher's grandchild may hold its pipes); a pipe's EPIPE never throws.
+  The thread starts one child per turn of its loop (`queueOf`, chat 1's review: a batch of 16 git reads answered 14 within their 5 s
+  limit, against 4 when all started at once), and sync reads the outbox just before its rules, after the looks. Still starting on
+  the loop: the CPU keeper's listing every refresh (through `powershell`, in-process). Git and PowerShell starters with code of their
+  own (not through `runChild`): server.mjs `gitOf` (the board's own git), src/codex.mjs (its PowerShell look-up), src/work/worktrees.mjs
+  `gitWrite` (a leftover's clean-up, a sync repair), src/supervisor/browsers.mjs (a leaked browser's close, a sync repair),
+  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat), src/carry/git.mjs (the carry's git),
+  src/providers/elevenlabs-key.mjs (reg).
+- **One rule per turn** (src/supervisor/loop.mjs `runRulesApart`): the repair and watch rules run one per turn of the loop (`setImmediate`
+  between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
+- **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory
+  JSON are blocks of the job `sync` in the one blocks list; `heldBy` keeps the job, the stall log and board-slow name it by
+  `HOLD_WORDS` ("held by sync's watch rule stale-checkpoint 1.4 s"; `slowCause.holders` counts `sync:<part>`).
+- **The store as the board keeps it** (src/work/read.mjs `keptItemsOf`): sync reads the keeper's store (read anew after every write's
+  reset, and at least every 30 s), never its `last()` from before a write; a keeper that cannot read falls back to a whole read.
+- Pinned by `test/syncOffLoop.test.mjs` (the 20:18:43 case; the thread's answers as the loop's; the fallback and a thread that ends; one
+  rule per turn with the same findings; sync's blocks; a write's reset shows). Mutants: the kept `last()` after a write, no turn between
+  rules, a rule's block not kept, the rebuild's words for a sync part, `heldBy` without the job, the findings in another order, the
+  children on the loop. Not in it: turn-ended's decide and slowCause (B1598), the state rebuild, self-update and the other jobs (the
+  CPU keeper's own listing every refresh still starts PowerShell on the loop), sync's 3-minute timer, what the rules check.
+
 ## The boards survive a Claude app update (F10, 2026-11-14)
 
 The person, 2026-11-11 ("Yes, build it"): the Claude app updated itself at 22:42 (AppX Register, "TerminateApplications") and ended
@@ -8222,7 +8260,7 @@ its two-lens review of the first build (`.claude/plans/2026-11-14-f10-review.md`
   test/watcherSetup.test.mjs (the task's XML and .vbs, the XML's bytes and its MSXML load, setup on/off/check with a fake schtasks
   and the off marker, the lock, one watcher pass with fakes: the HTTP answer first, one listing, a failed listing starts nothing, one
   log line, the record), test/startBoard.test.mjs (the job proof and its mutant, --anew, --stop with the sign written again, a keeper
-  that ends), test/ports.test.mjs (the entry's stop words), test/landScript.test.mjs (-Cold through start-board.mjs --anew). Not
+  that ends), test/ports.test.mjs (the entry's stop words), test/landScriptFull.test.mjs (-Cold through start-board.mjs --anew). Not
   tested: G1's environment (a keeper's board running git and codex from the logon env), the real case on 4314.
 - **Round 3** (chat 1's re-check, `.claude/plans/2026-11-14-f10-recheck.md`), on top of F24's start-board.mjs (merged first): the
   listing script runs with `$ErrorActionPreference = 'Stop'` (a failed CIM query ends it with an error, never with an empty list that
@@ -8295,7 +8333,7 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   the gate command runs without it (chat 1's check: passed on, it made the test's own runs first-class and every gate after F14
   refused itself), and the script reads all the log got since its last look, never a tail alone (a run writing more than a tail
   between two looks would hide its runs-now line). Tests: test/oneAtATime.test.mjs (the first-class
-  ticket, the runs-now line, `aheadOf`), test/landScript.test.mjs (a gate queued 2.5 s passes under a 1.2 s clock; a hung gate is
+  ticket, the runs-now line, `aheadOf`), test/landScriptFull.test.mjs (a gate queued 2.5 s passes under a 1.2 s clock; a hung gate is
   stopped with its child and refused with the timeout words).
   beside a chat's tests) and, only when the branch touches `mods/workers/`,
   `claude.exe plugin test .` in its `mods/workers` (the app's own command-line program under its data folder, never the desktop
@@ -8342,7 +8380,7 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   into main"), so is one the remote refuses. Never main, never a branch that is not fully merged, never with force, and never a
   refusal: what could not be removed is a note. The say lines: "branch <name>: removed from origin; removed locally" and "note: swept
   the landed branch <name> from origin"; the landings line's `branches` holds `swept`, `kept` ("<name> (<why>)") and `landed`
-  (`{ remote, local }`, each "removed" or "kept: <why>"). Pinned by `test/landScript.test.mjs` (the first landing, and the test with
+  (`{ remote, local }`, each "removed" or "kept: <why>"). Pinned by `test/landScript.test.mjs` (the first landing) and `test/landScriptFull.test.mjs` (the test with
   a pushed branch checked out in a worktree, a merged leftover, an unmerged one, an unlisted one and main) and `test/landing.test.mjs`.
 - **No landing asks** (2026-11-09, the person's "Yes, build it"): B1079 went live at 11:14 without chat 1's go or the person's yes,
   because Worker 5 asked Q701 "Put B1079's fix live on the board now?", Autopilot took its advice and the worker landed on that; B1071
@@ -8404,10 +8442,16 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   tests only (the boards, the main folder, the remote, the gate commands, the timeouts, a made-up list of processes and
   connections).
 - **Tests**: `test/landing.test.mjs` (the gate summary, the lock, the debugger decision, the landings line),
-  `test/landingCli.test.mjs` (the small program, six takers of the lock at once), `test/landScript.test.mjs` (the script run in
-  Windows PowerShell against temporary repositories, a bare remote and made-up boards in `fixtures/land/`: a landing, the
-  refusals, the gates, the lock, the rollback and its push that fails, the canary, the sweep, the debugger, a dead board, `-Cold`,
-  a push that times out, faults on purpose; and the script's text: no forced push, the order of the checks, the heartbeat),
+  `test/landingCli.test.mjs` (the small program, six takers of the lock at once), the script run in Windows PowerShell against
+  temporary repositories, a bare remote and made-up boards in `fixtures/land/` (the world: `test/landWorld.mjs`), in two tiers
+  (B1595, 2026-11-28: the one file took 1666 s of a loaded go-live): `test/landScript.test.mjs` runs in every go-live (a landing,
+  one refusal before anything changes, the rollback with one revert, the three at once; and the script's text: no forced push, the
+  order of the checks, the heartbeat), and `test/landScriptFull.test.mjs`, a slow file (`test/slow-files.json`) the big suite runs
+  and any go-live that touches its area: the script, its fixtures, the world and every file they import (chat 1's call: a go-live
+  that does not touch it runs the core alone). It holds the other refusals, the gates, the lock, the rollback's push that fails, the
+  canary, the sweep, the debugger, a dead board, `-Cold`, a push that times out and faults on purpose; six real runs go at once,
+  the cases that race a clock one at a time among themselves, and two pairs of checks share one real landing each (the stale lock
+  with P4's quiet gate, the dead board with the gate's environment),
   `test/landingSetup.test.mjs` (the landing rules of a new project, with a temporary home folder only).
 
 ## A worker's row from the board's records (signals change 7, 2026-11-02, B914)

@@ -1,4 +1,4 @@
-// A made-up worker board for test/landScript.test.mjs: it answers what tools/land.ps1 asks of a board and nothing else. It
+// A made-up worker board for the landing tests (test/landScript*.test.mjs, test/landWorld.mjs): it answers what tools/land.ps1 asks of a board and nothing else. It
 // lives in the made-up checkout as `server.mjs` (the script finds a board's processes by that name), reports the commit its
 // folder is on, and "restarts" on POST /api/restart without leaving its process: after 250 ms its `since` is new and its
 // commit is the folder's head again. `--stale-once` makes the first restart come back with the OLD commit, as a board does
