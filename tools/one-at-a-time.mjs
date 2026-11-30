@@ -74,7 +74,8 @@
 //   gaps of a landing); at its next turn its command starts over. A first-class run, and a run under another (HEAVY_RUN_HELD), never
 //   gives way. From the third time in a row its lines say how often and since when (its ticket and the log say it too), and its next
 //   turn with no gate in the line is its own: a gate that comes then waits. A caller's HEAVY_RUN_MARK ends its "runs now" and
-//   "gives way" lines, so a caller tells them from a test's output that quotes such words.// - Ticket order (2026-11-30, chat 1; B1582's refused go-live: a run that came later went before one that settles). A run that moves
+//   "gives way" lines, so a caller tells them from a test's output that quotes such words.
+// - Ticket order (2026-11-30, chat 1; B1582's refused go-live: a run that came later went before one that settles). A run that moves
 //   between the queue and the settle room makes its new ticket first, then removes the old one; a ticket is written beside its folder
 //   (`<lock>.new`) and renamed into place, so it appears whole; and one reader (ticketsIn, also the board's view) reads queue, room,
 //   queue and gives each ticket once. A ticket that cannot be read keeps its place until its run has ended (the process its name
@@ -107,9 +108,10 @@ const SAY_MS = 60 * 1000
 // A lock that cannot be read may only be the moment between its creation and its content: look once more before
 // calling it stale.
 const UNREADABLE_LOOK_MS = 250
-/** Ticket order (2026-11-30): how often a ticket that cannot be read, or is gone after it was listed, is read at once, and the pause between. */
-const TICKET_READS = 3
+/** Ticket order (2026-11-30): the one pause before a run reads its unread tickets again (Windows' timer makes it about 15 ms). */
 const TICKET_READ_PAUSE_MS = 2
+/** Ticket order: how soon a run looks again while its own ticket is not in its place. */
+const NO_TICKET_LOOK_MS = 50
 /** Ticket order: how long a run's ticket stays in the settle room after its queue ticket is made, for copies that read each folder once. */
 export const MOVE_LINGER_MS = 1000
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
@@ -310,6 +312,8 @@ function rewriteLock(file, text, next) {
     renameSync(beside, file)
     return true
   } catch {
+    // A reader may hold the lock: nothing stays beside it (chat 1's review: three .beat files in the live queue).
+    removeFile(`${file}.${process.pid}.beat`)
     return false
   }
 }
@@ -412,38 +416,36 @@ export const lineFolders = (file) => [`${file}.queue`, settleRoomOf(file), `${fi
 /**
  * Ticket order: the one reader of tickets, for this helper and the board's view (src/testQueue.mjs). Reads `folders` one after the
  * other and gives every ticket once, oldest first: `{ name, info, copies }`. `copies` has a `{ file, raw, info }` for each folder
- * that holds it, and `info` is the first that can be read (null: none can). A file that cannot be read, or that is gone after it
- * was listed, is read again at once (TICKET_READS). It removes nothing. `read` and `list` are the board's and the tests' seams.
+ * that holds it, and `info` is the first that can be read (null: none can). With `pause` (a run's look) the files that could not be
+ * read, or were gone after they were listed, are read once more after one pause for all of them; the board's view never
+ * pauses. It removes nothing. `read` and `list` are the board's and the tests' seams.
  */
-export function ticketsIn(folders, { read = readFileSync, list = readdirSync } = {}) {
-  const found = new Map()
-  for (const folder of folders) {
-    let names = []
+export function ticketsIn(folders, { read = readFileSync, list = readdirSync, pause = false } = {}) {
+  const copies = new Map()
+  const look = (file) => {
     try {
-      names = list(folder).filter((name) => name.endsWith('.json'))
-    } catch {
-      continue
-    }
-    for (const name of names) {
-      const file = path.join(folder, name)
-      const copies = found.get(name)?.copies ?? []
-      if (copies.some((one) => one.file === file && one.info)) continue
-      let copy = null
-      for (let tries = 0; tries < TICKET_READS && !copy?.info; tries += 1) {
-        if (tries > 0) standStill(TICKET_READ_PAUSE_MS)
-        try {
-          const raw = read(file, 'utf8')
-          copy = { file, raw, info: runInfo(raw) }
-        } catch (error) {
-          copy = error?.code === 'ENOENT' ? null : { file, raw: null, info: null }
-        }
-      }
-      if (copy) found.set(name, { name, copies: [...copies.filter((one) => one.file !== file), copy] })
+      const raw = read(file, 'utf8')
+      copies.set(file, { file, raw, info: runInfo(raw) })
+    } catch (error) {
+      copies.set(file, error?.code === 'ENOENT' ? null : { file, raw: null, info: null })
     }
   }
-  return [...found.values()]
-    .map((one) => ({ ...one, info: one.copies.find((copy) => copy.info)?.info ?? null }))
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  for (const folder of folders) {
+    try {
+      for (const name of list(folder)) if (name.endsWith('.json') && !copies.get(path.join(folder, name))?.info) look(path.join(folder, name))
+    } catch {
+      // no such folder
+    }
+  }
+  const unread = [...copies].filter(([, copy]) => !copy?.info).map(([file]) => file)
+  if (pause && unread.length > 0) {
+    standStill(TICKET_READ_PAUSE_MS)
+    unread.forEach(look)
+  }
+  const found = new Map()
+  for (const copy of copies.values()) if (copy) found.set(path.basename(copy.file), [...(found.get(path.basename(copy.file)) ?? []), copy])
+  return [...found].sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([name, all]) => ({ name, info: all.find((copy) => copy.info)?.info ?? null, copies: all }))
 }
 
 /** The process a ticket's name says it is of (`<ms>-<pid, 8 digits>.json`), or null. */
@@ -472,26 +474,23 @@ function ticketOver(name, { file, info }, now) {
   return Number.isFinite(beat) ? now - beat > BEAT_STALE_MS : now - Date.parse(info.startedAt) > TICKET_MAX_AGE_MS
 }
 
+/** Whether a ticket's copy stands. One that is over (ticketOver) is removed, unless its run has written it since it was read. */
+export function copyStands(name, copy, now = Date.now()) {
+  if (!ticketOver(name, copy, now)) return true
+  const again = readLock(copy.file)
+  if (again !== null && again.raw !== copy.raw && !ticketEnded(name, copy.info)) return true
+  if (again !== null) removeFile(copy.file)
+  return false
+}
+
 /**
- * The live tickets of `folders` as queueOrder reads them (orderEntry). A copy that is over (ticketOver) is removed, if it is still as
- * it was read. Ticket order: one that only cannot be read is never removed for that; its run keeps its place (orderEntry's
- * `unknown`).
+ * The live tickets of `folders` as queueOrder reads them (orderEntry), without the copies that are over (copyStands). Ticket order:
+ * one that only cannot be read is never removed for that; its run keeps its place (orderEntry's `unknown`).
  */
 function queueOf(folders, now = Date.now()) {
   const live = []
-  for (const { name, copies } of ticketsIn(folders)) {
-    const standing = copies.filter((copy) => {
-      if (!ticketOver(name, copy, now)) return true
-      if (ticketEnded(name, copy.info)) {
-        removeFile(copy.file)
-        return false
-      }
-      // Its run may have beaten since it was read: then it stands, whatever it said.
-      const again = readLock(copy.file)
-      if (again !== null && again.raw !== copy.raw) return true
-      if (again !== null) removeFile(copy.file)
-      return false
-    })
+  for (const { name, copies } of ticketsIn(folders, { pause: true })) {
+    const standing = copies.filter((copy) => copyStands(name, copy, now))
     if (standing.length > 0) live.push(orderEntry(name, standing.find((copy) => copy.info)?.info ?? null))
   }
   return live
@@ -527,17 +526,19 @@ export function gateInLine(file, slots = 1) {
   return false
 }
 
-/** Ticket order: removes what a process that ended while it wrote a ticket left in the folder of new tickets. */
-function dropDeadNew(folder) {
-  let names = []
-  try {
-    names = readdirSync(folder)
-  } catch {
-    return
-  }
-  for (const name of names) {
-    const pid = Number(/\.(\d+)\.new$/.exec(name)?.[1] ?? 0)
-    if (pid > 0 && !pidRuns(pid)) removeFile(path.join(folder, name))
+/** Ticket order: removes what ended processes left of a ticket or a beat they were writing (`....<pid>[-<n>].new` or `.beat`). */
+function dropDeadWrites(file) {
+  for (const folder of [newTicketsOf(file), `${file}.queue`, idleRoomOf(file), settleRoomOf(file)]) {
+    let names = []
+    try {
+      names = readdirSync(folder)
+    } catch {
+      continue
+    }
+    for (const name of names) {
+      const pid = Number(/\.(\d+)(?:-\d+)?\.(?:new|beat)$/.exec(name)?.[1] ?? 0)
+      if (pid > 0 && !pidRuns(pid)) removeFile(path.join(folder, name))
+    }
   }
 }
 
@@ -563,7 +564,7 @@ function dropOwnTickets(folder, keep = null) {
  */
 function ticketsSeen(folders, watched, beatMs, now = Date.now()) {
   const seen = []
-  for (const { name, info: said, copies } of ticketsIn(folders)) {
+  for (const { name, info: said, copies } of ticketsIn(folders, { pause: true })) {
     const standing = copies.filter(({ file, raw, info }) => {
       if (ticketEnded(name, info)) {
         removeFile(file)
@@ -592,8 +593,8 @@ function ticketsSeen(folders, watched, beatMs, now = Date.now()) {
 /**
  * A queue ticket as queueOrder reads it, from its file name and its JSON: one place for every reader (this helper, the board's view
  * src/testQueue.mjs). `settles`: a run that gave way to a gate (its ticket's `gaveWay`), which takes no slot while a gate is in the line.
- * Ticket order: a ticket that cannot be read now (`info` null) is `unknown`: it keeps its run's place, in the order as a gate's (the
- * earliest it may be, so nobody goes before it by mistake), but stops no yield run and settles nobody (gateWaits, gateInLine).
+ * Ticket order: a ticket that cannot be read now (`info` null) is `unknown`. It may be a gate's or not, so aheadOf counts it both ways;
+ * it stops no yield run and settles nobody (gateWaits, gateInLine).
  */
 export function orderEntry(name, info) {
   if (!info) return { name, first: true, fair: true, settles: false, unknown: true }
@@ -620,80 +621,74 @@ export function queueOrder(tickets) {
   return [...tickets].sort((a, b) => late(a) - late(b) || place(a) - place(b) || behind(a) - behind(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
 
-/** How many tickets go before `ticketName` in the queue's order (`first` is kept for the callers of before F39: the ticket says it). */
+/**
+ * How many tickets go before `ticketName` in the queue's order (`first` is kept for the callers of before F39: the ticket says it).
+ * Ticket order (chat 1's review): an unknown ticket only ever makes this run wait longer. As a gate it may also move a settling run
+ * back, behind it, so the larger count of two orders holds: with every unknown ticket a gate, and with every one ordinary.
+ */
 export function aheadOf(order, ticketName, first) {
   const mine = order.find((one) => one.name === ticketName) ?? { name: ticketName, first: first === true, fair: true }
   const all = order.some((one) => one.name === ticketName) ? order : [...order, mine]
-  return queueOrder(all).findIndex((one) => one.name === ticketName)
+  const count = (tickets) => queueOrder(tickets).findIndex((one) => one.name === ticketName)
+  return Math.max(count(all), count(all.map((one) => (one.unknown ? { ...one, first: false } : one))))
 }
 
+/** Ticket order: how many files this process wrote beside the folders: each try has a name of its own, so a held one is never in the way. */
+let newTickets = 0
+
 /**
- * A ticket of this run in `folder` (the queue, or S3's idle room), named by `at`: `{ name, beat, leave }`. `beat` writes a new beat
- * time into it (F39, review: at every look; one dropped meanwhile, an old beat after a PC sleep, is made again), `leave` removes it
- * while it is still ours.
+ * A ticket of this run in `folder` (the queue, or a room), named by `at`: `{ name, there, beat, leave }`. `beat` writes it with a new
+ * beat time (F39, review: at every look), `there` says whether it is in its place, and `leave` removes it. Ticket order, chat 1's
+ * review: only this run uses its name (the moment it came and its live process), so it may always write over what is there. That
+ * mends a damaged ticket at the next look, and makes one again that was dropped.
  */
 function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay = null, atTicket = () => {} }) {
   mkdirSync(folder, { recursive: true })
-  // Ticket order: beside the folder, so also a reader that takes every file of it for a ticket never sees one half written.
+  // Beside the folder, so also a reader that takes every file of it for a ticket never sees one half written.
   const newFolder = newTicketsOf(folder.replace(/\.(?:queue|idle|settle)$/, ''))
-  const makeTicket = (text) => {
-    if (existsSync(file)) return false
-    mkdirSync(newFolder, { recursive: true })
-    const beside = path.join(newFolder, `${path.basename(folder)}.${name}.${process.pid}.new`)
-    writeFileSync(beside, text)
-    atTicket('written', folder)
-    for (let tries = 1; ; tries += 1) {
-      try {
-        renameSync(beside, file)
-        return true
-      } catch (error) {
-        // Windows may refuse while a scanner reads the new file; the next beat makes the ticket then.
-        if (error?.code === 'ENOENT' || tries >= TICKET_READS) {
-          removeFile(beside)
-          if (error?.code === 'ENOENT') throw error
-          return false
-        }
-        standStill(TICKET_READ_PAUSE_MS)
-      }
-    }
-  }
   const name = `${String(at).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`
   const file = path.join(folder, name)
   // P4: a run that gave way to a gate carries how often in a row and since when, for whoever reads the queue.
   const gave = gaveWay !== null && gaveWay.times > 0 ? { gaveWay: gaveWay.times, gaveWaySince: gaveWay.since } : {}
-  const textOf = (beat) => JSON.stringify({ pid: process.pid, label, cwd, startedAt: new Date(at).toISOString(), ...(first ? { first: true } : {}), ...(idle ? { idle: true } : {}), ...gave, order: ORDER_MARK, beat })
-  // P4 follow-up, chat 1's review: the first beat is now, also for a ticket that keeps an older place (HEAVY_RUN_CAME_AT): a beat as
-  // old as its gate read as stale, and a look before its next beat removed the ticket. startedAt stays when it came.
-  let text = textOf(new Date().toISOString())
-  makeTicket(text)
+  /**
+   * Puts the ticket in its place: written beside and renamed, whole. It never throws. Where that is refused, the ticket is made
+   * directly, as before, if none is there (readers of this copy keep its place while it is half written), and the next look tries again.
+   * P4 follow-up, chat 1's review: the beat is now, also for a ticket that keeps an older place (HEAVY_RUN_CAME_AT): a beat as old
+   * as its gate read as stale. startedAt stays when it came.
+   */
+  const beat = () => {
+    const text = JSON.stringify({ pid: process.pid, label, cwd, startedAt: new Date(at).toISOString(), ...(first ? { first: true } : {}), ...(idle ? { idle: true } : {}), ...gave, order: ORDER_MARK, beat: new Date().toISOString() })
+    newTickets += 1
+    const beside = path.join(newFolder, `${path.basename(folder)}.${name}.${process.pid}-${newTickets}.new`)
+    try {
+      mkdirSync(newFolder, { recursive: true })
+      writeFileSync(beside, text)
+      atTicket('written', folder)
+      renameSync(beside, file)
+    } catch {
+      removeFile(beside)
+      try {
+        // F39, the re-check: the folder itself may be gone (a clean-up of the temporary folder): made again.
+        mkdirSync(folder, { recursive: true })
+        createLock(file, text)
+      } catch {
+        // not now: the next look tries again
+      }
+    }
+  }
+  beat()
   return {
     name,
-    /** Whether the ticket is in its place. */
-    there: () => readLock(file)?.raw === text,
-    beat() {
-      const next = textOf(new Date().toISOString())
-      if (rewriteLock(file, text, next)) {
-        text = next
-        return
-      }
-      // F39, the re-check: the folder itself may be gone (a clean-up of the temporary folder): made again.
+    beat,
+    there() {
       try {
-        if (makeTicket(next)) text = next
-      } catch (error) {
-        if (error?.code !== 'ENOENT') throw error
-        mkdirSync(folder, { recursive: true })
-        if (makeTicket(next)) text = next
+        return statSync(file).isFile()
+      } catch {
+        return false
       }
     },
-    // True when the ticket is gone (or no longer ours); false when Windows would not remove it yet (S3, review).
-    leave() {
-      try {
-        if (readFileSync(file, 'utf8') === text) unlinkSync(file)
-        return true
-      } catch (error) {
-        return error?.code === 'ENOENT'
-      }
-    },
+    // True when the ticket is gone; false when Windows would not remove it yet (S3, review).
+    leave: () => removeFile(file),
   }
 }
 
@@ -715,7 +710,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
   dropOwnTickets(queue)
   dropOwnTickets(idleRoomOf(file))
   dropOwnTickets(settleRoomOf(file))
-  dropDeadNew(newTicketsOf(file))
+  dropDeadWrites(file)
   // P4 (nit of the core review): after a give-way, no slot until no gate was seen for the settle time (the gaps of a landing).
   const settles = gaveWay !== null && gaveWay.times > 0
   let gateSeenAt = Date.now()
@@ -735,18 +730,20 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
       const back = oldPlaces.get(folder)?.ticket
       back?.beat()
       const next = back ?? ticketIn(folder, came, { label, cwd, first, idle, gaveWay, atTicket })
-      if (!next.there()) {
-        next.leave()
+      // Not in its place: the run stays where it is, and the new one is forgotten only once it is really gone (chat 1's review:
+      // a forgotten queue ticket brought the deadlock of 2026-11-28 back).
+      const moves = next.there()
+      const [place, old] = moves ? [ticketFolder, { ticket, until: performance.now() + (ticketFolder === queue ? 0 : timing.linger) }] : [folder, { ticket: next, until: 0 }]
+      if (moves) {
+        atTicket?.('moving', folder)
         oldPlaces.delete(folder)
-        return
+        ticket = next
+        ticketFolder = folder
       }
-      atTicket?.('moving', folder)
-      oldPlaces.delete(folder)
-      oldPlaces.set(ticketFolder, { ticket, until: performance.now() + (ticketFolder === queue ? 0 : MOVE_LINGER_MS) })
-      ticket = next
-      ticketFolder = folder
+      oldPlaces.set(place, old)
     }
     for (const [place, old] of oldPlaces) if (performance.now() >= old.until && old.ticket.leave()) oldPlaces.delete(place)
+    atTicket?.('moved', folder)
   }
   let placed = null
   const watched = new Map()
@@ -758,6 +755,8 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
   }
   process.on('exit', leave)
   let saidAt = 0
+  // Ticket order: nobody sees a run without its ticket, so it looks again soon until it has one.
+  const lookAfter = (ms) => (ticket.there() ? ms : Math.min(NO_TICKET_LOOK_MS, ms))
   const nap = async (ms) => {
     try {
       await sleep(ms, undefined, { signal: stop.signal })
@@ -861,7 +860,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
           say(`waiting for ${settling ? 'the gates to settle' : 'an idle PC'} (${running() || 'no run'}${queued})${gaveSaid}`)
           saidAt = Date.now()
         }
-        await nap(timing.poll)
+        await nap(lookAfter(timing.poll))
         continue
       }
       const order = lineOf(file, orderEntry(ticket.name, { first, order: ORDER_MARK, gaveWay: gaveWay?.times }))
@@ -882,7 +881,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
       }
       // P4: a first-class run looks every quarter poll while a run that gives way holds a slot (its lock says `yields`), so it takes
       // the slot it is given within a quarter poll, not a whole one.
-      await nap(first && holders.some((one) => one.yields === true) ? giveWayLookOf(timing.poll) : timing.poll)
+      await nap(lookAfter(first && holders.some((one) => one.yields === true) ? giveWayLookOf(timing.poll) : timing.poll))
     }
     return null
   } finally {
@@ -1029,8 +1028,8 @@ export async function runOneAtATime({
   // S5: the fence and the start of the command (the tests' seams).
   fence: fenceOf = fenceSelf,
   startWith = startAt,
-  // Ticket order: called once a new ticket is written but not in its place ('written'), and between a move's two steps ('moving') (the
-  // tests' seam for a run that stands still there).
+  // Ticket order: called once a ticket is written but not in its place ('written'), between a move's two steps ('moving') and at the
+  // end of every look's move ('moved') (the tests' seam for a run that stands still there).
   atTicket = undefined,
 }) {
   // S3, review: a first-class run (a landing's gate) never waits for an idle PC, whatever its label.
@@ -1077,7 +1076,7 @@ export async function runOneAtATime({
     // P4: one pass per hold; a hold that gave way to a gate waits again where it came from, and its command starts over.
     for (;;) {
       if (env.HEAVY_RUN_HELD !== '1') {
-        const timing = { poll: positive(env.HEAVY_RUN_POLL_MS, POLL_MS), say: positive(env.HEAVY_RUN_SAY_MS, SAY_MS), beat: positive(env.HEAVY_RUN_BEAT_MS, BEAT_MS), settle: positive(env.HEAVY_RUN_SETTLE_MS, GATE_SETTLE_MS), cameAt: positive(env.HEAVY_RUN_CAME_AT, undefined), now, atTicket }
+        const timing = { poll: positive(env.HEAVY_RUN_POLL_MS, POLL_MS), say: positive(env.HEAVY_RUN_SAY_MS, SAY_MS), beat: positive(env.HEAVY_RUN_BEAT_MS, BEAT_MS), settle: positive(env.HEAVY_RUN_SETTLE_MS, GATE_SETTLE_MS), cameAt: positive(env.HEAVY_RUN_CAME_AT, undefined), now, atTicket, linger: positive(env.HEAVY_RUN_LINGER_MS, MOVE_LINGER_MS) }
         giveLockBack = await takeTurn({ file: lockPath(env), label, cwd, timing, say, stop, slots: slotsOf(env), first: env.HEAVY_RUN_FIRST === '1', idle, holdMaxMs: positive(env.HEAVY_RUN_MAX_MS, HOLD_MAX_MS), gaveWay: mayGiveWay ? gaveWay : null, mark, yields: mayGiveWay })
         if (!giveLockBack || signalled) {
           code = signalExit(signalled)
@@ -1230,7 +1229,14 @@ export function lockNames(file, pid) {
 }
 export function holdPlace({ at, watch = null, until = null, lock = null, maxMs = null, label = HAND_OFF_LABEL, cwd = process.cwd(), env = process.env, lookMs = 250, beatMs = BEAT_MS, runs = pidRuns, signals = process, say = (line) => process.stderr.write(`${line}\n`) }) {
   const ticket = ticketIn(`${lockPath(env)}.queue`, at, { label, cwd, first: true })
-  say(`one-at-a-time: ${label} holds the landing's place in the queue (${ticket.name})`)
+  // Ticket order: it says it holds the place only once its ticket is there, and tries again at every look until then.
+  let said = false
+  const sayHeld = () => {
+    if (said || !ticket.there()) return
+    said = true
+    say(`one-at-a-time: ${label} holds the landing's place in the queue (${ticket.name})`)
+  }
+  sayHeld()
   const began = Date.now()
   return new Promise((resolve) => {
     let beatAt = Date.now()
@@ -1253,10 +1259,11 @@ export function holdPlace({ at, watch = null, until = null, lock = null, maxMs =
       if (watch !== null && !runs(watch)) return end('the landing ended')
       if (lock !== null && watch !== null && lockNames(lock, watch) === false) return end('the landing lock is not its landing\'s')
       if (maxMs !== null && Date.now() - began >= maxMs) return end(`its cap of ${Math.round(maxMs / 60_000)} min`)
-      if (Date.now() - beatAt >= beatMs) {
+      if (Date.now() - beatAt >= beatMs || !ticket.there()) {
         ticket.beat()
         beatAt = Date.now()
       }
+      sayHeld()
     }, lookMs)
     for (const name of SIGNALS) signals.on?.(name, onSignal)
     process.on('exit', onExit)

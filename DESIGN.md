@@ -9783,48 +9783,69 @@ only showed in the full gate's result after the slot's wait and the whole run.
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
 
-## Ticket order: a waiting run is never out of sight (2026-11-30, chat 4, chat 1's word)
+## Ticket order: a waiting run is never out of sight (2026-11-30, chat 4, chat 1's word and review)
 
 B1582's go-live check failed once on "S, G, S, X" (test/oneAtATime.test.mjs): X, which came later, went before S, which had given way
 and settled (S, G, X, S). Two faults of the queue and one of the test can each give that order; standing still for a moment at
 each place did so 4 of 4 times on main's own tool. The gate's log does not say which one it was.
 
 - **Fault 1, the move.** `moveTicket` removed the old ticket before it made the new one, so for a moment neither folder had it. Now the new
-  one is made first (same name, so the same place). If it cannot be made, the old one stays and the next look tries again;
-  an old one Windows will not remove is tried again at every look and when the run takes its turn or ends.
+  one is made first (same name, so the same place). When it is not in its place, the run stays where it is, and the new one stays in
+  `oldPlaces` until it is really gone: a forgotten queue ticket brought the deadlock of 2026-11-28 back for up to 5 minutes. Every
+  ticket in `oldPlaces` is tried again at every look, used again on the way back, and removed when the run takes its turn or ends.
 - **Making it first is not enough.** A reader can read the queue before the move and the room after it. So every reader reads the
   queue, the room and the queue again (`lineFolders`), and a ticket counts once, by its name: whatever one move does in between, one of
   the three reads finds it (the test tries every combination, both ways). The one reader is `ticketsIn`; it removes nothing. queueOf
   (and so `lineOf`, the line as a run counts it, for an idle run's last look too), ticketsSeen and the board's view
   (src/testQueue.mjs) use it and only differ in what they do with a ticket that is over.
-- **Copies of before** read each folder once. So after a move into the queue the room's ticket stays `MOVE_LINGER_MS` (1 s) longer, or until
-  the run takes its turn: a copy of before that read the queue just before the move still finds it, unless its own look takes
-  longer than that. When the run takes the slot at once, that copy finds the slot taken. A move into the room removes the queue's
-  ticket at once: such a copy reads the queue first, and one from before the room would wait for that ticket (the deadlock
-  of 2026-11-28). With both tickets a copy of before counts the run once or twice, so it waits, longer if need be, and removes neither.
+- **Copies of before** read each folder once. So after a move into the queue the room's ticket stays `MOVE_LINGER_MS` (1 s,
+  HEAVY_RUN_LINGER_MS) longer, or until the run takes its turn, and goes at the first look after that (5 s by default): a copy of
+  before that read the queue just before the move still finds it, unless it stands still longer. When the run takes the slot at
+  once, that copy finds the slot taken. A move into the room removes the queue's ticket at once: such a copy reads the queue first, and
+  one from before the room would wait for that ticket (the deadlock of 2026-11-28). With both tickets a copy of before counts the run
+  once or twice, so it waits, longer if need be, and removes neither.
 - **Fault 2, the half-written ticket.** `createLock` made the file and then wrote it, and `queueOf` removed any ticket it could not read; its
-  run only made it again at its next look. Any new ticket could be hit, a gate's too, and so could one that Windows would not
-  let be read for a moment. Now:
-  - A ticket is written in `<lock>.new`, a folder beside the queue, and renamed into place. It is not a name in the queue's own folder,
-    because the big suite's `waitsInRoom` takes every file there for a ticket. The next run clears what an ended process left there.
-  - A ticket that cannot be read, or is gone after it was listed, is read again at once (3 reads, 2 ms apart). If it still cannot be read it
-    keeps its run's place (`orderEntry`'s `unknown`): in the order as early as it can be, a gate's, so nobody goes before it by
-    mistake; a run may wait a look longer. It stops no yield run and settles nobody (gateWaits, gateInLine). A run never reads its own
-    ticket for its own place.
+  run only made it again at its next look. Any new ticket could be hit, a gate's too. Now:
+  - **Making and beating are one step** (`beat`). The ticket is written in `<lock>.new`, a folder beside the queue, under a name of
+    its own each time, and renamed into place. It never throws. If Windows refuses the write or the rename (another program has the
+    file open), it is made directly with `createLock`, as before, unless one is there. New copies keep the place of a half-written
+    ticket; a copy of before may still remove one made that way. The folder is not the queue's own because a reader may take
+    every file there for a ticket (the big suite's `waitsInRoom` did; it reads only .json now).
+  - **A run may write over its own name.** The name is the moment it came and its live process, so nobody else uses it. A damaged or
+    dropped ticket is whole again at its run's next look, and so is one a failed move left behind.
+  - **Without its ticket in its place** a run looks again after 50 ms instead of a whole poll. The hand-off holder tries at every look
+    (250 ms) and says that it holds its place only once its ticket is there.
+- **A ticket that cannot be read** keeps its run's place (`orderEntry`'s `unknown`). It may be a gate's or not, so `aheadOf` counts the
+  line both ways and takes the larger number. As a gate alone it moved a settling run back behind it, and a run that came after that
+  one went first. It stops no yield run and settles nobody (gateWaits, gateInLine), and a run never reads its own ticket for its place.
+  - **How long others wait.** A damaged one: until its run's next look (5 s by default), which writes it again. One that another
+    program holds so that nobody can read or replace it: until it is let go, or until its file was not written for 5 minutes. In that
+    time its run and a gate, an older run or a settling run can still wait on each other, because only its run knows what it is;
+    the larger count cannot undo that. It never lasts longer than those 5 minutes. A gate's queue limit in land.ps1 is 120 minutes.
   - **When a dead run's ticket goes:** at once when its process has ended. A ticket that cannot be read says which process by its name. If
     that process runs (its id may be used again), it goes once its file was not written for 5 minutes, the rule for an old beat;
     an idle run also removes an unread one that stays the same for two of its own beats, as before. A ticket with an old beat is read
-    once more before it is removed, and stays if its run has just beaten.
-- **Beats** were already written beside and renamed over, so a reader finds the old text or the new one. Measured on this PC with
-  a process that beats without a pause: 4200 looks and 1451 beats that succeeded, no look that missed the ticket or could not read it.
-  The beat itself is often refused while a reader has the file open (5676 of 7127 there); the ticket then keeps its old text until the next look.
+    once more before it is removed, and stays if its run has written it since (`copyStands`). Between that read and the removal
+    its run can still beat; it then makes the ticket again at its next look.
+- **Reading again.** In a run's read, files that could not be read, or were gone after they were listed, are read once more after one pause
+  for all of them: 2 ms asked, about 15 ms on this PC (Windows' timer). A look may read the line more than once. The board's view
+  never pauses; it leaves unread tickets out.
+- **Beats.** The rename over a ticket usually shows a reader the old or the new text, but not always: on this PC a reader sometimes found no file
+  for a moment, and chat 1's reviewer saw one whole look miss a ticket in 8000 under a tight loop of beats (the verifier: none in
+  about 380,000). With one beat every 5 s, and a slot that must be free at that moment, the chance is very small, and main has the
+  same gap with one read. A reader that has the ticket open can refuse the rename (often, under such a loop); the old text stays.
+- **.beat files.** A slot's lock is still beaten through a `.beat` file beside it, which is now removed when its rename is refused. The
+  tickets no longer use one. At its start a run clears the .new and .beat files that ended processes left in `<lock>.new`, the
+  queue and both rooms. (Three .beat files lay in the live queue on 2026-11-30.)
 - **The idle room.** An idle run never moves its ticket: it stays in the idle room while a second one, with another name, stands in the
   queue for one look. So it is never missing. Ordinary runs never read the idle room, idle runs leave out their own process's
   tickets, and the board's view leaves out an idle ticket whose process is in the line, so nobody counts it twice.
 - **The slot's own lock** is still made in place and then written: `wx` is what decides who has the slot. A waiter that cannot read it
   looks again after 250 ms before it frees it, as before.
-- **The test** waits for S's ticket in the settle room, not for its "gives way" line, which S writes a moment before it takes its new place.
-- Left: between a run of this copy and one of before that moves or takes its turn, the old copy's own move can still hide the old run for
-  a moment. A run of this copy may then go before it; that ends when main is merged there (and, for the game, with its pull request).
+- **The old tests** "S, G, S, X" and "S, G, S, I" wait for S's ticket in the settle room, not for its "gives way" line, which S writes a moment
+  before it takes its new place.
+- Left: when a run of a copy of before moves, its own move can still hide it for a moment. A run of this copy may then go before it; that
+  ends when main is merged there (and, for the game, with its pull request).
 
-Tests: test/ticketOrder.test.mjs (runs that stand still or end at each place; the real copies 8b01e129 and 6e18ab56).
+Tests: test/ticketOrder.test.mjs. Runs stand still or end at each place, held by files and never by a length of time; the refusals are a
+real Windows handle, a file or folder in the way, and the review's two refused calls; the old copies are the real 8b01e129 and 6e18ab56.
