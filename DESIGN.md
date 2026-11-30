@@ -3928,7 +3928,8 @@ stuck that day was found by the person. They are now one list in the board, each
   head), before the board types `check sync`
   into the main chat, which gets the list's answer as `Board's own check (HH:MM): ...` and checks what the list does not
   know (roles/main.md, "Check sync"). One run at a time (`syncRunner`). Nothing that wakes a chat while the person
-  pauses.
+  pauses. B1603: its git and PowerShell children start from a thread of their own, its rules run one per turn of the loop, and
+  its parts are timed in the rebuild marks ("The Supervisor's sync off the loop", below).
 - **How it fixes**: unblock and requeue through the work API as the board (`server` may now do both; the History line
   ends "(the board's sync check: <why>)"); a wake is a `work` line of kind `sync` sent once per finding
   (`sendOnce`, key `sync <finding>`), which the board does not withdraw as stale and which carries `syncKey`, so the
@@ -8147,6 +8148,43 @@ copy back 33-66 ms (logs/b1579-parts-before.jsonl).
   Mutants: the raw copied in again, the light rows back on the loop, a lost reset. Not in it: fewer rebuilds (chat 1's C), the other
   jobs' own stalls. Known costs: the fallback's first build in the loop starts cold (its caches of the chat files and transcripts were
   the thread's), once per failure spell; the loop still reads the store itself for its own calls (and the pause), as before.
+
+**B1603 (X93, its sixth return, 2026-11-29): the Supervisor's sync off the loop.** B1579's proof hour (11-28 20:03-21:03) still had four
+loop stalls over 1 s (2.3, 2.3, 3.4, 3.7 s), all with sync in flight on its 3-minute grid (one with sync alone), none held by a rebuild
+part. Measured on this PC: one git start blocks the loop that makes it 0.4-1.7 s (10 starts from the loop: its longest gap 1012 ms; the
+same from a worker thread: 17 ms), and a sync run made about 15 git starts (base-equal's 3 per repository, faults-gone's 4, the
+leftover worktrees' listing and their last-used looks) and one PowerShell listing (browsers), several in one `Promise.all`; its rules ran
+~240 ms in one block, the store read's blocks stayed under 20 ms (logs/b1603-bench.mjs, logs/b1603/thread-probe.mjs).
+
+- **The children's thread** (src/spawnThread.mjs `spawnThread`): one worker thread starts sync's children (git through `gitRunner(run)`,
+  PowerShell through `powershell(..., run)` and `windowsProcesses.list(run)`) and hands back `{ code, stdout, stderr, error }`; the loop pays
+  a message each way. Its code is `runChild` as text (`eval`), so a landing's newer code never loads into a running board. A thread that
+  ends answers its children as failed (git or PowerShell not answering: the rules wait); after MOST_FAILURES ends in a row, or when no
+  thread starts, the children start on the loop as before and each start is a block of the marks ("sync's process start on the loop").
+  **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner` and `powershell` start git and
+  PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
+  `powershell`) for the state thread's git reads (already off the loop in the state thread) and the board's other looks. Each stream's
+  output is counted in bytes on its own (execFile's maxBuffer; PowerShell's answer is never cut, 256 MB); a child killed for its time or
+  output answers at its exit or 2 s after the kill (a launcher's grandchild may hold its pipes); a pipe's EPIPE never throws.
+  The thread starts one child per turn of its loop (`queueOf`, chat 1's review: a batch of 16 git reads answered 14 within their 5 s
+  limit, against 4 when all started at once), and sync reads the outbox just before its rules, after the looks. Still starting on
+  the loop: the CPU keeper's listing every refresh (through `powershell`, in-process). Git and PowerShell starters with code of their
+  own (not through `runChild`): server.mjs `gitOf` (the board's own git), src/codex.mjs (its PowerShell look-up), src/work/worktrees.mjs
+  `gitWrite` (a leftover's clean-up, a sync repair), src/supervisor/browsers.mjs (a leaked browser's close, a sync repair),
+  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat), src/carry/git.mjs (the carry's git),
+  src/providers/elevenlabs-key.mjs (reg).
+- **One rule per turn** (src/supervisor/loop.mjs `runRulesApart`): the repair and watch rules run one per turn of the loop (`setImmediate`
+  between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
+- **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory
+  JSON are blocks of the job `sync` in the one blocks list; `heldBy` keeps the job, the stall log and board-slow name it by
+  `HOLD_WORDS` ("held by sync's watch rule stale-checkpoint 1.4 s"; `slowCause.holders` counts `sync:<part>`).
+- **The store as the board keeps it** (src/work/read.mjs `keptItemsOf`): sync reads the keeper's store (read anew after every write's
+  reset, and at least every 30 s), never its `last()` from before a write; a keeper that cannot read falls back to a whole read.
+- Pinned by `test/syncOffLoop.test.mjs` (the 20:18:43 case; the thread's answers as the loop's; the fallback and a thread that ends; one
+  rule per turn with the same findings; sync's blocks; a write's reset shows). Mutants: the kept `last()` after a write, no turn between
+  rules, a rule's block not kept, the rebuild's words for a sync part, `heldBy` without the job, the findings in another order, the
+  children on the loop. Not in it: turn-ended's decide and slowCause (B1598), the state rebuild, self-update and the other jobs (the
+  CPU keeper's own listing every refresh still starts PowerShell on the loop), sync's 3-minute timer, what the rules check.
 
 ## The boards survive a Claude app update (F10, 2026-11-14)
 
