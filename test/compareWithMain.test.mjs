@@ -1,0 +1,173 @@
+// A go-live is not refused for a test that also fails on main (2026-11-30, the person's rule; src/compareWithMain.mjs): the decision and
+// what is never excused. test/testEvents.test.mjs has the real runs the failed cases come from.
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, posix } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { caseNames, excusedNote, neverCompared, nextStep, sameFailures } from '../src/compareWithMain.mjs'
+import { LAND_GLOBS, RUNNER_FILES, testFiles } from '../src/goliveFiles.mjs'
+import { guardFiles } from '../src/guardFiles.mjs'
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
+const FILE = 'test/x.test.mjs'
+const A = ['group', 'a']
+const B = ['group', 'b']
+/** A run that failed `cases` of `tests` and ended by itself; `over` changes the result, `run` what the reporter wrote. */
+const red = (cases, { tests = 10, run = {}, ...over } = {}) => ({ ok: false, stop: null, ownOpen: false, cause: 'tests', run: { ended: true, tests, cases, fileFailed: false, ...run }, ...over })
+const GREEN = { ok: true, stop: null, run: { ended: true, tests: 10, cases: [], fileFailed: false } }
+const stepOf = input => nextStep(input).step
+
+// Mutants: a green rerun compared too, no run on main, one shared case is enough, the last try skipped or given twice, its red passes,
+// its green refuses, main's cases refused for failing more, main green excuses.
+test('the rule: a green rerun passes; a red one runs on main; all its cases failing there too excuse it, however many more main fails; anything else gives one last try, whose green passes and whose red refuses with the cases and what main said', () => {
+  assert.equal(stepOf({ alone: GREEN }), 'pass')
+  assert.deepEqual(nextStep({ alone: red([A]) }), { step: 'run-main', why: 'it failed again alone', cases: [A], kind: null })
+  for (const main of [red([A]), red([B, A])]) assert.deepEqual(nextStep({ alone: red([A]), main }), { step: 'excused', why: 'each case that failed also fails on main', cases: [A], kind: null })
+  assert.equal(stepOf({ alone: red([A, B]), main: red([B, A]) }), 'excused')
+  // One of two also fails there, other cases only, and a green main.
+  for (const [alone, main, why] of [
+    [red([A, B]), red([A]), /^main does not fail 'group > b' \(it fails 'group > a'\)$/],
+    [red([A]), red([B]), /^main does not fail 'group > a' \(it fails 'group > b'\)$/],
+    [red([A]), GREEN, /^it passes on main$/],
+  ]) {
+    const asked = nextStep({ alone, main })
+    assert.equal(asked.step, 'last-try')
+    assert.match(asked.why, why)
+    assert.equal(stepOf({ alone, main, last: GREEN }), 'pass')
+    const refused = nextStep({ alone, main, last: red([B]) })
+    assert.deepEqual([refused.step, refused.kind, refused.cases], ['refused', 'own-gate', [B]], 'the cases of the last try')
+    assert.ok(refused.why.startsWith('it failed again alone and in the last try; ') && refused.why.endsWith(asked.why), refused.why)
+  }
+  // What the last try says is never compared: the same failures as main's then still refuse.
+  assert.equal(stepOf({ alone: red([A, B]), main: red([A]), last: red([A]) }), 'refused')
+  // As part A of P3 has it: once a run alone failed for its tests, it is the change's own; each failing for the PC (timeouts), the PC's.
+  const pc = { cause: 'pc' }
+  const kinds = [[{}, pc], [pc, {}], [pc, pc]].map(([alone, last]) => nextStep({ alone: red([A], alone), main: GREEN, last: red([A], last) }).kind)
+  assert.deepEqual(kinds, ['own-gate', 'own-gate', 'pc-fault'])
+  assert.equal(nextStep({ never: 'it is a guard test', alone: red([A], pc) }).kind, 'pc-fault')
+  // A last try that names no case: the ones of the rerun alone are named.
+  assert.deepEqual(nextStep({ alone: red([A]), main: GREEN, last: red([]) }).cases, [A])
+})
+
+// Mutants: groups left out, names joined, the error text or order compared, a set in place of the counts.
+test('a case is its full name with the groups around it, and one that failed twice under the same name must fail twice on main', () => {
+  const same = (alone, main) => sameFailures({ alone: red(alone), main: red(main) }).same
+  assert.equal(same([['one', 'case']], [['two', 'case']]), false, 'the same name in two groups')
+  assert.equal(same([['case']], [['one', 'case']]), false)
+  assert.equal(same([['a > b']], [['a', 'b']]), false, 'a name with the sign that words join by')
+  assert.equal(same([A, A], [A]), false)
+  assert.equal(same([A, A], [A, B, A]), true)
+  assert.equal(same([A], [A, A]), true)
+})
+
+// Mutants: each of these compared after all, or refused at once with no last try.
+test('what cannot be compared gets the last try: a run that did not end by itself, a file that failed outside any case, no failing case, no count, fewer tests than on main, a stall on main, or a run on main that could not be made', () => {
+  const cases = [
+    [red([A], { run: { ended: false } }), red([A]), /the rerun alone did not end by itself/],
+    [red([A], { run: { fileFailed: true } }), red([A]), /the rerun alone failed outside any case/],
+    [red([]), red([A]), /the rerun alone names no failing case/],
+    [red([A], { tests: null }), red([A]), /the rerun alone does not say how many tests it ran/],
+    [red([A]), red([A], { run: { ended: false } }), /main's run did not end by itself/],
+    [red([A]), red([A], { run: { fileFailed: true } }), /main's run failed outside any case/],
+    [red([A]), red([]), /main's run names no failing case/],
+    [red([A]), red([A], { tests: null }), /main's run does not say how many tests it ran/],
+    [red([A]), red([A], { stop: 'stall' }), /main's run was stopped/],
+    [red([A]), { ok: false, error: "main's worktree could not be made: disk full" }, /main's worktree could not be made: disk full$/],
+    [red([A]), { ok: false, run: null }, /main's run did not end by itself/],
+    [red([A], { tests: 9 }), red([A]), /the rerun alone ran 9 test\(s\), main's run 10$/],
+  ]
+  for (const [alone, main, why] of cases) {
+    const asked = nextStep({ alone, main })
+    assert.deepEqual([asked.step, asked.why.startsWith('it could not be compared with main: ')], ['last-try', true], asked.why)
+    assert.match(asked.why, why)
+    assert.equal(stepOf({ alone, main, last: red([A]) }), 'refused')
+    assert.equal(stepOf({ alone, main, last: GREEN }), 'pass')
+  }
+  assert.equal(stepOf({ alone: red([A], { tests: 11 }), main: red([A]) }), 'excused', 'more tests than on main may be compared')
+})
+
+// Mutants: a stop of the change's run refuses, the time on main gives a last try, a stall on main stops the go-live, its own hanging
+// test is not its own fault, or also when only the time was up, a stopped run that says ok passes.
+test('a run on the change that hangs is could-not-check, or own-gate when the change touched every open file; the end of the time is always could-not-check, on main too', () => {
+  for (const stop of ['stall', 'time']) {
+    for (const input of [{ alone: red([A], { stop }) }, { alone: { ...GREEN, stop } }, { alone: red([A]), main: GREEN, last: red([A], { stop }) }, { never: 'it is a guard test', alone: red([A], { stop }) }]) {
+      const asked = nextStep(input)
+      assert.deepEqual([asked.step, asked.kind, asked.cases], ['could-not-check', 'could-not-check', []])
+      assert.match(asked.why, stop === 'time' ? /was stopped: the time for the reruns was up$/ : /^the (?:rerun alone|last try) hung$/)
+    }
+    const own = { stop, ownOpen: true }
+    for (const input of [{ alone: red([], own) }, { alone: red([A]), main: GREEN, last: red([], own) }]) {
+      const { step, kind, cases } = nextStep(input)
+      assert.deepEqual([step, kind, cases], stop === 'stall' ? ['refused', 'own-gate', []] : ['could-not-check', 'could-not-check', []])
+    }
+  }
+  assert.deepEqual([stepOf({ alone: red([A]), main: red([A], { stop: 'time' }) }), stepOf({ alone: red([A]), main: red([A], { stop: 'time', ownOpen: true }) })], ['could-not-check', 'could-not-check'])
+  assert.equal(stepOf({ alone: red([A], { ownOpen: true }) }), 'run-main', 'a run that ended has no open file')
+})
+
+// Two red files in one go-live: each is asked by itself, and the first refused one ends it (land.ps1 asks them in order).
+test('two red files are asked each by itself: one excused and one refused; a file that is never compared is refused at once with the reason, without a run on main or a last try', () => {
+  assert.equal(stepOf({ alone: red([A]), main: red([A]) }), 'excused')
+  assert.equal(stepOf({ alone: red([B]), main: GREEN, last: red([B]) }), 'refused')
+  const never = nextStep({ never: 'it is a guard test', alone: red([A]) })
+  assert.deepEqual(never, { step: 'refused', why: 'it failed again alone, and it is not compared with main: it is a guard test', cases: [A], kind: 'own-gate' })
+  assert.equal(stepOf({ never: 'it is a guard test', alone: red([A]), main: red([A]), last: GREEN }), 'refused', 'also when other runs are there')
+  assert.equal(stepOf({ never: 'it is a guard test', alone: GREEN }), 'pass')
+})
+
+// Mutants: each line of the list left out, a test file taken for a helper, a test file that others edit counted, unsure compared.
+test('never compared: a change of what runs or judges the tests, of any other file under test/ or fixtures/, or of the test file itself, and a guard test; when it cannot be told; another edited test file keeps the comparison on', () => {
+  const guards = ['test/page.test.mjs']
+  const why = (changed, file = FILE) => neverCompared({ file, changed, guards })
+  assert.equal(why([]), null)
+  assert.equal(why(['src/wake.mjs', 'server.mjs', 'DESIGN.md', 'public/board.js', 'tools/land.ps1.md', 'src/test/helper.mjs', 'testing/x.mjs']), null)
+  assert.equal(why(['test/other.test.mjs', 'test/work/other.test.mjs']), null, 'other test files')
+  for (const runner of RUNNER_FILES) assert.equal(why(['src/wake.mjs', runner.replace(/\//g, '\\').toUpperCase()]), `the change touches ${runner}, which runs or judges the tests`)
+  for (const helper of ['test/landworld.mjs', 'test/work/kit.mjs', 'test/slow.json', 'test/x.test.mjs.bak', 'fixtures/land/gate.mjs', 'fixtures/demo.test.txt']) {
+    assert.equal(why(['test/other.test.mjs', helper]), `the change touches ${helper}, which any test may use`)
+  }
+  assert.equal(why(['.\\test\\X.test.mjs']), 'the change adds or edits this test file')
+  assert.equal(why([], String.raw`test\page.test.mjs`), 'it is a guard test')
+  assert.equal(neverCompared({ file: FILE, changed: null, guards }), 'the change could not be read')
+  assert.equal(neverCompared({ file: FILE, changed: undefined, guards }), 'the change could not be read')
+  assert.equal(neverCompared({ file: FILE, changed: [], guards: null }), 'the list of guard tests could not be read')
+  // The real guard tests, each of them.
+  const real = guardFiles(ROOT)
+  assert.ok(real.length >= 5)
+  for (const file of real) assert.equal(neverCompared({ file, changed: [], guards: real }), 'it is a guard test')
+})
+
+/** The repository files that `file` loads: its relative imports, exports, imports at run time and URLs, with a fixed path. */
+function loads(file) {
+  const text = readFileSync(join(ROOT, file), 'utf8').split('\n').filter(line => !/^\s*(?:\/\/|\*)/.test(line)).join('\n')
+  const found = text.matchAll(/(?:\bfrom\s+|\bimport\s+|\bimport\(\s*|new URL\(\s*)'(\.\.?\/[^']+)'/g)
+  return [...found].map(one => posix.join(posix.dirname(file), one[1])).filter(one => existsSync(join(ROOT, one)) && /\.m?js$/.test(one))
+}
+
+// Mutants: a file taken out of the list (each), the list's own file not on it, LAND_GLOBS without it.
+test('the list of what runs or judges the tests is whole: each file is there, every module one of them loads is on it, also through another, and so is the list itself; a change of any of them also runs landScriptFull', () => {
+  assert.deepEqual(RUNNER_FILES.filter(file => !existsSync(join(ROOT, file))), [])
+  assert.equal(new Set(RUNNER_FILES).size, RUNNER_FILES.length)
+  // What the brief and chat 1 name; the rest of the list is what these load.
+  const named = ['package.json', 'test/guard-files.json', 'tools/test.mjs', 'tools/openFilesReporter.mjs', 'tools/one-at-a-time.mjs', 'tools/land.ps1', 'tools/landing.mjs', 'src/landing.mjs', 'src/testEvents.mjs', 'src/compareWithMain.mjs', 'src/goliveFiles.mjs']
+  assert.deepEqual(named.filter(file => !RUNNER_FILES.includes(file)), [])
+  const seen = new Set(named)
+  for (const file of seen) if (file.endsWith('.mjs')) for (const one of loads(file)) seen.add(one)
+  assert.ok(seen.size > named.length, 'the imports are followed')
+  assert.deepEqual([...seen].sort(), [...RUNNER_FILES].sort(), 'what they load, and nothing else')
+  // A module loaded at run time and one named by a URL are followed too.
+  for (const one of ['src/guardFiles.mjs', 'tools/openFilesReporter.mjs']) assert.ok(loads('tools/test.mjs').includes(one), one)
+  assert.deepEqual(RUNNER_FILES.filter(file => !LAND_GLOBS.includes(file)), [])
+  // No test file is on it: an edited one is handled by itself.
+  assert.deepEqual(testFiles(ROOT).filter(file => RUNNER_FILES.includes(file)), [])
+})
+
+test('the words: a go-live says whose fault it is not, with each case once, at most five of them', () => {
+  assert.equal(excusedNote({ file: FILE, cases: [['name']], main: '5117c95fabc' }), "not this change's fault: test/x.test.mjs: 'name' also fails on main 5117c95f")
+  assert.equal(excusedNote({ file: FILE, cases: [A, B, A], main: '5117c95f' }), "not this change's fault: test/x.test.mjs: 'group > a', 'group > b' also fail on main 5117c95f")
+  assert.equal(excusedNote({ file: FILE, cases: [A, A], main: '5117c95f' }), "not this change's fault: test/x.test.mjs: 'group > a' also fails on main 5117c95f")
+  assert.equal(caseNames(['a', 'b', 'c', 'd', 'e'].map(one => [one])), "'a', 'b', 'c', 'd', 'e'")
+  assert.equal(caseNames(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(one => [one])), "'a', 'b', 'c', 'd', 'e' and 2 more")
+})

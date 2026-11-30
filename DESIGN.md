@@ -9505,6 +9505,27 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
   the log, whose readers would take it for part of a failure. The daily run's step and the comparison with main are to use it.
   Tests: test/testEvents.test.mjs (real runs).
+- **A test that also fails on main** (src/compareWithMain.mjs; the person, 2026-11-30: "we check the test suite only once? if its
+  green fine, if its red, only then can we compare with main right?"). land.ps1 does not ask it yet. `nextStep` is the whole decision
+  for one red file, asked after each run; nothing stored is compared:
+  1. its rerun alone passes: it passes;
+  2. it fails again alone: it runs alone on main's current code (`beforeFull`). When every case that failed in the rerun also fails
+     there, it is not this change's fault: the file counts as passed and gets a fix step once the change is live;
+  3. anything else (main passes, fails other cases only, or cannot be compared): one last try on the change. Green passes; red refuses,
+     and the refusal says which cases failed and what main's run said. The kind is `own-gate` once a run alone on the change failed
+     for its tests, `pc-fault` when each failed for the PC.
+
+  **A case** is its full name with the groups around it; the error text is not compared. One that failed twice under the same full
+  name must fail at least as often on main. Only runs that ended by themselves and named their failed cases are compared, so not one
+  that stalled, crashed or failed outside any case, and not a rerun that ran fewer tests than main's run: tests that disappear could
+  hide behind an old failure. A hang in a run on the change is `could-not-check`, or `own-gate` when the change touched every file that
+  was still open. When the time for all reruns is up, in any of the three runs, it is always `could-not-check`.
+
+  **Never compared** (`neverCompared`; then the second red refuses at once): a test file that the change adds or edits; a guard test
+  (test/guard-files.json); and nothing in the whole go-live when the change touches what runs or judges the tests (`RUNNER_FILES`,
+  src/goliveFiles.mjs) or any file under test/ or fixtures/ that is no test file, as any test may import it or read it by path. When the
+  change or the guard list cannot be read, nothing is compared. `RUNNER_FILES` holds what the go-live runs and every module that loads
+  (a test follows the imports), and its files are also in `LAND_GLOBS`. Tests: test/compareWithMain.test.mjs.
 - **What is gone:** the light check's choice (src/lightCheck.mjs, test/slow-files.json), probation, and the full run with its runner,
   schedule, board pass, reruns and kept turn (src/bigSuite.mjs, src/bigSuitePass.mjs, tools/big-suite.mjs, config
   `bigSuite`). land.ps1 no longer asks for its status. A stall's second line ("failed before the stall: ...", B1575) went too, because

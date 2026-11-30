@@ -1,0 +1,129 @@
+// A go-live is not refused for a test that also fails on main (2026-11-30). The person settled the rule: "we check the test suite only
+// once? if its green fine, if its red, only then can we compare with main right?" Brief: .claude/overview/briefs/compare-with-main.md.
+// This is the decision, all of it: land.ps1 asks it after each run and does what it says. Nothing here reads a stored result: main's run
+// is made at that moment, on the commit the branch was checked against.
+
+import { RUNNER_FILES, asRepoPath } from './goliveFiles.mjs'
+
+/** At most this many failing cases are named in a line; the log has them all. */
+const NAMED = 5
+
+/** A failing case's full name in words: the groups around it, then its own. PURE. */
+export const caseName = parts => parts.join(' > ')
+
+/** Failing cases in words: each name in quotes, at most NAMED of them, once each. PURE. */
+export function caseNames(cases) {
+  const names = [...new Set(cases.map(caseName))]
+  return `${names.slice(0, NAMED).map(name => `'${name}'`).join(', ')}${names.length > NAMED ? ` and ${names.length - NAMED} more` : ''}`
+}
+
+/**
+ * Why a test file that failed again alone is never compared with main, or null when it may be. Then today's rule stays: the second red
+ * refuses, with no run on main and no last try. `file` is its repository path. `changed` is every path the change adds, edits, moves
+ * (the old one and the new one) or removes, null when nobody can tell. `guards` is the guard tests (src/guardFiles.mjs), null when the
+ * list cannot be read. For the whole go-live:
+ * - the change touches what runs or judges the tests (RUNNER_FILES);
+ * - it touches any file under test/ or fixtures/ that is no test file: a helper or fixture, which any test may import or read by path.
+ * For the file itself: the change adds or edits it, or it is a guard test. When unsure, it is never compared. PURE.
+ */
+export function neverCompared({ file, changed, guards }) {
+  if (!Array.isArray(changed)) return 'the change could not be read'
+  if (!Array.isArray(guards)) return 'the list of guard tests could not be read'
+  const same = one => asRepoPath(one).toLowerCase()
+  const paths = changed.map(same)
+  const runner = RUNNER_FILES.find(one => paths.includes(same(one)))
+  if (runner !== undefined) return `the change touches ${runner}, which runs or judges the tests`
+  const helper = paths.find(one => /^(?:test|fixtures)\//.test(one) && !one.endsWith('.test.mjs'))
+  if (helper !== undefined) return `the change touches ${helper}, which any test may use`
+  if (paths.includes(same(file))) return 'the change adds or edits this test file'
+  return guards.map(same).includes(same(file)) ? 'it is a guard test' : null
+}
+
+/** Why a run that did not pass cannot be compared (`whose` names it), or null: it ended by itself and named the cases that failed. PURE. */
+function notComparable(one, whose) {
+  if (typeof one.error === 'string') return one.error
+  if (one.stop !== null && one.stop !== undefined) return `${whose} was stopped`
+  if (one.run?.ended !== true) return `${whose} did not end by itself`
+  if (one.run.fileFailed) return `${whose} failed outside any case (the file could not be loaded, or its process ended early)`
+  if (one.run.cases.length === 0) return `${whose} names no failing case`
+  return Number.isInteger(one.run.tests) ? null : `${whose} does not say how many tests it ran`
+}
+
+/**
+ * Whether every case that failed in the change's rerun alone also fails on main: `{ same: true }`, or `{ same: false, why }` when main
+ * passes, fails other cases only, or cannot be compared. A case is its full name, the groups around it too, never its error text. One that
+ * failed twice under the same full name must fail at least as often on main. A rerun that ran fewer tests than main's run cannot be
+ * compared (chat 1): a change that makes tests disappear could hide behind an old failure. PURE.
+ */
+export function sameFailures({ alone, main }) {
+  if (main.ok === true) return { same: false, why: 'it passes on main' }
+  const unsure = notComparable(alone, 'the rerun alone') ?? notComparable(main, "main's run")
+  if (unsure !== null) return { same: false, why: `it could not be compared with main: ${unsure}` }
+  if (alone.run.tests < main.run.tests) {
+    return { same: false, why: `it could not be compared with main: the rerun alone ran ${alone.run.tests} test(s), main's run ${main.run.tests}` }
+  }
+  // A name may hold any character, so the parts are compared as JSON, never joined.
+  const left = main.run.cases.map(one => JSON.stringify(one))
+  const onlyHere = alone.run.cases.filter((one) => {
+    const at = left.indexOf(JSON.stringify(one))
+    if (at >= 0) left.splice(at, 1)
+    return at < 0
+  })
+  return onlyHere.length === 0 ? { same: true } : { same: false, why: `main does not fail ${caseNames(onlyHere)} (it fails ${caseNames(main.run.cases)})` }
+}
+
+/**
+ * What a go-live does next for a test file that failed in its main run: `{ step, why, cases, kind }`.
+ * Each result so far is `{ ok, run, stop, ownOpen, cause, error }`: whether it passed; what its reporter wrote (src/testEvents.mjs readRun
+ * of that file); `stop` is `stall` when it hung, `time` when the time for all reruns together was up, or null; `ownOpen`, for a stall,
+ * is true when the change touched every file that was still open; `cause` is gatePassed's (src/landing.mjs): `tests` when the run's own
+ * summary counts failing tests that are not all timeouts, else `pc`; `error` says why the run could not be made at all (main's worktree).
+ * `alone` is the rerun alone, `main` the run on main's current code, `last` the last try on the change, the last two null until made;
+ * `never` is neverCompared's answer. The steps:
+ * - `pass`: the file counts as passed (the rerun alone, or the last try, was green);
+ * - `run-main`: run it alone on main's current code, then ask again;
+ * - `excused`: each case that failed (`cases`) also fails on main: not this change's fault; the file counts as passed and gets a fix step;
+ * - `last-try`: run it alone on the change one last time, then ask again (`why`: what main's run said);
+ * - `refused`: the change is refused, with `kind` (`own-gate` once a run alone on the change failed for its tests, or hung in the
+ *   change's own files only; `pc-fault` when each failed for the PC), the `cases` that failed last and `why`, which says what main's
+ *   run said, or why it was not asked;
+ * - `could-not-check`: a run on the change hung, or the time was up in any of them (then never "the change failed").
+ * PURE.
+ */
+export function nextStep({ never = null, alone, main = null, last = null }) {
+  const casesOf = one => one?.run?.cases ?? []
+  const unchecked = why => ({ step: 'could-not-check', why, cases: [], kind: 'could-not-check' })
+  const timeUp = whose => unchecked(`${whose} was stopped: the time for the reruns was up`)
+  // A run on the change that was stopped says nothing of the change, unless it hung in the change's own files only (its own hanging test).
+  // The time may be up for the files before this one, so that is never the change's fault.
+  const stopped = (one, whose) => {
+    if (one.stop === 'time') return timeUp(whose)
+    if (one.ownOpen !== true) return unchecked(`${whose} hung`)
+    return { step: 'refused', why: `${whose} hung, and the change touched every test file that was still open`, cases: [], kind: 'own-gate' }
+  }
+  const isStopped = one => one.stop === 'stall' || one.stop === 'time'
+  // `last` is null when the rerun alone decides.
+  const refused = why => ({
+    step: 'refused',
+    why,
+    cases: casesOf(last).length > 0 ? casesOf(last) : casesOf(alone),
+    kind: [alone, last].some(one => one?.cause === 'tests') ? 'own-gate' : 'pc-fault',
+  })
+  if (isStopped(alone)) return stopped(alone, 'the rerun alone')
+  if (alone.ok === true) return { step: 'pass', why: 'it passed alone', cases: [], kind: null }
+  if (never !== null) return refused(`it failed again alone, and it is not compared with main: ${never}`)
+  if (main === null) return { step: 'run-main', why: 'it failed again alone', cases: casesOf(alone), kind: null }
+  if (main.stop === 'time') return timeUp("main's run")
+  const { same, why } = sameFailures({ alone, main })
+  if (same) return { step: 'excused', why: 'each case that failed also fails on main', cases: casesOf(alone), kind: null }
+  if (last === null) return { step: 'last-try', why, cases: casesOf(alone), kind: null }
+  if (isStopped(last)) return stopped(last, 'the last try')
+  if (last.ok === true) return { step: 'pass', why: `it passed in the last try (${why})`, cases: [], kind: null }
+  return refused(`it failed again alone and in the last try; ${why}`)
+}
+
+/** A go-live's note on a file that was excused: "not this change's fault: <file>: '<case>' also fails on main <commit>". PURE. */
+export function excusedNote({ file, cases, main }) {
+  const names = new Set(cases.map(caseName))
+  return `not this change's fault: ${file}: ${caseNames(cases)} also ${names.size === 1 ? 'fails' : 'fail'} on main ${String(main).slice(0, 8)}`
+}

@@ -7,12 +7,21 @@
 import { readdirSync } from 'node:fs'
 import path from 'node:path'
 
+/**
+ * What runs or judges the tests of a go-live, with every module these load (test/compareWithMain.test.mjs follows their imports).
+ * package.json has the go-live's command (its `test` script), and test/guard-files.json says which tests are guards. A change that
+ * touches one of these excuses no test in its go-live (src/compareWithMain.mjs neverCompared: F39's broken test runner is why), and
+ * its go-live runs LAND_TEST.
+ */
+export const RUNNER_FILES = [
+  'package.json', 'test/guard-files.json', 'tools/land.ps1', 'tools/landing.mjs', 'src/landing.mjs', 'tools/test.mjs',
+  'tools/openFilesReporter.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/testEvents.mjs', 'src/compareWithMain.mjs',
+  'src/awakeClock.mjs', 'src/pcSpeed.mjs', 'src/guardFiles.mjs',
+]
 /** The one test file that not every go-live runs, and the files that could make it fail (its own always counts). */
 export const LAND_TEST = 'test/landScriptFull.test.mjs'
 export const LAND_GLOBS = [
-  'tools/land.ps1', 'tools/landing.mjs', 'src/landing.mjs', 'fixtures/land/**', 'test/landWorld.mjs', 'test/runTree.mjs', 'tools/test.mjs',
-  'tools/openFilesReporter.mjs', 'src/testEvents.mjs', 'tools/one-at-a-time.mjs', 'tools/remove-task-folder.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs',
-  'src/pcSpeed.mjs',
+  ...RUNNER_FILES, 'fixtures/land/**', 'test/landWorld.mjs', 'test/runTree.mjs', 'tools/remove-task-folder.mjs',
 ]
 /**
  * The long test files, the longest first (as of 2026-11-26): they start first, because node --test starts files in the order given, so
