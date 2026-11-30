@@ -111,7 +111,7 @@ test('T5.2 A6b (chat 1\'s review): the chat home\'s rules files that cannot be r
 })
 
 test('B446: the goal guard after a chat\'s checked runs as a loop', () => {
-  const action = part('const workAction = async (body, as, trace = null) => {', 'if (done.ok && done.result.changed !== false)')
+  const action = part('const workAction = async (body, as, trace = null, { kept = false } = {}) => {', 'if (done.ok && done.result.changed !== false)')
   // T9.1.1: no loop asks the Advisor for a result check any more: the work API makes the task.
   assert.doesNotMatch(action, /result-check|askResultCheck/)
   assert.match(action, /loops\.run\('guard', async \(\) => guardNow\(await goalOfChecked\(body\.id\)\)\)/)

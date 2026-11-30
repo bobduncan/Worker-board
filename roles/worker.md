@@ -265,7 +265,9 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
 - Long background runs of your own (mutant runs, measures) go through the queue with the `yield:` prefix
   (`node tools/one-at-a-time.mjs yield:<name> -- <command>`): such a run is stopped when a go-live needs the slot and starts over
   later, so its command must be safe to kill and rerun (mutants in a scratch copy, or put back at its start). Never an
-  ordinary label for them: an ordinary run keeps the slot while a go-live waits (P4, 2026-11-27).
+  ordinary label for them: an ordinary run keeps the slot while a go-live waits (P4, 2026-11-27). A run started from the
+  project folder names its step in the label (`yield:b<id>-mutant1`, `check-b<id>`): the stale-checkpoint rule knows your
+  queued run by its folder or its label, so without the step in either it counts you as quiet (B1593, X268).
 - Tests bite (B527): when your change touches a test file, make the mutant before you report: in a scratch copy
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that

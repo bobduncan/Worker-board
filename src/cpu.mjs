@@ -14,7 +14,7 @@
 // process needs it. Elsewhere the control says "not available here" and nothing runs.
 
 import { readFile, mkdir } from 'node:fs/promises'
-import { spawn } from 'node:child_process'
+import { runHere } from './spawnThread.mjs'
 import { constants as osConstants, cpus, setPriority } from 'node:os'
 import { dirname } from 'node:path'
 
@@ -458,34 +458,23 @@ export const MASK_SCRIPT = [
   'ConvertTo-Json -Compress @($out)',
 ].join('; ')
 
-/** Runs a PowerShell script, with `input` on its standard input; answers its output. */
-export function powershell(script, input = '', timeoutMs = 20_000) {
-  return new Promise((resolve, reject) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true })
-    // A board at Low runs at Idle and its child starts at Idle too, starved on a busy PC before the script lowers itself:
-    // the board gives the child BelowNormal at once, from outside (2026-10-27: a switch back to Full took minutes).
-    try {
-      setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL)
-    } catch {
-      // Already gone, or not allowed: the script lowers itself as before.
-    }
-    let out = ''
-    let err = ''
-    const timer = setTimeout(() => child.kill(), timeoutMs)
-    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
-    child.stderr.setEncoding('utf8').on('data', chunk => { err += chunk })
-    child.on('error', error => {
-      clearTimeout(timer)
-      reject(error)
+/**
+ * Runs a PowerShell script, with `input` on its standard input; answers its output. B1603: through the board's one child runner
+ * (src/spawnThread.mjs `runChild`, windowsHide): `run` the children's thread's `run` (sync: its start never holds the board's loop), or by
+ * default `runHere`, in this process, as before. A board at Low runs at Idle and its child starts at Idle too, starved on a busy PC
+ * before the script lowers itself: the child gets BelowNormal at once, from outside (2026-10-27: a switch back to Full took minutes).
+ */
+export function powershell(script, input = '', timeoutMs = 20_000, run = runHere) {
+  // Lens 2: null (no thread given, `windowsProcesses.list()`) is the default runner too, never a call of null.
+  return (typeof run === 'function' ? run : runHere)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { input, timeoutMs, maxBuffer: POWERSHELL_MAX_BUFFER, priority: osConstants.priority.PRIORITY_BELOW_NORMAL })
+    .then(done => {
+      if (done.error === null && done.code === 0) return done.stdout
+      if (done.error === 'timeout') throw new Error(`PowerShell did not answer in ${Math.round(timeoutMs / 1000)} s`)
+      throw new Error(done.error ?? (done.stderr.trim().split('\n')[0] || `PowerShell ended with ${done.code}`))
     })
-    child.on('close', code => {
-      clearTimeout(timer)
-      if (code === 0) resolve(out)
-      else reject(new Error(err.trim().split('\n')[0] || `PowerShell ended with ${code}`))
-    })
-    child.stdin.end(input)
-  })
 }
+/** B1603: a PowerShell answer is never cut (before the one runner it had no limit); a listing of every process is a few MB at most. */
+const POWERSHELL_MAX_BUFFER = 256 * 1024 * 1024
 
 /** A listing's JSON as processes; one process comes back as an object, not a list. */
 export function parseListing(text) {
@@ -515,7 +504,8 @@ export function parseMasks(text) {
 
 /** The one function that talks to Windows; tests give their own. */
 export const windowsProcesses = {
-  list: async () => parseListing(await powershell(LIST_SCRIPT)),
+  /** B1603: `run`, the children's thread (src/spawnThread.mjs), for a listing that must not hold the loop (the Supervisor's sync). */
+  list: async (run = runHere) => parseListing(await powershell(LIST_SCRIPT, '', 20_000, run)),
   masks: async pids => parseMasks(await powershell(MASK_SCRIPT, JSON.stringify(pids))),
   set: async changes => {
     const out = await powershell(SET_SCRIPT, JSON.stringify(changes.map(({ pid, priority, affinity, eco }) => ({ pid, priority, affinity, eco: eco === true }))))

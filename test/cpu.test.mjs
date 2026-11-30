@@ -198,9 +198,12 @@ test('B735: the listing script asks for the command lines of the chats, node, co
 
 test('B735: the PowerShell helper gets BelowNormal from the board at once, so a board at Idle is never starved by its own helper', () => {
   // The first real switch back to Full took minutes: the helper inherited Idle and a busy PC never ran it.
+  // B1603: PowerShell starts through the board's one child runner, which sets the asked priority right after the start.
   const source = readFileSyncForTest(join(HERE, '..', 'src', 'cpu.mjs'), 'utf8')
-  const spawnAt = source.indexOf("spawn('powershell.exe'")
-  const lowerAt = source.indexOf('setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL)')
+  assert.match(source, /runHere\)\('powershell\.exe', \[[^\]]*\], \{ input, timeoutMs, maxBuffer: POWERSHELL_MAX_BUFFER, priority: osConstants\.priority\.PRIORITY_BELOW_NORMAL \}\)/)
+  const runner = readFileSyncForTest(join(HERE, '..', 'src', 'spawnThread.mjs'), 'utf8')
+  const spawnAt = runner.indexOf('child = tools.spawn(job.file, job.args')
+  const lowerAt = runner.indexOf('tools.setPriority(child.pid, job.priority)')
   assert.ok(spawnAt > 0 && lowerAt > spawnAt)
 })
 
