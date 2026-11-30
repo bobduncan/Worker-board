@@ -48,6 +48,10 @@ export const LOOP_WORDS = {
   'bridge-note': 'telling the chats where the board is',
   // T5.2 A6b (chat 1's review of B467): the chat home's rules files, read for the note on top; shown until a read goes well again.
   'home-files': 'reading the chat home\'s rules files',
+  // P3 (chat 3's merge, 2026-11-30, B467): the go-live line's runner reads the pause file and a step's own file each round; a read that
+  // fails is logged here, a missing file counts as none.
+  'golive-pause': 'reading the pause file for the go-live line',
+  'golive-step': 'reading a go-live step\'s own file',
   // F74: the put-down's push check, asked of git before a `step` or `block` call enters the store's queue (server.mjs `pushedAheadOf`).
   'put-down-push': 'asking git whether a put-down step\'s commit is on the remote',
   // B640: the newest limit readings of the chats, kept with the project.

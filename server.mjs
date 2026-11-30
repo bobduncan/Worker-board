@@ -3007,7 +3007,8 @@ async function main(args) {
     const lockFile = join(HERE, 'data', 'landing.lock')
     const runner = goliveRunner({
       dataDir: join(HERE, 'data'), boardDir: HERE, now: clock,
-      paused: async () => isHolding(parsePause(await readFile(join(workDir, PAUSE_FILE), 'utf8').catch(() => null))),
+      paused: async () => isHolding(parsePause(await readFile(join(workDir, PAUSE_FILE), 'utf8')
+        .catch(absentAs(null)).catch(error => { loops.failed('golive-pause', error); return null }))),
       level: () => modeLevel({ modeFile: modeFileOf(), fallback: () => cpu?.view().level ?? 'full' }),
       lockBusy: () => {
         const holder = lockHolder(lockFile, clock())
@@ -3016,7 +3017,7 @@ async function main(args) {
       },
       // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
       stepState: async id => {
-        const file = await readItemFile(workDir, id).catch(() => null)
+        const file = await readItemFile(workDir, id).catch(absentAs(null)).catch(error => { loops.failed('golive-step', error); return null })
         return file?.item?.head?.get('State') ?? null
       },
       apply: async body => {
