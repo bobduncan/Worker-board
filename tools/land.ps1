@@ -1326,14 +1326,14 @@ function Invoke-Gate {
       $aloneCount = 0
       $lastCount = 0
       $excused = @()
-      $stoppedAs = @{ alone = "the rerun alone of {0} was stopped on $(Short $script:headFull)"; main = "the run of {0} on main $(Short $script:beforeFull) was stopped"; last = "the last try of {0} was stopped on $(Short $script:headFull)" }
       foreach ($file in $files) {
         $aloneCount += 1
         $found = Get-FileStep $file $temp $aloneCount
         $next = $found.next
         # One check: a run that was stopped ends them at once, as rerun-step says (a stall on main only means that it cannot be compared).
         $stoppedRun = Get-Said $next.json 'stopped'
-        if ($null -ne $stoppedRun) { Deny-Stopped ($stoppedAs[$stoppedRun] -f $file) 'rerun' $found.runs[$stoppedRun].checked $found.runs[$stoppedRun].events $file }
+        $stoppedAs = @{ alone = "the rerun alone of $file was stopped on $(Short $script:headFull)"; main = "the run of $file on main $(Short $script:beforeFull) was stopped"; last = "the last try of $file was stopped on $(Short $script:headFull)" }
+        if ($null -ne $stoppedRun) { Deny-Stopped $stoppedAs[$stoppedRun] 'rerun' $found.runs[$stoppedRun].checked $found.runs[$stoppedRun].events $file }
         $aloneAt = $found.runs['alone'].at
         # P3: the refusal comes after the reruns: own-gate at the first file refused for its tests, else pc-fault after the last.
         if ($found.step -eq 'excused') { $excused += $file; Say "note: $($next.json.note)" }
