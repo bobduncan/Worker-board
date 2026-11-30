@@ -5130,7 +5130,10 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   apart, find no call open and no subagent, and could read the rows). It never ends by the clock alone: a question open for
   longer keeps it, 6 hours from the load at most, so the turn's next call still says busy and its end, with its "For you"
   block, is told. A stray call with no turn running reads busy for about 8 minutes: 5 with nothing more heard and no call
-  open, then two quiet looks.
+  open, then two quiet looks. **No clear goes out while a turn is doubted** (`turnWhy`), and no compaction at rest: the /clear
+  would run right after that turn, and its conversation would be lost. A hand-over's clear is refused as "a turn may still
+  run: the mod was loaded anew" and stays owed, and its line goes without it ("The lazy clear"). So a chat handed a step in
+  the first 10 minutes after a load gets it without its clear.
 - **Nothing taken over stays for ever:** a task leaves at its end's note (also one that came between the copies, read from the
   conversation once), its Monitor's deadline, or 6 hours after the first load. A turn or question with no call that began or
   ended for 15 minutes is looked at every 3 minutes (`takenQuiet`) and given up after two looks in a row that find no call open
@@ -5314,8 +5317,9 @@ a clear alone, a clear that holds the worker and "the line is never typed before
   "a lone clear from before 0.31.0, never answered" (`CLEAR_ONLY_TAKEN_WHY`; `store.mjs closeTaken`).
 - **A clear that does not run never holds** (D3, D4). The order stays restart, clear, set, line. When the clear does not
   run (refused by a guard of `clearAfter`/`clearEnvelope`: a question the board was not handed, a subagent, a message to another
-  chat, background work, a prompt that came in, the log refused, a card that could not be read or written, a clear already
-  on its way; refused or dropped by the /clear hook; not run in time) the mod tells the stage
+  chat, background work, a prompt that came in, a turn that may still run after a load of the mod (0.38.1), the log refused, a
+  card that could not be read or written, a clear already on its way; refused or dropped by the /clear hook; not run in time)
+  the mod tells the stage
   `clear-refused` with the why and types the line **anyway**, into the old conversation (no start's words go with it: it
   is not a fresh one), then settles `{ cleared: false, clearWhy, typed: true }`. `isClearOwedOnly` (`handover.mjs`): the
   clear did not run, the set did not fail, no restart, and the line was typed (or none was owed: the hand-out waived it,

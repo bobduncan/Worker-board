@@ -35,6 +35,8 @@ type World = Left & {
   typed: string[]
   /** What went out, in order: each work action, each /clear, each prompt typed in. */
   order: string[]
+  /** What the board was told of a hand-over or a word of its. */
+  told: Record<string, unknown>[]
   waiting: { id: string; text: string }[]
   handover: unknown
   agents: string[]
@@ -108,7 +110,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     },
   }
   const w: World = {
-    ...copyOf(from), id: 'units', reports: [], worked: [], answers: {}, typed: [], order: [], waiting: [], handover: null,
+    ...copyOf(from), id: 'units', reports: [], worked: [], answers: {}, typed: [], order: [], told: [], waiting: [], handover: null,
     agents: [], agentsHold: null, sleepHold: null, rows: null, stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], ...over,
   }
   on('session.root', () => ({ value: ROOT }))
@@ -128,6 +130,10 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     return { value: w.agents.map(id => ({ id, description: '', type: 'general-purpose', status: 'running' })) } as never
   })
   on('ui.toast', () => ({ value: undefined }))
+  on('session.compact', () => {
+    w.order.push('/compact')
+    return { messages: [{ role: 'user' as const, text: 'A summary.', toolUses: [] }], tokensBefore: 1000, tokensAfter: 10 }
+  })
   on('command.run', { command: 'clear' }, () => {
     w.order.push('/clear')
     w.onClear?.()
@@ -199,6 +205,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
       }
       return ok(w.answers[action] ?? { text: '' })
     }
+    if (e.url.endsWith('/api/bridge/typed')) w.told.push(body)
     if (e.url.endsWith('/api/bridge/typed')) w.order.push(`told ${JSON.stringify({ typed: body.typed, why: (body.outcome as { why?: unknown } | undefined)?.why })}`)
     return ok({})
   })
@@ -825,6 +832,63 @@ describe('0.38.1: a load while a turn is starting (the review: the record said b
     await clock.run(2 * MIN)
     expect(last(w)).toBe('idle')
   }, { between: damaged(record => ({ ...record, report: { state: 'busy', since: 1_000_000, background: false } })) })
+})
+
+describe('0.38.1: no clear and no compaction goes out while a turn is doubted (it would run right after that turn)', () => {
+  const WHY = 'a turn may still run: the mod was loaded anew'
+  const ENVELOPE = { id: 'a1b2c3d4', kind: 'task', step: 'B13', clear: { step: 'B12', reportedAt: 1 }, restart: false, set: null, line: 'work: B13 is yours; run work next' }
+  const asking = (result?: unknown): unknown[] => [{ role: 'user', text: 'go' }, { role: 'assistant', text: '', toolUses: [{ tool: 'AskUserQuestion', input: {}, ...(result === undefined ? {} : { result }) }] }]
+  const cleared = (w: World): string[] => w.order.filter(one => ['save-log', '/clear', '/compact'].includes(one))
+  const inTurn: Play = async $ => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+  }
+  /** A load that took no turn over, 25 minutes ago, with a question still open in it. */
+  const asked = async ($: Engine, { w, clock }: At): Promise<void> => {
+    w.rows = asking()
+    await started($)
+    await clock.run(25 * MIN)
+    expect({ said: last(w), isDoubted: recordOf(w).isTurnDoubted }).toEqual({ said: 'idle', isDoubted: true })
+  }
+  /** The list of chats as that copy finds it. */
+  const listed = (more: string) => (from: Left): Left => older({ ...from, files: { ...from.files, [`${CHATS}/list.json`]: `{ "prefix": "Game - ", "main": "Main", ${more} }\n` } })
+
+  copies('a hand-over: its clear is refused with that reason and stays owed, its line goes without; once the doubt has ended the next one\'s clear runs', inTurn, async ($, at) => {
+    const { w, clock } = at
+    await asked($, at)
+    w.handover = ENVELOPE
+    await pass(clock, 5_000)
+    w.handover = null
+    expect(cleared(w)).toEqual([])
+    expect(w.typed).toEqual([ENVELOPE.line])
+    // What the board gets back: at once that it was refused and why, then the outcome, with which it names the clear again later.
+    const told = w.told.filter(one => one.handover === ENVELOPE.id)
+    expect((told[0]?.stages as { stage?: string; why?: string }[]).map(one => [one.stage, one.why])).toEqual([['clear-refused', WHY]])
+    expect(told.flatMap(one => (one.outcome === undefined ? [] : [one.outcome]))).toMatchObject([{ cleared: false, clearWhy: WHY, typed: true, background: false }])
+    expect(JSON.parse(w.files[`${CHATS}/units.json`] ?? '{}')).toMatchObject({ clearNote: { why: WHY } })
+    // The question is answered, and nothing more comes: the doubt ends.
+    w.rows = asking({})
+    await clock.run(8 * MIN)
+    expect(recordOf(w).isTurnDoubted).toBe(false)
+    w.handover = { ...ENVELOPE, id: 'b2c3d4e5' }
+    await pass(clock, 5_000)
+    expect(cleared(w)).toEqual(['save-log', '/clear'])
+  }, { between: older, after: { answers: { 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\\x.txt' } } } })
+
+  copies('the supervisor\'s chat: no /clear while it is doubted; its turn\'s end ends the doubt, and it is cleared as before', inTurn, async ($, at) => {
+    await asked($, at)
+    expect(cleared(at.w)).toEqual([])
+    await $.turn.complete({ ...ENDED, durationMs: 26 * MIN, turnId: 't1' })
+    await rest()
+    expect(cleared(at.w)).toEqual(['/clear'])
+  }, { between: listed('"supervisor": "Units"'), after: { answers: { 'turn-ended': { role: 'supervisor', text: '' } } } })
+
+  copies('a chat compacted at rest: no /compact while it is doubted; its turn\'s end ends the doubt, and it is compacted as before', inTurn, async ($, at) => {
+    await asked($, at)
+    expect(cleared(at.w)).toEqual([])
+    await $.turn.complete({ ...ENDED, durationMs: 26 * MIN, turnId: 't1' })
+    await rest()
+    expect(cleared(at.w)).toEqual(['/compact'])
+  }, { between: listed('"compactAbove": 500'), after: { answers: { 'turn-ended': { role: 'advisor', text: '' } } } })
 })
 
 describe('0.38.1: not sure what the copy before left: it may run, for ten minutes and no more', () => {

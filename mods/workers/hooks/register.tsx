@@ -1844,6 +1844,15 @@ async function busyWhy($: EngineInterface): Promise<string | null> {
 }
 
 /**
+ * Why the chat's own turn lets no clear out: one runs, or (0.38.1) one may, after a load (`isTurnDoubted`: a question may be open
+ * in it); null for neither. The /clear would run right after that turn, and its conversation would be lost. A doubted turn is no
+ * refusal that a turn's end settles (board.ts TURN_OR_PROMPT_WHYS; none may come): a hand-over's line goes without its clear.
+ */
+function turnWhy(): string | null {
+  return isInTurn ? 'a turn is running' : isTurnDoubted ? 'a turn may still run: the mod was loaded anew' : null
+}
+
+/**
  * Clear after each step: what becomes of the chat when a turn of it has ended. A worker that reported its step in it is
  * cleared ("afterStep": "clear" in the list of chats) or compacted (the default); the main chat and the partners are
  * never cleared (nor the Product owner), and are compacted at rest above the list's threshold, once per turn. The supervisor's chat (the
@@ -1890,8 +1899,8 @@ async function restCompact($: EngineInterface, list: ChatList | null, role: Boar
   restTurn = turnNumber
   // The list may switch it off ("compactAtRest": false); one /compact on its way is enough.
   if (list?.compactAtRest === false || compactQueued) return
-  // At rest: nothing of it runs on.
-  if ((await busyWhy($)) !== null) return
+  // At rest: nothing of it runs on, and (0.38.1) no turn may still run after a load.
+  if (isTurnDoubted || (await busyWhy($)) !== null) return
   return compactAfter($, { moreFollows: false }, role)
 }
 
@@ -1966,8 +1975,8 @@ async function clearAfter($: EngineInterface, c: { list: ChatList; chat: ChatFil
   // past nine or too long for the call, leaves some unfiled).
   const isUnfiled = unfiledAsk(c.answer, c.ended) || isForYouCut(c.answer)
   // A message to another chat in this turn (a question to the main chat): its answer would come into a cleared conversation.
-  const running = isInTurn || c.asked ? null : await busyWhy($)
-  const busy = isInTurn ? 'a turn is running' : c.asked ? 'it sent another chat a message in this turn and waits for its answer' : running
+  const running = turnWhy() !== null || c.asked ? null : await busyWhy($)
+  const busy = turnWhy() ?? (c.asked ? 'it sent another chat a message in this turn and waits for its answer' : running)
   // B763: the pause as it stands now, read anew: the kept reading may be the last turn's end's, inside a pause that has
   // ended since, or a late turn's end's, from before a pause that began while the decision waited. A board that does not
   // answer leaves the last reading (`pauseNow`, B786).
@@ -2495,7 +2504,7 @@ async function clearSupervisor($: EngineInterface, chat: ChatFile | null): Promi
     }
   }
   if (chat === null) return
-  const busy = isInTurn ? 'a turn is running' : await busyWhy($)
+  const busy = turnWhy() ?? await busyWhy($)
   if (busy !== null) return note(busy)
   const from = await $.session.id()
   const now = await $.clock.now()
@@ -2824,7 +2833,7 @@ async function backgroundNow($: EngineInterface): Promise<boolean> {
  * Where no turn was taken over, one may still run that no copy heard start: it is doubted (`doubtTurn`) until a turn of the chat's
  * own starts or ends, a /clear, or UNSURE_MS with no call of the model's and nothing open by then (`endDoubt`). A call says busy;
  * with nothing more heard, and no call open, that is given up after BACK_QUIET_MS and two quiet looks (about 8 minutes), so a
- * stray call never reads as busy for long.
+ * stray call never reads as busy for long. While it is doubted no clear and no compaction goes out (`turnWhy`, `restCompact`).
  * Nothing taken over stays for ever: a task leaves at its end's note, its deadline or after TAKEN_MOST_MS; a turn or a question
  * whose end no copy heard is given up by `takenQuiet`. These times do not count while the PC sleeps (`stayAwake`).
  */
