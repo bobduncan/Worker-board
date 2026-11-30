@@ -9987,9 +9987,9 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   it may use; NODE_OPTIONS cannot set it). Outside the queue it is up to 23. That is why it is measured before the number goes up.
 - **A run whose fence fails** runs unfenced as before. Of 379 runs with a recorded fence 10 had none, all for a missing or old mode file, and
   that is one slot, so there is no second run then (also while another still runs: tested).
-- **The measurement:** the lag recorder's `person` and `runs`, and `.claude/overview/tools/slots-compare.mjs` (read-only, no verdict) with
+- **The measurement:** the lag recorder's `person` and `runs`, and `tools/slots-compare.mjs` (chat 3; read-only, no verdict) with
   the overlap of each run. Back to 1 at once when the person notices lag, or lag, first failures or run times get clearly worse.
 - The run log's `slots` are those when the run took its slot.
 
 Tests: test/testSlots.test.mjs (setting, writer, panel, CPU line), test/testSlotsQueue.test.mjs (real runs, the real old copy 6e18ab56, hung
-and paused processes), test/aheadOfMixes.test.mjs (any mix), test/testRun.test.mjs (files at once).
+and paused processes), test/aheadOfMixes.test.mjs (any mix), test/testRun.test.mjs (files at once), test/slotsCompare.test.mjs (the measurement).
