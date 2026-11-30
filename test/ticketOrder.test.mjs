@@ -581,6 +581,11 @@ test('a failed move from the queue to the room: the run keeps its queue ticket, 
   mkdirSync(inRoom)
   const gate = s.newGate()
   await staysWaiting(s.run, 'the slot is held, and a gate waits', 1)
+  // A ticket that is not written for 5 minutes counts as gone: while the move fails, the run goes on writing this one.
+  const beatOf = () => { try { return JSON.parse(readFileSync(join(`${s.lock}.queue`, name), 'utf8')).beat } catch { return null } }
+  let seen = null
+  await until(() => (seen = beatOf()) !== null, 'its queue ticket read')
+  await until(() => ![null, seen].includes(beatOf()), 'a later beat of its queue ticket')
   assert.equal(JSON.parse(readFileSync(join(`${s.lock}.queue`, name), 'utf8')).label, 'yield:s', 'its queue ticket is still there')
   rmdirSync(inRoom)
   await until(() => s.both() === '0,1', 'S in the room alone')

@@ -184,10 +184,12 @@ test('point 3: the live lane reads "Working · background task since 13:50, no n
   // A turn that ended AFTER the last request ended has its pictures: its own background work (a test gate) is no wait for news (the review's finding 3).
   assert.equal(backgroundNoNewsOf({ lane: { ...lane, report: { since: at(13, 51) } }, steps: [B1125()], assets: LIVE(), runningMs: () => NO_NEWS_ATTENTION_MS }), null)
   assert.notEqual(backgroundNoNewsOf({ lane: { ...lane, report: { since: at(13, 50) } }, steps: [B1125()], assets: LIVE(), runningMs: () => NO_NEWS_ATTENTION_MS }), null)
-  // The pause's safe point: a chat whose lane works for its pictures while real background work still runs (its report says so) runs a turn.
+  // The pause's safe point: a chat whose lane works for its pictures while real background work still runs (its report says so, not
+  // which) holds Safe, as it may be a helper (B1612: named as background work, no longer as working).
   const pausing = { state: 'pausing', since: at(14, 0) }
   const lanes = bg => [{ name: 'Worker 1', state: 'working', heldBy: 'asset', between: 'Its turn has ended; Codex draws its pictures (A245).', report: { state: 'idle', since: CUT_AT, background: bg }, isAsking: false }]
-  assert.deepEqual(pauseFacts({ pause: pausing, items: new Map(), lanes: lanes(true), prefix: PREFIX }).chats.map(one => one.state), ['working'])
+  assert.deepEqual(pauseFacts({ pause: pausing, items: new Map(), lanes: lanes(true), prefix: PREFIX }).chats.map(one => one.state), ['background'])
+  assert.equal(pauseFacts({ pause: pausing, items: new Map(), lanes: lanes(true), prefix: PREFIX }).isSafe, false)
   assert.deepEqual(pauseFacts({ pause: pausing, items: new Map(), lanes: lanes(false), prefix: PREFIX }).chats.map(one => one.state), ['still'])
   // The asset work comes before the background hold, awake and asleep: a sleeper waiting for its pictures reads Working for Codex.
   const entry = { state: 'ended', since: CUT_AT, at: CUT_AT, background: true }

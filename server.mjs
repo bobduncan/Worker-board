@@ -135,7 +135,7 @@ import { wakeIdsOf } from './src/ownChat.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
-import { landingRestarts, lockHolder, STALE_LOCK_MS } from './src/landing.mjs'
+import { goLiveNow, landingRestarts, lockHolder, STALE_LOCK_MS } from './src/landing.mjs'
 import { basesNow, faultsNow, patientReportCheck } from './src/work/check.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
@@ -464,7 +464,8 @@ export function createBoard({
       }
       // B1139: the work call's trace begins when the board's handler takes it, and ends when its answer is out (or cut off).
       const trace = pathname === '/api/bridge/work' ? traceCall(typeof req.headers['x-work-request'] === 'string' ? req.headers['x-work-request'] : null) : null
-      if (trace !== null) res.once('close', () => trace.end())
+      // B1631: closed before its answer was out (the mod gave up): the line says so, and names the part it was in.
+      if (trace !== null) res.once('close', () => trace.end({ isCut: !res.writableFinished }))
       // B404: a board that restarts takes no more work; the chat is told to try again in a moment.
       if (isClosing()) {
         req.resume()
@@ -953,7 +954,7 @@ async function main(args) {
   const tracer = traceFile === null ? null : callTracer({
     onSlow: () => void pcBusy.look(),
     now: clock, statProbe: () => stat(join(HERE, 'data')), cpus: osCpus, boardCpu: () => process.cpuUsage(),
-    jobsDuring: (from, to) => stalls.jobsDuring(from, to),
+    jobsDuring: (from, to) => stalls.jobsDuring(from, to), rebuildsNow: () => rebuilds,
     append: text => appendFile(traceFile, text), read: () => readFile(traceFile, 'utf8'), rewrite: text => writeUnflushed(traceFile, text),
   })
   if (!isDemo && historyFrom === undefined) {
@@ -2187,7 +2188,8 @@ async function main(args) {
   // moves), never `assets` beside the store by itself.
   const assetsRead = workDir === null ? null : assetReader(resolve(HERE, assetsOf(config)))
   // B467: a folder of requests that cannot be read is shown as a failed loop, and the state goes on without the requests.
-  const withAssets = async sources => ({ ...sources, assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow() })
+  // B1612: and the go-live that runs now (its lock), which holds the pause's Safe.
+  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow() })
   let readLines = raw => raw.historyLines ?? store.lines()
   // B155: when the board first saw each step ticked, kept in its data folder from now on; null before its first look.
   const FINISHED_FILE = join(HERE, 'data', 'finished.json')
@@ -4413,6 +4415,8 @@ async function main(args) {
       } finally {
         stall.done()
         hearing?.answered(request, clock())
+        // B1631: from its begin to its handler's end, never to its close: its answer may start a read after it, which is not the call's.
+        // A call cut off before this gets the tracer's count instead (callTrace.mjs `rebuildsNow`: from its arrival to its cut).
         trace?.set({ rebuilds: rebuilds - rebuildsAt })
       }
     }),
@@ -5180,7 +5184,7 @@ async function main(args) {
         for (const resume of resumes) await store.say({ id: randomBytes(8).toString('hex'), at: now, ...resume, state: 'waiting' })
         if (resumes.length > 0) readState.reset()
         // B739 (X91): a worker that reported its step and ended its turn with background work still running is told once.
-        const running = reportedBackgroundDue(state, sentNow())
+        const running = reportedBackgroundDue(state, sentNow(), now)
         for (const words of running) await store.say({ id: randomBytes(8).toString('hex'), at: now, ...words, state: 'waiting' })
         if (running.length > 0) readState.reset()
         // B742 (X95, X96): the week reached the person's stop line: each working worker is told once to bring its work to a safe point.

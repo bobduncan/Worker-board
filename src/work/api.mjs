@@ -20,7 +20,7 @@ import { GIVE_GUARD, flowHandsOut, mayMove } from './flow.mjs'
 import { isPlacedBefore } from './handOut.mjs'
 import { handedBackOf } from '../clearOwed.mjs'
 import { blockersOpen, CLEARED, overlapsIn, touchesOf, waitIds, waitWords } from './guards.mjs'
-import { ASK_KINDS, HEAD_KEYS, askFiledMs, fixFirst, isFix, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
+import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, askFiledMs, fixFirst, isFix, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
 import { isAlike, joinTarget, stepOfAsk } from './askPlace.mjs'
 import { askStepOf } from './askStep.mjs'
 import { forYouAsks } from '../forYouGrammar.mjs'
@@ -5341,7 +5341,7 @@ async function incident(body, w) {
   // names its own key and the rule that could catch it next time, which the lead turns into a code rule.
   const key = line(body.key, 200)
   if (key === '') return refuse(400, isSweep ? 'Give the finding a "key" of your own (the same key counts the same incident; search the rule list first).' : 'Give the finding\'s "key": the same key counts the same incident.')
-  const evidence = line(body.evidence)
+  const evidence = line(body.evidence, INCIDENT_EVIDENCE_CHARS)
   const source = isSweep ? 'sweep' : line(body.source ?? body.rule, 60) || 'sweep'
   const wanted = isSweep ? line(body.rule) : ''
   if (isSweep && wanted === '') return refuse(400, 'Say in "rule" the rule that could catch it next time (roles/supervisor.md).')

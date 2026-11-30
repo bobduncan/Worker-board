@@ -252,7 +252,7 @@ and the briefings for the main chat and the workers.
 - Before you quit the app: "Pause all" on the board (each chat writes its checkpoint and stops; the board says when
   it is safe), and "Resume all" after it is open again (open the main chat when the board says so).
 - **Shut down** (2026-11-21), to close the app and the board for good: "Shut down" in the board's header pauses every chat
-  first (as Pause all), then stops the board once each chat ended its turn (5 minutes at the latest; "Shut down now" does
+  first (as Pause all), then stops the board once each chat ended its turn and its background work (5 minutes at the latest; "Shut down now" does
   not wait). The board stays down: while its stop sign is there, no chat's Workers mod, chat-open hook or watcher starts it
   again. `npm run stop` (or `node start-board.mjs --stop`, /stop-app) stops it at once, and holds the same way. Start it
   again with the board's desktop icon or `npm run resume` (`node start-board.mjs --resume`); the chats are still paused
