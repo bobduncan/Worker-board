@@ -57,6 +57,8 @@ export async function rawOf(facts, readWork) {
     ...fresh,
     assets: Array.isArray(facts.assets) ? facts.assets : [],
     assetSeconds: facts.assetSeconds ?? null,
+    // B1612: the go-live that runs now (src/landing.mjs `goLiveNow`), or null.
+    goLive: facts.goLive ?? null,
     // 2026-11-09: the plan's time as the partner's answer: the board's own write of a decision is not one (src/planWrite.mjs `partnerPageAt`).
     productPlanAt: await partnerPageAt(fresh.productPlanAt ?? null, facts.planWrites ?? null, productPlanFile(config)),
   }

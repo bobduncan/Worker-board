@@ -47,7 +47,7 @@ export function latestTurnStart(lane) {
  * or the last turn ran on (idle), and `turn`, that turn's own start (an ask that opens and closes mid-turn leaves it as it
  * is, which `since` does not). Each is kept only when given: `word` a string, or null for a turn that was no word's (a typed
  * line, a hand's message, /clear); a report with no `word` at all is from a mod that does not say (the older rule applies,
- * waitLine.mjs). `turn` a finite time not after `now`.
+ * waitLine.mjs). `turn` a finite time not after `now`. B1612: `agents` beside background work (`agentsOf`).
  */
 export function parseReport(value, now) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
@@ -55,8 +55,15 @@ export function parseReport(value, now) {
   const since = Number.isFinite(value.since) && value.since <= now ? value.since : now
   const seq = Number.isSafeInteger(value.seq) && value.seq >= 0 ? value.seq : null
   const run = Number.isFinite(value.run) || (typeof value.run === 'string' && value.run.length <= 64) ? value.run : null
-  return { state: value.state, since, background: value.background === true, run, seq, ...wordOf(value, now) }
+  return { state: value.state, since, background: value.background === true, run, seq, ...agentsOf(value), ...wordOf(value, now) }
 }
+
+/**
+ * B1612: whether a helper (a subagent) is among a report's background work, as `{ agents }`; `{}` when the mod does not say
+ * (an older one, or one whose app did not answer) or there is none: then the board does not know, and Pause all takes it as
+ * one that may be (work/pause.mjs `backgroundKindOf`).
+ */
+export const agentsOf = report => (report.background === true && typeof report.agents === 'boolean' ? { agents: report.agents } : {})
 
 /** The report's `word` and `turn` as kept: only what the mod gave, in a shape `savedEntry` accepts again. */
 function wordOf(value, now) {

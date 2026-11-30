@@ -10,10 +10,14 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 import { answer, line, step, typed } from '../fixtures/lines.mjs'
+import { noteReport } from '../src/bridge.mjs'
 import { parseConfig } from '../src/config.mjs'
+import { savedEntry } from '../src/reportsKept.mjs'
+import { rawOf } from '../src/stateBuild.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { storeFromText } from '../src/work/read.mjs'
 import { memoryStore } from '../src/store.mjs'
+import { isShutdownDue } from '../src/shutdown.mjs'
 import { isHolding } from '../src/work/pause.mjs'
 import { buildState } from './withStore.mjs'
 
@@ -48,7 +52,7 @@ const NAMES = ['Main', 'Board', 'Support']
 const ALL_RUN = { shown: { Main: NOW - 5_000, Board: NOW - 5_000, Support: NOW - 5_000 }, other: {} }
 const BOARD = { startedAt: NOW - 60 * MIN, offSince: null }
 
-function build({ pause = null, steps = [held('B269', 'Board'), held('B280', 'Support')], tails = {}, outbox = [], seen = ALL_RUN, board = BOARD, restartNote = null, reports = null } = {}) {
+function build({ pause = null, steps = [held('B269', 'Board'), held('B280', 'Support')], tails = {}, outbox = [], seen = ALL_RUN, board = BOARD, restartNote = null, reports = null, goLive = null, hearing = null, mods = {} } = {}) {
   const work = storeFromText('## Board\n', { now: NOW - 120 * MIN })
   for (const item of steps) work.items.set(item.head.get('Id'), item)
   work.pause = pause
@@ -56,12 +60,12 @@ function build({ pause = null, steps = [held('B269', 'Board'), held('B280', 'Sup
   const raw = {
     listText: '{"prefix":"Game - ","main":"Main"}',
     appChatTexts: NAMES.map(app),
-    tails: Object.fromEntries(NAMES.map(name => [`cli-${name}`, { text: turns[name].lines.join('\n'), isCut: false, modifiedAt: turns[name].at }])),
+    tails: Object.fromEntries(NAMES.map(name => [`cli-${name}`, { text: turns[name].lines.join('\n'), isCut: false, modifiedAt: turns[name].at, ...(mods[name] === undefined ? {} : { mods: mods[name] }) }])),
     planLineTexts: {},
     work, adviceText: null, folders: null, askTexts: [], pictureLists: {},
-    appStartedAt: NOW - 3 * 60 * MIN, restartNote,
+    appStartedAt: NOW - 3 * 60 * MIN, restartNote, goLive,
   }
-  return buildState(raw, { lines: [], outbox, runs: [], now: NOW, config, seen, board, reports })
+  return buildState(raw, { lines: [], outbox, runs: [], now: NOW, config, seen, board, reports, hearing })
 }
 const MAIN = { name: 'Main', title: 'Game - Main', session: 'local_Main', isRunning: true, hasActed: false }
 
@@ -191,13 +195,101 @@ test('review 2: the page names a held step whose chat is not on the board, by it
   assert.deepEqual(ring.notes, ['Paused since 21:01.', 'B2 (Game - Ghost, not on the board) has no checkpoint; it resumes from its branch and History.'])
 })
 
-test('review 2 and 3: the state names an off-board holder, and background work as working', () => {
+test('review 2 and 3: the state names an off-board holder, and background work the board cannot tell apart (B1612: never as working)', () => {
   const ghost = build({ pause: { state: 'pausing', since: PAUSED, by: 'person' }, steps: [held('B9', 'Ghost')] })
   assert.deepEqual([ghost.pause.offBoard, ghost.pause.isSafe], [[{ chat: 'Ghost', id: 'B9', title: 'Game - Ghost' }], true])
   const background = { lines: [typed(NOW - 30 * MIN, 'Go on.'), assistantRun(NOW - 25 * MIN), answer(NOW - 20 * MIN, 'Started the server.')], at: NOW - 20 * MIN }
   const state = build({ pause: { state: 'pausing', since: PAUSED, by: 'person' }, steps: [], tails: { Board: background } })
   assert.equal(state.chats.find(chat => chat.name === 'Board').heldBy, 'background')
-  assert.deepEqual(state.pause.working, ['Board'])
+  assert.deepEqual([state.pause.working, state.pause.isSafe], [[], false])
+  assert.deepEqual(state.pause.chats.find(chat => chat.name === 'Board'), { name: 'Board', state: 'background', background: 'unknown' })
+})
+
+// B1612: the whole way, from the Workers mod's report through the board's kept report and its lanes to the card's words.
+test('B1612: the card, from the reports: a command alone leaves its chat still and is said; a helper holds Safe and is named', () => {
+  const pause = { state: 'pausing', since: PAUSED, by: 'person' }
+  const ringWith = agents => {
+    const reports = new Map()
+    const said = { state: 'idle', since: PAUSED - 60 * MIN, background: true, run: 1, seq: 1, ...(agents === undefined ? {} : { agents }) }
+    assert.equal(noteReport(reports, { report: said, session: 'cli-Board', mod: '0.39.0' }, { ok: true, chat: 'Board' }, NOW - 5_000), true)
+    // Over a restart of the board (data/reports.json) it is the same.
+    const kept = savedEntry(JSON.parse(JSON.stringify(reports.get('Board'))), NOW)
+    assert.equal(kept.agents, agents)
+    return pauseRingOf(build({ pause, reports: new Map([['Board', kept]]) }).pause)
+  }
+  const command = ringWith(false)
+  assert.deepEqual([command.head, command.isDone, command.still, command.of], ['All still: safe to restart', true, 3, 3])
+  assert.deepEqual(command.groups, [{ state: 'still', text: 'Main, Support' }, { state: 'still', text: 'Board (background command runs)' }])
+  assert.ok(command.notes.includes('A background command still runs (Board): its end starts a turn; an app restart ends it.'))
+  const helper = ringWith(true)
+  assert.deepEqual([helper.head, helper.isDone, helper.still, helper.of], ['Pausing…', false, 2, 3])
+  assert.deepEqual(helper.groups, [{ state: 'background', text: 'Board (background helper runs)' }, { state: 'still', text: 'Main, Support' }])
+  assert.deepEqual(helper.slices, ['still', 'background', 'still'])
+  assert.deepEqual(ringWith(undefined).groups[0], { state: 'background', text: 'Board (background work)' })
+})
+
+// B1612, chat 1's review: the row of the same chat, from the same reading as the card; the review's old reports through the whole state.
+test('B1612: under the pause the row of a chat with only a command reads Paused as the card counts it; a helper, an unknown and no pause read as before', () => {
+  const pause = { state: 'pausing', since: PAUSED, by: 'person' }
+  const rowOf = (report, options = { pause }) => {
+    const board = build({ ...options, reports: new Map([['Board', { state: 'idle', since: PAUSED - 60 * MIN, background: true, at: NOW - 5_000, session: 'cli-Board', mod: '0.40.0', ...report }]]) }).chats.find(chat => chat.name === 'Board')
+    return [board.status, board.why]
+  }
+  assert.deepEqual(rowOf({ agents: false }), ['Paused', 'background command runs'])
+  assert.deepEqual(rowOf({ agents: true }), ['Working', 'background'])
+  assert.deepEqual(rowOf({}), ['Working', 'background'])
+  assert.deepEqual(rowOf({ agents: false }, {}), ['Working', 'background'])
+})
+
+test('B1612: with a turn the board does not hear, an old report of a command is not believed: link gone, silent, kept over a start, no chat heard', () => {
+  const pause = { state: 'pausing', since: PAUSED, by: 'person' }
+  const stood = (at, { report = {}, ...options } = {}) => {
+    const entry = { state: 'idle', since: NOW - 60 * MIN, background: true, agents: false, at, session: 'cli-Board', mod: '0.40.0', ...report }
+    const state = build({ pause, tails: { Board: running(1) }, reports: new Map([['Board', entry]]), ...options })
+    return [state.chats.find(chat => chat.name === 'Board').state, state.pause.chats.find(chat => chat.name === 'Board').background, state.pause.isSafe, isShutdownDue({ shutdown: { at: NOW - 1_000 }, pause: state.pause, now: NOW })]
+  }
+  const HELD = ['unknown', false, false]
+  const lost = new Date(NOW - 25 * MIN).toISOString()
+  const unloaded = [
+    JSON.stringify({ type: 'attachment', timestamp: lost, attachment: { type: 'deferred_tools_delta', retractedTools: [{ name: 'mcp__workers__work', cause: 'not_configured' }] } }),
+    JSON.stringify({ type: 'attachment', timestamp: lost, attachment: { type: 'mcp_instructions_delta', removedNames: ['workers'] } }),
+  ].join('\n')
+  const gone = stood(NOW - 26 * MIN, { mods: { Board: unloaded } })
+  assert.deepEqual([gone[0], gone.slice(1)], ['unknown', HELD], 'link gone')
+  const silent = stood(NOW - 2 * MIN)
+  assert.deepEqual([silent[0], silent.slice(1)], ['unknown', HELD], 'silent for 2 minutes')
+  const kept = stood(NOW - 10_000, { report: { heardAt: NOW - 20 * MIN }, board: { startedAt: NOW - 10_000, offSince: null } })
+  assert.deepEqual([kept[0], kept.slice(1)], ['working', HELD], 'a board started 10 s ago')
+  // The verifier's fourth case: the board hears no chat (B736), so the lane stands as it was, with its report 4 minutes old.
+  const deaf = stood(NOW - 4 * MIN, { hearing: { deaf: [], open: { from: NOW - 4 * MIN }, lateCalls: [] } })
+  assert.deepEqual([deaf[0], deaf.slice(1)], ['working', HELD], 'no chat heard for 4 minutes')
+})
+
+test('B1612: many background commands are one note and read as many; a background chat is quiet blue, never the blinking amber of a working one', async () => {
+  const names = Array.from({ length: 10 }, (_, i) => `Worker ${i + 1}`)
+  const ringOf = (count, kind) => pauseRingOf({ state: 'pausing', since: PAUSED, isSafe: false, chats: names.slice(0, count).map(name => ({ name, state: kind === 'command' ? 'still' : 'background', background: kind })) })
+  const many = ringOf(10, 'command')
+  assert.deepEqual(many.groups, [{ state: 'still', text: `${names.join(', ')} (background commands run)` }])
+  assert.deepEqual(many.notes.slice(1), [`Background commands still run (${names.join(', ')}): the end of each starts a turn; an app restart ends them.`])
+  assert.equal(ringOf(2, 'agent').groups[0].text, 'Worker 1, Worker 2 (background helpers run)')
+  assert.equal(ringOf(1, 'agent').groups[0].text, 'Worker 1 (background helper runs)')
+  const css = await readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'board.css'), 'utf8')
+  const rules = css.split(/\r?\n/).filter(one => /\.pause-(slice|key)\.is-background/.test(one))
+  assert.deepEqual(rules, ['.pause-slice.is-background { stroke: var(--free); }', '.pause-key.is-background { background: var(--free); }'])
+})
+
+// B1612 (chat 1): the go-live goes by its lock, not by the chats, so it holds whatever their mods say.
+test('B1612: the card names a go-live that runs and is not safe until it ends; the server hands its lock to the state', async () => {
+  const pause = { state: 'pausing', since: PAUSED, by: 'person' }
+  const raw = await rawOf({ config, sources: {}, goLive: { branch: 'b1612-pause', phase: 'gate' } }, async () => undefined)
+  assert.deepEqual(raw.goLive, { branch: 'b1612-pause', phase: 'gate' })
+  const ring = pauseRingOf(build({ pause, goLive: raw.goLive }).pause)
+  assert.deepEqual([ring.head, ring.isDone, ring.still, ring.of], ['Pausing…', false, 3, 3])
+  assert.deepEqual(ring.groups, [{ state: 'background', text: 'A go-live of b1612-pause runs' }, { state: 'still', text: 'Main, Board, Support' }])
+  assert.deepEqual(pauseRingOf(build({ pause, goLive: { branch: null, phase: 'land' } }).pause).groups[0], { state: 'background', text: 'A go-live runs' })
+  assert.equal(pauseRingOf(build({ pause }).pause).isDone, true)
+  const server = await readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs'), 'utf8')
+  assert.match(server, /const withAssets = async sources => \(\{ \.\.\.sources, goLive: goLiveNow\(join\(HERE, 'data'\), clock\(\)\),/)
 })
 
 test('review 4: after a cycle (pause.json says running) "Resume all" for chats cut off shows again; review 5: End resume while resuming', () => {

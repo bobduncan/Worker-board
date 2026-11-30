@@ -35,7 +35,7 @@ export function readTestQueue({ tool, env = process.env, now = Date.now(), runs 
 }
 
 function collectTestQueue({ tool, env, now, runs, read, list }) {
-  const { BEAT_STALE_MS, TICKET_MAX_AGE_MS, lockPath, orderEntry, queueOrder, slotCountOf, slotPath, slotsOf, whyStale } = tool
+  const { BEAT_STALE_MS, TICKET_MAX_AGE_MS, lineFolders, lockPath, orderEntry, queueOrder, settleRoomOf, slotCountOf, slotPath, slotsOf, ticketsIn, whyStale } = tool
   const file = lockPath(env)
   const found = []
   const running = []
@@ -51,16 +51,14 @@ function collectTestQueue({ tool, env, now, runs, read, list }) {
     const beat = Date.parse(info.beat)
     return runs(info.pid) && (Number.isFinite(beat) ? now - beat <= BEAT_STALE_MS : now - Date.parse(info.startedAt) <= TICKET_MAX_AGE_MS)
   }
-  const ticketsOf = folder => {
-    try {
-      return list(folder).filter(name => name.endsWith('.json')).sort()
-        .map(name => ({ name, info: readRun(path.join(folder, name), read) }))
-        .filter(one => one.info !== null && live(one.info))
-    } catch {
-      return []
-    }
-  }
-  const tickets = ticketsOf(`${file}.queue`)
+  // Ticket order (2026-11-30): the tool's own reader (each ticket once), so a run that moves between the queue and the settle room is
+  // never missing here and never twice. One that cannot be read now has nothing to show and is left out.
+  const ticketsOf = folders => ticketsIn(folders, { read, list }).filter(one => one.copies.some(copy => copy.info !== null && live(copy.info)))
+    .map(one => ({ ...one, info: one.copies.find(copy => copy.info !== null && live(copy.info)).info }))
+  const line = ticketsOf(lineFolders(file))
+  // A ticket in both is on its way: it counts in the queue.
+  const settlesOnly = one => one.copies.every(copy => path.dirname(copy.file) === path.normalize(settleRoomOf(file)))
+  const tickets = line.filter(one => !settlesOnly(one))
   // P4: each ticket as the helper itself reads it (its orderEntry: a settling run goes after every gate), so the view shows the order runs go in.
   const order = queueOrder(tickets.map(one => orderEntry(one.name, one.info)))
   // In the order they go (F39's queueOrder), not the order of the file names.
@@ -76,15 +74,15 @@ function collectTestQueue({ tool, env, now, runs, read, list }) {
   // Chat 1's deadlock of 2026-11-28: a run that gave way and settles waits in the tool's settle room, never in the queue (no copy of the
   // queue code counts it there); after the queue, with how often it gave way.
   let settled = 0
-  if (typeof tool.settleRoomOf === 'function') {
-    const settling = ticketsOf(tool.settleRoomOf(file)).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
+  {
+    const settling = line.filter(settlesOnly).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
     settling.forEach(({ info }, index) => {
       found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', settles: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + index, ...gaveWayOf(info) })
     })
     settled = settling.length
   }
   if (typeof tool.idleRoomOf === 'function') {
-    const idle = ticketsOf(tool.idleRoomOf(file)).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
+    const idle = ticketsOf([tool.idleRoomOf(file)]).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
     idle.forEach(({ info }, index) => {
       found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', idle: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + settled + index, ...gaveWayOf(info) })
     })

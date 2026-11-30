@@ -4,7 +4,7 @@
 // `data/reports.json` now: written a moment after a change (at most once a second, src/write.mjs `writeUnflushed`, B934), read once at
 // the board's start. A file that does not parse is set aside like the other data files; an entry that is no report is left out.
 
-import { REPORT_STATES, isWordId } from './chatReport.mjs'
+import { REPORT_STATES, agentsOf, isWordId } from './chatReport.mjs'
 import { moveInPlace, readKept, stampOf, writeUnflushed } from './write.mjs'
 
 /** How long after a change the file is written: one write for every change within this time (a crash loses at most this much). */
@@ -38,7 +38,7 @@ export function savedEntry(value, now) {
   // F26: the work spell (bridge.mjs `spellOf`): when the chat left rest, and the end of its last long spell, when kept.
   const workFrom = isTime(value.workFrom) && value.workFrom <= now ? value.workFrom : undefined
   const longEndAt = isTime(value.longEndAt) && value.longEndAt <= now ? value.longEndAt : undefined
-  return { state, since, background, run, seq, at, session, mod, busyAt, ...(value.word === undefined ? {} : { word: value.word }), ...(value.turn === undefined ? {} : { turn: value.turn }), ...(app === undefined ? {} : { app }), ...(lastIdle === undefined ? {} : { lastIdle }), ...(restAt === undefined ? {} : { restAt }), ...(workFrom === undefined ? {} : { workFrom }), ...(longEndAt === undefined ? {} : { longEndAt }) }
+  return { state, since, background, run, seq, at, session, mod, busyAt, ...agentsOf(value), ...(value.word === undefined ? {} : { word: value.word }), ...(value.turn === undefined ? {} : { turn: value.turn }), ...(app === undefined ? {} : { app }), ...(lastIdle === undefined ? {} : { lastIdle }), ...(restAt === undefined ? {} : { restAt }), ...(workFrom === undefined ? {} : { workFrom }), ...(longEndAt === undefined ? {} : { longEndAt }) }
 }
 
 /** The reports as the file holds them: `{ "reports": { "<chat>": entry } }`. */
