@@ -39,7 +39,7 @@ import {
 } from '../src/bigSuite.mjs'
 import { awakeClock } from '../src/awakeClock.mjs'
 import { asRepoPath } from '../src/lightCheck.mjs'
-import { failingCases, failingFiles, gatePassed, testCount } from '../src/landing.mjs'
+import { failingFiles, gatePassed } from '../src/landing.mjs'
 import { startEnv } from '../src/keeper.mjs'
 import * as tool from './one-at-a-time.mjs'
 import { boardFolders, stopInside, stopTree } from './test.mjs'
@@ -478,9 +478,6 @@ export async function playOnce({ files, steps, now = Date.now }) {
       // F95: the files that stay red but that no rerun alone checked: those on probation keep their counts.
       const unchecked = verdict.stalled ? [...verdict.stalled] : []
       const flaky = []
-      // Chat 1's core review (2026-11-29): the failing cases of each file that fails again alone, so a go-live can tell the same red
-      // from a new break (src/landing.mjs redOnMainExcuse). A file never rerun (past RERUNS_MAX, a stall) has none.
-      const cases = {}
       for (const [index, file] of rerun.entries()) {
         if (index >= RERUNS_MAX) {
           again.push(file)
@@ -505,17 +502,11 @@ export async function playOnce({ files, steps, now = Date.now }) {
         }
         if (aloneVerdict.outcome === 'could not run') throw new Error(`the rerun alone of ${file} could not run (${aloneVerdict.why})`)
         if (aloneVerdict.outcome === 'passed') flaky.push(file)
-        else {
-          again.push(file)
-          const key = String(file).replace(/\\/g, '/')
-          const named = failingCases(alone.output)[key] ?? []
-          const tests = testCount(alone.output)
-          if (named.length > 0 && tests !== null) cases[key] = { names: named, tests }
-        }
+        else again.push(file)
       }
       // A stall stays red even when every file rerun passed (also one whose open files had no name).
       verdict = again.length > 0 || verdict.stalled
-        ? { ...verdict, failed: again, flaky, cases, unchecked }
+        ? { ...verdict, failed: again, flaky, unchecked }
         : { outcome: 'passed', failed: [], flaky, why: `${flaky.length} file(s) failed in the full run and passed alone` }
     }
   } catch (error) {

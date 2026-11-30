@@ -1493,27 +1493,3 @@ test('F95, the real case: steps.run\'s rerun alone and the slot mode stop at the
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
 })
-
-test('chat 1\'s core review (2026-11-29): a red big run records the cases each file failed alone (its last run, its probation entry); a flaky file records none', async () => {
-  const { dir, files } = world()
-  try {
-    ours(files)
-    const alone = (file, name) => `${TESTED}✖ failing tests:\n\ntest at ${file}:150:3\n✖ ${name} (81324.3431ms)\n  AssertionError\n\nℹ tests 3\nℹ fail 1\n`
-    const run = await playOnce({
-      files,
-      steps: fakeSteps([], {
-        run: async (folder, label, { only = [] } = {}) => {
-          if (only.length === 0) return { code: 1, output: red('test/wakeCarryBoard.test.mjs', 'test/flaky.test.mjs') }
-          return only[0] === 'test/flaky.test.mjs' ? { code: 0, output: GREEN } : { code: 1, output: alone('test\\wakeCarryBoard.test.mjs', "chat 1's re-check 1: past the grace") }
-        },
-      }),
-    })
-    assert.equal(run.outcome, 'failed')
-    const results = readJson(files.results)
-    assert.deepEqual(results.last.cases, { 'test/wakeCarryBoard.test.mjs': { names: ["chat 1's re-check 1: past the grace"], tests: 3 } })
-    assert.deepEqual(results.probation['test/wakeCarryBoard.test.mjs'].cases, { names: ["chat 1's re-check 1: past the grace"], tests: 3 })
-    assert.equal(results.probation['test/flaky.test.mjs'], undefined, 'a file that passed alone is no red')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})

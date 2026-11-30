@@ -120,7 +120,7 @@ export function labelFor({ results, now }) {
  * is still due. PURE.
  */
 export function recordRun(results, run) {
-  const entry = { commit: run.commit, outcome: run.outcome, at: run.at, seconds: run.seconds, failed: run.failed ?? [], flaky: run.flaky ?? [], stalled: run.stalled ?? [], why: run.why ?? null, label: run.label ?? null, cases: run.cases ?? {} }
+  const entry = { commit: run.commit, outcome: run.outcome, at: run.at, seconds: run.seconds, failed: run.failed ?? [], flaky: run.flaky ?? [], stalled: run.stalled ?? [], why: run.why ?? null, label: run.label ?? null }
   if (run.outcome === 'slept') return { ...results, lastTry: entry }
   const lastStart = run.at
   // F95: how often the last completed run's commit ran again, whatever came of it (dueNow's limit).
@@ -137,9 +137,8 @@ export function recordRun(results, run) {
     // A red run that names no file cannot say which one failed, so no count moves.
     const good = new Set(entry.failed.length === 0 ? [] : [...(run.passed ?? []), ...entry.flaky])
     for (const file of Object.keys(probation)) if (good.has(file) && !entry.failed.includes(file)) oneGreen(file)
-    // Chat 1's core review (2026-11-29): with the cases it failed alone (src/landing.mjs redOnMainExcuse reads them in a go-live).
     const unchecked = new Set(run.unchecked ?? [])
-    for (const file of entry.failed.filter(one => !(unchecked.has(one) && probation[one] !== undefined))) probation[file] = { since: run.at, commit: run.commit, greens: 0, cases: entry.cases[String(file).replace(/\\/g, '/')] ?? null }
+    for (const file of entry.failed.filter(one => !(unchecked.has(one) && probation[one] !== undefined))) probation[file] = { since: run.at, commit: run.commit, greens: 0 }
   } else {
     for (const file of Object.keys(probation)) oneGreen(file)
   }

@@ -137,7 +137,7 @@ test('F95: without a sleep a run with no output for 15 minutes is still ended, a
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const LAND = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
 
-// Chat 1: what went wrong with red-on-main: a copied tool that imports a file nobody copied.
+// Chat 1: a copied tool that imports a file nobody copied fails in every go-live (a review found one once).
 test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-Item lines, each import followed), and those copies answer awake-gap with the queue\'s own threshold', () => {
   const copies = [...LAND.matchAll(/^ *Copy-Item -LiteralPath \(Join-Path \$PSScriptRoot '([^']+)'\) -Destination \(Join-Path \$script:work '([^']+)'\)$/gm)].map(one => ({ from: join(ROOT, 'tools', one[1]), to: one[2].replace(/\\/g, '/') }))
   assert.deepEqual(copies.map(one => one.to).sort(), ['src/landing.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])

@@ -48,61 +48,6 @@ export const asciiJson = value => JSON.stringify(value).replace(/[\u0080-￿]/g,
 /** The text without terminal colour and cursor codes (`ESC [ ... letter`): with FORCE_COLOR a summary line starts with one. */
 export const stripAnsi = text => String(text ?? '').replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
 
-/** A test file's path as one key: forward slashes. */
-const fileKey = file => String(file ?? '').replace(/\\/g, '/')
-
-/**
- * Chat 1's core review (2026-11-29): the failing cases of a node --test run's output, per file: `{ <file>: [names] }`. A case is the
- * "test at <file>:<line>:<col>" line and the "✖ <name>" line after it, its time ("(81324.3431ms)") left off; compared by name, never
- * by line number. Every occurrence stays (startupCheck.test.mjs has twin names in two describes: compared with their counts). A
- * "case" named as its own file is a load failure or a crash, no case (chat 1's re-check), and is left out. A run that stalled, hit its
- * cap or never ran names none.
- */
-export function failingCases(output) {
-  const cases = {}
-  for (const one of stripAnsi(output).replace(/\r\n/g, '\n').matchAll(/^test at (.+?):\d+:\d+\s*\n\s*✖ (.+?)\s*$/gm)) {
-    const name = one[2].replace(/\s*\(\d+(?:\.\d+)?ms\)$/, '')
-    const key = fileKey(one[1])
-    if (fileKey(name) === key || fileKey(name).endsWith(`/${key}`)) continue
-    ;(cases[key] ??= []).push(name)
-  }
-  return cases
-}
-
-/** How many tests a node --test run ran, from its summary ("ℹ tests 12", or TAP's "# tests 12"); null without one. */
-export function testCount(output) {
-  const counted = [...stripAnsi(output).matchAll(/^(?:ℹ|#) tests (\d+)\s*$/gm)].at(-1)
-  return counted ? Number(counted[1]) : null
-}
-
-/** How often each name stands in `names`: `{ <name>: n }`. */
-const countsOf = names => names.reduce((counts, name) => ({ ...counts, [name]: (counts[name] ?? 0) + 1 }), {})
-
-/**
- * Chat 1 (2026-11-29, its core review): whether a file that failed again alone in a go-live is red on main the same way, so it is
- * reported, not the branch's refusal. B1582's and B1593's go-lives were refused on wakeCarryBoard's "chat 1's re-check 1", a
- * flake that failed on main too. All must hold: (a) the gate's own "big suite: RED on main at <sha>: <files>" line names the file;
- * (b) the rerun alone's failing cases are a non-empty sub-multiset of the cases the big suite recorded red for it (`record`: the big
- * suite's results, its last run's `cases`, else the file's probation entry's: `{ names, tests }`); (c) the rerun alone ran at least
- * as many tests as the recorded red run (a crash after the recorded case runs fewer). A rerun that names no case (a stall, a cap, a
- * queue timeout), a new break in the same file and a record without a test count stay refused. `{ excused, why }`. PURE.
- */
-export function redOnMainExcuse({ gateLog, file, aloneOutput, record }) {
-  const key = fileKey(file)
-  const red = /^big suite: RED on main at ([0-9a-f]+)(?: \(last green: [0-9a-f]+\))?: (.+?)\s*$/m.exec(stripAnsi(gateLog))
-  if (red === null || !red[2].split(', ').map(fileKey).includes(key)) return { excused: false, why: 'not red on main by this gate\'s big suite line' }
-  const failed = failingCases(aloneOutput)[key] ?? []
-  if (failed.length === 0) return { excused: false, why: 'the rerun alone names no failing case' }
-  const known = record?.last?.cases?.[key] ?? record?.probation?.[key]?.cases ?? null
-  if (known === null || !Array.isArray(known.names) || !Number.isInteger(known.tests)) return { excused: false, why: 'the big suite recorded no cases for it' }
-  const have = countsOf(known.names)
-  const fresh = Object.entries(countsOf(failed)).find(([name, times]) => times > (have[name] ?? 0))
-  if (fresh) return { excused: false, why: `a case the big suite did not record red: ${fresh[0]}` }
-  const ran = testCount(aloneOutput)
-  if (ran === null || ran < known.tests) return { excused: false, why: `the rerun alone ran ${ran ?? 'no'} test(s), the recorded red run ${known.tests}` }
-  return { excused: true, why: `red on main at ${red[1]} with the same case${failed.length === 1 ? '' : 's'} (${failed.join('; ')})` }
-}
-
 /**
  * The test files a gate run names as failing, once each, in order: the runner's "failing tests" list ("test at <file>:<line>:<col>")
  * and the `location:` of a "not ok" in the tap reporter. A chat may rerun one of them alone (a known flake) and never retries by itself.
