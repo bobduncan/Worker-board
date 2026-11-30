@@ -4427,8 +4427,10 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   `boardOffMs` takes off already (B1617: hearing.mjs `deafNotOffMs`, shared with `heardOf`; a night's sleep taken off twice
   hid a quiet chat for hours). `board-deaf` (B736: the board heard no chat for over 10 min of its running time while chats
   wrote their conversations (B1617, X258: a sleep of 8 h 55 min read as 535 min of hearing nobody; a gap still open right
-  after a wake is off time too, and the evidence names the off time left out); the lanes read as before from then on, so a hung board is not
-  hidden) and `board-slow` (B736, the rule X89's sweep wanted: two work calls within 2 min that the board answered after the
+  after a wake is off time too, and the evidence names the off time left out; its limit: a minute look, or the read before
+  its tick, that takes over 3 min counts as off time, so board-deaf can stay quiet then; the page's amber "has not done its
+  work since" line shows it from 3 min, the look's failing line only after 10 min); the lanes read as before from then on,
+  so a hung board is not hidden) and `board-slow` (B736, the rule X89's sweep wanted: two work calls within 2 min that the board answered after the
   chat's Workers mod had given up, 10 s, read from each call's request id; one finding naming the longest wait; B934: its
   evidence cites the newest three stalls of the board's stall log in those 10 min, or says the log names none).
   **The stall log** (B934, X93: after B917 the board stalled 6 to 13 s around the workers' hand-overs and nothing named

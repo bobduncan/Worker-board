@@ -11,7 +11,7 @@ import test from 'node:test'
 
 import { step, typed } from '../fixtures/lines.mjs'
 import { parseConfig } from '../src/config.mjs'
-import { DEAF_KEEP_MS, deafSpans, hearingLog, sentAtOf } from '../src/hearing.mjs'
+import { DEAF_KEEP_MS, deafNotOffMs, deafSpans, hearingLog, sentAtOf } from '../src/hearing.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { workApi } from '../src/work/api.mjs'
@@ -198,6 +198,12 @@ test('B1617: a sleep inside a deaf stretch is taken off once: a chat quiet since
   const found = check('working-not-running', state, night(9, 1))
   assert.deepEqual(subjects(found), ['Digger'])
   assert.match(found[0].text, /for 5 min$/)
+})
+
+test('B1617: only the part of a gap inside the deaf stretch is off time: a gap before or after it, or past its end, takes off no more', () => {
+  // Without the floor at 0 every old gap adds its distance to the deaf time, which hides a quiet chat again.
+  assert.equal(deafNotOffMs([{ from: 100, to: 120 }], [{ from: 0, to: 50 }, { from: 130, to: 140 }], 90, 150), 20, 'gaps outside the stretch change nothing')
+  assert.equal(deafNotOffMs([{ from: 100, to: 120 }], [{ from: 110, to: 140 }], 90, 150), 10, 'a gap past its end takes off the overlap alone')
 })
 
 test('the hearing log: the start up to the first report and a quiet stretch between two are deaf; one in which the app started is not', () => {
