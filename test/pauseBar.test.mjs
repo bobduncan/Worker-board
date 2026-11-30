@@ -276,16 +276,14 @@ test('the whole state (worked time, time left, when an estimate was said) and th
 test('a line only for the mark is no worker that was there: the board asks for workers no second time', () => {
   const state = { workers: { main: 'Main', count: 0, ask: null }, chats: [{ name: 'Main', isRunning: true }] }
   const asked = { command: 'spawn', why: 'alone', at: 20 * MIN }
-  const off = { ...row(10, 'off'), task: null }
-  const marked = changes(lastByChat([off]), [{ name: 'Units', state: 'off', status: 'Paused', held: { id: 'B1' }, task: null }], 30 * MIN, { isPersonPause: true })
-  // `off` was kept with the step's number; only the mark is new in the second look.
-  const only = [{ ...off, at: 30 * MIN, paused: true, markOnly: true }]
-  assert.equal(marked.length, 1)
+  const off = { ...row(10, 'off'), task: null, step: null, leftMs: null }
+  const only = changes(lastByChat([off]), [{ name: 'Units', state: 'off', status: 'Paused', held: { id: 'B1' }, task: null }], 30 * MIN, { isPersonPause: true })
+  assert.deepEqual(only, [{ ...off, at: 30 * MIN, paused: true, markOnly: true }])
   assert.equal(spawnWhenAlone(state, [asked], [off, ...only]), null)
   assert.notEqual(spawnWhenAlone(state, [asked], [off, ...only, row(40, 'working')]), null, 'a real line counts')
 })
 
-test('a line only for the mark gives a chat no state before in the stability record, and tracks no chat', () => {
+test('a line only for the mark gives a chat no state before in the stability record', () => {
   // The worker went off before the part of the history that is read; the mark's copy of that line stands inside it.
   const off = { at: at(8, 0), chat: 'Worker 1', state: 'off', task: null }
   const copy = { ...off, at: at(18, 12), paused: true, markOnly: true }
