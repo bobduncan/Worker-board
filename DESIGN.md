@@ -9319,7 +9319,7 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
   queue. It goes only when all three hold: no ticket waits in the queue (a gate, a check, an old copy's run), a slot is free, and
   it is the oldest in the room. It then puts a ticket in the queue for one look in the queue's own order. It either takes the slot
   there, or goes back to the room when a run came a moment before (a race of milliseconds no test stages). "A slot is free" means
-  "the PC is idle" only with one slot (HEAVY_RUN_SLOTS=1); S11's lanes must look at this again.
+  "the PC is idle" only with one slot, so since the Away switch's part 3 (2026-11-30) it also wants that no run holds any slot.
   - After a sleep (core review): the idle run reads the queue and the room with the holder's grace (`ticketsSeen`). A ticket whose
     process runs but whose beat is old, or that cannot be read yet, still counts until it has stayed the same for two beats of the
     idle run's own clock. So at wake an idle run never removes a sleeping gate's ticket and takes the slot before it.
@@ -9689,3 +9689,27 @@ only showed in the full gate's result after the slot's wait and the whole run.
   verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
+
+## The Away switch, part 3: three test slots (2026-11-30, chat 4)
+
+While Away is on, three heavy runs go at once (the person, 2026-11-29: "while im away you can run all the tests you want"). Off or Low:
+one, as before. tools/one-at-a-time.mjs:
+
+- **One place.** `slotsOf` reads the mode file through `readMode`, so the fence's rules hold here too: no file, a board that is gone or a
+  beat over 2 minutes old is no Away. Away counts only in Full and until its `until`. While it is on, HEAVY_RUN_SLOTS does nothing.
+- **It follows the switch.** A waiting run and the give-way look read the slots at every look, not once at their start. When Away
+  ends, the runs at work finish and nothing new starts until no run holds a slot (room is the limit less every held slot).
+- **Old copies.** A copy from before this change (a worktree that has not merged main, the game until its copy has this) allows one
+  slot, so it starts only when nothing runs. Three slots that always refill would keep it waiting for good. A ticket of this copy says
+  `lanes: 1`; while a ticket without it goes before a run in the queue's order, that run counts one slot (`slotsBehind`). The line
+  drains and the old copy goes. This is the rule of before, so it brings no new wait cycle.
+- **gateWaits** counts every held slot, also those beyond the limit: after Away off, slot 1 can be free while 2 and 3 are held, and a
+  yield run in slot 2 must still give way. It leaves out the hand-off holder's ticket (it never takes a slot, and with three slots its
+  gate can run beside a yield run), and counts one slot for an old copy's gate. Every yield run gives way, not only as many as needed.
+- **Idle runs** start only when no run holds a slot. A run that comes later may start beside one at work, so the times of a `perf-`,
+  measure, draw or trial job taken during Away are noisy.
+- **Gates** are runs like any other of the three: up to two runs may go beside a gate or its rerun alone. The hand-off holder's
+  first-class ticket counts as one run ahead, so at most one ordinary run starts beside a landing's gate.
+- Each gate starts `npm test` on half the PC's cores, inside the work fence; the person's cores stay free.
+
+Tests: test/oneAtATimeAway.test.mjs.

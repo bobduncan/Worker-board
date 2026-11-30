@@ -55,6 +55,10 @@
 //   its lock has stayed the same for two beats of the waiter's own clock. A holder is stopped after 120 minutes (HEAVY_RUN_MAX_MS:
 //   its command ends with code 124), and its lock is stale past that with a margin. Waiters beat their ticket at every look; a ticket
 //   with an old beat, or an old copy's ticket older than 3 hours, is dropped.
+// - Away, part 3 (2026-11-30): while the board's mode file (`<lock>.mode.json`) says Away in Full, three runs go at once, whatever
+//   HEAVY_RUN_SLOTS says. Every look reads it again: after Away off or Low the runs at work go on and nothing new starts until none
+//   holds a slot. A ticket says `lanes: 1`; one without it (an old copy, which starts only when nothing runs) makes the runs behind
+//   it count one slot, so the line drains and the old copy gets its turn. An idle run still waits until nothing runs.
 // - S3 (chat 1, 2026-11-25, the PC plan's queue hygiene): work on no step's critical path waits for an idle PC (isIdleRun: the slow
 //   tier, a step's measure, draw and trial jobs, `perf-` runs, the `idle:` prefix, HEAVY_RUN_IDLE=1). Such a run waits in the idle
 //   room beside the lock (`<lock>.idle`, beating tickets as in the queue), oldest first, and goes only when no ticket waits in the
@@ -130,7 +134,16 @@ export function lockPath(env = process.env) {
 
 /** How many heavy runs may go at once (HEAVY_RUN_SLOTS, default 1). */
 export const DEFAULT_SLOTS = 1
-export function slotsOf(env = process.env) {
+/** The Away switch, part 3 (2026-11-30): how many go at once while the board's mode file says Away. */
+export const AWAY_SLOTS = 3
+/**
+ * The mark of a ticket whose run reads its slots from the mode file. A copy without it allows one slot of its own, so it starts only
+ * when nothing runs: with three slots kept busy it would wait for good. A run behind such a ticket counts one slot (slotsBehind).
+ */
+export const LANES_MARK = 1
+/** The slots now: AWAY_SLOTS while the mode file says Away (no env changes that), else HEAVY_RUN_SLOTS. Read again at every look. */
+export function slotsOf(env = process.env, seams = {}) {
+  if (readMode(env, seams).away === true) return AWAY_SLOTS
   const number = Math.floor(Number(env.HEAVY_RUN_SLOTS))
   return Number.isFinite(number) && number >= 1 ? number : DEFAULT_SLOTS
 }
@@ -409,9 +422,14 @@ function queueOf(folder, now = Date.now()) {
  * slot for one ordinary run ahead of the gate; stopping a background run costs its restart, keeping it costs the gate the whole run.
  */
 export function gateWaits(file, slots = 1) {
-  if (!queueOf(`${file}.queue`).some((one) => one.first)) return false
-  for (let n = 1; n <= slots; n += 1) if (!existsSync(slotPath(file, n))) return false
-  return true
+  // Away, part 3: the hand-off holder's ticket never takes a slot, so it stops nobody while its gate runs beside this run.
+  const gates = queueOf(`${file}.queue`).filter((one) => one.first && !one.handOff)
+  if (gates.length === 0) return false
+  // Every held slot counts, also one beyond `slots` (Away went off while three ran), as takeTurn's room does; an old copy's gate
+  // starts only when nothing runs.
+  let held = 0
+  for (let n = 1, count = slotCountOf(file, slots); n <= count; n += 1) if (existsSync(slotPath(file, n))) held += 1
+  return held >= (gates.some((one) => !one.lanes) ? 1 : slots)
 }
 
 /** P4: whether a gate is in the line at all: a first-class ticket waits, or a first-class run of this copy holds a slot (its lock says so). */
@@ -479,7 +497,7 @@ function ticketsSeen(folder, watched, beatMs, now = Date.now()) {
  * src/testQueue.mjs). `settles`: a run that gave way to a gate (its ticket's `gaveWay`), which takes no slot while a gate is in the line.
  */
 export function orderEntry(name, info) {
-  return { name, first: info?.first === true, fair: info?.order === ORDER_MARK, settles: Number.isInteger(info?.gaveWay) && info.gaveWay > 0 }
+  return { name, first: info?.first === true, fair: info?.order === ORDER_MARK, settles: Number.isInteger(info?.gaveWay) && info.gaveWay > 0, lanes: info?.lanes === LANES_MARK, handOff: info?.label === HAND_OFF_LABEL }
 }
 
 /** When a ticket came, from its name (`<ms, 15 digits>-<pid>.json`). */
@@ -509,6 +527,11 @@ export function aheadOf(order, ticketName, first) {
   return queueOrder(all).findIndex((one) => one.name === ticketName)
 }
 
+/** Away, part 3: the slots `ticketName` may count: one while an old copy's ticket (no lanes mark) goes before it, so the line drains. */
+export function slotsBehind(order, ticketName, first, slots) {
+  return queueOrder(order).slice(0, aheadOf(order, ticketName, first)).some((one) => one.lanes === false) ? 1 : slots
+}
+
 /**
  * A ticket of this run in `folder` (the queue, or S3's idle room), named by `at`: `{ name, beat, leave }`. `beat` writes a new beat
  * time into it (F39, review: at every look; one dropped meanwhile, an old beat after a PC sleep, is made again), `leave` removes it
@@ -520,7 +543,7 @@ function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay
   const file = path.join(folder, name)
   // P4: a run that gave way to a gate carries how often in a row and since when, for whoever reads the queue.
   const gave = gaveWay !== null && gaveWay.times > 0 ? { gaveWay: gaveWay.times, gaveWaySince: gaveWay.since } : {}
-  const textOf = (beat) => JSON.stringify({ pid: process.pid, label, cwd, startedAt: new Date(at).toISOString(), ...(first ? { first: true } : {}), ...(idle ? { idle: true } : {}), ...gave, order: ORDER_MARK, beat })
+  const textOf = (beat) => JSON.stringify({ pid: process.pid, label, cwd, startedAt: new Date(at).toISOString(), ...(first ? { first: true } : {}), ...(idle ? { idle: true } : {}), ...gave, order: ORDER_MARK, lanes: LANES_MARK, beat })
   // P4 follow-up, chat 1's review: the first beat is now, also for a ticket that keeps an older place (HEAVY_RUN_CAME_AT): a beat as
   // old as its gate read as stale, and a look before its next beat removed the ticket. startedAt stays when it came.
   let text = textOf(new Date().toISOString())
@@ -556,10 +579,10 @@ function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay
 
 /**
  * Waits for a slot and takes it, first come first served. Resolves to the function that gives it back, or to null when
- * `stop` aborted the wait. The poll and say intervals are in `timing`; `slots` how many may run at once. S3: an `idle` run waits
+ * `stop` aborted the wait. The poll and say intervals are in `timing`; `slotsNow` says how many may run at once, asked at every look. S3: an `idle` run waits
  * in the idle room until the queue holds no ticket, then takes a free slot at once or goes back to the room.
  */
-async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first = false, idle = false, holdMaxMs = HOLD_MAX_MS, gaveWay = null, mark = '', yields = false }) {
+async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 1, first = false, idle = false, holdMaxMs = HOLD_MAX_MS, gaveWay = null, mark = '', yields = false }) {
   mkdirSync(path.dirname(file), { recursive: true })
   const queue = `${file}.queue`
   mkdirSync(queue, { recursive: true })
@@ -638,6 +661,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
   }
   try {
     while (!stop.signal.aborted) {
+      const slots = slotsNow()
       const holders = []
       const free = []
       for (let n = 1, count = slotCountOf(file, slots); n <= count; n++) {
@@ -670,7 +694,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
         const others = [...ticketsSeen(queue, watchedTickets, timing.beat), ...ticketsSeen(settleRoomOf(file), watchedTickets, timing.beat)].filter((one) => one.pid !== process.pid)
         // P4, core review 3: a leftover room ticket of this very run is never older than itself.
         const oldest = ticketsSeen(idleRoomOf(file), watchedTickets, timing.beat).filter((one) => one.pid !== process.pid || one.name === ticket.name)[0]
-        if (!settling && placed === null && room > 0 && others.length === 0 && (oldest === undefined || oldest.name === ticket.name)) {
+        if (!settling && placed === null && room > 0 && holders.length === 0 && others.length === 0 && (oldest === undefined || oldest.name === ticket.name)) {
           placed = ticketIn(queue, Date.now(), { label, cwd })
           // One look in the queue's own order: a run that came a moment before goes first, and this one goes back to the room.
           const giveBackSlot = aheadOf(queueOf(queue), placed.name, false) < room ? takeFree(free) : null
@@ -707,8 +731,10 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
       // F14: a first-class run (a landing's gate) counts only the first-class tickets before it; an ordinary run counts every ticket
       // before it and every first-class one.
       const ahead = aheadOf(order, ticket.name, first)
+      // Away, part 3: behind an old copy's ticket one slot counts (slotsBehind), so that copy gets the empty line it waits for.
+      const roomHere = Math.min(room, slotsBehind(order, ticket.name, first, slots) - holders.length)
       // Our turn when fewer runs came before us than there is room (a ticket we cannot read: go by the room).
-      if (!settling && room > 0 && ahead < room) {
+      if (!settling && roomHere > 0 && ahead < roomHere) {
         const giveBackSlot = takeFree(free)
         if (giveBackSlot) return giveBackSlot
         await nap(50)
@@ -765,7 +791,7 @@ export const FENCE_PRIORITY = { full: 'BelowNormal', low: 'Idle' }
 /** How old the mode file's beat may be (the board beats on every CPU pass, every few seconds). */
 export const MODE_STALE_MS = 2 * 60 * 1000
 
-/** The mode file beside the lock: `{ level, mask, cores }` for the level, or `{ why }` when there is none to go by. */
+/** The mode file beside the lock: `{ level, mask, cores }` for the level (and `away: true` while Away is on), or `{ why }` when there is none to go by. */
 export function readMode(env = process.env, { alive = pidRuns, now = Date.now } = {}) {
   let mode
   try {
@@ -784,7 +810,9 @@ export function readMode(env = process.env, { alive = pidRuns, now = Date.now } 
   if (level === null || typeof hex !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(hex) || BigInt(hex) === 0n || !Number.isInteger(cores) || cores < 1) {
     return { why: 'the mode file names no level and mask' }
   }
-  return { level, mask: BigInt(hex), cores }
+  // The Away switch: on only in Full, as the board writes it (an object), until its `until` if it has one.
+  const away = level === 'full' && typeof mode.away === 'object' && mode.away !== null && !(Number.isFinite(mode.away.until) && mode.away.until <= now())
+  return { level, mask: BigInt(hex), cores, ...(away ? { away: true } : {}) }
 }
 
 /** The PowerShell that sets a process's cores and answers the cores it then has (a decimal number). */
@@ -914,7 +942,7 @@ export async function runOneAtATime({
     for (;;) {
       if (env.HEAVY_RUN_HELD !== '1') {
         const timing = { poll: positive(env.HEAVY_RUN_POLL_MS, POLL_MS), say: positive(env.HEAVY_RUN_SAY_MS, SAY_MS), beat: positive(env.HEAVY_RUN_BEAT_MS, BEAT_MS), settle: positive(env.HEAVY_RUN_SETTLE_MS, GATE_SETTLE_MS), cameAt: positive(env.HEAVY_RUN_CAME_AT, undefined), now }
-        giveLockBack = await takeTurn({ file: lockPath(env), label, cwd, timing, say, stop, slots: slotsOf(env), first: env.HEAVY_RUN_FIRST === '1', idle, holdMaxMs: positive(env.HEAVY_RUN_MAX_MS, HOLD_MAX_MS), gaveWay: mayGiveWay ? gaveWay : null, mark, yields: mayGiveWay })
+        giveLockBack = await takeTurn({ file: lockPath(env), label, cwd, timing, say, stop, slotsNow: () => slotsOf(env), first: env.HEAVY_RUN_FIRST === '1', idle, holdMaxMs: positive(env.HEAVY_RUN_MAX_MS, HOLD_MAX_MS), gaveWay: mayGiveWay ? gaveWay : null, mark, yields: mayGiveWay })
         if (!giveLockBack || signalled) {
           code = signalExit(signalled)
           return code
@@ -955,9 +983,8 @@ export async function runOneAtATime({
         // does not end within GIVE_WAY_STOP_MS ends the run instead of starting a second copy (core review, nit).
         if (mayGiveWay && !keepsTurn) {
           const file = lockPath(env)
-          const slots = slotsOf(env)
           const look = setInterval(() => {
-            if (givingWay || capped || signalled || !gateWaits(file, slots)) return
+            if (givingWay || capped || signalled || !gateWaits(file, slotsOf(env))) return
             givingWay = true
             clearInterval(look)
             stopTree(child, 'SIGTERM')
