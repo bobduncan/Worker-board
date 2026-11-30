@@ -4339,6 +4339,8 @@ async function main(args) {
       } finally {
         stall.done()
         hearing?.answered(request, clock())
+        // B1631: from its begin to its handler's end, never to its close: its answer may start a read after it, which is not the call's.
+        // A call cut off before this gets the tracer's count instead (callTrace.mjs `rebuildsNow`: from its arrival to its cut).
         trace?.set({ rebuilds: rebuilds - rebuildsAt })
       }
     }),
