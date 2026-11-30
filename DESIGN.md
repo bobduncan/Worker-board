@@ -10120,6 +10120,53 @@ mods/workers (the mod check, one check of 2026-11-30) is read the same way; `gat
 last pass keys the branch as it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
 
+## P2.1: failed wakes as one case (2026-11-27, chat 3, the part "Repeating incidents fixed at the root, failed wakes first")
+
+Of the 262 incidents 73 named a wake, in four shapes. Two still stood, and both were the board's own reading, not the app's failure.
+Design note: `.claude/plans/2026-11-27-p2-failed-wakes-design.md`.
+
+- The app's send answers "not delivered: that session gave no sign of starting on it within 20s" for a chat whose process must first start;
+  the chat came up 40-60 s after every such message (nine of the ten message failures of 11-25..11-27; the lane log: Worker 4 "failed"
+  14:03:22, working 14:04:15 with no launch; the Advisor's launch of 09:49:42 "woke" it one second later). The board's `failedToSend`
+  turned the answer into a verdict at once, against the procedure's own rule (a verdict only from the chat's report), filed "the message did
+  not go", launched needlessly and credited the launch. Now (src/wake.mjs `isSlowStart`, `SLOW_START_WHY`): such an answer is a SENT
+  message (`sentAt` the answer's time, `slow` on the attempt, kept in the file); `heard` gives woke on the report, `pass` fails it after
+  WAKE_VERDICT_MS as any sent message, and only then `nextPath` gives the carry word (B1279) and the launch, as before. The page says
+  "waking · message sent HH:MM by X (the app took longer than 20 s to start it)". The Workers mod is unchanged (no rollout).
+- Nothing runs that could wake a chat (no hand, no courier on the signed-in account, or the app closed): the board filed one "could not
+  wake" per chat and "nobody answers" (X242-X249, X252-X257: six incidents twice). Now one rule, `wake-nothing-runs` (rules/watch.mjs), once a
+  day, while no hand answers (`wakeNoHands`) and the courier has not called within COURIER_ALIVE_MS (`wakeCourierAt`, the record's
+  `courierAt` through the state and the view): its text names the courier's last call and the fix the person can do (NOTHING_RUNS_DO: open
+  the Scheduled section in the Claude app and turn on the courier task of the signed-in account). While it stands, `wake-failed` says
+  nothing of a launch-only failure (a courier's carried word counts as none of a hand's) and `nobody-answers-wakes` nothing at all.
+- Proof the person can see (chat 1's addition): every verdict writes one line to data/wake-outcomes.jsonl (`outcomeOf`: at, chat, spell,
+  path, by, carry, outcome arrived/failed, slow, afterMs, why), on the board that delivers only; the retrospective's script
+  `.claude/overview/delivery-review/scripts/wakes/a.mjs` counts the wakes that arrived or failed and the launches that worked.
+
+The hands route (server.mjs `handsDone`) settles a wake word whose failed result was the slow answer as typed, not failed: the word went, and
+it is that hand's send that went (B1271's lift), as the hand's ok is.
+
+Chat 1's core review (2026-11-27): (1) after a slow answer with no report in the two minutes the launch goes at once: no B1279 carry word, since
+the app itself said the chat did not start on the message. The two concepts live once, in wakeCarry.mjs: a hand's send that WENT
+(`isSendThatWent`: the hand's ok or the slow answer; it lifts the refusal mark and settles the word as typed, also when the answer comes after
+the chat already reported) and a send that went SILENT (`isSilentSend`: went, no report, never the slow answer; it earns B1279's carry word). (2) `wake-nothing-runs` fires on no single snapshot: the courier must be silent for its window and ten minutes more by its
+own call time, or, when it never called this board, the board must have run that long (NOTHING_RUNS_GRACE_MS); the Do stands first in the
+title and names both causes (open the app; if it is open, turn on the courier task of the signed-in account); a chat with no attempt at all is
+no launch-only failure (its own finding stands). (3) The finding's evidence is one line. (4) A chat that woke by itself (`heard`'s `self`: a carried word
+nobody held yet) is the outcome `self`, never an arrival; a hand's message whose ok is still on the way, or a word a carrier holds, is an
+arrival; the retrospective's script counts `self` apart. (b) The one incident counts its quiet from the later of the courier's last call and
+the board's start, and names the day of a call that is not today's.
+(6) VERDICTS is the one list of an attempt's verdicts. Tests: test/wakeRecorded.test.mjs (the launch after a slow silence, a plain silent send
+still carried, self wakes), test/supervisor/wakeNothingRuns.test.mjs (the grace by the courier's time and the board's start, the Do, the
+evidence, the unreachable chat; the wiring from the record's courierAt through the state to the view and the rule), test/wakeOutcomesBoard.test.mjs
+(a dead chat on a running board: the failed outcome line by the clock and the launch that follows, no carry word; the hand's send fact);
+8 more mutants red.
+
+Tests: test/wakeRecorded.test.mjs (the recorded Advisor, Main and Worker 4 cases, Worker 4 altered to never report, a launch that works,
+the refusal and "not found" shapes, the file), test/supervisor/wakeNothingRuns.test.mjs (the 11-25 case, the courier alive or stale, a
+hand's own failure beside it, the start-up check's chats), test/wakeOutcomesBoard.test.mjs (chat 1's review: the wiring on a running board,
+a hand's slow answer through the hands route to the outcome line, the page's words, the word settled as delivered, the courier's call in
+the state and the file); 16 + 5 mutants red.
 ## P1: the builder checks its own result first (2026-11-28, chat 3, the delivery review's proposal 1)
 
 The review (`.claude/plans/2026-11-26-delivery-review.md`): 35% of steps failed their first result check, mostly near misses (median
