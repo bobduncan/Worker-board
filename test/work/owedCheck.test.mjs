@@ -336,18 +336,25 @@ test('an owed check stays off a step that owed none at its report, whatever is w
 
 test('a chat\'s own words with an arrow are no hand-in: the record and a passed check stand', () => withStore(async store => {
   const words = ['delete the branch, then report again (review → review)', 'waits for its check; a failed point → review again', 'after the merge it goes in progress → in line', 'in progress → review']
-  const { id } = await reported(store, { lamp: LAMP_NONE })
+  // Its board check failed, so it has no check task: only the record says that it owes its check.
+  const { id } = await reported(store, { gitPassed: false, lamp: LAMP_NONE })
+  assert.equal(await openQa(store.dir, id), null)
   await byHand(store, id, emptied)
   const owes = async () => owesResultCheck(await item(store.dir, id), await items(store.dir))
   for (const next of words) {
     for (const commit of ['none', '8b01e129']) {
-      // Hours after its check task was made, which then no longer speaks for the step.
-      ok(await store.later(300 * MIN, 'Lamplighter')({ action: 'step', id, commit, next, minutes: 5 }))
+      ok(await store.lamplighter({ action: 'step', id, commit, next }))
+      assert.ok((await said(store, id)).at(-1).endsWith(next), 'the words stand in its History')
       assert.equal(await owes(), true, next)
-      assert.deepEqual(await refresh(store), [], next)
     }
   }
-  await byHand(store, id, withHistory('14:30', 'Checker: result check passed: 2 of 2 points pass', 'Lamplighter: checkpoint none · done: in progress → review', 'Lamplighter: checkpoint 8b01e129 · a point → review'))
+  // Words only before the arrow, but more than the new state after it: no line of a move either.
+  await byHand(store, id, withHistory('09:02', 'Lamplighter: a failed point → review again', 'Lamplighter: it goes → in line soon'))
+  assert.equal(await owes(), true)
+  ok(await check(store, id))
+  assert.deepEqual(await refresh(store), [])
+  assert.deepEqual([await state(store, id), await wait(store, id)], ['review', 'check'])
+  await byHand(store, id, withHistory('14:30', 'Checker: result check passed: 2 of 2 points pass', 'Lamplighter: checkpoint none · done: in progress → review', 'Lamplighter: checkpoint 8b01e129 · a point → review', 'Lamplighter: a failed point → review again'))
   assert.equal(resultCheckOf(await item(store.dir, id)), 'passed')
   // Every line `move` writes still counts, with its why or without, and so does a report again.
   for (const line of ['Lamplighter: in progress → review', 'server: in line → review', 'person: done → review (taken back)', 'Lamplighter: reported again']) {
