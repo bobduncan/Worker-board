@@ -1,7 +1,7 @@
 // What a stopped test run of a go-live means for the change (one check, 2026-11-30; src/runStop.mjs), and what tools/test.mjs keeps for
 // it: the reporter's lines (GOLIVE_EVENTS), how long no file has ended, and `--stopped`, which reads both after the stop.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { awakeClock } from '../src/awakeClock.mjs'
 import { gatePassed } from '../src/landing.mjs'
 import { OWN_QUIET_MS, quietTime, stopKind } from '../src/runStop.mjs'
-import { endedFiles } from '../src/testEvents.mjs'
+import { endings } from '../src/testEvents.mjs'
 import { cliOf, runTests, stoppedRun } from '../tools/test.mjs'
 
 // As test/testRun.test.mjs: runTests is judged on its own here, never inside the fence of the run around it.
@@ -36,7 +36,7 @@ async function inFolder(work) {
 
 // Mutants: one own file is enough, no open file is own, an unread change is own, a stall asks for the quiet time, the limit needs none,
 // the limit of the reruns too, over in place of at least, the case or the slashes of a path count.
-test('a stop is could-not-check, and own-gate only when the change touches every file still open and the run hung: a stall, or the main run\'s limit after 5 minutes in which no file ended', () => {
+test('a stop is could-not-check, and own-gate only when the change touches every file still open and the run hung: a stall, or the main run\'s limit after 5 minutes in which no test or file ended', () => {
   const kind = over => stopKind({ main: true, by: 'stall', open: [A, B], changed: [A, B, 'src/x.mjs'], ...over }).kind
   for (const main of [true, false]) {
     assert.equal(kind({ main }), 'own-gate', 'a stall, in the main run and in a rerun')
@@ -57,9 +57,9 @@ test('a stop is could-not-check, and own-gate only when the change touches every
   assert.equal(kind({ open: [String.raw`.\test\A.test.mjs`], changed: [String.raw`TEST\a.test.mjs`] }), 'own-gate')
 })
 
-test('the words of a stop: the files still open, or that none could be named, and for the limit how long no file had ended', () => {
+test('the words of a stop: the files still open, or that none could be named, and for the limit how long no test or file had ended', () => {
   const why = over => stopKind({ main: true, by: 'limit', open: [A, B], changed: [A, B], quietMs: 7 * MIN + 59_000, ...over }).why
-  assert.equal(why({}), `a test of the change hung: the change touches every file still open (${A}, ${B}), and no test file had ended for 7 minutes`)
+  assert.equal(why({}), `a test of the change hung: the change touches every file still open (${A}, ${B}), and no test or test file had ended for 7 minutes`)
   assert.equal(why({ by: 'stall' }), `a test of the change hung: the change touches every file still open (${A}, ${B})`)
   assert.equal(why({ changed: [A] }), `could not check: the PC was slow or a test hung; files still open: ${A}, ${B}`)
   assert.equal(why({ open: [] }), 'could not check: the PC was slow or a test hung; files still open: none named')
@@ -90,19 +90,63 @@ test('both sides of the 5 minutes, awake: a main run stopped at its limit, its l
   }
 })
 
-test('the files that ended, from the reporter\'s lines: a file\'s end counts, a test\'s end, a failure, a summary and a line cut off do not', () => {
+// Mutants: only a file's end counts, a start or a failure counts too, a line cut off ends the reading.
+test('what has ended, from the reporter\'s lines: the end of a file and of a test count; a start, a failure, a summary and a line cut off do not', () => {
   const line = one => JSON.stringify(one)
-  assert.equal(endedFiles(''), 0)
-  assert.equal(endedFiles(undefined), 0)
-  assert.equal(endedFiles([
+  assert.equal(endings(''), 0)
+  assert.equal(endings(undefined), 0)
+  assert.equal(endings([
     line({ at: 'start', file: 'a', test: null }), line({ at: 'start', file: 'a', test: 'one' }), line({ at: 'end', file: 'a', test: 'one' }),
     line({ at: 'fail', file: 'a', case: null }), line({ at: 'end', file: 'a', test: null, ms: 5 }), line({ at: 'start', file: 'b', test: null }),
-    line({ at: 'end', file: 'b', test: null }), line({ at: 'summary', tests: 3 }), 'null', '{"at":"end","file":"c","te',
-  ].join('\n')), 2)
+    '{"at":"end","file":"c","te', 'null', line({ at: 'end', file: 'b', test: null }), line({ at: 'summary', tests: 3 }),
+  ].join('\n')), 3)
 })
 
+// The core review of 2026-11-30: in b1595's go-live (replayed with the new limit) landScriptFull was the only file open and still finished
+// its cases, but only whole files counted, so it came close to own-gate. Mutant: only a file's end counts.
+test('at the main run\'s limit with only the change\'s own file open: could-not-check while its tests still end, own-gate when nothing ended for 5 awake minutes', () => {
+  const beatMs = 30_000
+  const line = one => JSON.stringify(one)
+  for (const [own, kind] of [['its tests still end', 'could-not-check'], ['it hangs', 'own-gate']]) {
+    let at = 0
+    const clock = awakeClock({ beatMs, now: () => at })
+    const quiet = quietTime()
+    const lines = [line({ at: 'start', file: A, test: null }), line({ at: 'start', file: B, test: null })]
+    let ms = 0
+    // Twenty minutes of looks: the other file ends after ten, a test of the own one ends each minute, or none after ten minutes either.
+    for (let look = 1; look <= 40; look += 1) {
+      at += beatMs
+      if (look === 20) lines.push(line({ at: 'end', file: B, test: null }))
+      if (look % 2 === 0 && (look < 20 || own === 'its tests still end')) lines.push(line({ at: 'end', file: A, test: `case ${look}` }))
+      ms = quiet(endings(lines.join('\n')), clock.read())
+    }
+    assert.equal(ms, own === 'its tests still end' ? 0 : 10 * MIN)
+    assert.equal(stopKind({ main: true, by: 'limit', open: [A], changed: [A], quietMs: ms }).kind, kind, own)
+  }
+})
+
+test('the real run: the end of a test is told at once, while its own file and one before it are still open', { timeout: 60_000 }, () => inFolder(async (dir) => {
+  mkdirSync(join(dir, 'test'))
+  const wait = "const until = () => new Promise(done => { const look = setInterval(() => { if (existsSync('go')) { clearInterval(look); done() } }, 20) })\n"
+  const head = "import { existsSync } from 'node:fs'\nimport test from 'node:test'\n" + wait
+  writeFileSync(join(dir, 'test', 'a.test.mjs'), `${head}test('waits in a', until)\n`)
+  writeFileSync(join(dir, 'test', 'b.test.mjs'), `${head}test('quick in b', () => {})\ntest('waits in b', until)\n`)
+  const reporter = new URL('../tools/openFilesReporter.mjs', import.meta.url).href
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+  const run = spawn(process.execPath, ['--test', '--test-concurrency=2', `--test-reporter=${reporter}`, '--test-reporter-destination=lines.jsonl', 'test/a.test.mjs', 'test/b.test.mjs'], { cwd: dir, env, stdio: 'ignore', windowsHide: true })
+  const ended = new Promise(done => run.on('exit', done))
+  const lines = () => (existsSync(join(dir, 'lines.jsonl')) ? readFileSync(join(dir, 'lines.jsonl'), 'utf8') : '')
+  let seen = ''
+  for (const end = Date.now() + 50_000; Date.now() < end && endings(seen) === 0; await new Promise(done => setTimeout(done, 30))) seen = lines()
+  writeFileSync(join(dir, 'go'), '')
+  assert.equal(await ended, 0)
+  const told = seen.split('\n').filter(one => one.includes('"at":"end"')).map(one => JSON.parse(one).test)
+  assert.deepEqual(told, ['quick in b'], seen)
+  assert.equal(endings(lines()), 5, 'the three tests and the two files')
+}))
+
 // Mutants: the quiet time never written, or with the sleep in it; a second read of the clock at a look; the lines kept in the temporary folder, or removed at the end.
-test('runTests keeps the lines of its reporter where it is told, and beside them, at each look, how long awake no file has ended', { timeout: 30_000 }, () => inFolder(async (dir) => {
+test('runTests keeps the lines of its reporter where it is told, and beside them, at each look, how long awake no test or file has ended', { timeout: 30_000 }, () => inFolder(async (dir) => {
   const eventsFile = join(dir, 'events.jsonl')
   const child = new EventEmitter()
   child.stdout = new PassThrough()
@@ -110,11 +154,11 @@ test('runTests keeps the lines of its reporter where it is told, and beside them
   let args = null
   let reads = 0
   let time = Date.parse('2026-11-30T08:41:41Z')
-  // One read is one look: a minute later each, and five hours later at the 9th. A file ends at the 4th and the 6th.
+  // One read is one look: a minute later each, and five hours later at the 9th. A file ends at the 4th, and only a test at the 6th.
   const now = () => {
     reads += 1
     time += MIN + (reads === 9 ? 5 * 60 * MIN : 0)
-    if (reads === 4 || reads === 6) appendFileSync(eventsFile, `${JSON.stringify({ at: 'end', file: `${reads}`, test: null, ms: 1 })}\n`)
+    if (reads === 4 || reads === 6) appendFileSync(eventsFile, `${JSON.stringify({ at: 'end', file: 'x', test: reads === 4 ? null : 'a case' })}\n`)
     if (reads === 13) setImmediate(() => child.emit('close', 0))
     return time
   }
@@ -124,7 +168,7 @@ test('runTests keeps the lines of its reporter where it is told, and beside them
   assert.ok(args.includes(`--test-reporter-destination=${eventsFile}`))
   // Six looks of a minute since the 6th read, and the look after the sleep, which counts as one beat (5 ms).
   assert.equal(readFileSync(`${eventsFile}.quiet`, 'utf8'), String(6 * MIN + 5))
-  assert.equal(endedFiles(readFileSync(eventsFile, 'utf8')), 2, 'the lines are still there')
+  assert.equal(endings(readFileSync(eventsFile, 'utf8')), 2, 'the lines are still there')
   assert.deepEqual(stoppedRun(eventsFile, dir), { open: [], quietMs: 6 * MIN + 5 })
 }))
 
@@ -163,7 +207,7 @@ test('the real case: GOLIVE_EVENTS names the file of the reporter\'s lines, whic
   const ran = spawnSync(process.execPath, [join(ROOT, 'tools', 'test.mjs'), A], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...env, GOLIVE_EVENTS: file } })
   assert.equal(ran.status, 0, ran.stdout + ran.stderr)
   assert.ok(existsSync(file))
-  assert.equal(endedFiles(readFileSync(file, 'utf8')), 1)
+  assert.equal(endings(readFileSync(file, 'utf8')), 2, 'its test and the file')
   assert.deepEqual(stoppedRun(file, dir).open, [])
 }))
 
@@ -239,4 +283,23 @@ test('the real script: the reruns alone share one limit: each gets what the ones
   const words = readFileSync(join(dir, '1.log'), 'utf8').trim()
   assert.equal(words, 'the gate ran longer than 20 minutes (all reruns together) before this rerun could start and was stopped')
   assert.deepEqual(gatePassed(words, 'board', -1), { ok: false, why: words, stop: 'limit', cause: 'pc' })
+}))
+
+// Mutants: each number changed, at either place, and a number of its own in Initialize-Settings.
+test('the real script: its limits are 20, 20, 10 and 20 minutes and 120 for the slot, each written once; only a test\'s -Config says another', { timeout: 60_000, skip: process.platform !== 'win32' }, () => inFolder((dir) => {
+  const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
+  const names = ['gateMinutes', 'rerunMinutes', 'dailyMinutes', 'modMinutes', 'gateQueueMinutes']
+  const first = land.split('\n').filter(line => /^\$\w+Minutes = /.test(line) && names.some(name => line.startsWith(`$${name} = `)))
+  const used = land.split('\n').filter(line => names.some(name => line.startsWith(`  $script:${name} = `)))
+  assert.deepEqual([first.length, used.length], [names.length, names.length], 'each is set once at the top and once from the settings')
+  assert.deepEqual(used.filter(line => /\d/.test(line)), [], 'no number beside the settings')
+  const setting = land.slice(land.indexOf('\nfunction Get-Setting') + 1, land.indexOf('\n}\n', land.indexOf('\nfunction Get-Setting')) + 3)
+  const harness = join(dir, 'limits.ps1')
+  const said = `"${names.map(name => `$${name}`).join(' ')}"`
+  writeFileSync(harness, [
+    "$ErrorActionPreference = 'Stop'", 'Set-StrictMode -Version 2.0', '$cfg = $null', setting, ...first,
+    'function Set-Limits {', ...used, '}', 'Set-Limits', said, "$cfg = '{ \"gateMinutes\": 1, \"dailyMinutes\": 2 }' | ConvertFrom-Json", 'Set-Limits', said,
+  ].join('\r\n'))
+  const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true })
+  assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ['20 20 10 20 120', '1 20 2 20 120'], ran.stdout + ran.stderr)
 }))

@@ -64,16 +64,15 @@ test('every refusal path of land.ps1 is in the table, with the stage that gives 
 })
 
 test('third check 1: land.ps1 reruns the failing files alone while each that failed again was the PC\'s, and stops at the first own failure (own-gate)', () => {
-  // One check: the files that count first, then the daily run's own, which refuses nothing.
-  const from = SCRIPT.indexOf('      foreach ($file in @($counted) + @($dailyOnly)) {')
+  const from = SCRIPT.indexOf('      foreach ($file in $files) {')
   const to = SCRIPT.indexOf('\n      }\n', from)
   assert.ok(from > 0 && to > from)
   const loop = SCRIPT.slice(from, to)
   assert.doesNotMatch(loop, /Refuse /, 'no refusal inside the loop: a PC failure goes on to the next file')
   assert.equal([...loop.matchAll(/\bbreak\b/g)].length, 1, 'the one break: after an own failure')
-  // One check: the daily run's own file never reaches a refusal, and a rerun that was stopped ends them at once (Deny-Stopped).
-  const [daily, stopped, unread] = ['if ($dailyOnly -contains $file) { continue }', 'if ($aloneStopped) { Deny-Stopped ', 'if ($null -eq $alone.json) {'].map(part => loop.indexOf(part))
-  assert.ok(daily > 0 && daily < stopped && stopped < unread, 'in this order')
+  // One check: a rerun that was stopped ends them at once (Deny-Stopped).
+  const [stopped, unread] = ["if ((Get-Said $alone.json 'stop') -in 'stall', 'limit') { Deny-Stopped ", 'if ($null -eq $alone.json) {'].map(part => loop.indexOf(part))
+  assert.ok(stopped > 0 && stopped < unread, 'in this order')
   assert.match(loop, /if \(\$null -eq \$alone\.json\) \{ \$againAlone \+= "the rerun alone \$aloneAt of \$file could not be read: \$\(\$alone\.err\)"; continue \}/)
   assert.match(loop, /\$againAlone \+= "rerun alone \$\{aloneAt\}: \$file failed again \(\$\(\$alone\.json\.why\)\)"\n {10}if \(\$alone\.json\.cause -eq 'tests'\) \{ \$ownAlone = \$true; break \}/)
   const before = SCRIPT.slice(SCRIPT.lastIndexOf('      $againAlone = @()\n', from), from)

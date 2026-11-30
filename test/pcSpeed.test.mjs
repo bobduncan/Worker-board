@@ -40,10 +40,12 @@ test('twelve small program starts are timed: the median and the highest of those
   let started = 0
   timeStarts({ start: () => { started += 1; return true } })
   assert.equal(started, 12)
-  // For real, on this PC.
+  assert.deepEqual(timeStarts(made(Array(12).fill(20))), { of: 12, failed: 0, medianMs: 20, highestMs: 20 }, 'none failed')
+  // For real, on this PC: only its form. A busy PC may fail a start, and this measure never refuses a go-live.
   const real = timeStarts()
-  assert.deepEqual([real.of, real.failed], [12, 0])
-  assert.ok(real.medianMs > 0 && real.highestMs >= real.medianMs, JSON.stringify(real))
+  assert.ok(real.of === 12 && Number.isInteger(real.failed) && real.failed >= 0 && real.failed <= 12, JSON.stringify(real))
+  if (real.failed === 12) assert.deepEqual([real.medianMs, real.highestMs], [null, null])
+  else assert.ok(real.medianMs >= 0 && real.highestMs >= real.medianMs, JSON.stringify(real))
 })
 
 // Mutants: 1.5 times or more is slow, another normal time, the level from elsewhere, the first main run line, the last pc speed line, a

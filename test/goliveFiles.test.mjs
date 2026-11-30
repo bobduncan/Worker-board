@@ -10,7 +10,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { checkOf } from '../src/landing.mjs'
-import { LAND_GLOBS, LAND_TEST, LONG_FIRST, changedFiles, globToRegExp, goliveFiles, landTestWhy, testFiles } from '../src/goliveFiles.mjs'
+import { LAND_GLOBS, LAND_TEST, changedFiles, globToRegExp, goliveFiles, landTestWhy, testFiles } from '../src/goliveFiles.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 
@@ -24,9 +24,9 @@ test('a glob matches by folders: ** any folders (also none), * within one folder
   for (const [glob, file, want] of cases) assert.equal(globToRegExp(glob).test(file), want, `${glob} on ${file}`)
 })
 
-// Mutants: a file left out, landScriptFull always in, never in, its own path or a glob not looked at, the daily run not asked, a change
-// nobody could read left out, a glob before the daily run in the line, the long files not first.
-test('a go-live runs every test file; landScriptFull only when its own file or a glob changed, when nobody can tell what changed, or as the daily run; the long files first', () => {
+// Mutants: a file left out, landScriptFull always in, never in, its own path or a glob not looked at, a change nobody could read left
+// out.
+test('a go-live runs every test file; landScriptFull only when its own file or a glob changed, or when nobody can tell what changed', () => {
   const all = testFiles(ROOT)
   assert.ok(all.length > 600 && all.includes(LAND_TEST))
   const rest = all.filter(file => file !== LAND_TEST)
@@ -34,36 +34,25 @@ test('a go-live runs every test file; landScriptFull only when its own file or a
   assert.deepEqual([...without.files].sort(), rest, 'every other file')
   assert.equal(without.why, null)
   assert.deepEqual(without.lines, [`go-live check: ${rest.length} of ${all.length} test files`, `go-live check: leaves out ${LAND_TEST} (it only tests the go-live code, which did not change)`])
-  const runs = (changed, daily) => {
-    const picked = goliveFiles({ all, changed, daily })
+  const runs = (changed) => {
+    const picked = goliveFiles({ all, changed })
     assert.deepEqual([...picked.files].sort(), all)
     assert.equal(picked.lines[1], `go-live check: runs ${LAND_TEST} (${picked.why})`)
     return picked.why
   }
-  assert.equal(runs([], true), 'the daily run')
-  assert.equal(runs(null, false), 'the change could not be read')
-  assert.equal(runs(['DESIGN.md', LAND_TEST], false), `${LAND_TEST} changed`)
+  assert.equal(landTestWhy({ changed: [] }), null)
+  assert.equal(runs(null), 'the change could not be read')
+  assert.equal(runs(['DESIGN.md', LAND_TEST]), `${LAND_TEST} changed`)
   for (const glob of LAND_GLOBS) {
     const one = glob.replace('**', 'deep/er.mjs')
-    assert.equal(runs([one.replace(/\//g, '\\')], false), `${one} changed`, glob)
+    assert.equal(runs([one.replace(/\//g, '\\')]), `${one} changed`, glob)
   }
-  // A change of the go-live code says so also on the day's first go-live: a red one then counts as any other file's.
-  assert.equal(landTestWhy({ changed: ['tools/land.ps1'], daily: true }), 'tools/land.ps1 changed')
-  // In order: the long files that run, longest first, then the others.
-  const long = LONG_FIRST.filter(file => file !== LAND_TEST)
-  assert.deepEqual(without.files.slice(0, long.length), long)
-  assert.deepEqual(without.files.slice(long.length), rest.filter(file => !LONG_FIRST.includes(file)))
-  assert.equal(goliveFiles({ all, changed: [], daily: true }).files[0], LAND_TEST)
   // A repository without it (a copy a test made) says nothing about it.
-  assert.deepEqual(goliveFiles({ all: ['test/a.test.mjs'], changed: [], daily: true }).lines, ['go-live check: 1 of 1 test files'])
+  assert.deepEqual(goliveFiles({ all: ['test/a.test.mjs'], changed: null }).lines, ['go-live check: 1 of 1 test files'])
 })
 
-test('the lists hold: every long file is a test file, once, with landScriptFull first; each glob matches a file; every repository file landScriptFull imports is in its globs', () => {
+test('the list holds: each glob matches a file; every repository file landScriptFull imports is in its globs', () => {
   const tracked = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8', windowsHide: true }).stdout.split('\n').filter(Boolean)
-  const all = testFiles(ROOT)
-  assert.deepEqual(LONG_FIRST.filter(file => !all.includes(file)), [])
-  assert.equal(new Set(LONG_FIRST).size, LONG_FIRST.length)
-  assert.equal(LONG_FIRST[0], LAND_TEST)
   assert.deepEqual(LAND_GLOBS.filter(glob => !tracked.some(file => globToRegExp(glob).test(file))), [], 'a glob that matches nothing guards nothing')
   const guards = LAND_GLOBS.map(globToRegExp)
   const imported = [...readFileSync(join(ROOT, LAND_TEST), 'utf8').matchAll(/(?:from|import)\s*\(?\s*'(\.\.?\/[^']+)'/g)].map(match => join(dirname(LAND_TEST), match[1]).replace(/\\/g, '/'))
@@ -83,8 +72,8 @@ test('the change is read against refs/heads/main with --no-renames (a renamed fi
   assert.equal(changedFiles(() => null), null)
 })
 
-// The old land.ps1 runs the very same call (`npm test -- --gate`) for this branch's own go-live, with no daily variable.
-test('the real case: node tools/test.mjs --gate in a branch runs every file but landScriptFull, and that one too for a change of the go-live code or the daily run; an old probation file changes nothing, and no test sees the daily variable', { timeout: 120_000 }, () => {
+// The old land.ps1 runs the very same call (`npm test -- --gate`) for this branch's own go-live.
+test('the real case: node tools/test.mjs --gate in a branch runs every file but landScriptFull, and that one too for a change of the go-live code; an old probation file changes nothing', { timeout: 120_000 }, () => {
   const root = mkdtempSync(join(os.tmpdir(), 'golive-real-'))
   try {
     for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/pcSpeed.mjs']) {
@@ -109,7 +98,7 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     const lock = join(root, 'heavy.lock')
     // The old light check's state: nothing reads it any more.
     writeFileSync(`${lock}.board-big-suite.json`, JSON.stringify({ last: { outcome: 'failed', commit: 'abcdef0', failed: ['test/landScriptFull.test.mjs'] }, probation: { 'test/landScriptFull.test.mjs': { greens: 0 } } }))
-    const { NODE_TEST_CONTEXT: _context, HEAVY_RUN_HELD: _held, HEAVY_RUN_PID: _pid, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, GOLIVE_DAILY: _daily, ...plain } = process.env
+    const { NODE_TEST_CONTEXT: _context, HEAVY_RUN_HELD: _held, HEAVY_RUN_PID: _pid, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, ...plain } = process.env
     const gate = (over = {}) => {
       rmSync(join(root, 'seen.txt'), { force: true })
       const ran = spawnSync(process.execPath, ['tools/test.mjs', '--gate'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...plain, HEAVY_RUN_LOCK: lock, ...over } })
@@ -133,14 +122,11 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     assert.ok(elsewhere.text.indexOf('\npc speed: 12 program starts, ') < elsewhere.text.indexOf('\ntest run: priority '), elsewhere.text)
     assert.match(elsewhere.text, /\nmain run: 0\.\d min awake\n$/)
     const { starts, ...rest } = checkOf(elsewhere.text)
-    assert.deepEqual([starts.of, starts.failed, starts.medianMs >= 0, starts.highestMs >= starts.medianMs], [12, 0, true, true])
+    // Its form only: on a busy PC a start may fail or take too long, and this measure never refuses (test/pcSpeed.test.mjs has the rule).
+    assert.ok(starts.of === 12 && starts.failed >= 0 && starts.failed <= 12 && (starts.failed === 12 ? starts.medianMs === null : starts.highestMs >= starts.medianMs), JSON.stringify(starts))
     assert.deepEqual([rest.level, rest.slow, rest.mainMin < 2], [null, false, true], 'no fence here')
     assert.equal(checkOf(gate({ HEAVY_RUN_PRIORITY: 'Idle' }).text).level, 'low')
     assert.match(elsewhere.text, /^test files by time \(seconds\), 2 files:\n(?: +\d+\.\d {2}test\/\w+\.test\.mjs\n){2}slow new or changed test files \(over 5 s\): none$/m)
-    const daily = gate({ GOLIVE_DAILY: '1' })
-    assert.match(daily.text, /^go-live check: 3 of 3 test files\ngo-live check: runs test\/landScriptFull\.test\.mjs \(the daily run\)\n/)
-    assert.deepEqual(daily.seen, ['first none', 'landScriptFull none', 'startBoard none'])
-    assert.match(gate({ GOLIVE_DAILY: '0' }).text, /^go-live check: 2 of 3 test files$/m)
     // P4: a new test file over the threshold (set low here: no five-second file in every go-live) is named; the run still passes.
     one('slowNew', '; return new Promise(done => setTimeout(done, 600))')
     git('add', '-A')

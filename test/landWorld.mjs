@@ -185,6 +185,18 @@ export async function makeWorld(t, { live = false } = {}) {
     git(world.main, 'switch', '-q', 'main')
     return head
   }
+  /** A commit on main itself with `files`, before any branch of the test; gives main's new head. */
+  world.mainHas = (files) => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(world.main, file)), { recursive: true })
+      writeFileSync(join(world.main, file), text)
+    }
+    git(world.main, 'add', '-A')
+    git(world.main, 'commit', '-q', '-m', 'more of the made-up board')
+    git(world.main, 'push', '-q', 'origin', 'main')
+    world.before = git(world.main, 'rev-parse', 'HEAD')
+    return world.before
+  }
   /** A commit on main itself, so a branch made before it no longer contains main. */
   world.mainMoves = () => {
     writeFileSync(join(world.main, 'other.txt'), 'someone else landed\n')

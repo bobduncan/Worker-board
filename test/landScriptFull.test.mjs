@@ -11,11 +11,10 @@ import { get } from 'node:http'
 import { dirname, join } from 'node:path'
 import test, { describe } from 'node:test'
 
-import { dailyLines } from '../src/goliveDaily.mjs'
 import { LAND_TEST } from '../src/goliveFiles.mjs'
-import { hhmm } from '../src/landing.mjs'
+import { failingFiles, hhmm } from '../src/landing.mjs'
 import { HAND_OFF_LABEL } from '../tools/one-at-a-time.mjs'
-import { copiedAside, assertCleanedUp, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep } from './landWorld.mjs'
+import { assertCleanedUp, cleanEnv, copiedAside, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep } from './landWorld.mjs'
 import { runTree } from './runTree.mjs'
 
 /** One check: files of this repository for a made-up branch, as `world.branch` takes them. */
@@ -26,6 +25,10 @@ const QUEUE = filesOf('tools/one-at-a-time.mjs')
 const READER = filesOf(
   'tools/test.mjs', 'tools/openFilesReporter.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/pcSpeed.mjs',
 )
+
+// As the test queue gives them to every test of a go-live (and of each rerun): a landing of this file must not get them, nor may a run
+// of the queue it starts (landWorld's cleanEnv). Set here, so this file run by itself is the same as in a go-live.
+Object.assign(process.env, { HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: String(process.pid), HEAVY_RUN_PRIORITY: 'BelowNormal', HEAVY_RUN_CORES: '20', HEAVY_RUN_MASK: '0xFFFFF0' })
 
 /** B1595: how many real runs go at once (the clock cases count as one). */
 const CONCURRENCY = 3
@@ -342,7 +345,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       return { last: lines(ran.out).at(-1), kind: line.kind, stop: line.stop }
     }
     const own = await land('board-hang-open', 300000, 'test/own.test.mjs')
-    assert.match(own.last, /^refused: the gate was stopped on [0-9a-f]{7}: the gate ran longer than 1 seconds .*; a test of the change hung: the change touches every file still open \(test\/own\.test\.mjs\), and no test file had ended for 5 minutes \(see /)
+    assert.match(own.last, /^refused: the gate was stopped on [0-9a-f]{7}: the gate ran longer than 1 seconds .*; a test of the change hung: the change touches every file still open \(test\/own\.test\.mjs\), and no test or test file had ended for 5 minutes \(see /)
     assert.deepEqual([own.kind, own.stop], ['own-gate', { run: 'main', by: 'limit', file: null, open: ['test/own.test.mjs'], quietMin: 5 }])
     const early = await land('board-hang-open', 299999, 'test/own.test.mjs')
     assert.deepEqual([early.kind, early.stop], ['could-not-check', { run: 'main', by: 'limit', file: null, open: ['test/own.test.mjs'], quietMin: 4 }])
@@ -370,57 +373,89 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
-  // Mutants: never asked for, asked for again the same day, a red or a stopped one refuses, its result or cases left out of the line,
-  // the change's own red goes live.
-  test('One check, the daily run: a red one the change is not to blame for goes live with its cases in the line, and the next go-live of the day makes none; one whose rerun is stopped goes live without a verdict; the change\'s own red is refused', LONG, async t => {
+  // Mutants: never made, made again the same day, in the main run, before its verdict, a red, stalled or late one refuses, no limit of its
+  // own, its result, cases or log left out of the line, its output in the gate log.
+  test('One check, the daily run: it goes by itself once the main run passed, and a red, stalled or late one lets a good change land; its result is in the line, its failure never in the gate log, and the next go-live of the day makes none', LONG, async t => {
     const world = await makeWorld(t)
+    world.mainHas({ [LAND_TEST]: '// the made-up test of the go-live script\n' })
     await world.boards()
-    world.config({ gateBoard: world.gate('board-daily-red'), gateFile: `${world.gate('rerun-red-case')} {file}` })
-    world.branch('one')
-    const landed = await world.land('one')
-    assert.equal(landed.status, 0, landed.out)
-    const { daily } = world.landings().at(-1)
-    assert.match(daily.day, /^\d{4}-\d\d-\d\d$/)
-    assert.deepEqual(daily, { day: daily.day, file: LAND_TEST, own: false, result: 'red', why: 'it failed again alone', cases: [['group', 'a made-up case']], open: [] })
-    assert.match(lines(landed.out).join('\n'), /note: the daily run of test\/landScriptFull\.test\.mjs \(red\): it failed again alone/)
-    const log = readFileSync(world.landings().at(-1).gateLog, 'utf8')
-    assert.match(log, /rerun: only the daily run's test\/landScriptFull\.test\.mjs failed, and the change touches nothing it tests: the gate counts as passed/)
-    assert.equal(dailyLines(readFileSync(join(world.data, 'landings.jsonl'), 'utf8')).length, 1)
-    // The same day (a line of the day as it is now, so a midnight in between changes nothing).
-    const now = new Date()
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12)
-    const next = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`
-    writeFileSync(join(world.data, 'landings.jsonl'), [today, next].map(day => `${JSON.stringify({ result: 'refused', daily: { ...daily, day } })}\n`).join(''))
-    world.branch('two')
-    const second = await world.land('two')
+    const landings = join(world.data, 'landings.jsonl')
+    const land = async (name, gateDaily, more = {}) => {
+      rmSync(landings, { force: true })
+      world.config({ gateDaily, ...more })
+      const head = world.branch(name)
+      const ran = await world.land(name)
+      assert.equal(ran.status, 0, ran.out)
+      assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
+      const line = world.landings().at(-1)
+      assert.deepEqual([line.result, line.kind, line.stop, line.daily.file, line.daily.own, line.daily.log], ['landed', 'landed', null, LAND_TEST, false, `${line.gateLog}.daily`])
+      return { out: ran.out, line, log: readFileSync(line.gateLog, 'utf8') }
+    }
+    const red = await land('red', `${world.gate('daily-red')} {file}`)
+    assert.deepEqual([red.line.daily.result, red.line.daily.cases], ['red', [['group', 'a made-up case']]])
+    assert.match(red.out, /note: the daily run of test\/landScriptFull\.test\.mjs is red: the summary says fail 1 \(it refuses nothing\)/)
+    assert.ok(red.log.indexOf('main run: 9.4 min awake') > 0 && red.log.indexOf('main run: 9.4 min awake') < red.log.indexOf(`daily run: ${LAND_TEST} by itself`), red.log)
+    assert.match(readFileSync(red.line.daily.log, 'utf8'), /test at test\\landScriptFull\.test\.mjs:12:1/)
+    assert.deepEqual(failingFiles(red.log), [], 'nobody reads it as a failure of the change')
+    // The same day: none, also when midnight passes meanwhile (a line of tomorrow stands there too).
+    const at = days => new Date(new Date().setDate(new Date().getDate() + days))
+    const day = one => `${one.getFullYear()}-${String(one.getMonth() + 1).padStart(2, '0')}-${String(one.getDate()).padStart(2, '0')}`
+    writeFileSync(landings, [day(at(0)), day(at(1))].map(one => `${JSON.stringify({ ...red.line, daily: { ...red.line.daily, day: one } })}\n`).join(''))
+    world.branch('second')
+    const second = await world.land('second')
     assert.equal(second.status, 0, second.out)
     assert.equal(world.landings().at(-1).daily, null)
-    assert.match(readFileSync(world.landings().at(-1).gateLog, 'utf8'), /go-live check: leaves out test\/landScriptFull\.test\.mjs/)
-    // Its rerun is stopped: the go-live goes on, with no verdict.
-    rmSync(join(world.data, 'landings.jsonl'))
-    world.config({ gateBoard: world.gate('board-daily-red'), gateFile: `${world.gate('board-hang-after-start')} "${join(world.root, 'child.pid')}" {file}`, rerunMinutes: 0.02, pollMs: 200 })
-    world.branch('three')
-    const third = await world.land('three')
-    assert.equal(third.status, 0, third.out)
-    const last = world.landings().at(-1)
-    assert.deepEqual([last.result, last.stop, last.daily.result], ['landed', null, 'none'])
-    assert.match(last.daily.why, /^the gate ran longer than 1 seconds \(all reruns together\)/)
-    // The change touches what the file tests: it counts like any other.
-    rmSync(join(world.data, 'landings.jsonl'))
-    world.config({ gateBoard: world.gate('board-daily-red'), gateFile: `${world.gate('rerun-red-case')} {file}` })
-    const before = git(world.main, 'rev-parse', 'HEAD')
-    world.branch('own', { 'fixtures/land/made-up.txt': 'x\n' })
-    const refused = await world.land('own')
-    assert.equal(refused.status, 1, refused.out)
-    const own = world.landings().at(-1)
-    assert.deepEqual([own.kind, own.daily.own, own.daily.result], ['own-gate', true, 'red'])
-    assert.equal(git(world.main, 'rev-parse', 'HEAD'), before)
+    assert.doesNotMatch(readFileSync(world.landings().at(-1).gateLog, 'utf8'), /daily run/)
+    const stalled = await land('stalled', world.gate('board-stalled'))
+    assert.deepEqual([stalled.line.daily.result, stalled.line.daily.cases], ['none', []])
+    assert.match(stalled.line.daily.why, /^the test run stalled/)
+    const late = await land('late', `${world.gate('board-hang-after-start')} "${join(world.root, 'child.pid')}"`, { dailyMinutes: 0.02, pollMs: 200 })
+    assert.deepEqual([late.line.daily.result, late.line.daily.why], ['none', 'the gate ran longer than 1 seconds after it got its slot and was stopped'])
     assertCleanedUp(world)
   })
 
-  // Mutants: no slot, its own arrival in place of the gate's, the hand-off place let go before it, another folder, the exit code lost, at the
-  // priority of land.ps1, the fence's level raised.
+  // Mutants: made by itself as well when the change touches what it tests, or a refused go-live makes it; a failure of it named as the change's.
+  test('One check, the daily run: a change of what it tests has it in its main run, and only that is noted; a go-live that is refused before makes none; a mod check that fails after a red one does not name it', LONG, async t => {
+    const world = await makeWorld(t)
+    // The queue tool too: a branch that adds it would touch what the file tests.
+    world.mainHas({ [LAND_TEST]: '// the made-up test of the go-live script\n', ...QUEUE })
+    await world.boards()
+    const landings = join(world.data, 'landings.jsonl')
+    const red =`${world.gate('daily-red')} {file}`
+    world.config({ gateBoard: world.gate('board-pass-own'), gateDaily: red })
+    world.branch('own', { 'fixtures/land/x.txt': 'x\n' })
+    const own = await world.land('own')
+    assert.equal(own.status, 0, own.out)
+    const line = world.landings().at(-1)
+    assert.deepEqual([line.daily.own, line.daily.result, line.daily.log, existsSync(`${line.gateLog}.daily`)], [true, 'green', null, false])
+    // Its own red tests: refused before any daily run.
+    rmSync(landings)
+    const refusal = async (name, files) => {
+      world.branch(name, files)
+      const ran = await world.land(name)
+      assert.equal(ran.status, 1, ran.out)
+      const last = world.landings().at(-1)
+      const log = readFileSync(last.gateLog, 'utf8')
+      assert.equal(last.kind, 'own-gate')
+      assert.ok(!last.why.includes('landScriptFull'), last.why)
+      assert.ok(!failingFiles(log).some(file => file.includes('landScriptFull')), log)
+      return { last, log }
+    }
+    world.config({ gateBoard: world.gate('board-fail-files'), gateDaily: red })
+    const first = await refusal('broken', { 'feature.txt': 'x\n' })
+    assert.equal(first.last.daily, null)
+    assert.deepEqual(failingFiles(first.log), ['test/alpha.test.mjs', 'test/beta.test.mjs'])
+    assert.doesNotMatch(first.log, /daily run/)
+    // The mod check fails after a red daily run: refused for the mod check alone.
+    world.config({ gateDaily: red, gateMod: world.gate('mod-fail') })
+    const mod = await refusal('mod', { 'mods/workers/note.txt': 'x\n' })
+    assert.match(mod.last.why, /^the mod gate failed on /)
+    assert.deepEqual([mod.last.daily.result, failingFiles(mod.log)], ['red', []])
+    assertCleanedUp(world)
+  })
+
+  // Mutants: no slot, its own arrival in place of the gate's, the hand-off place let go before it, another folder, the exit code lost, the
+  // variables of the run around this file passed on.
   test('One check: the mod check holds the test slot at its gate\'s place, below normal: another run waits until it ends, and the hand-off place stands until then; its folder, environment and exit code are as they were', LONG, async t => {
     const world = await makeWorld(t)
     await world.boards()
@@ -442,7 +477,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const queued = runTree(process.execPath, [
       join(ROOT, 'tools', 'one-at-a-time.mjs'), 'other', '--', process.execPath, '-e',
       "require('fs').writeFileSync(process.argv[1], JSON.stringify(require('fs').existsSync(process.argv[2])))", other, `${mark}.ended`,
-    ], { cwd: world.root, env: { ...process.env, ...world.env, HEAVY_RUN_POLL_MS: '50' } }, { lateMs: 120_000, runs: world.runs })
+    ], { cwd: world.root, env: { ...cleanEnv(), ...world.env, HEAVY_RUN_POLL_MS: '50' } }, { lateMs: 120_000, runs: world.runs })
     const tickets = () => readdirSync(`${world.env.HEAVY_RUN_LOCK}.queue`).filter(name => name.endsWith('.json')).map(name => readFileSync(join(`${world.env.HEAVY_RUN_LOCK}.queue`, name), 'utf8')).join('')
     await until(() => tickets().includes('"label":"other"'), 'the other run waits')
     assert.equal(existsSync(other), false)
@@ -453,9 +488,10 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(JSON.parse(readFileSync(other, 'utf8')), true, 'the other run went only after the mod check had ended')
     assert.deepEqual([saw.holder, saw.waiting], ['mod-check', [HAND_OFF_LABEL]], 'it held the slot, and the hand-off place stood behind it')
     assert.deepEqual(JSON.parse(readFileSync(`${mark}.ended`, 'utf8')), [HAND_OFF_LABEL, 'other'], 'still when it ended, before the other run')
-    assert.equal(saw.priority, 10, 'below normal, also without a fence')
+    // Never above below normal. In Low it is idle, as all of this go-live is; test/runStop.test.mjs has the rule itself.
+    assert.ok(saw.priority >= 10, `priority ${saw.priority}`)
     assert.match(saw.cwd, /[\\/]land-gate-[0-9a-f]{8}[\\/]mods[\\/]workers$/)
-    assert.deepEqual([saw.env.NO_COLOR, saw.env.HEAVY_RUN_HELD, saw.env.HEAVY_RUN_FIRST, saw.env.HEAVY_RUN_CAME_AT, saw.env.GOLIVE_EVENTS, saw.env.GOLIVE_DAILY], ['1', '1', undefined, undefined, undefined, undefined])
+    assert.deepEqual([saw.env.NO_COLOR, saw.env.HEAVY_RUN_HELD, saw.env.HEAVY_RUN_FIRST, saw.env.HEAVY_RUN_CAME_AT, saw.env.GOLIVE_EVENTS], ['1', '1', undefined, undefined, undefined])
     const log = readFileSync(world.landings()[0].gateLog, 'utf8')
     assert.match(log, /one-at-a-time: mod-check runs now/)
     // Its exit code: a summary without a failure, and a command that failed.
@@ -760,7 +796,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const configFile = join(world.root, 'print.json')
     writeFileSync(configFile, JSON.stringify({ printBoards: true }))
     const boards = (home, ...flags) => runTree('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(world.main, 'tools', 'land.ps1'), 'unused', ...flags, '-Config', configFile],
-      { cwd: world.root, env: { ...process.env, WORKER_BOARD_HOME: home } }, { lateMs: 120_000, runs: world.runs })
+      { cwd: world.root, env: { ...cleanEnv(), WORKER_BOARD_HOME: home } }, { lateMs: 120_000, runs: world.runs })
     const said = answer => JSON.parse(answer.out.replace(/^boards: /, ''))
     const listed = await boards(home)
     assert.equal(listed.status, 0, listed.out)

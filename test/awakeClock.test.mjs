@@ -279,8 +279,8 @@ test('F95, real: land.ps1\'s own holder, ended by its cap after a sleep, is star
       `$lockFile = ${psWord(join(dir, 'landing.lock'))}`,
       `$queue = ${psWord(`${lock}.queue`)}`,
       '[System.IO.File]::WriteAllText($lockFile, "{`"pid`":$PID}")',
-      // Its cap is the three limits and the time to spare together: 4 s here, as after a sleep past it.
-      '$gateMinutes = [double](1 / 60); $rerunMinutes = $gateMinutes; $modMinutes = $gateMinutes; $handOffSpareMinutes = $gateMinutes; $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+      // Its cap is the four limits and the time to spare together: 4 s here, as after a sleep past it.
+      '$gateMinutes = [double](0.8 / 60); $rerunMinutes = $gateMinutes; $dailyMinutes = $gateMinutes; $modMinutes = $gateMinutes; $handOffSpareMinutes = $gateMinutes; $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
       '$script:handOff = $null; $script:handOffStop = $null; $script:sleptCount = 0; $script:handOffAgain = 0',
       'function Get-Place { for ($n = 0; $n -lt 100; $n += 1) { $seen = @(Get-ChildItem -LiteralPath $queue -Filter "*.json" -ErrorAction SilentlyContinue); if ($seen.Count -gt 0) { return $seen[0].Name.Split("-")[0] }; Start-Sleep -Milliseconds 50 }; return "none" }',
       'Start-HandOffPlace ($script:gateCameAt + 1) $root',
