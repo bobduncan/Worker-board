@@ -9498,6 +9498,13 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   was slow, and puts them in the landing line's new field, `check`: `{ starts: { of, failed, medianMs, highestMs }, level, mainMin,
   slow }`. Each is null where its line is missing (a run that was stopped). None of it ever refuses a go-live, also when it cannot
   be read. Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
+- **Which cases failed** (tools/openFilesReporter.mjs, src/testEvents.mjs `readRun`). The reporter, whose lines already named the open
+  files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
+  failures leaves out. A file that failed outside any case (it could not be loaded, or its process ended early) gets one with no case.
+  A group that failed only for a case in it and a todo get none; a failed hook and the cases it cancelled do. When the run ends by
+  itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
+  the log, whose readers would take it for part of a failure. The daily run's step and the comparison with main are to use it.
+  Tests: test/testEvents.test.mjs (real runs).
 - **What is gone:** the light check's choice (src/lightCheck.mjs, test/slow-files.json), probation, and the full run with its runner,
   schedule, board pass, reruns and kept turn (src/bigSuite.mjs, src/bigSuitePass.mjs, tools/big-suite.mjs, config
   `bigSuite`). land.ps1 no longer asks for its status. A stall's second line ("failed before the stall: ...", B1575) went too, because
