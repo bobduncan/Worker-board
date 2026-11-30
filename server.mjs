@@ -2880,12 +2880,17 @@ async function main(args) {
     for (const session of transcriptNames.sessions) {
       if (transcriptBirth.has(session)) continue
       const path = join(config.transcripts, `${session}.jsonl`)
-      const info = await stat(path).catch(() => null)
-      // Chat 1's third check: only a fresh start is a new CLI's birth; a /clear continuation or a named launch is not. Only a
-      // transcript born in the last day is opened (its first 4 KB), so the board's first pass reads no old ones.
-      const recent = info !== null && Date.now() - info.birthtimeMs < 24 * 60 * 60 * 1000
-      const first = recent ? await firstLineOf(path).catch(() => '') : ''
-      transcriptBirth.set(session, recent && isFreshStart(first) ? info.birthtimeMs : NaN)
+      try {
+        const info = await stat(path)
+        // Chat 1's third check: only a fresh start is a new CLI's birth; a /clear continuation or a named launch is not. Only a
+        // transcript born in the last day is opened (its first 4 KB), so the board's first pass reads no old ones.
+        const recent = Date.now() - info.birthtimeMs < 24 * 60 * 60 * 1000
+        const first = recent ? await firstLineOf(path) : ''
+        transcriptBirth.set(session, recent && isFreshStart(first) ? info.birthtimeMs : NaN)
+      } catch (error) {
+        // Gone: it has no birth. Unreadable just now (another program holds it): asked again in a minute, and the CPU pass goes on.
+        if (error?.code === 'ENOENT') transcriptBirth.set(session, NaN)
+      }
     }
     return transcriptNames.sessions
   }
