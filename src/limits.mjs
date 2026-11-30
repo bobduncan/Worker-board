@@ -226,6 +226,18 @@ export function pauseNote(entries, mainTitle) {
 }
 
 /**
+ * B1598 (one rule, one place): the pause a worker told the main chat, as the state's build reads it and the hand-over decided from the
+ * kept state asks it: the newer of its message form (`pauseNote` on `entries`) and its work note form (`storePause` on `notes`, its notes
+ * to the main chat in the store, with `scan` the entries it reads for work after the note, `entries` when not given), or null. Whether
+ * its turn has ended, the app's own stop, the week's word and a newer limit reading are the caller's. PURE.
+ */
+export function toldPause({ entries, scan = null, notes = null, mains = [] }) {
+  const sent = pauseNote(entries ?? [], mains)
+  const filed = storePause(notes, scan ?? entries ?? [], mains)
+  return [sent, filed].filter(Boolean).reduce((a, b) => (a === null || b.at > a.at ? b : a), null)
+}
+
+/**
  * B310: what a paused worker may still do without working again: a word to a chat, and its card on the board.
  * Anything else (a command, a file read or written, a helper) is work.
  */

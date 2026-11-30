@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { busiestOf, pcTop, slowCause } from '../src/callTrace.mjs'
+import { busiestOf, partsOf, pcTop, slowCause } from '../src/callTrace.mjs'
 import { withHolds } from '../src/rebuildMarks.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
@@ -54,6 +54,7 @@ test('board-slow cites the cause: a full PC and a busy board read apart, and the
   assert.equal(found.length, 1)
   const words = found[0].evidence.split('. ').find(part => part.startsWith('cause: '))
   assert.equal(words, `cause: 5 slow calls since ${clock(1795632601388)} waited in before the board took it ${cause.parts[0][1]}%, the hand-over's decide ${cause.parts[1][1]}%, the answer ${cause.parts[2][1]}%, the state it read ${cause.parts[3][1]}%`
+    + `; slowest turn-ended: the hand-over's decide ${cause.slowest.pct}% of its 4 calls`
     + `; the board's own CPU (its build thread included) was ${cause.boardShare}% of their time (the board computed part of it); the loop held up to 14.3 s; the PC's CPU up to 100%`
     + `; busiest at ${clock(1795632905000)}: msedge.exe 6.1 cores, node.exe 2.3 cores; the state is built in its thread`)
   // The same calls with the board idle beside them read as the PC's, and a board whose thread is off says so.
@@ -64,6 +65,47 @@ test('board-slow cites the cause: a full PC and a busy board read apart, and the
   // Without a cause the evidence is as before.
   const before = rule.check(buildView({ state: { lateCalls: state.lateCalls }, items: new Map(), now: AT }), { seen: new Map(), observed: [] })[0].evidence
   assert.ok(!before.includes('cause:'), before)
+})
+
+/** B1598 (X93, its fifth return): the trace's turn ends of 2026-11-28 17:23:25 to 17:23:42 (Main's quick one beside them), as kept. */
+const BURST = [
+  { request: 's-1795883006524-3', attempt: 1, sent: 1795883006524, arrived: 1795883006535, action: 'turn-ended', chat: 'Main', stateWhy: 'kept', rebuilds: 0, status: 200, marks: { lock: 0, body: 0, known: 0, begin: 0, fresh: 0, ctx: 0, action: 44, answered: 45 }, total: 56, beforeBoard: 11, inFlight: 3, loopMax: null, cpuMax: null, boardCpuMs: 78 },
+  { request: 's-1795883005804-325', attempt: 1, sent: 1795883005804, arrived: 1795883005807, action: 'turn-ended', chat: 'Worker 5', stateWhy: 'kept', rebuilds: 2, status: 200, marks: { lock: 0, body: 0, known: 0, begin: 0, fresh: 0, ctx: 0, action: 48, decide: 5747, handout: 5747, answered: 5747 }, total: 5750, beforeBoard: 3, inFlight: 1, loopMax: 55, cpuMax: 100, boardCpuMs: 8750 },
+  { request: 's-1795883005985-110', attempt: 1, sent: 1795883005985, arrived: 1795883005987, action: 'turn-ended', chat: 'Worker 3', stateWhy: 'kept', rebuilds: 4, status: 200, marks: { lock: 0, body: 0, known: 0, begin: 0, fresh: 0, ctx: 0, action: 97, decide: 12818, handout: 12818, answered: 12819 }, total: 12821, beforeBoard: 2, inFlight: 2, loopMax: 188, cpuMax: 100, boardCpuMs: 16641 },
+  { request: 's-1795883006637-236', attempt: 1, sent: 1795883006637, arrived: 1795883006640, action: 'turn-ended', chat: 'Worker 2', stateWhy: 'kept', rebuilds: 6, status: 200, marks: { lock: 0, body: 0, known: 0, begin: 0, fresh: 0, ctx: 0, action: 38, decide: 16397, handout: 16397, answered: 16398 }, total: 16401, beforeBoard: 3, inFlight: 3, loopMax: 273, cpuMax: 100, boardCpuMs: 21625 },
+  { request: 's-1795883008163-16', attempt: 1, sent: 1795883008163, arrived: 1795883008166, action: 'turn-ended', chat: 'Worker 8', stateWhy: 'kept', rebuilds: 8, status: 200, marks: { lock: 0, body: 0, known: 0, begin: 0, fresh: 0, ctx: 0, action: 42, decide: 19361, handout: 19361, answered: 19374 }, total: 19377, beforeBoard: 3, inFlight: 5, loopMax: 535, cpuMax: 100, boardCpuMs: 25094 },
+  { request: 's-1795883011259-182', attempt: 1, sent: 1795883011259, arrived: 1795883011289, action: 'turn-ended', chat: 'Worker 10', stateWhy: 'kept', rebuilds: 8, status: 200, marks: { lock: 0, body: 0, known: 1, begin: 1, fresh: 1, ctx: 1, action: 771, decide: 19763, handout: 19763, answered: 19763 }, total: 19793, beforeBoard: 30, inFlight: 6, loopMax: 535, cpuMax: 86, boardCpuMs: 24611 },
+  { request: 's-1795883011960-45', attempt: 1, sent: 1795883011960, arrived: 1795883012039, action: 'turn-ended', chat: 'Worker 1', stateWhy: 'kept', rebuilds: 9, status: 200, marks: { lock: 23, body: 25, known: 25, begin: 25, fresh: 25, ctx: 25, action: 187, decide: 20654, handout: 20655, answered: 20656 }, total: 20735, beforeBoard: 79, inFlight: 5, loopMax: 535, cpuMax: 75, boardCpuMs: 26454 },
+  { request: 's-1795883018596-45', attempt: 1, sent: 1795883018596, arrived: 1795883018598, action: 'turn-ended', chat: 'Worker 4', stateWhy: 'kept', rebuilds: 8, status: 200, marks: { lock: 0, body: 0, known: 0, begin: 0, fresh: 0, ctx: 0, action: 266, decide: 15400, handout: 15400, answered: 15401 }, total: 15403, beforeBoard: 2, inFlight: 6, loopMax: 535, cpuMax: 74, boardCpuMs: 20860 },
+  { request: 's-1795883022359-26', attempt: 1, sent: 1795883022359, arrived: 1795883022360, action: 'turn-ended', chat: 'Worker 9', stateWhy: 'kept', rebuilds: 7, status: 200, marks: { lock: 1, body: 1, known: 1, begin: 1, fresh: 1, ctx: 1, action: 34, decide: 13699, handout: 13699, answered: 13707 }, total: 13708, beforeBoard: 1, inFlight: 6, loopMax: 537, cpuMax: 58, boardCpuMs: 17578 },
+]
+const BURST_AT = 1795883030000
+
+test('B1598: the 17:23 burst names its cause by code: the slowest action, its largest part, the calls in flight, the rebuilds in one call', () => {
+  const cause = slowCause(BURST, { from: BURST_AT - 10 * 60_000 })
+  // Main's quick turn end is no slow call; the eight workers' are.
+  assert.equal(cause.calls, 8)
+  const decide = [5747 - 48, 12818 - 97, 16397 - 38, 19361 - 42, 19763 - 771, 20654 - 187, 15400 - 266, 13699 - 34].reduce((a, b) => a + b, 0)
+  const whole = BURST.slice(1).reduce((a, line) => a + Object.values(partsOf(line)).reduce((x, y) => x + y, 0), 0)
+  assert.deepEqual(cause.slowest, { action: 'turn-ended', calls: 8, part: 'decide', pct: Math.round((decide / whole) * 100) })
+  assert.ok(cause.slowest.pct >= 95, `decide ${cause.slowest.pct}%`)
+  assert.equal(cause.inFlight, 6)
+  assert.equal(cause.rebuilds, 9)
+  // None of these lines names its decision's read (a board before B1598): none counted.
+  assert.deepEqual(cause.decideWhys, [])
+  // After B1598 a decision that read the state anew says why; the kept ones count for nothing.
+  const after = slowCause(BURST.map((line, index) => ({ ...line, decideWhy: index === 2 ? 'old' : index === 3 ? 'unknown' : index === 4 ? 'old' : 'kept' })), { from: BURST_AT - 10 * 60_000 })
+  assert.deepEqual(after.decideWhys, [['old', 2], ['unknown', 1]])
+  // The rule's evidence reads it.
+  const rule = WATCH_RULES.find(one => one.id === 'board-slow')
+  const state = { lateCalls: [{ at: 1795883027000, ms: 20_735 }, { at: 1795883031000, ms: 19_793 }], slowCause: { ...after, build: 'thread' } }
+  const found = rule.check(buildView({ state, items: new Map(), now: BURST_AT + 5000 }), { seen: new Map(), observed: [] })
+  assert.equal(found.length, 1)
+  const words = found[0].evidence.split('. ').find(part => part.startsWith('cause: '))
+  assert.ok(words.includes(`; slowest turn-ended: the hand-over's decide ${cause.slowest.pct}% of its 8 calls; 6 in flight at most; up to 9 state rebuilds in one call; hand-overs decided after a whole read: old 2, unknown 1;`), words)
+  // Without in flight or rebuilds in the trace (an older board's lines), those words are left out, not guessed.
+  const bare = slowCause(BURST.map(({ inFlight, rebuilds, ...rest }) => rest), { from: BURST_AT - 10 * 60_000 })
+  assert.deepEqual([bare.inFlight, bare.rebuilds], [null, null])
 })
 
 test('the PC\'s busiest programs: two listings 3 s apart, by name, in cores; looked up at most every 2 min', async () => {
