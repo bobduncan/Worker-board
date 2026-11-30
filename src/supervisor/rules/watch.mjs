@@ -18,7 +18,7 @@ import { isCarryWord, plainWhy } from '../../wakeCarry.mjs'
 import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
-import { askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
+import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
 import { isFailedForGood, stoppedChats, whyClosed } from '../../work/outboxSweep.mjs'
@@ -1426,11 +1426,12 @@ function boardSlow(view) {
   return [{
     rule: 'board-slow', key: 'board-slow board', subject: 'board',
     text: `the board did not answer for ${Math.round(worst / 1000)} s: ${recent.length} work calls in ${minutes(SLOW_LOOK_MS)} min ${recent.some(one => typeof one.popup === 'string') ? 'stuck over a minute or answered' : 'answered'} after the chat gave up`,
+    // B1631: the cause first: the record keeps INCIDENT_EVIDENCE_CHARS and its readers less, and the stalls' words may be long.
     evidence: [
+      causeWords(view.slowCause ?? null),
       recent.slice(-6).map(one => (typeof one.popup === 'string' ? `a popup ask for a slow board call (${one.popup}) at ${clockOf(one.at)}` : `answered ${clockOf(one.at)} after ${Math.round(one.ms / 1000)} s`)).join('; '),
       stalls.length === 0 ? `the stall log names no stall in ${minutes(SLOW_LOOK_MS)} min` : `stalls: ${stalls.map(stallLine).join('; ')}`,
       slept.length === 0 ? null : `slept: ${slept.map(one => stallWords(one, secondsOf)).join('; ')}`,
-      causeWords(view.slowCause ?? null),
     ].filter(Boolean).join('. '),
   }]
 }
@@ -1458,17 +1459,35 @@ function causeWords(cause) {
     + holderWords(cause.holders)
 }
 
+/** B1631: the most characters of the named slow actions; the rest of what the incident keeps is for the cause's other words. */
+const SLOW_WORDS_CHARS = INCIDENT_EVIDENCE_CHARS - 700
+
 /**
  * B1598 (X93, its fifth return), B1631: every slow action by where its calls waited most, the longest waited first ("slow turn-ended:
- * the hand-over's decide 78% of 16 calls, 6 in flight at most, up to 9 state rebuilds in one call; slow take: ..."), none left out, and
- * the hand-over decisions that read the state anew with why (callTrace.mjs `slowCause`), so every slow call is named by code.
+ * the hand-over's decide 78% of 16 calls, 6 in flight at most, up to 9 state rebuilds in one call; slow take: ..."), and the hand-over
+ * decisions that read the state anew with why (callTrace.mjs `slowCause`), so every slow call is named by code. Past SLOW_WORDS_CHARS
+ * the last ones are named by their action and part alone ("also slow: note (the loop lock), ..."), so none is left out; only when
+ * even those do not fit, the rest is counted ("and 3 more").
  */
 function slowWords(cause) {
-  const words = (Array.isArray(cause.slow) ? cause.slow : []).map(one => [
+  const slow = Array.isArray(cause.slow) ? cause.slow : []
+  const full = slow.map(one => [
     `slow ${one.action}: ${one.part === null || !Number.isFinite(one.pct) ? 'no part marked' : `${PART_WORDS[one.part] ?? one.part} ${one.pct}%`} of ${one.calls} call${one.calls === 1 ? '' : 's'}`,
     Number.isFinite(one.inFlight) ? `${one.inFlight} in flight at most` : null,
     !Number.isFinite(one.rebuilds) ? null : one.rebuilds === 0 ? 'no state rebuild' : `up to ${one.rebuilds} state rebuild${one.rebuilds === 1 ? '' : 's'} in one call`,
   ].filter(Boolean).join(', '))
+  const short = slow.map(one => `${one.action} (${one.part === null ? 'no part marked' : PART_WORDS[one.part] ?? one.part})`)
+  // The first `count` in full, the others up to `named` by action and part alone, the rest counted.
+  const wordsOf = (count, named) => {
+    const rest = [...short.slice(count, named), ...(named < slow.length ? [`and ${slow.length - named} more`] : [])]
+    return [...full.slice(0, count), ...(rest.length === 0 ? [] : [`also slow: ${rest.join(', ')}`])]
+  }
+  const fits = list => list.join('; ').length <= SLOW_WORDS_CHARS
+  let count = slow.length
+  while (count > 0 && !fits(wordsOf(count, slow.length))) count -= 1
+  let named = slow.length
+  while (named > count && !fits(wordsOf(count, named))) named -= 1
+  const words = wordsOf(count, named)
   if (Array.isArray(cause.decideWhys) && cause.decideWhys.length > 0) words.push(`hand-overs decided after a whole read: ${cause.decideWhys.map(([why, count]) => `${why} ${count}`).join(', ')}`)
   return words.length === 0 ? '' : `; ${words.join('; ')}`
 }

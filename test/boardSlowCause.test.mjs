@@ -3,12 +3,20 @@
 // and where the state is built. The live case: the slow work calls of 2026-11-25 19:50 to 19:55 as the board's trace kept them.
 
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import { busiestOf, partsOf, pcTop, slowCause } from '../src/callTrace.mjs'
 import { withHolds } from '../src/rebuildMarks.mjs'
+import { recordFindings } from '../src/supervisor/incidents.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
+import { workApi } from '../src/work/api.mjs'
+import { INCIDENT_EVIDENCE_CHARS } from '../src/work/item.mjs'
+import { migrateBacklog } from '../src/work/migrate.mjs'
+import { readStore, writeStore } from '../src/work/store.mjs'
 
 /** The trace's lines of 19:50 to 19:55 (the session part of each request id left out). */
 const LIVE = [
@@ -62,7 +70,7 @@ test('board-slow cites the cause: a full PC and a busy board read apart, and the
   const waited = { ...cause, boardShare: 12, build: 'loop' }
   const other = rule.check(buildView({ state: { ...state, slowCause: waited }, items: new Map(), now: AT }), { seen: new Map(), observed: [] })[0].evidence
   assert.match(other, /the board's own CPU was 12% of their time \(the board waited for the PC or the disk\)/)
-  assert.match(other, /the newest state was built in the loop \(its thread failed\)$/)
+  assert.match(other, /the newest state was built in the loop \(its thread failed\)\. answered /)
   // Without a cause the evidence is as before.
   const before = rule.check(buildView({ state: { lateCalls: state.lateCalls }, items: new Map(), now: AT }), { seen: new Map(), observed: [] })[0].evidence
   assert.ok(!before.includes('cause:'), before)
@@ -179,7 +187,73 @@ test('B1631: a slow call without marked parts or without an action is named too'
   const now = 1796049310000
   const state = { lateCalls: [{ at: now - 2000, ms: 12_000 }, { at: now - 1000, ms: 11_000 }], slowCause: { ...cause, build: 'thread' } }
   const [found] = rule.check(buildView({ state, items: new Map(), now }), { seen: new Map(), observed: [] })
-  assert.match(found.evidence, /; slow take: no part marked of 1 call; slow \?: the answer 100% of 1 call; the state is built in its thread$/)
+  assert.match(found.evidence, /; slow take: no part marked of 1 call; slow \?: the answer 100% of 1 call; the state is built in its thread\. answered /)
+})
+
+/** A work store of its own in a temporary folder, the board's own calls on it, and the record of an incident. */
+async function store(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'slow-cause-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const now = answeredAt(HOUR.at(-1)) + 1000
+  await writeStore(dir, migrateBacklog('# Backlog\n\n## Work\n- [ ] B12 A step\n', { now }), undefined, { now })
+  return {
+    work: body => workApi(body, { dir, now, prefix: '', roleOf: () => null, as: 'server' }),
+    evidence: async id => (await readStore(dir)).items.get(id).head.get('Evidence'),
+  }
+}
+/** board-slow's finding at `now` with the cause of `lines`, beside six late calls and three long stalls (X93's stored evidence was cut in the stalls, at 300 characters). */
+function slowFinding(lines, now) {
+  const rule = WATCH_RULES.find(one => one.id === 'board-slow')
+  const lateCalls = [60, 50, 40, 30, 20, 10].map(s => ({ at: now - s * 1000, ms: 12_000 + s }))
+  const requests = ['POST /api/bridge/work', 'POST /api/bridge/hands', 'POST /api/bridge/report', 'POST /api/bridge/take']
+  const stalls = [90, 80, 70].map(s => ({ at: now - s * 1000, ms: 5700, kind: 'loop', requests, jobs: ['state rebuild', 'state build (thread)', 'sync', 'self-update'] }))
+  const state = { lateCalls, stalls, slowCause: { ...slowCause(lines, { from: now - 10 * 60_000, stalls }), build: 'thread' } }
+  const found = rule.check(buildView({ state, items: new Map(), now }), { seen: new Map(), observed: [] })
+  assert.equal(found.length, 1)
+  return found[0]
+}
+
+test('B1631: the incident\'s stored evidence still names every slow call of the proof hour, the cause first (until now it was cut at 300 characters, before the cause)', async t => {
+  const s = await store(t)
+  const found = slowFinding(HOUR, answeredAt(HOUR.at(-1)) + 1000)
+  assert.ok(found.evidence.length > 300, `${found.evidence.length} characters`)
+  const [id] = (await recordFindings([found], { work: s.work })).opened
+  const kept = await s.evidence(id)
+  // The readers that cut it shorter (the judge word at 240, work health at 80) show the cause.
+  assert.match(kept, /^cause: 7 slow calls since /)
+  for (const [action, words] of [['next', 'the state it read 82% of 3 calls'], ['pause-state', 'the check of its chat 87% of 1 call'], ['pause-state', 'the state it read 84% of 1 call'], ['take', 'the state it read 68% of 1 call'], ['block', 'the loop lock 81% of 1 call']]) {
+    assert.ok(kept.includes(`; slow ${action}: ${words}, 1 in flight at most, `), `${action}: ${kept}`)
+  }
+  // Seen again it is counted, and its newest evidence is kept as long.
+  assert.deepEqual((await recordFindings([found], { work: s.work })).counted, [id])
+  assert.equal(await s.evidence(id), kept)
+  assert.ok(kept.length <= INCIDENT_EVIDENCE_CHARS)
+})
+
+test('B1631: a burst of slow calls of every kind stays within the incident\'s evidence: the longest waited in full, the rest by action and part, none left out', async t => {
+  const s = await store(t)
+  const now = answeredAt(HOUR.at(-1)) + 1000
+  // 24 kinds of call (the trace keeps 30 characters of an action's name; a real one is 4 to 16).
+  const name = n => `some-action-${String(n).padStart(2, '0')}`
+  const burstOf = (many, nameOf) => Array.from({ length: many }, (_, n) => ({
+    request: `s-${now - 60_000 + n}-1`, sent: now - 60_000 + n, arrived: now - 60_000 + n + 5, action: nameOf(n), marks: n % 2 === 0 ? { ctx: 5500, answered: 6000 } : { lock: 5500, answered: 6000 }, total: 20_000 - n * 100, beforeBoard: 5, inFlight: 12, rebuilds: 14,
+  }))
+  const found = slowFinding(burstOf(24, name), now)
+  const [id] = (await recordFindings([found], { work: s.work })).opened
+  const kept = await s.evidence(id)
+  assert.ok(kept.length <= INCIDENT_EVIDENCE_CHARS, `${kept.length} characters`)
+  assert.ok(kept.includes(`; slow ${name(0)}: the state it read 92% of 1 call, 12 in flight at most, up to 14 state rebuilds in one call; slow ${name(1)}: the loop lock `), kept)
+  for (let n = 0; n < 24; n += 1) assert.ok(kept.includes(name(n)), `${name(n)} is not named: ${kept}`)
+  // The last ones are named short, with their part, and none is only counted; the cause's other words still fit.
+  assert.match(kept, /; also slow: some-action-\d\d \((?:the loop lock|the state it read)\), .*some-action-23 \(the loop lock\); .*the state is built in its thread/)
+  assert.ok(!/and \d+ more/.test(kept), kept)
+  // So many that not even their short names fit (80, each of 30 characters): the rest is counted, never cut away unsaid.
+  const many = slowFinding(burstOf(80, n => `some-action-${String(n).padStart(2, '0')}`.padEnd(30, 'x')), now)
+  const [other] = (await recordFindings([{ ...many, key: 'board-slow other' }], { work: s.work })).opened
+  const cut = await s.evidence(other)
+  const [, more] = /, and (\d+) more; .*the state is built in its thread/.exec(cut) ?? []
+  assert.equal(new Set(cut.match(/some-action-\d\dx+/g)).size + Number(more), 80, cut)
+  assert.ok(cut.length <= INCIDENT_EVIDENCE_CHARS, `${cut.length} characters`)
 })
 
 test('the PC\'s busiest programs: two listings 3 s apart, by name, in cores; looked up at most every 2 min', async () => {
@@ -225,8 +299,8 @@ test('B1579, the 21:12:21 case: a stall no rebuild part held reads as the other 
   const rule = WATCH_RULES.find(one => one.id === 'board-slow')
   const words = state => rule.check(buildView({ state, items: new Map(), now: at + 60_000 }), { seen: new Map(), observed: [] })[0].evidence
   const late = [{ at: at - 60_000, ms: 30_000 }, { at, ms: 28_000 }]
-  assert.match(words({ lateCalls: late, slowCause: { ...cause, build: 'thread' } }), /; the loop stalls then were held by the job sync 1$/)
-  assert.match(words({ lateCalls: late, slowCause: { ...held, build: 'thread' } }), /; the loop stalls then were held by the state rebuild's copy back 2$/)
+  assert.match(words({ lateCalls: late, slowCause: { ...cause, build: 'thread' } }), /; the loop stalls then were held by the job sync 1\. answered /)
+  assert.match(words({ lateCalls: late, slowCause: { ...held, build: 'thread' } }), /; the loop stalls then were held by the state rebuild's copy back 2\. answered /)
   // The stall itself in the evidence names its holder too.
   assert.match(words({ lateCalls: late, stalls: withHolds([{ ...stall, at: at + 1000, ms: 4300 }], big), slowCause: null }), /held by the state rebuild's copy back 4\.2 s/)
 })

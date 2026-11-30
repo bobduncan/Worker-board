@@ -8219,7 +8219,12 @@ the decision.
   turn-ended: the hand-over's decide 96% of 8 calls, 6 in flight at most, up to 9 state rebuilds in one call". Until B1631 (2026-11-30)
   it named the slowest action alone: in the proof hour (15:15 to 16:15, seven calls over 5 s) a take of 5.2 s stood behind a slower
   action in every 10 minutes that held it and was never named, and one pause-state stood behind the other's part until 15:41. Now each
-  slow call is named from its answer until it leaves the 10 minutes.
+  slow call is named from its answer until it leaves the 10 minutes. And the record kept none of it: an incident's `Evidence` was cut
+  at 300 characters as every line, and board-slow said its cause last, after the late calls and the stalls (X93's was cut in its
+  stalls). Now the evidence of an incident keeps 2000 (work/item.mjs `INCIDENT_EVIDENCE_CHARS`; its other lines stay at 300) and
+  board-slow says its cause first, so the readers that cut shorter (the judge word 240, `work health` 80, the page 600) show it too;
+  the named actions take 700 fewer (watch.mjs `SLOW_WORDS_CHARS`): past that the last are named by action and part alone, and only
+  when those do not fit either the rest is counted.
 - Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from
   `buildState`: a step made ready since is given, one given to another chat since is not given twice, a report since owes its clear,
   a peer whose turn began since is no free peer, a pause started since holds, the four reasons for a whole read),
@@ -8227,9 +8232,9 @@ the decision.
   second each answered within 2 s, three ready steps given to three workers once each, every decision `kept`; the 19:50 turn end no
   longer waits for a build; a worker that told the main chat it paused is decided after a whole read and given nothing; kept facts
   that fail are decided again after a whole read) and `test/boardSlowCause.test.mjs` (the 17:23 lines; B1631: the proof hour's seven
-  calls, each second they are in the window). Mutants: the ready list, the owed clear, the
+  calls, each second they are in the window and in the incident's record; a burst within its limit). Mutants: the ready list, the owed clear, the
   reports or the pause from the kept state; no whole read for an unknown chat; the gives reading anew; a whole read per decision;
-  slowCause without in flight; B1631: the slowest action alone, the calls grouped by action alone.
+  slowCause without in flight; B1631: the slowest action alone, the calls grouped by action alone, the evidence at 300, the cause last, the last ones left out, no limit.
 
 **B1603 (X93, its sixth return, 2026-11-29): the Supervisor's sync off the loop.** B1579's proof hour (11-28 20:03-21:03) still had four
 loop stalls over 1 s (2.3, 2.3, 3.4, 3.7 s), all with sync in flight on its 3-minute grid (one with sync alone), none held by a rebuild
