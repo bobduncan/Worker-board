@@ -214,6 +214,8 @@ export const GATE_SETTLE_MS = 60 * 1000
 /** Away, part 3: how long a run that just made its slot waits for one behind it that is still deciding, and how often it looks. */
 const TAKE_WAIT_MS = 5000
 const TAKE_LOOK_MS = 20
+/** Away, part 3: how long a run tries to write into its lock that it has decided (a reader may hold the file open a moment). */
+const TAKE_DECIDE_MS = 1000
 /** P4, core review 1: how long a run that gave way tries to remove its slot file (a reader may hold it open a moment). */
 const GIVE_BACK_TRIES_MS = 10 * 1000
 /** P4, core review (nit): how long a stopped command may take to end; then the run ends instead of starting it over beside a gate. */
@@ -667,30 +669,48 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
    * file itself decided who was first; with more, two runs that both saw room can each make a slot of their own. Each makes its
    * lock, then looks, so at least one sees the other. Chat 1's fixed rule, so never both give theirs back: a run that has decided
    * (no `taking`) keeps its slot; of two that still decide, the one the queue's order puts first. So this run gives its slot
-   * back when it is not its turn beside the decided runs and the tickets ahead of it (a taking run's ticket is still in the
-   * line), and waits for a taking run behind it (or a lock just being written) to decide, at most the take wait.
+   * back when it is not its turn beside the decided runs and the runs ahead of it. A taking run's place comes from its lock, so it
+   * counts also when its ticket was dropped meanwhile (a pause of over 5 minutes) and every run sees the same order.
+   * It waits for a taking run behind it (or a lock just being written) only when the two may not go together, at most the take wait,
+   * then gives its slot back. That ends: takeTurn's look counts a taking lock as a run that holds a slot, under the same limit, so
+   * this run, its ticket still in line, makes no slot again until that very lock has decided or is gone (DESIGN.md says why it
+   * always is). It also gives up when `slot` is no longer its own: freed while this run was paused, perhaps another's by now.
    */
-  const keeps = async (slot, name, slotsAtMost) => {
+  const keeps = async (slot, text, name, slotsAtMost) => {
     for (const end = Date.now() + timing.takeWait; !stop.signal.aborted; await nap(TAKE_LOOK_MS)) {
+      const mine = readLock(slot)
+      if (mine?.raw !== text) return false
       const slots = Math.min(slotsAtMost, slotsNow())
-      const order = lineOf(name)
-      const ahead = new Set(ticketsAhead(order, name, first).map((one) => one.name))
       const decided = []
-      let deciding = false
+      const taking = []
+      let unread = false
       for (let n = 1, count = slotCountOf(file, slots); n <= count; n += 1) {
         const there = slotPath(file, n) === slot ? null : readLock(slotPath(file, n))
         if (there === null || (there.info && !pidRuns(there.info.pid))) continue
         if (there.info?.pid === process.pid && there.info.label === label && there.info.cwd === cwd) continue
-        if (there.info && typeof there.info.taking !== 'string') decided.push(there.info)
-        else if (!ahead.has(there.info?.taking)) deciding = true
-        else if (sameFolder(there.info.cwd, cwd)) return false
+        if (there.info === null) unread = true
+        else (typeof there.info.taking === 'string' ? taking : decided).push(there.info)
       }
-      if (decided.some((one) => sameFolder(one.cwd, cwd))) return false
-      if (decided.length + ahead.size >= limitFor(order, name, first, { slots, own, holders: decided })) return false
-      if (!deciding) return true
+      const tickets = lineOf(name)
+      const order = [...tickets, ...[mine.info, ...taking].filter((one) => !tickets.some((ticket) => ticket.name === one.taking)).map((one) => orderEntry(one.taking, one))]
+      const ahead = new Set(ticketsAhead(order, name, first).map((one) => one.name))
+      const behind = taking.filter((one) => !ahead.has(one.taking))
+      const fits = (holders) => !holders.some((one) => sameFolder(one.cwd, cwd)) && holders.length + ahead.size < limitFor(order, name, first, { slots, own, holders })
+      if (taking.some((one) => ahead.has(one.taking) && sameFolder(one.cwd, cwd)) || !fits(decided)) return false
+      if (!unread && fits([...decided, ...behind])) return true
       if (Date.now() >= end) return false
     }
     return false
+  }
+  /** Writes into our lock at `slot` that this run has decided: its new text, or null when the lock is not ours any more or will not be written. */
+  const decide = async (slot, text, held) => {
+    const now = new Date().toISOString()
+    const decided = JSON.stringify({ ...held, startedAt: now, beat: now })
+    for (const end = Date.now() + TAKE_DECIDE_MS; ; await sleep(10)) {
+      if (rewriteLock(slot, text, decided)) return decided
+      const there = readLock(slot)
+      if (there === null || (there.raw !== null && there.raw !== text) || Date.now() >= end) return null
+    }
   }
   /** Takes the first free slot we can make: the function that gives it back, or null when another run was quicker. */
   const takeFree = async (free, limit, name) => {
@@ -699,24 +719,21 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
       // P4: a first-class run's lock says so, so a run that gave way sees a gate that holds the slot too (its settle time).
       const held = { pid: process.pid, label, cwd, since: taken, ...(first ? { first: true } : {}), ...(yields ? { yields: true } : {}), order: ORDER_MARK, lanes: LANES_MARK }
       // F39, review: `startedAt` moves with every beat (old copies judge a lock by it alone); `since` stays.
-      let text = JSON.stringify({ ...held, taking: name, startedAt: taken, beat: taken })
+      // While it decides it also says how often it gave way, which its place in the line goes by (orderEntry).
+      let text = JSON.stringify({ ...held, taking: name, ...(gaveWay?.times > 0 ? { gaveWay: gaveWay.times } : {}), startedAt: taken, beat: taken })
       await timing.atTake?.('before', slot)
       if (createLock(slot, text)) {
         await timing.atTake?.('after', slot)
-        // A lock Windows would not remove now is this run's own leftover: the next look removes it.
-        if (!await keeps(slot, name, limit)) {
+        const kept = await keeps(slot, text, name, limit)
+        if (kept) await timing.atTake?.('decide', slot)
+        // A run starts only once its own lock says that it has decided: every other run goes by that lock.
+        const decided = kept ? await decide(slot, text, held) : null
+        if (decided === null) {
+          // Only our own text is removed; one Windows would not remove now is this run's own leftover, removed at its next look.
           giveBack(slot, text)
           return null
         }
-        // Decided. A lock Windows would not rewrite now says so at its next beat: until then others only wait longer for this run.
-        const decided = JSON.stringify({ ...held, startedAt: taken, beat: taken })
-        for (let tries = 0; tries < 20; tries += 1) {
-          if (rewriteLock(slot, text, decided)) {
-            text = decided
-            break
-          }
-          await sleep(10)
-        }
+        text = decided
         // F14: the moment the work begins, for a log of the run (land.ps1 starts the gate's clock here). P4: the caller's mark last.
         say(`one-at-a-time: ${label} runs now (waited ${Math.round((Date.now() - came) / 1000)} s)${mark}`)
         // F39: the beat, while the command runs: only into the lock that is still ours. S3, chat 1's review: after a sleep of the PC
@@ -979,7 +996,7 @@ export async function runOneAtATime({
   // S5: the fence and the start of the command (the tests' seams).
   fence: fenceOf = fenceSelf,
   startWith = startAt,
-  // Away, part 3: awaited before ('before') and after ('after') a slot's lock is made (the tests' seam for two runs that take at once).
+  // Away, part 3: awaited before ('before') and after ('after') a slot's lock is made, and between its last look and its decision ('decide') (the tests' seam for two runs that take at once).
   atTake = () => {},
 }) {
   // S3, review: a first-class run (a landing's gate) never waits for an idle PC, whatever its label.

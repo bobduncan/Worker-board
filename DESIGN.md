@@ -9716,13 +9716,35 @@ one, as before. A gate and a measurement are alone all the same. tools/one-at-a-
 - **Two runs that take at once.** With one slot the lock file decided who was first; with more, two runs that both saw room could each
   make a slot of their own. So a run makes its lock with `taking` (its ticket's name) and looks (`keeps`), before it says "runs now"; at
   least one of two new copies sees the other. Chat 1's fixed rule, so that never both give their slot back: a run that has decided (no
-  `taking`) keeps its slot; of two that still decide, the one the queue's order puts first. Their tickets are still in the line then, so
-  a run gives its slot back when it is not its turn beside the decided runs and the tickets ahead of it. It waits for a taking run
-  behind it, or a lock just being written, for at most 5 s (HEAVY_RUN_TAKE_MS), and gives its slot back then. Waits only go from a run to
-  one behind it, so they make no ring. A ticket that came between the look and the take counts too: of two gates that want slot 1,
+  `taking`) keeps its slot; of two that still decide, the one the queue's order puts first. A taking run's place is read from its
+  lock (its ticket's name, gate or not, how often it gave way), so it counts also when its ticket was dropped in a long pause, and
+  every run sees the same order. A run gives its slot back when it is not its turn beside the decided runs and the runs ahead of it.
+  It waits for a taking run behind it only when the two may not go together (or for a lock just being written), at most 5 s
+  (HEAVY_RUN_TAKE_MS), and gives its slot back then ("Why the give-back ends", below). A ticket that came between the look and the take counts too: of two gates that want slot 1,
   the one ahead goes first, also when the other made the lock. A waiter that sees a taking run looks again within 250 ms. An old copy does not look again. A new
   gate and an old copy both take only slot 1, so they never meet. Left: a new ordinary run that takes slot 2 or 3 and looks, and an
   old copy (a gate too) that looked before that and takes slot 1 after it. That is a moment between two looks. Chat 1 accepts it: a go-live needs main merged in, so once this is on main a new gate is a new copy.
+- **Why the give-back ends.** Run A is ahead, made its slot, and gave it back after 5 s because taking run B, behind it, did not
+  decide. A's ticket never left the line.
+  1. *A does not try again against that lock.* takeTurn's look counts a taking lock as a run that holds a slot, under the same
+     `limitFor` and folder rule that made A wait. So the look finds no room while B's lock says `taking`, unless something else
+     changed (a run ended, Away came on). If that makes room for both, A no longer waits for B. If yet another run takes the room
+     first, A can lose one more take wait, and only within point 2's time.
+  2. *A taking lock always ends.* Awake, B looks every 20 ms, for at most 5 s, then takes at most 1 s to write its decision, or gives its
+     slot back; a lock Windows will not remove is tried again at B's next look. When B's process has ended, its lock counts for
+     nothing at once. When B is paused, nothing moves its lock's beat: after 5 minutes, and two beats (2 minutes) of a waiter's own
+     clock without a change, the waiter's look frees it, as it does any hung holder's. So one pause costs a waiter about 7 minutes at
+     most (time the PC sleeps apart), and normally ends when B wakes.
+  3. *The same two do not repeat it by themselves.* B looks again when it wakes before its last look: A's ticket is ahead of it, so if
+     they may not go together B gives its slot back, and it is not B's turn again before A. If B was paused after its last look and
+     still has its lock, it decides and runs, and A waits for it as for any run. Two runs that are awake read the same places from the
+     same files, so within a look or two they agree who is ahead, and the one behind gives back at once, not after a wait.
+  4. *What is left.* Every further give-back after a wait needs a new pause of over 5 s, so a PC that keeps pausing runs has no bound on
+     the total; no rule in the queue can give one. A landing's gate still has land.ps1's own bound on its time in the queue.
+- **A paused run never starts on a slot it lost.** Its lock may have been freed and the slot be another's when it wakes. So each look first
+  checks that the lock is still its own text, and the run starts only once its lock says it has decided, which is only written
+  over that same text. Otherwise it removes nothing of the other's and waits again. Left, as with every beat before this change:
+  `rewriteLock` reads and then renames, so a pause of minutes exactly between those two could write over another's lock.
 - **One folder, one run.** Two runs of the same folder (also written differently: case, slashes, a trailing slash) never go at once: tools/test.mjs ends every process of its folder after a
   stall, and two builds share their output. One slot used to give this.
 - **gateWaits** counts every held slot, also one beyond the limit (Away went off while three ran). A yield run beside others gives way

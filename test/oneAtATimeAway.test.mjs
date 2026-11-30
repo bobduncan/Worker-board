@@ -523,17 +523,21 @@ test('a run that takes a slot waits for a run behind it that still decides, and 
       assert.ok(existsSync(slotPath(lock, 1)), 'and keeps its slot')
     } else {
       await until(() => !existsSync(slotPath(lock, 1)), 'the slot given back after the take wait', 5000)
+      const lines = said.length
+      await until(() => said.length >= lines + 8, 'more looks')
+      assert.equal(takes, 1, 'no second try while that very lock still decides')
       assert.equal(ran(), false)
     }
     rmSync(slotPath(lock, 2))
     assert.equal(await done, 0)
-    if (goes) assert.equal(takes, 1, 'it never gave its slot back')
+    assert.equal(takes, goes ? 1 : 2, goes ? 'it never gave its slot back' : 'one more try, once the lock is gone')
   }
 })
 
 /**
- * A process that runs this copy's runOneAtATime and stops at two barriers of its first take: before its lock is made, and (with
- * `after`) once it is. At each it writes `<name>.<barrier>` and waits for `<name>.<barrier>.go`. It notes every lock it makes
+ * A process that runs this copy's runOneAtATime and stops at the barriers `stops` names of its first take: 'before' its lock is
+ * made, 'after' it is, and between its last look and its decision ('decide'); with `hangs` its event loop stands still there, as in a
+ * paused process. At each it writes `<name>.<barrier>` and waits for `<name>.<barrier>.go`. It notes every lock it makes
  * ('take'), and its command notes its start and its end.
  */
 const RACER = join(scratch, 'racer.mjs')
@@ -541,13 +545,14 @@ writeFileSync(RACER, `
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { runOneAtATime } from ${JSON.stringify(new URL('../tools/one-at-a-time.mjs', import.meta.url).href)}
-const [dir, name, label, after] = process.argv.slice(2)
+const [dir, name, label, stops, hangs] = process.argv.slice(2)
 const note = what => appendFileSync(dir + '/notes.txt', name + ' ' + what + '\\n')
 const passed = new Set()
 async function barrier(at) {
-  if (passed.has(at) || (at === 'after' && after !== 'after')) return
+  if (passed.has(at) || !stops.split(',').includes(at)) return
   passed.add(at)
   writeFileSync(dir + '/' + name + '.' + at, '')
+  if (hangs === 'hangs') while (!existsSync(dir + '/' + name + '.' + at + '.go')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
   while (!existsSync(dir + '/' + name + '.' + at + '.go')) await sleep(5)
 }
 const code = "const fs = require('fs'); const note = what => fs.appendFileSync(process.argv[1] + '/notes.txt', process.argv[2] + ' ' + what + String.fromCharCode(10)); note('start'); setTimeout(() => note('end'), 150)"
@@ -567,7 +572,7 @@ async function race({ round, first, second, after }) {
   setMode(lock, { away: AWAY })
   const came = Date.now()
   const racer = (name, { label, env = {}, ago = 0 }) => {
-    const child = spawn(process.execPath, [RACER, dir, name, label, after ? 'after' : ''], { env: envFor(lock, { ...env, HEAVY_RUN_CAME_AT: String(came - ago) }), cwd: newFolder(), stdio: ['ignore', 'ignore', 'pipe'] })
+    const child = spawn(process.execPath, [RACER, dir, name, label, after ? 'before,after' : 'before'], { env: envFor(lock, { ...env, HEAVY_RUN_CAME_AT: String(came - ago) }), cwd: newFolder(), stdio: ['ignore', 'ignore', 'pipe'] })
     running.add(child)
     let err = ''
     child.stderr.on('data', data => (err += data))
@@ -623,6 +628,145 @@ test('chat 1\'s fixed rule, 20 times with real processes: a gate and an ordinary
 
 test('chat 1\'s fixed rule, 20 times with real processes: two gates that take at the same moment: the one ahead in the line goes first, whoever made the lock first', { timeout: 240000 }, async () => {
   await twenty({ after: false, first: { label: 'test', env: FIRST }, second: { label: 'rerun', env: FIRST, ago: 60000 } }, () => {})
+})
+
+/** An ordinary run that hangs (a real process whose event loop stands still) at `at` of its take, and a gate; `end` ends the hang. */
+async function hung(at, gateStops) {
+  const lock = newLock()
+  const dir = newFolder()
+  setMode(lock, { away: AWAY })
+  const racer = (name, label, stops, hangs, env = {}) => {
+    const child = spawn(process.execPath, [RACER, dir, name, label, stops, hangs], { env: envFor(lock, env), cwd: newFolder(), stdio: 'ignore' })
+    running.add(child)
+    return { child, done: new Promise(resolve => child.on('close', code => { running.delete(child); resolve(code) })) }
+  }
+  const there = (name, barrier) => existsSync(join(dir, `${name}.${barrier}`))
+  const go = (name, barrier) => writeFileSync(join(dir, `${name}.${barrier}.go`), '')
+  const notes = () => (existsSync(join(dir, 'notes.txt')) ? readFileSync(join(dir, 'notes.txt'), 'utf8').trim().split('\n') : [])
+  // The ordinary run looks while slot 1 is held, so it makes slot 2 and the gate slot 1.
+  writeFileSync(slotPath(lock, 1), lockText())
+  const ordinary = racer('ordinary', 'check', gateStops ? `before,${at}` : at, 'hangs')
+  if (gateStops) await until(() => there('ordinary', 'before'), 'the ordinary run at its take')
+  else await until(() => there('ordinary', at), 'the ordinary run hanging')
+  rmSync(slotPath(lock, 1))
+  const gate = racer('gate', 'test', gateStops, '', FIRST)
+  if (gateStops) {
+    await until(() => there('gate', 'before'), 'the gate at its take')
+    go('ordinary', 'before')
+    await until(() => there('ordinary', at), 'the ordinary run hanging')
+    go('gate', 'before')
+  }
+  return { lock, ordinary, gate, notes, takes: () => notes().filter(line => line === 'gate take').length, end: () => go('ordinary', at) }
+}
+const ranOf = notes => notes.filter(line => !line.endsWith(' take'))
+
+test('a real process that hangs over 5 s before its look: the gate gives its slot back once, makes none while that lock stands, and goes first when the process wakes', { timeout: 60000 }, async () => {
+  const { lock, ordinary, gate, notes, takes, end } = await hung('after', 'before')
+  await until(() => takes() === 1 && existsSync(slotPath(lock, 1)), 'the gate with a slot of its own')
+  const took = Date.now()
+  await until(() => !existsSync(slotPath(lock, 1)), 'the gate giving its slot back')
+  assert.ok(Date.now() - took > 4000, 'after the real take wait, 5 s')
+  await new Promise(resolve => setTimeout(resolve, 6000))
+  assert.equal(takes(), 1, 'one try against that lock, over a whole take wait later too')
+  assert.deepEqual(ranOf(notes()), [], 'nobody ran beside the hung run')
+  end()
+  assert.deepEqual(await Promise.all([gate.done, ordinary.done]), [0, 0])
+  assert.deepEqual(ranOf(notes()), ['gate start', 'gate end', 'ordinary start', 'ordinary end'])
+  assert.equal(takes(), 2, 'one more take, its last')
+})
+
+test('a real process that hangs over 5 s between its last look and its decision: the gate starts nothing beside it; on waking it goes on, and the gate goes after it', { timeout: 60000 }, async () => {
+  const { gate, ordinary, notes, takes, end } = await hung('decide', '')
+  await new Promise(resolve => setTimeout(resolve, 7000))
+  assert.deepEqual([takes(), ranOf(notes())], [0, []])
+  end()
+  assert.deepEqual(await Promise.all([gate.done, ordinary.done]), [0, 0])
+  assert.deepEqual(ranOf(notes()), ['ordinary start', 'ordinary end', 'gate start', 'gate end'])
+})
+
+test('a real process that dies while it takes a slot holds nobody up: the gate that had made its slot goes without giving it back', { timeout: 60000 }, async () => {
+  const { lock, ordinary, gate, notes, takes } = await hung('after', 'before')
+  await until(() => takes() === 1 && existsSync(slotPath(lock, 1)), 'the gate with a slot of its own')
+  ordinary.child.kill('SIGKILL')
+  await ordinary.done
+  assert.equal(await gate.done, 0)
+  assert.deepEqual([takes(), ranOf(notes())], [1, ['gate start', 'gate end']])
+})
+
+/** A run in this process; `atTake` gets the barrier, the slot, the lock's path and how many slots it made so far. */
+function inProcess(label, env, atTake) {
+  const lock = newLock()
+  setMode(lock, { away: AWAY })
+  const said = []
+  const run = { lock, said, takes: 0, ran: () => said.some(line => / runs now /.test(line)), cwd: newFolder() }
+  run.start = () => runOneAtATime({
+    label, command: node(''), cwd: run.cwd, env: envFor(lock, env), signals: new EventEmitter(), say: line => said.push(line), fence: async () => ({ fenced: false, why: 'a test' }),
+    atTake: (when, slot) => {
+      if (when === 'after') run.takes += 1
+      atTake(when, slot, run)
+    },
+  })
+  return run
+}
+
+test('a taking lock that never wakes is freed as any hung holder\'s (its beat stands still), and then the gate goes', { timeout: 30000 }, async () => {
+  const old = new Date(Date.now() - 6 * 60_000).toISOString()
+  const run = inProcess('test', { ...FIRST, HEAVY_RUN_TAKE_MS: '300', HEAVY_RUN_BEAT_MS: '400' }, (when, slot, one) => {
+    if (when === 'after' && one.takes === 1) writeFileSync(slotPath(one.lock, 2), lockText({ taking: '000009999999999-00000001.json', startedAt: old, beat: old }))
+  })
+  assert.equal(await run.start(), 0)
+  assert.equal(run.takes, 2, 'given back once, then its own')
+  assert.equal(existsSync(slotPath(run.lock, 2)), false)
+})
+
+test('a taking run that may go beside this one is not waited for, also when it hangs; one of the same folder is', { timeout: 30000 }, async () => {
+  for (const same of [false, true]) {
+    const run = inProcess('check', { HEAVY_RUN_TAKE_MS: '300' }, (when, slot, one) => {
+      if (when === 'after' && one.takes === 1) writeFileSync(slotPath(one.lock, 2), lockText({ taking: '000009999999999-00000001.json', ...(same ? { cwd: one.cwd } : {}) }))
+    })
+    const done = run.start()
+    if (same) {
+      await until(() => run.said.some(line => /waiting for/.test(line)), 'the run waiting after its give-back')
+      assert.equal(run.ran(), false)
+      rmSync(slotPath(run.lock, 2))
+    }
+    assert.equal(await done, 0)
+    assert.equal(run.takes, same ? 2 : 1)
+  }
+})
+
+test('a taking run ahead counts by its lock, also when its ticket was dropped in a long pause: this run gives its slot back at once', { timeout: 30000 }, async () => {
+  let at = 0
+  let gone = 0
+  const run = inProcess('test', { ...FIRST, HEAVY_RUN_TAKE_MS: '20000' }, (when, slot, one) => {
+    if (when !== 'after' || one.takes !== 1) return
+    at = Date.now()
+    writeFileSync(slotPath(one.lock, 2), lockText({ taking: '000000000000001-00000001.json', order: ORDER_MARK, first: true }))
+  })
+  const done = run.start()
+  await until(() => run.takes === 1 && !existsSync(slotPath(run.lock, 1)) && (gone = Date.now()), 'the slot given back')
+  assert.ok(gone - at < 10000, `given back in ${gone - at} ms, not after the take wait of 20 s`)
+  assert.equal(run.ran(), false)
+  rmSync(slotPath(run.lock, 2))
+  assert.equal(await done, 0)
+})
+
+test('a run paused so long that its slot was freed and taken by another never starts on it, whether it was paused before its look or just before its decision, and leaves the other\'s lock alone', { timeout: 30000 }, async () => {
+  for (const pausedAt of ['after', 'decide']) {
+    const other = lockText({ label: 'the other', first: true })
+    let paused = false
+    const run = inProcess('check', {}, (when, slot) => {
+      if (paused || when !== pausedAt) return
+      paused = true
+      writeFileSync(slot, other)
+    })
+    const done = run.start()
+    await until(() => run.ran() || run.said.some(line => /waiting for the other/.test(line)), 'the run waiting for the other')
+    assert.equal(run.ran(), false, pausedAt)
+    assert.equal(readFileSync(slotPath(run.lock, 1), 'utf8'), other, pausedAt)
+    rmSync(slotPath(run.lock, 1))
+    assert.equal(await done, 0)
+  }
 })
 
 test('one folder written differently is one folder: upper and lower case, slashes, a trailing slash', { timeout: 60000, skip: process.platform !== 'win32' && 'Windows paths' }, async () => {
