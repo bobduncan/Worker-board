@@ -8225,7 +8225,8 @@ the decision.
   tracer's `rebuildsNow`); two calls that share a request id (a `next` and a `pause-state` made in one ms) are two. And the record kept none of it: an incident's `Evidence` was cut
   at 300 characters as every line, and board-slow said its cause last, after the late calls and the stalls (X93's was cut in its
   stalls). Now the evidence of an incident keeps 2000 (work/item.mjs `INCIDENT_EVIDENCE_CHARS`; its other lines stay at 300) and
-  board-slow says its cause first, so the readers that cut shorter (the judge word 240, `work health` 80, the page 600) show it too;
+  board-slow says its cause first, so the readers that cut shorter (the judge word 240, `work health` 80, the obsolete check 140, the page 600) show it too, and no word
+  typed into a chat holds it whole (only the record itself does: `work list X<n>` and the answer to a change of it);
   the named actions take 700 fewer (watch.mjs `SLOW_WORDS_CHARS`): past that the last are named by action and part alone, and only
   when those do not fit either the rest is counted.
 - Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from
