@@ -102,13 +102,14 @@ export const LAND_GATE = /^land-gate-[0-9a-f]{8}$/
  * F56: a run whose folder is a landing gate's (no step's folder matches it) is read as the landing lock's `branch` (`landing`, as
  * src/landing.mjs `lockHolder` gives it): its `cwd` becomes the branch, so `isFolderOf` finds the step id in it (b1442-sandbox is
  * B1442's), and `gate` keeps the folder. Without a lock, or a lock whose branch is not known, the run is as it was; a branch without a
- * step id stays unmatched. Any other run is as it was. PURE.
+ * step id stays unmatched. Its mod check runs in that folder's mods\workers and is read the same way. Any other run is as it was. PURE.
  */
 export function asLandingRun(run, landing) {
-  if (!LAND_GATE.test(baseOf(run?.cwd))) return run
+  const gate = String(run?.cwd ?? '').replace(/[\\/]mods[\\/]workers[\\/]?$/i, '')
+  if (!LAND_GATE.test(baseOf(gate))) return run
   const branch = typeof landing?.branch === 'string' ? landing.branch.trim() : ''
   if (branch === '' || branch === 'unknown') return run
-  return { ...run, cwd: branch, gate: run.cwd }
+  return { ...run, cwd: branch, gate }
 }
 
 /** A folder's key for the memory of when it was last seen in the queue: its path, lower case, with "/" (Windows paths match whatever their case or slash). */

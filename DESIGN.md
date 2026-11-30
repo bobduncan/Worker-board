@@ -9684,8 +9684,9 @@ name (`isFolderOf`, `namesStep`). A landing's gate (tools/land.ps1) runs its que
 step, so a worker that waits for its own landing was still reported. Now (src/testQueue.mjs): `readTestQueue` takes the landing lock as
 `lockHolder` reads it (`landing`, from the server's port: data/landing.lock), and `asLandingRun` reads a run of a land-gate folder as the
 lock's `branch` (its `cwd` becomes the branch, `gate` keeps the folder), so b1442-sandbox is B1442's; a lock that is not there, or a branch
-that is unknown, leaves the run as it was, and a branch without a step id stays unmatched. The memory of the last pass keys the branch as
-it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
+that is unknown, leaves the run as it was, and a branch without a step id stays unmatched. A run in exactly that folder's
+mods/workers (the mod check, one check of 2026-11-30) is read the same way; `gate` is still the land-gate folder. The memory of the
+last pass keys the branch as it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
 
 ## The settle room (2026-11-28, chat 2, chat 1's deadlock of 18:33-18:55)
