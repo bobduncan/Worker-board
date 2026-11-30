@@ -9690,26 +9690,41 @@ only showed in the full gate's result after the slot's wait and the whole run.
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
 
-## The Away switch, part 3: three test slots (2026-11-30, chat 4)
+## The Away switch, part 3: three test slots (2026-11-30, chat 4; quiet gates: chat 1)
 
 While Away is on, three heavy runs go at once (the person, 2026-11-29: "while im away you can run all the tests you want"). Off or Low:
-one, as before. tools/one-at-a-time.mjs:
+one, as before. A gate and a measurement are alone all the same. tools/one-at-a-time.mjs:
 
 - **One place.** `slotsOf` reads the mode file through `readMode`, so the fence's rules hold here too: no file, a board that is gone or a
   beat over 2 minutes old is no Away. Away counts only in Full and until its `until`. While it is on, HEAVY_RUN_SLOTS does nothing.
 - **It follows the switch.** A waiting run and the give-way look read the slots at every look, not once at their start. When Away
-  ends, the runs at work finish and nothing new starts until no run holds a slot (room is the limit less every held slot).
-- **Old copies.** A copy from before this change (a worktree that has not merged main, the game until its copy has this) allows one
-  slot, so it starts only when nothing runs. Three slots that always refill would keep it waiting for good. A ticket of this copy says
-  `lanes: 1`; while a ticket without it goes before a run in the queue's order, that run counts one slot (`slotsBehind`). The line
-  drains and the old copy goes. This is the rule of before, so it brings no new wait cycle.
-- **gateWaits** counts every held slot, also those beyond the limit: after Away off, slot 1 can be free while 2 and 3 are held, and a
-  yield run in slot 2 must still give way. It leaves out the hand-off holder's ticket (it never takes a slot, and with three slots its
-  gate can run beside a yield run), and counts one slot for an old copy's gate. Every yield run gives way, not only as many as needed.
-- **Idle runs** start only when no run holds a slot. A run that comes later may start beside one at work, so the times of a `perf-`,
-  measure, draw or trial job taken during Away are noisy.
-- **Gates** are runs like any other of the three: up to two runs may go beside a gate or its rerun alone. The hand-off holder's
-  first-class ticket counts as one run ahead, so at most one ordinary run starts beside a landing's gate.
-- Each gate starts `npm test` on half the PC's cores, inside the work fence; the person's cores stay free.
+  ends, the runs at work finish and nothing new starts until no run holds a slot.
+- **"This run must be alone"** is one check, `besideOf` (how many runs may go beside the run of a lock or a ticket), for:
+  - a gate, its reruns alone and the hand-off holder's ticket: RUNS_BESIDE_GATE, 0. Load from other runs is suspected of the refused
+    go-lives, not proven (the reason stands beside the constant). Raise it once the lag recorder shows that gates can take the load;
+    gateWaits counts the hand-off holder's ticket as a waiting gate, so look at that then.
+  - a measurement (`perf-`, `b<n>-measure`). The big suite, the slow tier, draw and trial jobs are none: others may start beside them.
+  - an old copy's run, waiting or at work (no `lanes: 1` on its ticket or lock), and a lock that cannot be read. An old copy allows one
+    slot, so it starts only when nothing runs, and three slots that always refill would keep it waiting for good. A copy from
+    before P4 (6e18ab56) does not say on its lock that it is a gate. So until a worktree or the game has this change, its runs go
+    alone and the runs behind them wait: Away reaches three only among new copies.
+- **One limit.** `limitFor` gives how many runs may hold a slot once this one has started: the slots, or less for the run itself, a run
+  at work or a ticket ahead of it that must be alone. takeTurn and gateWaits both use it. A ticket behind changes nothing, so while
+  a gate waits only the runs the order puts before it (the 30-minute lead) start, and the slots drain. A limit of one is the
+  one-slot queue of before: same order, give-way and settle room. That includes the gap between a gate and its rerun.
+- **Two runs that take at once.** With one slot the lock file decided who was first; with more, two runs that both saw room could each
+  make a slot of their own. So a run makes its lock, looks at the others (`crowded`) and gives the slot back when it stands beside a
+  run it may not, before it says "runs now". At least one of two new copies sees the other. An old copy does not look again. A new
+  gate and an old copy both take only slot 1, so they never meet. Left: a new ordinary run that takes slot 2 or 3 and looks, and an
+  old copy (a gate too) that looked before that and takes slot 1 after it. That is a moment between two looks, and it ends with the old copies.
+- **One folder, one run.** Two runs of the same folder never go at once: tools/test.mjs ends every process of its folder after a
+  stall, and two builds share their output. One slot used to give this.
+- **gateWaits** counts every held slot, also one beyond the limit (Away went off while three ran). A yield run beside others gives way
+  when a gate waits, also with a slot free. The give-way and settle-room rules themselves are unchanged.
+- **Idle runs** start only when no run holds a slot and no ticket waits: their limit is one, whatever the slots.
+- **Copies from before F39** (no `order: 2`) rank behind every other ticket, so nothing drains for them; they merge main.
+- The run log's `slots` are those when the run took its slot. The lag recorder looks at every one of Away's slots.
 
-Tests: test/oneAtATimeAway.test.mjs.
+Tests: test/oneAtATimeAway.test.mjs (the mode file by the board's own `modeOf`; the old copy is the real one, git show 6e18ab56, as in
+the settle room's test). The tests of `slotsOf` in test/oneAtATime.test.mjs name a lock of their own: without one they read the live
+board's mode file and went red while Away was on, which would have refused every landing.

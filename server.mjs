@@ -3021,9 +3021,12 @@ async function main(args) {
     setInterval(applyCpu, Math.max(5, config.refreshSeconds) * 1000)
     if (lagProbe !== null) {
       const heavyLock = modeFileOf().replace(/\.mode\.json$/, '')
+      // Away, part 3: a heavy run may hold any of Away's slots, not only the first.
+      const { AWAY_SLOTS, slotPath } = await import('./tools/one-at-a-time.mjs')
+      const heavySlots = Array.from({ length: AWAY_SLOTS }, (_, at) => slotPath(heavyLock, at + 1))
       lag = lagRecorder({
         file: join(HERE, 'data', 'perf', 'lag.jsonl'), cores: logicalCores(), probe: lagProbe.run, gpu: nvidiaGpu(),
-        held: () => existsSync(heavyLock), level: () => cpu.view().level, boardPids: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
+        held: () => heavySlots.some(slot => existsSync(slot)), level: () => cpu.view().level, boardPids: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
         log: line => console.log(line),
       })
       process.on('exit', () => lagProbe.stop())

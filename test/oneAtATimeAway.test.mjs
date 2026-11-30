@@ -1,14 +1,16 @@
-// The Away switch, part 3 (2026-11-30): while the board's mode file says Away, three heavy runs go at once. Every test uses a
-// lock (and so a mode file) of its own in a temporary folder.
+// The Away switch, part 3 (2026-11-30): while the board's mode file says Away, three heavy runs go at once, but a gate and a
+// measurement are alone (chat 1). Every test uses a lock (and so a mode file) of its own in a temporary folder.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { AWAY_SLOTS, HAND_OFF_LABEL, LANES_MARK, MODE_STALE_MS, ORDER_MARK, gateWaits, readMode, slotPath, slotsOf } from '../tools/one-at-a-time.mjs'
+import { modeOf } from '../src/cpuTopology.mjs'
+import { AWAY_SLOTS, HAND_OFF_LABEL, LANES_MARK, MODE_STALE_MS, ORDER_MARK, RUNS_BESIDE_GATE, besideOf, gateWaits, isIdleRun, limitFor, orderEntry, readMode, runOneAtATime, settleRoomOf, slotPath, slotsOf } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-away-test-'))
@@ -17,40 +19,58 @@ let counter = 0
 
 after(() => {
   for (const child of running) child.kill()
-  rmSync(scratch, { recursive: true, force: true })
+  rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
+
+/** The real copy of before P4's order (6e18ab56): its tickets and locks have no lanes mark, and its lock never says it is a gate's. */
+const OLD_COPY = (() => {
+  const made = spawnSync('git', ['show', '6e18ab56:tools/one-at-a-time.mjs'], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
+  if (made.status !== 0) return null
+  const file = join(scratch, 'old-one-at-a-time.mjs')
+  writeFileSync(file, made.stdout)
+  return file
+})()
+const withOld = { skip: OLD_COPY === null && 'no git history here for the old copy', timeout: 90000 }
 
 function newLock() {
   const folder = join(scratch, `lock-${++counter}`)
   mkdirSync(folder)
   return join(folder, 'heavy.lock')
 }
+const newFlag = () => join(scratch, `flag-${++counter}`)
+const newFolder = () => {
+  const folder = join(scratch, `worktree-${++counter}`)
+  mkdirSync(folder)
+  return folder
+}
 
 const AWAY = { since: 1, who: 'the board page', until: null, weekStopAt: null }
-/** Writes the mode file of `lock` as the board does (its owner this process, its beat now). */
-function setMode(lock, extra = {}) {
-  writeFileSync(`${lock}.mode.json`, JSON.stringify({ level: 'full', masks: { person: '0x00000F', work: '0xFFFFF0', low: '0xC00000' }, threads: { work: 20, low: 2 }, since: 1, who: 'the board page', pid: process.pid, port: 4310, project: 'D:\\boards\\x', beat: Date.now(), ...extra }))
+/** Writes the mode file of `lock` as the board writes it (its own modeOf; its owner this process, its beat now). */
+function setMode(lock, { level = 'full', away = null, beat = Date.now() } = {}) {
+  const masks = { person: 0x00000Fn, work: 0xFFFFF0n, low: 0xC00000n, threads: { work: 20, low: 2 } }
+  writeFileSync(`${lock}.mode.json`, JSON.stringify(modeOf({ level, masks, since: 1, who: 'the board page', away, owner: { pid: process.pid, port: 4310, project: 'D:\\boards\\x' }, beat })))
 }
 
 function envFor(lock, extra = {}) {
-  const { HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_SLOTS: _slots, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, ...plain } = process.env
-  return { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '200', ...extra }
+  const plain = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('HEAVY_RUN_')))
+  return { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '100', ...extra }
 }
+const FIRST = { HEAVY_RUN_FIRST: '1' }
 
-function start(lock, label, command, extra = {}) {
-  const child = spawn(process.execPath, [HELPER, label, '--', ...command], { env: envFor(lock, extra), stdio: ['ignore', 'pipe', 'pipe'] })
+/** Starts a run (of this copy, or of `helper`) in a folder of its own: two runs of one folder never go at once. */
+function start(lock, label, command, extra = {}, { helper = HELPER, cwd = newFolder() } = {}) {
+  const child = spawn(process.execPath, [helper, label, '--', ...command], { env: envFor(lock, extra), cwd, stdio: ['ignore', 'pipe', 'pipe'] })
   running.add(child)
-  const run = { child, out: '', err: '' }
-  child.stdout.on('data', data => (run.out += data))
+  const run = { child, err: '' }
   child.stderr.on('data', data => (run.err += data))
   run.done = new Promise(resolve => child.on('close', code => {
     running.delete(child)
-    resolve({ code, out: run.out, err: run.err })
+    resolve(code)
   }))
   return run
 }
 
-async function until(check, what, ms = 20000) {
+async function until(check, what, ms = 30000) {
   const end = Date.now() + ms
   while (Date.now() < end) {
     if (check()) return
@@ -62,22 +82,40 @@ async function until(check, what, ms = 20000) {
 const node = code => ['node', '-e', code]
 /** A command that runs until `flag` is there. */
 const untilFlag = flag => [...node("const f = process.argv[1]; (function look() { if (require('fs').existsSync(f)) return; setTimeout(look, 20) })()"), flag]
-const newFlag = () => join(scratch, `flag-${++counter}`)
+const raise = flag => writeFileSync(flag, '')
 const runs = one => / runs now /.test(one.err)
-const waits = one => /waiting for/.test(one.err)
-const ended = (...all) => Promise.all(all.map(one => one.done))
+const waitLines = one => one.err.split('waiting for').length - 1
+/** The run is started and looked several more times, each time still waiting (its own lines say so, so no clock is raced). */
+async function staysWaiting(one, what) {
+  const before = waitLines(one)
+  await until(() => runs(one) || waitLines(one) >= before + 4, `${what}: more looks`)
+  assert.equal(runs(one), false, what)
+}
 
-const lockText = (over = {}) => JSON.stringify({ pid: process.pid, label: 'someone', cwd: 'C:/elsewhere', startedAt: new Date().toISOString(), ...over })
-/** A queue ticket of this process that came `ago` ms ago; `lanes` as this copy writes it unless taken out. */
+/** Three runs that hold the three slots until their flag. */
+async function threeRuns(lock) {
+  const all = []
+  for (const n of [1, 2, 3]) {
+    const flag = newFlag()
+    const run = start(lock, `run-${n}`, untilFlag(flag))
+    await until(() => runs(run), `run ${n} beside the others`)
+    all.push({ ...run, flag, end: async () => { raise(flag); assert.equal(await run.done, 0) } })
+  }
+  for (const n of [1, 2, 3]) assert.ok(existsSync(slotPath(lock, n)), `slot ${n} is held`)
+  return all
+}
+
+const lockText = (over = {}) => JSON.stringify({ pid: process.pid, label: 'someone', cwd: 'C:/elsewhere', startedAt: new Date().toISOString(), lanes: LANES_MARK, ...over })
+/** A queue ticket of this process that came `ago` ms ago, as this copy writes it unless `more` says otherwise. */
 function putTicket(lock, ago, more = {}) {
   mkdirSync(`${lock}.queue`, { recursive: true })
   const at = Date.now() - ago
-  const name = `${String(at).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`
-  writeFileSync(join(`${lock}.queue`, name), JSON.stringify({ pid: process.pid, label: 'x', cwd: 'C:/x', startedAt: new Date(at).toISOString(), order: ORDER_MARK, lanes: LANES_MARK, beat: new Date().toISOString(), ...more }))
-  return join(`${lock}.queue`, name)
+  const file = join(`${lock}.queue`, `${String(at).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`)
+  writeFileSync(file, JSON.stringify({ pid: process.pid, label: 'x', cwd: 'C:/x', startedAt: new Date(at).toISOString(), order: ORDER_MARK, lanes: LANES_MARK, beat: new Date().toISOString(), ...more }))
+  return file
 }
 
-test('Away: slotsOf gives three from the mode file, whatever HEAVY_RUN_SLOTS says; without Away, or with a file there is no going by, the env or one', () => {
+test('Away: slotsOf gives three from the file the board writes, whatever HEAVY_RUN_SLOTS says; else the env or one', () => {
   const lock = newLock()
   const slots = (extra = {}, seams = {}) => slotsOf({ HEAVY_RUN_LOCK: lock, ...extra }, seams)
   assert.equal(AWAY_SLOTS, 3)
@@ -95,8 +133,6 @@ test('Away: slotsOf gives three from the mode file, whatever HEAVY_RUN_SLOTS say
   assert.equal(slots(), 1, 'an until that passed')
   setMode(lock, { level: 'low', away: AWAY })
   assert.equal(slots(), 1, 'Low is never Away')
-  setMode(lock, { away: true })
-  assert.equal(slots(), 1, 'no shape the board writes')
   setMode(lock, { away: AWAY, beat: Date.now() - MODE_STALE_MS - 1000 })
   assert.equal(slots(), 1, 'an old beat')
   setMode(lock, { away: AWAY })
@@ -113,127 +149,367 @@ test('Away: readMode says away only while it is on, beside the level and cores o
   assert.deepEqual(readMode({ HEAVY_RUN_LOCK: lock }), { level: 'full', mask: 0xFFFFF0n, cores: 20 })
 })
 
-test('Away, the real case: three runs go at once and a fourth waits; after Away off nothing new starts until no run holds a slot', { timeout: 60000 }, async () => {
-  const lock = newLock()
-  setMode(lock, { away: AWAY })
-  const flags = [newFlag(), newFlag(), newFlag(), newFlag()]
-  const held = []
-  for (const [at, flag] of flags.slice(0, 3).entries()) {
-    held.push(start(lock, `run-${at + 1}`, untilFlag(flag)))
-    await until(() => runs(held[at]), `run ${at + 1} running beside the others`)
+test('the one check "this run must be alone": a gate, a measurement, an old copy\'s run and a lock that cannot be read; never the big suite, the slow tier, a draw or trial job', () => {
+  const beside = (label, more = {}) => besideOf({ label, lanes: LANES_MARK, ...more })
+  assert.equal(RUNS_BESIDE_GATE, 0)
+  assert.equal(beside('test', { first: true }), RUNS_BESIDE_GATE)
+  assert.equal(beside(HAND_OFF_LABEL, { first: true }), RUNS_BESIDE_GATE)
+  for (const label of ['perf-battle', 'b1517-measure', 'B12-measure2']) {
+    assert.equal(beside(label), 0, label)
+    assert.equal(isIdleRun(label, {}), true, `${label} waits for an idle PC too`)
   }
-  for (const n of [1, 2, 3]) assert.ok(existsSync(slotPath(lock, n)), `slot ${n} is held`)
-  const fourth = start(lock, 'run-4', untilFlag(flags[3]))
-  await until(() => waits(fourth), 'the fourth waiting')
-  setMode(lock)
-  writeFileSync(flags[0], '')
-  writeFileSync(flags[1], '')
-  await ended(held[0], held[1])
-  await new Promise(resolve => setTimeout(resolve, 600))
-  assert.equal(runs(fourth), false, 'one run still holds slot 3, and the limit is one again')
-  writeFileSync(flags[2], '')
-  await held[2].done
-  await until(() => runs(fourth), 'the fourth running')
-  writeFileSync(flags[3], '')
-  assert.equal((await fourth.done).code, 0)
-  assert.deepEqual([1, 2, 3].filter(n => existsSync(slotPath(lock, n))), [])
+  for (const label of ['idle:big-suite', 'slow-tier', 'b12-draw', 'b12-trial2', 'test', 'check', 'yield:mutants', 'b12-measured']) assert.equal(beside(label), Infinity, label)
+  assert.equal(besideOf({ label: 'check', order: ORDER_MARK }), 0, 'an old copy\'s')
+  assert.equal(besideOf(null), 0, 'a lock that cannot be read')
 })
 
-test('Away switched on while a run waits: it starts at its next look', { timeout: 30000 }, async () => {
+test('limitFor: the run itself, a holder or a ticket ahead that must be alone makes it one; a ticket behind changes nothing', () => {
+  const entry = (ms, info) => orderEntry(`${String(ms).padStart(15, '0')}-00000001.json`, { order: ORDER_MARK, lanes: LANES_MARK, label: 'check', ...info })
+  const me = entry(5_000_000, {})
+  const gate = { first: true, lanes: LANES_MARK }
+  assert.equal(limitFor([me], me.name, false, { slots: 3 }), 3)
+  assert.equal(limitFor([me], me.name, false, { slots: 3, own: 0 }), 1)
+  assert.equal(limitFor([me], me.name, false, { slots: 3, holders: [{ label: 'check', lanes: LANES_MARK }] }), 3)
+  assert.equal(limitFor([me], me.name, false, { slots: 3, holders: [gate] }), 1)
+  assert.equal(limitFor([me, entry(4_000_000, {})], me.name, false, { slots: 3 }), 3)
+  assert.equal(limitFor([me, entry(4_000_000, { lanes: undefined })], me.name, false, { slots: 3 }), 1, 'an old copy\'s ticket ahead')
+  assert.equal(limitFor([me, entry(6_000_000, { lanes: undefined })], me.name, false, { slots: 3 }), 3, 'one behind')
+  assert.equal(limitFor([me, entry(5_000_000 + 29 * 60_000, gate)], me.name, false, { slots: 3 }), 1, 'a gate inside its 30-minute lead')
+  assert.equal(limitFor([me, entry(5_000_000 + 31 * 60_000, gate)], me.name, false, { slots: 3 }), 3, 'a gate beyond it is behind')
+})
+
+test('Away, the real case: three runs go at once and a fourth waits; switched on, it reaches a run that waits already', { timeout: 60000 }, async () => {
   const lock = newLock()
   setMode(lock)
   const flag = newFlag()
   const first = start(lock, 'first', untilFlag(flag))
   await until(() => runs(first), 'the first running')
   const second = start(lock, 'second', node(''))
-  await until(() => waits(second), 'the second waiting')
+  await staysWaiting(second, 'Away is off')
   setMode(lock, { away: AWAY })
-  assert.equal((await second.done).code, 0)
+  assert.equal(await second.done, 0)
   assert.equal(first.child.exitCode, null, 'the first still runs')
-  writeFileSync(flag, '')
+  raise(flag)
   await first.done
+  const three = await threeRuns(lock)
+  const fourth = start(lock, 'run-4', node(''))
+  await staysWaiting(fourth, 'all three slots are held')
+  await three[1].end()
+  assert.equal(await fourth.done, 0)
+  await three[0].end()
+  await three[2].end()
+  assert.deepEqual([1, 2, 3].filter(n => existsSync(slotPath(lock, n))), [])
 })
 
-test('Away: an old copy\'s ticket ahead (no lanes mark) drains the line: nothing starts beside the run at work, so the old copy gets its turn; one of this copy does not', { timeout: 30000 }, async () => {
+test('case 1: a gate that comes while three run starts only when nothing runs, and nothing starts beside it; meanwhile the rest waits, so the slots drain', { timeout: 90000 }, async () => {
   const lock = newLock()
   setMode(lock, { away: AWAY })
-  writeFileSync(lock, lockText())
-  const old = putTicket(lock, 5000, { lanes: undefined })
+  const three = await threeRuns(lock)
+  const gateFlag = newFlag()
+  const gate = start(lock, 'test', untilFlag(gateFlag), FIRST)
+  await until(() => waitLines(gate) > 0, 'the gate waiting')
   const late = start(lock, 'late', node(''))
-  await until(() => waits(late), 'the late run waiting')
-  await new Promise(resolve => setTimeout(resolve, 600))
-  assert.equal(runs(late), false, 'two slots are free, but the old copy needs an empty queue')
-  rmSync(old)
-  putTicket(lock, 5000)
-  assert.equal((await late.done).code, 0, 'a marked ticket ahead takes one of the two free slots, and this run the other')
+  await until(() => waitLines(late) > 0, 'the late run waiting')
+  await three[0].end()
+  await staysWaiting(late, 'a slot is free, but a gate waits before it')
+  await three[1].end()
+  await staysWaiting(gate, 'one run still goes: no gate beside it')
+  await three[2].end()
+  await until(() => runs(gate), 'the gate running')
+  await staysWaiting(late, 'nothing starts beside a gate')
+  assert.deepEqual([1, 2, 3].filter(n => existsSync(slotPath(lock, n))), [1])
+  raise(gateFlag)
+  assert.equal(await gate.done, 0)
+  assert.equal(await late.done, 0)
 })
 
-test('Away: an old copy\'s ordinary ticket never holds up a gate that goes before it', { timeout: 30000 }, async () => {
+test('case 1, the holder alone: a run with no ticket ahead of it never starts beside a gate that holds a slot', { timeout: 30000 }, async () => {
   const lock = newLock()
   setMode(lock, { away: AWAY })
-  writeFileSync(lock, lockText())
-  putTicket(lock, 5000, { lanes: undefined })
-  assert.equal((await start(lock, 'gate', node(''), { HEAVY_RUN_FIRST: '1' }).done).code, 0)
+  writeFileSync(slotPath(lock, 1), lockText({ label: 'test', first: true }))
+  const run = start(lock, 'check', node(''))
+  await staysWaiting(run, 'a gate holds slot 1')
+  rmSync(slotPath(lock, 1))
+  assert.equal(await run.done, 0)
 })
 
-test('Away: the tickets of this copy carry the lanes mark', { timeout: 30000 }, async () => {
+test('case 2: a run 31 minutes older than a waiting gate starts beside the run at work, before the gate; one 29 minutes older waits', { timeout: 60000 }, async () => {
   const lock = newLock()
-  writeFileSync(lock, lockText())
-  const run = start(lock, 'mine', node(''))
-  await until(() => waits(run), 'the run waiting')
-  const { readFileSync } = await import('node:fs')
-  const [name] = readdirSync(`${lock}.queue`)
-  assert.equal(JSON.parse(readFileSync(join(`${lock}.queue`, name), 'utf8')).lanes, LANES_MARK)
-  rmSync(lock)
-  await run.done
+  setMode(lock, { away: AWAY })
+  const flag = newFlag()
+  const work = start(lock, 'work', untilFlag(flag))
+  await until(() => runs(work), 'a run at work')
+  const gateCame = Date.now()
+  const gate = start(lock, 'test', node(''), { ...FIRST, HEAVY_RUN_CAME_AT: String(gateCame) })
+  await until(() => waitLines(gate) > 0, 'the gate waiting')
+  const younger = start(lock, 'younger', node(''), { HEAVY_RUN_CAME_AT: String(gateCame - 29 * 60_000) })
+  await staysWaiting(younger, 'the gate goes before it')
+  const older = start(lock, 'older', node(''), { HEAVY_RUN_CAME_AT: String(gateCame - 31 * 60_000) })
+  assert.equal(await older.done, 0)
+  assert.equal(runs(gate), false, 'the gate still waits for the run at work')
+  raise(flag)
+  assert.deepEqual(await Promise.all([work.done, gate.done, younger.done]), [0, 0, 0])
 })
 
-test('Away: gateWaits counts every held slot, also beyond the limit; not for the hand-off holder\'s ticket; one slot for an old copy\'s gate', () => {
+test('case 3: in the gap between a gate and its rerun alone, where the hand-off holder\'s ticket is all there is, nothing starts (no idle run either); the rerun does, alone', { timeout: 60000 }, async () => {
   const lock = newLock()
-  const gate = putTicket(lock, 1000, { first: true })
-  assert.equal(gateWaits(lock, 1), false, 'nothing is held')
-  writeFileSync(slotPath(lock, 2), lockText())
+  setMode(lock, { away: AWAY })
+  const came = Date.now()
+  const stop = newFlag()
+  const holder = spawn(process.execPath, [HELPER, '--hold-place', String(came + 1), '--until', stop], { env: envFor(lock), stdio: 'ignore' })
+  running.add(holder)
+  const held = new Promise(resolve => holder.on('close', () => { running.delete(holder); resolve() }))
+  await until(() => existsSync(`${lock}.queue`) && readdirSync(`${lock}.queue`).length === 1, 'the hand-off holder\'s ticket')
+  const late = start(lock, 'late', node(''))
+  await staysWaiting(late, 'no run holds a slot, but the landing keeps its place')
+  const idle = start(lock, 'slow-tier', node(''))
+  await staysWaiting(idle, 'nor an idle run')
+  const flag = newFlag()
+  const rerun = start(lock, 'rerun', untilFlag(flag), { ...FIRST, HEAVY_RUN_CAME_AT: String(came) })
+  await until(() => runs(rerun), 'the rerun going before the holder\'s place')
+  await staysWaiting(late, 'nothing beside the rerun')
+  raise(flag)
+  assert.equal(await rerun.done, 0)
+  await staysWaiting(late, 'the gap after it')
+  raise(stop)
+  await held
+  assert.deepEqual(await Promise.all([late.done, idle.done]), [0, 0])
+})
+
+for (const [what, mode] of [
+  ['Away off', () => ({})],
+  ['Low', () => ({ level: 'low' })],
+  ['a stale beat', () => ({ away: AWAY, beat: Date.now() - MODE_STALE_MS - 1000 })],
+  ['an until that passed', () => ({ away: { ...AWAY, until: Date.now() - 1 } })],
+]) {
+  test(`case 4: ${what} while three run and a gate waits: the three go on, the gate starts after the last, then one run at a time`, { timeout: 90000 }, async () => {
+    const lock = newLock()
+    setMode(lock, { away: AWAY })
+    const three = await threeRuns(lock)
+    const gate = start(lock, 'test', node(''), FIRST)
+    await until(() => waitLines(gate) > 0, 'the gate waiting')
+    setMode(lock, mode())
+    await staysWaiting(gate, 'the three still run')
+    assert.deepEqual(three.map(one => one.child.exitCode), [null, null, null])
+    await three[0].end()
+    await three[1].end()
+    await staysWaiting(gate, 'slots 1 and 2 are free, slot 3 is held')
+    const flag = newFlag()
+    const next = start(lock, 'next', untilFlag(flag))
+    await staysWaiting(next, 'the gate goes first')
+    await three[2].end()
+    assert.equal(await gate.done, 0)
+    await until(() => runs(next), 'the next run')
+    const last = start(lock, 'last', node(''))
+    await staysWaiting(last, 'one at a time again')
+    raise(flag)
+    assert.deepEqual(await Promise.all([next.done, last.done]), [0, 0])
+  })
+}
+
+test('case 4: after Away off, with no gate in the line, a run waits until none of the three holds a slot', { timeout: 60000 }, async () => {
+  const lock = newLock()
+  setMode(lock, { away: AWAY })
+  const three = await threeRuns(lock)
+  setMode(lock)
+  const next = start(lock, 'next', node(''))
+  await three[0].end()
+  await three[1].end()
+  await staysWaiting(next, 'slot 1 is free, but slot 3 is held')
+  await three[2].end()
+  assert.equal(await next.done, 0)
+})
+
+test('case 5, the real old copy: an old run behind three new ones sees slots 2 and 3 and waits for them; new runs behind it let the slots drain, so it gets its turn, alone', withOld, async () => {
+  const lock = newLock()
+  setMode(lock, { away: AWAY })
+  const three = await threeRuns(lock)
+  const oldFlag = newFlag()
+  const old = start(lock, 'old-check', untilFlag(oldFlag), {}, { helper: OLD_COPY })
+  await until(() => waitLines(old) > 0, 'the old copy waiting')
+  const late = start(lock, 'late', node(''))
+  await until(() => waitLines(late) > 0, 'a new run behind it')
+  await three[0].end()
+  const seenFrom = old.err.length
+  await until(() => /waiting for run-2 in .*; run-3 in /.test(old.err.slice(seenFrom)), 'the old copy naming the runs in slots 2 and 3 while slot 1 is free')
+  assert.equal(existsSync(slotPath(lock, 1)), false)
+  await staysWaiting(late, 'two slots are not full, but an old copy waits before it')
+  await three[1].end()
+  await staysWaiting(old, 'slot 3 alone holds the old copy back')
+  await three[2].end()
+  await until(() => runs(old), 'the old copy\'s turn')
+  await staysWaiting(late, 'an old copy\'s lock may be a gate\'s: nothing beside it')
+  raise(oldFlag)
+  assert.deepEqual(await Promise.all([old.done, late.done]), [0, 0])
+})
+
+test('case 5, the real old copy: an old gate with new runs waiting goes first and alone, though its lock never says it is a gate', withOld, async () => {
+  const lock = newLock()
+  setMode(lock, { away: AWAY })
+  const flag = newFlag()
+  const work = start(lock, 'work', untilFlag(flag))
+  await until(() => runs(work), 'a new run at work')
+  const gateFlag = newFlag()
+  const gate = start(lock, 'test', untilFlag(gateFlag), FIRST, { helper: OLD_COPY })
+  await until(() => waitLines(gate) > 0, 'the old gate waiting')
+  const late = start(lock, 'late', node(''))
+  await staysWaiting(late, 'an old gate waits before it, though two slots are free')
+  raise(flag)
+  assert.equal(await work.done, 0)
+  await until(() => runs(gate), 'the old gate running')
+  const held = JSON.parse(readFileSync(lock, 'utf8'))
+  assert.deepEqual([held.first, held.lanes], [undefined, undefined], 'its lock says neither')
+  await staysWaiting(late, 'nothing beside the old gate')
+  raise(gateFlag)
+  assert.deepEqual(await Promise.all([gate.done, late.done]), [0, 0])
+})
+
+test('case 5: a new gate waits for an old copy\'s run, and an old copy waits for a new gate', withOld, async () => {
+  const lock = newLock()
+  setMode(lock, { away: AWAY })
+  const [oldFlag, gateFlag] = [newFlag(), newFlag()]
+  const old = start(lock, 'old-check', untilFlag(oldFlag), {}, { helper: OLD_COPY })
+  await until(() => runs(old), 'the old run at work')
+  const gate = start(lock, 'test', untilFlag(gateFlag), FIRST)
+  await staysWaiting(gate, 'an old run goes')
+  raise(oldFlag)
+  assert.equal(await old.done, 0)
+  await until(() => runs(gate), 'the new gate running')
+  const old2 = start(lock, 'old-check-2', node(''), {}, { helper: OLD_COPY })
+  await staysWaiting(old2, 'a new gate runs')
+  raise(gateFlag)
+  assert.deepEqual(await Promise.all([gate.done, old2.done]), [0, 0])
+})
+
+test('case 6, the 18:54 deadlock with three slots: a settling run, an old copy that came after the give-way and a gate ranked behind it all go, with two other runs at work', withOld, async () => {
+  const lock = newLock()
+  setMode(lock, { away: AWAY })
+  const order = newFlag()
+  const marks = newFlag()
+  const note = name => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n')`)
+  const gave = start(lock, 'yield:f88-carry', node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(marks)}, 'x'); const n = fs.readFileSync(${JSON.stringify(marks)}, 'utf8').length; if (n > 1) fs.appendFileSync(${JSON.stringify(order)}, 'yield\\n'); setTimeout(() => process.exit(0), n <= 1 ? 60000 : 100)`), { HEAVY_RUN_SETTLE_MS: '300' })
+  await until(() => existsSync(marks), 'the yield run at work')
+  const flags = [newFlag(), newFlag()]
+  const work = flags.map((flag, at) => start(lock, `work-${at}`, untilFlag(flag)))
+  await until(() => work.every(runs), 'two runs beside it: three slots held')
+  const gateFlag = newFlag()
+  const gate1 = start(lock, 'test', untilFlag(gateFlag), FIRST)
+  await until(() => /gives way to a gate/.test(gave.err), 'the give-way')
+  await until(() => existsSync(settleRoomOf(lock)) && readdirSync(settleRoomOf(lock)).length === 1, 'its ticket in the settle room')
+  const old = start(lock, 'b1568-m1', note('old'), {}, { helper: OLD_COPY })
+  await until(() => waitLines(old) > 0, 'the old copy waiting')
+  const gate2 = start(lock, 'test', note('gate2'), { ...FIRST, HEAVY_RUN_CAME_AT: String(Date.now() + 31 * 60_000) })
+  await until(() => waitLines(gate2) > 0, 'the second gate waiting')
+  flags.forEach(raise)
+  await until(() => runs(gate1), 'the first gate running, alone')
+  raise(gateFlag)
+  assert.deepEqual(await Promise.all([gate1, old, gate2, gave, ...work].map(one => one.done)), [0, 0, 0, 0, 0, 0])
+  assert.deepEqual(readFileSync(order, 'utf8').trim().split('\n'), ['old', 'gate2', 'yield'])
+})
+
+test('gateWaits: every run beside a waiting gate counts, also beyond the limit, and also when an old copy\'s ticket goes before the gate (both reviews)', () => {
+  const lock = newLock()
+  putTicket(lock, 1000, { first: true })
+  assert.equal(gateWaits(lock, 3), false, 'nothing is held')
   writeFileSync(slotPath(lock, 3), lockText())
-  assert.equal(gateWaits(lock, 1), true, 'slot 1 is free, but two runs hold slots beyond it: the gate cannot start')
-  assert.equal(gateWaits(lock, 3), false, 'one of three is free')
-  writeFileSync(lock, lockText())
-  assert.equal(gateWaits(lock, 3), true, 'all three held')
-  rmSync(gate)
-  const holder = putTicket(lock, 1000, { first: true, label: HAND_OFF_LABEL })
-  assert.equal(gateWaits(lock, 3), false, 'the hand-off holder never takes a slot')
-  rmSync(holder)
-  rmSync(lock)
-  putTicket(lock, 1000, { first: true, lanes: undefined })
-  assert.equal(gateWaits(lock, 3), true, 'an old copy\'s gate starts only when nothing runs')
+  assert.equal(gateWaits(lock, 3), true, 'two slots are free, but the gate is alone')
+  assert.equal(gateWaits(lock, 1), true, 'a slot beyond the limit')
+  putTicket(lock, 35 * 60_000, { lanes: undefined })
+  assert.equal(gateWaits(lock, 3), true, 'the old ticket goes first, and both wait for the run')
 })
 
-test('Away: an idle run waits for an idle PC, not for a free slot', { timeout: 30000 }, async () => {
-  const lock = newLock()
-  setMode(lock, { away: AWAY })
-  writeFileSync(lock, lockText())
-  const idle = start(lock, 'idle:job', node(''))
-  await until(() => /waiting for an idle PC/.test(idle.err), 'the idle run waiting')
-  await new Promise(resolve => setTimeout(resolve, 600))
-  assert.equal(runs(idle), false, 'two slots are free, but the PC is not idle')
-  rmSync(lock)
-  assert.equal((await idle.done).code, 0)
-})
-
-test('Away: a run that gives way follows the switch: it keeps its slot while one of three is free, and stops for the waiting gate once Away is off', { timeout: 60000 }, async () => {
+test('the give-way: a yield run beside others stops for a waiting gate though a slot is free', { timeout: 60000 }, async () => {
   const lock = newLock()
   setMode(lock, { away: AWAY })
   const flag = newFlag()
   const gives = start(lock, 'yield:job', untilFlag(flag), { HEAVY_RUN_SETTLE_MS: '300' })
   await until(() => runs(gives), 'the yield run running')
-  // Its lock is slot 1; an ordinary run holds slot 2, and a gate of this copy stands in the line.
-  writeFileSync(slotPath(lock, 2), lockText())
-  const gate = putTicket(lock, 1000, { first: true })
-  await new Promise(resolve => setTimeout(resolve, 1200))
-  assert.doesNotMatch(gives.err, /gives way/, 'the third slot is free for the gate')
-  setMode(lock)
-  await until(() => /gives way to a gate/.test(gives.err), 'the yield run giving way')
-  rmSync(gate)
+  const gate = start(lock, 'test', node(''), FIRST)
+  assert.equal(await gate.done, 0)
+  assert.match(gives.err, /gives way to a gate/)
+  raise(flag)
+  assert.equal(await gives.done, 0)
+})
+
+test('a measurement waits for an idle PC and nothing starts beside it; an ordinary run starts beside the big suite', { timeout: 90000 }, async () => {
+  const lock = newLock()
+  setMode(lock, { away: AWAY })
+  const [workFlag, perfFlag, bigFlag] = [newFlag(), newFlag(), newFlag()]
+  const work = start(lock, 'work', untilFlag(workFlag))
+  await until(() => runs(work), 'a run at work')
+  const perf = start(lock, 'perf-battle', untilFlag(perfFlag))
+  await staysWaiting(perf, 'two slots are free, but the PC is not idle')
+  raise(workFlag)
+  await work.done
+  await until(() => runs(perf), 'the measurement running')
+  const late = start(lock, 'late', node(''))
+  await staysWaiting(late, 'nothing beside a measurement')
+  raise(perfFlag)
+  assert.deepEqual(await Promise.all([perf.done, late.done]), [0, 0])
+  const big = start(lock, 'idle:big-suite', untilFlag(bigFlag))
+  await until(() => runs(big), 'the big suite running')
+  assert.equal(await start(lock, 'beside', node('')).done, 0)
+  assert.equal(big.child.exitCode, null)
+  raise(bigFlag)
+  assert.equal(await big.done, 0)
+})
+
+test('two runs of one folder never go at once; another folder\'s run does', { timeout: 60000 }, async () => {
+  const lock = newLock()
+  setMode(lock, { away: AWAY })
+  const cwd = newFolder()
+  const flag = newFlag()
+  const one = start(lock, 'one', untilFlag(flag), {}, { cwd })
+  await until(() => runs(one), 'the first run of the folder')
+  const same = start(lock, 'same', node(''), {}, { cwd })
+  await staysWaiting(same, 'its folder has a run at work')
+  assert.equal(await start(lock, 'other', node('')).done, 0)
+  raise(flag)
+  assert.deepEqual(await Promise.all([one.done, same.done]), [0, 0])
+})
+
+/** A run in this process whose `beforeTake` makes `lockOf` in slot 2 once, between its look and its own lock. */
+async function raced(label, env, other) {
+  const lock = newLock()
+  setMode(lock, { away: AWAY })
+  const cwd = newFolder()
+  const said = []
+  let once = false
+  const done = runOneAtATime({
+    label, command: node(''), cwd, env: envFor(lock, env), signals: new EventEmitter(), say: line => said.push(line), fence: async () => ({ fenced: false, why: 'a test' }),
+    beforeTake: () => {
+      if (once) return
+      once = true
+      writeFileSync(slotPath(lock, 2), lockText({ cwd: 'C:/elsewhere', ...other(cwd) }))
+    },
+  })
+  const ran = () => said.some(line => / runs now /.test(line))
+  await until(() => ran() || said.some(line => /waiting for/.test(line)), 'the run going or waiting')
+  const beside = ran()
+  const left = existsSync(slotPath(lock, 1))
   rmSync(slotPath(lock, 2))
-  writeFileSync(flag, '')
-  assert.equal((await gives.done).code, 0)
+  assert.equal(await done, 0)
+  return { beside, left }
+}
+
+test('two runs that take a slot at the same moment: the one that sees the other gives its slot back when one of them must be alone, or both are of one folder', { timeout: 60000 }, async () => {
+  assert.deepEqual(await raced('test', FIRST, () => ({})), { beside: false, left: false }, 'a gate, and an ordinary run that took slot 2')
+  assert.deepEqual(await raced('check', {}, () => ({ label: 'test', first: true })), { beside: false, left: false }, 'an ordinary run, and a gate')
+  assert.deepEqual(await raced('check', {}, () => ({ lanes: undefined })), { beside: false, left: false }, 'an ordinary run, and an old copy\'s')
+  assert.deepEqual(await raced('slow-tier', {}, () => ({})), { beside: false, left: false }, 'an idle run, and an ordinary one')
+  assert.deepEqual(await raced('check', {}, cwd => ({ cwd })), { beside: false, left: false }, 'two of one folder')
+  assert.equal((await raced('check', {}, () => ({}))).beside, true, 'two ordinary runs go on')
+})
+
+test('the run log names the slots of when the run took its slot', { timeout: 30000 }, async () => {
+  const lock = newLock()
+  setMode(lock, { away: AWAY })
+  const flag = newFlag()
+  const run = start(lock, 'check', untilFlag(flag))
+  await until(() => runs(run), 'the run at work')
+  await new Promise(resolve => setTimeout(resolve, 300))
+  setMode(lock)
+  raise(flag)
+  assert.equal(await run.done, 0)
+  assert.equal(JSON.parse(readFileSync(`${lock}.runs.jsonl`, 'utf8').trim()).slots, 3)
 })
