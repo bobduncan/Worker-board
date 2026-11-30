@@ -9,8 +9,8 @@
 // B1575: a stalled run's record keeps the files it left open apart (`stalled`: never rerun alone), and its fix step says per file
 // whether it was rerun.
 // F95 (2026-11-30): a run that a sleep of the PC cut off or stalled counts for nothing (outcome `slept`: no red, no reset, no
-// could-not-run, and it is still due); a red run starts anew only the count of the files that failed; and the same commit runs
-// again for its second green while a file is on probation.
+// could-not-run, and it is still due). A red run starts anew only the counts of the files that failed, and gives a green to each
+// probation file its results show as passed or flaky. The same commit runs again only for a file with one green, at most twice.
 
 import { readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -36,6 +36,8 @@ export const RERUN_LABEL = 'yield:big-suite-rerun'
 const OLD_LABELS = ['big-suite', 'big-suite-rerun']
 /** Core review: after main moved, a big run waits at least this long after the last start (no run after every landing). */
 export const SETTLE_MS = 60 * 60 * 1000
+/** F95 (chat 1): at most this many extra runs of one commit, each for a probation file's second green. */
+export const SAME_COMMIT_EXTRA = 2
 /** The folder name of a big run's worktree in the temporary folder. */
 export const RUN_FOLDER = 'board-big-suite-'
 
@@ -75,8 +77,9 @@ export const nightDone = now => nightStart(now, 0)
 
 /**
  * Whether a big run is due now, and why (the person's words: when the PC is idle, at least every 4 hours and once each night): no run
- * yet; the night run (from 01:00, none started since); or main moved past the last run (or that run was not green, or F95: a file
- * is on probation, so the same commit may give it its second green) and an hour has gone since the last start (core review: a run after every landing cost more than the gates it saved). Such a run waits for an idle
+ * yet; the night run (from 01:00, none started since); or main moved past the last run, or F95: the same commit can give a
+ * probation file with one green its second (at most SAME_COMMIT_EXTRA times: a file that always fails, red every time, gives no
+ * extra run; before, a red commit ran again every hour), and an hour has gone since the last start (core review: a run after every landing cost more than the gates it saved). Such a run waits for an idle
  * PC until 4 hours after the last start (labelFor). null when none is. PURE.
  */
 export function dueNow({ results, mainHead, now }) {
@@ -84,8 +87,10 @@ export function dueNow({ results, mainHead, now }) {
   if (!Number.isFinite(lastStart)) return 'no run yet'
   const night = nightStart(now)
   if (now >= night && !(lastStart >= nightDone(now))) return 'the night run'
-  const changed = (mainHead && results.last?.commit !== mainHead) || results.last?.outcome !== 'passed'
-  const why = changed ? 'main moved' : Object.keys(results.probation ?? {}).length > 0 ? 'files on probation' : null
+  const moved = Boolean(mainHead) && results.last?.commit !== mainHead
+  const extra = results.again?.commit === results.last?.commit ? results.again?.runs ?? 0 : 0
+  const needsSecond = Object.values(results.probation ?? {}).some(held => held.greens === PROBATION_GREENS - 1)
+  const why = moved ? 'main moved' : needsSecond && extra < SAME_COMMIT_EXTRA ? 'a second green' : null
   if (why !== null && now - lastStart >= SETTLE_MS) return now - lastStart >= EVERY_MS ? 'every 4 hours' : why
   return null
 }
@@ -106,8 +111,10 @@ export function labelFor({ results, now }) {
 
 /**
  * The results after a run (`outcome` passed, failed, could not run or slept; `failed` the files that failed again alone, `flaky` the ones that
- * passed alone, `stalled` the ones a stalled run left open, also in `failed`, never rerun: B1575). A red run puts its failing files on probation and starts their counts anew (two green runs IN A ROW per file;
- * F95: the other files keep theirs, where one failing file set every count back to 0); each green run counts one for every file
+ * passed alone, `stalled` the ones a stalled run left open, also in `failed`, never rerun: B1575; F95: `unchecked` the files of
+ * `failed` that no rerun alone checked, `passed` the ones the run's own results show as run and passed). A red run puts its failing files on probation and starts their counts anew (two green runs IN A ROW per file;
+ * F95: before, one failing file set every count back to 0). It gives a green to each other file there that `passed` or is flaky
+ * (chat 1); a file that never started, was still open or is `unchecked` keeps its count. Each green run counts one for every file
  * there, and a file leaves after PROBATION_GREENS of them. A run that could not run keeps the last result and says so
  * (`couldNotRun`). F95: a run a sleep of the PC cut off or stalled (`slept`) changes nothing but `lastTry`, not even `lastStart`: it
  * is still due. PURE.
@@ -116,21 +123,28 @@ export function recordRun(results, run) {
   const entry = { commit: run.commit, outcome: run.outcome, at: run.at, seconds: run.seconds, failed: run.failed ?? [], flaky: run.flaky ?? [], stalled: run.stalled ?? [], why: run.why ?? null, label: run.label ?? null, cases: run.cases ?? {} }
   if (run.outcome === 'slept') return { ...results, lastTry: entry }
   const lastStart = run.at
+  // F95: how often the last completed run's commit ran again, whatever came of it (dueNow's limit).
+  const again = { commit: run.commit, runs: results.last?.commit !== run.commit ? 0 : (results.again?.commit === run.commit ? results.again.runs : 0) + 1 }
   // Core review: the could-not-runs in a row (a suite that never finishes never turns red: the board files a step after 3).
-  if (run.outcome === 'could not run') return { ...results, lastStart, lastTry: entry, couldNotRun: entry, notRunInRow: (results.notRunInRow ?? 0) + 1, notRunSince: results.notRunSince ?? run.at }
+  if (run.outcome === 'could not run') return { ...results, lastStart, again, lastTry: entry, couldNotRun: entry, notRunInRow: (results.notRunInRow ?? 0) + 1, notRunSince: results.notRunSince ?? run.at }
   const probation = { ...(results.probation ?? {}) }
+  const oneGreen = (file) => {
+    const greens = (probation[file].greens ?? 0) + 1
+    if (greens >= PROBATION_GREENS) delete probation[file]
+    else probation[file] = { ...probation[file], greens }
+  }
   if (run.outcome === 'failed') {
+    // A red run that names no file cannot say which one failed, so no count moves.
+    const good = new Set(entry.failed.length === 0 ? [] : [...(run.passed ?? []), ...entry.flaky])
+    for (const file of Object.keys(probation)) if (good.has(file) && !entry.failed.includes(file)) oneGreen(file)
     // Chat 1's core review (2026-11-29): with the cases it failed alone (src/landing.mjs redOnMainExcuse reads them in a go-live).
-    for (const file of entry.failed) probation[file] = { since: run.at, commit: run.commit, greens: 0, cases: entry.cases[String(file).replace(/\\/g, '/')] ?? null }
+    const unchecked = new Set(run.unchecked ?? [])
+    for (const file of entry.failed.filter(one => !(unchecked.has(one) && probation[one] !== undefined))) probation[file] = { since: run.at, commit: run.commit, greens: 0, cases: entry.cases[String(file).replace(/\\/g, '/')] ?? null }
   } else {
-    for (const [file, held] of Object.entries(probation)) {
-      const greens = (held.greens ?? 0) + 1
-      if (greens >= PROBATION_GREENS) delete probation[file]
-      else probation[file] = { ...held, greens }
-    }
+    for (const file of Object.keys(probation)) oneGreen(file)
   }
   return {
-    ...results, lastStart, lastTry: entry, last: entry, couldNotRun: null, notRunInRow: 0, notRunSince: null, probation,
+    ...results, lastStart, again, lastTry: entry, last: entry, couldNotRun: null, notRunInRow: 0, notRunSince: null, probation,
     lastGreen: run.outcome === 'passed' ? run.commit : results.lastGreen ?? null,
     lastGreenAt: run.outcome === 'passed' ? run.at : results.lastGreenAt ?? null,
     redSince: run.outcome === 'failed' ? results.redSince ?? run.commit : null,
@@ -231,9 +245,12 @@ const pidRuns = pid => {
 }
 
 /**
- * Whether a big run is in the PC's queue now: a live ticket labelled as one waits in the idle room or the queue, or a big run holds a
- * slot; only a run in a big run's folder counts. `lock` is the PC's lock file; `tool` the one-at-a-time module (idleRoomOf, slotPath,
- * slotCountOf).
+ * Whether a big run is in the PC's queue now: a live ticket labelled as one waits in the idle room, the settle room or the queue, or a
+ * big run holds a slot; only a run in a big run's folder counts. `lock` is the PC's lock file; `tool` the one-at-a-time module
+ * (idleRoomOf, settleRoomOf, slotPath, slotCountOf).
+ * F95 (2026-11-30): the settle room too. A run that gave way to a gate waits there; from 11-29 10:09 on, a run that waited past the
+ * runner's 3 hours was taken for dead. The board started a new runner, whose sweep ended the old run, and its count of give-ways
+ * (its turn to keep after three) began again: starts at 10:33, 13:42, 16:53 and 20:05Z, and not one full run finished.
  */
 export function bigRunQueued(lock, tool, alive = pidRuns, now = Date.now()) {
   const isBig = (file) => {
@@ -244,7 +261,8 @@ export function bigRunQueued(lock, tool, alive = pidRuns, now = Date.now()) {
     if (Number.isFinite(beat) && now - beat > (tool.BEAT_STALE_MS ?? 5 * 60 * 1000)) return false
     return [IDLE_LABEL, ORDINARY_LABEL, RERUN_LABEL, ...OLD_LABELS].includes(run?.label) && folder.startsWith(RUN_FOLDER) && alive(run.pid)
   }
-  for (const folder of [...(typeof tool.idleRoomOf === 'function' ? [tool.idleRoomOf(lock)] : []), `${lock}.queue`]) {
+  const rooms = [tool.idleRoomOf, tool.settleRoomOf].filter(room => typeof room === 'function').map(room => room(lock))
+  for (const folder of [...rooms, `${lock}.queue`]) {
     let names = []
     try {
       names = readdirSync(folder).filter(name => name.endsWith('.json'))

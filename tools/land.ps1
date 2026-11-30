@@ -869,6 +869,14 @@ function Get-SleepGapMs {
   }
   return $script:sleepGapMs
 }
+# F95: says how much time asleep the clocks left out, in the script's words and the command's log (which what the gate left running may
+# still hold: then the script's words stand alone).
+function Write-SleptNote([string]$Output, [double]$SleptMs) {
+  if ($SleptMs -le 0) { return }
+  $text = "the PC slept $(Span-Words ([math]::Max(1, [math]::Round($SleptMs / 60000)))) during this run; its clocks left that out"
+  Say "note: $text"
+  try { [System.IO.File]::AppendAllText($Output, "`r`nnote: $text`r`n") } catch { $null = $_ }
+}
 function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace) {
   $sleepGap = Get-SleepGapMs
   $line = "/s /c `"$Command >> `"$Output`" 2>&1`""
@@ -929,16 +937,22 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
     }
     if ($null -ne $clockFrom -and (($now - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 -gt $gateMinutes) {
       Stop-GateTree $process
+      Write-SleptNote $Output $sleptMs
       [System.IO.File]::AppendAllText($Output, "`r`nthe gate ran longer than $(Span-Words $gateMinutes) after it got its slot and was stopped`r`n")
       return -1
     }
     if ($null -eq $clockFrom -and (($now - $launched).TotalMilliseconds - $sleptMs) / 60000 -gt $gateQueueMinutes) {
       Stop-GateTree $process
+      Write-SleptNote $Output $sleptMs
       [System.IO.File]::AppendAllText($Output, "`r`nthe gate waited longer than $(Span-Words $gateQueueMinutes) for the one-at-a-time slot and was stopped`r`n")
       return -1
     }
   }
   $process.WaitForExit()
+  # A sleep right before the end shows only now.
+  $gap = ((Get-Date) - $lookAt).TotalMilliseconds
+  if ($gap -gt $sleepGap) { $sleptMs += $gap - $pollMs }
+  Write-SleptNote $Output $sleptMs
   return $process.ExitCode
 }
 

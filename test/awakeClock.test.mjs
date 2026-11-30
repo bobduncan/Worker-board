@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -57,9 +57,9 @@ test('F95, the real sleeps: the clock counts the minutes before each sleep and a
 /**
  * runTests with a child of its own and a wall clock that moves one minute at every read (a look, an output): `at` maps a read's
  * number to what happens then (`sleep` ms the clock jumps at that read; `say` the child writes a line, right after a sleep of
- * `asleep` ms, so the output comes before the first look after the wake; `end` it ends with that code).
+ * `asleep` ms, so the output comes before the first look after the wake; `end` it ends with that code). `step`: how far a read moves it.
  */
-async function play(at) {
+async function play(at, step = MIN) {
   const child = new EventEmitter()
   child.stdout = new PassThrough()
   child.stderr = new PassThrough()
@@ -71,7 +71,7 @@ async function play(at) {
   const now = () => {
     reads += 1
     const todo = at[reads] ?? {}
-    time += MIN + (todo.sleep ?? 0) + pending
+    time += step + (todo.sleep ?? 0) + pending
     pending = 0
     if (todo.say) {
       setImmediate(() => {
@@ -107,6 +107,7 @@ test('F95, the real case (2026-11-30): a run that spans a sleep of hours is not 
   assert.equal(ran.stalledAt, null, ran.text)
   assert.equal(ran.code, 0)
   assert.doesNotMatch(ran.text, /stalled/)
+  assert.match(ran.text, /^the PC slept 24[56] min during this run: the stall watchdog left that out$/m, 'it says how much it left out')
 })
 
 test('F95: without a sleep a run with no output for 15 minutes is still ended, and so is one that stalls after a sleep, also when an output comes before the first look after the wake', { timeout: 60_000 }, async () => {
@@ -114,6 +115,13 @@ test('F95: without a sleep a run with no output for 15 minutes is still ended, a
   assert.equal(plain.code, 1)
   assert.match(plain.text, /^stalled: no test output for 15 minutes/m)
   assert.ok(plain.stalledAt >= 15 && plain.stalledAt <= 18, `at read ${plain.stalledAt}`)
+  assert.doesNotMatch(plain.text, /the PC slept/)
+
+  // Chat 1: a busy PC whose every look comes just under the threshold is no sleep, or a hung run would go on forever.
+  const busy = await play({}, sleepGapOf(5) - 1)
+  assert.equal(busy.code, 1)
+  assert.ok(busy.stalledAt <= 11, `15 minutes at 2 minutes a look: read ${busy.stalledAt}`)
+  assert.doesNotMatch(busy.text, /the PC slept/)
 
   const woke = await play({ 3: { say: 'ok 1', asleep: 5 * 60 * MIN } })
   assert.equal(woke.code, 1)
@@ -125,13 +133,22 @@ test('F95: without a sleep a run with no output for 15 minutes is still ended, a
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const LAND = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
 
-test('F95: land.ps1 copies the queue tool aside with its helper, and the copies answer awake-gap with the queue\'s own threshold', () => {
-  assert.ok(LAND.includes("Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'one-at-a-time.mjs') -Destination (Join-Path $script:work 'tools\\one-at-a-time.mjs')"))
+// Chat 1: what went wrong with red-on-main: a copied tool that imports a file nobody copied.
+test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-Item lines, each import followed), and those copies answer awake-gap with the queue\'s own threshold', () => {
+  const copies = [...LAND.matchAll(/^ *Copy-Item -LiteralPath \(Join-Path \$PSScriptRoot '([^']+)'\) -Destination \(Join-Path \$script:work '([^']+)'\)$/gm)].map(one => ({ from: join(ROOT, 'tools', one[1]), to: one[2].replace(/\\/g, '/') }))
+  assert.deepEqual(copies.map(one => one.to).sort(), ['src/landing.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
+  assert.equal((LAND.match(/Join-Path \$script:work '(?:tools|src)\\[^']+\.mjs'\)/g) ?? []).length, copies.length + 1, 'every file of the folder is copied by such a line (and landing.mjs is run once)')
   const dir = mkdtempSync(join(os.tmpdir(), 'land-awake-'))
   try {
-    for (const file of ['tools/landing.mjs', 'src/landing.mjs', 'tools/one-at-a-time.mjs']) {
-      mkdirSync(dirname(join(dir, file)), { recursive: true })
-      copyFileSync(join(ROOT, file), join(dir, file))
+    for (const { from, to } of copies) {
+      mkdirSync(dirname(join(dir, to)), { recursive: true })
+      copyFileSync(from, join(dir, to))
+    }
+    for (const { to } of copies) {
+      const text = readFileSync(join(dir, to), 'utf8')
+      const imported = [...text.matchAll(/(?:^(?:import|export)\b[^'"]*?from |^import |\bimport\()['"]([^'"]+)['"]/gm)].map(one => one[1])
+      assert.ok(imported.length > 0, `${to} imports something`)
+      for (const one of imported) assert.ok(one.startsWith('node:') || existsSync(join(dir, dirname(to), one)), `${to} imports ${one}, which is not copied aside`)
     }
     const asked = beat => spawnSync(process.execPath, [join(dir, 'tools', 'landing.mjs'), 'awake-gap', '--beat', beat], { encoding: 'utf8', windowsHide: true })
     const said = asked('2000')
@@ -164,7 +181,7 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
     writeFileSync(harness, [
       "$ErrorActionPreference = 'Stop'",
       'Set-StrictMode -Version 2.0',
-      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Invoke-Landing', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Invoke-GateCommand'].map(fn),
+      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Invoke-Landing', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Write-SleptNote', 'Invoke-GateCommand'].map(fn),
       "function Update-LockBeat([bool]$MustHold = $false, [string]$Phase = '') {}",
       'function Stop-GateTree([System.Diagnostics.Process]$Root) { Stop-Tree $Root.Id }',
       `$script:work = ${psWord(ROOT)}`,
@@ -184,7 +201,9 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
       // Written before the launch, so the first look reads it.
       '  [System.IO.File]::WriteAllText($log, "$First`r`n")',
       '  $code = Invoke-GateCommand "`"$node`" child.mjs $Words" $dir $log 0 -HoldPlace',
-      '  $tail = ([System.IO.File]::ReadAllText($log).Trim() -split "`n")[-1].Trim()',
+      '  $text = [System.IO.File]::ReadAllText($log)',
+      '  $tail = ($text.Trim() -split "`n")[-1].Trim()',
+      '  "$Name notes=$(([regex]::Matches($text, "note: the PC slept 30[0-2] minutes during this run; its clocks left that out")).Count)"',
       '  "$Name code=$code looks=$($script:calls - $script:slotAt) said=$tail"',
       '}',
       "Play 'sleptGate' 'one-at-a-time: gate runs now (waited 0 s)' 10 1 '2000'",
@@ -200,6 +219,8 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
     assert.match(ran.stdout, new RegExp(`^gap=${sleepGapOf(50)}\\r?$`, 'm'), said)
     assert.equal(of('sleptGate')[1], '7', `a gate that spans a sleep ends with its own code: ${said}`)
     assert.equal(of('sleptQueue')[1], '7', `so does one that waits for its slot: ${said}`)
+    for (const [name, notes] of [['sleptGate', 1], ['sleptQueue', 1], ['slowGate', 0], ['slowAfterSleep', 1], ['sleptBeforeSlot', 1]]) assert.match(ran.stdout, new RegExp(`^${name} notes=${notes}\\r?$`, 'm'), `${name}: the log says what was left out: ${said}`)
+    assert.equal((ran.stdout.match(/^note: the PC slept 30[0-2] minutes during this run; its clocks left that out\r?$/gm) ?? []).length, 4, 'and so do the script\'s own words')
     // 60 minutes at 110 s a look: the 33rd look after the clock started (the sleeps add none, before the slot or after it).
     for (const name of ['slowGate', 'slowAfterSleep', 'sleptBeforeSlot']) {
       const [, code, looks, words] = of(name)

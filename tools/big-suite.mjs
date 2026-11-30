@@ -40,12 +40,23 @@ import { asRepoPath } from '../src/lightCheck.mjs'
 import { failingCases, failingFiles, gatePassed, testCount } from '../src/landing.mjs'
 import { startEnv } from '../src/keeper.mjs'
 import * as tool from './one-at-a-time.mjs'
-import { boardFolders, stopInside } from './test.mjs'
+import { boardFolders, stopInside, stopTree } from './test.mjs'
 
 /** The exit code one-at-a-time gives a run it stopped at its hold cap (S3): such a run could not run, it is no red of main. */
 export const STOPPED = 124
 const NODE_MODULES_MARKER = 'happy-dom'
 const UPGRADE_LOOK_MS = 60 * 1000
+/**
+ * F95 (chat 1, 2026-11-30): a big run and a rerun alone hold their slot at most this long, awake. Past it the run "could not run",
+ * so a go-live waits for a turn the big run keeps (after three give-ways) at most this long plus the stop. Kept inside the slot
+ * (runLimited), never HEAVY_RUN_MAX_MS: a waiting run also judges other holders by that (whyStale), so with 60 minutes the big run
+ * would free the slot of a live run after 70, and two heavy runs would run at once. BIG_SUITE_MAX_MS is the tests' seam.
+ */
+export const BIG_RUN_MAX_MS = 60 * 60 * 1000
+/** F95: the line of a run stopped at its limit, in its log. */
+export const LIMIT_LINE = /^big suite: stopped after (.+) awake, its limit\s*$/m
+/** F95: how long a run stopped at its limit may take to end before the wrapper ends without it. */
+const LIMIT_STOP_WAIT_MS = 10 * 1000
 /** F95: how often a run's awake clock is read (with every output and its end), so a sleep of the PC shows as a gap. */
 const AWAKE_LOOK_MS = 30 * 1000
 /**
@@ -98,11 +109,44 @@ export const git = (args, cwd) => spawnSync('git', args, { cwd, encoding: 'utf8'
 const firstLine = out => String(out.stderr || out.stdout || out.error?.message || '').trim().split('\n')[0]
 
 /**
- * B1573: the `--slot` mode, run by one-at-a-time inside the big run's slot: checks out main's head of `repo` (detached) in `folder`,
- * prints TESTS_LINE, then runs `command` there with this process's stdio. Resolves to its exit code; 127 (no TESTS_LINE) when main
- * cannot be read or checked out.
+ * F95: runs `command` in `folder` with this process's stdio, inside the slot it already holds. Past `maxMs` awake it says LIMIT_LINE,
+ * ends the command with its tree and what it started outside it inside the folder, and resolves to 124 (STOPPED); else to its code.
  */
-export function slotRun(repo, folder, command, say = line => console.log(line), mark = '') {
+export function runLimited(command, { folder, say = line => console.log(line), maxMs = BIG_RUN_MAX_MS, lookMs = Math.min(AWAKE_LOOK_MS, maxMs / 4), now = Date.now, env = process.env }) {
+  const began = Date.now()
+  return new Promise((resolve) => {
+    const child = spawn(command[0], command.slice(1), { cwd: folder, stdio: 'inherit', windowsHide: true, env })
+    const awake = awakeClock({ beatMs: lookMs, now })
+    let stopped = false
+    const look = setInterval(() => {
+      if (awake.read() <= maxMs) return
+      stopped = true
+      clearInterval(look)
+      say(`big suite: stopped after ${maxMs >= 60000 ? `${Math.round(maxMs / 60000)} minutes` : `${Math.round(maxMs / 1000)} seconds`} awake, its limit`)
+      stopTree(child)
+      stopInside(folder, began, spawnSync, boardFolders(env))
+      setTimeout(() => {
+        child.unref()
+        resolve(STOPPED)
+      }, LIMIT_STOP_WAIT_MS).unref()
+    }, lookMs)
+    child.on('error', () => {
+      clearInterval(look)
+      resolve(127)
+    })
+    child.on('close', (code) => {
+      clearInterval(look)
+      resolve(stopped ? STOPPED : code ?? 1)
+    })
+  })
+}
+
+/**
+ * B1573: the `--slot` mode, run by one-at-a-time inside the big run's slot: checks out main's head of `repo` (detached) in `folder`,
+ * prints TESTS_LINE, then runs `command` there with this process's stdio (runLimited, with `limits`: F95). Resolves to its exit code;
+ * 127 (no TESTS_LINE) when main cannot be read or checked out.
+ */
+export function slotRun(repo, folder, command, say = line => console.log(line), mark = '', limits = {}) {
   const head = git(['rev-parse', 'refs/heads/main'], repo)
   if (head.status !== 0) {
     say(`big suite: could not read main of ${repo}: ${firstLine(head)}`)
@@ -115,11 +159,7 @@ export function slotRun(repo, folder, command, say = line => console.log(line), 
     return Promise.resolve(127)
   }
   say(`big suite: tests main at ${commit}${mark ? ` [${escaped(mark)}]` : ''}`)
-  return new Promise((resolve) => {
-    const child = spawn(command[0], command.slice(1), { cwd: folder, stdio: 'inherit', windowsHide: true })
-    child.on('error', () => resolve(127))
-    child.on('close', code => resolve(code ?? 1))
-  })
+  return runLimited(command, { folder, say, ...limits })
 }
 
 /**
@@ -150,13 +190,31 @@ export function failedBeforeStall(output, folder = null) {
 }
 
 /**
+ * F95: the files a run's own last lines show as run and passed: those with a time (they ended) but not among its "test files that
+ * failed" (tools/test.mjs timeLines, both from its reporter). [] when either is missing. PURE.
+ */
+export function passedFiles(output, folder = null) {
+  const lines = String(output).replace(/\r\n/g, '\n').split('\n')
+  const at = lines.findLastIndex(line => /^test files by time \(seconds\), \d+ files:$/.test(line))
+  if (at < 0) return []
+  const ran = []
+  let next = at + 1
+  for (; /^ *\d+\.\d {2}\S/.test(lines[next] ?? ''); next += 1) ran.push(repoTestPath(lines[next].replace(/^ *\d+\.\d {2}/, ''), folder))
+  const said = /^test files that failed: (.+)$/.exec(lines[next] ?? '')?.[1]
+  if (said === undefined) return []
+  const failed = new Set(said === 'none' ? [] : said.split(', ').map(file => repoTestPath(file, folder)))
+  return ran.filter(file => !failed.has(file))
+}
+
+/**
  * The verdict of a big run from its whole output and exit code: `{ outcome, failed, why }`, the files as repository paths. Stopped at
  * the queue's hold cap (124, or one-at-a-time's line): could not run, never red. A stall is red with the files left open (`stalled`)
  * and the ones that failed before it (`before`, B1575), both in `failed`. PURE.
  */
 export function verdictOf(output, code, folder = null) {
   if (code === STOPPED || /^one-at-a-time: .+ ran longer than \d+ minutes and was stopped\s*$/m.test(output)) {
-    return { outcome: 'could not run', failed: [], why: 'stopped at the test queue\'s hold cap (code 124)' }
+    const limit = LIMIT_LINE.exec(output)
+    return { outcome: 'could not run', failed: [], why: limit ? `stopped after ${limit[1]} awake, its limit` : 'stopped at the test queue\'s hold cap (code 124)' }
   }
   const passed = gatePassed(output, 'board', code)
   if (passed.ok) return { outcome: 'passed', failed: [], why: null }
@@ -186,6 +244,12 @@ export function waitsInRoom(room, label, folder) {
   } catch {
     return true
   }
+}
+
+/** Whether a run still waits for its turn: in the idle room, the queue, or (F95) the settle room after a give-way (where there is one). */
+export function stillWaits(lock, label, folder) {
+  const settle = tool.settleRoomOf(lock)
+  return waitsInRoom(tool.idleRoomOf(lock), label, folder) || waitsInRoom(`${lock}.queue`, label, folder) || (existsSync(settle) && waitsInRoom(settle, label, folder))
 }
 
 /** What the runner does outside its own bookkeeping: the seam the tests give their own. */
@@ -226,7 +290,7 @@ export function bigSuiteSteps(repo, env = process.env) {
         const runsNow = runsNowOf(mark)
         const gaveWay = gaveWayOf(mark)
         const tests = ['node', 'tools/test.mjs', ...only]
-        const command = slot ? ['node', SELF, '--slot', repo, '--mark', mark, '--', ...tests] : tests
+        const command = ['node', SELF, ...(slot ? ['--slot', repo, '--mark', mark] : ['--alone']), '--', ...tests]
         const child = spawn(process.execPath, [path.join(folder, 'tools', 'one-at-a-time.mjs'), label, '--', ...command], { cwd: folder, env: { ...startEnv(env), HEAVY_RUN_YIELD: '1', HEAVY_RUN_MARK: mark }, windowsHide: true })
         let output = ''
         let ranAt = null
@@ -235,7 +299,9 @@ export function bigSuiteSteps(repo, env = process.env) {
         let sleptBefore = 0
         const slept = () => {
           awake.read()
-          return ranAt === null ? 0 : awake.slept() - sleptBefore
+          const asleep = ranAt === null ? 0 : awake.slept() - sleptBefore
+          if (asleep > 0) appendFileSync(files.log, `\nbig suite: the PC slept ${Math.max(1, Math.round(asleep / 60000))} min while ${label} held its slot\n`)
+          return asleep
         }
         const awakeLook = setInterval(() => awake.read(), awakeLookMs)
         awakeLook.unref()
@@ -270,8 +336,8 @@ export function bigSuiteSteps(repo, env = process.env) {
             resolve({ code: null, output, upgraded: true, ranAt })
             return
           }
-          // P4 follow-up: a run that still waits (its ticket in the room or the queue, no slot taken) on code main has changed is ended.
-          if (ranAt === null && stale() && (waitsInRoom(tool.idleRoomOf(lock), label, folder) || waitsInRoom(`${lock}.queue`, label, folder))) {
+          // P4 follow-up: a run that still waits (stillWaits, no slot taken) on code main has changed is ended.
+          if (ranAt === null && stale() && stillWaits(lock, label, folder)) {
             clearInterval(look)
             spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
             resolve({ code: null, output, stale: true, ranAt })
@@ -365,6 +431,7 @@ export async function playOnce({ files, steps, now = Date.now }) {
   // F95: how long the PC slept in the run's own parts (the full run, its reruns alone), and why what they say cannot be trusted.
   let sleptMs = 0
   let unsure = null
+  let passed = []
   let { label, idleUntil } = labelFor({ results: readJson(files.results), now: started })
   // P4 follow-up (B1579's rerun): this runner's code and its folder's queue tool are `queued`'s; once main changed them, it ends
   // before it queues (again), and while it waits: the board starts a fresh runner on the new code.
@@ -388,6 +455,9 @@ export async function playOnce({ files, steps, now = Date.now }) {
     // Core review: a run counts from when it took its slot (an idle run that waited from 23:00 and ran at 01:10 is the night run).
     if (Number.isFinite(ran.ranAt)) began = ran.ranAt
     verdict = verdictOf(ran.output, ran.code, folder)
+    passed = passedFiles(ran.output, folder)
+    // A stall with no file to run again alone has its open files unchecked all the same.
+    if (verdict.stalled) verdict = { ...verdict, unchecked: [...verdict.stalled] }
     const sleptRun = ran.slept > 0
     if (sleptRun) sleptMs += ran.slept
     if (sleptRun && verdict.outcome === 'could not run') unsure = verdict.why
@@ -403,6 +473,8 @@ export async function playOnce({ files, steps, now = Date.now }) {
     // F95: a run the sleep spoiled needs no reruns: it counts for nothing whatever they say.
     if (unsure === null && verdict.outcome === 'failed' && rerun.length > 0) {
       const again = verdict.stalled ? [...verdict.stalled] : []
+      // F95: the files that stay red but that no rerun alone checked: those on probation keep their counts.
+      const unchecked = verdict.stalled ? [...verdict.stalled] : []
       const flaky = []
       // Chat 1's core review (2026-11-29): the failing cases of each file that fails again alone, so a go-live can tell the same red
       // from a new break (src/landing.mjs redOnMainExcuse). A file never rerun (past RERUNS_MAX, a stall) has none.
@@ -410,6 +482,7 @@ export async function playOnce({ files, steps, now = Date.now }) {
       for (const [index, file] of rerun.entries()) {
         if (index >= RERUNS_MAX) {
           again.push(file)
+          unchecked.push(file)
           continue
         }
         if (!touchRunner(files.runner)) return lost()
@@ -425,6 +498,7 @@ export async function playOnce({ files, steps, now = Date.now }) {
         // probation (a throw recorded the stall as "could not run" and kept the old green).
         if (aloneVerdict.outcome === 'could not run' && verdict.stalled) {
           again.push(file)
+          unchecked.push(file)
           continue
         }
         if (aloneVerdict.outcome === 'could not run') throw new Error(`the rerun alone of ${file} could not run (${aloneVerdict.why})`)
@@ -439,7 +513,7 @@ export async function playOnce({ files, steps, now = Date.now }) {
       }
       // A stall stays red even when every file rerun passed (also one whose open files had no name).
       verdict = again.length > 0 || verdict.stalled
-        ? { ...verdict, failed: again, flaky, cases }
+        ? { ...verdict, failed: again, flaky, cases, unchecked }
         : { outcome: 'passed', failed: [], flaky, why: `${flaky.length} file(s) failed in the full run and passed alone` }
     }
   } catch (error) {
@@ -450,7 +524,8 @@ export async function playOnce({ files, steps, now = Date.now }) {
   if (!touchRunner(files.runner)) return lost()
   // B1575: the record keeps the files a stall left open apart (`stalled`, also in `failed`); `before` was only the rerun's list.
   const { before: _before, ...kept } = verdict
-  const run = { commit, ...kept, label, at: new Date(began).toISOString(), seconds: Math.round((now() - began) / 1000) }
+  // F95: what its own results show as passed, for the counts of a red run (never in the record: 660 names).
+  const run = { commit, ...kept, passed, label, at: new Date(began).toISOString(), seconds: Math.round((now() - began) / 1000) }
   writeJson(files.results, recordRun(readJson(files.results), run))
   // The result is in: the folder is this runner's (its fresh file keeps any other out, and nobody plays a commit just run).
   try {
@@ -486,6 +561,8 @@ export async function runner(repo, env = process.env, steps = bigSuiteSteps(repo
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const argv = process.argv.slice(2)
   const files = stateFiles(tool.lockPath())
+  const { BIG_SUITE_MAX_MS: asked, ...plain } = process.env
+  const limits = { env: plain, ...(Number(asked) > 0 ? { maxMs: Number(asked) } : {}) }
   if (argv.includes('--status')) {
     const results = readJson(files.results)
     const lines = statusLines(results, Date.now())
@@ -495,7 +572,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const at = argv.indexOf('--')
     const head = at > 0 ? argv.slice(0, at) : argv
     const mark = head.includes('--mark') ? head[head.indexOf('--mark') + 1] ?? '' : ''
-    slotRun(argv[1], process.cwd(), at > 0 ? argv.slice(at + 1) : [], undefined, mark).then((code) => {
+    slotRun(argv[1], process.cwd(), at > 0 ? argv.slice(at + 1) : [], undefined, mark, limits).then((code) => {
+      process.exitCode = code
+    })
+  } else if (argv[0] === '--alone') {
+    runLimited(argv.slice(argv.indexOf('--') + 1), { folder: process.cwd(), ...limits }).then((code) => {
       process.exitCode = code
     })
   } else if (argv.includes('--run')) {

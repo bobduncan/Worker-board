@@ -3,26 +3,27 @@
 // its files run in the light check until two green runs in a row. src/bigSuite.mjs, src/bigSuitePass.mjs, tools/big-suite.mjs.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
-  EVERY_MS, GO_LIVES_NAMED, IDLE_LABEL, ORDINARY_LABEL, SETTLE_MS, STALE_MS, bigRunQueued, dueNow, fixStepOf, giveBackRunner, goLivesIn, labelFor, nightStart,
+  EVERY_MS, GO_LIVES_NAMED, IDLE_LABEL, ORDINARY_LABEL, SAME_COMMIT_EXTRA, SETTLE_MS, STALE_MS, bigRunQueued, dueNow, fixStepOf, giveBackRunner, goLivesIn, labelFor, nightStart,
   readJson, recordRun, stateFiles, statusLines, touchRunner,
 } from '../src/bigSuite.mjs'
-import { BIG_SUITE_STALE_MS, NOT_RUN_STEP_AFTER, RETRY_MS, bigSuitePass, owedOf } from '../src/bigSuitePass.mjs'
-import { RERUNS_MAX, RERUN_LABEL, RUNNER_CODE, RUNS_NOW, STOPPED, bigSuiteSteps, gaveWayOf, playOnce, repoTestPath, runner, runsNowOf, slotRun, stalledFiles, testedCommit, verdictOf, waitsInRoom } from '../tools/big-suite.mjs'
+import { BIG_SUITE_LOOK_MS, BIG_SUITE_STALE_MS, LATE_LOOK_MS, NOT_RUN_STEP_AFTER, RETRY_MS, bigSuitePass, owedOf } from '../src/bigSuitePass.mjs'
+import { BIG_RUN_MAX_MS, RERUNS_MAX, RERUN_LABEL, RUNNER_CODE, RUNS_NOW, STOPPED, bigSuiteSteps, gaveWayOf, passedFiles, playOnce, repoTestPath, runLimited, runner, runsNowOf, slotRun, stalledFiles, stillWaits, testedCommit, verdictOf, waitsInRoom } from '../tools/big-suite.mjs'
 import * as tool from '../tools/one-at-a-time.mjs'
+import { stopTree } from '../tools/test.mjs'
 
 const HOUR = 60 * 60 * 1000
 const local = (day, hours, minutes = 0) => new Date(2026, 10, day, hours, minutes).getTime()
 const iso = ms => new Date(ms).toISOString()
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 
-test('S9: a big run is due with no run yet, at the night run (from 01:00, none started since), and an hour after the last start while main moved or the last run was not green', () => {
+test('S9: a big run is due with no run yet, at the night run (from 01:00, none started since), and an hour after the last start while main moved', () => {
   const now = local(26, 1, 30)
   assert.equal(nightStart(now), local(26, 1, 0))
   assert.equal(dueNow({ results: { lastStart: iso(local(25, 23)), last: { commit: 'a', outcome: 'passed' } }, mainHead: 'a', now }), 'the night run')
@@ -32,7 +33,7 @@ test('S9: a big run is due with no run yet, at the night run (from 01:00, none s
   assert.equal(dueNow({ results: { lastStart: iso(day - HOUR), last: green }, mainHead: 'b', now: day }), 'main moved')
   assert.equal(dueNow({ results: { lastStart: iso(day - 4 * HOUR), last: green }, mainHead: 'b', now: day }), 'every 4 hours')
   assert.equal(dueNow({ results: { lastStart: iso(day - 5 * HOUR), last: green }, mainHead: 'a', now: day }), null, 'nothing new and green: no run')
-  assert.equal(dueNow({ results: { lastStart: iso(day - 2 * HOUR), last: { commit: 'a', outcome: 'failed' } }, mainHead: 'a', now: day }), 'main moved', 'a red last run is run again')
+  assert.equal(dueNow({ results: { lastStart: iso(day - 2 * HOUR), last: { commit: 'a', outcome: 'failed' } }, mainHead: 'a', now: day }), null, 'F95: a red commit is not run again every hour')
   assert.equal(dueNow({ results: {}, mainHead: 'a', now: day }), 'no run yet')
   assert.equal(SETTLE_MS, HOUR)
 })
@@ -357,7 +358,7 @@ test('S9: a big run is queued when a live ticket or slot of a big run\'s folder 
   try {
     const big = { pid: sleeper.pid, label: IDLE_LABEL, cwd: join(os.tmpdir(), 'board-big-suite-c1'), startedAt: iso(Date.now()) }
     assert.equal(bigRunQueued(lock, tool), false)
-    for (const folder of [tool.idleRoomOf(lock), `${lock}.queue`]) {
+    for (const folder of [tool.idleRoomOf(lock), tool.settleRoomOf(lock), `${lock}.queue`]) {
       mkdirSync(folder, { recursive: true })
       const file = join(folder, '000000000000001-00000001.json')
       writeFileSync(file, JSON.stringify({ ...big, cwd: join(os.tmpdir(), 'elsewhere') }))
@@ -467,6 +468,8 @@ test('S9: the board\'s pass files a red streak\'s fix step once, as a board fix 
     head = null
     assert.equal((await pass(now + 4 * HOUR)).started, null, 'no main known: no runner that would only stop')
     head = 'c3'
+    assert.equal((await pass(now + 4 * HOUR)).started, null, 'F95: the same red commit is not run again')
+    head = 'c4'
     assert.equal((await pass(now + 4 * HOUR)).started, 'every 4 hours')
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -1220,12 +1223,260 @@ test('F95, the real case: steps.run says how long the PC slept since it took its
   }
 })
 
-test('F95: a commit whose last run was green runs again while a file is on probation, an hour after the last start; with none it does not', () => {
-  const day = local(26, 14)
-  const results = { last: { commit: 'a', outcome: 'passed' }, probation: { 'test/a.test.mjs': { greens: 1 } } }
-  assert.equal(dueNow({ results: { ...results, lastStart: iso(day - HOUR) }, mainHead: 'a', now: day }), 'files on probation')
-  assert.equal(dueNow({ results: { ...results, lastStart: iso(day - HOUR + 60000) }, mainHead: 'a', now: day }), null, 'not within the hour')
-  assert.equal(dueNow({ results: { ...results, probation: {}, lastStart: iso(day - 5 * HOUR) }, mainHead: 'a', now: day }), null, 'nothing new, green, no file on probation')
+// F95, chat 1: mutants: any file on probation is a reason, no limit, the limit kept for the next commit, a run that could not run or
+// that came from a red one not counted, the red commit's hourly rerun back.
+test('F95: the same commit runs again only for a file with one green that needs its second, at most twice, an hour after the last start: a file that always fails gives no extra run', () => {
+  const day = local(26, 9)
+  const due = (results, hours, mainHead = 'a') => dueNow({ results, mainHead, now: Date.parse(results.lastStart) + hours * HOUR })
+  const run = (results, over) => recordRun(results, { commit: 'a', outcome: 'failed', at: iso(Date.parse(results.lastStart ?? iso(day - HOUR)) + HOUR), failed: ['test/bad.test.mjs'], ...over })
+  // A file that always fails: no extra run, whatever the hour, until main moves.
+  const alone = run({})
+  assert.deepEqual([due(alone, 1), due(alone, 3), due(alone, 9)], [null, null, null])
+  assert.equal(due(alone, 1, 'b'), 'main moved')
+  // Beside it, a file that passes in this red run has its first green: one extra run gives it its second, and then there is no more.
+  const first = run({ probation: { 'test/slow.test.mjs': { greens: 0 } } }, { passed: ['test/slow.test.mjs'] })
+  assert.deepEqual([due(first, 0.9), due(first, 1), due(first, 4)], [null, 'a second green', 'every 4 hours'])
+  const second = run(first, { passed: ['test/slow.test.mjs'] })
+  assert.deepEqual(Object.keys(second.probation), ['test/bad.test.mjs'], 'it left probation, although the other file failed again')
+  assert.equal(due(second, 5), null)
+  // A green run gives a first green too.
+  const green = run({ probation: { 'test/slow.test.mjs': { greens: 0 } } }, { outcome: 'passed', failed: [] })
+  assert.equal(due(green, 1), 'a second green')
+  // At most twice extra, also when the file never gets its green and when a run could not run; main's next commit starts anew.
+  const again = run(first, { passed: [] })
+  assert.equal(due(again, 1), 'a second green')
+  const twice = run(again, { outcome: 'could not run', failed: [] })
+  assert.equal(SAME_COMMIT_EXTRA, 2)
+  assert.equal(due(twice, 5), null)
+  assert.equal(due(twice, 1, 'b'), 'main moved')
+  const next = run(twice, { commit: 'b', passed: [] })
+  assert.equal(due(next, 1, 'b'), 'a second green')
+  // The night run goes on as before.
+  assert.equal(dueNow({ results: alone, mainHead: 'a', now: local(27, 1, 30) }), 'the night run')
+})
+
+test('F95, chat 1: a red run gives a green to each probation file its own results show as passed or flaky; the failed ones start anew; one that never started, was still open or was not checked keeps its count', () => {
+  const held = greens => ({ since: iso(local(25, 9)), commit: 'r0', greens })
+  const before = { probation: { pass0: held(0), pass1: held(1), flaky0: held(0), never1: held(1), open1: held(1), late1: held(1), bad1: held(1), lied1: held(1) } }
+  const run = { commit: 'r1', outcome: 'failed', at: iso(local(26, 9)), failed: ['bad1', 'open1', 'late1', 'openNew', 'lied1'], flaky: ['flaky0'], stalled: ['open1', 'openNew'], unchecked: ['open1', 'late1', 'openNew'], passed: ['pass0', 'pass1', 'lied1'] }
+  const greens = results => Object.fromEntries(Object.entries(results.probation).map(([file, one]) => [file, one.greens]))
+  const after = recordRun(before, run)
+  assert.deepEqual(greens(after), { pass0: 1, flaky0: 1, never1: 1, open1: 1, late1: 1, bad1: 0, lied1: 0, openNew: 0 })
+  assert.equal(after.probation.open1.commit, 'r0', 'its entry stays as it was')
+  assert.equal(after.probation.bad1.commit, 'r1')
+  assert.equal(after.last.passed, undefined, 'never in the record: hundreds of names')
+  // A red run that names no file cannot say which one failed: no count moves.
+  assert.deepEqual(greens(recordRun(before, { ...run, failed: [], stalled: [], unchecked: [], flaky: [] })), greens(before))
+})
+
+test('F95: a run\'s own last lines show which files passed: those with a time, less the ones its reporter saw fail; without both, none', async () => {
+  const lines = ['test files by time (seconds), 1 files:', '    9.0  test/quoted.test.mjs', 'test files that failed: none', '', 'ℹ fail 1', '', 'test files by time (seconds), 3 files:', '  780.2  test/carryTwoPc.test.mjs', '    6.2  test/work/b.test.mjs', '    0.1  test/c.test.mjs', 'test files that failed: test/carryTwoPc.test.mjs', '']
+  assert.deepEqual(passedFiles(lines.join('\r\n')), ['test/work/b.test.mjs', 'test/c.test.mjs'], 'the last list, never one a test quotes')
+  assert.deepEqual(passedFiles(lines.slice(0, -2).join('\n')), [], 'no word on which failed')
+  assert.deepEqual(passedFiles('ℹ fail 0\n'), [])
+  // Through a whole run: a red run's other files get their green, past the limit of reruns a file keeps its count.
+  const { dir, files } = world()
+  try {
+    ours(files)
+    const many = Array.from({ length: RERUNS_MAX + 1 }, (_, n) => `test/f${n}.test.mjs`)
+    writeFileSync(files.results, JSON.stringify({ probation: { 'test/good.test.mjs': { greens: 0 }, [many.at(-1)]: { greens: 1 }, 'test/absent.test.mjs': { greens: 1 } } }))
+    const times = [...many, 'test/good.test.mjs'].map(file => `    1.0  ${file}`).join('\n')
+    const run = await playOnce({ files, steps: fakeSteps([], { run: async (folder, label, { only = [] } = {}) => (only.length === 0 ? { code: 1, output: `${red(...many)}\ntest files by time (seconds), ${many.length + 1} files:\n${times}\ntest files that failed: ${many.join(', ')}\n` } : { code: 1, output: red(only[0]) }) }) })
+    assert.equal(run.outcome, 'failed')
+    const { probation, last } = readJson(files.results)
+    assert.deepEqual([probation['test/good.test.mjs'].greens, probation[many.at(-1)].greens, probation['test/absent.test.mjs'].greens, probation[many[0]].greens], [1, 1, 1, 0])
+    assert.equal(JSON.stringify(last).includes('test/good.test.mjs'), false)
+    // A stall: its open file keeps its count, also when nothing runs again alone; one that passed before it gets its green.
+    ours(files)
+    writeFileSync(files.results, JSON.stringify({ probation: { 'test/open.test.mjs': { greens: 1 }, 'test/good.test.mjs': { greens: 0 } } }))
+    await playOnce({ files, steps: fakeSteps([], { run: async () => ({ code: 1, output: `${TESTED}stalled: no test output for 15 minutes; files still open: test/open.test.mjs (at its top level)\n\ntest files by time (seconds), 1 files:\n    1.0  test/good.test.mjs\ntest files that failed: none\n` }) }) })
+    const stalled = readJson(files.results)
+    assert.deepEqual([stalled.last.outcome, stalled.probation['test/open.test.mjs'].greens, stalled.probation['test/good.test.mjs'].greens], ['failed', 1, 1])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/** F95: the board's pass as it was on 2026-11-29 (edfaac6e), with its own big-suite code (only where steps are filed is today's). */
+async function oldPass(dir) {
+  const src = join(dir, 'old-src')
+  mkdirSync(src, { recursive: true })
+  for (const name of ['bigSuitePass', 'bigSuite', 'lightCheck']) {
+    const shown = spawnSync('git', ['show', `edfaac6e:src/${name}.mjs`], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
+    assert.equal(shown.status, 0, shown.stderr)
+    writeFileSync(join(src, `${name}.mjs`), shown.stdout.replace("'./bugs.mjs'", JSON.stringify(new URL('../src/bugs.mjs', import.meta.url).href)))
+  }
+  return (await import(pathToFileURL(join(src, 'bigSuitePass.mjs')).href)).bigSuitePass
+}
+/** How many runners `pass` starts with a due run in `dir`. */
+async function startsBy(pass, { dir, lock }, over = {}) {
+  let started = 0
+  await pass({
+    lock, tool, landings: join(dir, 'landings.jsonl'), filed: join(dir, 'filed.json'), mainHead: async () => 'b', commitsBetween: async () => new Set(),
+    start: () => { started += 1 }, make: async () => null, read: async () => ({ items: new Map(), activities: [] }), ...over,
+  })
+  return started
+}
+
+// The real case: the runners of 2026-11-29 started at 10:33, 13:42, 16:53 and 20:05Z, each over a run that settled after a give-way.
+test('F95, replayed on the old code (edfaac6e): a real run settles after it gave way to a gate, its runner past 3 hours: the old pass starts a second runner, the new one does not; once the run is gone it does', { timeout: 120_000 }, async () => {
+  const { dir, lock, folder, env, marks } = bigWorld(["import { appendFileSync } from 'node:fs'", "appendFileSync('tools/starts.txt', 'start\\n')", 'setTimeout(() => {}, 100000)'])
+  const run = spawn(process.execPath, [join(folder, 'tools', 'one-at-a-time.mjs'), ORDINARY_LABEL, '--', 'node', 'tools/test.mjs'], { cwd: folder, env: { ...env, HEAVY_RUN_YIELD: '1', HEAVY_RUN_SETTLE_MS: '100000' }, stdio: 'ignore', windowsHide: true })
+  try {
+    await untilFile(marks)
+    assert.equal(existsSync(marks), true, 'the big run holds the slot')
+    assert.equal(aGate(env).status, 0, 'a gate came and went')
+    const settles = () => (existsSync(tool.settleRoomOf(lock)) ? readdirSync(tool.settleRoomOf(lock)).filter(name => name.endsWith(`-${String(run.pid).padStart(8, '0')}.json`)) : [])
+    for (const end = Date.now() + 30_000; Date.now() < end && settles().length === 0;) await new Promise(done => setTimeout(done, 50))
+    assert.equal(settles().length, 1, 'its ticket waits in the settle room')
+    const files = stateFiles(lock)
+    const old = await oldPass(dir)
+    writeFileSync(files.results, JSON.stringify({ lastStart: iso(Date.now() - 5 * HOUR), last: { commit: 'a', outcome: 'passed' } }))
+    writeFileSync(files.runner, JSON.stringify({ pid: process.pid, startedAt: iso(Date.now() - 2.9 * HOUR) }))
+    assert.deepEqual([await startsBy(old, { dir, lock }), await startsBy(bigSuitePass, { dir, lock })], [0, 0], 'before the 3 hours are over')
+    writeFileSync(files.runner, JSON.stringify({ pid: process.pid, startedAt: iso(Date.now() - 3 * HOUR - 9 * 60000) }))
+    assert.equal(await startsBy(old, { dir, lock }), 1, 'the old code: a second runner beside the run that settles')
+    assert.equal(await startsBy(bigSuitePass, { dir, lock }), 0, 'the new code: the run is there')
+    assert.equal(settles().length, 1, 'it still settles')
+    stopTree(run)
+    for (const end = Date.now() + 30_000; Date.now() < end && bigRunQueued(lock, tool);) await new Promise(done => setTimeout(done, 100))
+    assert.equal(await startsBy(bigSuitePass, { dir, lock }), 1, 'the run is gone: a new one starts')
+  } finally {
+    stopTree(run)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+// The real case: the PC woke at 07:57:24Z on 2026-11-30, and a new runner started at 07:57:40Z.
+test('F95, replayed on the old code (edfaac6e): at the first look after a sleep every beat is old: the old pass starts a second runner, the new one starts nothing; at its next look it sees the run beat, or starts one when it does not; never two such looks in a row', async () => {
+  const { dir, lock, files } = world()
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true })
+  try {
+    const woke = Date.parse('2026-11-30T07:57:40Z')
+    const asleep = Date.parse('2026-11-29T23:02:12Z')
+    const ticket = join(tool.idleRoomOf(lock), `000000000000001-${String(sleeper.pid).padStart(8, '0')}.json`)
+    mkdirSync(tool.idleRoomOf(lock))
+    const beats = at => writeFileSync(ticket, JSON.stringify({ pid: sleeper.pid, label: IDLE_LABEL, cwd: join(os.tmpdir(), 'board-big-suite-edfaac6ee'), startedAt: iso(asleep - HOUR), idle: true, order: 2, beat: iso(at) }))
+    beats(asleep)
+    writeFileSync(files.results, JSON.stringify({ lastStart: iso(asleep - 5 * HOUR), last: { commit: 'a', outcome: 'passed' } }))
+    writeFileSync(files.runner, JSON.stringify({ pid: sleeper.pid, startedAt: iso(asleep - 3 * HOUR) }))
+    assert.equal(await startsBy(await oldPass(dir), { dir, lock }, { now: woke }), 1, 'the old code: a second runner at the wake')
+    const said = []
+    const looks = { at: asleep - 60000 }
+    const look = (at, kept = looks) => startsBy(bigSuitePass, { dir, lock }, { now: at, looks: kept, say: line => said.push(line) })
+    assert.equal(await look(woke), 0, 'the new code: nothing at the wake')
+    assert.match(said.join('\n'), /the first look after a sleep starts nothing/)
+    beats(woke + 9.5 * 60000)
+    assert.equal(await look(woke + BIG_SUITE_LOOK_MS), 0, 'the next look: the run beats')
+    // A ticket that does not beat by then is no run (its process id was used again).
+    beats(asleep)
+    assert.equal(await look(woke + 2 * BIG_SUITE_LOOK_MS), 1)
+    // A look on time is none after a sleep, and neither is the board's first; two late ones in a row start on the second.
+    assert.equal(await look(woke, { at: woke - BIG_SUITE_LOOK_MS - LATE_LOOK_MS }), 1)
+    assert.equal(await look(woke, {}), 1)
+    const late = { at: woke - BIG_SUITE_LOOK_MS - LATE_LOOK_MS - 1 }
+    assert.equal(await look(woke, late), 0)
+    assert.equal(await look(woke + 2 * BIG_SUITE_LOOK_MS, late), 1)
+    const server = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8')
+    assert.match(server, /const bigSuiteLooks = \{\}\r?\n[\s\S]{0,200}const lookAtBigSuite = /, 'kept between the board\'s passes')
+    assert.match(server, /await bigSuitePass\(\{[\s\S]{0,250}looks: bigSuiteLooks,/)
+  } finally {
+    sleeper.kill()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('F95: a run that settles after a give-way still waits, so a runner whose queue code main changed ends there too; without a settle room it does not wait there', () => {
+  const { dir, lock } = world()
+  try {
+    const folder = join(dir, 'board-big-suite-c1')
+    for (const room of [tool.idleRoomOf(lock), `${lock}.queue`]) mkdirSync(room)
+    assert.equal(stillWaits(lock, ORDINARY_LABEL, folder), false, 'no settle room yet')
+    for (const room of [tool.settleRoomOf(lock), tool.idleRoomOf(lock), `${lock}.queue`]) {
+      mkdirSync(room, { recursive: true })
+      const ticket = join(room, '000000000000001-00000001.json')
+      writeFileSync(ticket, JSON.stringify({ pid: 1, label: ORDINARY_LABEL, cwd: folder }))
+      assert.equal(stillWaits(lock, ORDINARY_LABEL, folder), true, room)
+      assert.equal(stillWaits(lock, ORDINARY_LABEL, join(dir, 'another')), false)
+      rmSync(ticket)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Chat 1 (2026-11-30): 60 minutes awake a hold. Mutants: no limit, the wall clock, HEAVY_RUN_MAX_MS for it, the tree left running,
+// another code, the limit on the full run or on the reruns alone only, the line not said.
+test('F95: a big run and a rerun alone hold their slot at most 60 minutes awake: past it the tests end with what they started, the run "could not run" and says why; a sleep does not count, gaps just under the threshold do', { timeout: 120_000 }, async () => {
+  assert.equal(BIG_RUN_MAX_MS, 60 * 60 * 1000)
+  const folder = mkdtempSync(join(os.tmpdir(), 'big-limit-'))
+  try {
+    const said = []
+    const node = code => [process.execPath, '-e', code]
+    const play = (code, over) => runLimited(node(code), { folder, say: line => said.push(line), env: { ...process.env, WORKER_BOARD_HOME: join(folder, 'no-boards') }, ...over })
+    assert.equal(await play('process.exit(3)'), 3, 'its own code')
+    // A sleep of five hours while it runs, with a limit of one.
+    let reads = 0
+    assert.equal(await play('setTimeout(() => process.exit(4), 1500)', { lookMs: 50, now: () => { reads += 1; return Date.now() + (reads > 5 ? 5 * HOUR : 0) } }), 4)
+    assert.ok(reads > 6, 'read after the sleep')
+    assert.deepEqual(said, [])
+    // Looks just under the threshold: 60 minutes pass in 31 of them.
+    let busy = 0
+    const step = tool.sleepGapOf(50) - 1
+    assert.equal(await play('setTimeout(() => {}, 60000)', { lookMs: 50, now: () => { busy += 1; return busy * step } }), STOPPED)
+    assert.ok(busy >= 30 && busy <= 35, `stopped at read ${busy}`)
+    assert.deepEqual(said, ['big suite: stopped after 60 minutes awake, its limit'])
+    assert.deepEqual(verdictOf(`${said[0]}\n`, STOPPED), { outcome: 'could not run', failed: [], why: 'stopped after 60 minutes awake, its limit' })
+    assert.match(verdictOf('', STOPPED).why, /hold cap/)
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+test('F95, the real case: steps.run\'s rerun alone and the slot mode stop at the limit inside their slot: the slot is free, what they started is gone, no limit of the queue\'s own is set, and three such runs in a row get the step', { timeout: 120_000 }, async () => {
+  const hang = [
+    "import { spawn } from 'node:child_process'", "import { writeFileSync } from 'node:fs'",
+    "const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 100000)'], { stdio: 'ignore', windowsHide: true })",
+    "writeFileSync('child.pid', String(child.pid))",
+    "console.log(`limits: ${process.env.HEAVY_RUN_MAX_MS ?? 'none'} ${process.env.BIG_SUITE_MAX_MS ?? 'none'}`)",
+    'setTimeout(() => {}, 100000)',
+  ]
+  const { dir, lock, folder, env } = bigWorld(hang)
+  const gone = async (pid) => {
+    for (const end = Date.now() + 10_000; Date.now() < end; await new Promise(done => setTimeout(done, 100))) {
+      try { process.kill(pid, 0) } catch { return true }
+    }
+    return false
+  }
+  try {
+    const { HEAVY_RUN_MAX_MS: _max, ...plain } = env
+    const ran = await bigSuiteSteps(dir, { ...plain, BIG_SUITE_MAX_MS: '3000' }).run(folder, RERUN_LABEL, { upgrade: () => false, only: ['test/x.test.mjs'] })
+    assert.equal(ran.code, STOPPED, ran.output)
+    assert.match(ran.output, /^limits: none none$/m, 'the tests see neither limit')
+    assert.deepEqual(verdictOf(ran.output, ran.code, folder), { outcome: 'could not run', failed: [], why: 'stopped after 3 seconds awake, its limit' })
+    assert.equal(existsSync(lock), false, 'the slot is free')
+    assert.equal(await gone(Number(readFileSync(join(folder, 'child.pid'), 'utf8'))), true, 'what the tests started ended')
+    // The slot mode, in a real repository's worktree.
+    const repo = join(dir, 'repo')
+    const work = join(dir, 'board-big-suite-slot')
+    mkdirSync(repo)
+    const git = (...args) => assert.equal(spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', windowsHide: true }).status, 0, args.join(' '))
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'main')
+    git('worktree', 'add', '-q', '--detach', work)
+    const said = []
+    assert.equal(await slotRun(repo, work, [process.execPath, '-e', 'setTimeout(() => {}, 100000)'], line => said.push(line), '', { maxMs: 1000, env: plain }), STOPPED)
+    assert.match(said.join('\n'), /^big suite: tests main at [0-9a-f]{40}\nbig suite: stopped after 1 seconds awake, its limit$/)
+    // The slot mode takes the command line's limit too (the queue's own, by which a waiting run judges other holders, is never set: above).
+    const source = readFileSync(new URL('../tools/big-suite.mjs', import.meta.url), 'utf8')
+    assert.match(source, /slotRun\(argv\[1\], process\.cwd\(\), [^\n]+, undefined, mark, limits\)/)
+    let results = {}
+    for (const hour of [9, 10, 11]) results = recordRun(results, { commit: 'a', outcome: 'could not run', at: iso(local(26, hour)), why: 'stopped after 60 minutes awake, its limit' })
+    assert.deepEqual(owedOf(results, {}).map(one => one.kind), ['not run'])
+    assert.ok(statusLines(results).some(line => /could not run main at a \(stopped after 60 minutes awake, its limit\)/.test(line)))
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
 })
 
 test('chat 1\'s core review (2026-11-29): a red big run records the cases each file failed alone (its last run, its probation entry); a flaky file records none', async () => {

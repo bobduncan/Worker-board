@@ -81,7 +81,7 @@ export function cliOf(argv) {
 /**
  * S9: the light check's files in `root` (a gate's worktree): `{ files, lines }`, the lines first in the log. Without test/slow-files.json
  * every file runs. `git` runs git in `root` (stdout, or null when it fails); `probation` the big suite's. F90: a light-check tool
- * whose code did not change is left out of the change the slow files are picked by (its own rule and their globs).
+ * that counts as unchanged (sameCodeFiles) is left out of the change the slow files are picked by (its own rule and their globs).
  */
 export function gateFiles({ root, git, probation = {} }) {
   const all = testFiles(root)
@@ -150,7 +150,7 @@ export function fileTimes(text, cwd = process.cwd()) {
       continue
     }
     if (typeof read?.file !== 'string' || read.at !== 'end' || (read.test !== null && read.test !== undefined) || !Number.isFinite(read.ms)) continue
-    const file = relative(cwd, resolve(cwd, read.file)).replace(/\\/g, '/')
+    const file = repoName(read.file, cwd)
     times.set(file, (times.get(file) ?? 0) + read.ms / 1000)
   }
   return [...times].map(([file, seconds]) => ({ file, seconds })).sort((a, b) => b.seconds - a.seconds || (a.file < b.file ? -1 : 1))
@@ -161,8 +161,10 @@ export function fileTimes(text, cwd = process.cwd()) {
  * branch's files) the new or changed test files over SLOW_NEW_S seconds, which need one line of reason in the step's report (a report,
  * not a gate: land.ps1 says it, the go-live goes on). PURE.
  */
-export function timeLines(times, changed = undefined, slowS = SLOW_NEW_S) {
+export function timeLines(times, changed = undefined, slowS = SLOW_NEW_S, failed = []) {
   const lines = [`test files by time (seconds), ${times.length} files:`, ...times.map(one => `${one.seconds.toFixed(1).padStart(7)}  ${one.file}`)]
+  // F95: from the reporter's own fail lines, so the big suite knows which of these files passed (src/bigSuite.mjs recordRun).
+  lines.push(`test files that failed: ${failed.length === 0 ? 'none' : failed.join(', ')}`)
   if (changed !== undefined && changed !== null) {
     const mine = new Set(changed.map(one => String(one).replace(/\\/g, '/').toLowerCase()))
     const slow = times.filter(one => one.seconds > slowS && mine.has(one.file.toLowerCase()))
@@ -204,6 +206,9 @@ export function failedFiles(text) {
   }
   return failed
 }
+
+/** A test file as the log names it: its path from `cwd`, with /. (Here, not in runTests: its promise's `resolve` is another one.) */
+const repoName = (file, cwd) => relative(cwd, resolve(cwd, file)).replace(/\\/g, '/')
 
 /** F39, review 9: the folders of the boards on this PC (boards.json): a run there never sweeps them. */
 export function boardFolders(env = process.env) {
@@ -349,9 +354,13 @@ export function runTests({
       if (ended) return
       ended = true
       clearInterval(watch)
+      awake.read()
+      if (awake.slept() > 0) out.write(`\nthe PC slept ${Math.max(1, Math.round(awake.slept() / 60000))} min during this run: the stall watchdog left that out\n`)
       // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
       try {
-        out.write(`\n${timeLines(fileTimes(readFileSync(events, 'utf8'), cwd), changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
+        const reported = readFileSync(events, 'utf8')
+        const failed = failedFiles(reported).map(file => repoName(file, cwd))
+        out.write(`\n${timeLines(fileTimes(reported, cwd), changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S), failed).join('\n')}\n`)
       } catch {
         // no reporter's lines: no times
       }

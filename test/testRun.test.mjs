@@ -173,6 +173,8 @@ test('B1575, for real: a file that fails a test and ends, then a file that hangs
   assert.equal(code, 1)
   assert.match(seen.text, /^stalled: no test output for 8 seconds; files still open: hangs\.test\.mjs \(at its top level\)$/m)
   assert.match(seen.text, /^failed before the stall: fails\.test\.mjs$/m)
+  // F95: after the times, which of the files failed (the big suite gives no green to these); the hung one may be named too.
+  assert.match(seen.text, /^ +\d+\.\d {2}fails\.test\.mjs\n(?: +\d+\.\d {2}hangs\.test\.mjs\n)?test files that failed: fails\.test\.mjs(?:, hangs\.test\.mjs)?$/m)
 })
 
 test('F39, the real case: a test that hangs inside itself and leaves a timer (taskWindowPage, 2026-11-21) ends the run at the watchdog, naming its file', { timeout: 200_000 }, async t => {
@@ -389,10 +391,12 @@ test('P4: every test file with its seconds, the longest first; on a go-live the 
   ].map(one => JSON.stringify(one)).join('\n')
   const times = fileTimes(text, cwd)
   assert.deepEqual(times.map(one => [one.file, one.seconds]), [['test/work/b.test.mjs', 7.4], ['test/a.test.mjs', 6.2], ['test/c.test.mjs', 0.3]])
-  assert.deepEqual(timeLines(times), ['test files by time (seconds), 3 files:', '    7.4  test/work/b.test.mjs', '    6.2  test/a.test.mjs', '    0.3  test/c.test.mjs'])
+  assert.deepEqual(timeLines(times), ['test files by time (seconds), 3 files:', '    7.4  test/work/b.test.mjs', '    6.2  test/a.test.mjs', '    0.3  test/c.test.mjs', 'test files that failed: none'])
+  // F95: the files that failed, for the big suite (tools/big-suite.mjs passedFiles)
+  assert.equal(timeLines(times, undefined, SLOW_NEW_S, ['test/a.test.mjs', 'test/c.test.mjs']).at(-1), 'test files that failed: test/a.test.mjs, test/c.test.mjs')
   // a go-live: the branch changed a (slow) and c (fast); b is slow but not the branch's
   assert.equal(timeLines(times, [String.raw`test\a.test.mjs`, 'test/c.test.mjs', 'src/x.mjs']).at(-1), 'slow new or changed test files (over 5 s): test/a.test.mjs (6.2 s)')
   assert.equal(timeLines(times, ['src/x.mjs']).at(-1), 'slow new or changed test files (over 5 s): none')
-  assert.equal(timeLines(times, null).length, 4, 'not a go-live: no such line')
+  assert.equal(timeLines(times, null).length, 5, 'not a go-live: no such line')
   assert.equal(SLOW_NEW_S, 5)
 })

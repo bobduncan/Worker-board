@@ -2,7 +2,7 @@
 // slowest test files (test/slow-files.json: every file over 60 s in the gates of 11-25, board-starting ones too), except a slow file
 // whose area the change touches, by honest globs per file, or that a red big run put on probation. The big suite (tools/big-suite.mjs)
 // runs every file when the PC is idle, at least every 4 hours and once each night.
-// F90 (2026-11-30, part of F95): a light-check tool with the same code as before counts as unchanged. B1593's three-line header
+// F90 (2026-11-30, part of F95): a light-check tool in which only whole-line // comments changed counts as unchanged. B1593's three-line header
 // comment in tools/one-at-a-time.mjs made its gate run every slow file, and it passed the 60-minute clock.
 
 import { readdirSync, readFileSync } from 'node:fs'
@@ -13,7 +13,7 @@ import path from 'node:path'
 export const SLOW_FILES = 'test/slow-files.json'
 /**
  * The light check's own files: a change to one of them runs every slow file (a branch never judges itself by a list it changed).
- * F90: a tool with the same code as before is no change (sameCodeFiles).
+ * F90: a tool in which only whole-line // comments changed is no change (sameCodeFiles).
  */
 export const LIGHT_CHECK_FILES = [SLOW_FILES, 'src/lightCheck.mjs', 'tools/test.mjs', 'src/bigSuite.mjs', 'src/awakeClock.mjs', 'tools/one-at-a-time.mjs']
 /** A file on probation leaves it after this many green big runs in a row (chat 1, 2026-11-25: "until 2 green big runs in a row"). */
@@ -66,17 +66,21 @@ export function codeOf(text, strip = nodeModule.stripTypeScriptTypes) {
   }
 }
 
+/** F90: a text without its whole-line `//` comments. PURE. */
+const otherLines = text => String(text).replace(/\r\n/g, '\n').split('\n').filter(line => !/^\s*\/\//.test(line)).join('\n')
+
 /**
- * F90: the light check's own tools among `changed` whose code the change left as it was (codeOf): a file of LIGHT_CHECK_FILES that
- * is an .mjs file and stands on both sides. `before(file)` and `after(file)` give its text there (null when it is not there). When it
- * is not sure, the file counts as changed, and every slow file runs. PURE.
+ * F90: the light check's own tools among `changed` in which only whole-line `//` comments changed (chat 1, 2026-11-30: no other kind):
+ * a file of LIGHT_CHECK_FILES that is an .mjs file and stands on both sides. Their other lines are the same, and so is their code
+ * (codeOf), which proves that each `//` line is a comment (in a template it is text). `before(file)` and `after(file)` give its text
+ * there (null when it is not there). When it is not sure, the file counts as changed, and every slow file runs. PURE.
  */
 export function sameCodeFiles({ changed, before, after }) {
   return (changed ?? []).filter((file) => {
     const name = asRepoPath(file)
     if (!name.endsWith('.mjs') || !LIGHT_CHECK_FILES.includes(name)) return false
     const [old, now] = [before(name), after(name)]
-    if (old === null || now === null) return false
+    if (old === null || now === null || otherLines(old) !== otherLines(now)) return false
     const code = codeOf(old)
     return code !== null && code === codeOf(now)
   })
@@ -172,12 +176,12 @@ export function changeBase(git, bases = ['refs/heads/main', 'origin/main']) {
 }
 
 /**
- * The light check's lines for the log: how many files run, the light-check tools whose code did not change (`same`, F90), the slow
+ * The light check's lines for the log: how many files run, the light-check tools that count as unchanged (`same`, F90), the slow
  * files that run and why, how many the big suite keeps. PURE.
  */
 export function lightLines({ all, picked, same = [] }) {
   const lines = [`light check: ${picked.files.length} of ${all.length} test files; ${picked.left.length} slow file(s) left to the big suite`]
-  for (const file of same) lines.push(`light check: ${file} counts as unchanged (only comments or the space around its code changed)`)
+  for (const file of same) lines.push(`light check: ${file} counts as unchanged (only whole-line // comments changed)`)
   for (const one of picked.runs) lines.push(`light check: runs ${one.file} (${one.why})`)
   return lines
 }

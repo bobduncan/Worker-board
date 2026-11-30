@@ -4,6 +4,9 @@
 // starts the runner (tools/big-suite.mjs) when a run is due and no big run lives. The runner and its results lie beside the PC's test
 // lock (src/bigSuite.mjs stateFiles); what the board filed lies in its own data folder (`filed`), so the two never write the same file.
 // Filing and starting are apart: a failing store read never keeps the big suite from running.
+// F95 (2026-11-30): the first look after a sleep of the PC starts nothing. Right after a wake, every ticket's beat is old, so a run
+// that waits or holds its slot looks gone (a new runner started 16 s after the wake of 11-30 07:57:24Z); it beats again before the
+// next look.
 
 import { bugPlace } from './bugs.mjs'
 import {
@@ -12,6 +15,8 @@ import {
 
 /** How often the board looks. */
 export const BIG_SUITE_LOOK_MS = 10 * 60 * 1000
+/** F95: a look this much later than BIG_SUITE_LOOK_MS after the one before comes after a sleep (a timer that is due fires at the wake). */
+export const LATE_LOOK_MS = 5 * 1000
 /** A pass that runs longer than this is hung (loops.single): above the look, so two passes never run side by side (verifier). */
 export const BIG_SUITE_STALE_MS = 30 * 60 * 1000
 /** A big suite that could not run this many times in a row gets a fix step (core review: one that never finishes never turns red). */
@@ -116,9 +121,14 @@ async function fileOwed({ results, files, landings, filed, commitsBetween, make,
  * One pass. `lock` the PC's test lock; `tool` the one-at-a-time module; `landings` data/landings.jsonl; `filed` the board's own record
  * of what it filed; `mainHead()` main's head (null when git cannot tell); `commitsBetween(from, to)` the commits of `to` that are not in
  * `from` (a Set; all of `to`'s recent ones when `from` is null); `start()` starts the runner (detached); `make(call)` one work-API action
- * as the person; `read()` the work store; `say(line)` where a filing that failed is told. Resolves to what it did (for the tests).
+ * as the person; `read()` the work store; `say(line)` where a filing that failed is told; `looks` (F95) an object the caller keeps
+ * between its passes, with when the last look was. Resolves to what it did (for the tests).
  */
-export async function bigSuitePass({ lock, tool, landings, filed, mainHead, commitsBetween, start, make, read, now = Date.now(), alive, say = () => {} }) {
+export async function bigSuitePass({ lock, tool, landings, filed, mainHead, commitsBetween, start, make, read, now = Date.now(), alive, say = () => {}, looks = {} }) {
+  // Never two in a row: a board whose looks all come late still starts the big suite.
+  const woke = Number.isFinite(looks.at) && now - looks.at > BIG_SUITE_LOOK_MS + LATE_LOOK_MS && looks.woke !== true
+  looks.at = now
+  looks.woke = woke
   const files = stateFiles(lock)
   const results = readJson(files.results)
   const did = { filed: null, started: null }
@@ -126,6 +136,10 @@ export async function bigSuitePass({ lock, tool, landings, filed, mainHead, comm
     did.filed = await fileOwed({ results, files, landings, filed, commitsBetween, make, read, now, say })
   } catch (error) {
     say(`big suite: its fix step could not be filed now: ${error.message}`)
+  }
+  if (woke) {
+    say('big suite: the first look after a sleep starts nothing (the waiting runs beat again before the next look)')
+    return did
   }
   const queued = () => bigRunQueued(lock, tool, alive, now)
   if (queued() || runnerAlive(readJson(files.runner, null), now, alive, queued)) return did

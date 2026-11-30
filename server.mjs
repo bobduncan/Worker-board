@@ -2583,6 +2583,8 @@ async function main(args) {
         done({ code, out })
       })
     })
+    // F95: when the last look was, so the first one after a sleep of the PC starts nothing (src/bigSuitePass.mjs).
+    const bigSuiteLooks = {}
     // One pass at a time (core review: a slow store or git must never let two passes file the same step).
     const lookAtBigSuite = () => loops.single('big-suite', async () => {
       if (!(await ownsLoops())) return
@@ -2590,7 +2592,7 @@ async function main(args) {
       const lock = heavy.lockPath()
       await bigSuitePass({
         lock, tool: heavy, landings: join(HERE, 'data', 'landings.jsonl'), filed: join(HERE, 'data', 'big-suite-filed.json'),
-        say: line => console.error(line),
+        say: line => console.error(line), looks: bigSuiteLooks,
         mainHead: async () => {
           const head = await gitOf(['rev-parse', 'refs/heads/main'])
           return head.code === 0 ? head.out.trim() : null
