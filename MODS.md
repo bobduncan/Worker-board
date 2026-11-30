@@ -13,8 +13,11 @@ The same for each of them:
 
 - **Installing on a new PC:** the mods come from a private GitHub repository, installed with the app's command-line
   program, which is hard to find on a PC with the app from the Microsoft Store.
-- **A new version reaches a chat only when its process starts anew.** After an update every open chat runs the old
-  version until the app is quit and opened again.
+- **A new version reaches the chats in the middle of their work, or not at all until they start anew.** Until November
+  2026 every open chat ran the old version until its process started anew. On 2026-11-30 (Claude Code 2.1.330) every
+  running chat loaded the updated mod by itself: an idle one within 10 seconds, one in a turn at that turn's end. No page
+  of the app's promises either, so a mod must hold both: what it keeps in its own variables is gone after such a load
+  (DESIGN.md, "A load of the mod inside a running chat").
 - **Another project's user needs them too**, so they are part of "the board for any project".
 
 ## The Backlog mod
@@ -59,6 +62,19 @@ This one the board leans on. It is several things in one; each is weighed on its
 **Verdict: keep the Workers mod, but make the board work without it.** The bridge has no real stand-in, so with the
 mod the board stays better; without it the board still shows everything and asks the person to paste instead of
 typing for them.
+
+### Nothing that runs by itself starts a program (F99, 2026-11-30)
+
+Every chat runs its own copy of the mod, so one program a minute in a timer or at a turn's end is one a minute per chat, on a
+PC that also runs the tests. Read a file instead, only while somebody sees the result, and leave a program to a press or a
+command (DESIGN.md, "The Git pane starts no program by itself").
+
+### Keeping state in the Workers mod (0.38.1, 2026-11-30)
+
+A new variable at the top of `register.tsx` starts over at every load of the mod inside a running chat. Ask what its loss
+would do: clear, hand over or restart a busy chat, lose a question, a word or an envelope, or type something twice? Then
+it goes into the record (`copyNow`, `goOnFrom`, `kept.ts` `parseKept`), with a case in `reload.test.ts`; a thing that is
+typed or run once leaves the record before it is done (`keptFirst`). Else it stays out.
 
 ### Writing a hook of the Workers mod: the engine's rules (0.31.1, 2026-11-13)
 

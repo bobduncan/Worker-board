@@ -355,7 +355,98 @@ test('review 2: a held step whose chat is not on the board is named with its tit
   assert.deepEqual(pauseFacts({ pause: { state: 'pausing', since: NOW, by: 'person' }, items, lanes: calm, prefix: 'Team - ' }).offBoard, [])
 })
 
-test('review 3: background work, a lane the board cannot read, and a turn open behind a stale "suspended" all count as working', () => {
+// B1612 (the person, 2026-11-29 ~18:35: "the pause itsnt visually up-to-date when i click it it says workers still working but it
+// was over 30 min"). Read back from the transcripts of that day: each worker the card kept naming had ended its turn and had a
+// command waiting in the background (a queued test run, a wait for a go-live); none had a helper, and none had ended a turn since.
+const idleSince = (name, since, more = {}) => ({
+  name, isMain: false, state: 'working', isRunning: true, between: 'Its turn has ended; background work it started is still running.', heldBy: 'background',
+  turnAt: since - MIN, isTurnOpen: false, isAsking: false, report: { state: 'idle', since, background: true, agents: false, at: NOW }, ...more,
+})
+const stateIn = facts => Object.fromEntries(facts.chats.map(one => [one.name, one.background === undefined ? one.state : `${one.state} (${one.background})`]))
+
+test('B1612, the 18:11 pause: eight workers idle for hours with only a command in the background are still at once, and it is safe', () => {
+  const names = ['Worker 1', 'Worker 2', 'Worker 3', 'Worker 4', 'Worker 5', 'Worker 6', 'Worker 7', 'Worker 10']
+  const lanes = names.map((name, i) => idleSince(name, NOW - (4 * 60 - i * 25) * MIN))
+  const facts = pauseFacts({ pause: { state: 'pausing', since: NOW, by: 'person' }, items: new Map(), lanes, now: NOW, unknownAfterMs: 30_000 })
+  assert.deepEqual([facts.working, facts.asking, facts.typing], [[], [], []])
+  assert.equal(facts.isSafe, true)
+  assert.deepEqual(stateIn(facts), Object.fromEntries(names.map(name => [name, 'still (command)'])), 'each says its command')
+})
+
+test('B1612, the 20:20 pause: seven workers idle at the press, no turn of theirs after it, are still at once; 13 of 13', () => {
+  const pressed = NOW - 9 * MIN
+  const held = ['Worker 1', 'Worker 5', 'Worker 3', 'Worker 4', 'Worker 2', 'Worker 7', 'Worker 10'].map(name => idleSince(name, pressed - 10 * MIN))
+  const calm = ['Main', 'Advisor', 'Supervisor', 'Worker 6', 'Worker 8', 'Worker 9'].map(name => idleSince(name, pressed - 15 * MIN, { state: 'interrupted', between: null, heldBy: null, report: { state: 'idle', since: pressed - 15 * MIN, background: false, at: NOW } }))
+  const facts = pauseFacts({ pause: { state: 'pausing', since: pressed, by: 'person' }, items: new Map(), lanes: [...held, ...calm], now: NOW, unknownAfterMs: 30_000 })
+  assert.deepEqual([facts.working, facts.isSafe], [[], true])
+  assert.equal(facts.chats.filter(one => one.state === 'still').length, 13)
+  // Nothing in the background is said of the six that had none.
+  assert.deepEqual(facts.chats.filter(one => one.background !== undefined).map(one => one.name), held.map(lane => lane.name))
+})
+
+test('B1612: a helper in the background holds Safe and is named, never as working; what may be one holds too; a turn stays working', () => {
+  const since = NOW - 30 * MIN
+  const of = lane => pauseFacts({ pause: { state: 'pausing', since: NOW, by: 'person' }, items: new Map(), lanes: [lane], now: NOW, unknownAfterMs: 30_000 })
+  const told = lane => {
+    const facts = of(lane)
+    return [facts.working, stateIn(facts)['Worker 1'], facts.isSafe]
+  }
+  const said = (agents, more) => idleSince('Worker 1', since, { report: { state: 'idle', since, background: true, at: NOW, ...(agents === undefined ? {} : { agents }) }, ...more })
+  assert.deepEqual(told(said(true)), [[], 'background (agent)', false])
+  // A mod that does not say which, and a chat read from its transcript (no report): it may be a helper.
+  assert.deepEqual(told(said(undefined)), [[], 'background (unknown)', false])
+  assert.deepEqual(told(said(undefined, { report: null })), [[], 'background (unknown)', false])
+  // A helper holds whatever else the lane waits for (its pictures, the person).
+  assert.deepEqual(told(said(true, { heldBy: 'asset' })), [[], 'background (agent)', false])
+  assert.deepEqual(told(said(true, { state: 'waiting', between: null, heldBy: null })), [[], 'background (agent)', false])
+  // A turn that runs is working, and Safe waits for it.
+  assert.deepEqual(told(said(undefined, { between: null, heldBy: null, report: { state: 'busy', since, background: false, at: NOW } })), [['Worker 1'], 'working', false])
+  // The app's question and a line on its way come first, and hold Safe also over a command alone.
+  assert.deepEqual(told(said(false, { isAsking: true })), [[], 'asking', false])
+  const typing = pauseFacts({ pause: { state: 'pausing', since: NOW }, items: new Map(), lanes: [said(false)], pending: [{ to: 'Worker 1' }], now: NOW, unknownAfterMs: 30_000 })
+  assert.deepEqual([stateIn(typing), typing.isSafe], [{ 'Worker 1': 'typing' }, false])
+  // An asleep chat's background work ended with its process, whatever its last report said of it.
+  assert.deepEqual(told(said(true, { state: 'free', between: null, heldBy: null, isRunning: false, asleep: true })), [[], 'still', true])
+  assert.deepEqual(told(said(true, { state: 'off', between: null, heldBy: null, isRunning: false })), [[], 'off', true])
+})
+
+// Chat 1's review (the blocker): a command's end starts a turn by itself, and a board that does not hear the chat never sees it.
+test('B1612: what runs is believed only from the chat\'s current word; from an old report it may be a helper, and holds Safe', () => {
+  const since = NOW - 30 * MIN
+  const report = { state: 'idle', since, background: true, agents: false, at: NOW - 5_000 }
+  const told = (more, options = {}) => {
+    const facts = pauseFacts({ pause: { state: 'pausing', since: NOW }, items: new Map(), lanes: [idleSince('Worker 1', since, { report, ...more })], now: NOW, unknownAfterMs: 30_000, ...options })
+    return [facts.working, stateIn(facts)['Worker 1'], facts.isSafe]
+  }
+  const UNTOLD = [[], 'background (unknown)', false]
+  assert.deepEqual(told({}), [[], 'still (command)', true], 'its current word')
+  // Each on its own: the lane unknown (its link gone), a report kept from before the board's start, and one that is old although the
+  // lane is kept as it was (the board hears no chat, or a limit's pause stands over it).
+  assert.deepEqual(told({ state: 'unknown', between: null, heldBy: null }), UNTOLD, 'unknown')
+  assert.deepEqual(told({ report: { ...report, heardAt: NOW - 20 * MIN } }), UNTOLD, 'kept')
+  assert.deepEqual(told({ report: { ...report, at: NOW - 4 * MIN } }), UNTOLD, 'old')
+  assert.deepEqual(told({ report: { ...report, at: NOW - 30_000 } }), [[], 'still (command)', true], 'up to 30 s')
+  assert.deepEqual(told({ report: { ...report, at: NOW - 40_000 } }, { unknownAfterMs: 60_000 }), [[], 'still (command)', true], 'by the settings')
+  // Nothing says how old it is.
+  assert.deepEqual(told({}, { now: null }), UNTOLD)
+  assert.deepEqual(told({}, { unknownAfterMs: undefined }), UNTOLD)
+  assert.deepEqual(told({ report: { ...report, at: undefined } }), UNTOLD)
+  // A helper in an old report holds the same way, and is not said to run still.
+  assert.deepEqual(told({ report: { ...report, agents: true, at: NOW - 4 * MIN } }), UNTOLD)
+})
+
+test('B1612: a go-live that runs holds Safe, whatever the chats do, and is named; without one the same chats are safe', () => {
+  const lanes = [idleSince('Worker 1', NOW - 30 * MIN)]
+  const facts = goLive => pauseFacts({ pause: { state: 'pausing', since: NOW }, items: new Map(), lanes, goLive, now: NOW, unknownAfterMs: 30_000 })
+  for (const phase of ['gate', 'land']) {
+    const held = facts({ branch: 'b1612-pause', phase })
+    assert.deepEqual([held.isSafe, held.goLive, held.working, stateIn(held)], [false, { branch: 'b1612-pause', phase }, [], { 'Worker 1': 'still (command)' }], phase)
+  }
+  const free = facts(null)
+  assert.deepEqual([free.isSafe, 'goLive' in free], [true, false])
+})
+
+test('review 3: a lane the board cannot read and a turn open behind a stale "suspended" count as working; background work that may be a helper holds Safe apart (B1612)', () => {
   const items = new Map()
   const pause = { state: 'pausing', since: NOW, by: 'person' }
   const lanes = [
@@ -366,7 +457,9 @@ test('review 3: background work, a lane the board cannot read, and a turn open b
     { name: 'Held', isMain: false, state: 'working', between: 'Its turn has ended; its task is not reported yet.', heldBy: 'task' },
     { name: 'Gone', isMain: false, state: 'off', isTurnOpen: true },
   ]
-  assert.deepEqual(pauseFacts({ pause, items, lanes }).working, ['Board', 'Support', 'Sound'])
+  const facts = pauseFacts({ pause, items, lanes })
+  assert.deepEqual(facts.working, ['Support', 'Sound'])
+  assert.deepEqual(stateIn(facts), { Main: 'still', Board: 'background (unknown)', Support: 'working', Sound: 'working', Held: 'still', Gone: 'off' })
 })
 
 test('review 5: a checkpoint counts from the pause to the millisecond; End resume is the person\'s and sets running', async () => {

@@ -10,9 +10,9 @@
 // outbox (its envelopes and their outcomes) and its lane (its report, its mod, the pause and the limits). The board side
 // (src/work/handoverBoard.mjs) gathers the facts, carries out what `decide` answers and writes the envelope.
 
-import { clearOwed, clearedStageOf, modAtLeast, handedBackOf } from '../clearOwed.mjs'
+import { REPORTED, clearOwed, clearedStageOf, modAtLeast, handedBackOf } from '../clearOwed.mjs'
 import { match } from './handOut.mjs'
-import { GIVEN_BACK, GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, holderTimers, markerStep } from './holderTimers.mjs'
+import { GIVEN_BACK, GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, holderTimers, isPutDownLine, markerStep } from './holderTimers.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { reportCheckFailedOf } from './resultCheck.mjs'
 import { holdEndOf } from './pause.mjs'
@@ -62,8 +62,7 @@ const WAKING = ['waiting-sender', 'on-its-way', 'sent', 'launched']
 
 /** The states in which a step is its worker's work now. */
 const HOLDS = ['taken', 'in progress', 'waiting on you']
-/** A History line that reports a step: its move to review, or a report again (as clearOwed.mjs reads it). */
-const REPORTED = / → review\b|: reported again\b/
+// A History line that reports a step: clearOwed.mjs REPORTED, the one rule (its move to review or into the go-live line, a report again).
 const CHECKED = /\bserver: check (?:passed|failed)\b/
 const LINE_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):/
 
@@ -261,7 +260,8 @@ export function notOfferedAgain(items, name, prefix = '') {
   for (const item of items.values()) {
     if (kindOf(item) !== 'step') continue
     for (const line of historyOf(item)) {
-      const hit = back.exec(line) ?? GIVEN_BACK.exec(line)
+      // F74: a put-down bars nobody: its builder is the one we want back on it (holderTimers.mjs `isPutDownLine`).
+      const hit = back.exec(line) ?? (isPutDownLine(line) ? null : GIVEN_BACK.exec(line))
       if (hit !== null && plain(hit[2], prefix) === plain(name, prefix) && sinceMs(hit[1]) >= since) ids.add(valueOf(item, 'Id'))
     }
   }
