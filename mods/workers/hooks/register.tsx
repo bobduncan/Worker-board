@@ -2661,7 +2661,7 @@ async function tick($: EngineInterface): Promise<void> {
 async function backgroundAgain($: EngineInterface): Promise<void> {
   const isIdle = (): boolean => !isInTurn && openForms === 0 && turnReport.state === 'idle'
   try {
-    await readGap($, isIdle())
+    await readGapInTime($, isIdle())
     // Asked again: a turn may have begun while the rows were read.
     if (isIdle()) await setReport($, 'idle', await backgroundNow($))
   } catch {
@@ -2684,8 +2684,12 @@ async function backgroundAgain($: EngineInterface): Promise<void> {
  */
 async function readGap($: EngineInterface, isOver: boolean): Promise<void> {
   const isForEnds = isGapDue && isOver
-  if (!isForEnds && gapCalls.size === 0) return
   if (isForEnds) isGapDue = false
+  // The times stand before the read: one that never answers holds nothing open.
+  const now = await $.clock.now()
+  stayAwake(now)
+  for (const [id, ends] of [...gapCalls]) if (ends <= now) gapCalls.delete(id)
+  if (isOver && gapCalls.size > 0) callsUntil ??= now + UNSURE_MS
   let rows = await seenRows($, GAP_ROWS)
   let isWhole = false
   if (isOver && rows !== null) {
@@ -2696,8 +2700,6 @@ async function readGap($: EngineInterface, isOver: boolean): Promise<void> {
       isWhole = true
     }
   }
-  const now = await $.clock.now()
-  stayAwake(now)
   // Nothing is waited for from here on: a /clear during the read has left no call to find.
   const { open, ended } = backgroundIn(rows ?? [])
   if (isForEnds) for (const id of ended) endBackground(id)
@@ -2714,13 +2716,13 @@ async function readGap($: EngineInterface, isOver: boolean): Promise<void> {
       if (!named.has(id)) unsureUntil = Math.max(unsureUntil ?? 0, callsUntil ?? now + UNSURE_MS)
     }
   }
-  for (const [id, ends] of [...gapCalls]) if (ends <= now) gapCalls.delete(id)
-  if (gapCalls.size > 0) {
-    if (isOver) callsUntil ??= now + UNSURE_MS
-    return
-  }
+  if (gapCalls.size > 0) return
   callsUntil = null
   if (isDecided) endsHeard.clear()
+}
+/** The same where something is to be read, waited for KEPT_READ_MS at most: a read that answers later still counts. */
+async function readGapInTime($: EngineInterface, isOver: boolean): Promise<void> {
+  if (gapCalls.size > 0 || (isGapDue && isOver)) await withinTime($, readGap($, isOver), KEPT_READ_MS)
 }
 
 /** Keeps the pane in step with the chat list, once the project has one. */
@@ -2992,7 +2994,7 @@ let isGapDue = false
  */
 const runningCalls = new Set<string>()
 const gapCalls = new Map<string, number>()
-/** Until when `gapCalls` count as background work that may run, since the first read with no turn running that left one; null: none did. */
+/** Until when `gapCalls` count as background work that may run: from the first read with no turn running on; null: none yet. */
 let callsUntil: number | null = null
 /** The tasks `readGap` found: their call ended after the load, so their 45 minutes do not count from it (`ownSign`). */
 const foundIds = new Set<string>()
@@ -4366,7 +4368,7 @@ async function afterOwnTurn($: EngineInterface, e: TurnEndEvent): Promise<void> 
       if (orphanForms.length > 0) void closeOrphanForms($).catch(() => undefined)
       // B1647: the result of a call that ran at a load first, so no report says that nothing runs, or that something may, before it
       // is known; not read in time, the chat says that it may (`backgroundNow`), and the next ping reads it.
-      if (gapCalls.size > 0) await withinTime($, readGap($, true), KEPT_READ_MS)
+      await readGapInTime($, true)
       const background = await backgroundNow($)
       if (turnNumber === turnAt.turn && openForms === 0) await setReport($, 'idle', background)
       if (turnNumber === turnAt.turn) await say($, 'waiting', e.reason, asked)

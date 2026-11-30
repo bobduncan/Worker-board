@@ -5219,6 +5219,31 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   compaction or those rows. The rows may also be older than the process. The look for a note that came between two copies has
   the same blind spot, so a task taken over counts 45 minutes from the load once its turn is seen to go on over the load (a
   call of the model's); a chat that waits idle, or whose turn ended with the load, has none: a note there starts a turn.
+- **A call that runs at the load (B1647, Workers mod 0.40.0)** and then starts background work (a long command the app moves there
+  itself, a call that waited for a popup): the old copy notes the task when the call ends, after the new one went on from the
+  record, so the chat said that nothing runs, and a worker read "Stopped" while its work went on. Now the record names the chat's
+  own Bash, PowerShell and Monitor calls that still run (`calls`, each by its `tool_use_id`, which the rows name too; written when
+  such a call starts and ends, never with neither the call nor its task in it). The new copy reads their results from the rows
+  (`readGap`, the one read of the rows after a load, for a note between the copies too): at every ping, also in the turn (a
+  compaction may take the row), and at the turn's end before it is told, for a second at most.
+  - **Only the task of such a call counts**, as a guess: 45 minutes from the read (a PC's sleep moves them; a load's 45 minutes do
+    not shorten them), a Monitor to its own deadline, 30 minutes at most. Never one of an earlier call (its end may be in no
+    row), of an earlier process (its record is not taken over), from before a /clear (it empties the calls), of a subagent (its
+    calls are in no record), nor one that ended: in the rows, or heard by this copy or the one before it first (`endsHeard`: a
+    note, a TaskStop).
+  - **Not read yet when no turn runs** (the rows cannot be read, or name no result): idle WITH background, 10 minutes from the first
+    such read (`callsUntil`, in the record: a second load goes on with it), tried at every ping, also after those 10 minutes. A
+    call over 60 rows back is looked for in the whole conversation (4096 rows), only when no turn runs. One that is not there any
+    more has no result to read: "not sure" for those 10 minutes, and no more is read for it.
+  - **It stops looking** when the call has its result, failed or was refused, when a prompt came after it (`isCallOpen`'s rule), at
+    a /clear, and 6 hours after the first load (a PC's sleep not counted).
+  - **Which calls ran at the load**: the record says so, also with a late host answer (no copy writes before it) and over a second
+    load (the calls keep their end time). A record without them (0.39.0) is taken over as before, with none; a damaged part of
+    them makes the whole record not sure. **An unsure start** has no record: its one read of the rows gives the calls with no
+    result that this copy did not hear begin (one that only begins after it is this copy's own from its start on).
+  - **What failing would look like:** a worker reads "Stopped", or a chat idle with nothing in the background, while a command
+    called before a load still runs; or a chat says background for up to 45 minutes after such a command ended. **Not proven
+    live:** no load is made on purpose, so the tests are its proof.
 - **A host that refuses or is late decides nothing.** No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
   late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a prompt,
@@ -5250,6 +5275,12 @@ is not cleared), a clear that a prompt came in before (let go) and the clears' t
 end or for the ping after a clear (the record lets go of it before it is typed: a load right then loses it, never types it
 twice), the takes that make such a line stale, the ids typed, the run stamped on words in the app's queue (else the second of
 two was never told typed), the words beside the next prompt, who the chat is.
+
+**What a load still loses, at a cost** (each only after a call that ran at the load, so rare; then as before B1647: the task is
+not counted, once the 10 or 45 minutes of "it may run" are over): its call had its result before an unsure start read the rows (the
+host answered late), or that one read failed; a compaction took its row before any ping read it; the load of 0.40.0 itself, as 0.39.0
+named no calls. And a task whose end came into a running turn unheard, or whose Monitor's note had no status, counts its whole 45
+minutes or deadline.
 
 **What a load still loses, at no cost:** timers and readings (read anew: cards, statuses, the pause, the open instructions, the
 tools it may call, its own agents' names: a missing name only refuses a clear); marks of something said once (the stop and pause

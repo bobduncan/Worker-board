@@ -1405,6 +1405,20 @@ describe('B1647: a call that runs at the load and then starts background work (n
     expect(open(w)).toEqual([{ id: LONG, ends: null }])
   }, { between: older })
 
+  chain('... and one this copy heard begin before a late host answer is its own too', [
+    { play: async $ => { await $.turn.start({ text: 'go', turnId: 't1' }) } },
+    { between: older, over: () => silent(), play: async ($, at) => {
+      const { w } = at
+      w.rows = [go, call(LONG)]
+      await silentStart($, at)
+      w.callHold = new Promise<void>(() => {})
+      void $.tool.call({ tool: 'Bash', tool_use_id: LONG, command: 'npm test' } as never).catch(() => undefined)
+      await rest()
+      await answer(w)
+      expect(open(w)).toEqual([{ id: LONG, ends: null }])
+    } },
+  ])
+
   // ---- which calls ran at the load: the record says so
   test('the record names such a call while it runs, and its task from its end on: no record between has neither', async ($, on) => {
     on('tool.call', { tool: 'PowerShell' }, () => ({ result: MOVED }) as never)
@@ -1609,11 +1623,49 @@ describe('B1647: a call that runs at the load and then starts background work (n
     await rest()
     expect(last(w)).toBe('idle+background')
     expect(turnEnds(w).length).toBe(1)
-    w.rowsHold = null
+    // No ping waits for one either: the chat still reports, and what the first read said counts once it comes.
+    const before = w.reports.length
+    await pass(clock, 10_000)
+    expect(w.reports.length).toBeGreaterThanOrEqual(before)
+    w.rows = null
     answered()
+    await rest()
+    w.rowsHold = null
     await pass(clock, 5_000)
     expect(taskIds(w)).toEqual(['blong1'])
     expect(said(w)).not.toContain('idle')
+  })
+  copies('... one that never answers holds nothing open: ten minutes, and the record is still written at every ping', runs(), async ($, at) => {
+    const { w, clock } = at
+    await startsIn($, at)
+    w.rowsHold = new Promise<void>(() => {})
+    const end = $.turn.complete({ ...ENDED, turnId: 't1' })
+    await rest()
+    await clock.advance(1_000)
+    await end
+    await clock.run(9 * MIN)
+    expect(last(w)).toBe('idle+background')
+    delete w.host.kept
+    await clock.run(2 * MIN)
+    expect(last(w)).toBe('idle')
+    expect(open(w).length).toBe(1)
+    await clock.run(360 * MIN)
+    expect(open(w)).toEqual([])
+  })
+  copies('... and a turn that starts while a ping reads stays busy', runs(), async ($, at) => {
+    const { w, clock } = at
+    await started($)
+    await endTurn($)
+    let answered = (): void => {}
+    w.rowsHold = new Promise<void>(resolve => { answered = resolve })
+    await pass(clock, 5_000)
+    expect(last(w)).toBe('idle+background')
+    await $.turn.start({ text: 'again', turnId: 't2' })
+    await rest()
+    w.rowsHold = null
+    answered()
+    await pass(clock, 10_000)
+    expect(last(w)).toBe('busy')
   })
   copies('a record without these calls (0.39.0) is still taken over, as before', waits, async ($, { w }) => {
     await started($)
