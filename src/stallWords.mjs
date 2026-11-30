@@ -3,7 +3,7 @@
 // B1049 part 2 (2026-11-05): a stall that is a sleep of the PC (the live log held 8.5 h "the loop blocked" from the night)
 // is `kind: 'sleep'`: kept and shown in plain words, never counted as a slow board.
 
-import { PART_WORDS } from './rebuildMarks.mjs'
+import { holderWords } from './rebuildMarks.mjs'
 
 /** How many requests and jobs one stall names. */
 export const MOST_NAMED = 8
@@ -21,8 +21,10 @@ export function stallOf(one) {
   // A sleep names no request or job: none of them was slow.
   if (isSleep(one)) return { at: one.at, ms: one.ms, kind: 'sleep', requests: [], jobs: [] }
   const names = list => (Array.isArray(list) ? list.filter(words => typeof words === 'string' && words !== '').slice(0, MOST_NAMED) : [])
-  // B1579: the rebuild part that held the loop (rebuildMarks.mjs `heldBy`), when the marks name one.
-  const held = one.kind === 'loop' && typeof one.held?.part === 'string' && Number.isFinite(one.held?.ms) ? { held: { part: one.held.part, ms: one.held.ms } } : {}
+  // B1579: the rebuild part that held the loop (rebuildMarks.mjs `heldBy`), when the marks name one; B1603: with its job when another
+  // job's part held it (sync's).
+  const held = one.kind === 'loop' && typeof one.held?.part === 'string' && Number.isFinite(one.held?.ms)
+    ? { held: { part: one.held.part, ms: one.held.ms, ...(typeof one.held.job === 'string' ? { job: one.held.job } : {}) } } : {}
   return { at: one.at, ms: one.ms, kind: one.kind, ...(typeof one.call === 'string' ? { call: one.call } : {}), requests: names(one.requests), jobs: names(one.jobs), ...held }
 }
 
@@ -36,8 +38,9 @@ export function stallWords(stall, clockOf) {
     stall.kind === 'call' ? `call ${stall.call}` : null,
     stall.requests.length > 0 ? `requests: ${stall.requests.join(', ')}` : null,
     stall.jobs.length > 0 ? `jobs: ${stall.jobs.join(', ')}` : null,
-    // B1579: the rebuild part that held the loop, by the rebuild marks; a loop stall without one was held by another job.
-    stall.kind === 'loop' && stall.held !== undefined && stall.held !== null ? `held by the state rebuild's ${PART_WORDS[stall.held.part] ?? stall.held.part} ${(stall.held.ms / 1000).toFixed(1)} s` : null,
+    // B1579: the part that held the loop, by the marks (the state rebuild's, B1603: or sync's); a loop stall without one was held by a
+    // job the marks do not time.
+    stall.kind === 'loop' && stall.held !== undefined && stall.held !== null ? `held by ${holderWords(stall.held)} ${(stall.held.ms / 1000).toFixed(1)} s` : null,
   ].filter(Boolean)
   return `${clockOf(stall.at)} ${(stall.ms / 1000).toFixed(1)} s ${stall.kind === 'loop' ? 'the loop blocked' : 'a call waited'}${what.length === 0 ? ', nothing named' : ` (${what.join('; ')})`}`
 }

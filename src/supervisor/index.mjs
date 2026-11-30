@@ -150,7 +150,9 @@ export function createSupervisor(ports) {
   const { owns = async () => true, loops, closing = () => false, settings = {}, timers = globalThis, sweep: sweepPorts = null, tell = null, keep = KEEP, markWord = null, ...runnerPorts } = ports
   // Signals change 6 (B915): the job the judge word names is the Supervisor's (roles/supervisor.md), as its sweep word's.
   const supervisorJob = sweepPorts?.job ?? 'roles/supervisor.md'
-  const runner = syncRunner({ ...runnerPorts, settings: settings.supervisor ?? {} }, REPAIR_RULES, WATCH_RULES)
+  // B1601 (X271): the rules read the supervisor's thresholds and the limit of a wait on a chat (`waitOnMinutes`, the person's Late), the same for the loop and the health summary.
+  const rulesSettings = { ...(settings.supervisor ?? {}), ...(Number.isInteger(settings.waitOnMinutes) ? { waitOnMinutes: settings.waitOnMinutes } : {}) }
+  const runner = syncRunner({ ...runnerPorts, settings: rulesSettings }, REPAIR_RULES, WATCH_RULES)
   let timer = null
   let sweepTimer = null
   /** Task 5: the board's view for the health summary (health.mjs), built now: the board, the store, the outbox, the day's repairs. */
@@ -166,7 +168,7 @@ export function createSupervisor(ports) {
     const view = buildView({
       state, items, outbox: runnerPorts.outbox(), repairs: memoryOf(kept).repairs, seen: memoryOf(kept).seen,
       testQueue: { runs: queue, seen: queueSeenAfter(memoryOf(kept).queueSeen, queue, now) },
-      settings: settings.supervisor ?? {}, assets, now,
+      settings: rulesSettings, assets, now,
     })
     return { view, now }
   }
@@ -247,8 +249,9 @@ export function createSupervisor(ports) {
    */
   let telling = Promise.resolve()
   // The review of 2026-11-02 (6): after a run of the rules (`answer`), the gone pass reads the store once with tellOwed, in the
-  // same turn of the chain (one whole read every 3 minutes, as before change 6; a second only when something went), never
-  // the board's kept copy, which may not hold the Last seen just written.
+  // same turn of the chain (one read every 3 minutes, as before change 6; a second only when something went), never the
+  // board's `keptItems` (`last()`), which may not hold the Last seen just written. B1603: `items()` is the board's store keeper,
+  // read anew after every write's reset, and a read that began before a reset is never kept (work/read.mjs `storeKeeper`).
   const tellOwedNow = (answer = null) => {
     const run = telling.then(async () => {
       const items = await readIncidents()

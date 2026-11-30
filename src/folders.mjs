@@ -1,7 +1,7 @@
 // Source 5: the game's working folders, from git. Only commands that read: `worktree list`, `status`,
 // `rev-list --count` and `log -1` (when the last commit was made, its short name and its first line). Nothing here commits, switches, merges, fetches or pushes.
 
-import { execFile } from 'node:child_process'
+import { runHere } from './spawnThread.mjs'
 
 const GIT_SECONDS = 5
 
@@ -73,12 +73,18 @@ export async function readBranches(repos, run) {
   return [...new Set(lists.flatMap(list => list.split('\n').map(line => line.trim()).filter(line => line !== '')))]
 }
 
-/** Runs git without a shell. `--no-optional-locks` keeps `status` from taking the index lock a chat may need. */
-export function gitRunner() {
-  return args => new Promise(resolve => {
-    execFile('git', ['--no-optional-locks', ...args], { timeout: GIT_SECONDS * 1000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
-      (error, stdout) => resolve(error === null ? stdout : null))
-  })
+/**
+ * Runs git without a shell. `--no-optional-locks` keeps `status` from taking the index lock a chat may need. Answers its output, or
+ * null when it failed. B1603: every git start goes through the board's one child runner (src/spawnThread.mjs `runChild`, windowsHide):
+ * `run` the children's thread's `run` (sync: its start never holds the board's loop), or by default `runHere`, in this process (the
+ * state thread's git reads, already off the loop there; the board's other looks, as before).
+ */
+export function gitRunner(run = runHere) {
+  const start = typeof run === 'function' ? run : runHere
+  return async args => {
+    const done = await start('git', ['--no-optional-locks', ...args], { timeoutMs: GIT_SECONDS * 1000, maxBuffer: 4 * 1024 * 1024 })
+    return done.error === null && done.code === 0 ? done.stdout : null
+  }
 }
 
 /**
