@@ -16,6 +16,8 @@ export const TOO_LITTLE_FULL_MINUTES = 120
 export const TOO_LITTLE_OVERLAPS = 10
 /** A gap between two minute lines longer than this is the PC asleep (or the recorder off): no awake time (lag.mjs LISTING_GAP_MS). */
 export const SLEEP_GAP_MS = LISTING_GAP_MS
+/** An overlap shorter than this is the log's rounding (two whole-second times per run), never a real one. */
+export const OVERLAP_ROUNDING_MS = 2000
 /** A go-live check's run has the gate's folder (land.ps1's temporary worktree), whatever its label (test, rerun). */
 export const GATE_FOLDER = /land-gate-[0-9a-f]+/i
 
@@ -124,32 +126,43 @@ export function overlapOf(run, all) {
     if (count > most) most = count
     if (count > 0) ms += points[i] - points[i - 1]
   }
-  // The log keeps whole seconds (waitedS, ranS) beside a millisecond `at`: an overlap under a second is rounding, no overlap.
-  if (ms < 1000) return { most: 0, ms: 0 }
+  // The log keeps whole seconds (waitedS, ranS) beside a millisecond `at`: a run's end can read up to a second late and the next's start
+  // half a second early, so an overlap under OVERLAP_ROUNDING_MS is rounding, no overlap (the review's case: 1.4 s between a run and a gate).
+  if (ms < OVERLAP_ROUNDING_MS) return { most: 0, ms: 0 }
   return { most, ms }
 }
 
 /**
- * The queue's part of a period: every run that ENDED in it (its `at`, when it came, in the period), each with its overlap; waits and
- * run times (median, 75%, max) for ordinary runs and for gates apart; the share of all run time with 1, 2 or 3+ runs at once; the
- * labels and folders with their run times (for the ones that occur in several periods); gave-way records; the gate overlaps (faults).
- * `tooLittle` under TOO_LITTLE_OVERLAPS runs that overlapped another. The last runs can be missing: a run is logged when it ends.
+ * The queue's part of a period: every run that STARTED in it (its join time `at` plus its wait: a run that queued before the period and
+ * started in it is the period's, with its slots), each with its overlap; waits and run times (median, 75%, max) for ordinary runs and
+ * for gates apart; the share of the run time with 1, 2 or 3+ runs at once (from all runs together, time asleep left out); the labels
+ * with their run times (for the ones that occur in several periods); gave-way and stopped records; the gate overlaps (faults). The
+ * run-time and failure rows count FINISHED runs only (they ran, have an exit code, were not stopped); gave way and stopped keep their
+ * own row. The recorded `slots` of the runs are counted and compared with the number set for the period. `tooLittle` under
+ * TOO_LITTLE_OVERLAPS runs that overlapped another. The last runs can be missing: a run is logged when it ends.
  */
-export function runsPart(runs, all = runs, period = null) {
+export function runsPart(runs, all = runs, period = null, sleeps = []) {
   // Chat 1 (point 4): a run's overlap is read against every run of the log, so one that started before the period and still went counts.
   const rows = runs.map(run => ({ ...run, gate: GATE_FOLDER.test(String(run.cwd ?? '')), ...overlapOf(run, all) }))
   const ordinary = rows.filter(one => !one.gate)
   const gates = rows.filter(one => one.gate)
   const overlapping = rows.filter(one => one.most > 0)
   const failed = one => finite(one.exit) && one.exit !== 0
+  // The review (2): a run that never ran (stopped before its turn, a give-way's record) is no run time and no failure: finished runs only.
+  const finished = one => finite(one.ranS) && one.ranS > 0 && finite(one.exit) && (one.stopped === null || one.stopped === undefined || one.stopped === '')
+  const done = ordinary.filter(finished)
   // Chat 1 (point 1, the main question): the runs that went beside another against those that went alone: run times and failures.
-  const beside = ordinary.filter(one => one.most > 0)
-  const alone = ordinary.filter(one => one.most === 0)
-  const atOnce = atOnceOf(all, period ?? { from: -Infinity, to: Infinity })
+  const beside = done.filter(one => one.most > 0)
+  const alone = done.filter(one => one.most === 0)
+  const atOnce = atOnceOf(all, period ?? { from: -Infinity, to: Infinity }, sleeps)
+  // The review (1): the slots the runs recorded, against the number set for the period.
+  const slotsSeen = {}
+  for (const one of rows) { const key = finite(one.slots) ? String(one.slots) : 'none'; slotsSeen[key] = (slotsSeen[key] ?? 0) + 1 }
+  const slotsDiffer = finite(period?.slots) ? rows.filter(one => finite(one.slots) && one.slots !== period.slots).length : null
   const share = key => (atOnce.total === 0 ? null : Math.round((100 * atOnce[key]) / atOnce.total))
   const byKey = keyOf => {
     const groups = new Map()
-    for (const one of rows) {
+    for (const one of done) {
       const key = keyOf(one)
       if (!groups.has(key)) groups.set(key, [])
       groups.get(key).push(one.ranS)
@@ -168,9 +181,11 @@ export function runsPart(runs, all = runs, period = null) {
     besideFailed: { failed: beside.filter(failed).length, of: beside.length },
     aloneFailed: { failed: alone.filter(failed).length, of: alone.length },
     waitOrdinary: quantiles(ordinary.map(one => one.waitedS)),
-    runOrdinary: quantiles(ordinary.map(one => one.ranS)),
+    runOrdinary: quantiles(done.map(one => one.ranS)),
+    slotsSeen,
+    slotsDiffer,
     waitGate: quantiles(gates.map(one => one.waitedS)),
-    runGate: quantiles(gates.map(one => one.ranS)),
+    runGate: quantiles(gates.filter(finished).map(one => one.ranS)),
     atOnce: { 1: share('1'), 2: share('2'), '3+': share('3+') },
     byLabel: byKey(one => String(one.label ?? '?')),
     byFolder: byKey(one => folderOf(one.cwd)),
@@ -186,8 +201,10 @@ export function runsPart(runs, all = runs, period = null) {
  * Chat 1 (point 4): the time with exactly 1, 2 or 3+ runs going, from ALL runs together (their spans clipped to the period, the timeline cut
  * at every start and end): `{ 1, 2, '3+', total }` in ms, `total` the time with at least one run. A run that never ran has no span.
  */
-export function atOnceOf(all, period) {
-  const spans = all.map(spanOf).map(one => ({ start: Math.max(one.start, period.from), end: Math.min(one.end, period.to) })).filter(one => one.end > one.start)
+export function atOnceOf(all, period, sleeps = []) {
+  const clipped = all.map(spanOf).map(one => ({ start: Math.max(one.start, period.from), end: Math.min(one.end, period.to) })).filter(one => one.end > one.start)
+  // The review (4): time asleep (a gap between the recorder's lines, `sleeps`) is no run time: each span is cut around the gaps.
+  const spans = clipped.flatMap(one => withoutSleeps(one, sleeps))
   const points = [...new Set(spans.flatMap(one => [one.start, one.end]))].sort((a, b) => a - b)
   const atOnce = { 1: 0, 2: 0, '3+': 0, total: 0 }
   for (let i = 1; i < points.length; i += 1) {
@@ -199,6 +216,21 @@ export function atOnceOf(all, period) {
     atOnce.total += ms
   }
   return atOnce
+}
+
+/** The pieces of a span outside the sleeps (`{ start, end }` each). */
+export function withoutSleeps(span, sleeps) {
+  let pieces = [span]
+  for (const sleep of sleeps) pieces = pieces.flatMap(one => (sleep.end <= one.start || sleep.start >= one.end ? [one] : [{ start: one.start, end: sleep.start }, { start: sleep.end, end: one.end }].filter(piece => piece.end > piece.start)))
+  return pieces
+}
+
+/** The sleeps the recorder's lines show: every gap over SLEEP_GAP_MS between two lines, `{ start, end }`; the longest first in `longest`. */
+export function sleepsOf(lines) {
+  const sorted = [...lines].sort((a, b) => a.atMs - b.atMs)
+  const sleeps = []
+  for (let i = 1; i < sorted.length; i += 1) if (sorted[i].atMs - sorted[i - 1].atMs > SLEEP_GAP_MS) sleeps.push({ start: sorted[i - 1].atMs, end: sorted[i].atMs })
+  return sleeps
 }
 
 /**
@@ -242,10 +274,18 @@ export function worktreesAllowingMore(dirs, readTool) {
 
 /** One period's whole measurement from the three texts. */
 export function periodReport(period, { lagText = '', runsText = '', landingsText = '', readLog = () => null } = {}) {
+  const lagLines = rowsOf(lagText, period)
+  const allRuns = rowsOf(runsText, { from: -Infinity, to: Infinity })
+  // The review (1): a run belongs to the period it STARTED in (`at` plus its wait), not the one it joined the queue in.
+  const started = allRuns.filter(one => { const start = spanOf(one).start; return start >= period.from && start < period.to })
+  const sleeps = sleepsOf(lagLines)
+  const runs = runsPart(started, allRuns, period, sleeps)
+  runs.sleepsKnown = lagLines.length > 0
+  runs.longestRunS = quantiles(started.map(one => one.ranS)).max
   return {
     period,
-    lag: lagPart(rowsOf(lagText, period)),
-    runs: runsPart(rowsOf(runsText, period), rowsOf(runsText, { from: -Infinity, to: Infinity }), period),
+    lag: lagPart(lagLines),
+    runs,
     landings: landingsPart(rowsOf(landingsText, period), readLog),
   }
 }
@@ -282,6 +322,7 @@ export function reportText(reports, worktrees = []) {
     row('gate wait s', reports.map(one => q(one.runs.waitGate))),
     row('gate run s', reports.map(one => q(one.runs.runGate))),
     row('gave way / stopped / old lines', reports.map(one => `${one.runs.gaveWay} / ${one.runs.stopped} / ${one.runs.withoutSlots}`)),
+    row('slots the runs recorded', reports.map(one => `${Object.entries(one.runs.slotsSeen).map(([k, v]) => `${k}: ${v}`).join(', ') || '-'}${one.runs.slotsDiffer ? ` (${one.runs.slotsDiffer} run(s) differ from the ${one.period.slots} set)` : ''}`)),
     row('gate overlaps (faults)', reports.map(one => one.runs.gateFaults.length === 0 ? 'none' : one.runs.gateFaults.map(f => `${f.at.slice(11, 16)} ${f.most} run(s) ${Math.round(f.ms / 1000)} s`).join('; '))),
     row('go-live checks (landed / refused)', reports.map(one => `${one.landings.checks} (${one.landings.landed} / ${one.landings.refused}) ${Object.entries(one.landings.refusedKinds).map(([k, v]) => `${k} ${v}`).join(', ')}`)),
     row('failed first (files)', reports.map(one => one.landings.failedFirst.map(f => `${f.branch}: ${f.file} (${f.count})`).join('; ') || (one.landings.logsMissing > 0 ? `- (${one.landings.logsMissing} log(s) missing)` : '-'))),
@@ -299,6 +340,8 @@ export function reportText(reports, worktrees = []) {
   lines.push('', 'Notes: a run is logged when it ends, so the last runs of a period can be missing. Only Full minutes with work going on count for the lag.',
     'A go-live check must run alone: an overlap is a fault. No verdict here.')
   for (const one of reports) if (one.runs.overlapping === 0) lines.push(`${one.period.words ?? when(one.period.from)}: no run overlapped another, so this period says nothing about ${one.period.slots ?? 'more'} slots.`)
+  for (const one of reports) if (one.runs.sleepsKnown === false && one.runs.runs > 0) lines.push(`${one.period.words ?? when(one.period.from)}: no lag lines, so time asleep is included in the run times and the share (the longest run: ${one.runs.longestRunS ?? '-'} s).`)
+  lines.push('A run belongs to the period it started in (its join time plus its wait); the run-time and failure rows count finished runs only.')
   const followers = finite(worktrees.followers) && worktrees.followers > 0 ? ` ${worktrees.followers} cop${worktrees.followers === 1 ? 'y' : 'ies'} follow the board's mode file (no fault: without a good one they allow 1).` : ''
   lines.push('', (worktrees.length === 0 ? 'No worktree\'s queue tool allows more than one slot by itself.' : `Worktrees whose queue tool allows more than one slot by itself: ${worktrees.map(one => `${one.dir} (default ${one.default})`).join('; ')}.`) + followers)
   return lines.join('\n')

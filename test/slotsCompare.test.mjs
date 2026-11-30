@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { GATE_FOLDER, TOO_LITTLE_FULL_MINUTES, TOO_LITTLE_OVERLAPS, atOnceOf, lagPart, landingsPart, overlapOf, parsePeriod, periodReport, quantiles, reportText, rowsOf, runsPart, sharedKeys, slotsAllowedBy, worktreesAllowingMore } from '../src/slotsCompare.mjs'
+import { GATE_FOLDER, OVERLAP_ROUNDING_MS, TOO_LITTLE_FULL_MINUTES, TOO_LITTLE_OVERLAPS, atOnceOf, sleepsOf, withoutSleeps, lagPart, landingsPart, overlapOf, parsePeriod, periodReport, quantiles, reportText, rowsOf, runsPart, sharedKeys, slotsAllowedBy, worktreesAllowingMore } from '../src/slotsCompare.mjs'
 import { main, repoDirs } from '../tools/slots-compare.mjs'
 
 const T0 = Date.parse('2026-11-30T08:00:00.000Z')
@@ -86,14 +86,23 @@ test('the runs part: overlaps (the most runs at once and for how long), ordinary
   const brushed = brush.map(one => ({ ...one, atMs: Date.parse(one.at) }))
   assert.deepEqual(overlapOf(brushed[0], brushed), { most: 0, ms: 0 })
   assert.deepEqual(overlapOf(brushed[1], brushed), { most: 0, ms: 0 })
+  // The review's case: a run of 601 s ends, a go-live check begins 1.4 s before its recorded end (the end up to 1 s late, the start up to 0.5 s early).
+  assert.equal(OVERLAP_ROUNDING_MS, 2000)
+  const tight = [run(0, { ranS: 601 }), { ...run(0, { cwd: 'C:/Users/x/Temp/land-gate-0a0a0a0a', ranS: 900 }), at: new Date(T0 + 601_000 - 1400).toISOString() }].map(one => ({ ...one, atMs: Date.parse(one.at) }))
+  assert.deepEqual(overlapOf(tight[1], tight), { most: 0, ms: 0 }, 'no false fault')
+  assert.deepEqual(runsPart(tight).gateFaults, [])
+  const real = [run(0, { ranS: 601 }), { ...run(0, { cwd: 'C:/Users/x/Temp/land-gate-0a0a0a0a', ranS: 900 }), at: new Date(T0 + 601_000 - 2500).toISOString() }].map(one => ({ ...one, atMs: Date.parse(one.at) }))
+  assert.deepEqual(overlapOf(real[1], real), { most: 1, ms: 2500 }, '2.5 s is a real overlap')
   assert.deepEqual(part.gateFaults.map(one => [one.most, one.ms]), [[1, 2 * MIN]], 'the b7-k1 run inside the gate is the one fault; the rerun in the gate folder is none')
   assert.equal(GATE_FOLDER.test('C:\\Users\\x\\AppData\\Local\\Temp\\land-gate-384158d8'), true)
   assert.deepEqual([part.runGate.n, part.runGate.median, part.waitOrdinary.max], [2, 60, 120])
   assert.deepEqual([part.gaveWay, part.stopped, part.withoutSlots], [1, 2, 1])
   assert.ok(Math.abs(part.atOnce['1'] + part.atOnce['2'] + part.atOnce['3+'] - 100) <= 1)
   // Point 1 (the main question): run times and failures of the runs that went beside another against those that went alone.
-  assert.deepEqual([part.besideRun.n, part.aloneRun.n], [5, 5])
-  assert.deepEqual([part.besideFailed, part.aloneFailed], [{ failed: 0, of: 5 }, { failed: 0, of: 5 }])
+  assert.deepEqual([part.besideRun.n, part.aloneRun.n], [5, 3], 'finished runs only: the give-way and the run stopped before its turn are out (the review, 2)')
+  assert.deepEqual([part.besideFailed, part.aloneFailed], [{ failed: 0, of: 5 }, { failed: 0, of: 3 }])
+  const cut = runsPart(rowsOf(jsonl([run(0, { ranS: 600 }), run(30, { ranS: 600 }), run(60, { ranS: 0, exit: 130, stopped: 'before its turn (SIGINT)' }), run(70, { ranS: 20, exit: null, stopped: 'gave way to a gate', gaveWay: 1 })]), PERIOD))
+  assert.deepEqual([cut.aloneRun.n, cut.aloneRun.median, cut.aloneFailed, cut.stopped, cut.gaveWay, cut.runOrdinary.n], [2, 600, { failed: 0, of: 2 }, 2, 1, 2])
   const failing = runsPart(rowsOf(jsonl([run(0, { ranS: 600, exit: 1 }), run(1, { ranS: 600, exit: 0 }), run(30, { ranS: 60, exit: 1 })]), PERIOD))
   assert.deepEqual([failing.besideFailed, failing.aloneFailed, failing.besideRun.median, failing.aloneRun.median], [{ failed: 1, of: 2 }, { failed: 1, of: 1 }, 600, 60])
   // Point 4: a run that started before the period and still went counts in the period's overlaps; the time share comes from all runs together.
@@ -103,8 +112,39 @@ test('the runs part: overlaps (the most runs at once and for how long), ordinary
   assert.equal(inPeriod.length, 1, 'the earlier run came before the period')
   assert.deepEqual(runsPart(inPeriod, all, PERIOD).overlapping, 1, 'the run of 08:02 is overlapped by the one of 07:55-08:10')
   assert.deepEqual(runsPart(inPeriod, inPeriod, PERIOD).overlapping, 0, 'without the whole log it would be missed')
+  // The review (1): a run belongs to the period it STARTED in. Four runs queued at 09:30-09:45 and started 10:02-10:22 at 2 slots are the
+  // 2-slot period's (from 10:00), with their slots counted against the number set.
+  const queuedEarly = [run(90, { waitedS: 32 * 60, ranS: 1200, slots: 2 }), run(95, { waitedS: 29 * 60, ranS: 1200, slots: 2 }), run(100, { waitedS: 26 * 60, ranS: 1200, slots: 2 }), run(105, { waitedS: 37 * 60, ranS: 1200, slots: 1 })]
+  const text = jsonl(queuedEarly)
+  const first = periodReport({ from: T0, to: T0 + 120 * MIN, slots: 1 }, { runsText: text })
+  const second = periodReport({ from: T0 + 120 * MIN, to: T0 + 240 * MIN, slots: 2 }, { runsText: text })
+  assert.deepEqual([first.runs.runs, second.runs.runs, second.runs.overlapping], [0, 4, 4])
+  assert.deepEqual(second.runs.slotsSeen, { 2: 3, 1: 1 })
+  assert.equal(second.runs.slotsDiffer, 1, 'one run recorded 1 while 2 was set')
+  assert.equal(periodReport({ from: T0 + 120 * MIN, to: T0 + 240 * MIN }, { runsText: text }).runs.slotsDiffer, null, 'no number set: nothing to differ from')
+  assert.match(reportText([second]), /slots the runs recorded\s+\| 1: 1, 2: 3 \(1 run\(s\) differ from the 2 set\)/)
+  assert.doesNotMatch(reportText([second]), /no run overlapped another/)
   const share = atOnceOf(all, PERIOD)
   assert.deepEqual([share['1'], share['2'], share.total], [9 * MIN, 1 * MIN, 10 * MIN], 'the earlier run clipped to the period: 10 min, 1 of them beside the other')
+  // The review (4): time asleep is no run time. One run over an 8-hour sleep (its wall time 8 h 10 min) beside two 30-minute runs at once:
+  // without the sleep the share is about 25% / 75%, not 94% / 6%.
+  const asleep = [run(0, { ranS: 8 * 3600 + 600 }), run(5, { ranS: 1800 }), run(5, { ranS: 1800, label: 'two' })]
+  const lagRows = rowsOf(jsonl([lagLine(0), lagLine(1), lagLine(2), lagLine(3), lagLine(4), lagLine(5), lagLine(6), lagLine(7), lagLine(8), lagLine(9), lagLine(10), lagLine(490), lagLine(491)]), { from: T0, to: T0 + 600 * MIN })
+  const sleeps = sleepsOf(lagRows)
+  assert.deepEqual(sleeps, [{ start: T0 + 10 * MIN, end: T0 + 490 * MIN }])
+  assert.deepEqual(withoutSleeps({ start: T0, end: T0 + 500 * MIN }, sleeps), [{ start: T0, end: T0 + 10 * MIN }, { start: T0 + 490 * MIN, end: T0 + 500 * MIN }])
+  const wide = { from: T0, to: T0 + 600 * MIN }
+  const withSleep = atOnceOf(rowsOf(jsonl(asleep), wide), wide)
+  const awake = atOnceOf(rowsOf(jsonl(asleep), wide), wide, sleeps)
+  assert.ok(Math.round((100 * withSleep['1']) / withSleep.total) >= 90, JSON.stringify(withSleep))
+  assert.deepEqual([awake['1'], awake['2'], awake['3+'], awake.total], [5 * MIN, 0, 5 * MIN, 10 * MIN], 'awake: 10 min of run time (the long run cut at the sleep), 5 of them with three runs')
+  // Through the report: the recorder's gap is read as the sleep, so the share is the awake one (50% one run, 50% three).
+  const slept = periodReport(wide, { runsText: jsonl(asleep), lagText: jsonl([lagLine(0), lagLine(1), lagLine(2), lagLine(3), lagLine(4), lagLine(5), lagLine(6), lagLine(7), lagLine(8), lagLine(9), lagLine(10), lagLine(490), lagLine(491)]) })
+  assert.deepEqual(slept.runs.atOnce, { 1: 50, 2: 0, '3+': 50 })
+  const quietReport = periodReport({ from: T0, to: T0 + 600 * MIN, slots: 1 }, { runsText: jsonl(asleep) })
+  assert.deepEqual([quietReport.runs.sleepsKnown, quietReport.runs.longestRunS], [false, 8 * 3600 + 600])
+  assert.match(reportText([quietReport]), /no lag lines, so time asleep is included in the run times and the share \(the longest run: 29400 s\)\./)
+  assert.doesNotMatch(reportText([periodReport({ from: T0, to: T0 + 600 * MIN, slots: 1 }, { runsText: jsonl(asleep), lagText: jsonl([lagLine(0), lagLine(1)]) })]), /time asleep is included/)
   // Three runs at once: their shared time is the 3+ share.
   const three = runsPart(rowsOf(jsonl([run(0, { ranS: 600 }), run(1, { ranS: 600 }), run(2, { ranS: 600 })]), PERIOD))
   assert.ok(three.atOnce['3+'] > 0 && Math.abs(three.atOnce['3+'] + three.atOnce['2'] + three.atOnce['1'] - 100) <= 1, JSON.stringify(three.atOnce))
@@ -112,6 +152,7 @@ test('the runs part: overlaps (the most runs at once and for how long), ordinary
   assert.equal(three.overlapping, 3)
   assert.equal(part.lastRunsMayBeMissing, true)
   assert.deepEqual(part.byLabel.find(one => one.key === 'mutant'), { key: 'mutant', n: 1, median: 300, p75: 300, max: 300 })
+  assert.equal(part.byLabel.some(one => one.key === 'torn' || one.key === 'old' && one.n === 0), false)
   // Ten overlapping runs: enough.
   const many = Array.from({ length: 10 }, (_, i) => run(200 + i, { ranS: 1200 }))
   assert.equal(runsPart(rowsOf(jsonl(many), PERIOD)).tooLittle, false)
