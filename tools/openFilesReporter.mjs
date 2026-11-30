@@ -22,8 +22,11 @@ export default async function * openFilesReporter(source) {
       yield `${JSON.stringify({ at: 'fail', file, case: isFile ? null : [...(around.get(file) ?? []).slice(0, data.nesting), String(data.name)] })}\n`
     }
     if (type !== 'test:dequeue' && type !== 'test:complete') continue
+    // The end of a test that its timeout or its parent cancelled is `late`: it did not get done, so it is no progress of the run
+    // (src/testEvents.mjs endings; a hang ends there too, and with a timer left its file stays open).
+    const late = type === 'test:complete' && ['testTimeoutFailure', 'cancelledByParent'].includes(data.details?.error?.failureType)
     // P4 (keep the tests fast): a file's end carries how long the file took (its run as a whole), for the log's list of file times.
     const ms = isFile && type === 'test:complete' ? Number(data.details?.duration_ms) : NaN
-    yield `${JSON.stringify({ at: type === 'test:dequeue' ? 'start' : 'end', file, test: isFile ? null : String(data.name).slice(0, 120), ...(Number.isFinite(ms) ? { ms } : {}) })}\n`
+    yield `${JSON.stringify({ at: type === 'test:dequeue' ? 'start' : 'end', file, test: isFile ? null : String(data.name).slice(0, 120), ...(Number.isFinite(ms) ? { ms } : {}), ...(late ? { late } : {}) })}\n`
   }
 }

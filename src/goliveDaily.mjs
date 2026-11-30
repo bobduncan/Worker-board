@@ -35,14 +35,20 @@ export function dailyLines(text) {
 }
 
 /**
+ * Whether a landings line with a daily run says something of main. An `own` result does only when its go-live landed: else it is no
+ * verdict of the day and no try. What is due and what is owed go by the same rule.
+ */
+const counts = one => one.daily.own !== true || one.result === 'landed'
+
+/**
  * Whether a go-live whose gate has passed so far makes the daily run now: `{ day, file, due, tries, own }`. It is due until a go-live
- * of the same local day has its verdict (green or red), and no more after DAILY_TRIES of them without one. An `own` result of a
- * go-live that did not land says nothing of main: it is no verdict and no try. `own`: this change (`changed`, its paths) touches what
+ * of the same local day has its verdict (green or red), and no more after DAILY_TRIES of them without one (of those that count).
+ * `own`: this change (`changed`, its paths) touches what
  * LAND_TEST tests, so the file was in the main run and no run of its own is made. PURE.
  */
 export function dailyDue({ text, changed, now = Date.now() }) {
   const day = dayOf(now)
-  const today = dailyLines(text).filter(one => one.daily.day === day && (one.daily.own !== true || one.result === 'landed'))
+  const today = dailyLines(text).filter(one => one.daily.day === day && counts(one))
   const tries = today.filter(one => one.daily.result === 'none').length
   return { day, file: LAND_TEST, due: tries === today.length && tries < DAILY_TRIES, tries, own: landTestWhy({ changed }) !== null }
 }
@@ -101,7 +107,7 @@ export function dailyOwed(text, now = Date.now()) {
     }
   })
   for (const day of new Set(lines.map(one => one.daily.day))) {
-    const tries = lines.filter(one => one.daily.day === day)
+    const tries = lines.filter(one => one.daily.day === day && counts(one))
     if (tries.length < DAILY_TRIES || tries.some(one => one.daily.result !== 'none')) continue
     const open = [...new Set(tries.flatMap(one => (Array.isArray(one.daily.open) ? one.daily.open : [])))]
     owed.push({

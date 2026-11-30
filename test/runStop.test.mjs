@@ -14,7 +14,7 @@ import { awakeClock } from '../src/awakeClock.mjs'
 import { gatePassed } from '../src/landing.mjs'
 import { OWN_QUIET_MS, quietTime, stopKind } from '../src/runStop.mjs'
 import { endings } from '../src/testEvents.mjs'
-import { cliOf, runTests, stoppedRun } from '../tools/test.mjs'
+import { cliOf, openFiles, runTests, stoppedRun } from '../tools/test.mjs'
 
 // As test/testRun.test.mjs: runTests is judged on its own here, never inside the fence of the run around it.
 for (const name of ['HEAVY_RUN_PRIORITY', 'HEAVY_RUN_MASK', 'HEAVY_RUN_CORES']) delete process.env[name]
@@ -90,14 +90,14 @@ test('both sides of the 5 minutes, awake: a main run stopped at its limit, its l
   }
 })
 
-// Mutants: only a file's end counts, a start or a failure counts too, a line cut off ends the reading.
-test('what has ended, from the reporter\'s lines: the end of a file and of a test count; a start, a failure, a summary and a line cut off do not', () => {
+// Mutants: only a file's end counts, a start, a failure or a late end counts too, a line cut off ends the reading.
+test('what has ended, from the reporter\'s lines: the end of a file and of a test count; a late one, a start, a failure, a summary and a line cut off do not', () => {
   const line = one => JSON.stringify(one)
   assert.equal(endings(''), 0)
   assert.equal(endings(undefined), 0)
   assert.equal(endings([
     line({ at: 'start', file: 'a', test: null }), line({ at: 'start', file: 'a', test: 'one' }), line({ at: 'end', file: 'a', test: 'one' }),
-    line({ at: 'fail', file: 'a', case: null }), line({ at: 'end', file: 'a', test: null, ms: 5 }), line({ at: 'start', file: 'b', test: null }),
+    line({ at: 'end', file: 'a', test: 'two', late: true }), line({ at: 'fail', file: 'a', case: null }), line({ at: 'end', file: 'a', test: null, ms: 5 }), line({ at: 'start', file: 'b', test: null }),
     '{"at":"end","file":"c","te', 'null', line({ at: 'end', file: 'b', test: null }), line({ at: 'summary', tests: 3 }),
   ].join('\n')), 3)
 })
@@ -124,6 +124,60 @@ test('at the main run\'s limit with only the change\'s own file open: could-not-
     assert.equal(stopKind({ main: true, by: 'limit', open: [A], changed: [A], quietMs: ms }).kind, kind, own)
   }
 })
+
+// The second check: a test that hangs ends at its own timeout all the same (10 minutes), and with a timer left its file stays open (the hang
+// of 2026-11-21). Counted as progress, that end hid a real hang of the change's own file. Mutant: a late end counts.
+test('at the main run\'s limit: an own test that ended only at its timeout is no progress, so its hanging file is own-gate; one that ended by itself is progress', () => {
+  const beatMs = 30_000
+  const line = one => JSON.stringify(one)
+  for (const [late, kind, minutes] of [[true, 'own-gate', 11], [false, 'could-not-check', 3]]) {
+    let at = 0
+    const clock = awakeClock({ beatMs, now: () => at })
+    const quiet = quietTime()
+    const lines = []
+    let ms = 0
+    for (let look = 1; look <= 40; look += 1) {
+      at += beatMs
+      if (look === 14) lines.push(line({ at: 'start', file: A, test: null }), line({ at: 'start', file: A, test: 'hangs' }))
+      if (look === 18) lines.push(line({ at: 'end', file: B, test: null }))
+      if (look === 34) lines.push(line({ at: 'end', file: A, test: 'hangs', ...(late ? { late: true } : {}) }))
+      ms = quiet(endings(lines.join('\n')), clock.read())
+    }
+    assert.equal(ms, minutes * MIN)
+    assert.equal(stopKind({ main: true, by: 'limit', open: [A], changed: [A], quietMs: ms }).kind, kind)
+  }
+})
+
+// Mutants: no mark, only for a timeout, for every failure.
+test('the real run: the end of a test that its timeout or its parent cancelled is marked late, also while a timer keeps its file open; one that passed or failed by itself is not', { timeout: 60_000 }, () => inFolder(async (dir) => {
+  mkdirSync(join(dir, 'test'))
+  writeFileSync(join(dir, 'test', 'a.test.mjs'), [
+    "import { existsSync } from 'node:fs'", "import test from 'node:test'",
+    "test('passes', () => {})", "test('fails', () => { throw new Error('no') })", "test('hangs', () => new Promise(() => {}))",
+    "test('parent', async t => { void t.test('child', () => new Promise(() => {})) })",
+    "const keep = setInterval(() => { if (existsSync('go')) clearInterval(keep) }, 20)", '',
+  ].join('\n'))
+  const reporter = new URL('../tools/openFilesReporter.mjs', import.meta.url).href
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+  const run = spawn(process.execPath, ['--test', '--test-timeout=1500', `--test-reporter=${reporter}`, '--test-reporter-destination=lines.jsonl', 'test/a.test.mjs'], { cwd: dir, env, stdio: 'ignore', windowsHide: true })
+  const ended = new Promise(done => run.on('exit', done))
+  const read = () => (existsSync(join(dir, 'lines.jsonl')) ? readFileSync(join(dir, 'lines.jsonl'), 'utf8') : '')
+  const ends = text => text.split('\n').filter(one => one.includes('"at":"end"')).map(one => JSON.parse(one))
+  const has = (text, name) => ends(text).some(one => one.test === name)
+  let seen = ''
+  for (const end = Date.now() + 50_000; Date.now() < end && !(has(seen, 'hangs') && has(seen, 'child')); await new Promise(done => setTimeout(done, 30))) seen = read()
+  writeFileSync(join(dir, 'go'), '')
+  await ended
+  const late = name => [...new Set(ends(seen).filter(one => one.test === name).map(one => one.late === true))]
+  assert.deepEqual(['passes', 'fails', 'hangs', 'child'].map(late), [[false], [false], [true], [true]], seen)
+  assert.equal(ends(seen).some(one => one.test === null), false, 'the file is still open, for its timer')
+  assert.equal(endings(seen), ends(seen).filter(one => one.late !== true).length)
+  assert.deepEqual(openFiles(seen).map(one => one.tests.includes('hangs')), [false], 'its own list of open tests still sees it end')
+  // The readers of the other lines see every end, late or not.
+  const whole = read()
+  assert.equal(ends(whole).some(one => one.test === null), true)
+  assert.deepEqual(openFiles(whole), [])
+}))
 
 test('the real run: the end of a test is told at once, while its own file and one before it are still open', { timeout: 60_000 }, () => inFolder(async (dir) => {
   mkdirSync(join(dir, 'test'))
@@ -211,37 +265,58 @@ test('the real case: GOLIVE_EVENTS names the file of the reporter\'s lines, whic
   assert.deepEqual(stoppedRun(file, dir).open, [])
 }))
 
-// Mutants: never lowered, always lowered, raised from idle, the script's own priority left lower.
-test('the real script: -BelowNormal starts a command below normal when the script runs at normal, never raises an idle one, and leaves the script as it was', { timeout: 60_000, skip: process.platform !== 'win32' }, () => inFolder((dir) => {
+// The board may set this harness's own class while it runs (Low: to idle, at its pass about every 10 s; its end: a heavy run's back to
+// below normal). So a command counts only when that class was the same before and after it. Otherwise it goes again, at most 5 times.
+// Mutants: never lowered, always lowered, raised from idle, the script's own priority left lower (the text: the harness takes that for
+// the board's), a command whose class changed counts.
+test('the real script: -BelowNormal starts a command below normal when the script runs at normal, never raises an idle one, and leaves the script as it was', { timeout: 60_000, skip: process.platform !== 'win32' }, t => inFolder((dir) => {
   const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
   const from = land.indexOf('\nfunction Invoke-GateCommand(')
   assert.ok(from > 0)
+  const command = land.slice(from + 1, land.indexOf('\n}\n', from) + 3)
+  assert.match(command, /^ {2}try \{ \$process = \[System\.Diagnostics\.Process\]::Start\(\$psi\) \} finally \{ if \(\$lower\) \{ \$self\.PriorityClass = \$had \} \}$/m, 'its own class is put back')
   const harness = join(dir, 'priority.ps1')
   const path = name => `'${join(dir, name).replace(/'/g, "''")}'`
   writeFileSync(join(dir, 'say.mjs'), "import { getPriority } from 'node:os'\nconsole.log(getPriority())\n")
   writeFileSync(harness, [
     "$ErrorActionPreference = 'Stop'",
     'Set-StrictMode -Version 2.0',
-    land.slice(from + 1, land.indexOf('\n}\n', from) + 3),
+    command,
     'function Get-SleepGapMs { return [double]1e12 }',
     'function Restore-HandOffPlace([string]$Dir) {}',
-    'function Write-SleptNote($Stretches, $Ms) {}',
     "function Read-NewText($Path, $From) { return '' }",
-    "$pollMs = 50; $lockBeatSeconds = 1e9; $gateMinutes = [double]20; $gateQueueMinutes = [double]120",
-    '$self = [System.Diagnostics.Process]::GetCurrentProcess()',
+    'function Get-OwnClass { return [string][System.Diagnostics.Process]::GetCurrentProcess().PriorityClass }',
+    "function Set-OwnClass([string]$Class) { $own = [System.Diagnostics.Process]::GetCurrentProcess(); $own.PriorityClass = $Class }",
+    // As the board would: the first command's harness is set to idle before it ends (the harness must see it and go again).
+    '$script:boards = 1',
+    "function Write-SleptNote($Stretches, $Ms) { if ($script:boards -gt 0) { $script:boards -= 1; Set-OwnClass 'Idle' } }",
+    '$pollMs = 50; $lockBeatSeconds = 1e9; $gateMinutes = [double]20; $gateQueueMinutes = [double]120',
     "foreach ($class in 'Normal', 'Idle') {",
-    '  $self.PriorityClass = $class',
     '  foreach ($low in $true, $false) {',
-    `    $log = Join-Path ${path('.')} "$class-$low.log"`,
-    `    $code = Invoke-GateCommand "\`"${process.execPath}\`" say.mjs" ${path('.')} $log -Limit 'x' -BelowNormal:$low`,
-    '    "$class $low code=$code said=$([System.IO.File]::ReadAllText($log).Trim()) self=$([System.Diagnostics.Process]::GetCurrentProcess().PriorityClass)"',
+    "    $said = 'the board changed the class of this test each time'",
+    '    for ($try = 1; $try -le 5; $try += 1) {',
+    '      Set-OwnClass $class',
+    `      $log = Join-Path ${path('.')} "$class-$low-$try.log"`,
+    '      $before = Get-OwnClass',
+    `      $code = Invoke-GateCommand "\`"${process.execPath}\`" say.mjs" ${path('.')} $log -Limit 'x' -BelowNormal:$low`,
+    '      if ($before -ne $class -or (Get-OwnClass) -ne $class) { continue }',
+    '      $said = "code=$code said=$([System.IO.File]::ReadAllText($log).Trim()) try=$try"',
+    '      break',
+    '    }',
+    '    "$class $low $said"',
     '  }',
     '}',
   ].join('\r\n'))
   const { NODE_TEST_CONTEXT: _context, ...env } = process.env
   const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
-  assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
-    'Normal True code=0 said=10 self=Normal', 'Normal False code=0 said=0 self=Normal', 'Idle True code=0 said=19 self=Idle', 'Idle False code=0 said=19 self=Idle',
+  const lines = ran.stdout.trim().split(/\r?\n/)
+  assert.deepEqual([ran.status, lines.length], [0, 4], ran.stdout + ran.stderr)
+  const moved = lines.filter(line => line.endsWith('the board changed the class of this test each time'))
+  if (moved.length > 0) return t.skip(moved.join('; '))
+  const tries = lines.map(line => Number(/ try=(\d)$/.exec(line)?.[1]))
+  assert.ok(tries[0] >= 2, `a command whose class changed must not count: ${lines[0]}`)
+  assert.deepEqual(lines.map(line => line.replace(/ try=\d$/, '')), [
+    'Normal True code=0 said=10', 'Normal False code=0 said=0', 'Idle True code=0 said=19', 'Idle False code=0 said=19',
   ], ran.stdout + ran.stderr)
 }))
 

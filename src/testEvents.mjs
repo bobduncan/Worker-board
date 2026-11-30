@@ -2,14 +2,16 @@
 // list of failures has no names of groups, and a line added to it would change what its other readers make of it.
 
 /**
- * How many tests, groups and test files have ended so far, by the reporter's lines. node --test tells of each at once, also while it
- * holds back the output of the file, so a slow file that still gets its tests done counts as at work. PURE.
+ * How many tests, groups and test files have got done so far, by the reporter's lines. node --test tells of each at once, also while it
+ * holds back the output of the file, so a slow file that still gets its tests done counts as at work. A `late` end does not count: its
+ * test ended only because its timeout or its parent cancelled it. PURE.
  */
 export function endings(text) {
   let count = 0
   for (const line of String(text ?? '').split('\n')) {
     try {
-      if (JSON.parse(line)?.at === 'end') count += 1
+      const one = JSON.parse(line)
+      if (one?.at === 'end' && one.late !== true) count += 1
     } catch {
       // a line that is still being written, or that a stop cut off
     }

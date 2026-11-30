@@ -107,7 +107,8 @@ test('the daily run by itself: green; red with its failed cases, also when they 
 })
 
 // Mutants: an own red owed, a green or a try owed, two tries or four owed, a day with a verdict owed, an old one owed, the cases, the
-// open files or its own log left out of the step, a line end in a name kept, a long name not cut.
+// open files or its own log left out of the step, a line end in a name kept, a long name not cut, an own result that did not land
+// counts, or one that landed does not.
 test('what is owed a step: a red the change is not to blame for, with its cases, and a day with three tries and no verdict, with the open files; nothing older than a week', () => {
   const keys = (...lines) => dailyOwed(text(...lines), local(2)).map(one => one.key)
   assert.deepEqual(keys(line(DAY, 'green'), line(DAY, 'none')), [])
@@ -118,6 +119,14 @@ test('what is owed a step: a red the change is not to blame for, with its cases,
   assert.deepEqual(keys(none, none, none), [`none ${DAY}`])
   assert.deepEqual(keys(none, none, none, line(DAY, 'green')), [], 'it has a verdict after all')
   assert.deepEqual(keys(none, none, line('2026-11-30', 'none')), [], 'two days')
+  // An own result counts for both alike: only when its go-live landed (the second check: a refused own green hid the step).
+  for (const result of ['refused', 'rolled-back']) {
+    const own = line(DAY, 'green', { own: true }, { result })
+    assert.deepEqual([due(text(own, none, none, none), local(1))].map(one => [one.due, one.tries]), [[false, 3]], result)
+    assert.deepEqual(keys(own, none, none, none), [`none ${DAY}`], result)
+    assert.deepEqual(keys(line(DAY, 'none', { own: true }, { result }), none, none), [], 'an own one that did not land is no try')
+  }
+  assert.deepEqual(keys(line(DAY, 'green', { own: true }), none, none, none), [], 'it landed: the verdict of the day')
   assert.deepEqual(dailyOwed(text(line(DAY, 'red')), local(1) + OWED_MS - 1).length, 1)
   assert.deepEqual(dailyOwed(text(line(DAY, 'red')), local(1) + OWED_MS), [])
   const long = 'x'.repeat(3000)

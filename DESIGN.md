@@ -9769,7 +9769,8 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   - It is due until a go-live of that local day (the day it ran) has its verdict, green or red. A refused go-live's counts too. Without
     one the next go-live makes it, at most 3 times in a day (`DAILY_TRIES`). A go-live refused before it makes none, and that is no try.
   - A change of the file or of `LAND_GLOBS` has it in its main run, where it counts like any other (`own`). Once that gate passed, only
-    that is noted: green. An `own` result of a go-live that did not land says nothing of main: it is no verdict and no try.
+    that is noted: green. An `own` result of a go-live that did not land says nothing of main: it is no verdict and no try, both for
+    what is due and for the step of a day without a verdict (`counts`).
   - The landings line has `daily`: `{ day, file, own, result, why, cases, open, log }`, else null. `result` is `green`, `red` (its own
     summary counts failed tests; `cases` are those its reporter names, with their full names) or `none` (it stalled, ran out of time or
     counted no failed test; `open` names the files still open). `log` is its output's file, null for `own`.
@@ -9801,7 +9802,8 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   them right after the main run, before any rerun (`tools/landing.mjs check-of`, src/landing.mjs `checkOf`), says a warning when it
   was slow, and puts them in the landing line's new field, `check`: `{ starts: { of, failed, medianMs, highestMs }, level, mainMin,
   slow }`. Each is null where its line is missing (a run that was stopped). None of it ever refuses a go-live, also when it cannot
-  be read. So no test needs a real start to work: the rules have made-up starts, and the real ones are checked for their form only.
+  be read. The rules have made-up starts. Of the real ones a test needs only one of the twelve to work, so a busy PC
+  fails no test, but a start that can never work does.
   Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
 - **Which cases failed** (tools/openFilesReporter.mjs, src/testEvents.mjs `readRun`). The reporter, whose lines already named the open
   files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
@@ -9815,9 +9817,11 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   (`could-not-check`), never "the change failed". It is `own-gate` only when the change touches every file still open and the run hung:
   a stall, in the main run or in a rerun, or the main run's limit after at least 5 minutes in which no test and no test file ended
   (`OWN_QUIET_MS`). A hang in the main run mostly shows only at the limit: the other files take about 6 of its 20 minutes, so 15
-  minutes without output come after it. Each test that ends counts, not only whole files: in the go-live of b1595 (2026-11-30, replayed
+  minutes without output come after it. Each test that gets done counts, not only whole files: in the go-live of b1595 (2026-11-30, replayed
   with this limit) landScriptFull was the only file open and still finished its cases, and it came close to `own-gate`. node --test tells
-  of each end at once, also while it holds back the file's output (a test reads that from a real run). The limit of the reruns is never
+  of each end at once, also while it holds back the file's output (a test reads that from a real run). An end that its timeout or its
+  parent brought is no progress: the reporter marks it `late`, and only `endings` leaves it out. A hanging test ends at its timeout of
+  10 minutes too, and with a timer left its file stays open, so counting that end hid a real hang. The limit of the reruns is never
   `own-gate`: they share it. When the change, the open files or the quiet time cannot be read, it is `could-not-check`.
   A rerun that is stopped ends the reruns at once (one that failed its own tests before it has already ended them as `own-gate`). A mod check that is stopped is always `could-not-check`. A wait for a slot that ran out is
   still `pc-fault`. The landings line of such a refusal has `kind` and `stop`: `{ run: 'main' | 'rerun' | 'mod', by: 'stall' |
