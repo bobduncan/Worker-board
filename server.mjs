@@ -44,7 +44,7 @@ import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf } from './src/work/lists.mjs'
 import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
-import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild } from './src/lag.mjs'
+import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
@@ -2914,6 +2914,8 @@ async function main(args) {
   let coreMapNote = null
   // S8: the work cores' mask (a decimal string, as cpu.mjs sets it), for Full's pass over what the chats started; null: Full fences nothing.
   let workMask = null
+  // The person's threads (the core map's), for the lag recorder; none without a core map.
+  let personThreads = []
   if (heavyMode !== null) {
     process.on('exit', () => heavyMode.stop())
     loops.run('cpu-topology', async () => {
@@ -2921,6 +2923,7 @@ async function main(args) {
       const masks = found.topology ? masksOf(found.topology) : null
       if (masks === null) coreMapNote = `No core map (${found.none ?? 'no room beside your cores'}): heavy runs are not fenced.`
       workMask = masks === null ? null : helperMask(masks.work, masks.low)
+      personThreads = masks === null ? [] : threadsOf(masks.person)
       await heavyMode.masks(masks)
     })
   }
@@ -2951,10 +2954,12 @@ async function main(args) {
     applyCpu()
     setInterval(applyCpu, Math.max(5, config.refreshSeconds) * 1000)
     if (lagProbe !== null) {
-      const heavyLock = modeFileOf().replace(/\.mode\.json$/, '')
       lag = lagRecorder({
         file: join(HERE, 'data', 'perf', 'lag.jsonl'), cores: logicalCores(), probe: lagProbe.run, gpu: nvidiaGpu(),
-        held: () => existsSync(heavyLock), level: () => cpu.view().level, boardPids: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
+        cpus: osCpus, threads: () => personThreads,
+        // The test runs that hold a slot, as the board's own view of the queue counts them (a stale lock is none).
+        runs: async () => readTestQueue({ tool: await import('./tools/one-at-a-time.mjs') }).filter(one => one.state === 'running').length,
+        level: () => cpu.view().level, boardPids: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
         log: line => console.log(line),
       })
       process.on('exit', () => lagProbe.stop())
