@@ -5223,9 +5223,10 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   itself, a call that waited for a popup): the old copy notes the task when the call ends, after the new one went on from the
   record, so the chat said that nothing runs, and a worker read "Stopped" while its work went on. Now the record names the chat's
   own Bash, PowerShell and Monitor calls that still run (`calls`, each by its `tool_use_id`, which the rows name too; written when
-  such a call's hook begins, before it waits for anything, and when it ends, never with neither the call nor its task in it). The new copy reads their results from the rows
-  (`readGap`, the one read of the rows after a load, for a note between the copies too): at every ping, also in the turn (a
-  compaction may take the row), and at the turn's end before it is told, for a second at most.
+  such a call's hook begins, before it waits for anything, and when it ends, never with neither the call nor its task in it). The
+  new copy reads their results from the rows (`readGap`, the one read of the rows after a load, for a note between the copies
+  too): at every ping, also in the turn (a compaction may take the row), and at the turn's end before it is told, for a second
+  at most.
   - **Only the task of such a call counts**, as a guess: 45 minutes from the read (a PC's sleep moves them; a load's 45 minutes do
     not shorten them), a Monitor to its own deadline, 30 minutes at most. Never one of an earlier call (its end may be in no
     row), of an earlier process (its record is not taken over), from before a /clear (it empties the calls), of a subagent (its
@@ -5233,9 +5234,8 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
     note, a TaskStop).
   - **Not read yet when no turn runs** (the rows cannot be read, or name no result): idle WITH background, 10 minutes from the first
     such read (`callsUntil`, in the record: a second load goes on with it; it goes with the last of its calls), tried at every ping,
-    also after those 10 minutes. A
-    call over 60 rows back is looked for in the whole conversation (4096 rows), only when no turn runs. One that is not there any
-    more has no result to read: "not sure" for those 10 minutes, and no more is read for it.
+    also after those 10 minutes. A call over 60 rows back is looked for in the whole conversation (4096 rows), only when no turn
+    runs. One that is not there any more has no result to read: "not sure" for those 10 minutes, and no more is read for it.
   - **It stops looking** when the call has its result, failed or was refused, when a prompt came after it (`isCallOpen`'s rule), at
     a /clear, and 6 hours after the first load (a PC's sleep not counted).
   - **Which calls ran at the load**: the record says so, also with a late host answer (no copy writes before it) and over a second
