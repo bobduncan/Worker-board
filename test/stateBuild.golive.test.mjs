@@ -17,8 +17,10 @@ const config = parseConfig('{}', {})
 /** The demo's way in: made-up sources, so `rawOf` reads no file. */
 const facts = (more = {}) => ({ config, sources: { chats: [], folders: [], branches: [] }, assets: [], ...more })
 const rawOf = async more => buildFrom({ facts: facts(more) }, {}, { build: raw => ({ chats: [], raw }) })
+/** The real build (buildState behind buildFrom), as the thread and the loop fallback run it. */
+const stateOf = async more => buildFrom({ facts: facts(more) }, { config, lines: [], now: NOW })
 
-test('the go-live line in the facts reaches the raw the state is built from; a board that runs no line gives null', async () => {
+test('the go-live line in the facts reaches the raw and the STATE the real build makes; a board that runs no line gives null', async () => {
   const line = { items: [{ step: 'B7', branch: 'b7-lamps', head: 'a'.repeat(40), state: 'waiting', held: false }], stopped: null }
   const { raw } = await rawOf({ goliveLine: line })
   assert.deepEqual(raw.goliveLine, line)
@@ -26,6 +28,10 @@ test('the go-live line in the facts reaches the raw the state is built from; a b
   assert.equal((await rawOf({})).raw.goliveLine, null, 'no line in the facts (the trial board, a demo): null, never undefined')
   // What the facts carried beside it still arrives.
   assert.deepEqual([raw.assets, raw.chats], [[], []])
+  // Chat 1's re-check: through the real buildState (state.mjs reads raw.goliveLine), so a later change that drops the field there is red too.
+  const state = await stateOf({ goliveLine: line })
+  assert.deepEqual(state.goliveLine, line)
+  assert.equal((await stateOf({})).goliveLine, null)
 })
 
 test('from that raw: the step shows its place, and the rules line-stopped and line-lost see the line', async () => {

@@ -5,11 +5,11 @@
 // queues; the repairs and incidents of the last day; the words not delivered; the limits and the pause. When it must cut,
 // the newest and oddest lines stay, and so do the steps every chat holds. PURE.
 
-import { STEP_ENDED } from '../clearOwed.mjs'
+import { endedByOf } from '../clearOwed.mjs'
 import { chatEffort, effortOf, modelOf } from '../work/effort.mjs'
-import { sinceMs, valueOf } from '../work/item.mjs'
+import { openBlockersOf, sinceMs, valueOf } from '../work/item.mjs'
 import { checkpointOf, isHolding } from '../work/pause.mjs'
-import { GO_ON_LINE, continuationOf, putDownOf } from '../work/holderTimers.mjs'
+import { GO_ON_LINE, continuationOf } from '../work/holderTimers.mjs'
 import { isFailedForGood } from '../work/outboxSweep.mjs'
 import { openQaTaskOf, qaStandOf } from '../work/qaTask.mjs'
 import { reportCheckFailedOf, reviewWaitOf } from '../work/resultCheck.mjs'
@@ -37,8 +37,8 @@ const AFTER_CLEAR_MS = 5 * MIN
 const UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 'review']
 const HELD = ['taken', 'in progress', 'waiting on you', 'review']
 const ODD_STATES = ['unknown', 'off', 'interrupted', 'suspended']
-// P3 × F74 (chat 1's core review of the combo): when a worker's step ended for it: clearOwed.mjs STEP_ENDED, the one rule (its report, its
-// move into the go-live line, or the board's put-down of its step; never the landing's own "in line → review").
+// P3 × F74 (chat 1's core review of the combo): when a worker's step ended for it: clearOwed.mjs endedByOf, the one rule (its report, its
+// move into the go-live line, or the board's put-down of its step naming it; never the landing's own "in line → review").
 
 const pad = n => String(n).padStart(2, '0')
 const clockOf = ms => (Number.isFinite(ms) ? `${pad(new Date(ms).getHours())}:${pad(new Date(ms).getMinutes())}` : 'not known')
@@ -71,8 +71,6 @@ const byId = (a, b) => String(a).localeCompare(String(b), 'en', { numeric: true 
 
 const kindOf = item => valueOf(item, 'Kind') ?? 'step'
 const stepsOf = view => [...view.items.values()].filter(item => kindOf(item) === 'step' && typeof valueOf(item, 'Id') === 'string')
-/** When a History line was written: "- 2026-10-24 09:00 who: what". */
-const historyAt = line => sinceMs(String(line).replace(/^-\s+/, '').slice(0, 16))
 
 /**
  * Signals change 3: the board's "go on" line to a stopped holder of this step since `since` (its History line), in the
@@ -132,10 +130,9 @@ function chatLines(view, now) {
     const back = onId === null && handed === null ? mine.find(item => reportCheckFailedOf(item) !== null) ?? null : null
     const backWords = back === null ? '' : `; on ${valueOf(back, 'Id')} "${oneLine(valueOf(back, 'Title'), 60)}" (review, back with it since ${dayClockOf(reportCheckFailedOf(back).at, now)}${reportCheckFailedOf(back).notMerged === null ? '' : ': not merged'})`
     const onWords = onId === null ? back !== null ? backWords : `; on no step${handed === null ? '' : `; ${handed} handed to it`}` : `; on ${onId}${on === null ? '' : ` "${oneLine(valueOf(on, 'Title'), 60)}" (${valueOf(on, 'State')})`}`
-    // F74: a step the board put down for this worker has no Owner any more; its put-down line still ended the worker's step.
-    const ended = [...mine, ...steps.filter(item => !mine.includes(item) && plain(putDownOf(item)?.builder ?? '', view.prefix) === plain(lane.name, view.prefix))]
-    const reports = ended.flatMap(item => (item.sections?.get('History') ?? []).filter(line => STEP_ENDED.test(line)).map(line => ({ id: valueOf(item, 'Id'), at: historyAt(line) })))
-      .filter(one => Number.isFinite(one.at)).sort((a, b) => b.at - a.at)
+    // Chat 1's re-check of the combo: when this worker's steps ended for it, over every step, by the one rule (clearOwed.mjs endedByOf:
+    // its own reports, the put-downs that name it; never an earlier holder's).
+    const reports = endedByOf(steps, lane.name, view.prefix)
     const report = reports.length === 0 ? '; no report known' : `; last report ${reports[0].id} at ${dayClockOf(reports[0].at, now)}`
     // X51 to X53: a worker stopped on purpose says so (and is no odd one); one parked for other steps is no limit stop.
     const purpose = onPurposeOf(lane, on, view)
@@ -237,14 +234,13 @@ function clearWords(compaction, now) {
  */
 function waitsOf(item, items) {
   const stateOfId = id => valueOf(items.get(id) ?? { head: new Map() }, 'State')
-  const holds = id => !['done', 'dropped'].includes(stateOfId(id))
   const named = id => (stateOfId(id) === 'review' ? `the check of ${id}` : id)
-  const blockers = (valueOf(item, 'Blocked by') ?? '').match(/\bB\d+\b/g) ?? []
+  // B1571 (chat 1's review): the one rule openBlockersOf: an id the store lacks no longer holds, as the stale-checkpoint rule reads it.
   const words = valueOf(item, 'Waits for')
   const ids = (words ?? '').match(/\bB\d+\b/g) ?? []
   return [
-    blockers.filter(holds).map(named).join(' and '),
-    words !== null && words !== '-' && (ids.length === 0 || ids.some(holds)) ? words : '',
+    openBlockersOf(item, items).map(named).join(' and '),
+    words !== null && words !== '-' && (ids.length === 0 || openBlockersOf(item, items, ['Waits for']).length > 0) ? words : '',
   ].filter(one => one !== '')
 }
 
@@ -254,14 +250,14 @@ const ENDED = ['done', 'dropped']
 
 /**
  * B561 (X15: B531 queued 4 h 35 min, Blocked by B522 in progress 1 h 23 min on the same worker, read as stuck): what a
- * queued step waits for as planned: the steps its `Blocked by` names and those its `Waits for` names that are in the
+ * queued step (B1571: or one in progress) waits for as planned: the steps its `Blocked by` names and those its `Waits for` names that are in the
  * store and not done or dropped (`open`), and which of them are stalled themselves (`stalled`: past their state's
  * limit and not waiting as planned in turn; a loop of waits counts as stalled). Null when it waits for no open step.
  */
 function plannedWait(item, view, now, seen = new Set()) {
-  if (valueOf(item, 'State') !== 'queued') return null
-  const named = field => (valueOf(item, field) ?? '').match(/\bB\d+\b/g) ?? []
-  const open = [...new Set([...named('Blocked by'), ...named('Waits for')])].filter(id => view.items.has(id) && !ENDED.includes(stateIn(view.items, id)))
+  // B1571 (X263): a step in progress blocked by an open step waits as planned too (its age alone is no "!").
+  if (!['queued', 'in progress'].includes(valueOf(item, 'State'))) return null
+  const open = openBlockersOf(item, view.items, ['Blocked by', 'Waits for'])
   if (open.length === 0) return null
   const chain = new Set([...seen, valueOf(item, 'Id')])
   return { open, stalled: open.filter(id => chain.has(id) || isLate(view.items.get(id), view, now, chain)) }

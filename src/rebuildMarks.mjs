@@ -6,6 +6,8 @@
 // blocked the loop then, so it is kept for the measure only and never named as a holder. The blocks of the last KEEP_MS are kept
 // (`blocks()`), each rebuild's sums of the newest MOST_REBUILDS (`recent()`); with a log file (the measure: WORKER_BOARD_PARTS_LOG) each
 // rebuild and each page part is written as one JSON line too. PURE but for the clocks and the file, which are handed in.
+// B1603 (X93, the sync job): another job's synchronous parts are kept in the same blocks list, each with its job (`job('sync')`), so a
+// stall names the job and its part ("held by sync's watch rules 2.1 s"); a block without a job is the state rebuild's.
 
 import { appendFile } from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
@@ -35,6 +37,30 @@ export const PART_WORDS = {
   json: 'JSON',
 }
 
+/** B1603: the parts of the Supervisor's sync run (src/supervisor/loop.mjs), as a stall names them after "sync's". */
+export const SYNC_PART_WORDS = {
+  view: 'view',
+  memory: 'memory JSON',
+  // A child started on the loop (src/spawnThread.mjs, its fallback); each rule is its own block, named as it is ('watch rule stale-checkpoint').
+  'process start': 'process start on the loop',
+}
+
+/** B1603: the words a held stall names its holder with, per job (none: the state rebuild), in one table. */
+export const HOLD_WORDS = {
+  rebuild: { owner: "the state rebuild's", parts: PART_WORDS },
+  sync: { owner: "sync's", parts: SYNC_PART_WORDS },
+}
+
+/**
+ * B1603: who held the loop, in words: `the state rebuild's copy back`, `sync's watch rules`, `sync's rule stale-checkpoint` (a rule
+ * block is `rule <id>`). PURE.
+ */
+export function holderWords(held) {
+  const job = typeof held?.job === 'string' ? held.job : 'rebuild'
+  const words = Object.hasOwn(HOLD_WORDS, job) ? HOLD_WORDS[job] : { owner: `${job}'s`, parts: {} }
+  return `${words.owner} ${Object.hasOwn(words.parts, held.part) ? words.parts[held.part] : held.part}`
+}
+
 /**
  * The marks: `begin()` answers one rebuild's `{ sync(part, fn), async part(part, fn), block(part, ms), busy(part, ms), end() }`;
  * `after(part, ms)` is a block of /api/state (its light rows, its JSON). `recent()`: `[{ from, to, parts: { part: loopMs } }]`, oldest
@@ -47,9 +73,9 @@ export function rebuildMarks({ now = Date.now, clock = () => performance.now(), 
     if (!Number.isFinite(ms) || ms < 0) return
     one.parts[part] = Math.round((one.parts[part] ?? 0) + ms)
   }
-  const keepBlock = (part, ms, end = now()) => {
+  const keepBlock = (part, ms, end = now(), job = null) => {
     if (!Number.isFinite(ms) || ms < 0) return
-    spans.push({ part, at: Math.round(end - ms), ms: Math.round(ms) })
+    spans.push({ part, at: Math.round(end - ms), ms: Math.round(ms), ...(job === null ? {} : { job }) })
     if (spans.length > MOST_BLOCKS || end - spans[0].at > keepMs) spans = spans.filter(one => end - one.at <= keepMs).slice(-MOST_BLOCKS)
   }
   return {
@@ -96,6 +122,23 @@ export function rebuildMarks({ now = Date.now, clock = () => performance.now(), 
       keepBlock(part, ms, at)
       if (logFile !== null && ms >= 1) void append(logFile, `${JSON.stringify({ at, [part]: Math.round(ms) })}\n`).catch(() => {})
     },
+    /**
+     * B1603: the marks of another job (`name`: 'sync'): `sync(part, fn)` times one synchronous part and keeps it as a block of that
+     * job; `block(part, ms)` keeps a block of `ms` that just ended (a child's start made on the loop).
+     */
+    job(name) {
+      return {
+        sync(part, fn) {
+          const at = clock()
+          try {
+            return fn()
+          } finally {
+            keepBlock(part, clock() - at, now(), name)
+          }
+        },
+        block: (part, ms) => keepBlock(part, ms, now(), name),
+      }
+    },
     recent: () => kept.map(one => ({ ...one, parts: { ...one.parts } })),
     blocks: () => spans.map(one => ({ ...one })),
   }
@@ -113,7 +156,7 @@ export function heldBy(stall, blocks, slackMs = TICK_SLACK_MS) {
   for (const one of Array.isArray(blocks) ? blocks : []) {
     if (!Number.isFinite(one?.at) || !Number.isFinite(one?.ms) || one.ms < HOLD_MIN_MS) continue
     if (one.at + one.ms < from || one.at > stall.at) continue
-    if (best === null || one.ms > best.ms) best = { part: one.part, ms: one.ms }
+    if (best === null || one.ms > best.ms) best = { part: one.part, ms: one.ms, ...(typeof one.job === 'string' ? { job: one.job } : {}) }
   }
   return best
 }

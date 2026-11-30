@@ -602,6 +602,20 @@ test('P3 × F74 (chat 1\'s core review of the combo): a worker working on no ste
   assert.equal(ownerOf([old]), null)
 })
 
+test('chat 1\'s re-check: a put-down counts only for the worker it names, also after another worker took the step; an earlier holder\'s report is not the new holder\'s', () => {
+  const putDown = `- ${stamp(ago(3))} server: in progress → refined (given back by the board: Worker 2 put it down (blocked by B9))`
+  const taken = step('B8', 'in progress', { Owner: 'Worker 3' }, { History: [`- ${stamp(ago(40))} Worker 2: taken → in progress`, putDown, `- ${stamp(ago(1))} Worker 3: refined → taken`, `- ${stamp(ago(1))} Worker 3: taken → in progress`] })
+  const lanes = [lane('Worker 2', { state: 'working' }), lane('Worker 3', { state: 'working', task: { id: 'B8' } })]
+  const view = calmBoard(lanes, [taken])
+  assert.match(chatLine(view, 'Worker 2'), /on no step; last report B8 at \d\d:\d\d/)
+  assert.equal(oddLines(view, NOW).find(one => one.text.includes('Worker 2 ('))?.owner, 'info', 'within 5 min of its put-down: no fault')
+  assert.match(chatLine(view, 'Worker 3'), /no report known/)
+  // An earlier holder's own report is not the new holder's either.
+  const reported = step('B7', 'review', { Owner: 'Worker 3' }, { History: [`- ${stamp(ago(2))} Worker 2: in progress → review`] })
+  assert.match(chatLine(calmBoard(lanes, [reported]), 'Worker 3'), /no report known/)
+  assert.match(chatLine(calmBoard(lanes, [reported]), 'Worker 2'), /last report B7 at/)
+})
+
 test('B1176 (X198): a worker working while its own step stands in review back with it (board check: not merged) is on that step, no "!"; with none back with it stays odd', () => {
   const back = [`- ${stamp(ago(110))} Worker 4: in progress → review`, `- ${stamp(ago(108))} server: check failed: not merged: work is on branch b423-slime-art, not on main`]
   const held = step('B423', 'review', { Owner: 'Worker 4' }, { History: back })

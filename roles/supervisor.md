@@ -83,7 +83,14 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
 - A worker that works has a step (its card names one); one that works for long with none is odd.
 - A step in progress gets a checkpoint or a commit now and then; hours with neither is odd. The health summary shows
   each one's last checkpoint, and the rule stale-checkpoint names one its worker works on (busy) for 2 h with no
-  checkpoint: a chat that may loop. A stopped one is the board's timers' (above), never that rule's.
+  checkpoint: a chat that may loop. A stopped one is the board's timers' (above), never that rule's. A step blocked by
+  a step not yet done or dropped waits on purpose (B1571, X263): that rule skips it, and once its blocker ended counts
+  its quiet time from then. So does a step whose worker recorded a wait on a chat (`Waits on`), while the wait stands
+  within the board's wait limit (B1601, X271); once the wait was cleared or ran past that limit (the person's Late), its
+  quiet time counts from then, and the finding names the wait it had ("waited on chat 1 (its go to land) until 18:10").
+  Like the queue, a wait excuses at most 6 h (3 x the checkpoint limit) after the last checkpoint, also a renewed one.
+  A run of its step in the PC's test queue (by folder or by a label naming the step) excuses it for a while; a close
+  of yours holds while the same checkpoint stands, at most 2 h (the old case, OLD_CASE_MS; B1593), and a newer checkpoint that goes quiet again opens it anew.
 - A step moves forward: queued, taken, in progress, review, done. One that goes back and forth (queued again, taken
   again, its check failing again) is odd.
 - The board hands out all work (redesign Part 2, 2026-10-25; since T8.5 by one hand-over at the worker's turn end): a
@@ -117,7 +124,7 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
   names and report it again"), once per failed check; no rule watches it by the clock. The
   review-stuck rule watches a check not filed within the review minutes; the dropped-fix rule a dropped fix with no new
   fix, no new check and no block for over 30 min. A fix the board does not hand out leaves its step waiting for nothing
-  that moves: "waits for its fix B<n>, held: <why>" (B656) is odd past the review minutes and the review-held rule's, unless the hold is the person's open ask (B660) or a block by steps that all wait for the person alone (B916) or a block by steps that all move (B1021, X148: with a worker, or behind a chain at work or ending in a refined fix not held) or a hold in words ("waits for: <words>") on a fix of the focus goal or a goal under it, for its first 12 h (B1295, X209: none-ready follows it up); nothing is said while the 5-hour or weekly limit is full, and the hold counts again from the limit's reset at the earliest.
+  that moves: "waits for its fix B<n>, held: <why>" (B656) is odd past the review minutes and the review-held rule's, unless the hold is the person's open ask (B660) or a block by steps that all wait for the person alone (B916) or a block by steps that all move (B1021, X148: with a worker, or behind a chain at work or ending in a refined fix that moves, or a refined step the ready list lists or holds for the person's open ask or a why that moves: B1615, X274) or a hold in words ("waits for: <words>") on a fix of the focus goal or a goal under it, for its first 12 h (B1295, X209: none-ready follows it up); nothing is said while the 5-hour or weekly limit is full, and the hold counts again from the limit's reset at the earliest.
   A "!" on a review line means what the rules mean (B664): the summary judges review as they do, so a fresh check word or
   the person's open ask is never odd there. A chain of three tries or more whose newest fix names no "Tried before:" (or "Tried before, <part>:") is
   the chain-long rule's: a patch of the same way again, for the partner. "waits for its fix B<n>, not refined yet" is

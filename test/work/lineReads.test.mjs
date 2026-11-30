@@ -57,3 +57,19 @@ test('a step\'s own file: its state, none for a missing step, null and a failing
   // The runner's own loops have their words on the page too (finding 7).
   assert.deepEqual([wordsOf('golive-line'), wordsOf('golive-line-read')], ['the go-live line\'s look', 'reading the go-live line for the page'])
 })
+
+test('the line itself, read for the page: a busy file is tried again, a failure shows until the next good read, no file is an empty line', async () => {
+  const loops = loopRecord({ now: () => 1 })
+  let answers = [busy('EBUSY'), busy('EBUSY'), busy('EBUSY'), busy('EBUSY'), busy('EBUSY'), busy('EBUSY')]
+  const fs = { readFile: async () => { const next = answers.shift(); if (next instanceof Error) throw next; return next } }
+  const reads = lineReads({ lineFile: 'C:/made-up/golive-line.json', loops, fs })
+  assert.equal(await reads.line(), null, 'a read that fails for good: no line this look')
+  assert.deepEqual(loops.failing().map(one => one.name), ['golive-line-read'])
+  assert.equal(wordsOf('golive-line-read'), 'reading the go-live line for the page')
+  answers = [JSON.stringify({ items: [{ step: 'B7', branch: 'b7', head: 'a'.repeat(40), state: 'waiting' }] })]
+  assert.deepEqual((await reads.line()).items.map(one => one.step), ['B7'])
+  assert.deepEqual(loops.failing(), [], 'a good read clears it')
+  answers = [absent()]
+  assert.deepEqual((await reads.line()).items, [], 'no file: an empty line, no failure')
+  assert.deepEqual(loops.failing(), [])
+})

@@ -10,7 +10,7 @@
 // outbox (its envelopes and their outcomes) and its lane (its report, its mod, the pause and the limits). The board side
 // (src/work/handoverBoard.mjs) gathers the facts, carries out what `decide` answers and writes the envelope.
 
-import { REPORTED, modAtLeast, handedBackOf } from '../clearOwed.mjs'
+import { REPORTED, clearOwed, clearedStageOf, modAtLeast, handedBackOf } from '../clearOwed.mjs'
 import { match } from './handOut.mjs'
 import { GIVEN_BACK, GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, holderTimers, isPutDownLine, markerStep } from './holderTimers.mjs'
 import { sinceMs, valueOf } from './item.mjs'
@@ -707,6 +707,21 @@ export function clearOutcomesOf(envelopes) {
 export function lastClearWhyOf(envelopes) {
   const last = clearOutcomesOf(envelopes).at(-1) ?? null
   return last === null || last.isCleared ? null : last.clearWhy
+}
+
+/**
+ * B1598 (X93): the clear a worker owes as the lane shows it (`lane.clearOwed`), in one place for the state's build (state.mjs) and the
+ * hand-over decided from the kept state (keptDecide.mjs): src/clearOwed.mjs `clearOwed` with its envelopes' newest `cleared` stage, whether
+ * its Workers mod (`mod`, the version its last call said) can run it (`canClear`), and the clearWhy of its newest hand-over whose clear
+ * did not run (`lastWhy`). `sent` the outbox; null when nothing is owed, for the main chat and a leftover.
+ */
+export function owedOf({ lane, items, sent, prefix = '', afterStep = null, conversationAt = null, mod = null }) {
+  if (lane === null || lane === undefined || lane.isLeftover === true || lane.isMain === true) return null
+  const envelopes = envelopesOf(sent, lane.name, prefix)
+  const owed = clearOwed({ lane, items, prefix, afterStep, conversationAt, clearedStage: clearedStageOf(envelopes) })
+  if (owed === null) return null
+  const lastWhy = lastClearWhyOf(envelopes)
+  return { ...owed, canClear: modAtLeast(mod ?? null), ...(lastWhy === null ? {} : { lastWhy }) }
 }
 
 /** The stages of a clear still on its way: the clear has neither run nor been refused. */
