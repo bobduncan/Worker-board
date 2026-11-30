@@ -9172,9 +9172,19 @@ things that were not so. Tests: `test/pauseTruth.test.mjs`, with the real state 
      marked part Paused whatever the status now or the pause on record. So it stays so in a later turn, over a page reload or a board
      restart (after a gap the chat is kept afresh, mark and all), after the resume and in a later pause.
    - *A line only for the mark* is the chat's line before with its new `at`, the mark set or taken off, and `markOnly: true`, never a
-     fresh line: a renewed time left in it would change `estimateSaidAt`. The readers of the task, its times, the gaps and the
-     Supervisor's view answer the same with and without such lines (tests compare them, and the whole state). A board from before
-     B1646 reads them too: the mark is only a field.
+     fresh line: a renewed time left in it would change `estimateSaidAt`. **Every new reader of the history's lines must decide
+     whether to skip them** (`history.mjs` `isMarkOnly`), and is added here. The readers, each the same with and without them
+     (tests compare them, and the whole state):
+     - *Skip them:* `say.mjs` `spawnWhenAlone` (a worker's line after the ask means a worker was there; this one does not) and
+       `stability.mjs` `interventionsOf` (it reads only the end of the file, where the copy would give a chat a state before).
+     - *Read them for the mark:* `lastByChat` and `changes` (what is kept already), `today` (the bars' parts: `pausedToday` on the page,
+       and the Supervisor's view: `statesSince` goes on over parts that follow on each other, the rule `stale-checkpoint` adds them up).
+     - *Read them and get the same:* `taskFacts`, `notWorkedBetween` and `notWorkedCounter` (the parts add up), `estimateSaidAt` and
+       `taskOf`'s line before (the copy says the same), `gapsOf`, `startGap` and `tick` (after a gap a chat's first line is never one
+       of these; `startGap` reads the last line's time only where alive.json has none, and the board did run then). `parseHistory`
+       keeps them; `tools/stability-backfill.mjs` reads through `stability.mjs`.
+     A board from before B1646 reads them too, the same but for the two that skip them: it may ask for workers once more, or count
+     one more start by hand for a day.
    - *A part without the mark* keeps the review's rule below (`free` and `interrupted` by the status now, every chat's once the pause
      is over; `working` stays working): older lines, and an unexpected stop, which stays Stopped while the pause stands.
    - *Once a minute:* a change shows at the board's next look, like every other change of the bar: a pause's first minute can still

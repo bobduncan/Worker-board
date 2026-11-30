@@ -3,7 +3,8 @@
 // B1646 (2026-11-30): during the person's pause a line also keeps `paused: true` while the chat's one status (chatStatus.mjs `statusOf`, the
 // row's and the card's) is Paused; `state` stays what it was ("working" for a background command). When only that mark changes, the line
 // added is the chat's line before with its new `at`, the mark set or taken off, and `markOnly: true`: it says nothing else is new, so no
-// reader of the task, its times, the states or the gaps answers differently. The first look after a pause takes the mark off.
+// reader of the task, its times, the states or the gaps answers differently; a new reader of these lines decides whether it skips them
+// (`isMarkOnly`; DESIGN.md, "Pause truth", item 1, lists every reader). The first look after a pause takes the mark off.
 // Outside a pause no line has a mark. It fails when a bar in a pause shows working where the row said Paused, or a mark stands after the resume.
 // and a gap line, { at, gap: true }, marks the moment from which the board was not running, so the time it was
 // off is drawn as unknown and not as the state it last saw. Pause truth item 5 (2026-11-05): a ran line, { at, ran: true },

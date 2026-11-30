@@ -12,6 +12,8 @@ import test from 'node:test'
 import { answer, step, typed } from '../fixtures/lines.mjs'
 import { parseConfig } from '../src/config.mjs'
 import { changes, gapsOf, lastByChat, notWorkedBetween, parseHistory, startGap, taskFacts, today } from '../src/history.mjs'
+import { spawnWhenAlone } from '../src/say.mjs'
+import { interventionsOf } from '../src/stability.mjs'
 import { fileStore, memoryStore, tick } from '../src/store.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { parseItem } from '../src/work/item.mjs'
@@ -269,4 +271,26 @@ test('the whole state (worked time, time left, when an estimate was said) and th
       assert.deepEqual(joined, b.today)
     }
   }
+})
+
+test('a line only for the mark is no worker that was there: the board asks for workers no second time', () => {
+  const state = { workers: { main: 'Main', count: 0, ask: null }, chats: [{ name: 'Main', isRunning: true }] }
+  const asked = { command: 'spawn', why: 'alone', at: 20 * MIN }
+  const off = { ...row(10, 'off'), task: null }
+  const marked = changes(lastByChat([off]), [{ name: 'Units', state: 'off', status: 'Paused', held: { id: 'B1' }, task: null }], 30 * MIN, { isPersonPause: true })
+  // `off` was kept with the step's number; only the mark is new in the second look.
+  const only = [{ ...off, at: 30 * MIN, paused: true, markOnly: true }]
+  assert.equal(marked.length, 1)
+  assert.equal(spawnWhenAlone(state, [asked], [off, ...only]), null)
+  assert.notEqual(spawnWhenAlone(state, [asked], [off, ...only, row(40, 'working')]), null, 'a real line counts')
+})
+
+test('a line only for the mark gives a chat no state before in the stability record, and tracks no chat', () => {
+  // The worker went off before the part of the history that is read; the mark's copy of that line stands inside it.
+  const off = { at: at(8, 0), chat: 'Worker 1', state: 'off', task: null }
+  const copy = { ...off, at: at(18, 12), paused: true, markOnly: true }
+  const back = { at: at(19, 5), chat: 'Worker 1', state: 'working', task: null }
+  const found = history => interventionsOf({ history, day: '2026-11-29' })
+  assert.deepEqual(found([copy, back]), found([back]))
+  assert.notDeepEqual(found([{ ...off, at: at(18, 12) }, back]), found([back]), 'a real line does give one')
 })
