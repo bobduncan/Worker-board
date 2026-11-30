@@ -9859,3 +9859,27 @@ only showed in the full gate's result after the slot's wait and the whole run.
   verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
+
+## Low's end: a test run that is going keeps its Full fence (2026-11-30, chat 4's find, chat 1's word)
+
+A heavy run fences itself at its start (S5), so the board's Full passes leave its tree alone (S8, `fenceableKeys`). The restore passes
+after Low did not: they gave all they found, a heavy run's tree too, Normal priority on ALL cores, the person's four threads too,
+until that run ended (also a run that had just started in Full and fenced itself). Seen in the limiter's own code on a fake Windows
+(test/cpuLowEnd.test.mjs, red on main with one, two and three runs); not measured on the PC.
+
+- **What a run gets back** (src/cpu.mjs `heavyTrees`, `heavyRestore`): the cores of its own Full fence (all work cores, `heavyFence`; a helper's
+  leave out Low's), efficiency mode off, below normal for all the launcher started, and Normal for the launcher itself, as its fence
+  leaves it. A launcher under another run is part of that run. A run that started in Low gets the same.
+- **Only what is still at Idle.** Everything Low took is at Idle. A process that is not was given back already, or set itself in Full (a
+  run that just started, a gate's test that pins its own cores), and is left alone, as S8 does. One Windows refused, or one born at
+  Low's level during a pass, is still at Idle, so one of the next restore passes takes it (three in all, as before).
+- **No memory.** What a process had before Low is not kept, so a board that restarts during Low gives the same back. It cannot know a
+  run that was unfenced in Full (its fence call had failed), or cores a test pinned before Low (Low had replaced them): those get
+  the run's Full fence. A board that stops after the switch to Full and before its first pass that works restores nothing, as before.
+- **Which processes:** by the parents in the whole listing, so also a run whose chat is gone, where the restore takes it (what Low left
+  behind). A parent younger than its child has got its number anew and is none. A process whose launcher has ended is no longer a
+  run's: as before.
+- **All else as before:** a chat and the board all cores, helpers the helper cores, at Normal. Without a core map, or on a board that does
+  not write the mode file, there is no fence, and a run gets Normal on all cores as before.
+- The switch into Low is unchanged: the whole tree of one, two or three runs is on Low's cores at Idle (tested).
+- The line in the log says that what Low left behind "is given back", no longer at what.

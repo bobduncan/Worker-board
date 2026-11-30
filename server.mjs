@@ -2939,6 +2939,8 @@ async function main(args) {
   let coreMapNote = null
   // S8: the work cores' mask (a decimal string, as cpu.mjs sets it), for Full's pass over what the chats started; null: Full fences nothing.
   let workMask = null
+  // The cores of a heavy run's own fence in Full (S5: all the work cores), for the runs that are going when Low ends.
+  let heavyMask = null
   if (heavyMode !== null) {
     process.on('exit', () => heavyMode.stop())
     loops.run('cpu-topology', async () => {
@@ -2946,6 +2948,7 @@ async function main(args) {
       const masks = found.topology ? masksOf(found.topology) : null
       if (masks === null) coreMapNote = `No core map (${found.none ?? 'no room beside your cores'}): heavy runs are not fenced.`
       workMask = masks === null ? null : helperMask(masks.work, masks.low)
+      heavyMask = masks === null ? null : BigInt.asIntN(64, masks.work).toString()
       await heavyMode.masks(masks)
     })
   }
@@ -2962,6 +2965,7 @@ async function main(args) {
     onLevel: state => heavyMode?.level(state),
     note: () => coreMapNote,
     fence: () => workMask,
+    heavyFence: () => heavyMask,
     project: config.project,
   })
   if (cpu !== null && cpu.available) {
