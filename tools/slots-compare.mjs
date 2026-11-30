@@ -31,7 +31,7 @@ const readOr = (file, fallback = '') => {
   try { return readFileSync(file, 'utf8') } catch { return fallback }
 }
 
-/** The worktrees of this checkout, from git (hidden window); none when git does not answer. */
+/** The worktrees of a checkout, from git (hidden window); none when git does not answer. */
 export function worktreeDirs(dir = HERE) {
   try {
     const out = execFileSync('git', ['-C', dir, 'worktree', 'list', '--porcelain'], { encoding: 'utf8', windowsHide: true })
@@ -39,6 +39,18 @@ export function worktreeDirs(dir = HERE) {
   } catch {
     return []
   }
+}
+
+/** The repositories whose copies are listed: this checkout, and the game's (config.json's `gameRepo`) when the board knows one. */
+export function repoDirs(here = HERE) {
+  const dirs = [here]
+  try {
+    const config = JSON.parse(readFileSync(join(here, 'config.json'), 'utf8').replace(/^\uFEFF/, ''))
+    if (typeof config?.gameRepo === 'string' && config.gameRepo.trim() !== '') dirs.push(resolve(here, config.gameRepo))
+  } catch {
+    // no config, or none readable: the board's own repository alone
+  }
+  return dirs
 }
 
 export function main(args, { here = HERE, env = process.env, log = console.log } = {}) {
@@ -53,7 +65,7 @@ export function main(args, { here = HERE, env = process.env, log = console.log }
   const landingsFile = found.landings ?? join(here, 'data', 'landings.jsonl')
   const texts = { lagText: readOr(lagFile), runsText: readOr(runsFile), landingsText: readOr(landingsFile), readLog: path => (existsSync(path) ? readOr(path, null) : null) }
   const reports = periods.map(period => periodReport(period, texts))
-  const worktrees = found.worktrees ? worktreesAllowingMore(worktreeDirs(here), dir => readOr(resolve(dir, 'tools', 'one-at-a-time.mjs'), null)) : []
+  const worktrees = found.worktrees ? worktreesAllowingMore([...new Set(repoDirs(here).flatMap(worktreeDirs))], dir => readOr(resolve(dir, 'tools', 'one-at-a-time.mjs'), null)) : []
   log(`lag: ${lagFile}${texts.lagText === '' ? ' (missing or empty: the recorder is not live yet)' : ''}`)
   log(`runs: ${runsFile}${texts.runsText === '' ? ' (missing or empty)' : ''}`)
   log(`landings: ${landingsFile}${texts.landingsText === '' ? ' (missing or empty)' : ''}`)

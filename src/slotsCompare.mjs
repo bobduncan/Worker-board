@@ -60,12 +60,20 @@ export function lagPart(lines) {
   const spikes = counted.filter(isSpike)
   const runsAtOnce = {}
   for (const one of counted) {
-    const key = finite(one.runs) ? (one.runs >= 3 ? '3+' : String(one.runs)) : 'unknown'
+    const key = runsKey(one.runs)
     runsAtOnce[key] = (runsAtOnce[key] ?? 0) + 1
   }
   const worst = [...counted].filter(one => finite(one.p99)).sort((a, b) => b.p99 - a.p99).slice(0, 3)
+  // Chat 1's main question: the same numbers for the minutes with 0, 1, 2 or 3+ runs going (the recorder's `runs` at the line's moment).
+  const byRuns = {}
+  for (const key of ['0', '1', '2', '3+']) {
+    const mine = counted.filter(one => runsKey(one.runs) === key)
+    if (mine.length === 0) continue
+    byRuns[key] = { minutes: mine.length, p99: quantiles(mine.map(one => one.p99)), lateMax: quantiles(mine.map(one => one.lateMax)), personAvg: quantiles(mine.map(one => one.person?.avg)), personMax: quantiles(mine.map(one => one.person?.max)), spikes: mine.filter(isSpike).length }
+  }
   return {
     lines: sorted.length,
+    byRuns,
     awakeMinutes: Math.round(awakeMs / MIN),
     fullWorkMinutes: counted.length,
     tooLittle: counted.length < TOO_LITTLE_FULL_MINUTES,
@@ -84,6 +92,9 @@ export function lagPart(lines) {
   }
 }
 
+/** How many runs went at once as a key: '0', '1', '2', '3+', or 'unknown' for a line without the number. */
+const runsKey = runs => (finite(runs) ? (runs >= 3 ? '3+' : String(Math.max(0, runs))) : 'unknown')
+
 /** A run's span: it started at `at` plus its wait and ended its run time later. */
 const spanOf = run => {
   const start = run.atMs + (finite(run.waitedS) ? run.waitedS : 0) * 1000
@@ -100,7 +111,9 @@ export function overlapOf(run, all) {
   // A record that never ran (it gave way, or was stopped before its turn: ranS 0) overlapped nothing. A gate's own reruns alone in its
   // folder follow its full run one after another: the same folder is the gate's own sequence, never an overlap (the seconds are rounded).
   const gate = GATE_FOLDER.test(String(run.cwd ?? ''))
-  const others = all.filter(one => one !== run && !(gate && one.cwd === run.cwd)).map(spanOf).filter(one => one.end > one.start && one.end > mine.start && one.start < mine.end)
+  // The run itself is known by its record (the whole log is read beside the period's rows, so the same record is two objects).
+  const same = one => one.at === run.at && one.label === run.label && one.cwd === run.cwd && one.waitedS === run.waitedS && one.ranS === run.ranS
+  const others = all.filter(one => !same(one) && !(gate && one.cwd === run.cwd)).map(spanOf).filter(one => one.end > one.start && one.end > mine.start && one.start < mine.end)
   if (others.length === 0) return { most: 0, ms: 0 }
   const points = [...new Set([mine.start, mine.end, ...others.flatMap(one => [one.start, one.end])])].filter(t => t >= mine.start && t <= mine.end).sort((a, b) => a - b)
   let most = 0
@@ -122,23 +135,18 @@ export function overlapOf(run, all) {
  * labels and folders with their run times (for the ones that occur in several periods); gave-way records; the gate overlaps (faults).
  * `tooLittle` under TOO_LITTLE_OVERLAPS runs that overlapped another. The last runs can be missing: a run is logged when it ends.
  */
-export function runsPart(runs) {
-  const rows = runs.map(run => ({ ...run, gate: GATE_FOLDER.test(String(run.cwd ?? '')), ...overlapOf(run, runs) }))
+export function runsPart(runs, all = runs, period = null) {
+  // Chat 1 (point 4): a run's overlap is read against every run of the log, so one that started before the period and still went counts.
+  const rows = runs.map(run => ({ ...run, gate: GATE_FOLDER.test(String(run.cwd ?? '')), ...overlapOf(run, all) }))
   const ordinary = rows.filter(one => !one.gate)
   const gates = rows.filter(one => one.gate)
   const overlapping = rows.filter(one => one.most > 0)
-  let total = 0
-  const atOnce = { 1: 0, 2: 0, '3+': 0 }
-  for (const one of rows) {
-    const span = spanOf(one)
-    const own = Math.max(0, span.end - span.start)
-    total += own
-    const others = one.ms
-    atOnce['1'] += own - others
-    if (one.most >= 2) atOnce['3+'] += others
-    else if (one.most === 1) atOnce['2'] += others
-  }
-  const share = key => (total === 0 ? null : Math.round((100 * atOnce[key]) / total))
+  const failed = one => finite(one.exit) && one.exit !== 0
+  // Chat 1 (point 1, the main question): the runs that went beside another against those that went alone: run times and failures.
+  const beside = ordinary.filter(one => one.most > 0)
+  const alone = ordinary.filter(one => one.most === 0)
+  const atOnce = atOnceOf(all, period ?? { from: -Infinity, to: Infinity })
+  const share = key => (atOnce.total === 0 ? null : Math.round((100 * atOnce[key]) / atOnce.total))
   const byKey = keyOf => {
     const groups = new Map()
     for (const one of rows) {
@@ -155,6 +163,10 @@ export function runsPart(runs) {
     gates: gates.length,
     overlapping: overlapping.length,
     tooLittle: overlapping.length < TOO_LITTLE_OVERLAPS,
+    besideRun: quantiles(beside.map(one => one.ranS)),
+    aloneRun: quantiles(alone.map(one => one.ranS)),
+    besideFailed: { failed: beside.filter(failed).length, of: beside.length },
+    aloneFailed: { failed: alone.filter(failed).length, of: alone.length },
     waitOrdinary: quantiles(ordinary.map(one => one.waitedS)),
     runOrdinary: quantiles(ordinary.map(one => one.ranS)),
     waitGate: quantiles(gates.map(one => one.waitedS)),
@@ -171,20 +183,41 @@ export function runsPart(runs) {
 }
 
 /**
+ * Chat 1 (point 4): the time with exactly 1, 2 or 3+ runs going, from ALL runs together (their spans clipped to the period, the timeline cut
+ * at every start and end): `{ 1, 2, '3+', total }` in ms, `total` the time with at least one run. A run that never ran has no span.
+ */
+export function atOnceOf(all, period) {
+  const spans = all.map(spanOf).map(one => ({ start: Math.max(one.start, period.from), end: Math.min(one.end, period.to) })).filter(one => one.end > one.start)
+  const points = [...new Set(spans.flatMap(one => [one.start, one.end]))].sort((a, b) => a - b)
+  const atOnce = { 1: 0, 2: 0, '3+': 0, total: 0 }
+  for (let i = 1; i < points.length; i += 1) {
+    const mid = (points[i - 1] + points[i]) / 2
+    const count = spans.filter(one => one.start <= mid && mid < one.end).length
+    if (count === 0) continue
+    const ms = points[i] - points[i - 1]
+    atOnce[count >= 3 ? '3+' : String(count)] += ms
+    atOnce.total += ms
+  }
+  return atOnce
+}
+
+/**
  * The go-lives of a period (data/landings.jsonl lines by `at`): how many, landed and refused (by kind), and per check the file that failed
- * first in its gate log (`readLog(path)` gives the text, or null: "log missing").
+ * first in its gate log (`readLog(path)` gives the text, or null: "log missing") and how many files failed first (the gate's reruns alone,
+ * one per failing file; else the files its output names).
  */
 export function landingsPart(lines, readLog = () => null) {
   const checks = lines.map(one => {
     // A line without a gate log (refused before the gate: slot-busy, a merge) names no file; a named log that cannot be read is "log missing".
     const text = typeof one.gateLog === 'string' && one.gateLog !== '' ? readLog(one.gateLog) : undefined
     const failed = typeof text === 'string' ? failingFiles(text) : []
+    const reruns = typeof text === 'string' ? (text.match(/^===== rerun alone: /gm) ?? []).length : 0
     // A line of before P3 has no `kind`: it is said so, never guessed from its words.
-    return { at: one.at, branch: one.branch, result: one.result, kind: one.kind ?? (one.result === 'refused' ? 'no kind (old line)' : null), why: one.why ?? null, failedFirst: failed[0] ?? (text === null ? 'log missing' : null) }
+    return { at: one.at, branch: one.branch, result: one.result, kind: one.kind ?? (one.result === 'refused' ? 'no kind (old line)' : null), why: one.why ?? null, failedFirst: failed[0] ?? (text === null ? 'log missing' : null), failedCount: Math.max(reruns, new Set(failed).size) }
   })
   const kinds = {}
   for (const one of checks.filter(one => one.result === 'refused')) kinds[one.kind ?? 'unknown'] = (kinds[one.kind ?? 'unknown'] ?? 0) + 1
-  return { checks: checks.length, landed: checks.filter(one => one.result === 'landed').length, refused: checks.filter(one => one.result === 'refused').length, refusedKinds: kinds, failedFirst: checks.filter(one => one.failedFirst !== null && one.failedFirst !== 'log missing').map(one => ({ at: one.at, branch: one.branch, file: one.failedFirst })), logsMissing: checks.filter(one => one.failedFirst === 'log missing').length }
+  return { checks: checks.length, landed: checks.filter(one => one.result === 'landed').length, refused: checks.filter(one => one.result === 'refused').length, refusedKinds: kinds, failedFirst: checks.filter(one => one.failedFirst !== null && one.failedFirst !== 'log missing').map(one => ({ at: one.at, branch: one.branch, file: one.failedFirst, count: one.failedCount })), logsMissing: checks.filter(one => one.failedFirst === 'log missing').length }
 }
 
 /** What a queue tool's source allows: its DEFAULT_SLOTS, and whether it reads the slots from the board's mode file (test-slots). */
@@ -195,9 +228,16 @@ export function slotsAllowedBy(source) {
   return { default: fixed === null ? null : Number(fixed[1]), modeFile }
 }
 
-/** The worktrees whose queue tool allows more than one slot: `{ dir, default, modeFile }` for each (`readTool(dir)`: the tool's text, or null). */
+/**
+ * The worktrees (of both repositories) whose queue tool allows more than one slot BY ITSELF (a DEFAULT_SLOTS above 1): `{ dir, default,
+ * modeFile }` for each (`readTool(dir)`: the tool's text, or null). A copy with the new tool that only follows the board's mode file is
+ * no fault (without a good mode file it allows 1); `followers` counts them.
+ */
 export function worktreesAllowingMore(dirs, readTool) {
-  return dirs.map(dir => ({ dir, ...slotsAllowedBy(readTool(dir)) })).filter(one => (one.default !== null && one.default > 1) || one.modeFile)
+  const read = dirs.map(dir => ({ dir, ...slotsAllowedBy(readTool(dir)) }))
+  const more = read.filter(one => one.default !== null && one.default > 1)
+  more.followers = read.filter(one => one.modeFile && !(one.default !== null && one.default > 1)).length
+  return more
 }
 
 /** One period's whole measurement from the three texts. */
@@ -205,7 +245,7 @@ export function periodReport(period, { lagText = '', runsText = '', landingsText
   return {
     period,
     lag: lagPart(rowsOf(lagText, period)),
-    runs: runsPart(rowsOf(runsText, period)),
+    runs: runsPart(rowsOf(runsText, period), rowsOf(runsText, { from: -Infinity, to: Infinity }), period),
     landings: landingsPart(rowsOf(landingsText, period), readLog),
   }
 }
@@ -236,13 +276,21 @@ export function reportText(reports, worktrees = []) {
     row('run time share: 1 / 2 / 3+ at once', reports.map(one => `${one.runs.atOnce['1'] ?? '-'}% / ${one.runs.atOnce['2'] ?? '-'}% / ${one.runs.atOnce['3+'] ?? '-'}%`)),
     row('ordinary wait s median / 75% / max', reports.map(one => q(one.runs.waitOrdinary))),
     row('ordinary run s', reports.map(one => q(one.runs.runOrdinary))),
+    row('  run s, beside another', reports.map(one => q(one.runs.besideRun))),
+    row('  run s, alone', reports.map(one => q(one.runs.aloneRun))),
+    row('  failed, beside / alone', reports.map(one => `${one.runs.besideFailed.failed} of ${one.runs.besideFailed.of} / ${one.runs.aloneFailed.failed} of ${one.runs.aloneFailed.of}`)),
     row('gate wait s', reports.map(one => q(one.runs.waitGate))),
     row('gate run s', reports.map(one => q(one.runs.runGate))),
     row('gave way / stopped / old lines', reports.map(one => `${one.runs.gaveWay} / ${one.runs.stopped} / ${one.runs.withoutSlots}`)),
     row('gate overlaps (faults)', reports.map(one => one.runs.gateFaults.length === 0 ? 'none' : one.runs.gateFaults.map(f => `${f.at.slice(11, 16)} ${f.most} run(s) ${Math.round(f.ms / 1000)} s`).join('; '))),
     row('go-live checks (landed / refused)', reports.map(one => `${one.landings.checks} (${one.landings.landed} / ${one.landings.refused}) ${Object.entries(one.landings.refusedKinds).map(([k, v]) => `${k} ${v}`).join(', ')}`)),
-    row('failed first', reports.map(one => one.landings.failedFirst.map(f => `${f.branch}: ${f.file}`).join('; ') || (one.landings.logsMissing > 0 ? `- (${one.landings.logsMissing} log(s) missing)` : '-'))),
+    row('failed first (files)', reports.map(one => one.landings.failedFirst.map(f => `${f.branch}: ${f.file} (${f.count})`).join('; ') || (one.landings.logsMissing > 0 ? `- (${one.landings.logsMissing} log(s) missing)` : '-'))),
   ]
+  const runsKeys = ['0', '1', '2', '3+'].filter(key => reports.some(one => one.lag.byRuns[key] !== undefined))
+  if (runsKeys.length > 0) {
+    lines.push('', 'lag minutes by runs going at once (minutes; p99 median / 75% / max; person avg; person max; spikes):')
+    for (const key of runsKeys) lines.push(row(`  ${key} run(s)`, reports.map(one => { const b = one.lag.byRuns[key]; return b === undefined ? '-' : `${b.minutes} min; ${q(b.p99)}; ${q(b.personAvg)}; ${q(b.personMax)}; ${b.spikes}` })))
+  }
   const shared = sharedKeys(reports)
   if (shared.length > 0) {
     lines.push('', 'run time (s) of labels in every period, median / 75% / max (n):')
@@ -251,7 +299,8 @@ export function reportText(reports, worktrees = []) {
   lines.push('', 'Notes: a run is logged when it ends, so the last runs of a period can be missing. Only Full minutes with work going on count for the lag.',
     'A go-live check must run alone: an overlap is a fault. No verdict here.')
   for (const one of reports) if (one.runs.overlapping === 0) lines.push(`${one.period.words ?? when(one.period.from)}: no run overlapped another, so this period says nothing about ${one.period.slots ?? 'more'} slots.`)
-  lines.push('', worktrees.length === 0 ? 'No worktree\'s queue tool allows more than one slot.' : `Worktrees whose queue tool allows more than one slot: ${worktrees.map(one => `${one.dir} (${one.default === null ? 'mode file' : `default ${one.default}`}${one.modeFile ? ', reads the mode file' : ''})`).join('; ')}`)
+  const followers = finite(worktrees.followers) && worktrees.followers > 0 ? ` ${worktrees.followers} cop${worktrees.followers === 1 ? 'y' : 'ies'} follow the board's mode file (no fault: without a good one they allow 1).` : ''
+  lines.push('', (worktrees.length === 0 ? 'No worktree\'s queue tool allows more than one slot by itself.' : `Worktrees whose queue tool allows more than one slot by itself: ${worktrees.map(one => `${one.dir} (default ${one.default})`).join('; ')}.`) + followers)
   return lines.join('\n')
 }
 

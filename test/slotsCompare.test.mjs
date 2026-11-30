@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { GATE_FOLDER, TOO_LITTLE_FULL_MINUTES, TOO_LITTLE_OVERLAPS, lagPart, landingsPart, overlapOf, parsePeriod, periodReport, quantiles, reportText, rowsOf, runsPart, sharedKeys, slotsAllowedBy, worktreesAllowingMore } from '../src/slotsCompare.mjs'
-import { main } from '../tools/slots-compare.mjs'
+import { GATE_FOLDER, TOO_LITTLE_FULL_MINUTES, TOO_LITTLE_OVERLAPS, atOnceOf, lagPart, landingsPart, overlapOf, parsePeriod, periodReport, quantiles, reportText, rowsOf, runsPart, sharedKeys, slotsAllowedBy, worktreesAllowingMore } from '../src/slotsCompare.mjs'
+import { main, repoDirs } from '../tools/slots-compare.mjs'
 
 const T0 = Date.parse('2026-11-30T08:00:00.000Z')
 const MIN = 60_000
@@ -45,6 +45,11 @@ test('the lag part: only Full minutes with work count; a gap over 3 minutes (the
   assert.deepEqual([part.p99.n, part.p99.median, part.p99.max], [133, 12, 12], 'the Low minute\'s 90 is not in it')
   assert.deepEqual([part.spikes, part.spikesPerHour, part.spikeTops], [1, 0.5, ['MsMpEng.exe']])
   assert.deepEqual(part.runsAtOnce, { 1: 131, 2: 1, '3+': 1 })
+  // Point 1: the same numbers per runs going at once; a minute with no run going (other work) is '0'.
+  assert.deepEqual(Object.keys(part.byRuns), ['1', '2', '3+'])
+  assert.deepEqual([part.byRuns['1'].minutes, part.byRuns['1'].p99.n, part.byRuns['1'].spikes, part.byRuns['2'].minutes, part.byRuns['3+'].personMax.max], [131, 131, 1, 1, 30])
+  const idle = lagPart(rowsOf(jsonl([lagLine(1, { runs: 0, p99: 3 }), lagLine(2, { runs: 1, p99: 9 })]), PERIOD))
+  assert.deepEqual([idle.byRuns['0'].p99.max, idle.byRuns['1'].p99.max], [3, 9])
   assert.deepEqual([part.personAvgRest.n, part.personAvgRest.max], [2, 10], 'the Low and the no-work minute')
   assert.equal(part.worstMinutes[0].p99, 12)
   // Under two hours of Full minutes with work: too little data.
@@ -85,10 +90,25 @@ test('the runs part: overlaps (the most runs at once and for how long), ordinary
   assert.equal(GATE_FOLDER.test('C:\\Users\\x\\AppData\\Local\\Temp\\land-gate-384158d8'), true)
   assert.deepEqual([part.runGate.n, part.runGate.median, part.waitOrdinary.max], [2, 60, 120])
   assert.deepEqual([part.gaveWay, part.stopped, part.withoutSlots], [1, 2, 1])
-  assert.equal(part.atOnce['1'] + part.atOnce['2'] + part.atOnce['3+'], 100)
+  assert.ok(Math.abs(part.atOnce['1'] + part.atOnce['2'] + part.atOnce['3+'] - 100) <= 1)
+  // Point 1 (the main question): run times and failures of the runs that went beside another against those that went alone.
+  assert.deepEqual([part.besideRun.n, part.aloneRun.n], [5, 5])
+  assert.deepEqual([part.besideFailed, part.aloneFailed], [{ failed: 0, of: 5 }, { failed: 0, of: 5 }])
+  const failing = runsPart(rowsOf(jsonl([run(0, { ranS: 600, exit: 1 }), run(1, { ranS: 600, exit: 0 }), run(30, { ranS: 60, exit: 1 })]), PERIOD))
+  assert.deepEqual([failing.besideFailed, failing.aloneFailed, failing.besideRun.median, failing.aloneRun.median], [{ failed: 1, of: 2 }, { failed: 1, of: 1 }, 600, 60])
+  // Point 4: a run that started before the period and still went counts in the period's overlaps; the time share comes from all runs together.
+  const before = [run(-5, { ranS: 900 }), run(2, { ranS: 60 })]
+  const all = rowsOf(jsonl(before), { from: T0 - 60 * MIN, to: T0 + 60 * MIN })
+  const inPeriod = rowsOf(jsonl(before), PERIOD)
+  assert.equal(inPeriod.length, 1, 'the earlier run came before the period')
+  assert.deepEqual(runsPart(inPeriod, all, PERIOD).overlapping, 1, 'the run of 08:02 is overlapped by the one of 07:55-08:10')
+  assert.deepEqual(runsPart(inPeriod, inPeriod, PERIOD).overlapping, 0, 'without the whole log it would be missed')
+  const share = atOnceOf(all, PERIOD)
+  assert.deepEqual([share['1'], share['2'], share.total], [9 * MIN, 1 * MIN, 10 * MIN], 'the earlier run clipped to the period: 10 min, 1 of them beside the other')
   // Three runs at once: their shared time is the 3+ share.
   const three = runsPart(rowsOf(jsonl([run(0, { ranS: 600 }), run(1, { ranS: 600 }), run(2, { ranS: 600 })]), PERIOD))
-  assert.ok(three.atOnce['3+'] > 0 && three.atOnce['3+'] + three.atOnce['2'] + three.atOnce['1'] === 100, JSON.stringify(three.atOnce))
+  assert.ok(three.atOnce['3+'] > 0 && Math.abs(three.atOnce['3+'] + three.atOnce['2'] + three.atOnce['1'] - 100) <= 1, JSON.stringify(three.atOnce))
+  assert.deepEqual([three.atOnce['1'], three.atOnce['2'], three.atOnce['3+']], [17, 17, 67], 'from all runs together: 8 of 12 minutes with three, 2 with two, 2 with one')
   assert.equal(three.overlapping, 3)
   assert.equal(part.lastRunsMayBeMissing, true)
   assert.deepEqual(part.byLabel.find(one => one.key === 'mutant'), { key: 'mutant', n: 1, median: 300, p75: 300, max: 300 })
@@ -107,15 +127,15 @@ test('the go-lives: how many, landed and refused by kind, the file that failed f
     { at: at(40 * MIN), branch: 'b4', result: 'refused', kind: 'pc-fault', why: 'the clock', gateLog: 'C:/logs/4.log' },
     { at: at(50 * MIN), branch: 'b5', result: 'refused', why: 'an old line, before P3' },
   ]
-  const logs = { 'C:/logs/1.log': 'ok 1 - lamps\n', 'C:/logs/2.log': 'not ok 1 - lamps\n  location: \'C:/b/test/lamps.test.mjs:12:3\'\nnot ok 2\n  location: \'C:/b/test/posts.test.mjs:1:1\'\n' }
+  const logs = { 'C:/logs/1.log': 'ok 1 - lamps\n', 'C:/logs/2.log': 'not ok 1 - lamps\n  location: \'C:/b/test/lamps.test.mjs:12:3\'\nnot ok 2\n  location: \'C:/b/test/posts.test.mjs:1:1\'\n===== rerun alone: test/lamps.test.mjs =====\n===== rerun alone: test/posts.test.mjs =====\n===== rerun alone: test/third.test.mjs =====\n' }
   const part = landingsPart(rowsOf(jsonl(lines), PERIOD), path => logs[path] ?? null)
   assert.deepEqual([part.checks, part.landed, part.refused, part.refusedKinds], [5, 1, 4, { 'own-gate': 1, 'slot-busy': 1, 'pc-fault': 1, 'no kind (old line)': 1 }])
-  assert.deepEqual(part.failedFirst, [{ at: at(20 * MIN), branch: 'b2', file: 'C:/b/test/lamps.test.mjs' }])
+  assert.deepEqual(part.failedFirst, [{ at: at(20 * MIN), branch: 'b2', file: 'C:/b/test/lamps.test.mjs', count: 3 }], 'point 3: the reruns alone count the files that failed first (three), the output names two')
   assert.equal(part.logsMissing, 1, 'b4 names a log that is not there')
   assert.deepEqual(landingsPart([]), { checks: 0, landed: 0, refused: 0, refusedKinds: {}, failedFirst: [], logsMissing: 0 })
 })
 
-test('the worktrees whose queue tool allows more than one slot: a DEFAULT_SLOTS above 1, or the mode file\'s slots (test-slots)', () => {
+test('the worktrees whose queue tool allows more than one slot BY ITSELF (a DEFAULT_SLOTS above 1); a copy that only follows the mode file is no fault, counted apart', () => {
   const one = 'export const DEFAULT_SLOTS = 1\nexport function slotsOf(env) { return 1 }'
   const two = 'export const DEFAULT_SLOTS = 2\n'
   const modeFile = 'export const DEFAULT_SLOTS = 1\n// the board\'s mode file (`<lock>.mode.json`) gives the slots: its `slots` (the settings testSlots and testSlotsAway)\nmode = JSON.parse(readFileSync(`${lockPath(env)}.mode.json`))'
@@ -124,7 +144,11 @@ test('the worktrees whose queue tool allows more than one slot: a DEFAULT_SLOTS 
   assert.deepEqual(slotsAllowedBy(modeFile), { default: 1, modeFile: true })
   assert.deepEqual(slotsAllowedBy(null), { default: null, modeFile: false })
   const tools = { 'C:/a': one, 'C:/b': two, 'C:/c': modeFile, 'C:/d': null }
-  assert.deepEqual(worktreesAllowingMore(Object.keys(tools), dir => tools[dir]).map(one => one.dir), ['C:/b', 'C:/c'])
+  const more = worktreesAllowingMore(Object.keys(tools), dir => tools[dir])
+  assert.deepEqual(more.map(one => one.dir), ['C:/b'])
+  assert.equal(more.followers, 1, 'the copy that follows the mode file')
+  // Point 2: the repositories whose copies are listed: this checkout, and the game's from config.json (none, or no config: the board's alone).
+  assert.deepEqual(repoDirs('C:/made-up/none'), ['C:/made-up/none'])
 })
 
 test('the report: the periods side by side, counts beside the numbers, "too little data" where it applies, the notes, no verdict', async () => {
@@ -148,7 +172,14 @@ test('the report: the periods side by side, counts beside the numbers, "too litt
     assert.match(text, /a run is logged when it ends, so the last runs of a period can be missing/)
     assert.match(text, /A go-live check must run alone: an overlap is a fault\. No verdict here\./)
     assert.match(text, /2026-11-30T08:00Z\.\.2026-11-30T20:00Z: no run overlapped another, so this period says nothing about 1 slots\./)
-    assert.match(text, /Worktrees whose queue tool allows more than one slot: C:\/x\/worker-board-slots \(default 2\)/)
+    assert.match(text, /Worktrees whose queue tool allows more than one slot by itself: C:\/x\/worker-board-slots \(default 2\)\./)
+    const withFollowers = Object.assign([{ dir: 'C:/x/worker-board-slots', default: 2, modeFile: false }], { followers: 2 })
+    assert.match(reportText(reports, withFollowers), /2 copies follow the board's mode file \(no fault: without a good one they allow 1\)\./)
+    assert.match(text, /lag minutes by runs going at once/)
+    assert.match(text, /^ {2}1 run\(s\)\s+\| 125 min; 12 \/ 12 \/ 12 \(n 125\); 10 \/ 10 \/ 10 \(n 125\); 30 \/ 30 \/ 30 \(n 125\); 0\s+\| -/m)
+    assert.match(text, /^ {2}2 run\(s\)\s+\| -\s+\| 30 min; 25 \/ 25 \/ 25 \(n 30\)/m)
+    assert.match(text, /run s, beside another/)
+    assert.match(text, /failed, beside \/ alone\s+\| 0 of 0 \/ 0 of 2\s+\| 0 of 12 \/ 0 of 0/)
     assert.doesNotMatch(text, /worse|better|verdict:/i)
     assert.deepEqual(sharedKeys(reports), ['test', 'mutant'])
     assert.match(text, /run time \(s\) of labels in every period/)
@@ -156,7 +187,7 @@ test('the report: the periods side by side, counts beside the numbers, "too litt
     const lines = []
     const code = main(['--period', '2026-11-30T08:00Z..2026-11-30T20:00Z=1', '--period', '2026-12-01T08:00Z..2026-12-01T20:00Z=2', '--lag', join(dir, 'lag.jsonl'), '--runs', join(dir, 'runs.jsonl'), '--landings', join(dir, 'landings.jsonl'), '--no-worktrees'], { here: dir, log: line => lines.push(line) })
     assert.equal(code, 0)
-    assert.match(lines.join('\n'), /No worktree's queue tool allows more than one slot\./)
+    assert.match(lines.join('\n'), /No worktree's queue tool allows more than one slot by itself\./)
     assert.match(lines.join('\n'), /Full minutes with work \(lag lines\)\s+\| 125/)
     assert.equal(main(['--period', 'x'], { here: dir, log: () => {} }), 2, 'one period is no comparison')
     const missing = []
