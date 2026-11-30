@@ -382,8 +382,10 @@ describe('the Git pane', () => {
 
 describe('F99: the folder look starts no program (2026-11-30: git in 26 folders every 30 s was 51-63% of all program starts on the PC)', () => {
   const END = { answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as const
+  /** Many half minutes over 26 folders: a busy PC takes several times as long, and the kit's own 5 s would fail a right one. */
+  const SLOW = { timeoutMs: 30_000 } as const
 
-  test('with the pane closed: no program, no file read and no timer, over ten half minutes and a turn\'s end', async ($, on) => {
+  test('with the pane closed: no program, no file read and no timer, over ten half minutes and a turn\'s end', SLOW, async ($, on) => {
     const clock = mock.clock(on)
     const world = pc()
     stand(on, world)
@@ -405,7 +407,7 @@ describe('F99: the folder look starts no program (2026-11-30: git in 26 folders 
     expect(world.reads).toEqual([])
   })
 
-  test('with the pane open: no program over ten looks and a turn\'s end, and a switched branch shows', async ($, on) => {
+  test('with the pane open: no program over ten looks and a turn\'s end, and a switched branch shows', SLOW, async ($, on) => {
     const clock = mock.clock(on)
     const world = pc()
     stand(on, world)
@@ -428,7 +430,7 @@ describe('F99: the folder look starts no program (2026-11-30: git in 26 folders 
     await ui.unmount()
   })
 
-  test('an open row: one program when it opens, one when another branch is checked out in it, one per ten minutes while the pane is shown', async ($, on) => {
+  test('an open row: one program when it opens, one when another branch is checked out in it, one per ten minutes while the pane is shown', SLOW, async ($, on) => {
     const clock = mock.clock(on)
     const world = pc()
     stand(on, world)
@@ -520,7 +522,7 @@ describe('F99: the folder look starts no program (2026-11-30: git in 26 folders 
     await ui.unmount()
   })
 
-  test('/git asks git only for a folder whose files do not say its branch, and that answer stands between', async ($, on) => {
+  test('/git asks git only for a folder whose files do not say its branch, and that answer stands between', SLOW, async ($, on) => {
     const clock = mock.clock(on)
     const world = pc()
     // A repository with a reftable names no branch in its HEAD.

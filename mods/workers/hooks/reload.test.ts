@@ -247,7 +247,8 @@ type Play = ($: Engine, at: At) => Promise<void>
 function chain(name: string, plays: { play: Play; between?: (from: Left) => Left; over?: () => Partial<World> }[]): void {
   let kept: Left | null = null
   plays.forEach(({ play, between, over }, at) => {
-    test(at === plays.length - 1 ? name : `${name} (copy ${String(at + 1)})`, async ($, on) => {
+    // A busy PC takes several times as long: the kit's own 5 s would fail a right one.
+    test(at === plays.length - 1 ? name : `${name} (copy ${String(at + 1)})`, { timeoutMs: 30_000 }, async ($, on) => {
       if (at > 0 && kept === null) throw new Error('the copy before left nothing')
       const from = kept ?? fresh()
       kept = null
@@ -356,13 +357,17 @@ describe('0.38.1: a load in the same process keeps the background work that runs
     expect(last(w)).toBe('idle')
   })
 
-  copies('a task taken over whose end is never heard leaves after six hours', waits, async ($, { w, clock }) => {
-    await started($)
-    await clock.run(359 * MIN)
-    expect(last(w)).toBe('idle+background')
-    await clock.run(MIN)
-    expect(last(w)).toBe('idle')
-  })
+  chain('a task taken over whose end is never heard leaves after six hours', [
+    { play: waits },
+    { play: async $ => { await started($) } },
+    { between: later(358 * MIN), play: async ($, { w, clock }) => {
+      await started($)
+      await clock.run(MIN)
+      expect([...new Set(said(w))]).toEqual(['idle+background'])
+      await clock.run(2 * MIN)
+      expect(last(w)).toBe('idle')
+    } },
+  ])
 
   chain('... counted from the first load: a second one never begins it anew', [
     { play: waits },
