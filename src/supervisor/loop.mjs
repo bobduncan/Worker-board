@@ -199,31 +199,54 @@ const REPAIRED = ['Fixed', 'Woke', 'Sent', 'Cleaned']
  * its state says `skipped` (the reason), so its silence is never read as "not seen" by an incident's gone clock.
  */
 export function runRules(rules, view, ctx) {
-  const findings = []
-  const failed = []
-  const states = []
-  for (const rule of rules) {
-    const skipped = typeof rule.skips === 'function' ? rule.skips(view) ?? null : null
-    if (skipped !== null) {
-      states.push({ rule, found: [], failed: null, skipped })
-      continue
-    }
-    try {
-      const found = rule.check(view, ctx)
-      findings.push(...found)
-      states.push({ rule, found, failed: null, skipped: null })
-    } catch (error) {
-      const why = error instanceof Error ? error.message : String(error)
-      const one = {
-        rule: rule.id, key: `rule-failed ${rule.id}`, subject: rule.id, text: `rule ${rule.id} failed: ${why}`,
-        evidence: String(error?.stack ?? why).split('\n').slice(0, 2).map(line => line.trim()).join(' '), failed: true,
-      }
-      failed.push(one)
-      states.push({ rule, found: [], failed: one, skipped: null })
-    }
-  }
-  return { findings, failed, states }
+  const run = { findings: [], failed: [], states: [] }
+  for (const rule of rules) runRule(rule, view, ctx, run)
+  return run
 }
+
+/** One rule of `runRules` over the view: its state, findings and failure added to `run`. */
+function runRule(rule, view, ctx, run) {
+  const skipped = typeof rule.skips === 'function' ? rule.skips(view) ?? null : null
+  if (skipped !== null) {
+    run.states.push({ rule, found: [], failed: null, skipped })
+    return
+  }
+  try {
+    const found = rule.check(view, ctx)
+    run.findings.push(...found)
+    run.states.push({ rule, found, failed: null, skipped: null })
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error)
+    const one = {
+      rule: rule.id, key: `rule-failed ${rule.id}`, subject: rule.id, text: `rule ${rule.id} failed: ${why}`,
+      evidence: String(error?.stack ?? why).split('\n').slice(0, 2).map(line => line.trim()).join(' '), failed: true,
+    }
+    run.failed.push(one)
+    run.states.push({ rule, found: [], failed: one, skipped: null })
+  }
+}
+
+/** B1603: the loop's turn between two rules: whatever waits (a call, a timer) runs before the next rule. */
+export const nextTurn = () => new Promise(done => setImmediate(done))
+
+/**
+ * B1603 (X93): `runRules` as the sync run makes it, one rule per turn of the loop: `pause()` before each rule (`nextTurn`), so the
+ * longest hold of the loop is one rule, never the whole list (the rules took ~240 ms in one block on the live store, stretched to
+ * seconds on a full PC), and each rule timed by `mark.sync('<kind> rule <id>', fn)` as a block of sync's (src/rebuildMarks.mjs `job`).
+ * The same rules over the same frozen view in the same order: the same `{ findings, failed, states }` as `runRules`.
+ */
+export async function runRulesApart(rules, view, ctx, { pause = nextTurn, mark = null } = {}) {
+  const run = { findings: [], failed: [], states: [] }
+  for (const rule of rules) {
+    await pause()
+    if (mark === null) runRule(rule, view, ctx, run)
+    else mark.sync(`${rule.kind ?? 'a'} rule ${rule.id}`, () => runRule(rule, view, ctx, run))
+  }
+  return run
+}
+
+/** B1603: a run's marks when the board gives none: each part runs as it is. */
+const UNMARKED = Object.freeze({ sync: (part, fn) => fn(), block: () => {} })
 
 /** The supervisor's own memory as its file keeps it: `{ seen, repairs, trips, runs, browsers }`, anything else left out. */
 export function memoryOf(value) {
@@ -274,6 +297,8 @@ export function withRun(spans, now, status) {
  * its `cleanLeftover` (both left out: no such check); leaked browsers: `processes()` the PC's processes with their threads (cpu.mjs) and `closeBrowser(one)` browsers.mjs `closeLeaked` (both left out: no such check). `run({ asked, subject })` answers `{ at, asked, subject, rows, fine,
  * newAt, findings }` (`subject` the chat "Check now" in its menu named, or null; `newAt` when a repair finding last came
  * that the run before did not have, or null);
+ * B1603: `marks` (src/rebuildMarks.mjs `job('sync')`) times the run's synchronous parts as blocks of sync's (the view, each rule, the
+ * memory JSON), and `pause()` is the turn of the loop before each rule (`nextTurn`); both optional.
  * `shown(now)` is what the page shows: the newest run that was asked or found something (more than what it only lists,
  * Left), for an hour, else null. `rules` are the repair rules it runs over the view and carries out, in their order.
  *
@@ -298,6 +323,9 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
   // Leaked headless browsers: the CPU samples per browser and the ones closed, between runs (browsers.mjs `watchBrowsers`).
   const browsers = browserMemory()
   let status = { at: null, rules: [...rules, ...watch].map(rule => ({ id: rule.id, kind: rule.kind, says: rule.says, state: null, why: null, trips: 0 })) }
+  // B1603: the run's synchronous parts timed as blocks of sync's (src/rebuildMarks.mjs `job('sync')`), and its turn between rules.
+  const mark = ports.marks ?? UNMARKED
+  const pause = ports.pause ?? nextTurn
   async function once(asked, subject) {
     const now = ports.now()
     const state = await ports.state()
@@ -319,11 +347,20 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     // B1302 (X211): the PC's test queue now, and the last time each folder was seen in it (kept in the memory, so a restart keeps it).
     const queue = await lookTestQueue(ports)
     memory.queueSeen = queueSeenAfter(memory.queueSeen, queue, now)
-    const view = buildView({
-      state, items, assets, testQueue: { runs: queue, seen: memory.queueSeen }, outbox: ports.outbox(), keep: ports.keep, refused: ports.refused(), leftovers: await lookLeftovers(ports, items, now), browsers: await lookBrowsers(ports, browsers, now), bases: await lookBases(ports), branches: await lookBranches(ports), live: lookLive(ports),
-      repairs: memory.repairs, mods: typeof ports.mods === 'function' ? await ports.mods() : null, settings: ports.settings ?? {}, now,
-    })
-    const repairs = runRules(rules, view, { seen, observed })
+    // The git and PowerShell looks first (seconds, in the children's thread), then what the rules judge against: chat 1's review, the
+    // outbox read just before the rules, so a word the reconciler sent during the looks is seen as sent and never sent twice.
+    const looks = { leftovers: await lookLeftovers(ports, items, now), browsers: await lookBrowsers(ports, browsers, now), bases: await lookBases(ports), branches: await lookBranches(ports) }
+    const mods = typeof ports.mods === 'function' ? await ports.mods() : null
+    const live = lookLive(ports)
+    const refused = ports.refused()
+    // Review lens 2: a copy of each word, as the outbox stands now: with a turn of the loop between rules, the outbox's own records
+    // (changed in place by say, take and update) would let two rules of one run judge the same word in two states.
+    const outbox = ports.outbox().map(one => (one !== null && typeof one === 'object' ? { ...one } : one))
+    const view = mark.sync('view', () => buildView({
+      state, items, assets, testQueue: { runs: queue, seen: memory.queueSeen }, outbox, keep: ports.keep, refused, ...looks, live,
+      repairs: memory.repairs, mods, settings: ports.settings ?? {}, now,
+    }))
+    const repairs = await runRulesApart(rules, view, { seen, observed }, { pause, mark })
     const findings = repairs.findings
     const seenBefore = JSON.stringify([...seen])
     seen = new Map(observed.map(key => [key, seen.get(key) ?? now]))
@@ -371,7 +408,7 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     let watched = { findings: [], failed: [], states: [] }
     if (watch.length > 0) {
       const looked = []
-      watched = runRules(watch, Object.freeze({ ...view, repairs: Object.freeze([...memory.repairs]) }), { seen: memory.seen, observed: looked })
+      watched = await runRulesApart(watch, Object.freeze({ ...view, repairs: Object.freeze([...memory.repairs]) }), { seen: memory.seen, observed: looked }, { pause, mark })
       memory.seen = new Map(looked.map(key => [key, memory.seen.get(key) ?? now]))
     }
     // Each rule as it stood in this run, and how often it tripped in the last day.
@@ -395,7 +432,8 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     }
     // Chat 1's verifier of F8 (7): the closes tried, as the look pruned them to the browsers still listed.
     memory.browsers = new Map(browsers.closed)
-    if (typeof ports.memory?.save === 'function' && memoryText(memory) !== memoryBefore) await ports.memory.save(JSON.parse(memoryText(memory)))
+    const memoryNow = mark.sync('memory', () => memoryText(memory))
+    if (typeof ports.memory?.save === 'function' && memoryNow !== memoryBefore) await ports.memory.save(JSON.parse(memoryNow))
     // Signals change 6: the rules' runs and the board's off time go with the answer, for the incidents' gone clock (index.mjs).
     const answer = {
       at: now, asked, subject, rows: done.rows, fine: done.fine, newAt, findings: [...repairs.failed, ...watched.failed, ...watched.findings],
