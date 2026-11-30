@@ -1,7 +1,7 @@
 // A go-live is not refused for a test that also fails on main (2026-11-30, the person's rule; src/compareWithMain.mjs): the decision and
 // what is never excused. test/testEvents.test.mjs has the real runs the failed cases come from.
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, posix } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -139,12 +139,17 @@ test('never compared: a change of what runs or judges the tests, of any other fi
   for (const file of real) assert.equal(neverCompared({ file, changed: [], guards: real }), 'it is a guard test')
 })
 
-/** The repository files that `file` loads: its relative imports, exports, imports at run time and URLs, with a fixed path. */
-function loads(file) {
-  const text = readFileSync(join(ROOT, file), 'utf8').split('\n').filter(line => !/^\s*(?:\/\/|\*)/.test(line)).join('\n')
-  const found = text.matchAll(/(?:\bfrom\s+|\bimport\s+|\bimport\(\s*|new URL\(\s*)'(\.\.?\/[^']+)'/g)
-  return [...found].map(one => posix.join(posix.dirname(file), one[1])).filter(one => existsSync(join(ROOT, one)) && /\.m?js$/.test(one))
+/**
+ * The repository paths that the text of `file` names by a fixed relative path: its imports and exports, imports at run time, requires
+ * and URLs. Whole-line comments are left out; a path put together at run time is not seen. PURE.
+ */
+function namedIn(text, file) {
+  const code = text.split('\n').filter(line => !/^\s*(?:\/\/|\/?\*)/.test(line)).join('\n')
+  const found = code.matchAll(/(?:\bfrom\s*|\bimport\s*|\bimport\(\s*|\brequire\(\s*|\bimport\.meta\.resolve\(\s*|\bnew URL\(\s*)(['"`])(\.\.?\/[^'"`]+)\1/g)
+  return [...found].map(one => posix.join(posix.dirname(file), one[2]))
 }
+/** The repository modules that `file` loads (the ones that are there). */
+const loads = file => namedIn(readFileSync(join(ROOT, file), 'utf8'), file).filter(one => /\.m?js$/.test(one) && existsSync(join(ROOT, one)))
 
 // Mutants: a file taken out of the list (each), the list's own file not on it, LAND_GLOBS without it.
 test('the list of what runs or judges the tests is whole: each file is there, every module one of them loads is on it, also through another, and so is the list itself; a change of any of them also runs landScriptFull', () => {
@@ -162,6 +167,24 @@ test('the list of what runs or judges the tests is whole: each file is there, ev
   assert.deepEqual(RUNNER_FILES.filter(file => !LAND_GLOBS.includes(file)), [])
   // No test file is on it: an edited one is handled by itself.
   assert.deepEqual(testFiles(ROOT).filter(file => RUNNER_FILES.includes(file)), [])
+})
+
+// A change that only edits other test files keeps the comparison on, so no test may use another test file: editing that one could
+// break it, and it would still be compared with main. (An import also ran the other file's cases a second time: keeperStart did
+// windowsHide's four, 2026-11-30.) Mutants: each form left out, helpers and fixtures or the folders below not read, the import put back.
+test('no test file, helper or fixture imports or names another test file; what they share stands in a helper with no test file name', () => {
+  const forms = [
+    "import { a } from './o.test.mjs'", "import {\n  a,\n} from './o.test.mjs'", 'import "./o.test.mjs"', "export * from './o.test.mjs'",
+    "await import('./o.test.mjs')", "require('./o.test.mjs')", "import.meta.resolve('./o.test.mjs')", "new URL(`./o.test.mjs`, import.meta.url)",
+  ]
+  for (const form of forms) assert.deepEqual(namedIn(form, 'test/work/x.test.mjs'), ['test/work/o.test.mjs'], form)
+  assert.deepEqual(namedIn("import { a } from '../o.test.mjs'", 'test/work/kit.mjs'), ['test/o.test.mjs'])
+  assert.deepEqual(namedIn("// as in './o.test.mjs'\n * import { a } from './o.test.mjs'\nconst words = './o.test.mjs'", 'test/x.test.mjs'), [], 'words that load nothing')
+  const files = ['test', 'fixtures'].flatMap(dir => readdirSync(join(ROOT, dir), { recursive: true }).map(one => `${dir}/${String(one).replace(/\\/g, '/')}`)).filter(one => /\.[cm]?js$/.test(one))
+  assert.deepEqual(testFiles(ROOT).filter(one => !files.includes(one)), [], 'every test file is read')
+  for (const one of ['test/unhidden.mjs', 'test/landWorld.mjs', 'fixtures/land/server.mjs']) assert.ok(files.includes(one), one)
+  const found = files.flatMap(file => loads(file).filter(one => one !== file && one.endsWith('.test.mjs')).map(one => `${file} uses ${one}`))
+  assert.deepEqual(found, [], `move what they share to a helper (as test/unhidden.mjs):\n${found.join('\n')}`)
 })
 
 test('the words: a go-live says whose fault it is not, with each case once, at most five of them', () => {

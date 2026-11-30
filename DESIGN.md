@@ -9525,7 +9525,9 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   (test/guard-files.json); and nothing in the whole go-live when the change touches what runs or judges the tests (`RUNNER_FILES`,
   src/goliveFiles.mjs) or any file under test/ or fixtures/ that is no test file, as any test may import it or read it by path. When the
   change or the guard list cannot be read, nothing is compared. `RUNNER_FILES` holds what the go-live runs and every module that loads
-  (a test follows the imports), and its files are also in `LAND_GLOBS`. Tests: test/compareWithMain.test.mjs.
+  (a test follows the imports), and its files are also in `LAND_GLOBS`. A change that edits other test files is still compared, so no
+  test file, helper or fixture may import or name another test file: a test fails on it, for each fixed path (one put together at run
+  time is not seen). What two tests share stands in a helper, as test/unhidden.mjs. Tests: test/compareWithMain.test.mjs.
 - **What is gone:** the light check's choice (src/lightCheck.mjs, test/slow-files.json), probation, and the full run with its runner,
   schedule, board pass, reruns and kept turn (src/bigSuite.mjs, src/bigSuitePass.mjs, tools/big-suite.mjs, config
   `bigSuite`). land.ps1 no longer asks for its status. A stall's second line ("failed before the stall: ...", B1575) went too, because
