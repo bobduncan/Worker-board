@@ -37,6 +37,9 @@ export { loopGate, loopOwner } from './loop.mjs'
 export { claimFileOf, claimPorts } from './claimFile.mjs'
 // Leaked headless browsers (2026-11-13): the server's port that closes one (the boundary: server.mjs imports the supervisor here alone).
 export { closeLeaked } from './browsers.mjs'
+// B1638: the sync run's reads as the board wires them off its loop, and the line each run writes (the boundary, as above).
+export { syncPorts } from './syncPorts.mjs'
+export { syncRuns } from './syncRuns.mjs'
 
 /** Part 2: the Workers mod the supervisor's chat needs for a sweep; what a sweep's turn cost, from its transcript. */
 export { SWEEP_MOD, tokensOfTurn }
@@ -132,7 +135,8 @@ const personWords = (incident, isBack) => `Supervisor: ${isBack ? `${incident.id
  * chat); Part 2: `tell(message)` (a board word into the outbox, as every board word goes: `{ ok, started, copied }`,
  * `started` when the main chat was asked to start the chat), `markWord(id, fields)` (signals change 6: a field written on a
  * board word's record, the judge word's `endedAt`), `sweep` (see `sweepOver`; none, or no `tell`: no sweep; its `job`
- * is the Supervisor's job, also for the judge word) and `settings.supervisorSweepMinutes`.
+ * is the Supervisor's job, also for the judge word) and `settings.supervisorSweepMinutes`. B1638: `runs` (syncRuns.mjs) writes a line
+ * per run, from its begin to the end of what follows it (`afterRun`); none without it.
  * Answers `{ start(), run({ asked, subject }), checkNow({ subject }), heard(call), health(), view(now), stop() }`: `start`
  * runs the list every SYNC_EVERY_MS while this process holds the project's loop, and looks every minute whether a sweep
  * is due; `run` runs the list at once and answers today's `{ at, asked, rows, fine }`, or null when another board process
@@ -147,10 +151,12 @@ const personWords = (incident, isBack) => `Supervisor: ${isBack ? `${incident.id
  * work API as the board), and `incidents` is what the store holds of them (incidents.mjs `incidentsOf`).
  */
 export function createSupervisor(ports) {
-  const { owns = async () => true, loops, closing = () => false, settings = {}, timers = globalThis, sweep: sweepPorts = null, tell = null, keep = KEEP, markWord = null, ...runnerPorts } = ports
+  const { owns = async () => true, loops, closing = () => false, settings = {}, timers = globalThis, sweep: sweepPorts = null, tell = null, keep = KEEP, markWord = null, runs = null, ...runnerPorts } = ports
   // Signals change 6 (B915): the job the judge word names is the Supervisor's (roles/supervisor.md), as its sweep word's.
   const supervisorJob = sweepPorts?.job ?? 'roles/supervisor.md'
-  const runner = syncRunner({ ...runnerPorts, settings: settings.supervisor ?? {} }, REPAIR_RULES, WATCH_RULES)
+  // B1601 (X271): the rules read the supervisor's thresholds and the limit of a wait on a chat (`waitOnMinutes`, the person's Late), the same for the loop and the health summary.
+  const rulesSettings = { ...(settings.supervisor ?? {}), ...(Number.isInteger(settings.waitOnMinutes) ? { waitOnMinutes: settings.waitOnMinutes } : {}) }
+  const runner = syncRunner({ ...runnerPorts, settings: rulesSettings }, REPAIR_RULES, WATCH_RULES)
   let timer = null
   let sweepTimer = null
   /** Task 5: the board's view for the health summary (health.mjs), built now: the board, the store, the outbox, the day's repairs. */
@@ -166,7 +172,7 @@ export function createSupervisor(ports) {
     const view = buildView({
       state, items, outbox: runnerPorts.outbox(), repairs: memoryOf(kept).repairs, seen: memoryOf(kept).seen,
       testQueue: { runs: queue, seen: queueSeenAfter(memoryOf(kept).queueSeen, queue, now) },
-      settings: settings.supervisor ?? {}, assets, now,
+      settings: rulesSettings, assets, now,
     })
     return { view, now }
   }
@@ -199,8 +205,8 @@ export function createSupervisor(ports) {
     : sweepOver(sweepPorts, { ports: runnerPorts, every: sweepEvery(settings), tell, keep, settings, facts: oddNow, judging: judgingNow })
   // Task 3: the incidents as the store holds them, read after each run (and once at the start).
   let incidents = []
-  const readIncidents = async () => {
-    const items = await runnerPorts.items()
+  const readIncidents = async (read = {}) => {
+    const items = await runnerPorts.items(read)
     incidents = incidentsOf(items, runnerPorts.now())
     return items
   }
@@ -213,10 +219,11 @@ export function createSupervisor(ports) {
    */
   const afterRun = async answer => {
     if (answer === null || answer === undefined) return answer
+    const read = { mark: runnerPorts.marks }
     await loops.run('incidents', async () => {
       // Change 4's follow-up (2026-11-02): a rule whose key form changed re-keys or supersedes its standing incidents
       // first (rekey.mjs), so the new form never files the same case twice (X119-X122 → X124-X127).
-      const items = runnerPorts.keptItems?.() ?? await runnerPorts.items()
+      const items = runnerPorts.keptItems?.() ?? await runnerPorts.items(read)
       const plan = rekeyPlan({ items, outbox: runnerPorts.outbox(), wakes: (runnerPorts.keptState?.() ?? null)?.wakes ?? null })
       if (plan.moves.length + plan.closes.length > 0) await runnerPorts.apply({ action: 'incidents-rekey', ...plan })
       // Signals change 6's migration (B915, Addendum 9): an incident still "with the advisor" moves to "with the supervisor",
@@ -247,14 +254,17 @@ export function createSupervisor(ports) {
    */
   let telling = Promise.resolve()
   // The review of 2026-11-02 (6): after a run of the rules (`answer`), the gone pass reads the store once with tellOwed, in the
-  // same turn of the chain (one whole read every 3 minutes, as before change 6; a second only when something went), never
-  // the board's kept copy, which may not hold the Last seen just written.
+  // same turn of the chain (one read every 3 minutes, as before change 6; a second only when something went), never the
+  // board's `keptItems` (`last()`), which may not hold the Last seen just written. B1603: `items()` is the board's store keeper,
+  // read anew after every write's reset, and a read that began before a reset is never kept (work/read.mjs `storeKeeper`).
   const tellOwedNow = (answer = null) => {
+    // B1638: after a run, its reads are the sync job's and timed as its parts; after a sweep's turn they are not.
+    const read = answer === null ? {} : { mark: runnerPorts.marks }
     const run = telling.then(async () => {
-      const items = await readIncidents()
-      if (answer === null) return tellOwed(items)
+      const items = await readIncidents(read)
+      if (answer === null) return tellOwed(items, read)
       const gone = await goneNow(answer, items)
-      return [...gone.failed, ...await tellOwed(gone.changed ? await readIncidents() : items)]
+      return [...gone.failed, ...await tellOwed(gone.changed ? await readIncidents(read) : items, read)]
     })
     telling = run.catch(() => {})
     return run
@@ -272,7 +282,7 @@ export function createSupervisor(ports) {
    * at most JUDGE_SET_WAIT_MS: then the word says the effort was not set. Without a Supervisor on the board the incident
    * stays open, its line told. Answers what could not be done, one line each.
    */
-  const tellOwed = async items => {
+  const tellOwed = async (items, read) => {
     const failed = []
     const owed = linesOwed(items, incidents)
     const lined = new Set()
@@ -296,7 +306,7 @@ export function createSupervisor(ports) {
         else failed.push(`${incident.id} with the supervisor: ${handed?.why ?? 'no answer'}`)
       }
     }
-    if (moved) await readIncidents()
+    if (moved) await readIncidents(read)
     // B1174 (X43): after a judge word its chat did not take in 30 min, the next goes only once that chat took a word since (it runs
     // again), listing all that wait then: never one each 30 min to a chat that does not run.
     if (judgeInFlight(outbox, supervisor, now, keep) || judgeHeldBack(outbox, supervisor, now, keep) || (sweeper !== null && sweeper.view().last?.ended === null)) return failed
@@ -366,11 +376,26 @@ export function createSupervisor(ports) {
     const word = name === null ? null : judgeWordOf(runnerPorts.outbox(), name)
     return word !== null && !Number.isFinite(word.endedAt) && arrivedAt(word, runnerPorts.now(), keep) !== null && judgeInFlight(runnerPorts.outbox(), name, runnerPorts.now(), keep)
   }
+  /** One run of the list and what follows it, with its line (B1638); `failed` (asked by the page): a run that failed is told there, and is null. */
+  const runOnce = async (options = {}, failed = null) => {
+    let end = null
+    const begun = () => { end = runs?.begin() ?? null }
+    try {
+      const run = runner.run({ ...options, begun })
+      return await afterRun(await (failed === null ? run : run.catch(failed)))
+    } finally {
+      end?.()
+    }
+  }
+  const syncFailed = error => {
+    loops.failed('sync', error)
+    return null
+  }
   return {
     start() {
       if (timer !== null) return
-      void loops.run('incidents', readIncidents)
-      timer = timers.setInterval(() => (closing() ? null : loops.run('sync', async () => (await owns() ? afterRun(await runner.run()) : null))), SYNC_EVERY_MS)
+      void loops.run('incidents', () => readIncidents())
+      timer = timers.setInterval(() => (closing() ? null : loops.run('sync', async () => (await owns() ? runOnce() : null))), SYNC_EVERY_MS)
       // Part 2: whether a sweep is due, every minute, where the board's loops run.
       if (sweeper !== null) {
         sweepTimer = timers.setInterval(() => (closing() ? null : loops.run('sweep', async () => {
@@ -383,7 +408,7 @@ export function createSupervisor(ports) {
     async run({ asked = false, subject = null } = {}) {
       const mine = await owns().catch(error => { loops.failed('sync', error); return false })
       if (!mine) return null
-      return afterRun(await runner.run({ asked, subject }).catch(error => { loops.failed('sync', error); return null }))
+      return runOnce({ asked, subject }, syncFailed)
     },
     /**
      * Part 2, "Check now" (Review Focus 4): the rules at once (`run`, asked), and a sweep at once, or the plain reason none
@@ -392,7 +417,7 @@ export function createSupervisor(ports) {
     async checkNow({ subject = null } = {}) {
       const mine = await owns().catch(error => { loops.failed('sync', error); return false })
       if (!mine) return { run: null, sweep: { started: false, why: 'another board process of this project runs its checks: use its page', note: null } }
-      const run = await afterRun(await runner.run({ asked: true, subject }).catch(error => { loops.failed('sync', error); return null }))
+      const run = await runOnce({ asked: true, subject }, syncFailed)
       if (sweeper === null) return { run, sweep: { started: false, why: 'this board runs no sweeps', note: null } }
       const sweep = await loops.run('sweep', () => sweeper.now({ subject, at: runnerPorts.now() }))
       return { run, sweep: sweep ?? { started: false, why: 'the sweep could not be started: the board\'s loop "sweep" says why', note: null } }

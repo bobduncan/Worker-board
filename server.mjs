@@ -25,7 +25,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { appendFile, copyFile, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { constants as osConstants, cpus as osCpus, homedir, setPriority, tmpdir } from 'node:os'
+import { constants as osConstants, cpus as osCpus, homedir, setPriority } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -35,16 +35,18 @@ import { answerReport, answerWhoami, appOfShown, bridgeNote, checkTake, checkTyp
 import { cardFiledUnder } from './src/chatCards.mjs'
 import { hasMoved } from './src/chatReport.mjs'
 import { landedLines, runningLanding } from './src/landing.mjs'
+import { unknownFields } from './src/work/actions.mjs'
 import { landedWaitOf } from './src/work/landedWait.mjs'
 import { chatLogKeeper, isReadOut, leftSubjects } from './src/chatLogs.mjs'
 import { backgroundOf } from './src/chatReport.mjs'
 import { findCodex, makePicture } from './src/codex.mjs'
-import { checkSetting, panelSettings, rebuildsApproved, settingChanged } from './src/boardSettings.mjs'
+import { checkSetting, panelSettings, rebuildsApproved, settingChanged, TEST_SLOTS_ELSEWHERE, testSlotsOf } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
-import { askCardOf } from './src/work/lists.mjs'
+import { askCardOf, notesToMain } from './src/work/lists.mjs'
+import { plainName } from './src/work/names.mjs'
 import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
-import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild } from './src/lag.mjs'
+import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
 import { keepers, leftoverFile } from './src/away.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
@@ -53,8 +55,6 @@ import { fixHomeFile, homeFilesNow } from './src/homeFiles.mjs'
 import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, keepAwakeDirOf, localFile, picturesOf, resolveStored, retroFolderOf, retroSkillOf, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
 import { REFERENCE_BYTES, ideasFolder, referencesFolder, checkDesign, designActivity, designState, picturesActivity, inTurn, parseDesignSettings, promptFor } from './src/design.mjs'
 import { bugsState, fileBug, waitingFolder } from './src/bugs.mjs'
-import { stateFiles as bigSuiteFiles } from './src/bigSuite.mjs'
-import { BIG_SUITE_LOOK_MS, BIG_SUITE_STALE_MS, bigSuitePass } from './src/bigSuitePass.mjs'
 import { ideasFile, ideasOver, placeReferences } from './src/ideas.mjs'
 import { boardView, exitAt, keptStart, lastStopOf, stopWhy, writeStop } from './src/boardSelf.mjs'
 import { START_ANEW, keep, startEnv } from './src/keeper.mjs'
@@ -66,15 +66,17 @@ import { dayOf, doneSteps, isDay, lastDays, recapText, stepsOfDay } from './src/
 import { makeProject } from './src/newProject.mjs'
 import { readHead } from './src/files.mjs'
 import { chatsByRole, oldModNeed } from './src/oldMods.mjs'
-import { cached, gitRunner, readBranches, readFolders } from './src/folders.mjs'
-import { checkGame, createGames, gameLauncher, pathKey } from './src/games.mjs'
+import { cached, gitRunner, readBranches } from './src/folders.mjs'
+import { checkGame, createGames, folderPlace, gameLauncher } from './src/games.mjs'
 import { gapsNow, keptSinceJump, readAfterSleep } from './src/afterSleep.mjs'
 import { parseHistory } from './src/history.mjs'
 import { hearingLog, sentAtOf } from './src/hearing.mjs'
 import { callTracer, pcTop, slowCause } from './src/callTrace.mjs'
 import { stallLog, watchLoop } from './src/stalls.mjs'
+import { rebuildMarks } from './src/rebuildMarks.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
 import { KEPT_STATE_MS, keptStateWhy } from './src/keptState.mjs'
+import { keptDecideWhy, keptFacts, pausedTold } from './src/work/keptDecide.mjs'
 import { readReports, reportsSaver } from './src/reportsKept.mjs'
 import { seenFromState } from './src/finished.mjs'
 import { areaOf, freshScan, keptTasks, listText, readOn, withStepSizes } from './src/taskTimes.mjs'
@@ -100,8 +102,7 @@ import { goalsToFree, rethinkHolds } from './src/work/rethink.mjs'
 import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
-import { productPlanFile, readMove, readSources } from './src/sources.mjs'
-import { partnerPageAt } from './src/planWrite.mjs'
+import { productPlanFile, readMove } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
@@ -114,25 +115,29 @@ import { assetReader, listAssets } from './src/assets.mjs'
 import { assetQueue, providerAskTitle } from './src/assetQueue.mjs'
 import { titleProblem } from './src/work/askWords.mjs'
 import { recapRoundDue } from './src/recapCard.mjs'
-import { buildState, fullStepOf, lightState } from './src/state.mjs'
+import { fullStepOf, lightState } from './src/state.mjs'
 import { holdBuild, stateThread } from './src/stateThread.mjs'
+import { buildFrom } from './src/stateBuild.mjs'
 import { minuteKeeper, stabilityKeeper } from './src/stability.mjs'
 import { handedWithStatuses } from './src/chatStatus.mjs'
 import { withRefineQueue } from './src/work/advisorWork.mjs'
-import { isReadAction, keepPersonAction, workApi } from './src/work/api.mjs'
+import { WAKES_AFTER, isReadAction, keepPersonAction, workApi } from './src/work/api.mjs'
 import { effortOf, setsRefusedOf } from './src/work/effort.mjs'
-import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, isHolding, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
+import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, checkpointOf, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
 import { OWNER_JOB, OWNER_ROLE, ownerFirst, ownerStartWords, talkPartnerOf } from './src/talkPartner.mjs'
-import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, mootWhy, maySend, nextSpawn, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
+import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
 import { HANDS_GONE_MS, OPEN_CHECK_MS, OPEN_FIRST_MS, chatToOpen, handsGone, isFolder, isProgram, newestSender, openChat } from './src/opener.mjs'
 import { BOARD_KEY, WAKE_JOB, WORDS_LINE, claim as claimWake, emptyWakes, handMayTakeOver, inFirstTurn, isWakeOnItsWay, launchPlan, takeLine, wakeCarriedTake, failedToSend as wakeFailedToSend, givenBack as wakeGivenBack, handTried, carrierWords, carryAfterSilent, carryPlan, heard as wakeHeard, heardClaim as wakeHeardClaim, newSpell, nextPath as wakeNextPath, nobodyRunsSpell, pass as wakeVerdicts, pathsOf as wakePathsOf, reopenLanesOf, noteRun as wakeNoteRun, personAgain, readWakes, reopenSpells as wakeReopen, rowOf as wakeRow, sent as wakeSent, spellOf, triedWords, turnEnded as wakeTurnEnded, wakeJobId, wakeNeeds, wakesSaver } from './src/wake.mjs'
 import { wakeIdsOf } from './src/ownChat.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
-import { landingRestarts, lockHolder, STALE_LOCK_MS } from './src/landing.mjs'
-import { basesNow, faultsNow, patientReportCheck } from './src/work/check.mjs'
+import { goLiveNow, landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
+import { startDailySteps } from './src/goliveDailySteps.mjs'
+import { gitCall, goliveRunner, LINE_EVERY_MS, lineApply, lineReads, modeLevel } from './src/goliveRunner.mjs'
+import { lineFileOf } from './src/work/goliveLine.mjs'
+import { patientReportCheck } from './src/work/check.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
 import { listedWhere, parseList, readAccountFolders } from './src/appChats.mjs'
@@ -144,13 +149,13 @@ import { stillTruePass } from './src/stillTrue.mjs'
 import { HANDOVER_COMMAND, envelopesOf, onSequence, outcomeOf, stagesOf } from './src/work/handover.mjs'
 import { addStages, closeClearOnly, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
 import { coalesce } from './src/work/again.mjs'
-import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, createSupervisor, incidentCards, loopGate, loopOwner, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
-import { FILES as WORKTREE_FILES, cleanLeftover, findLeftovers, stepLeftovers } from './src/work/worktrees.mjs'
+import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, createSupervisor, incidentCards, loopGate, loopOwner, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
+import { FILES as WORKTREE_FILES, cleanLeftover, stepLeftovers } from './src/work/worktrees.mjs'
 import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
 import { itemsOf, storeKeeper } from './src/work/read.mjs'
 import { requestKeeper } from './src/work/requests.mjs'
-import { readAutopilotClearedFile, readObsoleteFile, readStore } from './src/work/store.mjs'
+import { readAutopilotClearedFile, readItemFile, readObsoleteFile, readStore } from './src/work/store.mjs'
 import { obsoleteView, openItemsOf } from './src/work/obsolete.mjs'
 import { evidenceLanes, obsoleteEvidence } from './src/work/obsoleteEvidence.mjs'
 import { giveBackHeld, stoppedChats, takeFor } from './src/work/outboxSweep.mjs'
@@ -189,6 +194,8 @@ const STATE_MS = Number(process.env.WORKER_BOARD_STATE_MS) > 0 ? Number(process.
  * rebuild (with WORKER_BOARD_STATE_MS long, only a reset does). '' (none) on a real board.
  */
 const READ_LOG = process.env.WORKER_BOARD_READ_LOG ?? ''
+/** B1579: the tests' log of what each build hands the state thread (one JSON line per build); '' (none) on a real board. */
+const SENT_LOG = process.env.WORKER_BOARD_SENT_LOG ?? ''
 /** Light state: what `GET /api/step?id=` takes, a step's key: its id (B12), or "<activity>:<place>" for an old line without one. */
 const STEP_KEY = /^(?:[A-Za-z][A-Za-z0-9-]{0,40}|\d{1,4}:\d{1,5})$/
 /**
@@ -357,6 +364,7 @@ export const POST_ROUTES = Object.freeze({
 /**
  * The server, not yet listening. Handed in, so the tests need no real files:
  *   `getState()`       the `/api/state` object
+ *   `stateSent(ms)`    B1579: how long the state's JSON took (the rebuild marks)
  *   `step(key)`        light state: one step's full row of the backlog by its key (B12), as the state had it before it
  *                      went light; null for a key the board does not hold
  *   `say(body)`        checks and keeps what the page sent: `{ ok: true, message }` or `{ ok: false, status, why }`
@@ -380,7 +388,7 @@ export const POST_ROUTES = Object.freeze({
  *   `heardActive(h)`   signals change 5: the X-Board-Active header of the page's poll of /api/state (null when none)
  */
 export function createBoard({
-  token, getState, say, picture = async () => null, demo = async () => null, gameFile = async () => null, publicDir = join(HERE, 'public'),
+  token, getState, stateSent = () => {}, say, picture = async () => null, demo = async () => null, gameFile = async () => null, publicDir = join(HERE, 'public'),
   game = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   bridgeKey = null, take = async () => ({ ok: false, status: 404, why: 'Not here.' }), typed = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   report = async () => ({ ok: false, status: 404, why: 'Not here.' }),
@@ -457,7 +465,8 @@ export function createBoard({
       }
       // B1139: the work call's trace begins when the board's handler takes it, and ends when its answer is out (or cut off).
       const trace = pathname === '/api/bridge/work' ? traceCall(typeof req.headers['x-work-request'] === 'string' ? req.headers['x-work-request'] : null) : null
-      if (trace !== null) res.once('close', () => trace.end())
+      // B1631: closed before its answer was out (the mod gave up): the line says so, and names the part it was in.
+      if (trace !== null) res.once('close', () => trace.end({ isCut: !res.writableFinished }))
       // B404: a board that restarts takes no more work; the chat is told to try again in a moment.
       if (isClosing()) {
         req.resume()
@@ -646,7 +655,12 @@ export function createBoard({
       if (!mayUse) return refuse(res, 403, 'Only the board\'s own page may read.')
       // Signals change 5: the poll says whether the person is busy on the page; the self-updater waits for that.
       heardActive(req.headers['x-board-active'] ?? null)
-      return json(res, await getState())
+      // B1579: the state's JSON is made here, on the loop, in one block: timed for the rebuild marks.
+      const value = await getState()
+      const at = performance.now()
+      const text = JSON.stringify(value)
+      stateSent(performance.now() - at)
+      return send(res, 200, 'application/json; charset=utf-8', text)
     }
     // Light state (2026-10-31): a finished step comes light in the state; its window reads its full row here.
     if (pathname === '/api/step') {
@@ -904,7 +918,11 @@ async function main(args) {
   // in the project's .claude folder (none for the demo).
   // B934 (X93): the board's stall log (src/stalls.mjs): every delay of the event loop over 2 s, and every work call answered
   // after 2 s, with the requests and the board's own jobs that ran then, in data/stalls.json; the rule board-slow cites it.
-  const stalls = stallLog({ now: clock, file: isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'stalls.json') })
+  // B1579 (X93): each state rebuild's parts on the loop (src/rebuildMarks.mjs; B1603: and the Supervisor's sync's), so a loop stall
+  // reads which part held it; with WORKER_BOARD_PARTS_LOG each rebuild is a line of that file too (the measure). B1638: the stall log
+  // saves each loop stall with its holder by these marks, so it stays after 10 minutes and a restart.
+  const marks = rebuildMarks({ now: clock, logFile: process.env.WORKER_BOARD_PARTS_LOG || null })
+  const stalls = stallLog({ now: clock, blocks: marks.blocks, file: isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'stalls.json') })
   const trackJob = (words, fn) => stalls.track('job', words, fn)
   // board-fast-answer (B1030 way A, 2026-11-11): every work call's time by day and action (src/workCalls.mjs), with the whole state
   // rebuilds that started during it (`rebuilds`, counted below where the state is rebuilt): the proof that a call no longer waits for one.
@@ -938,7 +956,7 @@ async function main(args) {
   const tracer = traceFile === null ? null : callTracer({
     onSlow: () => void pcBusy.look(),
     now: clock, statProbe: () => stat(join(HERE, 'data')), cpus: osCpus, boardCpu: () => process.cpuUsage(),
-    jobsDuring: (from, to) => stalls.jobsDuring(from, to),
+    jobsDuring: (from, to) => stalls.jobsDuring(from, to), rebuildsNow: () => rebuilds,
     append: text => appendFile(traceFile, text), read: () => readFile(traceFile, 'utf8'), rewrite: text => writeUnflushed(traceFile, text),
   })
   if (!isDemo && historyFrom === undefined) {
@@ -1068,24 +1086,36 @@ async function main(args) {
     }),
     now: clock,
   })
-  let folders = async () => null
-  let branches = async () => null
   // B110: the repositories whose branches say whether a step's work is merged: the game's, and the board's own.
   // B132: the game's repository only when the settings name one; `git -C ""` would read the board's own folder.
   const hasGame = config.gameRepo !== ''
-  const branchesNow = () => readBranches(hasGame ? [config.gameRepo, HERE] : [HERE], gitRunner())
+  const branchRepos = () => (hasGame ? [config.gameRepo, HERE] : [HERE])
+  const branchesNow = () => readBranches(branchRepos(), gitRunner())
   // B304: the repositories the board knows, each with the branch work is merged into: the game's, and the board's own.
   const knownRepos = () => [...(hasGame ? [{ dir: config.gameRepo, base: config.baseBranch }] : []), { dir: HERE, base: 'main' }]
+  /**
+   * Chat 1's last check of the combo (2026-11-30): the ONE git lookup of a commit's remote branches, for `isPushed` and `pushedAheadOf`
+   * alike, so the branch match cannot drift apart: the first repository the board knows that answers, `{ repo, onBranch(name) }`
+   * (`onBranch`: whether a remote branch of that name, origin/<name>, holds the commit; `onBranch(null)`: any remote branch), or null
+   * when no repository knows the commit.
+   */
+  const remoteBranchesOf = async commit => {
+    for (const repo of knownRepos()) {
+      const out = await gitRunner()(['-C', repo.dir, 'branch', '-r', '--contains', commit])
+      if (out === null) continue
+      const lines = out.split(/\r?\n/).map(line => line.trim().replace(/^\*\s*/, '')).filter(Boolean)
+      // F74 (chat 1's nit): with a branch named, the commit must be on THAT branch of a remote (origin/<branch>), not on any remote branch.
+      return { repo, onBranch: name => (typeof name === 'string' && name !== '' ? lines.some(line => line.endsWith(`/${name}`)) : lines.length > 0) }
+    }
+    return null
+  }
   /**
    * Signals change 3: whether a commit is on a remote branch of a repository the board knows (true, false), or null when
    * no repository knows it: the continuation line to a given-back step's next worker names a local-only commit.
    */
-  const isPushed = async ({ commit }) => {
-    for (const repo of knownRepos()) {
-      const out = await gitRunner()(['-C', repo.dir, 'branch', '-r', '--contains', commit])
-      if (out !== null) return out.trim() !== ''
-    }
-    return null
+  const isPushed = async ({ commit, branch = null }) => {
+    const found = await remoteBranchesOf(commit)
+    return found === null ? null : found.onBranch(branch)
   }
   /** Signals change 3: whether a chat's process runs, by the board's last state (true, false, or null: not a lane, not known). */
   const runsNow = name => {
@@ -1144,8 +1174,13 @@ async function main(args) {
   }
   const work = storeWork === null ? async () => undefined : async () => withAway(await storeWork(), await accountNow())
   // The keeper's own calls stay (a write resets the kept read; the health summary reads the last one without waiting).
+  // B1579: how often the store read was reset: the state thread keeps a read of its own and reads anew once this grew.
+  let storeGen = 0
   if (storeWork !== null) {
-    work.reset = () => storeWork.reset()
+    work.reset = () => {
+      storeGen += 1
+      storeWork.reset()
+    }
     work.last = () => withAway(storeWork.last(), account?.now() ?? null)
   }
   // B297: the work store's API (work/api.mjs): the page's actions as the person, the work tool's as its chat. Each
@@ -1169,6 +1204,19 @@ async function main(args) {
   // T5.2 A1: the generated view is a runtime file (`backlogViewOf`: `<data>/local/backlog.md` once the data moves), never written into the game checkout.
   const viewFile = workDir === null ? null : !isShowOnly ? backlogViewOf(config) : isOwnWork(config) ? join(workDir, 'backlog.md') : null
   const workWriters = viewFile === null ? null : { dir: workDir, viewFile }
+  // P3, the go-live line (src/goliveRunner.mjs): run by the board that writes the CPU mode file (the person's board) alone.
+  const lineRuns = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) && workDir !== null
+  /** P3: the board's git for `line`: the branch's head on origin (null when origin has none) and the worktrees that have it checked out. */
+  const lineGitOf = async ({ branch }) => {
+    if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return { remoteHead: null, worktrees: [] }
+    const remote = await gitCall(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: HERE })
+    if (remote.code !== 0) return { error: `git ls-remote: ${remote.err || remote.code}` }
+    const listed = await gitCall(['worktree', 'list', '--porcelain'], { cwd: HERE })
+    if (listed.code !== 0) return { error: `git worktree list: ${listed.err || listed.code}` }
+    const worktrees = listed.out.split(/\r?\n\r?\n/).filter(block => block.split(/\r?\n/).includes(`branch refs/heads/${branch}`))
+      .map(block => block.split(/\r?\n/).find(one => one.startsWith('worktree '))?.slice('worktree '.length)).filter(Boolean)
+    return { remoteHead: remote.out.split(/\s+/)[0] || null, worktrees }
+  }
   /**
    * Focus 2 (spec 2026-10-18, sections 3 and 6): a move of the Focus page, or a draft of the partner's (the page's route,
    * or the work tool's definition-draft and how-draft through the work API), written into the
@@ -1962,6 +2010,8 @@ async function main(args) {
         return done
       },
       dir: workDir, now: clock(), prefix: state.chatPrefix ?? '', roleOf: chat => roles.get(chat) ?? null,
+      // F74: the put-down's checks (api.mjs `putDownWaiting`): the branch a landing runs for now, and whether a commit is on the remote.
+      landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }),
       // One question per task (2026-10-31): the step a chat's card names at that moment (the lane's task), for an ask that names none.
       cardStepOf: chat => [...lanes, ...(state.advisor ? [state.advisor] : []), ...(state.advisorHelper ? [state.advisorHelper] : [])].find(lane => lane.name === chat)?.task?.stepId ?? null,
       routingPolicy: config.routing,
@@ -2005,6 +2055,9 @@ async function main(args) {
       hasPartner: (state.advisor ?? null) !== null,
       // Worktree clean-up (2026-10-24): a result check is filed only once its own check-<id> worktrees are gone.
       checkWorktrees: id => stepLeftovers({ id, which: 'check', repos: knownRepos(), project: chatHomeOf(config), run: gitRunner(), fs: WORKTREE_FILES }),
+      // P3, the go-live line: only the board that runs it (the mode writer) takes a step in; the board's git says whether the branch
+      // is on origin at the named head and whether a worktree of it is left.
+      ...(lineRuns ? { lineFile: lineFileOf(join(HERE, 'data')), lineGit: lineGitOf } : {}),
       // Partner answers (2026-10-19): the focus goal, whose daily note lists the partner's answers of the day.
       focusGoal: state.focus?.id ?? null,
       // Autopilot (2026-10-31): whether it is on; an ask a chat files is routed at once (src/work/autopilot.mjs). A recap wait
@@ -2095,14 +2148,39 @@ async function main(args) {
   const keepStability = isDemo || isShowOnly || workDir === null ? null : stabilityKeeper({ dir: join(HERE, 'data'), clock })
   const workReads = new Set(['next', 'list', 'pause-state', 'route-state', 'health'])
   /** One action on the store; after a change the board reads it anew, and after a report (or a recheck) it runs its own check. */
-  const workAction = async (body, as, trace = null) => {
+  /**
+   * F74: the commit a `step` or `block` call may put a step down on (the body's, else the step's checkpoint), and whether git finds it
+   * on a remote branch. A store or git that fails is no silent null (B467): the loop 'put-down-push' records it, and the API counts
+   * no answer as not pushed.
+   */
+  const pushedAheadOf = async body => {
+    if (workDir === null || !['step', 'block'].includes(body?.action) || typeof body?.id !== 'string') return null
+    if (body.action === 'block' && !/^b\d+$/i.test(String(body.on ?? ''))) return null
+    const item = (await readStore(workDir)).items.get(body.id) ?? null
+    const commit = /^[0-9a-f]{4,40}$/i.test(String(body.commit ?? '')) ? String(body.commit) : checkpointOf(item)?.commit ?? null
+    if (item === null || commit === null || !/^[0-9a-f]{4,40}$/i.test(commit)) return null
+    const branch = item.head.get('Branch') ?? null
+    const named = typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null
+    // Chat 1's re-check of the combo (2026-11-30): one git lookup (`remoteBranchesOf`) answers both: on the step's branch of a remote
+    // (`pushed`), and on the repository's base already (`onMain`: the branch landed and was removed, or a branch not pushed yet whose
+    // start is the base's). No repository knows the commit: not pushed, not on main.
+    const found = await remoteBranchesOf(commit)
+    if (found === null) return { commit, pushed: false, onMain: false }
+    return { commit, pushed: found.onBranch(named), onMain: found.onBranch(found.repo.base) }
+  }
+  const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
     if (workWriters === null && !workReads.has(body?.action)) return { ok: false, status: 409, why: `This board only shows. Change the work on the board that delivers: http://${HOST}:${recordingPort}/` }
     // Focus 4: a board that only shows reads the main chat's notes without marking them read.
-    const ctx = await workCtx({ kept: body?.action === 'health', chat: as === undefined && typeof body?.chat === 'string' ? body.chat : null, action: body?.action ?? null, of: typeof body?.of === 'string' ? body.of : null, forYou: (Array.isArray(body?.forYou) && body.forYou.length > 0) || (typeof body?.forYouText === 'string' && body.forYouText !== ''), trace })
+    // B1598: `kept`, the hand-over's own moves of a decision made from the kept state (decideFor): their answer reads the store (the
+    // give's guard, its holds), the chats' roles and the standards, as that decision did; never a whole read of their own.
+    const ctx = await workCtx({ kept: kept || body?.action === 'health', chat: as === undefined && typeof body?.chat === 'string' ? body.chat : null, action: body?.action ?? null, of: typeof body?.of === 'string' ? body.of : null, forYou: (Array.isArray(body?.forYou) && body.forYou.length > 0) || (typeof body?.forYouText === 'string' && body.forYouText !== ''), trace })
     // B1139: the call's context is there (a kept state, or the rebuild it waited for).
     trace?.mark('ctx')
-    const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }) })
+    // F74 (chat 1's re-check): the put-down's push check asks git here, before the call enters the store's queue, for the one commit the
+    // call is about (the checkpoint's); the API reads the answer, and none counts as not pushed.
+    const pushedAhead = (await loops.run('put-down-push', () => pushedAheadOf(body))) ?? null
+    const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null), onMain: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.onMain : null) }) })
     trace?.mark('action')
     // T9.1.1: a result check is a Quality Assurance task the work API makes itself (api.mjs `qaStep`): no word to the Advisor.
     // B359: a failed check counts an attempt of its goal: the guard looks whether it fires.
@@ -2146,7 +2224,18 @@ async function main(args) {
   }
 
   let store
+  /** B1579: what the loop hands the state build for its reading of the sources (src/stateBuild.mjs `rawOf`'s facts, but the assets). */
   let readRaw
+  /** B1579: the facts of a board with sources: where the thread reads the working folders and branches, the account, the store's folder and reset count. */
+  const sourceFacts = async accountNow => ({
+    config: { ...config },
+    // B1579: the git reads of the working folders and branches are made in the thread too (src/stateBuild.mjs `gitFacts`): 15 git
+    // starts each minute held the loop 3-7 s (a start blocks the loop on Windows). The game's start takes a folder's place from the state.
+    git: { gameRepo: hasGame ? config.gameRepo : null, base: config.baseBranch, repos: branchRepos(), ms: FOLDERS_MS },
+    account: accountNow,
+    workDir: storeWork === null ? null : workFolder(config),
+    gen: storeGen,
+  })
   // The asset wait (2026-11-11, the B1124 case): the asset requests go into the raw (src/work/assetWait.mjs reads the open ones of a
   // holder as its wait), with the provider's time limit for a job (the Design tab's seconds, once read below) for the Late past it.
   let assetSecondsNow = () => null
@@ -2155,7 +2244,12 @@ async function main(args) {
   // moves), never `assets` beside the store by itself.
   const assetsRead = workDir === null ? null : assetReader(resolve(HERE, assetsOf(config)))
   // B467: a folder of requests that cannot be read is shown as a failed loop, and the state goes on without the requests.
-  const withAssets = async sources => ({ ...sources, assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow() })
+  // B1612: and the go-live that runs now (its lock), which holds the pause's Safe.
+  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
+    // P3: the go-live line, for the place a step in it shows ("in the go-live line, place 2").
+    // Chat 1's re-check of the combo: the line read as the runner's other reads are (goliveRunner.mjs lineReads): a busy file tried again, a
+    // failure shown until the next good read clears it.
+    goliveLine: lineRuns ? await lineReads({ lineFile: lineFileOf(join(HERE, 'data')), loops }).line() : null })
   let readLines = raw => raw.historyLines ?? store.lines()
   // B155: when the board first saw each step ticked, kept in its data folder from now on; null before its first look.
   const FINISHED_FILE = join(HERE, 'data', 'finished.json')
@@ -2173,8 +2267,8 @@ async function main(args) {
    */
   const setAside = []
   /** B406: a kept data file as the board reads it at its start (src/write.mjs, readKept); what it starts without is noted. */
-  const kept = async file => {
-    const read = await readKept(file, clock())
+  const kept = async (file, parse = JSON.parse) => {
+    const read = await readKept(file, clock(), undefined, { parse })
     if (read.setAside !== null) setAside.push({ file: basename(file), aside: basename(read.setAside), why: null })
     else if (read.unread !== null) setAside.push({ file: basename(file), aside: null, why: read.unread })
     return read.value
@@ -2199,24 +2293,26 @@ async function main(args) {
     demoStability = madeUpDays
     config.pictureRoots = ROOTS
     store = memoryStore()
-    readRaw = () => demoSources(clock())
+    // B1579: the demo's made-up sources go in as they are (src/stateBuild.mjs `rawOf`).
+    readRaw = async () => ({ config: { ...config }, sources: await demoSources(clock()) })
     demoSupervisor = madeUp
     demoMods = () => ({ installed: '0.16.0', chats: { Main: '0.16.0', Features: null, Advisor: null } })
   } else {
-    folders = hasGame ? cached(() => readFolders(config.gameRepo, gitRunner(), config.baseBranch), FOLDERS_MS) : async () => null
-    branches = cached(() => branchesNow(), FOLDERS_MS)
-    readRaw = async () => {
-      // B273: the app may move its folder while the board runs: the board follows it.
-      // B467: as a loop: a failed search shows and is logged; the board reads where it read before.
-      await loops.run('app-folder', () => followApp(config, process.env, process.platform))
-      // B1273: the app's account first (the store read below holds while it is another), then, while away, the board's chats the
-      // app's account alone lists are copied into the board's (at most every minute; never on a copy that only shows).
-      const accountNow = account === null ? null : await loops.run('app-account', () => account.read())
-      // B1283, chat 1's review (the deadlock): the ask is filed and kept AFTER the read, not awaited: it writes through the work API,
-      // whose write waits for a state read, which is this read.
-      if (account !== null && !isShowOnly) void loops.run('app-account-ask', () => account.tend())
-      if (accountNow?.away === true && !isShowOnly) await loops.run('app-account-import', () => account.importMissing())
-      return readSources(config, folders, undefined, branches, work, () => account?.now() ?? null)
+    readRaw = async (mark = marks.begin()) => {
+      await mark.part('app', async () => {
+        // B273: the app may move its folder while the board runs: the board follows it.
+        // B467: as a loop: a failed search shows and is logged; the board reads where it read before.
+        await loops.run('app-folder', () => followApp(config, process.env, process.platform))
+        // B1273: the app's account first (the store read below holds while it is another), then, while away, the board's chats the
+        // app's account alone lists are copied into the board's (at most every minute; never on a copy that only shows).
+        const accountNow = account === null ? null : await loops.run('app-account', () => account.read())
+        // B1283, chat 1's review (the deadlock): the ask is filed and kept AFTER the read, not awaited: it writes through the work API,
+        // whose write waits for a state read, which is this read.
+        if (account !== null && !isShowOnly) void loops.run('app-account-ask', () => account.tend())
+        if (accountNow?.away === true && !isShowOnly) await loops.run('app-account-import', () => account.importMissing())
+      })
+      // B1579: the loop hands the thread only these small results it keeps itself; the thread reads the sources (src/stateBuild.mjs).
+      return mark.part('sources', () => sourceFacts(account?.now() ?? null))
     }
     if (historyFrom === undefined) {
       store = await fileStore(join(HERE, 'data'), clock(), { start: handed.start === 'keeper' ? 'keeper' : startedBy ?? handed.start })
@@ -2237,9 +2333,9 @@ async function main(args) {
       const shared = cached(async () => parseHistory((await readHead(join(resolve(historyFrom), 'history.jsonl'), HISTORY_BYTES))?.text ?? ''), TICK_MS / 2)
       const lines = { now: [] }
       readLines = () => lines.now
-      readRaw = async () => {
+      readRaw = async (mark = marks.begin()) => {
         lines.now = await shared()
-        return readSources(config, folders, undefined, branches, work)
+        return mark.part('sources', () => sourceFacts(null))
       }
     }
   }
@@ -2376,8 +2472,10 @@ async function main(args) {
     const hands = handsNow(now)
     return carryingOf({ refused: sendsRefusedOf(wakes, store.outbox()), allRefused: hands.allRefused, gone: hands.quiet, courierAt: lastCourierAt, now })
   }
+  /** The setting `unknownAfterSeconds` in milliseconds: how old a chat's report may be before its lane is unknown. */
+  const unknownAfterMs = () => (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000
   // B736 (X73, X87, X89): when the board heard no chat at all, and the work calls it answered after the chat's mod gave up.
-  const hearing = bridgeKey === null ? null : hearingLog({ startedAt, quietMs: (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000 })
+  const hearing = bridgeKey === null ? null : hearingLog({ startedAt, quietMs: unknownAfterMs() })
   /**
    * Redesign Part 2 (2026-10-25): the reconciler at once, for a chat whose report just turned idle: the board gives it a
    * ready task the moment it is free (principle 1). Set below on a board that writes the store; nothing elsewhere.
@@ -2529,61 +2627,6 @@ async function main(args) {
     await assetsQueue.pass()
   })
   if (assetsQueue !== null) setInterval(lookAtAssets, ASSETS_MS)
-  // S9 (the PC plan, the person's choice of 2026-11-25): the big suite runs every test file of main when the PC is idle, at least every
-  // 4 hours and once each night (src/bigSuite.mjs, tools/big-suite.mjs), while each go-live's gate is the light check. Only the PC's
-  // first board starts it (config `bigSuite` says otherwise), where the loops run; it files the fix step of a red run once.
-  // Core review: never a board in the temporary folder (the tests' copied boards, which may be first in a list of their own).
-  const runsBigSuite = !isDemo && !isShowOnly && historyFrom === undefined
-    && !resolve(HERE).toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())
-    && (config.bigSuite ?? (firstBoard !== null && resolve(firstBoard).toLowerCase() === resolve(HERE).toLowerCase()))
-  if (runsBigSuite) {
-    // Core review: git gets a minute at most, so a pass never hangs on it.
-    const gitOf = args => new Promise(done => {
-      const child = spawn('git', args, { cwd: HERE, windowsHide: true })
-      let out = ''
-      const timer = setTimeout(() => {
-        child.kill()
-        done({ code: 1, out })
-      }, 60_000)
-      timer.unref()
-      child.stdout.on('data', chunk => { out += chunk })
-      child.on('error', () => {
-        clearTimeout(timer)
-        done({ code: 1, out })
-      })
-      child.on('close', code => {
-        clearTimeout(timer)
-        done({ code, out })
-      })
-    })
-    // One pass at a time (core review: a slow store or git must never let two passes file the same step).
-    const lookAtBigSuite = () => loops.single('big-suite', async () => {
-      if (!(await ownsLoops())) return
-      const heavy = await import('./tools/one-at-a-time.mjs')
-      const lock = heavy.lockPath()
-      await bigSuitePass({
-        lock, tool: heavy, landings: join(HERE, 'data', 'landings.jsonl'), filed: join(HERE, 'data', 'big-suite-filed.json'),
-        say: line => console.error(line),
-        mainHead: async () => {
-          const head = await gitOf(['rev-parse', 'refs/heads/main'])
-          return head.code === 0 ? head.out.trim() : null
-        },
-        commitsBetween: async (from, to) => {
-          const list = await gitOf(from === null ? ['rev-list', '--max-count=500', to] : ['rev-list', `${from}..${to}`])
-          return new Set(list.code === 0 ? list.out.split('\n').map(one => one.trim()).filter(Boolean) : [])
-        },
-        start: () => {
-          const log = openSync(bigSuiteFiles(lock).log, 'a')
-          const child = spawn(process.execPath, [join(HERE, 'tools', 'big-suite.mjs'), '--run', HERE], { detached: true, stdio: ['ignore', log, log], windowsHide: true, cwd: HERE })
-          child.on('error', error => console.error(`big suite: the runner could not start: ${error.message}`))
-          child.unref()
-          closeSync(log)
-        },
-        make: call => workAction(call, 'person'), read: () => readStore(workDir),
-      })
-    }, { staleMs: BIG_SUITE_STALE_MS })
-    setInterval(lookAtBigSuite, BIG_SUITE_LOOK_MS)
-  }
   // T5.2 P2: a stored path's place, through the table (today: `join(project, path)`; P3 moves the pictures and the store with it).
   const inProject = (project, path) => resolveStored({ ...config, project }, path, { boardDir: HERE })
   /** The picture readers' and writers' home: `root` the boundary, `abs` the table's answer for a stored path (src/pictures.mjs). */
@@ -2699,13 +2742,16 @@ async function main(args) {
   // longest-free worker's since again.
   let noWorkSeen = null
   // B1535 (X93, chat 1's way A): the state is built in a thread of its own, so the loop answers every other call meanwhile; when
-  // the thread fails it builds in the loop as before, and the loops line says so once ("state-thread").
+  // the thread fails it builds in the loop as before, and the loops line says so once ("state-thread"). B1579: it is handed the
+  // loop's small facts and reads the sources itself (src/stateBuild.mjs); the fallback reads them the same way, in the loop.
   const builder = stateThread({
-    inLoop: (raw, options) => {
-      holdBuild()
-      return buildState(raw, options)
-    },
+    // B1579: the same build in the loop, its sources read here with the loop's own read of the store (src/stateBuild.mjs).
+    inLoop: (input, options) => buildFrom(input, options, { readWork: storeWork ?? (async () => undefined), hold: () => holdBuild() }),
     failed: error => loops.failed('state-thread', error),
+    // B1579: the tests' board with no thread (every build in the loop, its fallback).
+    ...(process.env.WORKER_BOARD_STATE_THREAD === 'off' ? { start: () => { throw new Error('the state thread is off (WORKER_BOARD_STATE_THREAD)') } } : {}),
+    // B1605: Maps and Sets written out in full (JSON prints them {}), so a store read handed in shows its items in the log.
+    sent: SENT_LOG === '' ? null : input => appendFileSync(SENT_LOG, `${JSON.stringify(input, (key, value) => value instanceof Map ? { map: [...value] } : value instanceof Set ? { set: [...value] } : value)}\n`),
     recovered: () => loops.succeeded('state-thread'),
     // Chat 1's core review: off for good is said on a line of its own.
     offForGood: error => loops.failed('state-thread-off', error),
@@ -2717,23 +2763,35 @@ async function main(args) {
     }))?.isServerNewer !== true,
   })
   // F42: an answer built before a PC sleep is read again (src/afterSleep.mjs).
-  const readState = cached(() => readAfterSleep(built => trackJob('state rebuild', async () => {
+  /** B1579: the light rows of /api/state (src/state.mjs `lightState`), timed as a part of the newest rebuild. */
+  const lightTimed = state => {
+    const at = performance.now()
+    try {
+      return lightState(state)
+    } finally {
+      marks.after('light', performance.now() - at)
+    }
+  }
+  /** One rebuild of the state (`readState` below), its parts on the loop marked on `mark` (B1579). */
+  const rebuild = async (built, mark) => {
     rebuilds += 1
     if (READ_LOG !== '') appendFileSync(READ_LOG, `${Date.now()}\n`)
     await slowRead()
     blockRead()
-    // 2026-11-09: the plan's time as the partner's answer: the board's own write of a decision is not one (src/planWrite.mjs `partnerPageAt`).
-    const fresh = await withAssets(await readRaw())
-    const raw = { ...fresh, productPlanAt: await partnerPageAt(fresh.productPlanAt ?? null, PLAN_WRITES_FILE, productPlanFile(config)) }
+    // B1579 (X93): the loop hands in small facts (src/stateBuild.mjs); the sources are read where the state is built, in its thread.
+    const given = await readRaw(mark)
+    const facts = await mark.part('assets', () => withAssets({ ...given, planWrites: PLAN_WRITES_FILE }))
+    const demoRaw = facts.sources ?? null
     const keptReadings = await readingsOnDisk()
-    // The review of Pause 2: a line the person's pause holds does not grow late (store.mjs isLate, pause.mjs heldMs).
-    keep.pause = raw.work?.pause ?? null
-    const project = raw.project ?? config.project
+    // The review of Pause 2: a line the person's pause holds does not grow late (store.mjs isLate, pause.mjs heldMs). B1579: the
+    // loop's own read of the store (the store's items are no longer read here for the build).
+    keep.pause = (demoRaw === null ? (await mark.part('store', () => work()))?.pause : demoRaw.work?.pause) ?? null
+    const project = demoRaw?.project ?? config.project
     // B1535: the build, in its thread (the loop runs on), or in the loop when the thread failed; the job's words say where it was made
     // (named again after the build, as a thread may fail during it).
     const buildJob = stalls.begin('job', builder.off() === null ? 'state build (thread)' : 'state build (loop)')
-    const state = await (async () => builder.build(raw, {
-      lines: readLines(raw),
+    const state = await (async () => builder.build({ facts }, {
+      lines: readLines(demoRaw ?? {}),
       outbox: outboxNow(store.outbox(), clock(), keep),
       // P7 (the review): every word, also long ago, timed as outboxNow times them, for the one status per step (src/stepStatus.mjs),
       // and the refine gate's kept first look, for the refines in its line (src/refineGate.mjs `refineQueue`).
@@ -2748,12 +2806,13 @@ async function main(args) {
       wakes: wakeFacts(),
       hearing: hearing?.view(clock()) ?? null,
       // B934: the newest stalls of the board's own loop and calls (src/stalls.mjs), for the rule board-slow.
+      // B1579, B1638: each loop stall with the part that held the loop then, as it was saved with it.
       stalls: stalls.recent(),
       // board-fast-answer: the day's work-call figures for the Supervisor's health line (src/workCalls.mjs).
       workCalls: workCalls.today(clock()),
       finishedSeen: finishedSeen ?? {},
-      // F42: a kept task without an estimate counts its step's size.
-      taskTimes: withStepSizes(taskTimes.tasks, raw.work?.items),
+      // F42: a kept task without an estimate counts its step's size (B1579: where the store is read, src/stateBuild.mjs).
+      taskTimes: taskTimes.tasks,
       // Stability numbers (2026-11-05, task 4): what the loop above last recorded; the demo shows made-up days.
       stability: isDemo ? demoStability(clock()) : keepStability?.latest() ?? null,
       // B547: the Workers mod each chat's last call said, so a clear owed is named only to a mod that can run it.
@@ -2767,10 +2826,11 @@ async function main(args) {
       noWorkSeen,
       now: built(clock()),
       config: { ...config, project },
-    }))().finally(() => {
+    }, mark))().finally(() => {
       buildJob.as(builder.lastWay() === 'loop' ? 'state build (loop)' : 'state build (thread)')
       buildJob()
     })
+    const afterFrom = performance.eventLoopUtilization()
     // Chat 1's check of the core review fixes: a slow build is awaited here, never answered with the kept state (a caller that may take
     // the kept state never waits for this read: keptState.mjs). A hang (stateThread.mjs LATE) fails this read, and the next is built
     // in the loop.
@@ -2789,10 +2849,21 @@ async function main(args) {
     const shownAside = []
     for (const one of setAside) if (one.aside === null || await stat(join(HERE, 'data', one.aside)).then(() => true, () => false)) shownAside.push(one)
     // B1535: what the slow work calls of the last 10 min waited on, the build's way and the PC's busiest programs (the rule board-slow).
-    const cause = tracer === null ? null : slowCause(tracer.lines(), { from: clock() - 10 * 60_000, pc: pcBusy.latest() })
-    return { ...state, slowCause: cause === null ? null : { ...cause, build: builder.lastWay() ?? 'thread' }, spending: { periods: { ...Object.fromEntries([1, 7, 30, null].map(days => [days ?? 'all', spending.summary(days)])), today: spending.summary((Date.now() - new Date().setHours(0, 0, 0, 0)) / 86400000) } }, isDemo, project, rounds, name: config.name, hasGame: isDemo || hasGame, appMoved: isDemo ? null : config.appMoved ?? null, setAside: shownAside,
+    // B1579: and who held the loop in its stalls then (the rebuild part by its marks, or another job).
+    const cause = tracer === null ? null : slowCause(tracer.lines(), { from: clock() - 10 * 60_000, pc: pcBusy.latest(), stalls: stalls.recent() })
+    const whole = { ...state, slowCause: cause === null ? null : { ...cause, build: builder.lastWay() ?? 'thread' }, spending: { periods: { ...Object.fromEntries([1, 7, 30, null].map(days => [days ?? 'all', spending.summary(days)])), today: spending.summary((Date.now() - new Date().setHours(0, 0, 0, 0)) / 86400000) } }, isDemo, project, rounds, name: config.name, hasGame: isDemo || hasGame, appMoved: isDemo ? null : config.appMoved ?? null, setAside: shownAside,
       // T5.2 A7: the project keys config.json still holds while the project's settings file is in use (ignored: the amber line).
       settingsIgnored: isDemo || typeof config.settingsFile !== 'string' ? null : { file: basename(config.settingsFile), keys: config.settingsIgnored ?? [] }, check: checker?.view() ?? null, clicksUnsent: (await clicks.settle(one => movedOn(one, state, store.outbox()), clock()), await clicks.unsent()) }
+    mark.busy('after', performance.eventLoopUtilization(afterFrom).active)
+    return whole
+  }
+  const readState = cached(() => readAfterSleep(built => trackJob('state rebuild', async () => {
+    const mark = marks.begin()
+    try {
+      return await rebuild(built, mark)
+    } finally {
+      mark.end()
+    }
   })), STATE_MS)
 
   // B185: what the workers' transcripts gained since the last look, read on from where it stopped; the past is read
@@ -2911,10 +2982,16 @@ async function main(args) {
   // (`heavyModeWriter: true`, chat 1's review): at start, on every level change and as a beat on every CPU pass; removed on a
   // clean stop. Only that board reads the core map (once per PC, cached also when there is none). No map: no file, and the
   // queue keeps today's behaviour; the CPU line says so as information.
-  const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, run: fn => loops.run('cpu-mode', fn) }) : null
+  const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, slots: () => testSlotsOf(config), run: fn => loops.run('cpu-mode', fn) }) : null
   let coreMapNote = null
+  // Test-slots: how many heavy runs the queue lets go at once now, by the queue tool's own rule, for the CPU line.
+  let queueSlots = () => null
   // S8: the work cores' mask (a decimal string, as cpu.mjs sets it), for Full's pass over what the chats started; null: Full fences nothing.
   let workMask = null
+  // The cores of a heavy run's own fence in Full (S5: all the work cores), for the runs that are going when Low ends.
+  let heavyMask = null
+  // The person's threads (the core map's), for the lag recorder; none without a core map.
+  let personThreads = []
   if (heavyMode !== null) {
     process.on('exit', () => heavyMode.stop())
     loops.run('cpu-topology', async () => {
@@ -2922,6 +2999,8 @@ async function main(args) {
       const masks = found.topology ? masksOf(found.topology) : null
       if (masks === null) coreMapNote = `No core map (${found.none ?? 'no room beside your cores'}): heavy runs are not fenced.`
       workMask = masks === null ? null : helperMask(masks.work, masks.low)
+      heavyMask = masks === null ? null : BigInt.asIntN(64, masks.work).toString()
+      personThreads = masks === null ? [] : threadsOf(masks.person)
       await heavyMode.masks(masks)
     })
   }
@@ -2951,6 +3030,8 @@ async function main(args) {
     awayHere: awayKeepers !== null,
     listFor: () => awayKeepers?.wantsListing() ?? false,
     fence: () => workMask,
+    heavyFence: () => heavyMask,
+    testSlots: () => queueSlots(),
     project: config.project,
     onList: listing => {
       lag?.hear(listing)
@@ -2964,16 +3045,65 @@ async function main(args) {
     applyCpu()
     setInterval(applyCpu, Math.max(5, config.refreshSeconds) * 1000)
     if (lagProbe !== null) {
-      const heavyLock = modeFileOf().replace(/\.mode\.json$/, '')
+      const { slotsOf } = await import('./tools/one-at-a-time.mjs')
+      queueSlots = () => slotsOf()
       lag = lagRecorder({
         file: join(HERE, 'data', 'perf', 'lag.jsonl'), cores: logicalCores(), probe: lagProbe.run, gpu: nvidiaGpu(),
-        held: () => existsSync(heavyLock), level: () => cpu.view().level, boardPids: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
+        cpus: osCpus, threads: () => personThreads,
+        // The test runs that hold a slot, as the board's own view of the queue counts them (a stale lock is none).
+        runs: async () => readTestQueue({ tool: await import('./tools/one-at-a-time.mjs') }).filter(one => one.state === 'running').length,
+        level: () => cpu.view().level, boardPids: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
         log: line => console.log(line),
       })
       process.on('exit', () => lagProbe.stop())
       setInterval(() => { lag.minute().catch(error => console.log(`Lag recorder: the minute's line was not written (${error.message}).`)) }, LAG_EVERY_MS).unref()
     }
   }
+  // P3, the go-live line's runner: every ~30 s on the person's board; never while Pause all is on, the CPU mode is not full or a landing
+  // holds the lock. land.ps1 runs detached, so its own restart of this board cuts nothing: the line's file keeps the landing.
+  if (lineRuns && workWriters !== null) {
+    const lockFile = join(HERE, 'data', 'landing.lock')
+    // Chat 1's core review of the combo: both reads tried again on a busy file, cleared on the page by a good read; an unreadable pause
+    // file counts as paused (src/goliveRunner.mjs `lineReads`).
+    const reads = lineReads({ pauseFile: join(workDir, PAUSE_FILE), readItem: id => readItemFile(workDir, id), loops })
+    const runner = goliveRunner({
+      dataDir: join(HERE, 'data'), boardDir: HERE, now: clock,
+      paused: reads.paused,
+      level: () => modeLevel({ modeFile: modeFileOf(), fallback: () => cpu?.view().level ?? 'full' }),
+      lockBusy: () => {
+        const holder = lockHolder(lockFile, clock())
+        if (holder === null || holder.ageMs >= STALE_LOCK_MS || (Number.isInteger(holder.pid) && !pidRuns(holder.pid))) return null
+        return `${holder.by} lands ${holder.branch}`
+      },
+      // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
+      stepState: reads.stepState,
+      apply: lineApply({
+        workAction,
+        reset: () => {
+          work.reset?.()
+          readState.reset()
+        },
+        wake: done => loops.run('golive-wake', () => sendWakes(done)),
+      }),
+    })
+    const lookAtLine = () => {
+      if (isClosing) return
+      void loops.run('golive-line', async () => {
+        const done = await runner.pass()
+        if (done.did === 'error') throw new Error(`${done.step}: ${done.why}`)
+      })
+    }
+    setInterval(lookAtLine, LINE_EVERY_MS)
+  }
+  // One check (2026-11-30): files the fix step of a go-live's daily run of the go-live script's test, on the person's board only.
+  startDailySteps({
+    runs: lineRuns && workWriters !== null, dataDir: join(HERE, 'data'), loops, ownsLoops, now: clock, isClosing: () => isClosing,
+    make: call => workAction(call, 'person'), read: () => readStore(workDir), say: line => console.error(line),
+    changed: () => {
+      work.reset?.()
+      readState.reset()
+    },
+  })
 
   /**
    * The Retrospective tab (chat 1's brief, 2026-11-27): the pages of the project's weekly retrospective and the button that asks
@@ -3021,7 +3151,7 @@ async function main(args) {
   let sayNow = null
   // B361: the settings panel's "Approve rebuilds by itself" and the other settings, one change at a time.
   const SETTINGS_WHY_NOT = 'This board shows the history of another board: change its settings on that board.'
-  const boardSettingsNow = () => panelSettings(config, { canSet: historyFrom === undefined, whyNot: SETTINGS_WHY_NOT })
+  const boardSettingsNow = () => panelSettings(config, { canSet: historyFrom === undefined, whyNot: SETTINGS_WHY_NOT, slotsHere: heavyMode !== null })
   let settingsQueue = Promise.resolve()
   const settingsTurn = run => {
     const turn = settingsQueue.then(run, run)
@@ -3056,7 +3186,7 @@ async function main(args) {
    * (0 when unread).
    */
   const backgroundNow = (chat, session) => backgroundOf(reports?.get(chat) ?? null, {
-    session, now: clock(), freshMs: (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000,
+    session, now: clock(), freshMs: unknownAfterMs(),
     transcript: async () => {
       const tail = /^[A-Za-z0-9_-]{1,120}$/.test(session) ? await readTail(join(config.transcripts, `${session}.jsonl`)) : null
       return tail === null ? 0 : backgroundRunning(parseTail(tail.text, tail.isCut))
@@ -3072,16 +3202,65 @@ async function main(args) {
   }
   /**
    * T8.5: one decision for a worker on the sequence, carried out (src/work/handoverBoard.mjs), one at a time per store
-   * with the refresh's. The state is read anew first, so what just changed counts. `{ decision, envelope }`.
+   * with the refresh's. `{ decision, envelope }`. B1598 (X93, B1496's way): from the KEPT state (the last whole read), with what a write
+   * since changes read anew for the decision itself: the store and the outbox (handOver), the ready list and the owed clear made from
+   * them, the chats' reports as the board holds them now (src/work/keptDecide.mjs). Before, each decision reset the state and waited
+   * for a whole rebuild (2 to 9 of them in one call at 17:23 on 11-28, when 8 turn ends waited 6 to 21 s for their answers one after
+   * another). Only a turn end, and a whole rebuild where `keptDecideWhy` says so (no kept state, older than KEPT_STATE_MS, the chat
+   * unknown to it or calling from another session, its "paused for the limit" line in its transcript tail, no ready inputs); the
+   * call's trace names which (`decideWhy`).
    */
-  const decideFor = async (chat, mod, event) => {
+  const decideFor = async (chat, mod, event, trace = null, session = null) => {
     if (workDir === null || isShowOnly || workWriters === null) return null
     return handoverTurn(workDir, () => trackJob(`hand-over ${chat} (${String(event?.kind ?? 'turn').slice(0, 30)})`, async () => {
-      readState.reset()
-      const state = await readState()
-      const lane = (state.chats ?? []).find(one => one.name === chat && !one.isLeftover) ?? null
-      if (lane === null || !onSequence({ ...lane, mod: typeof mod === 'string' ? mod : lane.mod ?? null }, config)) return null
-      const done = await handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply: body => workAction(body, 'server'), config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }) })
+      const last = readState.last() ?? null
+      const ask = { last, now: clock(), chat, roleOf: laneRole, maxMs: KEPT_STATE_MS, event, session }
+      // The core review (finding 1, chat 1's fix): a chat that told the main chat it paused for the limit (limits.mjs `toldPause`, the
+      // state's own reader, on its transcript tail and its notes in the store) is decided after a whole read. A tail that cannot be read
+      // (none for a known session) is no "not paused": that decision reads anew too (`tail unread`).
+      const first = keptDecideWhy(ask)
+      const lanes = first !== 'kept' ? [] : last.chats ?? []
+      const own = lanes.find(one => one.name === chat && !one.isLeftover)?.session ?? null
+      const canRead = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own)
+      const tail = canRead ? await readTail(join(config.transcripts, `${own}.jsonl`)) : null
+      let why = first
+      if (first === 'kept' && canRead && tail === null) why = 'tail unread'
+      else if (first === 'kept' && tail !== null) {
+        const mainLane = lanes.find(one => one.isMain && !one.isLeftover) ?? null
+        const mains = [last.workers?.mainTitle ?? null, mainLane?.appSession ?? null].filter(Boolean)
+        const notes = notesToMain(await readStore(workDir), { prefix: last.chatPrefix ?? '', main: last.workers?.main ?? 'main' }).get(plainName(chat, last.chatPrefix ?? '')) ?? null
+        why = keptDecideWhy({ ...ask, paused: pausedTold({ entries: parseTail(tail.text, tail.isCut), notes, mains }) })
+      }
+      if (why === 'tail unread') console.log(`Hand-over: ${chat}'s transcript tail could not be read; decided after a whole read.`)
+      const decideBy = async how => {
+        trace?.set({ decideWhy: how })
+        if (how !== 'kept') readState.reset()
+        const state = how === 'kept' ? last : await readState()
+        const lane = (state.chats ?? []).find(one => one.name === chat && !one.isLeftover) ?? null
+        if (lane === null || !onSequence({ ...lane, mod: typeof mod === 'string' ? mod : lane.mod ?? null }, config)) return null
+        // The core review (lens 2, 4): a throw while the kept facts are made fresh comes before any write; that decision is made again
+        // after a whole read (`kept failed`), never lost.
+        const freshen = how !== 'kept' ? null : ({ state: kept, lane: own, items, sent }) => {
+          try {
+            // Its test (stateThreadBoard.test.mjs) makes the kept facts fail on a copy of the board: WORKER_BOARD_KEPT_FACTS_FAIL.
+            if (process.env.WORKER_BOARD_KEPT_FACTS_FAIL === '1') throw new Error('the kept facts failed (test)')
+            return keptFacts({ state: kept, lane: own, items, sent, event, mod, reports, now: clock(), routing: config.routing })
+          } catch (error) {
+            throw Object.assign(new Error(String(error?.message ?? error)), { isKeptFacts: true })
+          }
+        }
+        const apply = how === 'kept' ? body => workAction(body, 'server', null, { kept: true }) : body => workAction(body, 'server')
+        return handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply, config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }), freshen })
+      }
+      let done
+      try {
+        done = await decideBy(why)
+      } catch (error) {
+        if (error?.isKeptFacts !== true) throw error
+        console.log(`Hand-over: ${chat}'s decision from the kept state failed (${error.message}); decided after a whole read.`)
+        done = await decideBy('kept failed')
+      }
+      if (done === null) return null
       if (done.envelope !== null || done.decision.takeBack !== null || done.decision.give !== null || done.decision.net !== null) {
         work.reset?.()
         readState.reset()
@@ -3299,9 +3478,21 @@ async function main(args) {
     if (changed) wakesChanged()
     return carrying
   }
+  /**
+   * B1611: whether this board process wakes chats at all, and whether it made its first wake pass that counts: a board
+   * started during Resume all ends the resume for "every chat has started" only after it (pause.mjs `resumeEnds`). A pass
+   * counts once it ran to its end, with nothing paused, on a state read past the transcripts' reading (`isWakeLook`).
+   */
+  const wakesChats = !isDemo && bridgeKey !== null && !isShowOnly
+  let wakeLooked = false
   const wakePass = async (given = null) => {
     if (isClosing || isOpening || bridgeKey === null || isShowOnly) return
     if (!(await ownsLoops())) return
+    const looked = await wakeLook(given)
+    if (isWakeLook(looked, { startedAt, unknownAfterMs: unknownAfterMs() })) wakeLooked = true
+  }
+  /** One wake pass, on the state it answers. */
+  const wakeLook = async given => {
     const now = clock()
     let changed = false
     for (const { chat, attempt } of wakeVerdicts(wakes, now)) {
@@ -3323,11 +3514,11 @@ async function main(args) {
     if (changed) wakesChanged()
     // F17: while the app refuses the hands' sends, a wake's message goes as one word for an awake chat's model (or the courier's).
     const refused = await carryPass(state, now)
-    if (!canOpen || isHolding(state.pause)) return
+    if (!canOpen || isHolding(state.pause)) return state
     // The review of 2026-11-02 (4a): a launch the board could not make waits until its program and folder pass again.
     if (openBlocked !== null) {
       if (isProgram(await findClaude()) && isFolder(resolve(HERE, chatHomeOf(config)))) openBlocked = null
-      else return
+      else return state
     }
     const outbox = store.outbox().filter(message => !isLate(message, now, keep))
     const gone = handsGone({ claims: codeClaims, now, startedAt, calls: seen?.shown ?? {} })
@@ -3343,6 +3534,7 @@ async function main(args) {
     const senders = refused === null ? sendersNow(now) : courierAlive(lastCourierAt, now) || (CARRY_BY_MODEL && carriersOf(state).some(lane => canCarry(lane, null, now, store.outbox())))
     const plan = launchPlan(wakes, { needs, nobody: senders ? null : nobodyRunsSpell(state, outbox), senderClaims: senders, target: chatToOpen(state, outbox) })
     if (plan !== null) await launchFor({ target: { chat: plan.chat, session: plan.session }, key: plan.key, spell: plan.spell, now })
+    return state
   }
   // The start-up check (2026-11-05, src/startupCheck.mjs and startupCheckRun.mjs): one moment where the board re-reads reality
   // (the app's chat folders of every account, the lanes' processes, the wake record, the outbox's bans, the open wake incidents),
@@ -3410,13 +3602,46 @@ async function main(args) {
   }
   /** B767: the setup check as the page shows it; the files are read at most every 30 seconds. */
   let codeRead = { at: -Infinity, max: null, read: null }
+  /**
+   * The setup check's reading of this PC (allow rules, stored tasks and their times), read again when 30 s old, the worker
+   * limit changed, `fresh`, or (B1586) a worker number `upTo` above what the last read covered is asked for.
+   */
+  const codeReadNow = async (fresh = false, upTo = 0) => {
+    const want = Math.max(upTo, config.maxWorkers ?? 0)
+    if (fresh || clock() - codeRead.at >= 30_000 || codeRead.max !== config.maxWorkers || (codeRead.upTo ?? 0) < want) codeRead = { at: clock(), max: config.maxWorkers, upTo: want, read: await readCodeJobs({ project: resolve(HERE, chatHomeOf(config)), folder: routineFolderOf(config), maxWorkers: config.maxWorkers, upTo: want }) }
+    return codeRead.read
+  }
+  // B1586 (chat 1's review 1): the stored task ids a hand found missing on its login, each with its SKILL.md's time then, kept
+  // with the project: the task folders hold every login's routines, so only a hand's "not found" tells this login has none.
+  // Such an id is sent no more until its file changes (hands.mjs `usableTasks`). Chat 1's re-review 1: per account (the
+  // board's, `account.now().board`, at hand-out time), as each login has its own task list: `{ <account>: { <id>: <time> } }`.
+  // `spawnTasks` each spawn job's ids, worker number and account.
+  const NOT_FOUND_FILE = isDemo || config.project === '' ? null : localFile(config, 'spawn-not-found.json')
+  let notFoundTasks = null
+  const loginNow = () => { try { return account?.now()?.board ?? 'unknown' } catch { return 'unknown' } }
+  // Chat 1's third check: the first load is one promise every caller awaits (single flight), so a second caller right after a
+  // board start never gets an empty map while the first still reads the file.
+  let notFoundLoading = null
+  const notFoundNow = async (login = loginNow()) => {
+    notFoundLoading ??= (async () => {
+      const text = NOT_FOUND_FILE === null ? '' : (await readHead(NOT_FOUND_FILE, 16 * 1024).catch(error => { if (error?.code !== 'ENOENT') loops.failed('spawn-not-found', error); return null }))?.text ?? ''
+      notFoundTasks = notFoundOf(text)
+    })()
+    await notFoundLoading
+    notFoundTasks[login] ??= {}
+    return notFoundTasks[login]
+  }
+  const spawnTasks = new Map()
   const codeJobsNow = async (prefix = '', owner = null) => {
     if (isDemo || config.project === '') return null
     // T12: one routine per worker slot up to `maxWorkers`, so a changed limit is read again at once.
     const folder = routineFolderOf(config)
-    if (clock() - codeRead.at >= 30_000 || codeRead.max !== config.maxWorkers) codeRead = { at: clock(), max: config.maxWorkers, read: await readCodeJobs({ project: resolve(HERE, chatHomeOf(config)), folder, maxWorkers: config.maxWorkers }) }
+    const read = await codeReadNow()
+    // B1586 (chat 1's re-review 2): the stored tasks as a spawn sees them, the ones a hand found missing on this login left out,
+    // so the row and its line name the routines the spawn's why points to.
+    const tasks = usableTasks(read.tasks, read.times, await notFoundNow())
     // The Product owner (2026-10-31): once the list names one, its own routine is checked and made the same way.
-    const view = codeJobsView({ claims: codeClaims, ...codeRead.read, folder, maxWorkers: config.maxWorkers, spawnFail, now: clock(), owner: typeof owner === 'string' && owner !== '' })
+    const view = codeJobsView({ claims: codeClaims, ...read, tasks, folder, maxWorkers: config.maxWorkers, spawnFail, now: clock(), owner: typeof owner === 'string' && owner !== '' })
     // T13 part 4: and the board's own opening of a chat when none runs.
     return { ...view, rows: [...view.rows, wakeRowNow()], canAllow: !isShowOnly, taskLine: view.needsTask ? taskWords({ folder, prefix, board: HERE, slots: view.missingRoutines, owner }) : null }
   }
@@ -3463,8 +3688,20 @@ async function main(args) {
    */
   const checkedOrSide = (fresh, asked, body) => (sideWordsOf(fresh.checked, asked, body, fresh.state) ? { ok: true, chat: body.chat.trim().slice(0, 80), isSide: true } : fresh.checked)
   /** B297: one call of a chat's work tool, made once (B412: `requests` gives a repeat of it the same answer). */
+  const toldFields = new Set()
   const bridgeWorkOnce = async (body, checked, trace = null) => {
     // T8.5: the version its mod said with this very call (noteMod keeps it before the call is answered).
+    // B421: a field the board's table does not know (a mod newer or older than the board: chats keep their mod until their process
+    // restarts) is never a refusal: it is left out of the call and said once on the console.
+    const unknown = unknownFields(body)
+    if (unknown.length > 0) {
+      for (const key of unknown) {
+        if (toldFields.has(key)) continue
+        toldFields.add(key)
+        console.error(`Work call field "${String(key).slice(0, 40)}" is not in the board's table of actions: ignored (the chat's Workers mod runs another version).`)
+      }
+      body = Object.fromEntries(Object.entries(body).filter(([key]) => !unknown.includes(key)))
+    }
     const mod = modOf.get(checked.chat)?.version ?? null
     const done = await workAction({ ...body, chat: checked.chat }, checked.isSide === true ? 'side' : undefined, trace)
     // The supervisor's Part 2: its chat's health read, incidents and turn's end tell the sweep that runs how it went.
@@ -3476,12 +3713,13 @@ async function main(args) {
     // Partner answers (2026-10-19): the partner's answer wakes the chat that asked, as the person's answer on the page does.
     // And the partner's hand-over of a look that Autopilot keeps for the recap: the worker its blocking ask held goes on (`wake`).
     // board-fast-answer: the wake of the chat the answer frees goes after the answer (the wake path itself is unchanged).
-    if (body?.action === 'partner-answer' || body?.action === 'escalate' || body?.action === 'words') afterAnswer(() => loops.run('wake-after-answer', () => sendWakes(done)))
+    // B1629: and the partner when the main chat takes a step out of the go-live line with its round open (api.mjs `WAKES_AFTER`).
+    if (WAKES_AFTER.has(body?.action)) afterAnswer(() => loops.run('wake-after-answer', () => sendWakes(done)))
     // T8.5: a worker on the sequence: its turn end is the trigger. The board decides once and answers the envelope (or, while
     // its set is on its way, that it comes with a take); the mod clears only when an envelope says so. No pull line.
     if (body?.action === 'turn-ended' && done.ok && await sequenceLane(checked.chat, mod) !== null) {
       const since = Number(body.since)
-      const decided = await decideFor(checked.chat, mod, { kind: 'turn-ended', since })
+      const decided = await decideFor(checked.chat, mod, { kind: 'turn-ended', since }, trace, typeof body?.session === 'string' ? body.session : null)
       trace?.mark('decide')
       // Change 4 (B.2): the woken chat's first turn end was seen, right after the decision that read it.
       if (wakeTurnEnded(wakes, checked.chat, clock())) wakesChanged()
@@ -3597,6 +3835,7 @@ async function main(args) {
     return { ok: true, result: shutdownView(shutdown) }
   }
   const server = createBoard({
+    stateSent: ms => marks.after('json', ms),
     token: pageToken,
     // B319: the demo is no project's.
     project: isDemo ? '' : home ?? '',
@@ -3649,7 +3888,7 @@ async function main(args) {
       // the supervisor's own view of this moment, so a card's "Not picked up" and rule 8's alarm read one function.
       const { waits, asOf: waitsAsOf } = await waitsNow(state, stored ?? (workDir === null ? undefined : await work()), supervised)
       // Light state (2026-10-31): the finished steps go light to the page (src/state.mjs lightState); `step` gives one whole.
-      return lightState({ ...state, advisor, talkPartner, waits, waitsAsOf, waitAgain: !isDemo && !isShowOnly && bridgeKey !== null, stuckTalks: stuckTalksOf({ state, outbox: store.outbox(), now: clock() }), forYou: oldMods === null ? state.forYou : [oldMods, ...(state.forYou ?? [])], design, bugs, goalsEdit, cpu: cpu?.view() ?? null, loops: { failing: loops.failing(), line: failingLine(loops.failing(), timeOf) }, supervisor: supervised ?? (isDemo ? demoSupervisor(clock(), SUPERVISOR_RULES, incidentCards) : null), boardSettings: boardSettingsNow(), obsolete: await obsoleteNow(state), autopilotCleared: await autopilotClearedNow(), version: { commit: running, since: startedAt, ...(await versionNow()), canRestart, selfUpdate: updateShown },
+      return lightTimed({ ...state, advisor, talkPartner, waits, waitsAsOf, waitAgain: !isDemo && !isShowOnly && bridgeKey !== null, stuckTalks: stuckTalksOf({ state, outbox: store.outbox(), now: clock() }), forYou: oldMods === null ? state.forYou : [oldMods, ...(state.forYou ?? [])], design, bugs, goalsEdit, cpu: cpu?.view() ?? null, loops: { failing: loops.failing(), line: failingLine(loops.failing(), timeOf) }, supervisor: supervised ?? (isDemo ? demoSupervisor(clock(), SUPERVISOR_RULES, incidentCards) : null), boardSettings: boardSettingsNow(), obsolete: await obsoleteNow(state), autopilotCleared: await autopilotClearedNow(), version: { commit: running, since: startedAt, ...(await versionNow()), canRestart, selfUpdate: updateShown },
         // Signals change 1: the board's own clock, its work loop's last run, a restart on its way, and why it was off.
         board: boardView({ now: clock(), startedAt, aliveAt: store.aliveAt?.() ?? null, leaving, waiting: updateShown?.state === 'waiting' ? updateShown : null, lastStop: lastStopOf(store.startedGap ?? null, startedAt) }), mod: await modNow(),
         // Shut down: the shutdown on its way (`{ at, until, isNow }`), and whether this board can be shut down from the page.
@@ -3723,6 +3962,7 @@ async function main(args) {
       const checked = checkSetting(body)
       if (!checked.ok) return checked
       if (historyFrom !== undefined) return { ok: false, status: 409, why: SETTINGS_WHY_NOT }
+      if (checked.key === 'testSlots' && heavyMode === null) return { ok: false, status: 409, why: TEST_SLOTS_ELSEWHERE }
       if (!isDemo) {
         // T5.2 P4: into the project's board-settings.json when it has one (this PC's keys still into config.json).
         const file = settingFileFor(config, join(HERE, 'config.json'), checked.key)
@@ -3741,6 +3981,8 @@ async function main(args) {
       }
       if (checked.key === 'routingMode') config.routing = parseRoutingPolicy({ ...(config.routing?.policy ?? {}), mode: checked.value })
       else config[checked.key] = checked.value
+      // Test-slots: into the queue's mode file at once, so a waiting run reads it at its next look.
+      if (checked.key === 'testSlots') await heavyMode.beat()
       readState.reset()
       // Autopilot (2026-10-31): switched on, the open asks are routed at once; switched off, nothing is routed back by itself.
       // 2026-11-02 (the person: "if autopilot is turned on, the outstanding, needing for attentions get reevaluated and possible
@@ -4236,6 +4478,8 @@ async function main(args) {
       } finally {
         stall.done()
         hearing?.answered(request, clock())
+        // B1631: from its begin to its handler's end, never to its close: its answer may start a read after it, which is not the call's.
+        // A call cut off before this gets the tracer's count instead (callTrace.mjs `rebuildsNow`: from its arrival to its cut).
         trace?.set({ rebuilds: rebuilds - rebuildsAt })
       }
     }),
@@ -4364,14 +4608,36 @@ async function main(args) {
       const carried = new Set(store.outbox().filter(one => isCarryWord(one) && ['waiting', 'taken'].includes(one.state) && typeof one.of === 'string').map(one => one.of))
       // B1307 (chat 1's review 1): a side word starts a model turn, so none goes while a limit is full.
       // F63 (chat 1's review of 40da0260, 2): nor one this state closes (its window over, or its wait ended), before the look closes it.
+      // T12: the new worker's own routine first, the shared start-worker task only as the fallback. B1586 (X2): only the task
+      // ids stored on this PC; with none for the next worker its spawn word closes at once with the why, shown on the setup check.
+      const prefix = state.chatPrefix ?? ''
+      // B1586 (chat 1's review 1, 3): minus the ids a hand found missing on its login; read up to the next worker's number.
+      const names = (state.chats ?? []).map(lane => lane.name)
+      const spawnOf = async fresh => {
+        const read = await codeReadNow(fresh, nextWorker(names, prefix).n)
+        return nextSpawn(names, prefix, routineFolderOf(config), usableTasks(read.tasks, read.times, await notFoundNow()))
+      }
+      let spawn = can.has('spawn') && config.project !== '' ? await spawnOf(false) : null
+      // A routine made in the last 30 s counts: the files are read again before a word is closed.
+      if (spawn !== null && spawn.tasks.length === 0 && store.outbox().some(isWaitingSpawn)) spawn = await spawnOf(true)
+      // Chat 1's re-review 2: the setup check's line covers workers up to maxWorkers only: above it the why says so.
+      if (spawn !== null && spawn.tasks.length === 0 && nextWorker(names, prefix).n > (Number.isInteger(config.maxWorkers) ? config.maxWorkers : 5)) spawn = { ...spawn, why: aboveLimitWhy(nextWorker(names, prefix).n, config.maxWorkers) }
+      if (spawn !== null && spawn.tasks.length === 0) {
+        for (const message of store.outbox().filter(one => isWaitingSpawn(one) && !isMootSpawn(one, onBoard))) {
+          if (!(await store.close(message.id, 'dropped', spawn.why, clock()))) continue
+          spawnFail = { at: clock(), why: spawn.why, tasks: [] }
+          console.log(`B1586: the spawn word ${message.id} closed at ${timeOf(clock())}: ${spawn.why}.`)
+          readState.reset()
+        }
+      }
+      // B1586 (chat 1's review 5): a failure stands only while nothing new may be tried: a routine stored since (or one found
+      // missing whose file changed) clears it, so the row no longer says the main chat does it.
+      if (spawn !== null && spawnFail !== null && Array.isArray(spawnFail.tasks) && spawn.tasks.some(id => !spawnFail.tasks.includes(id))) spawnFail = null
       const isHand = message => !carried.has(message?.id) && !isMootSpawn(message, onBoard) && isHandWord(message, { canSend, canSet: can.has('set') && (!setsRefusedNow || message?.probe === true), canRestart: can.has('restart'), canSpawn: can.has('spawn'), workers, isFull: state.limitFull === true, sideCloses: state.sideWordsClose })
       const taken = isHolding(state.pause) ? [] : await store.takeHands(checked.chat, clock(), keep, isHand)
       const read = workDir === null ? null : await readStore(workDir)
       const pause = read?.pause ?? null
       const resumeList = pause?.state === 'resuming' ? pauseAnswer({ pause, items: read.items, lanes, prefix: state.chatPrefix ?? '', chat: checked.chat, role: 'main', assets: Array.isArray(state.assets) ? state.assets : [] }).resumeList : []
-      const prefix = state.chatPrefix ?? ''
-      // T12: the new worker's own routine first, the shared start-worker task only as the fallback.
-      const spawn = can.has('spawn') && config.project !== '' ? nextSpawn((state.chats ?? []).map(lane => lane.name), prefix, routineFolderOf(config)) : null
       // B769: the person's stop and remove words carried out by code: a stop is settled once its worker's turn ended; a
       // remove is a job for a chat that may close chats (never the worker itself), once its worker is idle or off.
       const removing = []
@@ -4390,6 +4656,7 @@ async function main(args) {
       if (usage) usageGivenAt = clock()
       // The Product owner (2026-10-31): its start, wake and resume go first: the person waits for its talk.
       const { jobs, back } = handJobs({ caller: checked.chat, taken, lanes, now: clock(), spawn, usage, canSend, first: state.productOwner?.name ?? null })
+      for (const job of jobs) if (job.spawn !== undefined) spawnTasks.set(job.id, { tasks: job.spawn.tasks, n: nextWorker(names, prefix).n, login: loginNow() })
       // Signals change 4, B.4: a start or wake word a hand took (the page's start, a closed worker's start, B577's wake of a
       // stopped chat) is a message that wakes a chat: claimed in the wake record too, by the word's id. A word whose chat
       // runs still goes (it is the person's or B577's), unrecorded; one whose chat has a wake on its way was closed above.
@@ -4607,7 +4874,20 @@ async function main(args) {
       // B767: a new worker that failed shows on the setup check with its why, until one is started.
       // The Product owner's own routine (its spawn word names `routine`) is no new worker: its result leaves the row alone.
       for (const message of store.outbox().filter(one => one.command === 'spawn' && (one.routine ?? null) === null && words.includes(one.id))) {
-        spawnFail = failed.includes(message.id) ? { at: clock(), why: why[message.id] ?? 'not started' } : null
+        spawnFail = failed.includes(message.id) ? { at: clock(), why: why[message.id] ?? 'not started', tasks: spawnTasks.get(message.id)?.tasks ?? [] } : null
+      }
+      // B1586 (chat 1's review 1): the ids a failed spawn's hand did not find on its login are remembered with their files' times.
+      for (const id of words.filter(one => spawnTasks.has(one))) {
+        const sentAs = spawnTasks.get(id)
+        const missing = failed.includes(id) ? notFoundIds(why[id], sentAs.tasks) : []
+        spawnTasks.delete(id)
+        if (missing.length === 0) continue
+        // Chat 1's re-review, minor: read up to the worker number it was sent for; kept under the account it was sent on.
+        const times = (await codeReadNow(true, sentAs.n)).times ?? {}
+        await notFoundNow(sentAs.login)
+        notFoundTasks = rememberNotFound(notFoundTasks, sentAs.login, missing, times)
+        if (NOT_FOUND_FILE !== null && !isShowOnly) await writeAtomic(NOT_FOUND_FILE, JSON.stringify(notFoundTasks))
+        console.log(`B1586: not on this login, sent no more until made again: ${missing.join(', ')} (${timeOf(clock())}).`)
       }
       const byTo = new Map()
       // B880: only the words this hand holds: one given back and taken by another meanwhile is that one's to report.
@@ -4693,7 +4973,8 @@ async function main(args) {
       return { ok: true, result: {} }
     }),
     game: async body => {
-      const checked = checkGame(body, await readState())
+      const gameState = await readState()
+      const checked = checkGame(body, gameState)
       if (!checked.ok) return checked
       if (isDemo) return { ok: false, status: 409, why: 'This is the demo: it starts no game.' }
       // B197: how the game starts is the project's to say.
@@ -4705,7 +4986,8 @@ async function main(args) {
       }
       try {
         // A folder keeps its port from one start to the next, so the game finds what it saved in the browser.
-        const place = ((await folders()) ?? []).findIndex(folder => pathKey(folder.path) === pathKey(checked.path))
+        // Chat 1's core review of B1579: from the state's own list of the folders (made in its thread), never git on the loop.
+        const place = folderPlace(gameState, checked.path)
         // B319: inside its project's range, which no other project's board uses.
         const url = await games.start({ path: checked.path, port: gamePortFor(config.gamePort, place) })
         readState.reset()
@@ -4965,7 +5247,7 @@ async function main(args) {
         for (const resume of resumes) await store.say({ id: randomBytes(8).toString('hex'), at: now, ...resume, state: 'waiting' })
         if (resumes.length > 0) readState.reset()
         // B739 (X91): a worker that reported its step and ended its turn with background work still running is told once.
-        const running = reportedBackgroundDue(state, sentNow())
+        const running = reportedBackgroundDue(state, sentNow(), now)
         for (const words of running) await store.say({ id: randomBytes(8).toString('hex'), at: now, ...words, state: 'waiting' })
         if (running.length > 0) readState.reset()
         // B742 (X95, X96): the week reached the person's stop line: each working worker is told once to bring its work to a safe point.
@@ -5083,8 +5365,9 @@ async function main(args) {
         }
         // Pause and resume (spec 2026-10-18): once every chat holding a step has started a turn since Resume all, the
         // board sets running, and the banner goes. 2026-10-19: or 20 minutes after Resume all, whichever is first; the
-        // banner then names for an hour who did not start, as information.
-        if (resumeEnds(state.pause, clock())) {
+        // banner then names for an hour who did not start, as information. B1611: a board that wakes chats waits for its
+        // own first wake pass that counts (about a minute after its start) before it takes "every chat has started".
+        if (resumeEnds(state.pause, clock(), { wakeLooked: wakeLooked || !wakesChats })) {
           const set = await workAction({ action: 'resumed' }, 'server')
           if (set.ok && set.result.changed !== false) readState.reset()
         }
@@ -5235,11 +5518,25 @@ async function main(args) {
       // The supervisor's own memory (its watch, the day's repairs, the rules' trips), beside sync.json and apart from it
       const SUPERVISOR_FILE = localFile(config, 'supervisor.json')
       supervisor = createSupervisor({
+        // B1603 (X93): sync's reads off the loop (its git and process listing from a thread, the store as the board keeps it), and its
+        // parts in the marks. B1638: in one function (src/supervisor/syncPorts.mjs), where a test sees them; a line per run
+        // (src/supervisor/syncRuns.mjs). Not on a board that shows another's history: it logs no stalls.
+        ...syncPorts({
+          marks, keeper: storeWork, readFresh: ({ mark }) => readStore(workDir, undefined, { mark }), before: async () => slowRead(),
+          repos: knownRepos,
+          // Worktree clean-up (2026-10-24): and the empty folders the worktrees left in the project folder; the safe ones removed,
+          // never a main checkout nor the board's folder.
+          leftoverRules: () => ({
+            project: config.project, keep: [HERE, config.project, ...(hasGame ? [config.gameRepo] : [])],
+            // Signals change 3: a given-back step's old worktree is finished once its old worker's process is gone.
+            runs: runsNow,
+          }),
+          listsProcesses: closesBrowsers,
+          files: { sync: SYNC_FILE, syncBefore: join(HERE, 'data', 'sync.json'), supervisor: SUPERVISOR_FILE },
+          kept, write: (file, text) => writeAtomic(file, text),
+        }),
+        runs: historyFrom === undefined ? syncRuns({ file: join(HERE, 'data', 'sync-runs.jsonl'), blocks: marks.blocks, delays: stalls.delaysDuring, now: clock }) : null,
         state: () => readState(),
-        items: async () => {
-          await slowRead()
-          return (await readStore(workDir)).items
-        },
         // B736 (X89: work health timed out twice while the board was busy): the health summary reads what the board has.
         assets: () => assetRequests(),
         keptState: () => keptSinceJump(readState, clock()),
@@ -5259,50 +5556,23 @@ async function main(args) {
           dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
           now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
         }),
-        // Worktree clean-up (2026-10-24): the leftover worktrees of the repositories the board knows, and the empty
-        // folders they left in the project folder; the safe ones removed, never a main checkout nor the board's folder.
-        leftovers: ({ items, now }) => findLeftovers({
-          repos: knownRepos(), project: config.project, items, run: gitRunner(), now,
-          keep: [HERE, config.project, ...(hasGame ? [config.gameRepo] : [])],
-          // Signals change 3: a given-back step's old worktree is finished once its old worker's process is gone.
-          runs: runsNow,
-        }),
         clean: one => cleanLeftover(one),
-        // Leaked headless browsers (2026-11-13): the PC's processes with their threads and CPU (cpu.mjs's listing) for the rule browsers,
-        // and the close of one (its tree, each process while its creation time holds; the tool's own folder); Windows only, and only on
+        // Leaked headless browsers (2026-11-13): the close of one (its tree, each process while its creation time holds; the tool's own folder); Windows only, and only on
         // the PC's first board (chat 1's review: three boards on this PC would each close the same browser and split the leak count), the
         // landing read right before the kill.
-        ...(closesBrowsers ? { processes: () => windowsProcesses.list(), closeBrowser: one => closeLeaked(one, { landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }) }) } : {}),
-        // B598: the base branches against their remotes', and a step's check run again once they are equal (the rule
-        // base-equal); workAction runs the check that the action answers
-        bases: () => basesNow({ repos: knownRepos(), run: gitRunner() }),
+        ...(closesBrowsers ? { closeBrowser: one => closeLeaked(one, { landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }) }) } : {}),
         // B1302 (X211): the PC's one-at-a-time test queue, read only (src/testQueue.mjs), so a worker that waits its turn for a test run is no stale checkpoint.
         // F56: a run of a landing gate's folder (land-gate-xxxxxxxx) is read as the landing lock's branch, so a worker that waits for its own gate is excused too.
         testQueue: async () => readTestQueue({ tool: await import('./tools/one-at-a-time.mjs'), now: clock(), landing: lockHolder(join(HERE, 'data', 'landing.lock'), clock()) }),
+        // B598: a step's check run again once the base branches are equal (the rule base-equal); workAction runs the check that the
+        // action answers
         recheck: (id, why, more = {}) => workAction({ action: 'recheck-base', id, why, ...more }, 'server'),
-        // P2 (T2.11), the rule faults-gone: what stands in each repository now, whether a landing runs (data/landing.lock, a lock not
-        // stale), when this board started, and the steps whose check runs now.
-        branches: () => faultsNow({ repos: knownRepos(), run: gitRunner() }),
+        // P2 (T2.11), the rule faults-gone: whether a landing runs (data/landing.lock, a lock not stale), when this board started, and
+        // the steps whose check runs now.
         // F39, review 7: only a landing in its 'land' phase whose process runs (a gate can take an hour).
         landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }),
         startedAt: () => startedAt,
         checking: () => [...runningChecks.keys()],
-        // B482: what the main chat was told and since when a wait was seen, kept over a restart
-        noted: {
-          load: async () => {
-            // (the board's own data/sync.json, from before B482's review, until the project's is written)
-            const value = (await kept(SYNC_FILE)) ?? (await kept(join(HERE, 'data', 'sync.json')))
-            return {
-              noted: Array.isArray(value?.noted) ? value.noted.filter(key => typeof key === 'string') : [],
-              seen: value?.seen !== null && typeof value?.seen === 'object' ? value.seen : {},
-            }
-          },
-          save: state => writeAtomic(SYNC_FILE, JSON.stringify(state)),
-        },
-        memory: {
-          load: () => kept(SUPERVISOR_FILE),
-          save: value => writeAtomic(SUPERVISOR_FILE, JSON.stringify(value)),
-        },
         // The Workers mod installed, and the version each chat's mod said lately (modsNow, above).
         mods: modsNow,
         // The supervisor's Part 2: a board word into the outbox, as every board word goes (the sweep's word to the

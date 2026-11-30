@@ -303,3 +303,18 @@ test('B584: it comes back for a case that began after the fix, for a finding wit
   assert.equal(head(x1, 'State'), 'came back')
   assert.match(x1.sections.get('History').at(-1), /server: came back \(seen 2 times; old case outlived its fix\)$/)
 })
+
+// B1593 (X268): a stale-checkpoint the Supervisor closed as no fault, seen again two minutes later for the same checkpoint (its since
+// before the close), only counts; a newer checkpoint that went quiet again is a new case and comes back.
+test('X268: closed at 09:05, the same checkpoint seen at 09:07 counts only; a checkpoint written after the close comes back', async t => {
+  const stale = since => finding({ rule: 'stale-checkpoint', key: 'stale-checkpoint B12', subject: 'B12', text: 'B12 in progress for 2 h 21 min (Painter) with no checkpoint for 2 h 9 min', since })
+  const s = await store(t)
+  await recordFindings([stale(NOW - 130 * MIN)], { work: s.board })
+  s.tick(5)
+  assert.equal((await s.chat('Watcher', { action: 'drop', id: 'X1', why: 'no fault: it works on what its checkpoint named' })).ok, true)
+  s.tick(2)
+  assert.deepEqual(await recordFindings([stale(NOW - 130 * MIN)], { work: s.board }), { opened: [], returned: [], counted: ['X1'], failed: [] })
+  assert.equal(head(await s.item('X1'), 'State'), 'closed')
+  s.tick(10)
+  assert.deepEqual((await recordFindings([stale(NOW + 10 * MIN)], { work: s.board })).returned, ['X1'], 'a checkpoint after the close: a new case')
+})

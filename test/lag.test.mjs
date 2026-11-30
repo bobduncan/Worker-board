@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { culpritsOf, isSpike, isWorthWriting, keepRecent, kindsOf, lagLine, lagRecorder, linesOf, loadBetween, nvidiaGpu, probeChild, spikesPerHour, SPIKE_LATE_MS, SPIKE_STALL_MS } from '../src/lag.mjs'
+import { culpritsOf, isSpike, isWorthWriting, keepRecent, kindsOf, lagLine, lagRecorder, LISTING_GAP_MS, linesOf, loadBetween, nvidiaGpu, probeChild, spikesPerHour, SPIKE_LATE_MS, SPIKE_STALL_MS, threadsBusy, threadsOf } from '../src/lag.mjs'
 import { summaryOf } from '../tools/lag-summary.mjs'
 
 const A = 'aaaaaaaa-1111-2222-3333-444444444444'
@@ -54,9 +54,9 @@ test('lag: kinds: a test run, the board, a chat helper, an orphan (F87)', () => 
 test('lag: the minute\'s line names the PC\'s busiest process and whether it is the project\'s; a project one beside it only above half a core', () => {
   const load = { total: 40, cores: new Map([[vitest.pid, 2], [find.pid, 3], [defender.pid, 1.5], [chat.pid, 0.5], [board.pid, 0.25]]) }
   const listing = { list: [chat, bash, vitest, find, board, probe, defender], found, adopted: [find] }
-  const line = lagLine({ at: T0, level: 'full', probe: { p99: 15, lateMax: 60, stallMax: 0.3 }, load, listing, gpu: 37, boardPids: [board.pid] })
+  const line = lagLine({ at: T0, level: 'full', probe: { p99: 15, lateMax: 60, stallMax: 0.3 }, load, listing, gpu: 37, person: { avg: 12.5, max: 40 }, runs: 1, boardPids: [board.pid] })
   assert.deepEqual(line, {
-    at: '2026-11-28T10:00:00.000Z', level: 'full', p99: 15, lateMax: 60, stallMax: 0.3, cpu: 40, gpu: 37, work: true, projectCores: 5,
+    at: '2026-11-28T10:00:00.000Z', level: 'full', p99: 15, lateMax: 60, stallMax: 0.3, cpu: 40, gpu: 37, person: { avg: 12.5, max: 40 }, runs: 1, work: true, projectCores: 5,
     top: { name: 'find.exe', pid: find.pid, cores: 3, project: true, kind: 'orphan' }, project: null,
   }, 'the board and the chat\'s own CLI are named, never counted as work')
   // The board and a chat's CLI alone (always about a core between them) are no work, and in Low no reason for a line.
@@ -73,7 +73,74 @@ test('lag: the minute\'s line names the PC\'s busiest process and whether it is 
   assert.deepEqual([trivial.top.name, trivial.project], ['MsMpEng.exe', null], 'a trivial project process is never blamed')
   const quiet = lagLine({ at: T0, level: 'full', probe: { p99: 15, lateMax: 16, stallMax: 0.3 }, load: { total: 2, cores: new Map([[vitest.pid, 0.2]]) }, listing })
   assert.equal(quiet.work, false)
-  assert.equal(lagLine({ at: T0, level: 'full', held: true }).work, true, 'the heavy-run slot taken is work')
+  assert.equal(lagLine({ at: T0, level: 'full', runs: 2 }).work, true, 'a heavy run that holds a slot is work')
+  assert.equal(lagLine({ at: T0, level: 'full', runs: 0 }).work, false)
+  const unknown = lagLine({ at: T0, level: 'full' })
+  assert.deepEqual([unknown.person, unknown.runs, unknown.work], [null, null, false], 'not known is no number')
+})
+
+/** A reading of three threads as os.cpus() gives them; each thread's [busy, idle] ms. */
+const reading = (at, ...threads) => ({ at, cpus: threads.map(([user, idle]) => ({ times: { user, nice: 0, sys: 0, idle, irq: 0 } })) })
+
+test('lag: the person\'s threads come from the core map\'s mask, and how busy they were is the average and the busiest of them alone', () => {
+  assert.deepEqual(threadsOf(0x00000Fn), [0, 1, 2, 3])
+  assert.deepEqual(threadsOf(0x8000000000000011n), [0, 4, 63])
+  assert.deepEqual(threadsOf(0n), [])
+  const before = reading(T0, [100, 900], [0, 1000], [500, 500])
+  const after = reading(T0 + 60_000, [700, 1300], [100, 1900], [1500, 500])
+  assert.deepEqual(threadsBusy(before, after, [0, 1]), { avg: 35, max: 60 }, 'thread 2 (100%) is not the person\'s')
+  assert.deepEqual(threadsBusy(before, after, [2]), { avg: 100, max: 100 })
+  // No number rather than a wrong one.
+  assert.equal(threadsBusy(null, after, [0]), null)
+  assert.equal(threadsBusy(before, after, []), null, 'no core map')
+  assert.equal(threadsBusy(before, after, [0, 3]), null, 'a thread that is not there')
+  assert.equal(threadsBusy(before, before, [0]), null, 'no time between them')
+  assert.equal(threadsBusy(before, reading(T0 + 60_000, [700, 800], [0, 0], [0, 0]), [0]), null, 'a counter that went back')
+  assert.equal(threadsBusy(before, { ...after, at: T0 + LISTING_GAP_MS + 1 }, [0]), null, 'a sleep between them')
+})
+
+test('lag: each line has the person\'s threads since the minute before (not across a sleep) and the test runs going; a failed look at the queue is no number', async t => {
+  const clock = { now: T0 }
+  const readings = [reading(0, [0, 1000]), reading(0, [300, 1700]), reading(0, [300, 2700]), reading(0, [1300, 2700])]
+  let n = 0
+  const counts = [0, 2, new Error('the queue'), 3]
+  const { file, recorder } = await recorderOn(t, {
+    now: () => clock.now, probe: async () => ({ ticks: 60, p99: 1, lateMax: 1, stallMax: 0 }), threads: () => [0],
+    cpus: () => readings[n].cpus, runs: async () => { const one = counts[n]; if (one instanceof Error) throw one; return one },
+  })
+  for (const step of [60_000, 60_000, LISTING_GAP_MS + 1]) {
+    await recorder.minute()
+    clock.now += step
+    n += 1
+  }
+  await recorder.minute()
+  const lines = linesOf(await readFile(file, 'utf8'))
+  assert.deepEqual(lines.map(one => one.person), [null, { avg: 30, max: 30 }, { avg: 0, max: 0 }, null])
+  assert.deepEqual(lines.map(one => one.runs), [0, 2, null, 3])
+  assert.deepEqual(lines.map(one => one.work), [false, true, false, true])
+})
+
+test('lag: in Low the readings go on, so the first line of Full has its own minute alone', async t => {
+  const clock = { now: T0 }
+  const readings = [reading(0, [0, 1000]), reading(0, [1000, 1000]), reading(0, [1200, 1800])]
+  let n = 0
+  let level = 'full'
+  const { file, recorder } = await recorderOn(t, { now: () => clock.now, probe: async () => ({ ticks: 60, p99: 1, lateMax: 1, stallMax: 0 }), threads: () => [0], cpus: () => readings[n].cpus, level: () => level })
+  for (const next of ['low', 'full']) {
+    await recorder.minute()
+    clock.now += 60_000
+    n += 1
+    level = next
+  }
+  await recorder.minute()
+  assert.deepEqual(linesOf(await readFile(file, 'utf8')).map(one => one.person), [null, { avg: 20, max: 20 }], 'no line in Low, and its 100% is in none')
+})
+
+test('lag: the server gives the recorder the core map\'s person threads, node\'s own readings, and the running runs of the board\'s view of the queue', async () => {
+  const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
+  assert.match(server, /personThreads = masks === null \? \[\] : threadsOf\(masks\.person\)/)
+  assert.match(server, /cpus: osCpus, threads: \(\) => personThreads,/)
+  assert.match(server, /runs: async \(\) => readTestQueue\(\{ tool: await import\('\.\/tools\/one-at-a-time\.mjs'\) \}\)\.filter\(one => one\.state === 'running'\)\.length/)
 })
 
 test('lag: a spike is a tick over 40 ms late or a gap over 8 ms in its work; a line without a probe never is', () => {

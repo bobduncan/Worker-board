@@ -122,6 +122,7 @@ back at once and its lane says "held: <why>"; one not answered in 10 minutes giv
   gives it first, as any. An incident whose condition went for an hour closes itself.
 - A chat renamed keeps its work: the board moves its open items to the new name by itself (B313); for a rename it could not see (a chat replaced by a new one, or a name two chats had, said on top), run `work rename` (`from`, `to`).
 - A step's Touches written too wide hold other steps on a false overlap: correct them with `work touches B<id>` (`text` the new line, naming its real files; `why`), for a step not done or dropped (B49). The next hand-out reads it.
+- The go-live line (P3, 2026-11-28): only once chat 1 has said it is on (until then `work line` answers "keeps no go-live line" and workers land with land.ps1 as before); then a reviewed board branch goes in the line by its worker's `work line` after chat 1's go, and the board lands the line one at a time. Hold an item with `work line-hold B<id> on=on` (`off` lets it go on), put it in front of another with `work line-move B<id> before=B<other>`, or take it out (back to refined, first in the hand-out and to its builder when free) with `work line-out B<id>`. A landing that runs is never moved or taken out. The line stops by itself after three faults of the PC or the checkout in a row (your note names the fault): fix it, then `work line-go`.
 - Everything the worker needs stands in the step, written with `work new`: the user's own words, quoted; what is asked
   and what is not; "Touches: ..."; who else works nearby and on what; where pictures are (copy a picture into the
   project's picture folder first). The title is the "in short" line: 5 to 10 words of your own, starting with a verb.
@@ -226,7 +227,10 @@ reaches you only when nothing came of it in 15 minutes. B880: a word a chat's ha
 minutes (its call never answered) comes back to waiting, for another hand or for you; and a start word for a chat
 that is on the board by then (`start the Product owner` once its chat is there) is closed as moot, never yours. B891:
 such a word waits in doubt for 5 minutes first (its call may have gone), so it never reaches you or another hand while
-it may have been done; a `spawn workers` whose new worker is on the board by then is closed as done.
+it may have been done; a `spawn workers` whose new worker is on the board by then is closed as done. B1586: a `spawn
+workers` for a worker with no routine on this login (none stored, or each a hand found missing) is closed by the board
+at once when a running chat may start workers, its why on the setup check's "Start a new worker" row; when none may, it
+reaches you after a minute as any spawn does: then tell the person the setup check's line makes the routine.
 
 - `resume`: the user resumed all chats after a pause (the board's Resume all). The Workers mod puts the list beside
   it, or beside your chat's start when you were not running: "Resume: wake each chat below that has not started",

@@ -12,6 +12,7 @@ import vm from 'node:vm'
 
 import { parseConfig } from '../../src/config.mjs'
 import { buildState } from '../../src/state.mjs'
+import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { migrateBacklog } from '../../src/work/migrate.mjs'
 import { flowOfStep, itemOfStep, storeBacklog, storeFault, storeFromText, storeKeeper } from '../../src/work/read.mjs'
 import { share, writeStore } from '../../src/work/store.mjs'
@@ -125,7 +126,9 @@ test('the step window carries the flow strip and the item as the store holds the
   const work = storeFromText(BACKLOG, { now: NOW })
   const flow = flowOfStep(work, 'B10')
   // B305: two moves to taken: the board's delivery to a free Owner, and the worker's own take.
-  assert.deepEqual([flow.state, flow.states.length, flow.next.map(move => move.to)], ['queued', 9, ['taken', 'taken', 'refined', 'new', 'done', 'dropped']])
+  // P3 adds the state 'in line' (the go-live line): the count follows the default flow.
+  assert.equal(flow.states.length, DEFAULT_FLOW.step.states.length)
+  assert.deepEqual([flow.state, flow.states.length, flow.next.map(move => move.to)], ['queued', 10, ['taken', 'taken', 'refined', 'new', 'done', 'dropped']])
   assert.match(flowOfStep(work, '1:0').id, /^L-[0-9a-f]{8}$/)
   assert.equal(flowOfStep(work, '1:0').state, 'done')
   assert.deepEqual(flowOfStep(work, 'B13').states, ['open', 'answered', 'withdrawn'])

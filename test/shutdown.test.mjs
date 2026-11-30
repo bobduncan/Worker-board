@@ -55,6 +55,13 @@ test('isShutdownDue: at once for "now", when the pause is safe, else at SHUTDOWN
   assert.equal(isShutdownDue({ shutdown, pause: { state: 'pausing', isSafe: false }, now: AT + MIN }), false)
   assert.equal(isShutdownDue({ shutdown, pause: { state: 'pausing', isSafe: true }, now: AT + 1 }), true)
   assert.equal(isShutdownDue({ shutdown, pause: { state: 'resuming', isSafe: true }, now: AT + 1 }), false, 'only a pause is safe')
+  // B1612, chat 1's review: a background command's end starts a turn, which hears of the pause only while the board runs: so it is
+  // waited for, within the same limit; "now" waits for nothing.
+  const command = { state: 'pausing', isSafe: true, chats: [{ name: 'Worker 1', state: 'still' }, { name: 'Worker 2', state: 'still', background: 'command' }] }
+  assert.equal(isShutdownDue({ shutdown, pause: command, now: AT + SHUTDOWN_WAIT_MS - 1 }), false)
+  assert.equal(isShutdownDue({ shutdown, pause: command, now: AT + SHUTDOWN_WAIT_MS }), true)
+  assert.equal(isShutdownDue({ shutdown: { at: AT, isNow: true }, pause: command, now: AT }), true)
+  assert.equal(isShutdownDue({ shutdown, pause: { ...command, chats: command.chats.slice(0, 1) }, now: AT + 1 }), true)
   assert.equal(isShutdownDue({ shutdown, pause: null, now: AT + SHUTDOWN_WAIT_MS - 1 }), false)
   assert.equal(isShutdownDue({ shutdown, pause: null, now: AT + SHUTDOWN_WAIT_MS }), true)
   assert.equal(isShutdownDue({ shutdown: { at: AT, isNow: true }, pause: null, now: AT }), true)

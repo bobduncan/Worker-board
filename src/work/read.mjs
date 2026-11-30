@@ -3,6 +3,7 @@
 // be read is said in one line on top of the board, naming the folder and what to run; nothing is drawn from the
 // backlog file instead (the person, 2026-10-17: "I want to prevent confusing behavior. I rather have it fail.").
 
+import { UNMARKED } from '../rebuildMarks.mjs'
 import { storeAsBacklog, storeProblems } from './adapter.mjs'
 import { isHeld } from './askHold.mjs'
 import { askPartsOf } from './askWords.mjs'
@@ -12,7 +13,7 @@ import { linksOf, withLinks } from './links.mjs'
 import { migrateBacklog } from './migrate.mjs'
 import { stepWaitsForPartner } from './partnerAnswers.mjs'
 import { effortOf, modelOf } from './effort.mjs'
-import { checkedOf, reviewWaitOf, triesOf } from './resultCheck.mjs'
+import { checkedOf, keptPointsOf, reviewWaitOf, triesOf, withoutKeptPoints } from './resultCheck.mjs'
 import { standardOf } from './standard.mjs'
 import { refineAsksOf } from './stepAsks.mjs'
 import { readStore } from './store.mjs'
@@ -25,31 +26,50 @@ const REREAD_MS = 30_000
  * The server's reader, one per board: `() → work`, called at every refresh. `work` is `readStore`'s answer with `ok:
  * true` and `dir` (also for a folder that is not there: `exists: false`), or `{ ok: false, dir, code }` when the folder
  * cannot be read. A good read is kept for `rereadMs`; `reset()` (after a change through the work API) drops it. A
- * failed read is never kept: the next refresh tries again.
+ * failed read is never kept: the next refresh tries again. B1603 (review lens 2): a read that began before a `reset()` is given to
+ * its caller but never kept, so no read from before a write is served after it (the Supervisor's incidents read the keeper since).
+ * B1638: a read made for a caller with marks (`keeper({ mark })`, the Supervisor's sync) times its synchronous work (`readStore`).
  */
 export function storeKeeper({ dir, clock = Date.now, fs, rereadMs = REREAD_MS }) {
   let kept = null
   let last = null
   let readAt = 0
-  const keeper = async () => {
+  let resets = 0
+  const keeper = async ({ mark = UNMARKED } = {}) => {
     const now = clock()
     if (kept !== null && now - readAt < rereadMs) return kept
+    const round = resets
     try {
-      kept = { ok: true, dir, ...(await readStore(dir, fs)) }
-      last = kept
-      readAt = now
-      return kept
+      const read = { ok: true, dir, ...(await readStore(dir, fs, { mark })) }
+      last = read
+      if (round === resets) {
+        kept = read
+        readAt = now
+      }
+      return read
     } catch (error) {
-      kept = null
+      if (round === resets) kept = null
       return { ok: false, dir, code: error?.code ?? error?.message ?? 'unknown' }
     }
   }
   keeper.reset = () => {
+    resets += 1
     kept = null
   }
   /** B736: the store as last read, or null: for a read that must not wait (the health summary). */
   keeper.last = () => last
   return keeper
+}
+
+/**
+ * B1603 (X93): the store's items for a reader that may share the board's read (the Supervisor's sync): the keeper's (`storeKeeper`:
+ * read anew after each write's reset, and at least every REREAD_MS), never its `last()`, which still holds a read from before a write;
+ * when the keeper cannot read (or there is none), `readFresh({ mark })` (a whole read, which throws as before). B1638: `mark` times
+ * the synchronous work of the read made here, when one is.
+ */
+export async function keptItemsOf(keeper, readFresh, mark = UNMARKED) {
+  const kept = typeof keeper === 'function' ? await keeper({ mark }) : null
+  return kept?.ok === true ? kept.items : (await readFresh({ mark })).items
 }
 
 /** A path in a command line: quoted when it holds a space. */
@@ -139,10 +159,15 @@ export function itemOfStep(work, key) {
   const found = itemAt(work, key)
   if (found === null) return null
   const { id, item } = found
-  const section = name => (item.sections.get(name) ?? []).map(one => one.trim()).filter(Boolean)
+  // B1629: an open refine round has no points until it is refined: the last agreed ones the file keeps are not shown as its.
+  // Once somebody holds it, they stand in `kept`, under their own label (`keptPointsOf`); null for none.
+  const shown = withoutKeptPoints(item)
+  const kept = keptPointsOf(item)
+  const section = name => (shown.sections.get(name) ?? []).map(one => one.trim()).filter(Boolean)
   return {
     id, title: valueOf(item, 'Title'), summary: section('Summary'), picture: section('Picture')[0] ?? null, goal: valueOf(item, 'Goal'),
     what: section('What we build').map(one => one.replace(/^[-*]\s+/, '')), requirements: section('Requirements').map(one => one.replace(/^[-*]\s+/, '')),
+    kept: kept === null ? null : { title: kept.title, note: kept.note, lines: kept.lines.map(one => one.trim().replace(/^[-*]\s+/, '')).filter(Boolean) },
     touches: touchesLines(item), history: section('History').map(one => one.replace(/^[-*]\s+/, '')),
     // B303: the queue the main chat asked before the step's refine, or null (gone with redesign Part 2, at its rollout).
     queueWhenRefined: valueOf(item, 'Queue when refined'),

@@ -33,7 +33,7 @@ import { PARTNER_AGAIN_MS, isPartnerAskWord, isRoutedToPartner, partnerAskWords 
 import { afterPause, isHolding } from '../../work/pause.mjs'
 import { refineWaitOf } from '../../work/refineWait.mjs'
 import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
-import { UNCHECKED_MS, gitCheckPassed, needsResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
+import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
@@ -94,11 +94,11 @@ const answerOf = ask => (ask.sections?.get('Answer') ?? []).join(' ').trim()
 
 /**
  * B482: a step in review that no longer holds what waits on it: the board's check passed, and so did its result check
- * when it needs one (a pending, missing or failed one holds it, as a fix may follow).
+ * when it owes one (B1629: `owesResultCheck`; a pending, missing or failed one holds it, as a fix may follow).
  */
 // (A failed result check holds it until the step is checked again, also when its fix is done: the fix's own report
 // asks the check anew.)
-const isMergedAndChecked = item => stateOf(item) === 'review' && gitCheckPassed(item) && (!needsResultCheck(item) || resultCheckOf(item) === 'passed')
+const isMergedAndChecked = (item, items) => stateOf(item) === 'review' && gitCheckPassed(item) && (!owesResultCheck(item, items) || resultCheckOf(item) === 'passed')
 
 /** A finding of a repair rule: today's `{ check, key, text, fix }`, with the rule, its subject and its evidence. */
 const finding = (check, key, subject, text, fix) => ({ rule: check, check, key, subject, text, evidence: text, fix })
@@ -157,7 +157,7 @@ function blocked(view) {
         found.push(finding('blocked', `blocked ${id} ${on}`, id, text, { do: 'main', text: `${text}: unblock it or make ${on}` }))
       } else if (CLOSED.includes(stateOf(other))) {
         found.push(finding('blocked', `blocked ${id} ${on}`, id, `${id} waited on ${on}, which is ${stateOf(other)}`, { do: 'unblock', id, on }))
-      } else if (isMergedAndChecked(other)) {
+      } else if (isMergedAndChecked(other, items)) {
         found.push(finding('blocked', `blocked ${id} ${on}`, id, `${id} waited on ${on}, which is in review`, { do: 'unblock', id, on }))
       }
     }
@@ -171,7 +171,7 @@ function blocked(view) {
     // A `Waits for` is the main chat's or the person's to clear: the board says so.
     for (const on of waits.filter(one => /^B\d+$/.test(one))) {
       const other = items.get(on)
-      if (other !== undefined && !isMergedAndChecked(other)) continue
+      if (other !== undefined && !isMergedAndChecked(other, items)) continue
       const what = other === undefined ? 'which the store does not hold' : 'in review'
       const text = `${id} waits for ${on} (${what}) in its Waits for words`
       found.push(finding('blocked', `blocked ${id} ${on}`, id, text, { do: 'main', text: `${text}: clear it (work unblock ${id})` }))
@@ -345,8 +345,8 @@ function helperIdle(view, { seen = new Map(), observed = [] } = {}) {
   return found
 }
 
-/** The states in which a ready task's Touches hold it back from the hand-out: given or under way (work/handOut.mjs `match`). */
-const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you']
+/** The states in which a ready task's Touches hold it back from the hand-out: given, under way, or in the go-live line (work/handOut.mjs `match`). */
+const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 'in line']
 /** B1279: the states of a lane's wake (src/wake.mjs `statusOf`) in which it is on its way. */
 const WAKING = ['on-its-way', 'sent', 'launched']
 /** B728: a closed worker the board asked the main chat to start this long ago, still closed, with a ready task waiting. */

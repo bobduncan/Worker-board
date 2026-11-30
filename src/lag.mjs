@@ -26,7 +26,7 @@ export const WORK_MS = 3
  */
 export const SPIKE_LATE_MS = 40
 export const SPIKE_STALL_MS = 8
-/** A minute counts as one in which work ran when the heavy-run slot was held or project processes used this many cores. */
+/** A minute counts as one in which work ran when a heavy run held a slot or project processes used this many cores. */
 export const WORK_CORES = 0.5
 /** A project process that is not the PC's busiest is named beside it only above this many cores (chat 1's review). */
 export const BLAME_CORES = 0.5
@@ -107,14 +107,38 @@ export function loadBetween(before, after, cores) {
 
 const round2 = x => Math.round(x * 100) / 100
 
+/** The numbers of the threads in a mask (a BigInt: bit n is thread n, as in node's os.cpus()). */
+export const threadsOf = mask => Array.from({ length: 64 }, (_, n) => n).filter(n => ((BigInt.asUintN(64, mask) >> BigInt(n)) & 1n) === 1n)
+
+/**
+ * How busy `threads` were between two readings (`{ at, cpus }`, `cpus` as node's os.cpus() gives them), in percent: `{ avg, max }`, the
+ * average of all and the busiest one. Every program counts, the person's own too. Null without both readings or a thread's
+ * numbers, with no time between them, or with more than LISTING_GAP_MS (a sleep).
+ */
+export function threadsBusy(before, after, threads) {
+  if (before === null || after === null || threads.length === 0 || after.at - before.at > LISTING_GAP_MS) return null
+  const percents = []
+  for (const n of threads) {
+    const [was, is] = [before.cpus[n]?.times, after.cpus[n]?.times]
+    if (was === undefined || is === undefined) return null
+    const all = Object.keys(is).reduce((sum, key) => sum + is[key] - was[key], 0)
+    const idle = is.idle - was.idle
+    if (!(all > 0) || idle < 0) return null
+    percents.push(100 * (1 - idle / all))
+  }
+  const r = x => Math.round(Math.min(100, Math.max(0, x)) * 10) / 10
+  return { avg: r(percents.reduce((sum, one) => sum + one, 0) / percents.length), max: r(Math.max(...percents)) }
+}
+
 /**
  * The minute's line. `probe` (or null in Low), `load` (loadBetween, or null), `listing` (the limiter's newest: `list`, `found`,
- * `adopted`), `gpu` (percent, or null), `held` (the heavy-run slot is taken). The project's processes are what the limiter found
+ * `adopted`), `gpu` (percent, or null), `person` (threadsBusy of the person's threads since the minute before, or null), `runs` (how many
+ * heavy runs, the test runs, held a slot when the line was made; null: not known). The project's processes are what the limiter found
  * (the chats and what they started), what it adopted (F87) and the board's own (`boardPids`, kind `board`). `top`: the busiest
  * process of the whole PC, and whether it is the project's (chat 1's review: a spike names the real hog, never a trivial project
  * process). `project`: the busiest project process besides, only when it used over BLAME_CORES.
  */
-export function lagLine({ at, level, probe = null, load = null, listing = null, gpu = null, held = false, boardPids = [] }) {
+export function lagLine({ at, level, probe = null, load = null, listing = null, gpu = null, person = null, runs = null, boardPids = [] }) {
   const board = new Set(boardPids)
   const listed = listing === null ? [] : [...listing.found, ...listing.adopted]
   const listedPids = new Set(listed.map(one => one.pid))
@@ -138,7 +162,9 @@ export function lagLine({ at, level, probe = null, load = null, listing = null, 
     ...(probe === null ? { p99: null, lateMax: null, stallMax: null } : { p99: probe.p99, lateMax: probe.lateMax, stallMax: probe.stallMax }),
     cpu: load?.total ?? null,
     gpu: Number.isFinite(gpu) ? gpu : null,
-    work: held || projectCores > WORK_CORES,
+    person,
+    runs,
+    work: runs > 0 || projectCores > WORK_CORES,
     projectCores: round2(projectCores),
     top: top === null || coresOf(top) === 0 ? null : said(top),
     project: projectTop === null || projectTop.pid === top?.pid || coresOf(projectTop) <= BLAME_CORES ? null : said(projectTop),
@@ -247,14 +273,17 @@ export function nvidiaGpu({ run = execFile } = {}) {
 
 /**
  * The recorder. `hear(listing)` takes each of the limiter's listings (`{ list, found, adopted, level, at }`); `minute()` writes the
- * minute's line (the board calls it every EVERY_MS); `tidy()` drops old lines (at start and once a day). `probe`, `gpu` and `held`
- * are the seams: probeChild().run, nvidiaGpu(), whether the heavy-run slot is taken.
+ * minute's line (the board calls it every EVERY_MS); `tidy()` drops old lines (at start and once a day). `probe`, `gpu`, `cpus`,
+ * `threads` and `runs` are the seams: probeChild().run, nvidiaGpu(), os.cpus, the person's threads (their numbers; none without a core
+ * map), and how many heavy runs hold a slot (a failed look is null).
  */
-export function lagRecorder({ file, cores, probe, gpu = async () => null, held = () => false, level = () => 'full', boardPids = [], now = Date.now, log = () => {} }) {
+export function lagRecorder({ file, cores, probe, gpu = async () => null, cpus = () => [], threads = () => [], runs = async () => null, level = () => 'full', boardPids = [], now = Date.now, log = () => {} }) {
   let before = null
   let after = null
   let tidiedAt = -Infinity
   let busy = false
+  // Each thread's times at the line before, so a minute's numbers hold the probe's second of the minute before too.
+  let threadTimes = null
   const hear = listing => {
     if (!listing || !Array.isArray(listing.list)) return
     before = after
@@ -273,9 +302,13 @@ export function lagRecorder({ file, cores, probe, gpu = async () => null, held =
     busy = true
     try {
       const current = level()
+      const reading = { at: now(), cpus: cpus() }
+      const person = threadsBusy(threadTimes, reading, threads())
+      threadTimes = reading
+      const going = await Promise.resolve().then(runs).catch(() => null)
       const stats = current === 'low' ? null : await probe().catch(() => null)
       const fresh = after !== null && now() - after.at <= LISTING_GAP_MS
-      const facts = { at: now(), level: current, probe: stats, load: fresh ? loadBetween(before, after, cores) : null, listing: fresh ? after : null, held: held(), boardPids }
+      const facts = { at: now(), level: current, probe: stats, load: fresh ? loadBetween(before, after, cores) : null, listing: fresh ? after : null, person, runs: going, boardPids }
       // nvidia-smi only for a line that is written (chat 1's review: in Low most minutes write none).
       if (!isWorthWriting(lagLine(facts))) return null
       const line = lagLine({ ...facts, gpu: await gpu().catch(() => null) })

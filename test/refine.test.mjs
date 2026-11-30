@@ -130,6 +130,8 @@ test('the window offers Refine for an open step and says while the Advisor works
   const page = {}
   vm.runInNewContext(`${script.slice(script.indexOf('// refine:start'), script.indexOf('// refine:end'))}\nObject.assign(this, { refineView })`, page)
   assert.equal(page.refineView({ id: 'B14', status: 'done' }, 'Oracle'), null)
+  // P3: a step in the go-live line is built and reviewed: no refine view in its window.
+  assert.equal(page.refineView({ id: 'B15', status: 'open', refined: null, refineAsk: null, item: { state: 'in line' } }, 'Oracle'), null)
   const fresh = page.refineView({ id: 'B13', status: 'open', refined: null, refineAsk: null }, 'Oracle')
   assert.equal(fresh.canAsk, true)
   assert.equal(page.refineView({ id: 'B13', status: 'open', refined: null, refineAsk: null }, null).canAsk, false)

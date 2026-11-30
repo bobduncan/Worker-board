@@ -1,0 +1,222 @@
+// The go-live script, tools/land.ps1 (2026-11-04), run for real in Windows PowerShell against made-up things only: a temporary
+// bare remote, a temporary "main checkout" with a made-up board in it (fixtures/land/server.mjs, a small http server that
+// answers what the script asks of a board), a temporary "trial" clone with the remote `local`, and made-up gates (fixtures/land/
+// gate.mjs). Never against the real boards on 4310 and 4314: the ports are free ones, the folders are temporary, and the
+// script's own settings (-Config) say so. Each landing takes some ten seconds (PowerShell, a worktree, the PC's process list).
+//
+// B1595 (2026-11-28): the made-up world of the two landing test files. test/landScript.test.mjs runs in every go-live (the happy
+// landing, one refusal before anything changes, the rollback with one revert, and the checks of the script's text);
+// test/landScriptFull.test.mjs holds every other real run, for a go-live that changes the go-live code, and once a day
+// (src/goliveFiles.mjs).
+import assert from 'node:assert/strict'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join, posix } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { endRuns, runTree } from './runTree.mjs'
+
+export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+export const SCRIPT = join(ROOT, 'tools', 'land.ps1')
+export const FIXTURES = join(ROOT, 'fixtures', 'land')
+/**
+ * F95 (chat 1's review): the files land.ps1 copies aside, from its own Copy-Item lines, so no made-up checkout misses one: `from`,
+ * the file's path in this repository, and `to`, its path in the run's own folder.
+ */
+export const copiedAside = () => [...readFileSync(SCRIPT, 'utf8').replace(/\r\n/g, '\n').matchAll(/^ *Copy-Item -LiteralPath \(Join-Path \$PSScriptRoot '([^']+)'\) -Destination \(Join-Path \$script:work '([^']+)'\)$/gm)]
+  .map(one => ({ from: posix.join('tools', one[1].replace(/\\/g, '/')), to: one[2].replace(/\\/g, '/') }))
+export const isWindows = process.platform === 'win32'
+export const skip = isWindows ? false : 'tools/land.ps1 runs in Windows PowerShell only'
+export const MIN = 60_000
+export const LONG = { timeout: 400_000, skip }
+
+// B1595: a port below the PC's dynamic range (49152 and up on Windows), never one handed out before in this test file. A port
+// listen(0) gives comes from the range every outgoing connection draws from: with several landings at once (git, the gates,
+// the boards' checks) one took a made-up board's port while it was free (before its start, or while a landing restarted it).
+const handedOut = new Set()
+const tryPort = port => new Promise(done => {
+  const server = createServer()
+  server.once('error', () => done(false))
+  server.listen(port, '127.0.0.1', () => server.close(() => done(true)))
+})
+export const freePort = async () => {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 28000)
+    if (handedOut.has(port)) continue
+    handedOut.add(port)
+    if (await tryPort(port)) return port
+  }
+}
+export const sleep = ms => new Promise(done => setTimeout(done, ms))
+export const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).trim()
+export const lines = text => text.replace(/\r/g, '').split('\n').filter(line => line !== '')
+
+/**
+ * B1595: asks `ask` until it answers (not null), `alive()` turns false or `ms` ran out; gives that first answer, or null.
+ * The answer is kept: asking once more after it (the old wait) failed a case on a busy PC when the second ask missed, though
+ * the board had answered (chat 1's reading of the 2026-11-30 go-live, three cases "did not start" well inside the wait).
+ */
+export async function firstAnswer(ask, { alive = () => true, ms, pauseMs = 100 }) {
+  const until = Date.now() + ms
+  for (;;) {
+    const answer = await ask()
+    if (answer !== null) return answer
+    if (!alive() || Date.now() >= until) return null
+    await sleep(pauseMs)
+  }
+}
+
+/** What a made-up board answers: `{ commit, since }`, null when it does not answer. */
+// B1595: 10 s per answer, not 3: with several landings at once a board that runs answered late, and a state read as
+// "down" made a case fail. A board that is down refuses at once; no made-up board hangs.
+export async function boardState(port) {
+  try {
+    const page = await (await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(10_000) })).text()
+    const token = page.match(/name="board-token" content="([^"]+)"/)[1]
+    return (await (await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { 'X-Board-Token': token }, signal: AbortSignal.timeout(10_000) })).json()).version
+  } catch {
+    return null
+  }
+}
+
+/**
+ * This process's environment without the queue's and the go-live's own variables. A test runs inside a run of the test queue in every
+ * go-live, and that gives it HEAVY_RUN_HELD=1: a queue tool it starts would then take no slot and say no "runs now" (the core review
+ * of 2026-11-30: a test of the mod check's slot would have failed in every go-live, and passed when run by itself).
+ */
+export const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:HEAVY_RUN|GOLIVE)_/i.test(name)))
+
+/** Gives the made-up checkouts, remote, boards and settings of one test; everything is removed after it. */
+export async function makeWorld(t, { live = false } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'land-script-'))
+  const world = {
+    root, main: join(root, 'main'), trial: join(root, 'trial'), remote: join(root, 'remote.git'), tmp: join(root, 'tmp'), configFile: join(root, 'config.json'),
+    processesFile: join(root, 'processes.json'), connectionsFile: join(root, 'connections.json'), started: [], runs: new Set(), ports: [await freePort(), await freePort()],
+  }
+  world.data = join(world.main, 'data')
+  t.after(async () => {
+    endRuns(world.runs)
+    const pids = [...world.started.map(child => child.pid), ...[world.main, world.trial].map(dir => Number(existsSync(join(dir, 'data', 'pid.txt')) ? readFileSync(join(dir, 'data', 'pid.txt'), 'utf8') : 0))]
+    for (const pid of pids.filter(Boolean)) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
+    await sleep(300)
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+  })
+  mkdirSync(world.tmp)
+  mkdirSync(world.main)
+  git(world.main, 'init', '-q', '-b', 'main')
+  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) git(world.main, 'config', name, value)
+  await cp(join(FIXTURES, 'server.mjs'), join(world.main, 'server.mjs'))
+  await cp(join(FIXTURES, 'start-board.mjs'), join(world.main, 'start-board.mjs'))
+  await writeFile(join(world.main, '.gitignore'), 'data/\nnode_modules/\n')
+  await writeFile(join(world.main, 'README.md'), 'a made-up worker board\n')
+  git(world.main, 'add', '-A')
+  git(world.main, 'commit', '-q', '-m', 'the made-up board')
+  git(root, 'init', '-q', '--bare', '-b', 'main', world.remote)
+  git(world.main, 'remote', 'add', 'origin', world.remote)
+  git(world.main, 'push', '-q', 'origin', 'main')
+  git(root, 'clone', '-q', '-o', 'local', world.main, world.trial)
+  git(world.trial, 'remote', 'add', 'origin', world.remote)
+  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) git(world.trial, 'config', name, value)
+  mkdirSync(join(world.main, 'node_modules'))
+  writeFileSync(join(world.main, 'node_modules', 'marker.txt'), 'the junction must show this and must never be emptied')
+  for (const [dir, port] of [[world.main, world.ports[0]], [world.trial, world.ports[1]]]) {
+    mkdirSync(join(dir, 'data'), { recursive: true })
+    writeFileSync(join(dir, 'data', 'port.txt'), String(port))
+  }
+  world.before = git(world.main, 'rev-parse', 'HEAD')
+  writeFileSync(world.processesFile, '[]')
+  writeFileSync(world.connectionsFile, '[]')
+
+  world.gate = mode => `node "${join(FIXTURES, 'gate.mjs')}" ${mode}`
+  /** Writes the script's settings (the PowerShell run reads them); `changes` replace the defaults. */
+  world.config = (changes = {}) => {
+    const settings = {
+      main: world.main, boards: [{ dir: world.main, port: world.ports[0] }, { dir: world.trial, port: world.ports[1] }], remote: 'origin', trialRemote: 'local',
+      gateBoard: world.gate('board-pass'), gateMod: world.gate('mod-pass'), gateFile: `${world.gate('board-fail')} {file}`, gateDaily: `${world.gate('board-pass')} {file}`, tempRoot: world.tmp, nodeModules: join(world.main, 'node_modules'), nodeModulesMarker: 'marker.txt',
+      comeBackSeconds: 20, pollMs: 200, lockStaleMinutes: 15, ...(live ? {} : { processesFile: world.processesFile, connectionsFile: world.connectionsFile }), ...changes,
+    }
+    writeFileSync(world.configFile, JSON.stringify(settings))
+  }
+  world.config()
+  /** Starts the made-up board of a folder as a board's process (its folder's server.mjs by full path) and waits until it answers. */
+  world.board = async (dir, port, { args = [], nodeArgs = [] } = {}) => {
+    // B1595: its error output is kept, so a board that ends at its start (a port taken meanwhile) says why.
+    const child = spawn(process.execPath, [...nodeArgs, join(dir, 'server.mjs'), '--port', String(port), ...args], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+    let errors = ''
+    child.stderr.on('data', chunk => { errors += chunk })
+    world.started.push(child)
+    // B1595: up to 2 minutes (it was 100 tries, about 10 s when it answers nothing at once): with several landings at once
+    // on a busy PC a made-up board took longer to listen, and the case failed before its landing began.
+    const state = await firstAnswer(() => boardState(port), { alive: () => child.exitCode === null, ms: 120_000 })
+    const ended = child.exitCode === null ? '' : `; it ended with ${child.exitCode}: ${errors.trim().slice(-400)}`
+    assert.notEqual(state, null, `the made-up board on ${port} did not start${ended}`)
+    child.stderr.unref?.()
+    return child
+  }
+  /** Both made-up boards; the first (the main checkout's) gets `first`'s options, the second (the trial copy's) `second`'s. */
+  world.boards = async (first = {}, second = {}) => {
+    await world.board(world.main, world.ports[0], first)
+    await world.board(world.trial, world.ports[1], second)
+  }
+  /** The made-up remote takes no push whose commit says "Revert the landing": a hook of the bare repository. */
+  world.rejectReverts = () => writeFileSync(join(world.remote, 'hooks', 'pre-receive'), [
+    '#!/bin/sh', 'while read old new ref; do',
+    '  if git log -1 --format=%s "$new" | grep -q "^Revert the landing"; then echo "the made-up remote takes no reverts" >&2; exit 1; fi',
+    'done', '',
+  ].join('\n'))
+  /** The made-up remote answers a push only after `seconds`, when the ref is already updated (a push that times out on the client). */
+  world.slowRemote = seconds => writeFileSync(join(world.remote, 'hooks', 'post-receive'), ['#!/bin/sh', `sleep ${seconds}`, ''].join('\n'))
+  /** What the script is run with besides the PC's own environment. */
+  // F39 (part 7): a heavy-run lock of this world's own, so nothing a landing here starts ever waits behind (or blocks) a real gate.
+  world.env = { HEAVY_RUN_LOCK: join(root, 'heavy.lock') }
+  /** A branch from main's head with `files` in one commit; the checkout goes back to main. Gives the branch's head. */
+  world.branch = (name, files = { 'feature.txt': `${name}\n` }) => {
+    git(world.main, 'switch', '-q', '-c', name)
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(world.main, file)), { recursive: true })
+      writeFileSync(join(world.main, file), text)
+    }
+    git(world.main, 'add', '-A')
+    git(world.main, 'commit', '-q', '-m', `work on ${name}`)
+    const head = git(world.main, 'rev-parse', 'HEAD')
+    git(world.main, 'switch', '-q', 'main')
+    return head
+  }
+  /** A commit on main itself with `files`, before any branch of the test; gives main's new head. */
+  world.mainHas = (files) => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(world.main, file)), { recursive: true })
+      writeFileSync(join(world.main, file), text)
+    }
+    git(world.main, 'add', '-A')
+    git(world.main, 'commit', '-q', '-m', 'more of the made-up board')
+    git(world.main, 'push', '-q', 'origin', 'main')
+    world.before = git(world.main, 'rev-parse', 'HEAD')
+    return world.before
+  }
+  /** A commit on main itself, so a branch made before it no longer contains main. */
+  world.mainMoves = () => {
+    writeFileSync(join(world.main, 'other.txt'), 'someone else landed\n')
+    git(world.main, 'add', '-A')
+    git(world.main, 'commit', '-q', '-m', 'another landing')
+    git(world.main, 'push', '-q', 'origin', 'main')
+    return git(world.main, 'rev-parse', 'HEAD')
+  }
+  /** Runs the script as a chat does, with the made-up settings. `{ status, out }`; the words as lines. */
+  // B1575: a late landing is ended with its whole tree, and one still running at the clean-up too (test/runTree.mjs).
+  world.land = (...args) => runTree('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, ...args, '-Config', world.configFile], { cwd: root, env: { ...cleanEnv(), ...world.env } }, { lateMs: 380_000, runs: world.runs })
+  world.landings = () => (existsSync(join(world.data, 'landings.jsonl')) ? readFileSync(join(world.data, 'landings.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
+  world.worktrees = () => git(world.main, 'worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).length
+  return world
+}
+
+/** What every run leaves behind however it ended: no gate worktree, no junction, no helper folder, no lock, node_modules whole. */
+export function assertCleanedUp(world) {
+  assert.deepEqual(readdirSync(world.tmp), [], 'the temporary folders of the run are gone')
+  assert.equal(world.worktrees(), 1, 'the gate worktree is removed and pruned')
+  assert.equal(existsSync(join(world.main, 'node_modules', 'marker.txt')), true, 'the junction was removed with rmdir: the target is whole')
+  assert.equal(existsSync(join(world.data, 'landing.lock')), false, 'the lock is given back')
+}

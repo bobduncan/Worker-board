@@ -92,11 +92,10 @@ and the briefings for the main chat and the workers.
    ```
    → the tests end with `fail 0`. They run at low priority (below normal) on half the PC's cores (`tools/test.mjs`), so
    games and programs get the CPU first. One heavy run at a time happens on the PC, across every chat, worktree and
-   landing (2026-11-11; `HEAVY_RUN_SLOTS=2` allows two), first come first served: `npm test` waits its turn while
-   another run holds it (`tools/one-at-a-time.mjs`). A landing's gate is the light check (`npm test -- --gate`): it leaves the
-   slowest test files (`test/slow-files.json`) out unless the change touches their area, and the big suite
-   (`tools/big-suite.mjs`) runs every file when the PC is idle, at least every 4 hours and each night; `node
-   tools/big-suite.mjs --status` says how it stands. `npm run demo -- --port 4311` shows the page with made-up data, if you
+   landing (2026-11-11), or as many as the PC's first board sets (`testSlots`, below), first come first served: `npm test` waits its turn while
+   another run holds it (`tools/one-at-a-time.mjs`). A landing's gate (`npm test -- --gate`) runs every test
+   file but `test/landScriptFull.test.mjs`, which only tests the go-live code: that one runs when that code changes
+   (`src/goliveFiles.mjs`). `npm run demo -- --port 4311` shows the page with made-up data, if you
    want to look first (Ctrl+C ends it).
 3. **The Workers mod (optional).** The board carries it, in `mods\workers` (B251). In the board's folder:
    ```
@@ -252,7 +251,7 @@ and the briefings for the main chat and the workers.
 - Before you quit the app: "Pause all" on the board (each chat writes its checkpoint and stops; the board says when
   it is safe), and "Resume all" after it is open again (open the main chat when the board says so).
 - **Shut down** (2026-11-21), to close the app and the board for good: "Shut down" in the board's header pauses every chat
-  first (as Pause all), then stops the board once each chat ended its turn (5 minutes at the latest; "Shut down now" does
+  first (as Pause all), then stops the board once each chat ended its turn and its background work (5 minutes at the latest; "Shut down now" does
   not wait). The board stays down: while its stop sign is there, no chat's Workers mod, chat-open hook or watcher starts it
   again. `npm run stop` (or `node start-board.mjs --stop`, /stop-app) stops it at once, and holds the same way. Start it
   again with the board's desktop icon or `npm run resume` (`node start-board.mjs --resume`); the chats are still paused
@@ -334,8 +333,9 @@ board switches the partner to high effort and asks it for a fundamental evaluati
 it brings you 2 or 3 other ways to pick (with `approveRebuilds` on, it goes ahead with its advised way and gives you a
 recap); the Focus page shows the count, the evaluation, and a rebuild that waits for you.
 It is also the board's ⚙ panel (B361): "Approve rebuilds by itself" (Off,
-On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10). A click there writes the
-setting into config.json, every other setting kept, and the board runs on it at once.
+On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10). "Test runs at once" (`testSlots`, 1 unless set, 1 to 3) is
+in the panel of the PC's first board only, and the CPU line says how many go at once now. Low is always 1, and a go-live check or a
+measurement runs alone. A click there writes the setting into config.json, every other setting kept, and the board runs on it at once.
 `autopilot` (false unless set; the ⚙ panel's "Autopilot", Off and On, 2026-10-31): the work runs until a goal is ready.
 You are asked when a goal starts, when it is ready, and for what no chat can do; everything else is decided for you, with
 Undo. While it is on the board routes every open ask once (src/work/autopilot.mjs): a detail question to the partner, the
@@ -473,7 +473,7 @@ starts with an empty history (re-reading long histories was most of the chats' u
 no token cost: `<project>\.claude\chat-logs\<chat>\<YYYY-MM-DD HHmm> <step>.txt`, each message with its time and
 speaker and every tool call and result in full, with an exact copy of the transcript beside it (`.jsonl`); a log not
 finished when the board stops is finished at its next start (`data\chat-logs.json`). A moment the board itself stalls
-(its event loop held, or a work call answered after over 2 s) is written to `data\stalls.json` with what the board ran
+(its event loop held, or a work call answered after over 2 s) is written to `data\stalls.json` with the part that held the loop and what the board ran
 then (B934), and the supervisor's rule board-slow cites it; harm is the bar (B1011): a call answered after 2 to 10 s stays in that
 log and opens no finding, board-slow sounds only for calls answered after the chat gave up (10 s) or stuck over a minute (a popup ask about the board's own tools that no late answer stands for). A sleep of the PC (a stall of the loop over 10 min, across a clock jump or a start of the board; a work call that waited long while the loop kept ticking is a hang, not a sleep; a call spanning a logged sleep is that sleep) is kept in the log as a sleep, in plain words, and is never a slow board. The chat's card moves to its new
 session id and the board follows it, so its lane, steps, asks and instructions stay the same chat's; the lane says

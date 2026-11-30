@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, stopLine, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS } from './board'
+import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, stopLine, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS, WORK_DENY, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
 import type { TurnReport, TurnWords } from './board'
 
 const KEY = 'ab'.repeat(32)
@@ -508,8 +508,16 @@ describe('B775: the partner judges the open items of Needs your attention with t
 
 describe('0.29.0: every chat asks the board for an asset with the work tool', () => {
   test('asset is an action of the tool, with kind, text, pictures, of, follows and a library pick', () => {
-    expect(WORK_ACTIONS.at(-1)).toBe('asset')
+    // P3 (0.39.0) put the line actions after it: asset is an action, not the last one.
+    expect(WORK_ACTIONS.includes('asset')).toBe(true)
     for (const field of ['kind', 'text', 'pictures', 'of', 'follows', 'id', 'picked']) expect(WORK_FIELDS.includes(field)).toBe(true)
+  })
+})
+
+describe('0.39.0 (P3): the go-live line is asked for with the work tool', () => {
+  test('line, line-hold, line-move, line-out and line-go are actions of the tool, with head, go and before', () => {
+    for (const action of ['line', 'line-hold', 'line-move', 'line-out', 'line-go']) expect(WORK_ACTIONS.includes(action)).toBe(true)
+    for (const field of ['head', 'go', 'before']) expect(WORK_FIELDS.includes(field)).toBe(true)
   })
 })
 
@@ -609,7 +617,7 @@ describe('2026-10-28: the board names this chat by its session id', () => {
   test('the route, and the version the plugin states', () => {
     expect(WHOAMI_PATH).toBe('/api/bridge/whoami')
     // 0.27.3: the work tool says "goal definition" and takes definition-draft (this branch carried 0.27.1, the main branch is at 0.27.2).
-    expect(MOD_VERSION).toBe('0.37.0')
+    expect(MOD_VERSION).toBe('0.39.0')
   })
 
   test('the answer: a name, the role the board gives it and the session its card is filed under', () => {
@@ -689,5 +697,38 @@ describe('B1228 (X201): a clear refused for a turn or a prompt holds its line un
     expect(heldLineVerdict('B13', 3, takes)).toBe('retry')
     expect(heldLineVerdict('B14', 0, takes)).toBe('retry')
     expect(heldLineVerdict(null, 0, takes)).toBe('retry')
+  })
+})
+
+describe('0.38.0 (B421): the work tool forwards every field but its own, and the take and the pane are decided in pure functions', () => {
+  test('workFieldsOf keeps every field the chat gave and drops the mod\'s own and the undefined', () => {
+    expect(workFieldsOf({ action: 'new', title: 'x', priority: 'fix', brandNew: 1, chat: 'Evil', session: 's', request: 'r', mod: '0', via: 'form', skipped: undefined }))
+      .toEqual({ action: 'new', title: 'x', priority: 'fix', brandNew: 1 })
+  })
+
+  test('the mod\'s own fields are the board\'s MOD_FIELDS (test/work/actionsTable.test.mjs holds the two equal)', () => {
+    expect(WORK_DENY).toEqual(['chat', 'session', 'request', 'mod', 'via', 'tool', 'tool_use_id'])
+  })
+
+  test('workCallRefusal: only the tool\'s actions are the model\'s to call; the mod\'s own turn-ended, instruction and save-log are not', () => {
+    expect(workCallRefusal('turn-ended')).toContain('no action of the work tool')
+    expect(workCallRefusal('instruction')).toContain('no action of the work tool')
+    expect(workCallRefusal('save-log')).toContain('own call')
+    expect(workCallRefusal(undefined)).toContain('no action')
+    for (const action of WORK_ACTIONS) expect(workCallRefusal(action)).toBeNull()
+  })
+
+  test('takeDue: none runs, or the last began TAKE_MS ago', () => {
+    expect(takeDue(false, 1000, 1001, 15000)).toBe(true)
+    expect(takeDue(true, 1000, 15999, 15000)).toBe(false)
+    expect(takeDue(true, 1000, 16000, 15000)).toBe(true)
+  })
+
+  test('statusVerdict changes with a status, its why, its tone or the held step, and not with the rest', () => {
+    const one = { name: 'Worker 1', status: 'working', why: 'a', tone: 'ok' }
+    expect(statusVerdict([one])).toBe(statusVerdict([{ ...one }]))
+    expect(statusVerdict([one])).not.toBe(statusVerdict([{ ...one, status: 'idle' }]))
+    expect(statusVerdict([one])).not.toBe(statusVerdict([{ ...one, why: 'b' }]))
+    expect(statusVerdict([one])).not.toBe(statusVerdict([{ ...one, held: 'B1' }]))
   })
 })

@@ -22,6 +22,7 @@
   <p class="app-note is-problem" id="settings-ignored-note" role="status" hidden></p>
   <p class="app-note is-problem" id="cpu-note" role="status" hidden></p>
   <p class="app-note is-problem" id="loops-note" role="status" hidden></p>
+  <p class="app-note is-problem" id="line-note" role="status" hidden></p>
   <p class="app-note is-problem" id="settings-note" role="status" hidden></p>
   <nav class="tabs" aria-label="Views">
     <div class="tab-list">
@@ -90,6 +91,13 @@
           <span class="cpu-number" id="max-workers-value" role="status"></span>
           <button class="cpu-level cpu-step" type="button" data-setting="maxWorkers" data-step="1" title="One worker more at most" aria-label="One worker more">+</button>
           <span class="cpu-count">The board starts a new worker when tasks wait and none is free, up to this. Workers already running stay.</span>
+        </div>
+        <div class="cpu board-setting" id="test-slots" role="group" aria-label="Test runs at once" hidden>
+          <span class="cpu-label">Test runs at once</span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlots" data-step="-1" title="One test run fewer at once" aria-label="One test run fewer at once">−</button>
+          <span class="cpu-number" id="test-slots-value" role="status"></span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlots" data-step="1" title="One test run more at once" aria-label="One test run more at once">+</button>
+          <span class="cpu-count">In Full. Go-live checks and measurements run alone, and Low is always 1. Runs already going finish first. More than 1 hasn't been measured on this PC yet: tests may fail more often.</span>
         </div>
         <section class="code-jobs" id="code-jobs" aria-labelledby="code-jobs-title" hidden>
           <span class="cpu-label" id="code-jobs-title">What the board does by itself on this PC</span>
