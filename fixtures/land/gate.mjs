@@ -5,8 +5,11 @@
 //     real folder where the junction was, so rmdir cannot remove it) | board-queued-then-pass (F14: waits in the one-at-a-time queue
 //     for 2.5 s, then runs now and passes) | board-hang-after-start <pid file> (F14: runs now, starts a child that writes its pid there,
 //     then hangs) | board-hang-after-noisy-start <pid file> (the same, with 64 KB of output right after the runs-now line)
+//     | board-hang-open | board-stall-open | board-pass-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
 import { spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { getPriority } from 'node:os'
+import { join } from 'node:path'
 
 // F68: `--priority=<word>` (anywhere) makes it write tools/test.mjs's first line, "test run: priority <word>" (- as a space).
 const words = process.argv.slice(2)
@@ -23,12 +26,17 @@ const board = fails => {
   console.log(`ℹ fail ${fails}`)
   console.log('ℹ cancelled 0')
 }
-if (mode === 'board-pass') board(0)
-// P4: the light check's last line, with slow new or changed test files (board-pass-slow-new) or with none (board-pass-slow-none).
+if (mode === 'board-pass') {
+  // One check: what tools/test.mjs --gate says of the PC before and after the tests (src/pcSpeed.mjs).
+  console.log('pc speed: 12 program starts, median 22 ms, highest 274 ms, 1 failed; CPU level full')
+  board(0)
+  console.log('main run: 9.4 min awake, slow: over 9 min (1.5 times the normal 6)')
+}
+// P4: the gate's last line, with slow new or changed test files (board-pass-slow-new) or with none (board-pass-slow-none).
 else if (mode === 'board-pass-slow-new' || mode === 'board-pass-slow-none') {
   board(0)
   console.log('test files by time (seconds), 2 files:\n    7.2  test/alpha.test.mjs\n    0.3  test/beta.test.mjs')
-  // The threshold is not 5 here, so a landing that says it says the light check's own number (P4, core review nit).
+  // The threshold is not 5 here, so a landing that says it says the gate's own number (P4, core review nit).
   console.log(`slow new or changed test files (over 6 s): ${mode === 'board-pass-slow-new' ? 'test/alpha.test.mjs (7.2 s)' : 'none'}`)
 }
 // F39: a gate that takes a while, so a second landing can start beside it.
@@ -39,6 +47,49 @@ else if (mode === 'board-stalled') {
   console.log('\nstalled: no test output for 15 minutes; files still open: test/alpha.test.mjs (waits for a page)')
   process.exitCode = 1
 }
+// One check: a run that hangs (board-hang-open) or stalls (board-stall-open) with files open, as tools/test.mjs leaves it for land.ps1
+// (GOLIVE_EVENTS and its .quiet): `from` how long no file had ended (ms), `to` the open files (a comma between them).
+else if (mode === 'board-hang-open' || mode === 'board-stall-open') {
+  const at = (what, file) => JSON.stringify({ at: what, file: join(process.cwd(), file), test: null })
+  writeFileSync(process.env.GOLIVE_EVENTS, [at('start', 'test/other.test.mjs'), at('end', 'test/other.test.mjs'), ...to.split(',').map(file => at('start', file))].join('\n'))
+  writeFileSync(`${process.env.GOLIVE_EVENTS}.quiet`, from)
+  console.error('one-at-a-time: test runs now (waited 0 s)')
+  if (mode === 'board-hang-open') setTimeout(() => {}, 120000)
+  else {
+    console.log(`\nstalled: no test output for 15 minutes; files still open: ${to}`)
+    process.exitCode = 1
+  }
+}
+// One check: a main run that has the go-live script's own test in it, as tools/test.mjs --gate says it for a change of what that tests.
+else if (mode === 'board-pass-own') {
+  console.log('go-live check: runs test/landScriptFull.test.mjs (fixtures/land/x.txt changed)')
+  board(0)
+}
+// One check: the daily run by itself. It fails, with a failed case in its reporter's lines and its file in the list of failures.
+else if (mode === 'daily-red') {
+  writeFileSync(process.env.GOLIVE_EVENTS, [{ at: 'fail', file: join(process.cwd(), from), case: ['group', 'a made-up case'] }, { at: 'summary', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
+  console.log(`✖ failing tests:\n\ntest at ${from.replace(/\//g, '\\')}:12:1\n✖ a made-up case (2ms)\n  AssertionError: no\n`)
+  board(1)
+  process.exitCode = 1
+}
+// One check: the mod check in the test queue. It writes what it sees to `from`.json (its folder, environment, priority, who holds the
+// slot and who waits), waits for the file `from`.go, and writes who waits at its end to `from`.ended. It ends by itself after a minute.
+else if (mode === 'mod-in-queue') {
+  const label = file => JSON.parse(readFileSync(file, 'utf8')).label
+  const waiting = () => readdirSync(`${process.env.HEAVY_RUN_LOCK}.queue`).filter(name => name.endsWith('.json')).sort().map(name => label(join(`${process.env.HEAVY_RUN_LOCK}.queue`, name)))
+  const saw = { cwd: process.cwd(), priority: getPriority(), holder: label(process.env.HEAVY_RUN_LOCK), waiting: waiting(), env: process.env }
+  writeFileSync(`${from}.new`, JSON.stringify(saw))
+  copyFileSync(`${from}.new`, `${from}.json`)
+  const until = Date.now() + 60_000
+  const look = setInterval(() => {
+    if (!existsSync(`${from}.go`) && Date.now() < until) return
+    clearInterval(look)
+    writeFileSync(`${from}.ended`, JSON.stringify(waiting()))
+    console.log('(pass) a made-up mod test [0.4ms]\n\n 2 pass\n 0 fail\nRan 2 tests across 1 files. [10ms]')
+    process.exitCode = Number(to ?? 0)
+  }, 50)
+}
+else if (mode === 'mod-hang') setTimeout(() => {}, 120000)
 else if (mode === 'board-slow-pass') setTimeout(() => board(0), Number(process.env.GATE_SLOW_MS ?? 8000))
 // F39 (part 6): a gate that leaves a process behind outside its tree, its folder in its command line (a WMI-started board's way).
 else if (mode === 'board-pass-leave-sleeper') {
