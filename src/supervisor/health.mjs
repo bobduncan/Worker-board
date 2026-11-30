@@ -5,10 +5,11 @@
 // queues; the repairs and incidents of the last day; the words not delivered; the limits and the pause. When it must cut,
 // the newest and oddest lines stay, and so do the steps every chat holds. PURE.
 
+import { STEP_ENDED } from '../clearOwed.mjs'
 import { chatEffort, effortOf, modelOf } from '../work/effort.mjs'
 import { sinceMs, valueOf } from '../work/item.mjs'
 import { checkpointOf, isHolding } from '../work/pause.mjs'
-import { GO_ON_LINE, continuationOf } from '../work/holderTimers.mjs'
+import { GO_ON_LINE, continuationOf, putDownOf } from '../work/holderTimers.mjs'
 import { isFailedForGood } from '../work/outboxSweep.mjs'
 import { openQaTaskOf, qaStandOf } from '../work/qaTask.mjs'
 import { reportCheckFailedOf, reviewWaitOf } from '../work/resultCheck.mjs'
@@ -36,7 +37,8 @@ const AFTER_CLEAR_MS = 5 * MIN
 const UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 'review']
 const HELD = ['taken', 'in progress', 'waiting on you', 'review']
 const ODD_STATES = ['unknown', 'off', 'interrupted', 'suspended']
-const REPORTED = / → review\b|: reported again\b/
+// P3 × F74 (chat 1's core review of the combo): when a worker's step ended for it: clearOwed.mjs STEP_ENDED, the one rule (its report, its
+// move into the go-live line, or the board's put-down of its step; never the landing's own "in line → review").
 
 const pad = n => String(n).padStart(2, '0')
 const clockOf = ms => (Number.isFinite(ms) ? `${pad(new Date(ms).getHours())}:${pad(new Date(ms).getMinutes())}` : 'not known')
@@ -130,7 +132,9 @@ function chatLines(view, now) {
     const back = onId === null && handed === null ? mine.find(item => reportCheckFailedOf(item) !== null) ?? null : null
     const backWords = back === null ? '' : `; on ${valueOf(back, 'Id')} "${oneLine(valueOf(back, 'Title'), 60)}" (review, back with it since ${dayClockOf(reportCheckFailedOf(back).at, now)}${reportCheckFailedOf(back).notMerged === null ? '' : ': not merged'})`
     const onWords = onId === null ? back !== null ? backWords : `; on no step${handed === null ? '' : `; ${handed} handed to it`}` : `; on ${onId}${on === null ? '' : ` "${oneLine(valueOf(on, 'Title'), 60)}" (${valueOf(on, 'State')})`}`
-    const reports = mine.flatMap(item => (item.sections?.get('History') ?? []).filter(line => REPORTED.test(line)).map(line => ({ id: valueOf(item, 'Id'), at: historyAt(line) })))
+    // F74: a step the board put down for this worker has no Owner any more; its put-down line still ended the worker's step.
+    const ended = [...mine, ...steps.filter(item => !mine.includes(item) && plain(putDownOf(item)?.builder ?? '', view.prefix) === plain(lane.name, view.prefix))]
+    const reports = ended.flatMap(item => (item.sections?.get('History') ?? []).filter(line => STEP_ENDED.test(line)).map(line => ({ id: valueOf(item, 'Id'), at: historyAt(line) })))
       .filter(one => Number.isFinite(one.at)).sort((a, b) => b.at - a.at)
     const report = reports.length === 0 ? '; no report known' : `; last report ${reports[0].id} at ${dayClockOf(reports[0].at, now)}`
     // X51 to X53: a worker stopped on purpose says so (and is no odd one); one parked for other steps is no limit stop.

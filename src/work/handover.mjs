@@ -10,7 +10,7 @@
 // outbox (its envelopes and their outcomes) and its lane (its report, its mod, the pause and the limits). The board side
 // (src/work/handoverBoard.mjs) gathers the facts, carries out what `decide` answers and writes the envelope.
 
-import { modAtLeast, handedBackOf } from '../clearOwed.mjs'
+import { REPORTED, modAtLeast, handedBackOf } from '../clearOwed.mjs'
 import { match } from './handOut.mjs'
 import { GIVEN_BACK, GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, holderTimers, isPutDownLine, markerStep } from './holderTimers.mjs'
 import { sinceMs, valueOf } from './item.mjs'
@@ -62,9 +62,7 @@ const WAKING = ['waiting-sender', 'on-its-way', 'sent', 'launched']
 
 /** The states in which a step is its worker's work now. */
 const HOLDS = ['taken', 'in progress', 'waiting on you']
-/** A History line that reports a step: its move to review, or a report again (as clearOwed.mjs reads it). */
-// P3: the builder's move into the go-live line is its report (clearOwed.mjs says why).
-const REPORTED = / → review\b|: reported again\b| → in line\b/
+// A History line that reports a step: clearOwed.mjs REPORTED, the one rule (its move to review or into the go-live line, a report again).
 const CHECKED = /\bserver: check (?:passed|failed)\b/
 const LINE_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):/
 

@@ -164,7 +164,9 @@ step therefore says what it touches ("Touches: ...").
   Never ask to land (2026-11-09): a `work ask` that asks the person or Autopilot to land, merge to main, go live or put a step's work
   live is refused. Tell chat 1 (board dev) through a note to main (`For chat 1: <step> ready to land, <branch> <hash>, gate <line>`),
   record the wait (below), and land only on its go.
-- The go-live line (P3, chat 1's go, 2026-11-28): after chat 1's go on a board branch you no longer run land.ps1 and report
+- The go-live line (P3, chat 1's go, 2026-11-28): ONLY once chat 1 has said the line is on (until then the board answers "This board
+  keeps no go-live line": land with land.ps1 and report as before, and keep your worktree until the branch is live, so a refused
+  gate can be looked at). With the line on, after chat 1's go on a board branch you no longer run land.ps1 and report
   yourself. Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
   then call `work line id=B<n> branch=<branch> head=<the pushed hash> go="<chat 1's go words> · HH:MM" result="<what the person
   gets now>"` with the self-check (`points`, `score`, `evidence`) exactly as for a report. The board runs the report's checks at

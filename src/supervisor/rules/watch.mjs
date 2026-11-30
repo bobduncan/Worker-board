@@ -16,10 +16,10 @@ import { linkGoneNames, wordLanesOf } from '../../modGone.mjs'
 import { PART_WORDS as REBUILD_PART_WORDS } from '../../rebuildMarks.mjs'
 import { isCarryWord, plainWhy } from '../../wakeCarry.mjs'
 import { SIDE_WORD } from '../../work/sideWord.mjs'
-import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord } from '../../work/holderTimers.mjs'
+import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { askFiledMs, sinceMs, valueOf } from '../../work/item.mjs'
-import { overlapIn } from '../../work/guards.mjs'
+import { blockersOpen, overlapIn } from '../../work/guards.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
 import { isFailedForGood, stoppedChats, whyClosed } from '../../work/outboxSweep.mjs'
 import { FIRST_SAYING, chatsByRole, oldModFinding } from '../../oldMods.mjs'
@@ -820,8 +820,12 @@ function focusWordsHold(view, fixId, held) {
   return typeof goal === 'string' && focusGoalsOf(view.focus, view.goals).has(goal)
 }
 
-/** B1021: the states in which a step is with a worker that was given it or took it. */
-const MOVING = ['queued', 'taken', 'in progress']
+/**
+ * B1021: the states in which a step is with a worker that was given it or took it. P3 (chat 1's core review of the combo, 2026-11-30):
+ * a step in the go-live line moves too: the line lands it, one at a time, hours apart at times (Low, a long gate); a line that really
+ * stands still is line-stopped's or line-lost's case, never review-held's.
+ */
+const MOVING = ['queued', 'taken', 'in progress', 'in line']
 /** F5 verifier 3, 6: the states of the step a Touches overlap hold waits for in which the hold is a wait. */
 const OVERLAP_WAITS = [...MOVING, 'waiting on you']
 
@@ -847,13 +851,22 @@ function stepMoves(view, id, visited) {
   return holdMoves(view, why, visited)
 }
 
+/**
+ * F74 × P3 (chat 1's core review of the combo, 2026-11-30): a step put down while it waited, whose blockers are done, is nearly
+ * finished work the hand-out gives out next (handOut.mjs NEARLY_RANK): a fix held behind its files waits for it as for one in progress.
+ */
+const readyPutDown = (view, id) => {
+  const step = view.items.get(id)
+  return step !== undefined && stateOf(step) === 'refined' && putDownOf(step) !== null && blockersOpen(step, { store: { items: view.items } }).length === 0
+}
+
 /** B1021: whether a held why is a block by steps that all move or wait for the person (`stepMoves`, B916's `personHold`). */
 export function holdMoves(view, held, visited = new Set()) {
   // F5 review 7: a step held back by a Touches overlap waits for that step: a wait while it moves.
   const overlap = /^waits: same files as (B[0-9]+)\b/.exec(held ?? '')?.[1] ?? null
   // F5 verifier 3, 6: any overlap hold is a wait while its step is under way, waiting on the person included (the ready list holds
   // it only then; the step itself is the one named).
-  if (overlap !== null) return OVERLAP_WAITS.includes(stateOf(view.items.get(overlap))) || stepMoves(view, overlap, visited)
+  if (overlap !== null) return OVERLAP_WAITS.includes(stateOf(view.items.get(overlap))) || readyPutDown(view, overlap) || stepMoves(view, overlap, visited)
   if (!BLOCKED_HOLD.test(held)) return false
   const ids = [...new Set(held.match(/B[0-9]+/g) ?? [])]
   return ids.length > 0 && ids.every(id => waitsForPerson(view.items.get(id), view.items, view.held, view.now, view.recaps) || stepMoves(view, id, visited))

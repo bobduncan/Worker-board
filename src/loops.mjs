@@ -52,6 +52,8 @@ export const LOOP_WORDS = {
   // fails is logged here, a missing file counts as none.
   'golive-pause': 'reading the pause file for the go-live line',
   'golive-step': 'reading a go-live step\'s own file',
+  'golive-line': 'the go-live line\'s look',
+  'golive-line-read': 'reading the go-live line for the page',
   // F74: the put-down's push check, asked of git before a `step` or `block` call enters the store's queue (server.mjs `pushedAheadOf`).
   'put-down-push': 'asking git whether a put-down step\'s commit is on the remote',
   // B640: the newest limit readings of the chats, kept with the project.

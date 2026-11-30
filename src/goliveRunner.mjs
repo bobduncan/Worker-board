@@ -18,10 +18,43 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { failingFiles, pidRuns } from './landing.mjs'
+import { absentAs, again } from './write.mjs'
+import { isHolding, parsePause } from './work/pause.mjs'
 import { ROLLBACK_FAILED_WORDS, itemFor, landingOf, landingResult, landingsOf, lineFileOf, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
 export const LINE_EVERY_MS = 30_000
+
+/**
+ * Chat 1's core review of the combo (2026-11-30): the runner's two reads between its looks, the pause file (`pauseFile`, pause.mjs
+ * PAUSE_FILE) and a step's own file (`readItem(id)`, store `readItemFile`): tried again while Windows holds the file (write.mjs
+ * `again`), a missing file as none, and each read a loop of its own ('golive-pause', 'golive-step'): a failure is on the page until
+ * the next good read clears it (B467). An unreadable pause file counts as PAUSED, so no landing starts on a read that failed.
+ */
+export function lineReads({ pauseFile, readItem, loops, fs = { readFile } }) {
+  return {
+    paused: async () => {
+      try {
+        const text = await again(() => fs.readFile(pauseFile, 'utf8')).catch(absentAs(null))
+        loops.succeeded('golive-pause')
+        return isHolding(parsePause(text))
+      } catch (error) {
+        loops.failed('golive-pause', error)
+        return true
+      }
+    },
+    stepState: async id => {
+      try {
+        const file = await again(() => readItem(id)).catch(absentAs(null))
+        loops.succeeded('golive-step')
+        return file?.item?.head?.get('State') ?? null
+      } catch (error) {
+        loops.failed('golive-step', error)
+        return null
+      }
+    },
+  }
+}
 const GIT_MS = 120_000
 /** The states of a step that has left the line for good: its item goes. */
 const CLOSED = ['done', 'dropped']

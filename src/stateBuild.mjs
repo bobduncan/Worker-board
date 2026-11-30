@@ -57,6 +57,9 @@ export async function rawOf(facts, readWork) {
     ...fresh,
     assets: Array.isArray(facts.assets) ? facts.assets : [],
     assetSeconds: facts.assetSeconds ?? null,
+    // P3 (chat 1's core review of the combo, 2026-11-30): the go-live line as the loop read it (server.mjs `withAssets`), so the state
+    // shows a step's place, the stopped note, and the rules line-stopped and line-lost see the line; null on a board that runs none.
+    goliveLine: facts.goliveLine ?? null,
     // 2026-11-09: the plan's time as the partner's answer: the board's own write of a decision is not one (src/planWrite.mjs `partnerPageAt`).
     productPlanAt: await partnerPageAt(fresh.productPlanAt ?? null, facts.planWrites ?? null, productPlanFile(config)),
   }

@@ -3134,6 +3134,14 @@ async function reportDone(found, movedItem, { id, result, whole, merged, isAgain
 // ---- P3: the go-live line (src/work/goliveLine.mjs) ----
 
 const NO_LINE = 'This board keeps no go-live line: land with tools/land.ps1 and report as before.'
+/** The three moves setup adds for the go-live line (src/work/flow.mjs DEFAULT_FLOW; examples/work/flow.json). */
+const LINE_MOVES = [['in progress', 'in line'], ['in line', 'review'], ['in line', 'refined']]
+/** Whether the store's own flow.json holds the whole go-live line: every one of its moves, and no recorded problem with the file. */
+export function lineIsOn(store) {
+  if ((store?.problems ?? []).some(one => one?.file === 'flow.json')) return false
+  const moves = store?.flow?.step?.moves ?? []
+  return LINE_MOVES.every(([from, to]) => moves.some(one => one?.from === from && one?.to === to))
+}
 /** chat 1's go as quoted: its words and its time (HH:MM). */
 const GO_TIME = /\b\d{1,2}:\d{2}\b/
 const INTO_LINE_AT = new RegExp(`: ${IN_LINE_WORDS} (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)`)
@@ -3148,8 +3156,10 @@ const inLineSince = item => sinceMs((item.sections.get('History') ?? []).map(one
  */
 async function lineUp(body, w) {
   if (typeof w.lineFile !== 'string' || w.lineFile === '') return refuse(409, NO_LINE)
-  // Chat 1's review: a project whose flow.json has no go-live line yet answers the fallback, before any other check.
-  if (!(w.store.flow?.step?.moves ?? []).some(one => one.to === 'in line')) return refuse(409, NO_LINE)
+  // Chat 1's review: a project whose flow.json has no go-live line yet answers the fallback, before any other check. Its core review
+  // of the combo (2026-11-30): the line is on only when the person's own flow.json holds all three of its moves; a flow.json with a
+  // recorded problem (the default flow stands in for it then) keeps the line off, so a broken file never switches it on.
+  if (!lineIsOn(w.store)) return refuse(409, NO_LINE)
   const found = await load(body.id, w, { kind: ['step'] })
   if (!found.ok) return found
   const pre = await reportPrecheck(found, body, w)

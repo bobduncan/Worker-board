@@ -131,7 +131,7 @@ import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
 import { landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
-import { gitCall, goliveRunner, LINE_EVERY_MS, modeLevel } from './src/goliveRunner.mjs'
+import { gitCall, goliveRunner, LINE_EVERY_MS, lineReads, modeLevel } from './src/goliveRunner.mjs'
 import { lineFileOf, readLine } from './src/work/goliveLine.mjs'
 import { basesNow, faultsNow, patientReportCheck } from './src/work/check.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
@@ -3005,10 +3005,12 @@ async function main(args) {
   // holds the lock. land.ps1 runs detached, so its own restart of this board cuts nothing: the line's file keeps the landing.
   if (lineRuns && workWriters !== null) {
     const lockFile = join(HERE, 'data', 'landing.lock')
+    // Chat 1's core review of the combo: both reads tried again on a busy file, cleared on the page by a good read; an unreadable pause
+    // file counts as paused (src/goliveRunner.mjs `lineReads`).
+    const reads = lineReads({ pauseFile: join(workDir, PAUSE_FILE), readItem: id => readItemFile(workDir, id), loops })
     const runner = goliveRunner({
       dataDir: join(HERE, 'data'), boardDir: HERE, now: clock,
-      paused: async () => isHolding(parsePause(await readFile(join(workDir, PAUSE_FILE), 'utf8')
-        .catch(absentAs(null)).catch(error => { loops.failed('golive-pause', error); return null }))),
+      paused: reads.paused,
       level: () => modeLevel({ modeFile: modeFileOf(), fallback: () => cpu?.view().level ?? 'full' }),
       lockBusy: () => {
         const holder = lockHolder(lockFile, clock())
@@ -3016,10 +3018,7 @@ async function main(args) {
         return `${holder.by} lands ${holder.branch}`
       },
       // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
-      stepState: async id => {
-        const file = await readItemFile(workDir, id).catch(absentAs(null)).catch(error => { loops.failed('golive-step', error); return null })
-        return file?.item?.head?.get('State') ?? null
-      },
+      stepState: reads.stepState,
       apply: async body => {
         const done = await workAction(body, 'server')
         if (done.ok) {

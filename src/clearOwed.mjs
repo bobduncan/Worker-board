@@ -23,7 +23,13 @@ export const CLEAR_MOD = '0.17.0'
  * go-live line, the moment its step ends for it (the landing's own move to review later is the board's, and owes no second clear);
  * a board check that fails after the landing so goes back to the builder (`handedBackOf`), never to nobody.
  */
-const REPORTED = /(?<!in line) → review\b|: reported again\b| → in line\b/
+export const REPORTED = /(?<!in line) → review\b|: reported again\b| → in line\b/
+/**
+ * P3 × F74 (chat 1's core review of the combo, 2026-11-30): the one rule for when a worker's step ends for it, for every reader that
+ * asks (the Supervisor's health summary first): its own report (above), or the board's put-down of its step (holderTimers.mjs
+ * `putDownWords`: "<chat> put it down"). The landing's own "in line → review" is the board's, never the worker's.
+ */
+export const STEP_ENDED = new RegExp(`${REPORTED.source}|\\bput it down\\b`)
 /** "- 2026-10-24 18:21 Worker 4: in progress → review": when, and who wrote it. */
 const LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d) ([^:]{1,80}):/
 

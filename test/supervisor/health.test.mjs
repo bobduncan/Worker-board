@@ -17,7 +17,7 @@ import { parseConfig } from '../../src/config.mjs'
 import { checkSay } from '../../src/say.mjs'
 import { buildState } from '../../src/state.mjs'
 import { createSupervisor } from '../../src/supervisor/index.mjs'
-import { HEALTH_CHARS, healthSummary } from '../../src/supervisor/health.mjs'
+import { HEALTH_CHARS, healthSummary, oddLines } from '../../src/supervisor/health.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
 import { workApi } from '../../src/work/api.mjs'
 import { migrateBacklog, stamp } from '../../src/work/migrate.mjs'
@@ -579,6 +579,27 @@ test('X76 (B708): a worker shown working while the board has just handed it a qu
   assert.match(chatLine(calmBoard([lane('Worker 1', { state: 'working' })]), 'Worker 1'), /^- ! Worker 1 .*; on no step;/)
   // A step handed to another worker, or one the person has not queued (refined), is no step of this one.
   assert.match(chatLine(calmBoard([lane('Worker 1', { state: 'working' })], [step('B704', 'queued', { Owner: 'Worker 2' }), step('B705', 'refined', { Owner: 'Worker 1' })]), 'Worker 1'), /^- ! Worker 1/)
+})
+
+test('P3 × F74 (chat 1\'s core review of the combo): a worker working on no step within 5 min of putting its step in the go-live line, or of the board\'s put-down of its step, is no odd one; the landing\'s own move to review is not its report', () => {
+  const working = [lane('Worker 2', { state: 'working' })]
+  // "working; on no step" is odd as before; within 5 min of the step's end its owner is 'info' (no rule, no incident), as after a report.
+  const ownerOf = steps => oddLines(calmBoard(working, steps), NOW).find(one => one.text.includes('Worker 2 ('))?.owner
+  // Into the line 2 min ago: the turn that lined it runs on, the next step not yet given.
+  const lined = step('B7', 'in line', { Owner: 'Worker 2' }, { History: [`- ${stamp(ago(40))} Worker 2: taken → in progress`, `- ${stamp(ago(2))} Worker 2: in progress → in line`] })
+  assert.match(chatLine(calmBoard(working, [lined]), 'Worker 2'), /on no step; last report B7 at \d\d:\d\d/)
+  assert.equal(ownerOf([lined]), 'info')
+  // The board put its step down 2 min ago (F74: it waited for B9; the step has no Owner now): the same.
+  const putDown = step('B8', 'refined', { 'Put down': `Worker 2 · ${stamp(ago(2))}` }, { History: [`- ${stamp(ago(40))} Worker 2: taken → in progress`, `- ${stamp(ago(2))} server: in progress → refined (given back by the board: Worker 2 put it down (blocked by B9))`] })
+  assert.match(chatLine(calmBoard(working, [putDown]), 'Worker 2'), /on no step; last report B8 at \d\d:\d\d/)
+  assert.equal(ownerOf([putDown]), 'info')
+  // The line landed B7 2 min ago (the server's move to review): no report of Worker 2's since the line 5 h ago, so no excuse.
+  const landed = step('B7', 'review', { Owner: 'Worker 2' }, { History: [`- ${stamp(ago(300))} Worker 2: in progress → in line`, `- ${stamp(ago(2))} server: in line → review`] })
+  assert.match(chatLine(calmBoard(working, [landed]), 'Worker 2'), /^- ! Worker 2 .*; on no step; last report B7 at/)
+  assert.equal(ownerOf([landed]), null)
+  // Lined 20 min ago: no excuse either, as after a report of 20 min ago.
+  const old = step('B7', 'in line', { Owner: 'Worker 2' }, { History: [`- ${stamp(ago(20))} Worker 2: in progress → in line`] })
+  assert.equal(ownerOf([old]), null)
 })
 
 test('B1176 (X198): a worker working while its own step stands in review back with it (board check: not merged) is on that step, no "!"; with none back with it stays odd', () => {

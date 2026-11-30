@@ -71,6 +71,22 @@ test('review 7: review-held reads a fix held back by an overlap with a moving st
   assert.equal(holdMoves(viewOf({ items: new Map([['B1149', step('B1149', 'refined')]]) }), 'waits: same files as B1149, under way'), false)
 })
 
+test('P3 × F74 (chat 1\'s core review of the combo): a hold behind a step in the go-live line, or behind a ready put-down step, is a wait while it moves', () => {
+  // In the go-live line: the line lands it (hours apart at times); a line that stands still is line-stopped's or line-lost's case.
+  const inLine = new Map([['B7', step('B7', 'in line')]])
+  assert.equal(holdMoves(viewOf({ items: inLine }), 'waits: same files as B7, in the go-live line'), true)
+  assert.equal(holdMoves(viewOf({ items: inLine }), 'blocked by B7 (in line)'), true)
+  // Put down while it waited for B9 (F74), B9 done: nearly finished work the hand-out gives out next, so the fix behind its files waits for it.
+  const putDown = (more = {}) => step('B11', 'refined', { 'Put down': `Worker 2 · ${stamp(NOW - 30 * MIN)}`, Branch: 'b11-lamps', ...more })
+  const ready = new Map([['B9', step('B9', 'done')], ['B11', putDown({ 'Blocked by': 'B9' })]])
+  assert.equal(holdMoves(viewOf({ items: ready }), 'waits: same files as B11, put down (nearly finished: it comes first)'), true)
+  // Still blocked: the ready list holds it too, so nothing moves.
+  const blocked = new Map([['B9', step('B9', 'review')], ['B11', putDown({ 'Blocked by': 'B9' })]])
+  assert.equal(holdMoves(viewOf({ items: blocked }), 'waits: same files as B11, put down'), false)
+  // A refined step nobody put down stands still, as before.
+  assert.equal(holdMoves(viewOf({ items: new Map([['B11', step('B11', 'refined')]]) }), 'waits: same files as B11, under way'), false)
+})
+
 test('review 9: a failed partner word whose retry is still to come shows settling, not "flip the switch again"', () => {
   const first = { id: 'p1', command: 'partner-effort', about: 'Partner', mode: 'high', at: NOW - 30_000, state: 'failed', failedAt: NOW - 20_000, why: REFUSAL, tries: 1 }
   const effort = partnerEffort({ sent: [first], partner: 'Partner', entries: [{ type: 'assistant', isSidechain: false, model: OPUS, effort: 'xhigh', at: NOW - MIN }], now: NOW })

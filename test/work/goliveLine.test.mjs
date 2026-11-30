@@ -20,6 +20,7 @@ import { goliveRunner, LAND_SPAWN_OPTIONS, landedOnMain, lineBy, mergeMain, mode
 import { leftOutWhy } from '../../src/stepStatus.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
 import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
+import { lineIsOn } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, landingResult, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
@@ -163,6 +164,44 @@ test('line on a flow without the go-live line answers the fallback words first',
   } finally {
     await done()
   }
+})
+
+test('chat 1\'s core review (finding 4): the line stays off while flow.json is broken or holds only part of the line', async () => {
+  const { store, remote, done } = await setUp()
+  try {
+    const id = await taken(store, 'b-lamps')
+    remote.set('b-lamps', hex('a'))
+    const flowFile = join(store.dir, 'flow.json')
+    // A fresh store has no flow.json (the default flow): the person's own file is made here and removed again at the end.
+    const kept = await readFile(flowFile, 'utf8').catch(() => null)
+    // A broken file: the default flow stands in for it, but the person's own file has no line, so `line` is refused, nothing written.
+    await writeFile(flowFile, '{ "step": { "states": [ broken')
+    const broken = await store.spare(lineBody(id, 'b-lamps', hex('a')))
+    assert.deepEqual([broken.status, /keeps no go-live line/.test(broken.why)], [409, true])
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'in progress')
+    // One move of the three missing (setup adds them together): off as well.
+    for (const left of [['in progress', 'in line'], ['in line', 'review'], ['in line', 'refined']]) {
+      const part = { step: { ...DEFAULT_FLOW.step, moves: DEFAULT_FLOW.step.moves.filter(one => !(one.from === left[0] && one.to === left[1])) } }
+      await writeFile(flowFile, JSON.stringify(part))
+      const refused = await store.spare(lineBody(id, 'b-lamps', hex('a')))
+      assert.deepEqual([refused.status, /keeps no go-live line/.test(refused.why)], [409, true], left.join(' → '))
+    }
+    // The whole line back: on.
+    if (kept === null) await rm(flowFile)
+    else await writeFile(flowFile, kept)
+    const lined = await store.lamplighter(lineBody(id, 'b-lamps', hex('a')))
+    assert.equal(lined.ok, true, lined.why)
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line')
+  } finally {
+    await done()
+  }
+  // The rule itself, on a store as read: a recorded flow.json problem, or a missing move, keeps the line off.
+  const all = { flow: DEFAULT_FLOW, problems: [] }
+  assert.equal(lineIsOn(all), true)
+  assert.equal(lineIsOn({ ...all, problems: [{ file: 'flow.json', line: 'flow.json: not JSON' }] }), false)
+  assert.equal(lineIsOn({ ...all, problems: [{ file: 'B7.md', line: 'B7.md: a broken head' }] }), true, 'another file\'s problem is not the flow\'s')
+  assert.equal(lineIsOn({ flow: { step: { ...DEFAULT_FLOW.step, moves: DEFAULT_FLOW.step.moves.filter(one => one.to !== 'refined' || one.from !== 'in line') } }, problems: [] }), false)
+  assert.equal(lineIsOn(null), false)
 })
 
 test('line refuses a non-owner, an unpushed head, a live worktree, no go, and a failed self-check exactly as report does', async () => {
