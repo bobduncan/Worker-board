@@ -364,7 +364,7 @@ describe('0.38.1: a load in the same process keeps the background work that runs
     expect([...new Set(said(w))]).toEqual(['idle+background'])
     expect(w.reports[0]?.run).toBe(1_000_000)
     expect(w.env).toEqual({})
-  }, { before: { envRefuses: true }, after: { envRefuses: true } })
+  }, { between: later(MIN), before: { envRefuses: true }, after: { envRefuses: true } })
 
   // Right: 0.30.0's rule (F). The old conversation's shell runs on and its note may come into the new one, but it is no work of the
   // new conversation, whose worker is free; so the load brings nothing of it back.
