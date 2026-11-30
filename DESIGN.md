@@ -9742,7 +9742,7 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
   queue. It goes only when all three hold: no ticket waits in the queue (a gate, a check, an old copy's run), a slot is free, and
   it is the oldest in the room. It then puts a ticket in the queue for one look in the queue's own order. It either takes the slot
   there, or goes back to the room when a run came a moment before (a race of milliseconds no test stages). "A slot is free" means
-  "the PC is idle" only with one slot (HEAVY_RUN_SLOTS=1); S11's lanes must look at this again.
+  "the PC is idle" only with one slot, so since test-slots (2026-11-30) an idle run also wants that no run holds any slot.
   - After a sleep (core review): the idle run reads the queue and the room with the holder's grace (`ticketsSeen`). A ticket whose
     process runs but whose beat is old, or that cannot be read yet, still counts until it has stayed the same for two beats of the
     idle run's own clock. So at wake an idle run never removes a sleeping gate's ticket and takes the slot before it.
@@ -10308,9 +10308,10 @@ each place did so 4 of 4 times on main's own tool. The gate's log does not say w
     ticket again at its next look too (250 ms), but mends a damaged one only at its beat (60 s).
   - **Without its ticket in its place** a run looks again after 50 ms instead of a whole poll. The hand-off holder tries at every look
     (250 ms) and says that it holds its place only once its ticket is there.
-- **A ticket that cannot be read** keeps its run's place (`orderEntry`'s `unknown`). It may be a gate's or not, so `aheadOf` counts the
-  line both ways (all unknown tickets as gates, then all as ordinary ones) and takes the larger number. A mix is never tried. With one
-  slot that was never too low, with two or more it was in 211 of 127,928 random lines: part 3 needs a right count for every mix. As a gate alone it moved a settling run back behind it, and a run that came after that
+- **A ticket that cannot be read** keeps its run's place (`orderEntry`'s `unknown`). It may be a gate's or not, so since test-slots
+  (below) `aheadOf` takes the largest count of n + 1 lines for n unread tickets (`linesOf`), which is right for every mix. Before, it took
+  the larger of two (all as gates, then all as ordinary ones). With one slot that was never too low, with two or more it was in 211 of
+  127,928 random lines. As a gate alone it moved a settling run back behind it, and a run that came after that
   one went first. It stops no yield run and settles nobody (gateWaits, gateInLine), and a run never reads its own ticket for its place.
   - **How long others wait.** A damaged one: until its run's next look (5 s by default; the hand-off holder's: its beat at 60 s),
     which writes it again. One that another
@@ -10368,3 +10369,83 @@ until that run ended (also a run that had just started in Full and fenced itself
   not write the mode file, there is no fence, and a run gets Normal on all cores as before.
 - The switch into Low is unchanged: the whole tree of one, two or three runs is on Low's cores at Idle (tested).
 - The line in the log says that what Low left behind "is given back", no longer at what.
+
+## Test-slots: more than one test run at once (2026-11-30, chat 4; chat 1's plan and decisions)
+
+The person: "you can try to run 2-3 tests at once if you meassure that it wont lag and that its not the case in low mode." That week 465
+runs of the chats waited 185 hours (overlapping) for 21 hours of work. The number is 1 when this lands; chat 1 raises it by hand after
+measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
+
+- **One place.** The number is the board's setting `testSlots` (src/config.mjs: 1, range 1 to 3, this PC's key). The mode-writer board puts
+  it in the mode file (`slots: { full: n }`) with every beat, and `slotsOf` reads it at every look. **Always one:** in Low, and when the
+  file is missing, old, unreadable, of a board that is gone, or without a right number. HEAVY_RUN_SLOTS counts only on a lock of a test's
+  own, never on the PC's real one.
+- **Set, shown, set back.** "Test runs at once" in the ⚙ panel of the PC's first board (− and +); another board shows none and refuses a
+  change (409). It goes into config.json and the mode file at once, so waiting runs have it at their next look (5 s); by hand in
+  config.json it needs a restart. The CPU line gives the number in use, by the queue's own `slotsOf`. A change counts for starts from
+  then on: runs at work finish, and nothing new starts until fewer run than the new number. Low does that with one. A run that had
+  looked for the last time just before can still start, once; its own fence then reads Low's cores, and the board's Low pass sets
+  what it starts.
+- **"This run must be alone"** is one check, `besideOf` (how many runs may go beside the run of a lock or a ticket): none for a gate, its
+  reruns and the hand-off holder's ticket (all first-class: RUNS_BESIDE_GATE, 0, with its reason beside it), for a
+  measurement (`perf-`, `b<n>-measure`, `measure`, each also after `yield:` or `idle:`), for an old copy's run (no `lanes: 2` on its ticket or lock) and for
+  one that cannot be read. Such a run starts only when nothing runs, and nothing starts beside it.
+- **One rule**, `mayStart`: a run starts when fewer tickets go before it than there is room under the limit, which is the slots, or less
+  when the run itself, a holder or a ticket before it must be alone. So while a gate waits only the runs the order puts before it (the
+  30-minute lead) start, and the slots drain. With a limit of one it is the one-slot queue: same order, give-way and settle room, so
+  no new ring of waits. A holder counts every slot file, also one beyond the number. gateWaits uses the same limit: a yield run beside
+  others gives way when a gate waits, also with a slot free.
+- **Unread tickets, for any mix.** Each may be a gate's or not, and a run starts only when it may in every line that gives. Only the LATEST
+  gate moves a settling run back, so n unread tickets need n + 1 lines (`linesOf`), not 2^n: the oldest k as gates, the others as ordinary,
+  for each k. Chats 2 and 4 built the count apart from each other, and both were right. Chat 4's stays, because the start rule and the
+  look after the take need the lines themselves, not only the largest count. The test is chat 2's, made for its own code
+  (test/aheadOfMixes.test.mjs): 100,000 seeded random lines with up to six unread tickets, and 5,000 where one can also be an old copy's,
+  against every mix; it fails on the count of before. Another 5,000 compare `mayStart` with holders and runs that must be alone.
+  Chat 4's own comparison, 130,000 lines of the same kind, was right too, and is gone: one comparison is enough.
+- **Two runs that take at once.** With one slot the lock file decided who was first; with more, two runs that both saw room can each make a
+  slot of their own. So a run makes its lock with `taking` (its ticket's name) and looks again (`keeps`) before it says "runs now"; of
+  two new copies at least one sees the other. Chat 1's fixed rule: a run that has decided keeps its slot; of two that still decide, the
+  one the order puts first. A taking run's place is read from its lock, so it counts also when its ticket was dropped in a long pause.
+  It waits for a taking run behind it only when the two may not go together (or for a lock just being written), at most 5 s
+  (HEAVY_RUN_TAKE_MS), and gives its slot back then. A run that must be alone takes slot 1 only.
+- **Why the give-back ends.** A is ahead and gave its slot back after 5 s, because taking run B, behind it, did not decide.
+  1. *A does not try again against that lock:* takeTurn's look counts a taking lock as a holder, by the same rule. A can try again only
+     when something else changed (a run ended, the number went up), and then loses at most one more wait, within point 2's time.
+  2. *A taking lock always ends.* Awake, B decides or gives back in about 6 s. An ended process counts for nothing at once. A paused one does
+     not beat: a waiter frees it after 5 minutes and two of its own beats (about 7 minutes, a sleep of the PC apart).
+  3. *The same two do not repeat it by themselves:* on waking B looks, sees A ahead, and gives back when they may not go together. If it was
+     paused after its last look and its lock is still its own, it runs, and A waits for it as for any run.
+  4. *Left:* every further give-back after a wait needs a new pause of over 5 s. Pauses without end have no bound; land.ps1 has its own.
+- **A paused run never starts on a slot it lost.** Each look first checks that the lock is still its own text, and the run starts only once its
+  lock says it has decided, written over that same text. Left, as with every beat before: `rewriteLock` reads and then renames.
+- **A starting run counts once.** Its lock names its ticket (`ticket`), which is still there for a moment; counted as both it made the next
+  run wait a whole poll (found by the old two-slot test).
+- **One run per work** (`workOf`): two runs of the same work never go at once. Runs of one worktree share its node_modules link and build
+  output, and tools/test.mjs ends every process of its folder after a stall. In a checkout (the nearest folder up with a .git) it is the
+  checkout alone, whatever the label. Elsewhere, such as the project folder where many runs start, it is the folder and the step the label
+  names (`stepInLabel`: check-b1629, yield:b1629-mutant1 and b1629-r2 are one work; a test says that it agrees with the board's
+  `namesStep`), or else the label's first part, without `yield:` or `idle:` and up to the first `-` (yield:ticket-side is ticket). So
+  two jobs of one step wait for each other there, and different work can go together. **It cannot see** jobs for other work, by their
+  labels, that work in the same worktree from outside it, or a job from outside and one started in that worktree.
+  **The order in one work:** with 2 or 3 slots a later run can start before an older one of the same work, when it looks first after
+  their run ended (they never overlap, and it passes no gate).
+- **The mod check runs alone too**, since one check (2026-11-30, "One check of all tests for every go-live" above) put it through the
+  queue: first-class, at the gate's place, with the hand-off place kept until it has ended.
+- **Old copies** (28 of the board's worktrees and the game's on 2026-11-30) allow one by themselves: one waits until no slot is held, the
+  runs behind it in the line wait too, so it gets its turn, and nothing new starts beside it. One from before F39 ranks last and
+  could wait long. Ends with the game's pull request and main merged into the open worktrees. **Left:** a new ordinary run that takes slot 2
+  or 3 and looks, and an old copy that looked just before and takes slot 1 after; a new gate and an old copy both take slot 1 only. A
+  copy that allows two could start beside any run: slots-compare.mjs lists such worktrees (none on 2026-11-30, 18:30).
+- **Files at once.** All runs share the 20 work threads at below normal priority, as before; no blocks of threads per run (chat 1: measure
+  first). tools/test.mjs takes its 12 files shared out over the runs that may go at once when it starts (HEAVY_RUN_AT_ONCE, from the
+  queue tool: the slots then, 1 for a run that is alone): 6 with two, 4 with three. A run under another keeps the outer run's number.
+  **A plain `node --test` stays as it is, and can start up to 19 files at once in the queue's fence** (measured: one less than the threads
+  it may use; NODE_OPTIONS cannot set it). Outside the queue it is up to 23. That is why it is measured before the number goes up.
+- **A run whose fence fails** runs unfenced as before. Of 379 runs with a recorded fence 10 had none, all for a missing or old mode file, and
+  that is one slot, so there is no second run then (also while another still runs: tested).
+- **The measurement:** the lag recorder's `person` and `runs`, and `tools/slots-compare.mjs` (chat 3; read-only, no verdict) with
+  the overlap of each run. Back to 1 at once when the person notices lag, or lag, first failures or run times get clearly worse.
+- The run log's `slots` are those when the run took its slot.
+
+Tests: test/testSlots.test.mjs (setting, writer, panel, CPU line), test/testSlotsQueue.test.mjs (real runs, the real old copy 6e18ab56, hung
+and paused processes), test/aheadOfMixes.test.mjs (any mix), test/testRun.test.mjs (files at once), test/slotsCompare.test.mjs (the measurement).

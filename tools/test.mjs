@@ -47,6 +47,14 @@ import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs
 export function halfTheCores(cores) {
   return Math.max(1, Math.floor(cores / 2))
 }
+/**
+ * Test-slots (chat 1, 2026-11-30): how many test files go at once: half the cores (12 of 24), shared out over the runs that may go at once
+ * when this one started (HEAVY_RUN_AT_ONCE, of tools/one-at-a-time.mjs; a go-live's check runs alone, so 1): 6 with two, 4 with three.
+ */
+export function filesAtOnce(cores, atOnce) {
+  const runs = Number(atOnce)
+  return Math.max(1, Math.floor(halfTheCores(cores) / (Number.isInteger(runs) && runs >= 1 ? runs : 1)))
+}
 
 export const LOW = os.constants.priority.PRIORITY_BELOW_NORMAL
 /** S5: the fence's priority (HEAVY_RUN_PRIORITY) as node's number: the highest a run inside the fence may go. */
@@ -295,7 +303,7 @@ export function runTests({
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
-    '--test', `--test-concurrency=${halfTheCores(cores)}`, `--test-timeout=${timeoutMs}`,
+    '--test', `--test-concurrency=${filesAtOnce(cores, env.HEAVY_RUN_AT_ONCE)}`, `--test-timeout=${timeoutMs}`,
     '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${events}`,
     ...files,
   ]

@@ -10,13 +10,14 @@ import os from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { failingFiles, gateVerdict } from '../src/landing.mjs'
-import { LOW, NORMAL, SLOW_NEW_S, STALL_MS, TEST_TIMEOUT_MS, boardFolders, cliOf, fileTimes, halfTheCores, holdsBoard, insidePattern, openFiles, priorityWord, runTests, stallLines, stopInside, timeLines } from '../tools/test.mjs'
+import { LOW, NORMAL, SLOW_NEW_S, STALL_MS, TEST_TIMEOUT_MS, boardFolders, cliOf, fileTimes, filesAtOnce, halfTheCores, holdsBoard, insidePattern, openFiles, priorityWord, runTests, stallLines, stopInside, timeLines } from '../tools/test.mjs'
 import openFilesReporter from '../tools/openFilesReporter.mjs'
 
 // Hotfix (2026-11-27): these tests judge runTests on its own, never inside the fence of the run around them. A gate inside the live
 // fence (S5) gives them HEAVY_RUN_PRIORITY, HEAVY_RUN_MASK and HEAVY_RUN_CORES, and runTests reads process.env by default: F68's
 // "asked normal" was then capped to below normal and every go-live was refused.
-for (const name of ['HEAVY_RUN_PRIORITY', 'HEAVY_RUN_MASK', 'HEAVY_RUN_CORES']) delete process.env[name]
+// Test-slots' core review: so does HEAVY_RUN_AT_ONCE, in every run that is not alone (it would be red at 2 slots).
+for (const name of ['HEAVY_RUN_PRIORITY', 'HEAVY_RUN_MASK', 'HEAVY_RUN_CORES', 'HEAVY_RUN_AT_ONCE']) delete process.env[name]
 
 test('B351: npm test runs the tests through tools/test.mjs, on half the cores, at least one', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -25,6 +26,10 @@ test('B351: npm test runs the tests through tools/test.mjs, on half the cores, a
   assert.equal(halfTheCores(24), 12)
   assert.equal(halfTheCores(5), 2)
   assert.equal(halfTheCores(1), 1)
+  // Test-slots: shared out over the runs that may go at once; a number that is not right is one run.
+  assert.deepEqual([1, 2, 3].map(runs => filesAtOnce(24, String(runs))), [12, 6, 4])
+  for (const wrong of [undefined, '', '0', '-2', '1.5', 'x']) assert.equal(filesAtOnce(24, wrong), 12, String(wrong))
+  assert.equal(filesAtOnce(2, '3'), 1)
 })
 
 /** A stand-in for spawn: records what it was asked and ends with `code` on the next tick. */
@@ -47,13 +52,21 @@ test('2026-11-11: the run lowers itself to below normal before node --test start
     // what was started by then: this process must be low before node --test exists, so it inherits it
     lowered.push({ args, started: calls.length })
   }
-  const code = await runTests({ files: ['test/a.test.mjs'], cores: 24, start, setPriority, node: 'node.exe' })
+  const code = await runTests({ files: ['test/a.test.mjs'], cores: 24, start, setPriority, node: 'node.exe', env: {} })
   assert.equal(code, 0)
   assert.equal(LOW, os.constants.priority.PRIORITY_BELOW_NORMAL)
   assert.deepEqual(lowered, [{ args: [LOW], started: 0 }, { args: [4242, LOW], started: 1 }])
   assert.deepEqual([calls[0].args.slice(0, 2), calls[0].args.at(-1)], [['--test', '--test-concurrency=12'], 'test/a.test.mjs'])
   assert.equal(calls[0].program, 'node.exe')
   assert.equal(calls[0].options.windowsHide, true)
+})
+
+test('test-slots: the run takes the files its share of the cores gives, from the number its queue gave it', async () => {
+  for (const [atOnce, files] of [['2', 6], ['3', 4], ['1', 12], [undefined, 12]]) {
+    const { calls, start } = standIn(0)
+    await runTests({ files: ['x'], cores: 24, start, setPriority: () => {}, env: { HEAVY_RUN_AT_ONCE: atOnce } })
+    assert.equal(calls[0].args[1], `--test-concurrency=${files}`)
+  }
 })
 
 test('2026-11-11: a priority that cannot be set does not stop the run; its exit code is the run\'s', async () => {
@@ -73,7 +86,7 @@ test('2026-11-11: the cores are all the PC\'s (os.cpus), not what this process m
   os.cpus = () => Array.from({ length: 24 }, () => ({}))
   // the board's "CPU for Claude: Low" gives a chat's process tree two cores
   os.availableParallelism = () => 2
-  await runTests({ files: ['x'], start, setPriority: () => {} })
+  await runTests({ files: ['x'], start, setPriority: () => {}, env: {} })
   assert.equal(calls[0].args[1], '--test-concurrency=12')
 })
 
