@@ -122,17 +122,25 @@ async function demoBoard(t, { fast }) {
   return { project, work, base, token, asPerson, demoPage, outbox, toPartner, stepText, rowsOf, send }
 }
 
+/** A next try of G6: a step filed now (after the Send), already done. */
+const nextTry = id => [`Id: ${id}`, 'Kind: step', 'Title: Round the shapes again', 'State: done', 'Owner: Digger', 'Activity: Garden', 'Goal: G6', `Since: ${stamp(Date.now())}`, '',
+  '## History', `- ${stamp(Date.now())} Digger: new → done`, ''].join('\n')
 const ROUND_1 = [{ key: '1. Lava', verdict: 'approved' }, { key: '2. Cliffs', verdict: 'approved', comment: 'good' }, { key: '3. Round shapes', verdict: 'sent-back', comment: 'still stepped' }]
 
 // B1555 (faster slow tests): each case starts a board of its own on a port of its own, so they run side by side.
 describe('the Send on a goal demo', { concurrency: 2 }, () => {
-  test('B1577, the file\'s real-time case: the board at its own timings (the reconciler every 30 s, the look every minute): the Send\'s one word to the partner', { timeout: 300_000 }, async t => {
-    const { send, toPartner } = await demoBoard(t, { fast: false })
+  test('B1577, the file\'s real-time case: the board at its own timings (the reconciler every 30 s, the look every minute): a next try done while round 2 is made reaches the partner by the reconciler\'s own pass', { timeout: 300_000 }, async t => {
+    const { work, outbox, send } = await demoBoard(t, { fast: false })
     const sent = await send({ round: 1, parts: ROUND_1 })
     assert.equal(sent.status, 200, sent.body)
-    const toldPartner = await until(async () => { const found = await toPartner(); return found.length > 0 ? found : null }, 'the word to the partner')
-    assert.deepEqual([toldPartner.length, toldPartner[0].id], [1, JSON.parse(sent.body).said])
-    assert.match(toldPartner[0].text, /recap feedback: G6 The polish, round 1: 1 part sent back\nStep: B12\n/)
+    // B1577 (chat 1's review): the word that waits on a timer. The Send's own word to the partner is written before its answer; the
+    // "recap-round" word for a next try that turns done comes only from a reconciler pass, here the board's own every 30 s (no chat
+    // reports idle in this case, the other start of a pass).
+    await writeFile(join(work, 'B20.md'), nextTry('B20'))
+    const nudged = await until(async () => { const found = (await outbox()).filter(message => message.command === 'recap-round'); return found.length > 0 ? found : null }, 'the word for the next try that is done, by the 30 s pass')
+    assert.equal(nudged.length, 1)
+    assert.equal(nudged[0].text.split('\n')[0], 'recap: G6 round 2: B20 is done; write the round with its row, `pending` for the rest')
+    assert.deepEqual([nudged[0].to, nudged[0].step, nudged[0].about], ['Advisor', 'B20', 'G6'])
   })
 
   test('the Send on a goal demo: feedback.json, the words on the step once, one word to the partner, round 2 shows what came back', { timeout: 300_000 }, async t => {
@@ -183,8 +191,6 @@ describe('the Send on a goal demo', { concurrency: 2 }, () => {
     assert.equal((await send({ round: 2, parts: [{ key: '3. Round shapes', verdict: 'approved' }] })).status, 409)
     // T17.1 (the coordinator's review of 6f197a4): a next try (a step of the goal filed after the Send) that turns done while the round is being
     // made is told to the partner, once for each step: "recap: G6 round 2: B20 is done; write the round with its row, `pending` for the rest".
-    const nextTry = id => [`Id: ${id}`, 'Kind: step', 'Title: Round the shapes again', 'State: done', 'Owner: Digger', 'Activity: Garden', 'Goal: G6', `Since: ${stamp(Date.now())}`, '',
-      '## History', `- ${stamp(Date.now())} Digger: new → done`, ''].join('\n')
     const nudges = async () => (await outbox()).filter(message => message.command === 'recap-round')
     await writeFile(join(work, 'B20.md'), nextTry('B20'))
     const nudged = await until(async () => { const found = await nudges(); return found.length > 0 ? found : null }, 'the word for the next try that is done')

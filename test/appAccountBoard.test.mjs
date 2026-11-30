@@ -34,7 +34,7 @@ const freePort = () => new Promise(done => {
 
 function run(started, board, env) {
   const claude = join(dirname(board), 'claude-config')
-  const child = spawn(process.execPath, [join(board, 'server.mjs')], { cwd: board, env: { ...process.env, CLAUDE_CONFIG_DIR: claude, WORKER_BOARD_TICK_MS: '1000', ...env, WORKER_BOARD_CHILD: '1' }, windowsHide: true })
+  const child = spawn(process.execPath, [join(board, 'server.mjs')], { cwd: board, env: { ...process.env, CLAUDE_CONFIG_DIR: claude, ...env, WORKER_BOARD_CHILD: '1' }, windowsHide: true })
   started.push(child)
   return new Promise((done, fail) => {
     let out = ''
@@ -72,7 +72,8 @@ async function until(check, what) {
 /**
  * The board over the made-up project with the app on the other account, its chats reported idle. `fast` (B1555): the reconciler every
  * 5 s (not the 30 s default), so a 6 s wait covers a pass of it and the hand-out comes soon once back; B1577: false runs the board at
- * its own timings. The account's settle time is 2 s either way (the board itself waits the minute after the app came back).
+ * its own timings (B1577, chat 1's review: no knob at all: the look every minute, the account read every 5 s, the settle minute, the
+ * reconciler every 30 s). Fast: the look every second and a 2 s settle (the board itself waits the minute after the app came back).
  */
 async function awayBoard(t, { fast }) {
   const dir = await mkdtemp(join(tmpdir(), 'board-account-'))
@@ -109,7 +110,7 @@ async function awayBoard(t, { fast }) {
   await put(usage, JSON.stringify({ version: 2, samples: [{ t: NOW - MIN, org: 'org-1', u: { fh: 10, sd: 10 } }] }))
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'away', project, port, gamePort: 7330, gameRepo: '', appSessions: app, transcripts, usageHistory: usage, ...(fast ? { refreshSeconds: 5 } : {}) }))
-  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_ACCOUNT_SETTLE_MS: '2000' })
+  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), ...(fast ? { WORKER_BOARD_TICK_MS: '1000', WORKER_BOARD_ACCOUNT_SETTLE_MS: '2000' } : {}) })
   const outbox = async () => JSON.parse(await readFile(join(board, 'data', 'outbox.jsonl'), 'utf8').then(text => `[${text.trim().split('\n').filter(Boolean).join(',')}]`, () => '[]'))
   const base = `http://127.0.0.1:${port}`
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
@@ -136,11 +137,15 @@ async function awayBoard(t, { fast }) {
 
 // B1555 (faster slow tests): each case starts a board of its own on a port of its own, so they run side by side.
 describe('the app on another account', { concurrency: 2 }, () => {
-  test('B1577, the file\'s real-time case: the board at its own timings (the reconciler every 30 s) holds by itself, and its first pass hands nothing out', { timeout: 300_000 }, async t => {
+  test('B1577, the file\'s real-time case: the board at its own timings (no knob: the reconciler every 30 s, the look every minute) holds by itself, and its passes over 35 s hand nothing out', { timeout: 300_000 }, async t => {
     const { state, held, handedOut } = await awayBoard(t, { fast: false })
     await held()
-    await until(async () => (await state()).reconciled?.handOutHeld === true, 'a reconciler pass that held the hand-out')
-    assert.deepEqual((await state()).readyList.ready.map(one => one.id), ['B738'])
+    // B1577 (chat 1's review): past one whole 30 s reconciler interval, so the hand-over pass has run at the board's own pace while
+    // away (the state's handOutHeld alone comes from any state read, not from a pass).
+    await new Promise(done => setTimeout(done, 35_000))
+    const seen = await state()
+    assert.deepEqual([seen.pause?.state, seen.reconciled?.handOutHeld], ['away', true])
+    assert.deepEqual(seen.readyList.ready.map(one => one.id), ['B738'])
     assert.deepEqual(await handedOut(), [], 'no hand-out while away')
   })
 

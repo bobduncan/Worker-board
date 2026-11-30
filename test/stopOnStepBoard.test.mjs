@@ -155,7 +155,7 @@ const EVENING = {
 
 // B1555 (faster slow tests): each case starts a board of its own on a port of its own, so they run side by side.
 describe('the stop word to the workers still on their steps', { concurrency: 4 }, () => {
-  test('the week at 98: Workers 3 and 5, still on their steps, are told once; Worker 2, which just reported B742, and Worker 4, which holds none, hear nothing (B1577: the file\'s real-time case, the board at its own timings)', { timeout: 300_000 }, async t => {
+  test('the week at 98: Workers 3 and 5, still on their steps, are told; Worker 2, which just reported B742, and Worker 4, which holds none, hear nothing at the board\'s look (B1577: the file\'s real-time case, the board at its own timings: one look within its wait; "told once" is the fast cases\' below)',{ timeout: 300_000 }, async t => {
     const { outbox } = await boardAt(t, { week: 98, steps: EVENING, fast: false })
     assert.deepEqual(await stopWords(outbox, 'week-stop', 2), ['Worker 3', 'Worker 5'])
     assert.deepEqual((await outbox()).filter(one => one.command === 'five-hour-stop'), [])
