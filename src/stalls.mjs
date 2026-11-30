@@ -5,15 +5,26 @@
 // the supervisor's sweep, a hand-over, ...), to a small data file (`data/stalls.json`, the newest 50); the rule board-slow
 // cites the newest. What runs is told with `track(kind, words, fn)` (or `begin` and its `end`). PURE but for the timer and
 // the file, which are handed in.
+// B1638 (X93): a loop stall is written with its holder too: the timed part that held the loop (rebuildMarks.mjs `heldBy`, the one rule),
+// or null when none did. It is found once, when the stall is noted (a part is kept as a block the moment it ends, so before the timer
+// runs), and stays as it was saved: the blocks are gone after 10 minutes and at a restart. A stall of before that has none: not known.
+// Delays of the loop over DELAY_MS (1 s) are kept in memory only (`delaysDuring`), for the line each sync run writes
+// (supervisor/syncRuns.mjs); what counts as a stall stays STALL_MS.
 
 import { mkdir, readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
+import { withHolds } from './rebuildMarks.mjs'
 import { JUMP_MS, MOST_NAMED, SLEEP_MS, stallOf } from './stallWords.mjs'
 import { writeUnflushed } from './write.mjs'
 
 /** A delay of the event loop, or a work call's wait, longer than this is a stall. */
 export const STALL_MS = 2000
+/** B1638: a delay of the event loop longer than this is kept for `delaysDuring`, also one too short to be a stall. */
+export const DELAY_MS = 1000
+/** B1638: how long, and how many of, such delays are kept (a sync run takes seconds, at most a few minutes). */
+const DELAYS_KEEP_MS = 30 * 60_000
+const MOST_DELAYS = 500
 /** How often the timer looks at the loop. */
 export const TICK_MS = 500
 /** How many stalls the file keeps (the newest). */
@@ -30,14 +41,17 @@ const wordsOf = words => String(words ?? '').replace(/\s+/g, ' ').trim().slice(0
  * its value; `begin(kind, words)` answers its `end()`. `tick(from, to, every)`: the timer ran at `from` and next at `to`,
  * `every` ms apart when the loop is free; a delay over `overMs` is a loop stall. `slowCall(words, from, to)`: a work call that took over `overMs` is a call stall.
  * Each stall names what ran between its `from` and `to`. `recent()` the stalls, oldest first; `saved()` the last write.
- * `file` null keeps them in memory only.
+ * `file` null keeps them in memory only. B1638: `blocks()` (rebuildMarks.mjs) gives each loop stall its holder (`held`, null for
+ * none) when it is noted; without it a stall has none. `delaysDuring(from, to)`: the loop's delays over DELAY_MS in that time,
+ * `[{ at, ms, held, jobs }]`, oldest first (no sleep is one).
  * B1049: a stall of the loop (`tick`) is written as a sleep of the PC (`kind: 'sleep'`, naming no request or job) when it lasts over
  * SLEEP_MS (10 min), spans a clock jump (`tick`'s monotonic time and the wall time disagree by over JUMP_MS) or began before the
  * board did (`startedAt`): a sleep is kept and shown, never counted as a slow board. A work call (`slowCall`) is a sleep only when it
  * was sent before the board began: however long it waited, the loop kept ticking, so the PC was awake (round 2).
  */
-export function stallLog({ now = Date.now, overMs = STALL_MS, most = MOST_STALLS, file = null, fs = { readFile, mkdir }, startedAt = now() } = {}) {
+export function stallLog({ now = Date.now, overMs = STALL_MS, most = MOST_STALLS, file = null, fs = { readFile, mkdir }, startedAt = now(), blocks = null } = {}) {
   const open = new Map()
+  let delays = []
   const ended = []
   let stalls = []
   let seq = 0
@@ -116,13 +130,19 @@ export function stallLog({ now = Date.now, overMs = STALL_MS, most = MOST_STALLS
 
   /**
    * The timer ran last at `from`, was due `every` ms later and ran at `to`: a delay over `overMs` is a stall of the loop,
-   * with what ran from `from` to `to` (the block began after `from`).
+   * with what ran from `from` to `to` (the block began after `from`) and the timed part that held the loop then. A delay over
+   * DELAY_MS is kept for `delaysDuring`, a stall or not.
    */
   function tick(from, to, every = 0, monoMs = null) {
-    if (!Number.isFinite(from) || !Number.isFinite(to) || to - from - every <= overMs) return null
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to - from - every <= Math.min(overMs, DELAY_MS)) return null
     const ms = to - from - every
-    if (ms > SLEEP_MS || from < startedAt || (Number.isFinite(monoMs) && Math.abs(to - from - monoMs) > JUMP_MS)) return keep({ at: to, ms, kind: 'sleep', requests: [], jobs: [] })
-    return keep({ at: to, ms: to - from - every, kind: 'loop', requests: during(from, to, 'request'), jobs: during(from, to, 'job') })
+    if (ms > SLEEP_MS || from < startedAt || (Number.isFinite(monoMs) && Math.abs(to - from - monoMs) > JUMP_MS)) {
+      return ms > overMs ? keep({ at: to, ms, kind: 'sleep', requests: [], jobs: [] }) : null
+    }
+    const late = { at: to, ms, kind: 'loop', requests: during(from, to, 'request'), jobs: during(from, to, 'job') }
+    const [held] = blocks === null ? [late] : withHolds([late], blocks())
+    if (ms > DELAY_MS) delays = [...delays.filter(one => to - one.at <= DELAYS_KEEP_MS), { ...held, from }].slice(-MOST_DELAYS)
+    return ms > overMs ? keep(held) : null
   }
 
   /** A work call (`words`) begun at `from` and answered at `to`: one over `overMs` is a stall, with what ran beside it. */
@@ -144,6 +164,12 @@ export function stallLog({ now = Date.now, overMs = STALL_MS, most = MOST_STALLS
     slowCall,
     /** B1139: the board's jobs that ran between `from` and `to` (a work call's trace names them). */
     jobsDuring: (from, to) => during(from, to, 'job'),
+    /**
+     * B1638: see above; a delay is of the time when the timer's last run before it came before `to` and it ended after `from`. Not in the
+     * same millisecond: after a hold the timer and sync's own are due together, so sync begins as a delay that was not its own ends.
+     */
+    delaysDuring: (from, to) => delays.filter(one => one.from < to && one.at > from)
+      .map(({ at, ms, held, jobs }) => ({ at, ms, ...(held === undefined ? {} : { held }), jobs: [...jobs] })),
     load,
     recent: () => stalls.map(one => ({ ...one, requests: [...one.requests], jobs: [...one.jobs] })),
     saved: () => saving,
