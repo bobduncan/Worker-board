@@ -40,7 +40,7 @@ export function readRun(text, file = null) {
       run.ended = true
       run.tests = Number.isInteger(one.tests) ? one.tests : null
     }
-    if (one?.at !== 'fail' || typeof one.file !== 'string') continue
+    if (one?.at !== 'fail') continue
     if (wanted !== null && path(one.file) !== wanted && !path(one.file).endsWith(`/${wanted}`)) continue
     if (Array.isArray(one.case)) run.cases.push(one.case.map(String))
     else run.fileFailed = true
