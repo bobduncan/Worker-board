@@ -5099,6 +5099,37 @@ waits for a run started in its conversation until that run's note, and a turn th
 Tests: `mods/workers/hooks/reload.test.ts`. The kit gives each test a module of its own and no load of its own, so each case is two
 tests, two copies after each other, the second on exactly what the first left.
 
+### The Git pane starts no program by itself (F99, in the same release)
+
+**The real case.** 2026-11-30, three samples: 51 to 63% of all program starts on the PC were git, started by the chats' Workers
+mods. Each mod read every folder of the pane every 30 s, at every turn's end and at its start, also with the pane closed or in a
+chat with no window: two git calls per folder in git, three for a detached HEAD. Counted in the test with 26 folders, five of
+them detached: 57 starts per look, 114 a minute per chat; with 16 chats about 28 a second (27.7 with no detached HEAD, 30.4 with
+five).
+
+**The rule.** Only the pane and `/git` use these readings (no status line, card, worktree fact or notice does).
+- **Closed:** nothing is read and no timer runs (the first look after it closed ends the timer). Opening it (at the start of a
+  chat that has a window, by `/git`) starts it.
+- **Open:** every 30 s and at a turn's end each folder's branch comes from the checkout's own files (folders.ts `branchAt`):
+  `.git` is the git folder, or in a worktree the file that says where that folder is, and HEAD there names the branch (its ref
+  may be packed or not there yet) or the commit, shown with 8 characters, as git prints it here. No program starts. Open with no
+  window to draw it in: the look asks the app for its panes and reads nothing. The mod may read those files: the engine limits
+  no absolute path (its types: "where one may go is an `fs.*` hook's to say"), as it already reads the project's `.claude`.
+- **A row's local branches** are asked of git, one program for that row, when the row is opened, when another branch is checked
+  out in it, and after 10 minutes, the last two only while the pane is shown.
+- **A folder whose files do not say its branch** (a reftable, a broken checkout) says "(unknown)" until `/git` or its row's
+  opening asks git; that answer stands until the next time.
+- No list of worktrees is needed: the pane lists the folders inside the session's folder and looks for their `.git`, as before.
+
+**Less fresh than before:** an open row's list of branches (up to 10 minutes, was 30 s; the branch checked out stays within 30 s);
+a pane that had no window (its next look, 30 s at most); the branch of a reftable repository. **Program starts now:** none a
+minute, closed or open; one per row opened, one per branch switch in an open row, one per 10 minutes per open row. Nothing else of
+the mod starts a program regularly: the one other start is the board's launcher, when a kept board missed two looks in a row, at
+most once a minute per board.
+
+Tests: `mods/workers/hooks/folders.test.ts` (every program, file read and look counted) and `test/folderBranch.test.mjs` (real
+checkouts, each answer held against git's own).
+
 ## Clear after each step (2026-10-23)
 
 Measured on 2026-10-23: 73% of all the project chats' usage was the model reading long histories again (300k to 700k

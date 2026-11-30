@@ -23,7 +23,7 @@ import { STUCK_SHOWN_MS, isShownForTime, popupText } from './popup'
 import { ARCHIVE_TOOL, CAN_SET_MS, CAN_TOOLS, EFFORT_TOOL, HAND_CALL_MS, HANDS_DONE_PATH, HANDS_MS, HANDS_PATH, LIST_TOOL, MODEL_TOOL, NO_SESSION_MS, NO_SESSION_WHY, NOT_TRIED_WHY, SEND_TOOL, TASK_RUN_TOOL, TASK_UPDATE_TOOL, UNARCHIVE_TOOL, USAGE_TOOL, archivedOf, canFrom, mayClaim, parseJobs, plainResult, raceJob, sendResult, setResult, spawnWhy, usageResult } from './hands'
 import type { HandJob, HandResult, HandSet } from './hands'
 import {
-  SELF, UNKNOWN, branchList, branchName, detached, folderName, inFolder, isListed, ordered, summary,
+  SELF, UNKNOWN, branchAt, branchList, branchName, folderName, inFolder, isListed, ordered, summary,
 } from './folders'
 
 const PANE = 'git'
@@ -31,8 +31,10 @@ const WORKERS = 'workers'
 const TOOL = 'mcp__workers__chat'
 /** B297: the tool a chat works the store's items with, on the worker board. */
 const WORK = 'mcp__workers__work'
-/** How often the folders are read again, so a branch switched in a terminal shows in the pane: half a minute. */
+/** How often the folders are read again while the pane is open, so a branch switched in a terminal shows in it: half a minute. */
 const REFRESH_MS = 30000
+/** F99: how long an open row's local branches stand while the pane is shown, before git is asked for them again. */
+const BRANCHES_MS = 10 * 60_000
 /** How often the chat list is read again, so another chat's change shows in the pane. */
 const CHATS_MS = 5000
 /** How often a chat looks whether the project's boards answer, and how long it waits before it starts one again. */
@@ -389,14 +391,36 @@ async function isFolder($: EngineInterface, parent: string, entry: FsEntry): Pro
   }
 }
 
-/** The row of a git checkout: the branch checked out in it and its local branches. */
-async function checkout($: EngineInterface, id: string, name: string, folder: string): Promise<FolderRow> {
-  const current = await git($, folder, ['branch', '--show-current'])
-  if (current === null) return { id, name, branch: UNKNOWN, branches: [] }
-  const branch = branchName(current) ?? detached(await git($, folder, ['rev-parse', '--short', 'HEAD']))
-  const listed = await git($, folder, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+/**
+ * F99 (2026-11-30: every chat's mod asked git twice or more in each of 26 folders every 30 s and at every turn's end, also with the
+ * pane closed: 51 to 63% of all program starts on the PC). Nothing that runs by itself starts a program any more:
+ * - the branch of each folder is read from the checkout's own files (`branchAt`), and only while the pane is open (`look`);
+ * - a row's local branches are asked of git when the row is opened, again when another branch is checked out in it, and after
+ *   BRANCHES_MS while the pane is shown: one program for that one row (`readBranches`);
+ * - a folder whose files do not say its branch (a reftable, a broken checkout) is asked of git on /git and when a row of it is
+ *   opened, and its answer stands until then.
+ * The folders in git are found by their `.git` in the folder the session was opened in, as before: no list of worktrees is needed.
+ * Only the pane and /git use any of this.
+ */
+const branchesRead = new Map<string, { branch: string; at: number; branches: string[] }>()
+/** F99: what git said of a folder whose files do not say its branch, by the folder's row. */
+const branchTold = new Map<string, string>()
 
-  return { id, name, branch, branches: listed === null ? [] : branchList(listed) }
+/** F99: the branch git names for a folder whose files do not say it (`branch` then is `UNKNOWN` or what git said before); else `branch`. */
+async function toldBranch($: EngineInterface, id: string, folder: string, branch: string): Promise<string> {
+  if (branch !== UNKNOWN && !branchTold.has(id)) return branch
+  const told = await git($, folder, ['branch', '--show-current'])
+  if (told === null) return branch
+  branchTold.set(id, branchName(told) ?? '(none)')
+  return branchName(told) ?? '(none)'
+}
+
+/** The row of a git checkout: the branch checked out in it, and its local branches once its row was opened. */
+async function checkout($: EngineInterface, id: string, name: string, folder: string, isAsked: boolean): Promise<FolderRow> {
+  const read = await branchAt(folder, path => $.fs.read(path))
+  if (read !== UNKNOWN) branchTold.delete(id)
+  const branch = read !== UNKNOWN ? read : isAsked ? await toldBranch($, id, folder, UNKNOWN) : branchTold.get(id) ?? UNKNOWN
+  return { id, name, branch, branches: branchesRead.get(id)?.branches ?? null }
 }
 
 /**
@@ -404,7 +428,7 @@ async function checkout($: EngineInterface, id: string, name: string, folder: st
  * folder is itself a checkout it comes first, and the folders inside it that are no checkout of their own are left
  * out: they are part of it.
  */
-async function readFolders($: EngineInterface): Promise<FoldersView> {
+async function readFolders($: EngineInterface, isAsked: boolean): Promise<FoldersView> {
   const root = await $.session.root()
   let entries: FsEntry[]
   try {
@@ -414,31 +438,46 @@ async function readFolders($: EngineInterface): Promise<FoldersView> {
   }
   const rows: FolderRow[] = []
   const isCheckout = await hasGit($, root)
-  if (isCheckout) rows.push(await checkout($, SELF, `${folderName(root)} (this folder)`, root))
+  if (isCheckout) rows.push(await checkout($, SELF, `${folderName(root)} (this folder)`, root, isAsked))
   for (const entry of entries) {
     if (!isListed(entry.name) || !(await isFolder($, root, entry))) continue
     const folder = inFolder(root, entry.name)
-    if (await hasGit($, folder)) rows.push(await checkout($, entry.name, entry.name, folder))
+    if (await hasGit($, folder)) rows.push(await checkout($, entry.name, entry.name, folder, isAsked))
     else if (!isCheckout) rows.push({ id: entry.name, name: entry.name, branch: null, branches: [] })
   }
 
   return { root, rows: ordered(rows), error: null }
 }
 
-/** Reads the folders into the state the pane draws from; the state is written only when something changed. */
-async function load($: EngineInterface): Promise<FoldersView> {
-  const next = await readFolders($)
+/**
+ * Reads the folders into the state the pane draws from; the state is written only when something changed. No program is started
+ * but for a folder whose files do not say its branch, when `isAsked` (/git).
+ */
+async function load($: EngineInterface, isAsked = false): Promise<FoldersView> {
+  const next = await readFolders($, isAsked)
   const before = await read($, viewAtom)
   if (JSON.stringify(before) !== JSON.stringify(next)) await update($, viewAtom, () => next)
   return next
 }
 
-/** Reads the folders again for the pane (a turn's end, the timer): one reading at a time. */
-async function refresh($: EngineInterface): Promise<void> {
-  if (isReading) return
+/**
+ * F99: a look at the folders (a turn's end, the timer), one at a time, only for a pane that is open and has a place to be drawn:
+ * a closed one ends the timer (opening it starts it again), one with no window now only keeps it. While the pane is shown, the
+ * open rows whose branches are BRANCHES_MS old, or whose checked-out branch changed, are asked of git, each by one program.
+ */
+async function look($: EngineInterface): Promise<void> {
+  if (isReading || watch === null) return
   isReading = true
   try {
+    const pane = (await $.ui.panes()).find(one => one.id === PANE)
+    if (pane === undefined) {
+      watch?.cancel()
+      watch = null
+      return
+    }
+    if (!pane.isPlaced) return
     await load($)
+    if (pane.isShown) await openRows($)
   } catch {
     // a reading that failed leaves the pane as it was
   } finally {
@@ -446,11 +485,42 @@ async function refresh($: EngineInterface): Promise<void> {
   }
 }
 
-/** Keeps the pane in step with the folders. */
+/** F99: asks git for the branches of the open rows that were never read here, are old, or whose checked-out branch changed. */
+async function openRows($: EngineInterface): Promise<void> {
+  const expanded = await read($, expandedAtom)
+  const now = await $.clock.now()
+  for (const row of (await read($, viewAtom)).rows) {
+    const known = branchesRead.get(row.id)
+    if (!expanded.includes(row.id) || row.branch === null) continue
+    if (known === undefined || known.branch !== row.branch || now - known.at >= BRANCHES_MS) await readBranches($, row.id)
+  }
+}
+
+/** F99: asks git for one row's local branches and puts them into the pane. */
+async function readBranches($: EngineInterface, id: string): Promise<void> {
+  const root = await $.session.root()
+  const folder = id === SELF ? root : inFolder(root, id)
+  const listed = await git($, folder, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+  const row = (await read($, viewAtom)).rows.find(one => one.id === id)
+  if (row === undefined || row.branch === null) return
+  const branch = await toldBranch($, id, folder, row.branch)
+  const branches = listed === null ? [] : branchList(listed)
+  branchesRead.set(id, { branch, at: await $.clock.now(), branches })
+  await update($, viewAtom, view => ({ ...view, rows: view.rows.map(one => (one.id === id ? { ...one, branch, branches } : one)) }))
+}
+
+/** A press on a folder's row: it opens, and git is asked for its branches then, or it closes. */
+async function pressRow($: EngineInterface, id: string): Promise<void> {
+  const isOpen = (await read($, expandedAtom)).includes(id)
+  await update($, expandedAtom, list => (isOpen ? list.filter(one => one !== id) : [...list.filter(one => one !== id), id]))
+  if (!isOpen) await readBranches($, id)
+}
+
+/** Keeps the pane in step with the folders while it is open (`look`). */
 function ensureWatch($: EngineInterface): void {
   if (watch !== null) return
   watch = $.clock.every(REFRESH_MS, () => {
-    void refresh($)
+    void look($)
   })
 }
 
@@ -3502,6 +3572,8 @@ async function hasWindow($: EngineInterface): Promise<boolean> {
 async function openPane($: EngineInterface): Promise<string> {
   try {
     const opened = await $.ui.open({ id: PANE, title: 'Git' })
+    ensureWatch($)
+    void openRows($).catch(() => undefined)
     return opened.isPlaced ? 'The Git pane is open.' : `The Git pane is open but not drawn here (${opened.reason}).`
   } catch (err) {
     return `The Git pane could not be opened (${reason(err)}).`
@@ -3798,15 +3870,15 @@ async function sessionStarts($: EngineInterface): Promise<void> {
   startHands($)
   // Review of B298: a chat started anew learns once which of the person's instructions are still open.
   if (myself !== null) void workQuietly($, { action: 'next' })
-  const view = await load($)
-  ensureWatch($)
   // Each pane opens unasked only where it has something to show: a branch, a chat. 2026-10-28 (the person: "Yes, fix all
   // three"; a chat started in the background printed "ui.open: no-surface"): and only where the chat has a window;
-  // with none, /git and /workers open them later.
+  // with none, /git and /workers open them later. F99: and only there are the folders read at the start.
   if (await hasWindow($)) {
-    if (view.rows.some(row => row.branch !== null)) void openPane($)
+    if ((await load($)).rows.some(row => row.branch !== null)) void openPane($)
     if (hasChats) void openWorkers($)
   }
+  // 0.38.1: a pane that stayed open over a load of the mod is kept in step again (a first look ends the timer when there is none).
+  ensureWatch($)
 }
 
 /** B298: what goes beside the person's prompt, built into `context`: the clear's move, who this chat is, the filing, the open instructions, the pause. */
@@ -4021,8 +4093,8 @@ async function afterOwnTurn($: EngineInterface, e: TurnEndEvent): Promise<void> 
       }
       if (told.pulled) await takeFromBoard($)
     }
-    // The turn may have switched a branch or made a folder: the pane follows.
-    await refresh($)
+    // The turn may have switched a branch or made a folder: the pane follows, when it is open.
+    await look($)
   }
 }
 
@@ -4392,8 +4464,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'git' }, async $ => {
-    const view = await load($)
-    ensureWatch($)
+    const view = await load($, true)
     const listed = view.error === null ? summary(view.rows) : `This folder could not be read (${view.error}).`
 
     return { text: `${listed}\n${await openPane($)}` }
@@ -4432,8 +4503,7 @@ export const register: Register = on => {
           <Button
             key={`folder:${row.id}`}
             plain
-            onPress={() => update($, expandedAtom, list =>
-              list.includes(row.id) ? list.filter(id => id !== row.id) : [...list, row.id])}
+            onPress={() => pressRow($, row.id)}
           >
             {`${isShown ? '▾' : '▸'} `}
             <Text bold>{row.name}</Text>
@@ -4441,10 +4511,11 @@ export const register: Register = on => {
           </Button>
           {isShown && (
             <Box flexDirection="column" marginLeft={4}>
-              {row.branches.map(name => (
+              {(row.branches ?? []).map(name => (
                 <Text dimColor={name !== branch}>{`${name === branch ? '●' : '○'} ${name}`}</Text>
               ))}
-              {row.branches.length === 0 && <Text dimColor>No local branches.</Text>}
+              {row.branches === null && <Text dimColor>Reading its branches…</Text>}
+              {row.branches?.length === 0 && <Text dimColor>No local branches.</Text>}
             </Box>
           )}
         </Box>

@@ -9,8 +9,8 @@ export type FolderRow = {
    * null when the folder is no git checkout.
    */
   branch: string | null
-  /** Its local branches, as git lists them; empty when it is no checkout. */
-  branches: string[]
+  /** Its local branches, as git listed them when its row was opened; null before that; empty when it is no checkout. */
+  branches: string[] | null
 }
 
 /** The folders as last read. */

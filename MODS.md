@@ -63,6 +63,12 @@ This one the board leans on. It is several things in one; each is weighed on its
 mod the board stays better; without it the board still shows everything and asks the person to paste instead of
 typing for them.
 
+### Nothing that runs by itself starts a program (F99, 2026-11-30)
+
+Every chat runs its own copy of the mod, so one program a minute in a timer or at a turn's end is one a minute per chat, on a
+PC that also runs the tests. Read a file instead, only while somebody sees the result, and leave a program to a press or a
+command (DESIGN.md, "The Git pane starts no program by itself").
+
 ### Keeping state in the Workers mod (0.38.1, 2026-11-30)
 
 A new variable at the top of `register.tsx` starts over at every load of the mod inside a running chat. Ask what its loss
