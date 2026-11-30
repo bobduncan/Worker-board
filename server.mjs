@@ -73,7 +73,7 @@ import { parseHistory } from './src/history.mjs'
 import { hearingLog, sentAtOf } from './src/hearing.mjs'
 import { callTracer, pcTop, slowCause } from './src/callTrace.mjs'
 import { stallLog, watchLoop } from './src/stalls.mjs'
-import { rebuildMarks, withHolds } from './src/rebuildMarks.mjs'
+import { rebuildMarks } from './src/rebuildMarks.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
 import { KEPT_STATE_MS, keptStateWhy } from './src/keptState.mjs'
 import { keptDecideWhy, keptFacts, pausedTold } from './src/work/keptDecide.mjs'
@@ -146,7 +146,7 @@ import { stillTruePass } from './src/stillTrue.mjs'
 import { HANDOVER_COMMAND, envelopesOf, onSequence, outcomeOf, stagesOf } from './src/work/handover.mjs'
 import { addStages, closeClearOnly, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
 import { coalesce } from './src/work/again.mjs'
-import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, createSupervisor, incidentCards, loopGate, loopOwner, syncPorts, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
+import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, createSupervisor, incidentCards, loopGate, loopOwner, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
 import { FILES as WORKTREE_FILES, cleanLeftover, stepLeftovers } from './src/work/worktrees.mjs'
 import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
@@ -914,11 +914,12 @@ async function main(args) {
   // in the project's .claude folder (none for the demo).
   // B934 (X93): the board's stall log (src/stalls.mjs): every delay of the event loop over 2 s, and every work call answered
   // after 2 s, with the requests and the board's own jobs that ran then, in data/stalls.json; the rule board-slow cites it.
-  const stalls = stallLog({ now: clock, file: isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'stalls.json') })
-  const trackJob = (words, fn) => stalls.track('job', words, fn)
-  // B1579 (X93): each state rebuild's parts on the loop (src/rebuildMarks.mjs), so a loop stall reads which part held it; with
-  // WORKER_BOARD_PARTS_LOG each rebuild is a line of that file too (the measure).
+  // B1579 (X93): each state rebuild's parts on the loop (src/rebuildMarks.mjs; B1603: and the Supervisor's sync's), so a loop stall
+  // reads which part held it; with WORKER_BOARD_PARTS_LOG each rebuild is a line of that file too (the measure). B1638: the stall log
+  // saves each loop stall with its holder by these marks, so it stays after 10 minutes and a restart.
   const marks = rebuildMarks({ now: clock, logFile: process.env.WORKER_BOARD_PARTS_LOG || null })
+  const stalls = stallLog({ now: clock, blocks: marks.blocks, file: isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'stalls.json') })
+  const trackJob = (words, fn) => stalls.track('job', words, fn)
   // board-fast-answer (B1030 way A, 2026-11-11): every work call's time by day and action (src/workCalls.mjs), with the whole state
   // rebuilds that started during it (`rebuilds`, counted below where the state is rebuilt): the proof that a call no longer waits for one.
   const workCalls = workCallRecord({ now: clock, file: isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'work-calls.json') })
@@ -2203,8 +2204,8 @@ async function main(args) {
    */
   const setAside = []
   /** B406: a kept data file as the board reads it at its start (src/write.mjs, readKept); what it starts without is noted. */
-  const kept = async file => {
-    const read = await readKept(file, clock())
+  const kept = async (file, parse = JSON.parse) => {
+    const read = await readKept(file, clock(), undefined, { parse })
     if (read.setAside !== null) setAside.push({ file: basename(file), aside: basename(read.setAside), why: null })
     else if (read.unread !== null) setAside.push({ file: basename(file), aside: null, why: read.unread })
     return read.value
@@ -2797,8 +2798,8 @@ async function main(args) {
       wakes: wakeFacts(),
       hearing: hearing?.view(clock()) ?? null,
       // B934: the newest stalls of the board's own loop and calls (src/stalls.mjs), for the rule board-slow.
-      // B1579: each loop stall with the rebuild part that held the loop then, by the rebuild marks (src/rebuildMarks.mjs `withHolds`).
-      stalls: withHolds(stalls.recent(), marks.blocks()),
+      // B1579, B1638: each loop stall with the part that held the loop then, as it was saved with it.
+      stalls: stalls.recent(),
       // board-fast-answer: the day's work-call figures for the Supervisor's health line (src/workCalls.mjs).
       workCalls: workCalls.today(clock()),
       finishedSeen: finishedSeen ?? {},
@@ -2841,7 +2842,7 @@ async function main(args) {
     for (const one of setAside) if (one.aside === null || await stat(join(HERE, 'data', one.aside)).then(() => true, () => false)) shownAside.push(one)
     // B1535: what the slow work calls of the last 10 min waited on, the build's way and the PC's busiest programs (the rule board-slow).
     // B1579: and who held the loop in its stalls then (the rebuild part by its marks, or another job).
-    const cause = tracer === null ? null : slowCause(tracer.lines(), { from: clock() - 10 * 60_000, pc: pcBusy.latest(), stalls: withHolds(stalls.recent(), marks.blocks()) })
+    const cause = tracer === null ? null : slowCause(tracer.lines(), { from: clock() - 10 * 60_000, pc: pcBusy.latest(), stalls: stalls.recent() })
     const whole = { ...state, slowCause: cause === null ? null : { ...cause, build: builder.lastWay() ?? 'thread' }, spending: { periods: { ...Object.fromEntries([1, 7, 30, null].map(days => [days ?? 'all', spending.summary(days)])), today: spending.summary((Date.now() - new Date().setHours(0, 0, 0, 0)) / 86400000) } }, isDemo, project, rounds, name: config.name, hasGame: isDemo || hasGame, appMoved: isDemo ? null : config.appMoved ?? null, setAside: shownAside,
       // T5.2 A7: the project keys config.json still holds while the project's settings file is in use (ignored: the amber line).
       settingsIgnored: isDemo || typeof config.settingsFile !== 'string' ? null : { file: basename(config.settingsFile), keys: config.settingsIgnored ?? [] }, check: checker?.view() ?? null, clicksUnsent: (await clicks.settle(one => movedOn(one, state, store.outbox()), clock()), await clicks.unsent()) }
@@ -5376,9 +5377,10 @@ async function main(args) {
       const SUPERVISOR_FILE = localFile(config, 'supervisor.json')
       supervisor = createSupervisor({
         // B1603 (X93): sync's reads off the loop (its git and process listing from a thread, the store as the board keeps it), and its
-        // parts in the marks. B1638: in one function (src/supervisor/syncPorts.mjs), where a test sees them.
+        // parts in the marks. B1638: in one function (src/supervisor/syncPorts.mjs), where a test sees them; a line per run
+        // (src/supervisor/syncRuns.mjs). Not on a board that shows another's history: it logs no stalls.
         ...syncPorts({
-          marks, keeper: storeWork, readFresh: () => readStore(workDir), before: async () => slowRead(),
+          marks, keeper: storeWork, readFresh: ({ mark }) => readStore(workDir, undefined, { mark }), before: async () => slowRead(),
           repos: knownRepos,
           // Worktree clean-up (2026-10-24): and the empty folders the worktrees left in the project folder; the safe ones removed,
           // never a main checkout nor the board's folder.
@@ -5391,6 +5393,7 @@ async function main(args) {
           files: { sync: SYNC_FILE, syncBefore: join(HERE, 'data', 'sync.json'), supervisor: SUPERVISOR_FILE },
           kept, write: (file, text) => writeAtomic(file, text),
         }),
+        runs: historyFrom === undefined ? syncRuns({ file: join(HERE, 'data', 'sync-runs.jsonl'), blocks: marks.blocks, delays: stalls.delaysDuring, now: clock }) : null,
         state: () => readState(),
         // B736 (X89: work health timed out twice while the board was busy): the health summary reads what the board has.
         assets: () => assetRequests(),

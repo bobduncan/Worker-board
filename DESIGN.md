@@ -3656,7 +3656,7 @@ someone deleted it.
    file is written plainly. B934 (X93, 2026-11-02): `writeUnflushed(file, data)` writes beside and renames the same way
    but without the flush, for the bookkeeping files the board writes often and can make again: the loop lock's
    heartbeat (`.claude/sync-loop.json`), `data/reports.json`, `data/alive.json`, `data/work-requests.json`,
-   `data/task-times.json` and the task list, `data/wakes.json`, `data/stalls.json` and the chat logs' journal. On the
+   `data/task-times.json` and the task list, `data/wakes.json`, `data/stalls.json`, `data/sync-runs.jsonl` and the chat logs' journal. On the
    live board a flush took 0.7 to 6 s on the busy disk at the workers' hand-overs, the loop lock alone flushed 119 times
    in 4.7 min, and the flushes held node's four file threads, so every work call queued behind them. A board cut off
    mid-write still leaves each file whole (the rename); a power cut may lose its last seconds. The work store, the goal
@@ -3959,7 +3959,8 @@ stuck that day was found by the person. They are now one list in the board, each
   into the main chat, which gets the list's answer as `Board's own check (HH:MM): ...` and checks what the list does not
   know (roles/main.md, "Check sync"). One run at a time (`syncRunner`). Nothing that wakes a chat while the person
   pauses. B1603: its git and PowerShell children start from a thread of their own, its rules run one per turn of the loop, and
-  its parts are timed in the rebuild marks ("The Supervisor's sync off the loop", below).
+  its parts are timed in the rebuild marks ("The Supervisor's sync off the loop", below). B1638: each run writes a line with its
+  parts and the loop's delays then to `data/sync-runs.jsonl`.
 - **How it fixes**: unblock and requeue through the work API as the board (`server` may now do both; the History line
   ends "(the board's sync check: <why>)"); a wake is a `work` line of kind `sync` sent once per finding
   (`sendOnce`, key `sync <finding>`), which the board does not withdraw as stale and which carries `syncKey`, so the
@@ -4469,7 +4470,13 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   call (it waited on something while the loop ran). Each is written with the requests (every HTTP request, a work call by
   its action and chat) and the board's own jobs (every loop run through `loops.run`, a state rebuild, a hand-over, a chat
   log being written, the read of a cleared chat's left session) that ran during it, to `data/stalls.json` (the newest 50,
-  read again at a start); the state carries them (`stalls`) and board-slow cites them.
+  read again at a start); the state carries them (`stalls`) and board-slow cites them. **The holder is saved** (B1638): a loop
+  stall is written with `held`, the timed part that held the loop (`{ part, ms, job }`, by the marks, `heldBy`, the one rule), or
+  null when none did. It is found once, when the stall is noted, and stays as it was saved, also after 10 minutes and a restart (until
+  then it was made at each read from the marks, which are kept 10 minutes and gone at a restart, so the file never held one, and a
+  proof that read "held=null" there showed nothing). A stall of before B1638 has no `held`: its holder is not known, and its words
+  say nothing of it; null reads "held by no timed part". A delay over 1 s (`DELAY_MS`) is kept in memory for 30 minutes
+  (`delaysDuring`), for the sync runs' lines; what is a stall stays 2 s (`STALL_MS`).
   **Harm is the bar** (B1011, the person's pick C on Q645, 2026-11-04 18:43, after B934 and B978 each cut real waste and the
   tail stayed: the board rebuilds its whole picture after almost any change, and a turn's end brings its own rebuild, the
   hand-over's and 5 to 8 jobs at once, so no single blocker is left): the 5 s the board aims at is measured, not an alarm. A
@@ -8178,8 +8185,9 @@ copy back 33-66 ms (logs/b1579-parts-before.jsonl).
 - **The rebuild marks** (src/rebuildMarks.mjs): each rebuild's parts on the loop (`app`, `sources`, `assets`, `store`, `copyIn`,
   `build` in the loop, `copyBack`, `after`, and the page's `light` and `json`). A part in one block (`copyIn`, `copyBack`, `light`,
   `json`) is timed by its own clock and kept with when it ran (10 minutes); an awaited part by the loop's busy time then, for the
-  measure only: it counts whatever else blocked the loop, so it never holds a stall (review lens 2). Each loop stall in the state
-  carries `held`, the longest block of 100 ms or more that ran within it (from the timer's last run), and board-slow's evidence names it ("held by the state rebuild's copy back 4.2 s"); `slowCause.holders` counts
+  measure only: it counts whatever else blocked the loop, so it never holds a stall (review lens 2). Each loop stall
+  carries `held`, the longest block of 100 ms or more that ran within it (from the timer's last run; B1638: saved with the stall when
+  it is noted, "The holder is saved" above), and board-slow's evidence names it ("held by the state rebuild's copy back 4.2 s"); `slowCause.holders` counts
   the holders of the stalls since the first slow call, a part or the first other job (sync, self-update, accept-cards, check:<step>).
   WORKER_BOARD_PARTS_LOG writes each rebuild as a line (the measure).
 - Pinned by `test/stateThreadBoard.test.mjs` (B1579: what goes in holds no store item, chat file or transcript; a write shows within a
@@ -8264,13 +8272,38 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
 - **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory
   JSON are blocks of the job `sync` in the one blocks list; `heldBy` keeps the job, the stall log and board-slow name it by
-  `HOLD_WORDS` ("held by sync's watch rule stale-checkpoint 1.4 s"; `slowCause.holders` counts `sync:<part>`).
+  `HOLD_WORDS` ("held by sync's watch rule stale-checkpoint 1.4 s"; `slowCause.holders` counts `sync:<part>`). B1638: the parts that
+  were missing are blocks too, synchronous work only, never an await: the store's listing, parse and copy when sync reads it
+  (`readStore`'s `mark`, handed in by the run and by what follows it, never by the health summary's reads), the findings' carrying
+  out (`applySync`, its own work between the awaits of its ports: `span`), the compare of what was seen, and the JSON of sync.json and
+  supervisor.json: read, the first memory text, the memory's text, its copy before a save, write. The store's files are parsed as
+  each is read, so their parses are one block per stretch (the parses of one turn of the loop: `pieces`), which grows with each: a
+  stretch of 100 ms or more is a block of its own, and of the shorter ones, which can hold no stall, only the longest is kept. So one
+  read adds a few blocks, never one per file (a list of 5,000 blocks for all jobs against over 5,700 files; on a slow disk each file
+  is a turn of its own). Not timed: the parse of the process listing, the look through the leftover worktrees, the other jobs.
+- **A line per run** (B1638, src/supervisor/syncRuns.mjs, `data/sync-runs.jsonl`, the newest 100, 5 hours, and at most 512 KB): `{ from, to, parts, delays }`:
+  each of its parts with its longest block in ms, and each delay of the loop over 1 s that fell in the run with `held` (null: no timed
+  part held it) and the board's jobs in flight (`delaysDuring`). A run goes from its begin (not while it waits for one before it) to
+  the end of what follows it (its incidents filed). The line is made 1 s after it, once the loop's timer ran again, beside the run,
+  from the marks and the delays in memory: no read of the store, no state rebuild (pinned by a test). One write at a time, which takes
+  every line made meanwhile, so a write that is slow or never ends holds no run and nothing piles up behind it; a line that cannot
+  be written goes with the next. Measured with the marks' list and the file both full: 0.6 ms of the loop per line, 1.4 ms the first. An hour of these lines is the live reading by part; the stall log alone, over
+  2 s, showed no part and no delay of 1 to 2 s.
+- **The wiring in one place** (B1638, src/supervisor/syncPorts.mjs): the run's reads as the board wires them (its git and process
+  listing through the children's thread, the kept store, the marks, the two files), one function server.mjs calls. Until then it
+  stood in server.mjs, and a copy with all of it undone passed every test.
 - **The store as the board keeps it** (src/work/read.mjs `keptItemsOf`): sync reads the keeper's store (read anew after every write's
   reset, and at least every 30 s), never its `last()` from before a write; a keeper that cannot read falls back to a whole read.
 - Pinned by `test/syncOffLoop.test.mjs` (the 20:18:43 case; the thread's answers as the loop's; the fallback and a thread that ends; one
   rule per turn with the same findings; sync's blocks; a write's reset shows). Mutants: the kept `last()` after a write, no turn between
   rules, a rule's block not kept, the rebuild's words for a sync part, `heldBy` without the job, the findings in another order, the
-  children on the loop. Not in it: turn-ended's decide and slowCause (B1598), the state rebuild, self-update and the other jobs (the
+  children on the loop. B1638: each part made slow in a whole run as the board wires it, named in its stall; the wiring (git, the
+  listing, the kept store, the marks); few blocks for a store of 600 files; the run's line, its caps, a failing disk and a write
+  that never ends; the same reads with and without the marks and the line;
+  `test/stalls.test.mjs` (a saved holder, a saved none and an old stall after 10 minutes and a restart; the delays),
+  `test/rebuildMarks.test.mjs` (`pieces`, `span`) and `test/stallLogBoard.test.mjs` (a real board saves the answer and writes the
+  line). Mutants: git, then the listing, back on the loop; the whole store read anew; no marks for sync; each new part untimed; a block
+  per file; a saved holder made anew at a read; the holder not saved; no delays in the line; no cap. Not in it: turn-ended's decide and slowCause (B1598), the state rebuild, self-update and the other jobs (the
   CPU keeper's own listing every refresh still starts PowerShell on the loop), sync's 3-minute timer, what the rules check.
 
 ## The boards survive a Claude app update (F10, 2026-11-14)

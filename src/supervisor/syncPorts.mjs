@@ -2,10 +2,12 @@
 // can look at: until then this stood in server.mjs, and a copy of the board with all of it undone passed every test. The run's
 // children (git, the process listing) start in a thread of their own (src/spawnThread.mjs): on Windows each start holds the loop that
 // makes it 0.4-1.7 s, about 15 of them per run. Its store is the one the board keeps (work/read.mjs `keptItemsOf`), not a whole read
-// of its own. Its parts are blocks of the job 'sync' in the board's marks (src/rebuildMarks.mjs).
+// of its own. Its parts are blocks of the job 'sync' in the board's marks (src/rebuildMarks.mjs), so a stall names the one that held
+// the loop: here the store's read and the JSON of its two files, in loop.mjs the rest.
 
 import { windowsProcesses } from '../cpu.mjs'
 import { gitRunner } from '../folders.mjs'
+import { UNMARKED } from '../rebuildMarks.mjs'
 import { spawnThread } from '../spawnThread.mjs'
 import { basesNow, faultsNow } from '../work/check.mjs'
 import { keptItemsOf } from '../work/read.mjs'
@@ -13,22 +15,25 @@ import { findLeftovers } from '../work/worktrees.mjs'
 
 /**
  * The ports of the sync run that read (loop.mjs `syncRunner`): `{ marks, items, leftovers, processes, bases, branches, noted, memory }`.
- * `marks` the board's marks (`rebuildMarks()`); `keeper` its store keeper (`storeKeeper`) and `readFresh()` a whole read for
+ * `marks` the board's marks (`rebuildMarks()`); `keeper` its store keeper (`storeKeeper`) and `readFresh({ mark })` a whole read for
  * when that cannot read, `before()` awaited before each; `repos()` the repositories the board knows, `leftoverRules()` what
  * worktrees.mjs `findLeftovers` takes beside them; `listsProcesses` whether the PC's processes are listed (else no `processes`).
  * `noted` is sync.json and `memory` supervisor.json: `files` `{ sync, syncBefore, supervisor }` (`syncBefore` the sync.json of before
- * B482's review, read while the first is not there), `kept(file)` reads one (its JSON, or null) and `write(file, text)` writes it.
- * `thread` makes the children's thread (the tests').
+ * B482's review, read while the first is not there), `kept(file, parse)` reads one (its JSON, or null) and `write(file, text)` writes it.
+ * `thread` makes the children's thread (the tests'). `items` and `memory.load` are read by the health summary and the incidents too:
+ * a read is timed as sync's only when its caller hands in the marks (`{ mark }`, as the run does).
  */
 export function syncPorts({ marks, keeper, readFresh, before = async () => {}, repos, leftoverRules, listsProcesses, files, kept, write, thread = spawnThread }) {
   const mark = marks.job('sync')
   const children = thread({ block: mark.block })
   const run = gitRunner(children.run)
+  const load = (part, file, timed) => kept(file, text => timed.sync(part, () => JSON.parse(text)))
+  const save = (part, file, value) => write(file, mark.sync(part, () => JSON.stringify(value)))
   return {
     marks: mark,
-    items: async () => {
+    items: async ({ mark: timed = UNMARKED } = {}) => {
       await before()
-      return keptItemsOf(keeper, readFresh)
+      return keptItemsOf(keeper, readFresh, timed)
     },
     // Worktree clean-up (2026-10-24): the leftover worktrees of the repositories the board knows.
     leftovers: ({ items, now }) => findLeftovers({ ...leftoverRules(), repos: repos(), items, run, now }),
@@ -40,18 +45,18 @@ export function syncPorts({ marks, keeper, readFresh, before = async () => {}, r
     // B482: what the main chat was told and since when a wait was seen, kept over a restart.
     noted: {
       load: async () => {
-        const value = (await kept(files.sync)) ?? (await kept(files.syncBefore))
+        const value = (await load('syncRead', files.sync, mark)) ?? (await load('syncRead', files.syncBefore, mark))
         return {
           noted: Array.isArray(value?.noted) ? value.noted.filter(key => typeof key === 'string') : [],
           seen: value?.seen !== null && typeof value?.seen === 'object' ? value.seen : {},
         }
       },
-      save: value => write(files.sync, JSON.stringify(value)),
+      save: value => save('syncWrite', files.sync, value),
     },
     // The supervisor's own memory (its watch, the day's repairs, the rules' trips), beside sync.json and apart from it.
     memory: {
-      load: () => kept(files.supervisor),
-      save: value => write(files.supervisor, JSON.stringify(value)),
+      load: ({ mark: timed = UNMARKED } = {}) => load('memoryRead', files.supervisor, timed),
+      save: value => save('memoryWrite', files.supervisor, value),
     },
   }
 }
