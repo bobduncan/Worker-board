@@ -37,6 +37,8 @@ export { loopGate, loopOwner } from './loop.mjs'
 export { claimFileOf, claimPorts } from './claimFile.mjs'
 // Leaked headless browsers (2026-11-13): the server's port that closes one (the boundary: server.mjs imports the supervisor here alone).
 export { closeLeaked } from './browsers.mjs'
+// B1638: the sync run's reads as the board wires them off its loop (the boundary, as above).
+export { syncPorts } from './syncPorts.mjs'
 
 /** Part 2: the Workers mod the supervisor's chat needs for a sweep; what a sweep's turn cost, from its transcript. */
 export { SWEEP_MOD, tokensOfTurn }

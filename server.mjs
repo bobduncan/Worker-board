@@ -67,7 +67,6 @@ import { makeProject } from './src/newProject.mjs'
 import { readHead } from './src/files.mjs'
 import { chatsByRole, oldModNeed } from './src/oldMods.mjs'
 import { cached, gitRunner, readBranches } from './src/folders.mjs'
-import { spawnThread } from './src/spawnThread.mjs'
 import { checkGame, createGames, folderPlace, gameLauncher } from './src/games.mjs'
 import { gapsNow, keptSinceJump, readAfterSleep } from './src/afterSleep.mjs'
 import { parseHistory } from './src/history.mjs'
@@ -135,7 +134,7 @@ import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
 import { landingRestarts, lockHolder, STALE_LOCK_MS } from './src/landing.mjs'
-import { basesNow, faultsNow, patientReportCheck } from './src/work/check.mjs'
+import { patientReportCheck } from './src/work/check.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
 import { listedWhere, parseList, readAccountFolders } from './src/appChats.mjs'
@@ -147,11 +146,11 @@ import { stillTruePass } from './src/stillTrue.mjs'
 import { HANDOVER_COMMAND, envelopesOf, onSequence, outcomeOf, stagesOf } from './src/work/handover.mjs'
 import { addStages, closeClearOnly, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
 import { coalesce } from './src/work/again.mjs'
-import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, createSupervisor, incidentCards, loopGate, loopOwner, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
-import { FILES as WORKTREE_FILES, cleanLeftover, findLeftovers, stepLeftovers } from './src/work/worktrees.mjs'
+import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, createSupervisor, incidentCards, loopGate, loopOwner, syncPorts, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
+import { FILES as WORKTREE_FILES, cleanLeftover, stepLeftovers } from './src/work/worktrees.mjs'
 import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
-import { itemsOf, keptItemsOf, storeKeeper } from './src/work/read.mjs'
+import { itemsOf, storeKeeper } from './src/work/read.mjs'
 import { requestKeeper } from './src/work/requests.mjs'
 import { readAutopilotClearedFile, readObsoleteFile, readStore } from './src/work/store.mjs'
 import { obsoleteView, openItemsOf } from './src/work/obsolete.mjs'
@@ -5375,20 +5374,24 @@ async function main(args) {
       const SYNC_FILE = localFile(config, 'sync.json')
       // The supervisor's own memory (its watch, the day's repairs, the rules' trips), beside sync.json and apart from it
       const SUPERVISOR_FILE = localFile(config, 'supervisor.json')
-      // B1603 (X93): sync's marks (its parts as blocks of the job 'sync', named in the stall log), and its children (git, the process
-      // listing) started from a thread of their own: on Windows each start held the loop 0.4-1.7 s, about 15 of them every 3 minutes.
-      const syncMarks = marks.job('sync')
-      const syncChildren = spawnThread({ block: syncMarks.block })
-      const syncGit = gitRunner(syncChildren.run)
       supervisor = createSupervisor({
+        // B1603 (X93): sync's reads off the loop (its git and process listing from a thread, the store as the board keeps it), and its
+        // parts in the marks. B1638: in one function (src/supervisor/syncPorts.mjs), where a test sees them.
+        ...syncPorts({
+          marks, keeper: storeWork, readFresh: () => readStore(workDir), before: async () => slowRead(),
+          repos: knownRepos,
+          // Worktree clean-up (2026-10-24): and the empty folders the worktrees left in the project folder; the safe ones removed,
+          // never a main checkout nor the board's folder.
+          leftoverRules: () => ({
+            project: config.project, keep: [HERE, config.project, ...(hasGame ? [config.gameRepo] : [])],
+            // Signals change 3: a given-back step's old worktree is finished once its old worker's process is gone.
+            runs: runsNow,
+          }),
+          listsProcesses: closesBrowsers,
+          files: { sync: SYNC_FILE, syncBefore: join(HERE, 'data', 'sync.json'), supervisor: SUPERVISOR_FILE },
+          kept, write: (file, text) => writeAtomic(file, text),
+        }),
         state: () => readState(),
-        // B1603: the store as the board keeps it (read anew after each write's reset, and at least every 30 s), not a whole read of
-        // its own at every run; a keeper that cannot read falls back to a read that fails as before.
-        items: async () => {
-          await slowRead()
-          return keptItemsOf(storeWork, () => readStore(workDir))
-        },
-        marks: syncMarks,
         // B736 (X89: work health timed out twice while the board was busy): the health summary reads what the board has.
         assets: () => assetRequests(),
         keptState: () => keptSinceJump(readState, clock()),
@@ -5408,50 +5411,23 @@ async function main(args) {
           dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
           now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
         }),
-        // Worktree clean-up (2026-10-24): the leftover worktrees of the repositories the board knows, and the empty
-        // folders they left in the project folder; the safe ones removed, never a main checkout nor the board's folder.
-        leftovers: ({ items, now }) => findLeftovers({
-          repos: knownRepos(), project: config.project, items, run: syncGit, now,
-          keep: [HERE, config.project, ...(hasGame ? [config.gameRepo] : [])],
-          // Signals change 3: a given-back step's old worktree is finished once its old worker's process is gone.
-          runs: runsNow,
-        }),
         clean: one => cleanLeftover(one),
-        // Leaked headless browsers (2026-11-13): the PC's processes with their threads and CPU (cpu.mjs's listing) for the rule browsers,
-        // and the close of one (its tree, each process while its creation time holds; the tool's own folder); Windows only, and only on
+        // Leaked headless browsers (2026-11-13): the close of one (its tree, each process while its creation time holds; the tool's own folder); Windows only, and only on
         // the PC's first board (chat 1's review: three boards on this PC would each close the same browser and split the leak count), the
         // landing read right before the kill.
-        ...(closesBrowsers ? { processes: () => windowsProcesses.list(syncChildren.run), closeBrowser: one => closeLeaked(one, { landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }) }) } : {}),
-        // B598: the base branches against their remotes', and a step's check run again once they are equal (the rule
-        // base-equal); workAction runs the check that the action answers
-        bases: () => basesNow({ repos: knownRepos(), run: syncGit }),
+        ...(closesBrowsers ? { closeBrowser: one => closeLeaked(one, { landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }) }) } : {}),
         // B1302 (X211): the PC's one-at-a-time test queue, read only (src/testQueue.mjs), so a worker that waits its turn for a test run is no stale checkpoint.
         // F56: a run of a landing gate's folder (land-gate-xxxxxxxx) is read as the landing lock's branch, so a worker that waits for its own gate is excused too.
         testQueue: async () => readTestQueue({ tool: await import('./tools/one-at-a-time.mjs'), now: clock(), landing: lockHolder(join(HERE, 'data', 'landing.lock'), clock()) }),
+        // B598: a step's check run again once the base branches are equal (the rule base-equal); workAction runs the check that the
+        // action answers
         recheck: (id, why, more = {}) => workAction({ action: 'recheck-base', id, why, ...more }, 'server'),
-        // P2 (T2.11), the rule faults-gone: what stands in each repository now, whether a landing runs (data/landing.lock, a lock not
-        // stale), when this board started, and the steps whose check runs now.
-        branches: () => faultsNow({ repos: knownRepos(), run: syncGit }),
+        // P2 (T2.11), the rule faults-gone: whether a landing runs (data/landing.lock, a lock not stale), when this board started, and
+        // the steps whose check runs now.
         // F39, review 7: only a landing in its 'land' phase whose process runs (a gate can take an hour).
         landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }),
         startedAt: () => startedAt,
         checking: () => [...runningChecks.keys()],
-        // B482: what the main chat was told and since when a wait was seen, kept over a restart
-        noted: {
-          load: async () => {
-            // (the board's own data/sync.json, from before B482's review, until the project's is written)
-            const value = (await kept(SYNC_FILE)) ?? (await kept(join(HERE, 'data', 'sync.json')))
-            return {
-              noted: Array.isArray(value?.noted) ? value.noted.filter(key => typeof key === 'string') : [],
-              seen: value?.seen !== null && typeof value?.seen === 'object' ? value.seen : {},
-            }
-          },
-          save: state => writeAtomic(SYNC_FILE, JSON.stringify(state)),
-        },
-        memory: {
-          load: () => kept(SUPERVISOR_FILE),
-          save: value => writeAtomic(SUPERVISOR_FILE, JSON.stringify(value)),
-        },
         // The Workers mod installed, and the version each chat's mod said lately (modsNow, above).
         mods: modsNow,
         // The supervisor's Part 2: a board word into the outbox, as every board word goes (the sweep's word to the
