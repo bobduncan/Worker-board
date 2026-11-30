@@ -1513,7 +1513,9 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   (chat 1's point): by its lock (`landing.mjs` `goLiveNow`, read by the server for every state as `goLive`), not by the
   chat's background work, so it depends on no mod. Its check counts as its landing does; a stale lock, or one whose
   process ended, does not (`landingRuns`, the same rule as `landingRestarts`, which asks for the land phase too). The
-  card says "A go-live of <branch> runs"; it is no chat, so it has no slice. The transcript does not tell the
+  card says "A go-live of <branch> runs"; it is no chat, so it has no slice. Two limits (chat 1 agreed): the lock is read in the board's own data
+  folder, so a board in another folder (the trial copy) does not see it; and Safe is as old as the last state, so a
+  go-live that starts right after one shows at the next. The transcript does not tell the
   kinds apart: the board reads only its last part, and a helper started before that would be let go. Failing would show as
   the card naming an idle chat under a pause, or Safe while a helper writes or a go-live runs. Tests: `test/work/pause.test.mjs` (both
   pauses) and `test/pauseBanner.test.mjs` (from the report to the card), and
