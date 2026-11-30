@@ -10,10 +10,10 @@ import test from 'node:test'
 
 import { workApi } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
-import { valueOf } from '../../src/work/item.mjs'
+import { validateHead, valueOf } from '../../src/work/item.mjs'
 import { itemOfStep } from '../../src/work/read.mjs'
 import { reconcile } from '../../src/work/reconcile.mjs'
-import { agreedPoints, hasTriedBefore, owesResultCheck, reportOwes, reviewWaitOf } from '../../src/work/resultCheck.mjs'
+import { agreedPoints, gitCheckPassed, hasTriedBefore, needsResultCheck, owesResultCheck, reportOwes, resultCheckOf, reviewWaitOf } from '../../src/work/resultCheck.mjs'
 import { readStore, share } from '../../src/work/store.mjs'
 import { findStuck } from '../../src/supervisor/rules/repair.mjs'
 import { queueFor } from '../queueFor.mjs'
@@ -76,6 +76,8 @@ const without = name => text => text.replace(new RegExp(`\\n## ${name}\\n[\\s\\S
 const emptied = text => without('What we build')(text).replace(/\n {2}What we build:\n(?: {2}- .*\n)+/, '\n').replace('Refined: ready', 'Refined: open')
 /** A file from before B1629: without the report's record. */
 const oldFile = text => text.replace(/^- .* server: owes (?:a|no) result check.*\n/gm, '')
+/** Lines added at the end of the file's History (it need not be its last section). */
+const withHistory = (time, ...lines) => text => text.replace(/\n## History\n(?:- .*\n)+/, found => `${found}${lines.map(one => `- 2026-10-27 ${time} ${one}\n`).join('')}`)
 const noStandard = text => text.replace('\n## Standard\nlamp look · pictures/lamp.png · target 75\n', `\n## Standard\n${NONE}\n`).replace('  Standard: lamp look · pictures/lamp.png · target 75\n', `  Standard: ${NONE}\n`)
 
 /** Every file of the store as it stands. */
@@ -355,6 +357,45 @@ test('a check owed as its step went in the go-live line stays owed when the line
   assert.equal(landed, 'owes a result check: the one owed since its last report has not passed')
   assert.equal(owesResultCheck(step('review', [...inLine, 'server: in line → review', `server: ${landed}`, 'server: check pending']), new Map()), true)
 })
+
+test('a step that goes back from the go-live line keeps its points and its record, and still owes its check at its next report', () => withStore(async store => {
+  const id = await atWork(store)
+  // The line's own moves, as its History has them: in the line with its record, then back to the ready list.
+  await byHand(store, id,
+    text => text.replace('State: in progress', 'State: refined').replace(/^Owner: .*\n/m, ''),
+    withHistory('09:01', 'Lamplighter: in progress → in line', 'server: owes a result check: 2 agreed points', 'server: in line → refined (the gate failed)'))
+  assert.deepEqual(await pointsOf(store, id), POINTS)
+  assert.equal(owesResultCheck(await item(store.dir, id), await items(store.dir)), true)
+  // It is refined again there (no longer handed in), and reported in the open round with its points emptied by hand.
+  ok(await store.partner({ ...ROUND_TWO, id }))
+  assert.deepEqual(await pointsOf(store, id), POINTS)
+  await queueFor(store.dir, id, 'Lamplighter', { now: NOW + MIN })
+  ok(await store.lamplighter({ action: 'take', minutes: 30, id, branch: 'b-lamps' }))
+  await byHand(store, id, without('What we build'))
+  ok(await report(store, id))
+  assert.equal((await said(store, id)).at(-2), 'server: owes a result check: the one owed since its last report has not passed')
+}))
+
+test('a rollback: an older board reads a file with the record, and finds the check owed by the points, which are still there', () => withStore(async store => {
+  const id = await atWork(store)
+  ok(await store.partner({ ...ROUND_TWO, id }))
+  ok(await report(store, id))
+  ok(await check(store, id))
+  const step = await item(store.dir, id)
+  // The head has no new key (an older board refuses a file with one); its own question, from the text alone, says owed.
+  assert.equal(validateHead(step.head), null)
+  assert.equal(needsResultCheck(step), true)
+  // The record is no check line, report line or result line to it: the board's check still reads as passed, no result check as filed.
+  const noRecord = { ...step, sections: new Map([...step.sections, ['History', history(step).filter(one => !/: owes a result check/.test(one))]]) }
+  assert.equal(history(noRecord).length, history(step).length - 1)
+  assert.deepEqual([gitCheckPassed(step), resultCheckOf(step)], [gitCheckPassed(noRecord), resultCheckOf(noRecord)])
+  assert.deepEqual([gitCheckPassed(step), resultCheckOf(step)], [true, null])
+  // Reported again by the older board (no record), then read by this one: owed by its points.
+  await byHand(store, id, withHistory('09:05', 'Lamplighter: reported again', 'server: check pending', 'server: check passed: work in garden'))
+  assert.equal((await said(store, id)).at(-3), 'Lamplighter: reported again')
+  assert.equal(owesResultCheck(await item(store.dir, id), await items(store.dir)), true)
+  assert.deepEqual(await refresh(store), [])
+}))
 
 test('a board restart between the report and its check changes nothing: the record is in the file', () => withStore(async store => {
   const id = await atWork(store)
