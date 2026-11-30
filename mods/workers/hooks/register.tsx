@@ -3110,7 +3110,7 @@ async function beginAnew($: EngineInterface, isHere: boolean, isUnsure: boolean,
   // This very process had a copy that left no record we can read: the app's queue still holds the words it typed, and a task
   // the conversation started and never saw end may run. A guess, so with a bound.
   if (isHere) isRestoredJudged = true
-  const rows = isHere && !early.clear ? await withinTime($, seenRows($, GUESS_ROWS), KEPT_READ_MS) : null
+  const rows = isHere ? await withinTime($, seenRows($, GUESS_ROWS), KEPT_READ_MS) : null
   for (const { id, mostMs } of backgroundIn(rows ?? []).open) {
     if (early.ended.has(id) || backgroundIds.has(id) || early.clear) continue
     backgroundIds.add(id)

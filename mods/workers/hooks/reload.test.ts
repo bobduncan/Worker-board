@@ -983,6 +983,23 @@ describe('0.38.1: not sure what the copy before left: it may run, for ten minute
       expect(recordOf(at.w).forms).toBe(0)
     } },
   ])
+  chain('... and a question of it that was open has closed by that call', [
+    { play: async ($, { w }) => {
+      w.formHold = new Promise<void>(() => {})
+      await $.turn.start({ text: 'go', turnId: 't1' })
+      void $.tool.call(FORM as never).catch(() => undefined)
+      await rest()
+      expect(last(w)).toBe('asking')
+    } },
+    { over: silent, play: async ($, at) => {
+      await silentStart($, at)
+      await $.tool.call({ tool: 'Read', file_path: 'x' } as never)
+      await rest()
+      await answer(at.w)
+      expect(last(at.w)).toBe('busy')
+      expect(recordOf(at.w)).toMatchObject({ forms: 0, turn: { since: 1_000_000 } })
+    } },
+  ])
   chain('a late answer after the note of a task\'s end: the task stays ended', [
     { play: waits },
     { over: silent, play: async ($, at) => {
