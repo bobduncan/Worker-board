@@ -23,7 +23,7 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
-import { appendFile, copyFile, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { appendFile, copyFile, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { constants as osConstants, cpus as osCpus, homedir, setPriority, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -45,7 +45,8 @@ import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf, notesToMain } from './src/work/lists.mjs'
 import { plainName } from './src/work/names.mjs'
 import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
-import { cpuLimiter, helperMask, levelWho, logicalCores, powershell, sessionsOfCards, windowsProcesses } from './src/cpu.mjs'
+import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
+import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
@@ -463,7 +464,8 @@ export function createBoard({
       }
       // B1139: the work call's trace begins when the board's handler takes it, and ends when its answer is out (or cut off).
       const trace = pathname === '/api/bridge/work' ? traceCall(typeof req.headers['x-work-request'] === 'string' ? req.headers['x-work-request'] : null) : null
-      if (trace !== null) res.once('close', () => trace.end())
+      // B1631: closed before its answer was out (the mod gave up): the line says so, and names the part it was in.
+      if (trace !== null) res.once('close', () => trace.end({ isCut: !res.writableFinished }))
       // B404: a board that restarts takes no more work; the chat is told to try again in a moment.
       if (isClosing()) {
         req.resume()
@@ -952,7 +954,7 @@ async function main(args) {
   const tracer = traceFile === null ? null : callTracer({
     onSlow: () => void pcBusy.look(),
     now: clock, statProbe: () => stat(join(HERE, 'data')), cpus: osCpus, boardCpu: () => process.cpuUsage(),
-    jobsDuring: (from, to) => stalls.jobsDuring(from, to),
+    jobsDuring: (from, to) => stalls.jobsDuring(from, to), rebuildsNow: () => rebuilds,
     append: text => appendFile(traceFile, text), read: () => readFile(traceFile, 'utf8'), rewrite: text => writeUnflushed(traceFile, text),
   })
   if (!isDemo && historyFrom === undefined) {
@@ -2929,7 +2931,47 @@ async function main(args) {
     // cannot read is a loop of its own: the chats of the cards are still limited, and a click on a level still works.
     const cards = await readdir(chatsFolderOf(config)).catch(absentAs([]))
     const listed = (await loops.run('chat-list', () => readState()))?.chats ?? []
-    return [...new Set([...sessionsOfCards(cards), ...listed.filter(chat => !chat.isLeftover && typeof chat.session === 'string').map(chat => chat.session)])]
+    return [...new Set([...sessionsOfCards(cards), ...listed.filter(chat => !chat.isLeftover && typeof chat.session === 'string').map(chat => chat.session), ...await transcriptSessions()])]
+  }
+  // F87 (chat 1's review): every chat of this project, with a card or not: its transcript is in the transcripts folder. Read at most
+  // once a minute (the folder holds every chat's transcript).
+  let transcriptNames = { at: -Infinity, sessions: [] }
+  // F87 (chat 1's second review): when each transcript was born (ms), each file asked once; a session-less chat CLI is matched to it.
+  const transcriptBirth = new Map()
+  const transcriptSessions = async () => {
+    if (typeof config.transcripts !== 'string' || config.transcripts === '') return []
+    if (Date.now() - transcriptNames.at < 60_000) return transcriptNames.sessions
+    const names = await readdir(config.transcripts).catch(absentAs([]))
+    transcriptNames = { at: Date.now(), sessions: sessionsOfTranscripts(names) }
+    for (const session of transcriptNames.sessions) {
+      if (transcriptBirth.has(session)) continue
+      const path = join(config.transcripts, `${session}.jsonl`)
+      try {
+        const info = await stat(path)
+        // Chat 1's third check: only a fresh start is a new CLI's birth; a /clear continuation or a named launch is not. Only a
+        // transcript born in the last day is opened (its first 4 KB), so the board's first pass reads no old ones.
+        const recent = Date.now() - info.birthtimeMs < 24 * 60 * 60 * 1000
+        const first = recent ? await firstLineOf(path) : ''
+        transcriptBirth.set(session, recent && isFreshStart(first) ? info.birthtimeMs : NaN)
+      } catch (error) {
+        // Gone: it has no birth. Unreadable just now (another program holds it): asked again in a minute, and the CPU pass goes on.
+        if (error?.code === 'ENOENT') transcriptBirth.set(session, NaN)
+      }
+    }
+    return transcriptNames.sessions
+  }
+  const firstLineOf = async path => {
+    const handle = await open(path, 'r')
+    try {
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(4096), 0, 4096, 0)
+      return buffer.subarray(0, bytesRead).toString('utf8').split(/\r?\n/)[0]
+    } finally {
+      await handle.close()
+    }
+  }
+  const transcriptBirths = async () => {
+    await transcriptSessions()
+    return [...transcriptBirth.values()].filter(Number.isFinite)
   }
   // S4 (PC plan): the heavy-run queue's mode file (level, masks, since, who, owner, beat), written by the person's board alone
   // (`heavyModeWriter: true`, chat 1's review): at start, on every level change and as a beat on every CPU pass; removed on a
@@ -2941,6 +2983,8 @@ async function main(args) {
   let workMask = null
   // The cores of a heavy run's own fence in Full (S5: all the work cores), for the runs that are going when Low ends.
   let heavyMask = null
+  // The person's threads (the core map's), for the lag recorder; none without a core map.
+  let personThreads = []
   if (heavyMode !== null) {
     process.on('exit', () => heavyMode.stop())
     loops.run('cpu-topology', async () => {
@@ -2949,9 +2993,14 @@ async function main(args) {
       if (masks === null) coreMapNote = `No core map (${found.none ?? 'no room beside your cores'}): heavy runs are not fenced.`
       workMask = masks === null ? null : helperMask(masks.work, masks.low)
       heavyMask = masks === null ? null : BigInt.asIntN(64, masks.work).toString()
+      personThreads = masks === null ? [] : threadsOf(masks.person)
       await heavyMode.masks(masks)
     })
   }
+  // The lag recorder (chat 1's brief, 2026-11-27): the person's board only (the mode writer), one line a minute in data/perf/lag.jsonl,
+  // from the CPU limiter's own listings and a probe child that sleeps between its seconds.
+  const lagProbe = heavyMode === null ? null : probeChild()
+  let lag = null
   const cpu = isDemo || historyFrom !== undefined || config.project === '' ? null : cpuLimiter({
     file: join(HERE, 'data', 'cpu.json'),
     fallback: isShowOnly ? 'full' : config.cpuLimit,
@@ -2967,11 +3016,26 @@ async function main(args) {
     fence: () => workMask,
     heavyFence: () => heavyMask,
     project: config.project,
+    onList: listing => lag?.hear(listing),
+    seenFile: heavyMode === null ? null : join(HERE, 'data', 'cpu-seen.json'),
+    births: transcriptBirths,
   })
   if (cpu !== null && cpu.available) {
     const applyCpu = () => loops.run('cpu', () => cpu.apply()).then(() => heavyMode?.beat())
     applyCpu()
     setInterval(applyCpu, Math.max(5, config.refreshSeconds) * 1000)
+    if (lagProbe !== null) {
+      lag = lagRecorder({
+        file: join(HERE, 'data', 'perf', 'lag.jsonl'), cores: logicalCores(), probe: lagProbe.run, gpu: nvidiaGpu(),
+        cpus: osCpus, threads: () => personThreads,
+        // The test runs that hold a slot, as the board's own view of the queue counts them (a stale lock is none).
+        runs: async () => readTestQueue({ tool: await import('./tools/one-at-a-time.mjs') }).filter(one => one.state === 'running').length,
+        level: () => cpu.view().level, boardPids: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
+        log: line => console.log(line),
+      })
+      process.on('exit', () => lagProbe.stop())
+      setInterval(() => { lag.minute().catch(error => console.log(`Lag recorder: the minute's line was not written (${error.message}).`)) }, LAG_EVERY_MS).unref()
+    }
   }
 
   /**
@@ -4343,6 +4407,8 @@ async function main(args) {
       } finally {
         stall.done()
         hearing?.answered(request, clock())
+        // B1631: from its begin to its handler's end, never to its close: its answer may start a read after it, which is not the call's.
+        // A call cut off before this gets the tracer's count instead (callTrace.mjs `rebuildsNow`: from its arrival to its cut).
         trace?.set({ rebuilds: rebuilds - rebuildsAt })
       }
     }),
@@ -5110,7 +5176,7 @@ async function main(args) {
         for (const resume of resumes) await store.say({ id: randomBytes(8).toString('hex'), at: now, ...resume, state: 'waiting' })
         if (resumes.length > 0) readState.reset()
         // B739 (X91): a worker that reported its step and ended its turn with background work still running is told once.
-        const running = reportedBackgroundDue(state, sentNow())
+        const running = reportedBackgroundDue(state, sentNow(), now)
         for (const words of running) await store.say({ id: randomBytes(8).toString('hex'), at: now, ...words, state: 'waiting' })
         if (running.length > 0) readState.reset()
         // B742 (X95, X96): the week reached the person's stop line: each working worker is told once to bring its work to a safe point.

@@ -181,5 +181,5 @@ test('the server traces each part in order and changes no order of the call', as
   // The file is the board's own data, never one of a demo or a history copy; the probes start with the stall log's timer.
   assert.match(server, /const traceFile = isDemo \|\| historyFrom !== undefined \? null : join\(HERE, 'data', 'call-trace\.jsonl'\)/)
   assert.match(server, /watchLoop\(stalls\)\n[^\n]*\n\s+void tracer\?\.trim\(\)\n\s+tracer\?\.start\(\)/)
-  assert.match(server, /if \(trace !== null\) res\.once\('close', \(\) => trace\.end\(\)\)/)
+  assert.match(server, /if \(trace !== null\) res\.once\('close', \(\) => trace\.end\(\{ isCut: !res\.writableFinished \}\)\)/)
 })

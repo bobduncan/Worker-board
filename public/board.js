@@ -8728,7 +8728,7 @@ const NOT_COMPACTED = [
   [/not reported yet/, 'not compacted: its task is not reported yet', false],
   [/more of the same work/, 'not compacted: more of the same work follows', false],
   [/compacting with \/compact once/, 'compaction on its way', false],
-  // Mod 0.9.0 could not compact in the app's chats; a chat gets the newer one only when the app starts anew.
+  // Mod 0.9.0 could not compact in the app's chats; a chat gets the newer one when it loads it by itself or the app starts anew.
   [/headless|\$\.session\.compact/, 'not compacted: needs a restart of the app for the new Workers mod', true],
   [/size is not known/, 'not compacted: its size could not be read', true],
   [/could not be read/, 'not compacted: its card could not be read', true],

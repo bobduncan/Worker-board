@@ -46,6 +46,13 @@ export const HEAD_KEYS = {
 }
 const REQUIRED = ['Id', 'Kind', 'State', 'Since']
 const KIND_NAME = { step: 'a step', ask: 'an ask', instruction: 'an instruction', note: 'a note', incident: 'an incident' }
+/**
+ * B1631: the most characters an incident's `Evidence` keeps (api.mjs `incident`; every other line of one stays at 300). At 300
+ * board-slow's record was cut before the cause it names; the rule now says its cause first, its named calls within a share of this
+ * (watch.mjs `SLOW_WORDS_CHARS`).
+ */
+export const INCIDENT_EVIDENCE_CHARS = 2000
+
 export const ASK_KINDS = ['decide', 'look', 'provide', 'do']
 
 const HEAD_LINE = /^([A-Z][A-Za-z ]{1,24}): (.*)$/

@@ -36,7 +36,8 @@ summary is what the rules already watch.
 3. For each oddity, one `work incident`:
    - `title`: what looks wrong, in one plain line a person understands ("Worker 2 works with no step for 50 min").
    - `subject`: the chat or the step it is about, or `board`.
-   - `evidence`: what you saw, with times and ids, from the summary.
+   - `evidence`: what you saw, with times and ids, from the summary: one short line, at most 300 characters (the record keeps
+     more only for what a code rule must name in full, B1631).
    - `rule`: the code rule that could catch it next time, in one line ("a worker working with no step for 30 min").
    - `key`: `<what> <subject>`, short and the same each time for the same thing ("working-without-step Worker 2"); always
      your own (the board makes none for you any more). Search the rule list first (the Supervisor section's rules, the
