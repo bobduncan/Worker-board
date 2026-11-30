@@ -1570,6 +1570,24 @@ describe('B297: the work tool asks the worker board', () => {
     expect(new Set(w.requests).size).toBe(2)
   })
 
+  // B1631 (Worker 5): 10 ids in the trace were shared by two calls. The board answers a second call of one id with the first
+  // one's answer while that runs, so a write that shares an id is never carried out.
+  test('B1631: work calls started together in the same millisecond have a request id each (mutant: the count read after the waits)', async ($, on) => {
+    mock.clock(on)
+    const w = world('units', { ...listed(), [BOARD]: board })
+    stand(on, w)
+    await startedAs($, w, 'Units')
+    await Promise.all([
+      $.tool.call({ tool: WORK, action: 'next' } as never),
+      $.tool.call({ tool: WORK, action: 'note', to: 'main', text: 'the second part is in' } as never),
+      $.tool.call({ tool: WORK, action: 'list' } as never),
+    ])
+    expect(w.requests.length).toBe(3)
+    expect(new Set(w.requests).size).toBe(3)
+    // The id stays what it was: the session, the time, the count.
+    for (const request of w.requests) expect(request).toMatch(/^units-\d+-\d+$/)
+  })
+
   test('B412: still no answer: the repeats stop after three; a board that took no connection at all has recorded nothing and is said so at once, not asked again', async ($, on) => {
     const clock = mock.clock(on)
     const w = world('units', { ...listed(), [BOARD]: board })

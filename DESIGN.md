@@ -4168,7 +4168,9 @@ on it:
    refresh or git (`noteAgents` runs detached); so an async judge after the chat's turn sets `isInTurn` no more.
 4. **The work tool sleeps no more**: a cut answer is said at once ("not known whether it was recorded ... asked again in the
    background with the same request id") and `repeatWork` asks again three times, 2 s apart, outside any hook; the board
-   records a request id once.
+   records a request id once. B1631 (0.38.1): each call has an id of its own (the session, the time, a count): the count is
+   taken before any wait, as calls started together in one millisecond shared an id, and a write that shares one is never
+   carried out.
 5. **The catch-all tool.call** keeps `await next(e)` (free of the budget while in flight) and does nothing else that waits: the
    popup's stop is detached; the pause read runs under the deadline.
 6. **The card scan** (`readFiles`): a card not written for CARD_STALE_MS (7 days) is skipped (766 of the 855 files; a live chat

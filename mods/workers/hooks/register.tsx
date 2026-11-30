@@ -977,10 +977,13 @@ const WORK_CALL_MS = 10_000
 /** B412: one answer of the board to a work call; `isCut` when none came (`isRefused`: it took no connection). */
 type WorkAnswer = { ok: boolean; text: string; status?: number; isCut?: boolean; isRefused?: boolean; why?: string }
 
-/** B412: a new request id for one work call: this session, the time, and the count of this process. */
+/**
+ * B412: a new request id for one work call: this session, the time, and the count of this process. B1631: the count is taken before
+ * the waits: calls that start together, in the same millisecond, read the same later count after them and shared one id.
+ */
 async function newRequest($: EngineInterface): Promise<string> {
-  requestCount += 1
-  return `${await $.session.id()}-${String(await $.clock.now())}-${String(requestCount)}`.replace(/[^\w.:-]/g, '_').slice(-100)
+  const count = (requestCount += 1)
+  return `${await $.session.id()}-${String(await $.clock.now())}-${String(count)}`.replace(/[^\w.:-]/g, '_').slice(-100)
 }
 
 /** B412: how often, and how far apart, the work tool asks again with the same request id when no answer came. */
