@@ -144,7 +144,9 @@ test('an ask answered elsewhere closes its open calm window on the next refresh'
   const page = pageWith([ask('Q1')], () => null)
   assert.equal(page.gone('work:Q1', ask('Q1')), false, 'still open: the window stays')
   assert.equal(page.gone('work:Q1', ask('Q1', { canAnswer: false, answer: { at: 1, text: 'Yew' } })), true, 'answered in its chat or another tab')
-  assert.equal(page.gone('work:Q1', undefined), true, 'gone from the board')
+  // Gone from the board: the window has no subject any more and closes by that (clicked in askPopupLinks.test.mjs).
+  assert.equal(page.gone('work:Q1', undefined), false, 'a link in it opened a step (no ask): not answered elsewhere')
+  assert.equal(page.gone('work:Q1', null), false, 'the same for the window of a step')
   assert.equal(page.gone(undefined, ask('Q1', { canAnswer: false })), false, 'opened as an answered ask: its window stays')
   const draw = script.slice(script.indexOf('function drawDetails('), script.indexOf('function closeDetails('))
   assert.ok(draw.includes('isAnsweredElsewhere(box.dataset.calmAt'))

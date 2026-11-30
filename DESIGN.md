@@ -3626,7 +3626,9 @@ can i find Q202, i need a link in the future".
 
 1. In an ask's card (Needs your attention, the daily note), its calm window and its details, a Q id of an open ask
    or a B id of a step of the backlog is a link that opens that ask's or step's window; an id the board does not
-   know stays words (`askLinkPieces`, between the marks `asklinks`).
+   know stays words (`askLinkPieces`, between the marks `asklinks`). 2026-11-30 (the person, on Q961: "in the popup i
+   cant link links like B1607"): a step's link in the calm window only closed it. The step's window has no ask, and B402's
+   check (`isAnsweredElsewhere`) read that as answered elsewhere; it now closes the window only for the ask it shows.
 2. A page of the project the words name (a path with `/` and a text or picture ending, standing on its own) is a
    link: a picture opens in the picture popup, a text page read-only in the file window (`/api/game-file`, the game's
    folder first, then the project's, as the game plan's links). A path inside a web address stays words.
