@@ -737,7 +737,7 @@ function cpuView(cpu, pending = null) {
   const count = pending !== null ? '' : (awayOn && level === 'full' ? `${awayLine}${slots}` : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${slots}${set}${info}`)
   const map = typeof cpu.coreMap === 'string' && cpu.coreMap !== '' ? ` ${cpu.coreMap}` : ''
   const title = `${level === 'full' ? 'Claude runs at full power.' : `Applies to everything the project started, the board included: ${processes(cpu.count)} now.`}${map}`
-  return { level, away: awayOn, awayNote: typeof cpu.awayNote === 'string' && cpu.awayNote !== '' ? cpu.awayNote : null, awayAvailable: cpu.awayAvailable === true, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : cpu.unsaved === true ? 'The CPU choice is on, but not saved yet: the board tries again at each refresh. Until then, a board start brings the old choice back.' : null }
+  return { level, away: awayOn, awayNote: typeof cpu.awayNote === 'string' && cpu.awayNote !== '' ? cpu.awayNote : null, awayAvailable: cpu.awayAvailable === true, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: [typeof cpu.fault === 'string' ? cpu.fault : '', cpu.unsaved === true ? 'The CPU choice is on, but not saved yet: the board tries again at each refresh. Until then, a board start brings the old choice back.' : ''].filter(Boolean).join(' ') || null }
 }
 /**
  * What the until box holds on a redraw (every poll): what the person is typing while the box has focus or was edited since the last

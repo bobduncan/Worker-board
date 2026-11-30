@@ -24,6 +24,8 @@ export const STOP_GIVE_UP_MS = 10 * 60 * 1000
 export const OPEN_ASK_MS = 24 * 60 * 60 * 1000
 
 export const START_FAILED_NOTE = 'The keepers did not start: the PC may sleep.'
+/** The pair may well run (it may even have been seen): the board only has no listing that shows it. */
+export const NOT_SEEN_NOTE = 'The board does not see its keepers running: the PC may sleep.'
 export const STOP_FAILED_NOTE = 'The keepers did not end: the PC may stay awake.'
 export const STILL_AWAKE_NOTE = 'The PC still stays awake: a keeper a chat started runs'
 /** How long after the person switched Away off a chat's keeper pair is told (plain information, chat 1's re-check). */
@@ -92,8 +94,8 @@ function untilOfLine(line) {
  * minutes. Away off (also found off after a restart while a pair still runs): write the pair's stop file, and again on each
  * listing that still shows the pair, for 10 minutes. Away on again takes the stop file back. Without the scripts in `dir` it does
  * nothing and `note()` says so while Away is on. The core review: only a listing that shows the pair proves that it runs. So the note
- * that the PC may sleep stands from a refused start, or from NOT_SHOWN_MS without such a listing (an accepted start that ended at
- * once, or listings that fail), and goes only with one. `run(script)` runs a PowerShell script (hidden) and answers its output;
+ * that the PC may sleep stands from a refused start ("did not start"), or from NOT_SHOWN_MS without such a listing ("does not see": an
+ * accepted start that ended at once, or listings that fail), and goes only with one. `run(script)` runs a PowerShell script (hidden) and answers its output;
  * `writeStop(path)` and `removeStop(path)` make and take back the stop file; `leftover()` removes the old ownership file once.
  */
 export function keepers({ dir, run, writeStop = path => writeFile(path, ''), removeStop = path => rm(path, { force: true }), now = Date.now, exists = existsSync, leftover = async () => {} }) {
@@ -183,7 +185,8 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
     note: () => {
       if (!here()) return isOn ? 'No keepers here: the PC may sleep.' : null
       if (stopFailed) return STOP_FAILED_NOTE
-      if (isOn) return startFailed || now() - shownAt >= NOT_SHOWN_MS ? START_FAILED_NOTE : null
+      if (isOn && startFailed) return START_FAILED_NOTE
+      if (isOn) return now() - shownAt >= NOT_SHOWN_MS ? NOT_SEEN_NOTE : null
       return null
     },
     /** Whether the stop file could not be written, also after its tries. */
@@ -211,13 +214,21 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
 /**
  * The person's Shut down ends Away (the core review): the keepers run outside the board, and nothing could end them once it is closed for
  * good. Never at a restart, a go-live or a crash, where Away goes on. It waits for the stop file, at most `ms` in all, and says when it
- * was not written in that time, or could not be written at all. `settle(promises, ms)` is loops.mjs's settleWithin.
+ * was not written in that time, or could not be written at all. When cpu.json could not be read since the start, "no Away" may only mean
+ * "not known": it is read once more, and when that does not work the log says so. Then no stop file is written: without a listing
+ * nobody knows that a pair runs, and a stop file that is left could end a later one. `settle(promises, ms)` is loops.mjs's settleWithin.
  */
 export async function endAwayAtShutdown({ cpu, keepers: pair, settle, ms, log = () => {} }) {
-  if (cpu === null || pair === null || cpu.view().away === null) return
+  if (cpu === null || pair === null) return
+  if (!cpu.isRead()) await settle([cpu.ready().catch(() => {})], ms / 3)
+  if (!cpu.isRead()) {
+    log('Shut down: cpu.json could not be read, so nobody knows whether Away is on: its keepers may keep the PC awake until their own time.')
+    return
+  }
+  if (cpu.view().away === null) return
   // The switch tells the keepers once its save ended or failed, well before the end of its pass (a listing may take 20 s). The second
   // call is done once every call before it is, the one that writes the stop file among them.
-  await settle([cpu.away({ on: false }, 'Shut down').catch(() => {})], ms / 2)
-  if (!(await settle([pair.sync(null, null)], ms / 2))) log('Shut down: Away was switched off, but the end of its keepers was not confirmed in time; they may keep the PC awake until their own time.')
+  await settle([cpu.away({ on: false }, 'Shut down').catch(() => {})], ms / 3)
+  if (!(await settle([pair.sync(null, null)], ms / 3))) log('Shut down: Away was switched off, but the end of its keepers was not confirmed in time; they may keep the PC awake until their own time.')
   else if (pair.stopRefused()) log('Shut down: Away was switched off, but its keepers\' stop file could not be written: they keep the PC awake until their own time.')
 }

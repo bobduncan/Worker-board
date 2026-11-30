@@ -10466,22 +10466,26 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
   a board without keepers) is dropped.
 - **One read** (`readKept`): the level, its time, who and Away come from one text, tried again while Windows holds the file. Only a file that
   is not there, or broken, means "no Away". On any other error the pass ends and the next one reads it again; until then nothing is told,
-  so a file held for a moment at a board start never ends the keepers. The board's own Normal priority (F24) comes before that read. A click
+  so a file held for a moment at a board start never ends the keepers. The board's own Normal priority (F24) is begun before
+  that read, and neither waits for the other: what is kept is told at once, and the pass goes on when both are done. A click
   in that time changes nothing and gets the error. A slow first read never undoes a click made meanwhile.
 - **One rule for every change** (`changed`: a click, Low, the time, a kept one that is dropped): it is told and applied whether or not it
-  could be saved. What is not saved is tried again at each pass (`unsaved`), and the page says so until it is. The click gets an error when
-  it is still not saved after its own pass. **Left:** a board that ends before any pass could save starts with the old choice; the page
+  could be saved. What is not saved is tried again at each pass (`unsaved`), and the page says so until it is. The click gets an error only when
+  it is still not saved after its own pass, never because a pass failed (its own, or one it waited for: it still runs its own). **Left:** a board that ends before any pass could save starts with the old choice; the page
   says that too.
 - **The keepers** (src/away.mjs) are a pair of the board's own (`-Name away`, its own stop file), started through WMI and ended only by that
   stop file, never killed; a pair a chat started is never touched. `keepAwakeDir` is always a whole path (`keepAwakeDirOf`): WMI works from
   another folder than the board, which looks whether the scripts are there.
 - **Only a listing that shows the pair proves that the PC stays awake.** The note "The keepers did not start: the PC may sleep." stands from a
-  refused start, or once no listing has shown the pair for 2 minutes (`NOT_SHOWN_MS`: a start WMI took that ended at once, or listings that
-  keep failing). It goes only with a listing that shows the pair. While any note of the keepers is up, the line does not say that the PC
+  refused start. "The board does not see its keepers running: the PC may sleep." stands once no listing has shown the pair for 2 minutes
+  (`NOT_SHOWN_MS`: a start WMI took that ended at once, or listings that keep failing while the pair may well run). Each goes only with a listing that shows the pair. While any note of the keepers is up, the line does not say that the PC
   stays awake.
 - **Shut down** (the person's button, `endAwayAtShutdown`) switches Away off and waits for the stop file, for up to 10 s. That file is
-  written with the usual tries (`again`). The board's log says it when they all failed, or when the wait was too short. Nothing else in the board could end the keepers once it is closed for good (with no end they
-  run for up to 24 hours). A restart, a go-live and a crash never end Away. **Left:** after either line in the log the keepers can stay
+  written with the usual tries (`again`). The board's log says it when they all failed, or when the wait was too short. When
+  cpu.json could not be read since the start, it is read once more (a third of the wait). When that does not work either, the log says that
+  Away could not be read, and no stop file is written: without a listing nobody knows that a pair runs, and a file that is left
+  could end a later one. Nothing else in the board could end the keepers once it is closed for good (with no end they
+  run for up to 24 hours). A restart, a go-live and a crash never end Away. **Left:** after any of these lines in the log the keepers can stay
   until their own time. The wait can be too short when a start of the keepers (WMI, up to 30 s) is still on its way: the stop file is
   only written after it, and the board may have ended by then.
 

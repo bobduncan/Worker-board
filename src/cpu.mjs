@@ -794,10 +794,13 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     await persist().catch(() => {})
     heard()
   }
-  /** A click's change: told, applied, and the click hears it when it still could not be saved. */
+  /**
+   * A click's change: told, applied, and the click hears it when it still could not be saved. Only that gives it an error: a pass that
+   * fails is the next pass's work, and the board's own passes report it. The page said "not changed" for a choice that was on.
+   */
   const clicked = async () => {
     await changed()
-    await apply()
+    await apply().catch(() => {})
     return unsaved ? { ok: false, status: 500, why: 'Switched, but not saved yet: the board tries again at each refresh.' } : { ok: true, result: view() }
   }
 
@@ -822,23 +825,32 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     return level
   }
 
-  /** B440: the board's own processes at Normal on all cores; true only when Windows took every one (else tried again next pass). */
+  /** B440: the board's own processes at Normal on all cores; true only when Windows took every one (else tried again next pass). Never fails. */
   const freeOwn = async () => {
     const own = boardChanges(spare, cores)
-    const done = own.length === 0 ? [] : await processes.set(own).catch(() => [])
+    let done = []
+    try {
+      if (own.length > 0) done = await processes.set(own)
+    } catch {
+      // Not taken: tried again next pass.
+    }
     const isDone = own.every(one => Array.isArray(done) && done.includes(one.pid))
     if (own.length > 0) tell(`CPU for Claude: the board's own processes ${isDone ? 'are at Normal on all cores' : 'could not be set to Normal yet; tried again next pass'}.`)
     return isDone
   }
 
   async function once() {
-    // F24: the first pass gives the board its own Normal back before it reads cpu.json, which Windows may hold. Both levels want it.
+    // F24: the first pass begins with the board's own Normal, before it reads cpu.json, which Windows may hold. Both levels want it. The
+    // read does not wait for it either (a PowerShell of up to 20 s): until it is read the page says Full and there is no mode file.
     const isFirst = available && level === null
-    if (isFirst && !isFreed) {
-      isFreed = await freeOwn()
-      isRestored = isFreed
+    const freeing = isFirst && !isFreed ? freeOwn() : null
+    try {
+      await load()
+    } finally {
+      if (freeing !== null) isRestored = isFreed = await freeing
     }
-    const current = await load()
+    // As it is now: a click may have changed it in that wait.
+    const current = level
     // Away with an until ends by itself at that time.
     if (away !== null && away.until !== null && now() >= away.until) {
       away = null
@@ -941,9 +953,9 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     }
   }
 
-  /** One pass at a time; a call while one runs waits for it and then runs anew. */
+  /** One pass at a time; a call while one runs waits for it and then runs anew, also when that one failed (its own caller hears it). */
   async function apply() {
-    while (running !== null) await running
+    while (running !== null) await running.catch(() => {})
     running = once().finally(() => { running = null })
     return running
   }
@@ -996,6 +1008,8 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     async ready() {
       await load()
     },
+    /** Whether cpu.json has been read: until then the level and Away of `view()` only stand in for what is kept. */
+    isRead: () => level !== null,
   }
 }
 
