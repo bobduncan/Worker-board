@@ -9887,8 +9887,7 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   each run of the queue beside one, gets an environment without the HEAVY_RUN_* and GOLIVE_* variables but its own lock.
   test/landScriptFull.test.mjs sets those variables itself, so it runs the same by itself as in a go-live.
 - **A test that also fails on main** (src/compareWithMain.mjs; the person, 2026-11-30: "we check the test suite only once? if its
-  green fine, if its red, only then can we compare with main right?"). land.ps1 does not ask it yet; tools/landing.mjs `run-result`
-  writes down one run and `rerun-step` asks, and keeps `{ excused, lastTry }` for the landings line. `nextStep` is the whole decision
+  green fine, if its red, only then can we compare with main right?"). `nextStep` is the whole decision
   for one red file, asked after each run; nothing stored is compared:
   1. its rerun alone passes: it passes;
   2. it fails again alone: it runs alone on main's current code (`beforeFull`). When every case that failed in the rerun also fails
@@ -9912,6 +9911,25 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   (a test follows the imports), and its files are also in `LAND_GLOBS`. A change that edits other test files is still compared, so no
   test file, helper or fixture may import or name another test file: a test fails on it, for each fixed path (one put together at run
   time is not seen). What two tests share stands in a helper, as test/unhidden.mjs. Tests: test/compareWithMain.test.mjs.
+
+  **In land.ps1** (`Get-FileStep`): after each run of a file it has tools/landing.mjs `run-result` write that run down, from its own log and
+  its reporter's lines alone, so main's failures never count as the change's. `rerun-step` then asks `nextStep`, and land.ps1 does what it
+  says, with at most one run on main and one last try. All go through the same `Invoke-RerunAlone`: the same command, place and priority,
+  and the same 20 minutes together. The hand-off place always starts in the gate's own worktree. The gate log has each run in full under
+  its own heading: "rerun alone: <file>", "on main <commit>: <file>" and "last try: <file>". A refusal says the cases and what main's
+  run said. After a `pc-fault` the other red files still get their turn, so a later `own-gate` wins; `own-gate` and a stopped run end it.
+
+  **Main's worktree** stands at `beforeFull`. It is made for the first file that needs it and used again. It and the gate's own go
+  through the same three functions (`New-`, `Add-` and `Remove-GateCheckout`): the name `land-gate-*` and its owner file, so the sweep of a cut
+  landing finds both, and the same checks of the junction and the shared node_modules. Main's goes first, and one that ends early does not
+  keep the other from going. The junction counts as made before `mklink` starts: one that timed out may still be there, and git would delete
+  through it. When main's worktree cannot be made, no file is compared: each gets its last try.
+
+  **Afterwards.** The landings line ends with `excused` (`[{ file, cases, main }]`) and `lastTry` (`[{ file, ok }]`), both empty when none. For a
+  go-live that landed, the board's pass of the daily run files a fix step for each excused file ("Also fails on main: <file>",
+  src/goliveExcused.mjs). An open step says it already only when it names the file and each failed case, and never in review: the
+  daily run's rule, in the same code (`redCovers`). Tests: test/goliveDaily.test.mjs and test/landScriptFull.test.mjs (the real script).
+  Main's land.ps1 runs a go-live, so all this works from the go-live after its own.
 - **What is gone:** the light check's choice (src/lightCheck.mjs, test/slow-files.json), probation, and the full run with its runner,
   schedule, board pass, reruns and kept turn (src/bigSuite.mjs, src/bigSuitePass.mjs, tools/big-suite.mjs, config
   `bigSuite`). land.ps1 no longer asks for its status. A stall's second line ("failed before the stall: ...", B1575) went too, because

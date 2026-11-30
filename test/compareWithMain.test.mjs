@@ -203,7 +203,7 @@ test("the real commands: run-result writes a run, rerun-step answers with nextSt
     const commit = 'abcdef0123456789abcdef0123456789abcdef01'
     const step = (file, ...runs) => ask('rerun-step', '--test', file, '--changed', changed, '--root', ROOT, '--commit', commit, '--notes', notes, ...runs)
     const kept = () => JSON.parse(readFileSync(notes, 'utf8'))
-    assert.deepEqual(step(FILE, '--alone', alone).said, { step: 'run-main', why: 'it failed again alone', cases: [A], kind: null, note: null })
+    assert.deepEqual(step(FILE, '--alone', alone).said, { step: 'run-main', why: 'it failed again alone', cases: [A], kind: null, names: "'group > a'", note: null })
     assert.equal(existsSync(notes), false, 'nothing is final yet')
     const onMain = result('main', logs.red, '1', 'a', 'b')
     const excused = step('test\\x.test.mjs', '--alone', alone, '--main', onMain).said

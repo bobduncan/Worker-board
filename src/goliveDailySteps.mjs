@@ -1,10 +1,11 @@
-// The board's pass that files the fix step of a go-live's daily run (one check, 2026-11-30; src/goliveDaily.mjs says what is owed). It reads
-// the landings lines, so a board that restarts in a go-live loses nothing.
+// The board's pass that files the fix steps of the go-lives (2026-11-30): of a daily run (src/goliveDaily.mjs says what is owed) and of a
+// test that also fails on main (src/goliveExcused.mjs). It reads the landings lines, so a board that restarts in a go-live loses nothing.
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { dailyOwed } from './goliveDaily.mjs'
+import { excusedOwed } from './goliveExcused.mjs'
 import { fileRedSteps } from './redStep.mjs'
 
 /** How often the board looks. */
@@ -13,6 +14,7 @@ export const DAILY_LOOK_MS = 10 * 60 * 1000
 export const DAILY_STALE_MS = 30 * 60 * 1000
 /** The title of every step of the daily run (dailyOwed's), so an open one is found again. */
 const TITLE = /^Daily check: /
+const EXCUSED_TITLE = /^Also fails on main: /
 
 /**
  * One pass: `landings` is data/landings.jsonl, `filed` the board's own record of what it filed; `read`, `make`, `now` and `say` as
@@ -25,9 +27,9 @@ export async function dailyStepsPass({ landings, filed, read, make, now = Date.n
   } catch {
     // no go-live has landed or been refused here
   }
-  return fileRedSteps({
-    owed: dailyOwed(text, now), filed, title: TITLE, by: 'Filed by the board itself (the daily check of the go-live script), not by the person.', read, make, now, say,
-  })
+  const file = (owed, title, why) => fileRedSteps({ owed, filed, title, by: `Filed by the board itself (${why}), not by the person.`, read, make, now, say })
+  const daily = await file(dailyOwed(text, now), TITLE, 'the daily check of the go-live script')
+  return [...daily, ...await file(excusedOwed(text, now), EXCUSED_TITLE, 'a go-live ran the failed test on main')]
 }
 
 /**

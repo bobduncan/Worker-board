@@ -5,9 +5,10 @@
 //     real folder where the junction was, so rmdir cannot remove it) | board-queued-then-pass (F14: waits in the one-at-a-time queue
 //     for 2.5 s, then runs now and passes) | board-hang-after-start <pid file> (F14: runs now, starts a child that writes its pid there,
 //     then hangs) | board-hang-after-noisy-start <pid file> (the same, with 64 KB of output right after the runs-now line)
+//     | compare <plan> <file> (a test that also fails on main: see below)
 //     | board-hang-open | board-stall-open | board-pass-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
 import { spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { getPriority } from 'node:os'
 import { join } from 'node:path'
 
@@ -58,6 +59,28 @@ else if (mode === 'board-hang-open' || mode === 'board-stall-open') {
   else {
     console.log(`\nstalled: no test output for 15 minutes; files still open: ${to}`)
     process.exitCode = 1
+  }
+}
+// A test that also fails on main: one file (`to`) alone. `from` is the plan: for each file what its run `alone`, on `main` and its `last`
+// try do: the cases that fail (none: it passes; one whose name starts with "late" times out), or 'hang'. Only the change has feature.txt.
+// Each run is noted in `from`.log.
+else if (mode === 'compare') {
+  const log = `${from}.log`
+  const seen = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+  const which = !existsSync('feature.txt') ? 'main' : seen.some(one => one.file === to && one.which === 'alone') ? 'last' : 'alone'
+  const { HEAVY_RUN_FIRST: first, HEAVY_RUN_CAME_AT: cameAt } = process.env
+  appendFileSync(log, `${JSON.stringify({ file: to, which, cwd: process.cwd(), owner: existsSync(`${process.cwd()}.owner`), linked: existsSync('node_modules/marker.txt'), first, cameAt })}\n`)
+  const does = JSON.parse(readFileSync(from, 'utf8'))[to][which]
+  if (does === 'hang') {
+    console.error('one-at-a-time: rerun runs now (waited 0 s)')
+    setTimeout(() => {}, 120000)
+  } else {
+    const cases = does.map(name => ({ at: 'fail', file: join(process.cwd(), to), case: ['group', name] }))
+    writeFileSync(process.env.GOLIVE_EVENTS, [...cases, { at: 'summary', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
+    // As node --test says it: the counts first, then the failures (a failure's text goes on to the end of what is read).
+    board(does.length)
+    if (does.length > 0) console.log(`✖ failing tests:\n${does.map(name => `\ntest at ${to.replace(/\//g, '\\')}:12:1\n✖ ${name} (2ms)\n  ${name.startsWith('late') ? 'test timed out after 5 ms' : 'AssertionError: no'}\n`).join('')}`)
+    process.exitCode = does.length > 0 ? 1 : 0
   }
 }
 // One check: a main run that has the go-live script's own test in it, as tools/test.mjs --gate says it for a change of what that tests.

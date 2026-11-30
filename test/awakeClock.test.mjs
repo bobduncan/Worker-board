@@ -338,7 +338,9 @@ test('F95, real: land.ps1\'s own holder, ended by its cap after a sleep, is star
     const gate = fn('Invoke-GateCommand')
     assert.equal((gate.match(/^ +Restore-HandOffPlace \$HoldDir$/gm) ?? []).length, 2)
     assert.ok(gate.indexOf('Restore-HandOffPlace') < gate.indexOf('TotalMilliseconds - $sleptMs + $sleptBefore'), 'at every look, before the bounds')
-    for (const command of ['gateFileCommand', 'gateDailyCommand']) assert.match(LAND, new RegExp(`^ +Restore-HandOffPlace \\$WorkDir\\n +\\$code = Invoke-GateCommand \\(?\\$${command}\\b`, 'm'), command)
+    // A rerun may run on main, but the place always starts in the gate's own worktree.
+    for (const [command, folder] of [['gateFileCommand', 'script:gateTemp'], ['gateDailyCommand', 'WorkDir']]) assert.match(LAND, new RegExp(`^ +Restore-HandOffPlace \\$${folder}\\n +\\$code = Invoke-GateCommand \\(?\\$${command}\\b`, 'm'), command)
+    assert.match(LAND, /^ +\$code = Invoke-GateCommand \(\$gateFileCommand.* -HoldDir \$script:gateTemp$/m)
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }

@@ -373,6 +373,116 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
+  /** A world for a test that also fails on main: main has a guard list, and `plan(files)` says what each run of a file does. */
+  const compareWorld = async (t, more = {}) => {
+    const world = await makeWorld(t)
+    world.mainHas({ 'test/guard-files.json': JSON.stringify({ files: ['test/guard.test.mjs'] }), 'test/guard.test.mjs': '// a made-up guard test\n' })
+    await world.boards()
+    const plan = join(world.root, 'plan.json')
+    world.plan = (files) => {
+      rmSync(`${plan}.log`, { force: true })
+      writeFileSync(plan, JSON.stringify(files))
+    }
+    world.ran = () => readFileSync(`${plan}.log`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    world.compare = (changes = {}) => world.config({
+      gateBoard: `${world.gate('board-fail-files')} --priority=below-normal`, gateGuards: world.gate('board-pass'), gateFile: `${world.gate('compare')} "${plan}" {file} --priority=normal`, ...more, ...changes,
+    })
+    world.compare()
+    return world
+  }
+  const [ALPHA, BETA] = ['test/alpha.test.mjs', 'test/beta.test.mjs']
+  const whichOf = ran => ran.map(one => `${one.file} ${one.which}`)
+
+  // Mutants: main's run in the change's worktree, at the branch's head, or in a new worktree for each file; no owner beside it, or no link; another
+  // place in the queue; the notes not in the landings line; no heading of its own; a worktree left behind; no note of what was excused.
+  test('A test that also fails on main: the go-live lands, with main run in a worktree of its own, once made; another file passes in its last try; the landings line, the notes and the log say which', LONG, async t => {
+    const world = await compareWorld(t)
+    const head = world.branch('feat')
+    world.plan({ [ALPHA]: { alone: ['a'], main: ['b', 'a'] }, [BETA]: { alone: ['b'], main: [], last: [] } })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 0, ran.out)
+    assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
+    const runs = world.ran()
+    assert.deepEqual(whichOf(runs), [`${ALPHA} alone`, `${ALPHA} main`, `${BETA} alone`, `${BETA} main`, `${BETA} last`])
+    assert.ok(runs.every(one => /[\\/]land-gate-[0-9a-f]{8}$/.test(one.cwd) && one.owner && one.linked), JSON.stringify(runs))
+    assert.deepEqual([...new Set(runs.map(one => `${one.first} ${one.cameAt}`))].length, 1, 'all at the gate\'s place')
+    assert.match(runs[0].cameAt, /^\d{13}$/)
+    const folders = which => [...new Set(runs.filter(one => (one.which === 'main') === which).map(one => one.cwd))]
+    assert.deepEqual([folders(true).length, folders(false).length], [1, 1])
+    assert.notEqual(folders(true)[0], folders(false)[0])
+    const [line] = world.landings()
+    assert.deepEqual([line.result, line.kind, line.stop], ['landed', 'landed', null])
+    assert.deepEqual(line.excused, [{ file: ALPHA, cases: [['group', 'a']], main: world.before }])
+    assert.deepEqual(line.lastTry, [{ file: BETA, ok: true }])
+    const out = lines(ran.out)
+    assert.ok(out.includes(`note: not this change's fault: ${ALPHA}: 'group > a' also fails on main ${world.before.slice(0, 8)}`), ran.out)
+    assert.ok(out.includes(`note: ${BETA}: it passed in the last try (it passes on main)`), ran.out)
+    assert.ok(out.includes('note: 2 test file(s) failed (full run at below normal priority): 0 passed alone, 1 passed in the last try, 1 also failed on main: the gate counts as passed'), ran.out)
+    const log = readFileSync(line.gateLog, 'utf8')
+    const main = world.before.slice(0, 7)
+    assert.deepEqual(log.match(/^===== .+ =====/gm), [`rerun alone: ${ALPHA}`, `on main ${main}: ${ALPHA}`, `rerun alone: ${BETA}`, `on main ${main}: ${BETA}`, `last try: ${BETA}`].map(words => `===== ${words} =====`))
+    assert.equal(log.match(/^teardown: the junction is gone/gm).length, 2, 'both worktrees')
+    assertCleanedUp(world)
+  })
+
+  // Mutants: own-gate only for the first file, or lost to a pc-fault; the reruns go on after an own-gate; the last try's result left out of the line;
+  // what main said left out of the refusal; the change or the guard list not given to the decision.
+  test('A test that does not fail the same on main refuses after its last try and says what main said; a failure of the PC lets the next file go on, so its own failure wins; a changed helper is never compared', LONG, async t => {
+    const world = await compareWorld(t)
+    world.branch('feat')
+    world.plan({ [ALPHA]: { alone: ['late a'], main: [], last: ['late a'] }, [BETA]: { alone: ['b'], main: ['c'], last: ['b'] } })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 1, ran.out)
+    assert.deepEqual(whichOf(world.ran()), [ALPHA, BETA].flatMap(file => ['alone', 'main', 'last'].map(which => `${file} ${which}`)))
+    const last = lines(ran.out).at(-1)
+    assert.ok(last.includes(`rerun alone at normal priority: ${ALPHA} failed again (the summary says fail 1): it failed again alone and in the last try; it passes on main; failing: 'group > late a'; rerun alone`), last)
+    assert.ok(last.includes(`${BETA} failed again (the summary says fail 1): it failed again alone and in the last try; main does not fail 'group > b' (it fails 'group > c'); failing: 'group > b' (see `), last)
+    const refused = world.landings().at(-1)
+    assert.deepEqual([refused.result, refused.kind, refused.excused, refused.lastTry], ['refused', 'own-gate', [], [{ file: ALPHA, ok: false }, { file: BETA, ok: false }]])
+    assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
+    assertCleanedUp(world)
+    // Its own failure ends it: the next file does not run.
+    world.plan({ [ALPHA]: { alone: ['a'], main: [], last: ['a'] } })
+    assert.equal((await world.land('feat')).status, 1)
+    assert.deepEqual(whichOf(world.ran()), ['alone', 'main', 'last'].map(which => `${ALPHA} ${which}`))
+    assert.equal(world.landings().at(-1).kind, 'own-gate')
+    // Never compared: one run of the file, and no worktree on main.
+    world.branch('helper', { 'feature.txt': 'helper\n', 'test/helper.mjs': 'export const x = 1\n' })
+    world.plan({ [ALPHA]: { alone: ['a'] } })
+    const never = await world.land('helper')
+    assert.ok(lines(never.out).at(-1).includes('it failed again alone, and it is not compared with main: the change touches test/helper.mjs, which any test may use; failing: \'group > a\''), never.out)
+    assert.deepEqual(whichOf(world.ran()), [`${ALPHA} alone`])
+    assert.deepEqual(world.landings().at(-1).lastTry, [])
+    assertCleanedUp(world)
+  })
+
+  // Mutants: the end of the time on main refuses as own-gate, or gives a last try; another run named; a worktree that cannot be made ends the
+  // go-live, or excuses the file, or is tried again for the next file; main's worktree left behind after a stop.
+  test("A run on main that is stopped at the reruns' limit is could-not-check, and its worktree goes too; a worktree that cannot be made means not compared, for each file, and never ends the go-live", LONG, async t => {
+    const world = await compareWorld(t)
+    world.branch('feat')
+    world.compare({ rerunMinutes: 0.02 })
+    world.plan({ [ALPHA]: { alone: ['a'], main: 'hang' } })
+    const hung = await world.land('feat')
+    assert.equal(hung.status, 1, hung.out)
+    const said = lines(hung.out).at(-1)
+    assert.ok(said.startsWith(`refused: the run of ${ALPHA} on main ${world.before.slice(0, 7)} was stopped: the gate ran longer than 1 seconds (all reruns together)`), said)
+    assert.ok(said.includes('could not check: the PC was slow or a test hung'), said)
+    const stopped = world.landings().at(-1)
+    assert.deepEqual([stopped.kind, stopped.stop], ['could-not-check', { run: 'rerun', by: 'limit', file: ALPHA, open: [ALPHA], quietMin: null }])
+    assertCleanedUp(world)
+    world.compare({ failAfter: 'main-worktree' })
+    world.plan({ [ALPHA]: { alone: ['a'], last: [] }, [BETA]: { alone: ['b'], last: [] } })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 0, ran.out)
+    assert.deepEqual(whichOf(world.ran()), [ALPHA, BETA].flatMap(file => ['alone', 'last'].map(which => `${file} ${which}`)))
+    for (const file of [ALPHA, BETA]) {
+      assert.ok(lines(ran.out).includes(`note: ${file}: it passed in the last try (it could not be compared with main: main's worktree could not be made: a fault made on purpose at main's worktree)`), ran.out)
+    }
+    assert.deepEqual(world.landings().at(-1).lastTry, [ALPHA, BETA].map(file => ({ file, ok: true })))
+    assertCleanedUp(world)
+  })
+
   // Mutants: never made, made again the same day, in the main run, before its verdict, a red, stalled or late one refuses, no limit of its
   // own, its result, cases or log left out of the line, its output in the gate log.
   test('One check, the daily run: it goes by itself once the main run passed, and a red, stalled or late one lets a good change land; its result is in the line, its failure never in the gate log, and the next go-live of the day makes none', LONG, async t => {
@@ -546,7 +656,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     let alive = true
     try { process.kill(sleeper, 0) } catch { alive = false }
     assert.equal(alive, false, 'the sleeper is gone')
-    assert.match(readFileSync(world.landings().at(-1).gateLog, 'utf8'), /teardown: ended 1 process\(es\) the gate left in its worktree: node\.exe \(\d+\)/)
+    assert.match(readFileSync(world.landings().at(-1).gateLog, 'utf8'), /teardown: ended 1 process\(es\) the gate left in the gate worktree: node\.exe \(\d+\)/)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
     assertCleanedUp(world)
   })
@@ -924,7 +1034,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     world.config({ gateBoard: `${world.gate('board-fail-files')} --priority=below-normal`, gateFile: `${world.gate('board-fail')} --priority=normal {file}` })
     const failed = await world.land('feat2')
     assert.equal(failed.status, 1)
-    assert.match(lines(failed.out).at(-1), /^refused: the gate failed on [0-9a-f]{7} \(full run at below normal priority\): the summary says fail 2; failing test files: test\/alpha\.test\.mjs, test\/beta\.test\.mjs; rerun alone at normal priority: test\/alpha\.test\.mjs failed again \(the summary says fail 2\) \(see /)
+    assert.match(lines(failed.out).at(-1), /^refused: the gate failed on [0-9a-f]{7} \(full run at below normal priority\): the summary says fail 2; failing test files: test\/alpha\.test\.mjs, test\/beta\.test\.mjs; rerun alone at normal priority: test\/alpha\.test\.mjs failed again \(the summary says fail 2\): it failed again alone, and it is not compared with main: the list of guard tests could not be read \(see /)
     const log = readFileSync(world.landings().at(-1).gateLog, 'utf8')
     assert.match(log, /===== rerun alone: test\/alpha\.test\.mjs =====/)
     assert.doesNotMatch(log, /rerun alone: test\/beta/, 'the first file that fails again ends the reruns')

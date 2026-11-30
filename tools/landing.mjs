@@ -17,7 +17,7 @@
 //   node tools/landing.mjs lock-refresh --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave> [--phase land]
 //   node tools/landing.mjs lock-release --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave>
 //   node tools/landing.mjs inspect --boards <json> --processes <json> --connections <json>
-//   node tools/landing.mjs log-line --file <data/landings.jsonl> --fields <json> [--stop <json>] [--daily <json>]
+//   node tools/landing.mjs log-line --file <data/landings.jsonl> --fields <json> [--stop <json>] [--daily <json>] [--reruns <rerun-step's --notes>]
 //
 // A json file may start with a byte-order mark (Windows PowerShell writes one) and may hold one object where a list is meant,
 // or nothing at all (PowerShell's pipeline of nothing).
@@ -26,7 +26,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { excusedNote, neverCompared, nextStep, runResult } from '../src/compareWithMain.mjs'
+import { caseNames, excusedNote, neverCompared, nextStep, runResult } from '../src/compareWithMain.mjs'
 import { dailyDue, dailyOf, ownDaily } from '../src/goliveDaily.mjs'
 import { asRepoPath } from '../src/goliveFiles.mjs'
 import { guardFiles } from '../src/guardFiles.mjs'
@@ -173,7 +173,7 @@ export function command(name, args) {
       if (tried) kept.lastTry.push({ file, ok: next.step === 'pass' })
       writeFileSync(notes, JSON.stringify(kept))
     }
-    say({ ...next, note: next.step === 'excused' ? excusedNote({ file, cases: next.cases, main }) : null })
+    say({ ...next, names: caseNames(next.cases), note: next.step === 'excused' ? excusedNote({ file, cases: next.cases, main }) : null })
     return 0
   }
   if (name === 'awake-gap') {
@@ -212,7 +212,8 @@ export function command(name, args) {
   }
   if (name === 'log-line') {
     const file = need(given, 'file')
-    const line = landingLine({ ...JSON.parse(readText(need(given, 'fields'))), stop: readObject(given.stop), daily: readObject(given.daily) })
+    const { excused, lastTry } = readObject(given.reruns) ?? {}
+    const line = landingLine({ ...JSON.parse(readText(need(given, 'fields'))), stop: readObject(given.stop), daily: readObject(given.daily), excused, lastTry })
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, `${line}\n`)
     process.stdout.write(`${line}\n`)

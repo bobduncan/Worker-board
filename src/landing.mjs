@@ -435,12 +435,14 @@ export function inspectorDecision({ boards, processes = [], connections = [] }) 
  * ("<name> (<why>)"), and what became of the landed branch after the landing (`{ remote, local }`, each "removed" or "kept: <why>";
  * null before that point). One check: `check` is checkOf's, or null; `stop`, for a refusal because a run of the gate was stopped, is
  * `{ run, by, file, open, quietMin }` (tools/landing.mjs stop-kind), else null; `daily` is the daily run's, `{ day, file, own, result,
- * why, cases, open, log }` (src/goliveDaily.mjs), or null when this go-live has none.
+ * why, cases, open, log }` (src/goliveDaily.mjs), or null when this go-live has none. `excused` is the red test files that did not
+ * refuse it, as each case that failed also fails on main: `[{ file, cases, main }]`, `main` the commit. `lastTry` is each file that had a
+ * last try on the change, `[{ file, ok }]` (src/compareWithMain.mjs; both empty when none).
  */
-export function landingLine({ at, by, branch, head, before, after = null, trial = null, result, stage = null, why = null, boards = [], cold = false, gateLog = null, branches = null, check = null, stop = null, daily = null }) {
+export function landingLine({ at, by, branch, head, before, after = null, trial = null, result, stage = null, why = null, boards = [], cold = false, gateLog = null, branches = null, check = null, stop = null, daily = null, excused = [], lastTry = [] }) {
   if (!RESULTS.includes(result)) throw new Error(`result must be one of ${RESULTS.join(', ')}, not ${result}`)
   const cleaned = { swept: Array.isArray(branches?.swept) ? branches.swept : [], kept: Array.isArray(branches?.kept) ? branches.kept : [], landed: branches?.landed ?? null }
-  return asciiJson({ at, by, branch, head, before, after: result === 'refused' ? null : after, trial, result, kind: landingKind({ result, stage }), why, boards, cold: cold === true, gateLog, branches: cleaned, check, stop, daily })
+  return asciiJson({ at, by, branch, head, before, after: result === 'refused' ? null : after, trial, result, kind: landingKind({ result, stage }), why, boards, cold: cold === true, gateLog, branches: cleaned, check, stop, daily, excused, lastTry })
 }
 
 /**

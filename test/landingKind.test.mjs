@@ -27,7 +27,7 @@ const SITES = [
   ['"the main checkout is on', null], ['"there is no branch $Branch', null], ['"$Branch moved during the gate', null],
   ["'main moved during the gate: merge and land again'", 'own-merge'], ['"merge main into $Branch first"', 'own-merge'],
   ['"main could not be compared with', null], ['"nothing to land', null], ['"the landing lock is not ours any more', null],
-  ['"the gate cannot start: $nodeModules', null], ['"the gate cannot start: git worktree add failed', null], ['"the gate cannot start: the node_modules junction', null],
+  ['"the gate cannot start: $nodeModules', null], ['"the gate cannot start: $notMade', null],
   // F89 (chat 2): the guard tests before the test slot; their red is the change's own (chat 3's merge of P3, 2026-11-30).
   ['"the guard tests failed on $Head in $span s, before the test slot', 'own-gate'],
   // One check (chat 2): a run of the gate that was stopped.
@@ -70,11 +70,10 @@ test('third check 1: land.ps1 reruns the failing files alone while each that fai
   const loop = SCRIPT.slice(from, to)
   assert.doesNotMatch(loop, /Refuse /, 'no refusal inside the loop: a PC failure goes on to the next file')
   assert.equal([...loop.matchAll(/\bbreak\b/g)].length, 1, 'the one break: after an own failure')
-  // One check: a rerun that was stopped ends them at once (Deny-Stopped).
-  const [stopped, unread] = ["if ((Get-Said $alone.json 'stop') -in 'stall', 'limit') { Deny-Stopped ", 'if ($null -eq $alone.json) {'].map(part => loop.indexOf(part))
-  assert.ok(stopped > 0 && stopped < unread, 'in this order')
-  assert.match(loop, /if \(\$null -eq \$alone\.json\) \{ \$againAlone \+= "the rerun alone \$aloneAt of \$file could not be read: \$\(\$alone\.err\)"; continue \}/)
-  assert.match(loop, /\$againAlone \+= "rerun alone \$\{aloneAt\}: \$file failed again \(\$\(\$alone\.json\.why\)\)"\n {10}if \(\$alone\.json\.cause -eq 'tests'\) \{ \$ownAlone = \$true; break \}/)
+  // One check: a run that was stopped ends them at once (Deny-Stopped), as the decision says (src/compareWithMain.mjs nextStep).
+  const [stopped, refused] = ['if ($null -ne $stoppedRun) { Deny-Stopped ', "elseif ($found.step -eq 'refused') {"].map(part => loop.indexOf(part))
+  assert.ok(stopped > 0 && stopped < refused, 'in this order')
+  assert.match(loop, /\n {10}if \(\$next\.json\.kind -eq 'own-gate'\) \{ \$ownAlone = \$true; break \}\n {8}\} else \{ \$againAlone \+= "what comes after the rerun alone \$aloneAt of \$file could not be read: \$\(\$next\.err\)" \}/)
   const before = SCRIPT.slice(SCRIPT.lastIndexOf('      $againAlone = @()\n', from), from)
   assert.match(before, /^ {6}\$againAlone = @\(\)\n {6}\$ownAlone = \$false\n/)
   assert.doesNotMatch(before.slice(before.indexOf('$false\n') + 7), /\$againAlone|\$ownAlone/)
