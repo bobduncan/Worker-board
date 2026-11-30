@@ -8213,18 +8213,23 @@ the decision.
   told the main chat it paused for the limit is decided after a whole read: limits.mjs `toldPause`, the state's own reader of both
   forms (its message to the main chat in its transcript tail, its note to it in the store), asked by `pausedTold` (chat 1's review: no
   second copy of the rule); a tail that cannot be read reads anew too (`tail unread`).
-- **board-slow names it by code** (callTrace.mjs `slowCause`): the slowest action and its largest part (`slowestOf`), the most calls
-  in flight at once, the most rebuilds in one call, and the decisions that read the state anew with why (`decideWhysOf`), so the evidence
-  reads "slowest turn-ended: the hand-over's decide 96% of its 8 calls; 6 in flight at most; up to 9 state rebuilds in one call".
+- **board-slow names it by code** (callTrace.mjs `slowCause`, watch.mjs `slowWords`): every slow action (`slowActionsOf`), its calls
+  grouped by their own largest part, the longest waited first and none left out, each with the most calls in flight at one's arrival and
+  the most rebuilds in one call, and the decisions that read the state anew with why (`decideWhysOf`), so the evidence reads "slow
+  turn-ended: the hand-over's decide 96% of 8 calls, 6 in flight at most, up to 9 state rebuilds in one call". Until B1631 (2026-11-30)
+  it named the slowest action alone: in the proof hour (15:15 to 16:15, seven calls over 5 s) a take of 5.2 s stood behind a slower
+  action in every 10 minutes that held it and was never named, and one pause-state stood behind the other's part until 15:41. Now each
+  slow call is named from its answer until it leaves the 10 minutes.
 - Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from
   `buildState`: a step made ready since is given, one given to another chat since is not given twice, a report since owes its clear,
   a peer whose turn began since is no free peer, a pause started since holds, the four reasons for a whole read),
   `test/stateThreadBoard.test.mjs` (the 17:23 case through a copy of the board whose every build takes 6 s: eight turn ends within a
   second each answered within 2 s, three ready steps given to three workers once each, every decision `kept`; the 19:50 turn end no
   longer waits for a build; a worker that told the main chat it paused is decided after a whole read and given nothing; kept facts
-  that fail are decided again after a whole read) and `test/boardSlowCause.test.mjs` (the 17:23 lines). Mutants: the ready list, the owed clear, the
+  that fail are decided again after a whole read) and `test/boardSlowCause.test.mjs` (the 17:23 lines; B1631: the proof hour's seven
+  calls, each second they are in the window). Mutants: the ready list, the owed clear, the
   reports or the pause from the kept state; no whole read for an unknown chat; the gives reading anew; a whole read per decision;
-  slowCause without in flight.
+  slowCause without in flight; B1631: the slowest action alone, the calls grouped by action alone.
 
 **B1603 (X93, its sixth return, 2026-11-29): the Supervisor's sync off the loop.** B1579's proof hour (11-28 20:03-21:03) still had four
 loop stalls over 1 s (2.3, 2.3, 3.4, 3.7 s), all with sync in flight on its 3-minute grid (one with sync alone), none held by a rebuild

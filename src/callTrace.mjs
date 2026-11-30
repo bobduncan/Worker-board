@@ -227,7 +227,7 @@ export function callTracer({
         kept.push(line)
         if (kept.length > 500) kept.shift()
         // B1535: a slow call has the PC's busiest programs looked up (`pcTop`), so the rule board-slow tells a full PC from a busy board.
-        if (typeof onSlow === 'function' && (Number.isFinite(line.total) ? line.total : marks.answered) > slowMs) {
+        if (typeof onSlow === 'function' && (waitedOf(line) ?? 0) > slowMs) {
           try {
             onSlow(line)
           } catch {
@@ -279,6 +279,12 @@ export function partsOf(line) {
   return out
 }
 
+/** How long a call's chat waited for it in ms: from its send, else from the board's take of it; null when neither is known. PURE. */
+export function waitedOf(line) {
+  const ms = Number.isFinite(line?.total) ? line.total : line?.marks?.answered
+  return Number.isFinite(ms) ? ms : null
+}
+
 /** The calls of `lines` (one per request id: its last arrival, which carries the answer the chat got) taking over `overMs` from their send. PURE. */
 export function slowCalls(lines, { overMs = SLOW_CALL_MS, from = -Infinity } = {}) {
   const byRequest = new Map()
@@ -289,7 +295,7 @@ export function slowCalls(lines, { overMs = SLOW_CALL_MS, from = -Infinity } = {
     else loose.push({ ...line, arrivals: 1 })
   }
   return [...byRequest.values(), ...loose]
-    .filter(line => (Number.isFinite(line.total) ? line.total : line.marks?.answered ?? 0) > overMs)
+    .filter(line => (waitedOf(line) ?? 0) > overMs)
     .sort((a, b) => a.arrived - b.arrived)
 }
 
@@ -300,12 +306,21 @@ export function sharesOf(calls) {
   return sum
 }
 
+/** The part with the largest share, or null without one. PURE. */
+const largestOf = shares => Object.entries(shares).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
+
+/** The most of a number field over the calls, or null when none has it. PURE. */
+function mostOf(calls, key) {
+  const all = calls.map(call => call[key]).filter(Number.isFinite)
+  return all.length === 0 ? null : Math.max(...all)
+}
+
 /**
  * B1535 (X93): what the slow work calls of `lines` since `from` waited on, for the rule board-slow, so a full PC and a busy board
  * read apart: `{ calls, from, parts: [[part, percent]] (the largest four), boardShare (the board's own CPU over the calls' time, in
  * percent: near 100 the board computed, low it waited on the PC or the disk), cpuMax (the PC's CPU share, the most then), loopMax (ms,
- * the loop's longest hold then), pc (`pcTop`'s reading of then, or null), and since B1598 slowest (`slowestOf`: the action that waited
- * longest and its largest part), inFlight (the most calls in flight at one's arrival), rebuilds (the most state rebuilds during one call),
+ * the loop's longest hold then), pc (`pcTop`'s reading of then, or null), and since B1598 slow (`slowActionsOf`, since B1631 every slow
+ * action: each by its calls' own largest part, with the most calls in flight at one's arrival and the most state rebuilds during one),
  * decideWhys (`decideWhysOf`: hand-over decisions that read the state anew, and why) }`; null with no slow call. PURE.
  */
 export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc = null, stalls = [] } = {}) {
@@ -316,37 +331,38 @@ export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc =
   const parts = whole <= 0 ? [] : Object.entries(shares).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([part, ms]) => [part, Math.round((ms / whole) * 100)])
   const timed = calls.filter(call => Number.isFinite(call.boardCpuMs) && Number.isFinite(call.total) && call.total > 0)
   const boardShare = timed.length === 0 ? null : Math.round((timed.reduce((a, call) => a + call.boardCpuMs, 0) / timed.reduce((a, call) => a + call.total, 0)) * 100)
-  const most = key => {
-    const all = calls.map(call => call[key]).filter(Number.isFinite)
-    return all.length === 0 ? null : Math.max(...all)
-  }
   const first = calls[0].arrived
   const reading = pc !== null && typeof pc === 'object' && Number.isFinite(pc.at) && pc.at >= first - PC_TOP_EVERY_MS && Array.isArray(pc.top) ? pc : null
-  return { calls: calls.length, from: first, parts, boardShare, cpuMax: most('cpuMax'), loopMax: most('loopMax'), pc: reading, holders: holdersOf(stalls, first),
-    slowest: slowestOf(calls), inFlight: most('inFlight'), rebuilds: most('rebuilds'), decideWhys: decideWhysOf(calls) }
+  return { calls: calls.length, from: first, parts, boardShare, cpuMax: mostOf(calls, 'cpuMax'), loopMax: mostOf(calls, 'loopMax'), pc: reading, holders: holdersOf(stalls, first),
+    slow: slowActionsOf(calls), decideWhys: decideWhysOf(calls) }
 }
 
 /**
- * B1598 (X93, its fifth return): the action whose slow calls waited longest in all, so the rule names it by code: `{ action, calls, part,
- * pct }`, its calls' count and its own largest part with that part's share of those calls' time; null without a timed call. PURE.
+ * B1598 (X93, its fifth return), B1631: every slow action of `calls`, named by where each of its calls waited most, so the rule names
+ * each slow call by code (until B1631 only the slowest action's largest part: a call behind a slower one was never named): the calls
+ * grouped by their action and their own largest part (null without a marked part), `[{ action, part, pct, calls, inFlight, rebuilds }]`,
+ * the longest waited in all first and none left out: that part's share of the group's time, its calls' count, the most calls in flight
+ * at one's arrival and the most state rebuilds during one (null where the trace does not say). PURE.
  */
-export function slowestOf(calls) {
-  const byAction = new Map()
+export function slowActionsOf(calls) {
+  const groups = new Map()
   for (const call of Array.isArray(calls) ? calls : []) {
-    const ms = Number.isFinite(call?.total) ? call.total : call?.marks?.answered
-    if (!Number.isFinite(ms)) continue
+    const ms = waitedOf(call)
+    if (ms === null) continue
     const action = typeof call.action === 'string' && call.action !== '' ? call.action : '?'
-    const one = byAction.get(action) ?? { action, ms: 0, list: [] }
+    const part = largestOf(sharesOf([call]))
+    const key = JSON.stringify([action, part])
+    const one = groups.get(key) ?? { action, part, ms: 0, list: [] }
     one.ms += ms
     one.list.push(call)
-    byAction.set(action, one)
+    groups.set(key, one)
   }
-  const top = [...byAction.values()].sort((a, b) => b.ms - a.ms)[0]
-  if (top === undefined) return null
-  const shares = sharesOf(top.list)
-  const whole = Object.values(shares).reduce((a, b) => a + b, 0)
-  const [part, ms] = Object.entries(shares).sort((a, b) => b[1] - a[1])[0] ?? [null, 0]
-  return { action: top.action, calls: top.list.length, part, pct: whole > 0 ? Math.round((ms / whole) * 100) : null }
+  return [...groups.values()].sort((a, b) => b.ms - a.ms).map(({ action, part, list }) => {
+    const shares = sharesOf(list)
+    const whole = Object.values(shares).reduce((a, b) => a + b, 0)
+    return { action, part, pct: part !== null && whole > 0 ? Math.round((shares[part] / whole) * 100) : null, calls: list.length,
+      inFlight: mostOf(list, 'inFlight'), rebuilds: mostOf(list, 'rebuilds') }
+  })
 }
 
 /**
