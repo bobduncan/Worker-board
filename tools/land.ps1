@@ -23,6 +23,12 @@
 #     failed again did so for the PC; the first that fails its own tests ends the reruns and refuses (own-gate), a refusal after the last
 #     rerun is pc-fault; all passing counts as passed and the log says so. Never a second full run. The gate runs
 #     under the lock (F39: taken before it, beaten every minute while it runs).
+#     Limits (one check, 2026-11-30), in minutes the PC is awake and from a run's own slot: 20 for the main run, 20 for all reruns
+#     together, 20 for the mod check, and 120 for a wait for the slot. A run that hangs or runs out of time refuses as could-not-check
+#     (never "the change failed"), or as own-gate when it hung in the change's own test files only (src/runStop.mjs).
+#     The first go-live of each day also runs test/landScriptFull.test.mjs, the test of this script (src/goliveDaily.mjs): when the
+#     change touches nothing it tests, it refuses nothing, and the landings line has its result.
+#     Every run of the gate goes through the PC's test queue, the mod check too, at the gate's place.
 #  3. One landing at a time: data/landing.lock, taken BEFORE the gate (F39) with phase "gate", then "land" once main is about to
 #     move; refreshed every minute during the gate and at every phase after (a heartbeat). A lock whose land.ps1 is gone, or older
 #     than 15 minutes, is a crashed landing's and is broken. A second landing is refused at once: "<by> lands <branch> since HH:MM".
@@ -44,7 +50,7 @@
 #  Exit 0 only for `landed`. Exit 1 refused, 2 rolled back, 3 rollback failed. Every run adds one line to data/landings.jsonl.
 #
 # -Config <json file> is for tests only: { main, boards: [{ dir, port }], remote, trialRemote, gateBoard, gateMod, gateFile ({file}
-# in it is the test file run again alone), claudeExe, dataDir, tempRoot, nodeModules, nodeModulesMarker, comeBackSeconds, pollMs, gateMinutes, gateQueueMinutes, gateGuards, guardSeconds, pushTimeoutSeconds, lockStaleMinutes, lockBeatSeconds,
+# in it is the test file run again alone), claudeExe, dataDir, tempRoot, nodeModules, nodeModulesMarker, comeBackSeconds, pollMs, gateMinutes, rerunMinutes, modMinutes, gateQueueMinutes, gateGuards, guardSeconds, pushTimeoutSeconds, lockStaleMinutes, lockBeatSeconds,
 # processesFile, connectionsFile, claudeProcesses, printBoards, printClaude, failAfter }. Without it the defaults are the PC's real boards: the
 # main checkout (the repository's first working tree) with the port the PC's list of boards gives it, and each trial copy (a board
 # of that list that is a clone of the main checkout: its remote `local`). The boards chosen are said on every run.
@@ -123,6 +129,10 @@ $script:landed = $false
 $script:pushed = $false
 $script:printOnly = $false
 $script:check = $null
+# One check: the landings line's `stop` and `daily`, each a JSON file that landing.mjs wrote (PowerShell would flatten their lists).
+$script:stopFile = ''
+$script:dailyFile = ''
+$script:changedFile = ''
 $cfg = $null
 $node = $null
 $remote = 'origin'
@@ -147,7 +157,12 @@ $script:teardownWhy = $null
 $script:branches = [ordered]@{ swept = @(); kept = @(); landed = $null }
 $comeBackSeconds = 90
 $pollMs = 2000
-$gateMinutes = [double]60
+# One check (2026-11-30), in minutes awake: the main run, all reruns alone together, and the mod check. A normal main run takes about 6.
+$gateMinutes = [double]20
+$rerunMinutes = [double]20
+$modMinutes = [double]20
+# How much longer than the three together the hand-off place may stand: the gaps and the waits for the slot between the runs.
+$handOffSpareMinutes = [double]30
 # F14: how long a gate may wait for its one-at-a-time slot before it is stopped (the clock above counts only once it holds the slot).
 $gateQueueMinutes = [double]120
 # F89: the guard tests' command (test/guard-files.json) and how long they may take before the gate goes on without them.
@@ -252,6 +267,11 @@ function Initialize-Settings {
   New-Item -ItemType Directory -Force -Path (Join-Path $script:work 'tools'), (Join-Path $script:work 'src') | Out-Null
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'landing.mjs') -Destination (Join-Path $script:work 'tools\landing.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\landing.mjs') -Destination (Join-Path $script:work 'src\landing.mjs')
+  # One check: what landing.mjs reads a stop and the daily run with (src/runStop.mjs, src/goliveDaily.mjs, and what those two load).
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\runStop.mjs') -Destination (Join-Path $script:work 'src\runStop.mjs')
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\goliveDaily.mjs') -Destination (Join-Path $script:work 'src\goliveDaily.mjs')
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\goliveFiles.mjs') -Destination (Join-Path $script:work 'src\goliveFiles.mjs')
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\testEvents.mjs') -Destination (Join-Path $script:work 'src\testEvents.mjs')
   # F95: landing.mjs reads the test queue's sleep threshold from it (awake-gap); it imports node's own modules only.
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'one-at-a-time.mjs') -Destination (Join-Path $script:work 'tools\one-at-a-time.mjs')
   $script:remote = [string](Get-Setting 'remote' 'origin')
@@ -276,7 +296,9 @@ function Initialize-Settings {
   $script:nodeModulesMarker = [string](Get-Setting 'nodeModulesMarker' 'happy-dom')
   $script:comeBackSeconds = [int](Get-Setting 'comeBackSeconds' 90)
   $script:pollMs = [int](Get-Setting 'pollMs' 2000)
-  $script:gateMinutes = [double](Get-Setting 'gateMinutes' 60)
+  $script:gateMinutes = [double](Get-Setting 'gateMinutes' 20)
+  $script:rerunMinutes = [double](Get-Setting 'rerunMinutes' $script:gateMinutes)
+  $script:modMinutes = [double](Get-Setting 'modMinutes' $script:gateMinutes)
   $script:gateQueueMinutes = [double](Get-Setting 'gateQueueMinutes' 120)
   $script:gateGuardsCommand = [string](Get-Setting 'gateGuards' 'node tools/test.mjs --guards')
   $script:guardSeconds = [int](Get-Setting 'guardSeconds' 180)
@@ -822,7 +844,7 @@ function Invoke-GuardStage([string]$WorkDir, [string]$GateLog, [string]$Command,
 # run took the free slot about one rerun in ten (13:28:05 a game check; 15:39:07 b1568-after3, 7.5 minutes). -HoldPlace starts,
 # at the gate's "runs now", a first-class ticket at the gate's launch + 1 ms (tools/one-at-a-time.mjs --hold-place): right behind
 # the reruns, before everything the gate was before. It watches this script and lets go when Stop-HandOffPlace writes its stop file:
-# after the last rerun, and in the gate's finally.
+# after the mod check (one check: that one goes through the queue at the gate's place too), and in the gate's finally.
 $script:handOff = $null
 $script:handOffStop = $null
 function Start-HandOffPlace([long]$At, [string]$WorkDir) {
@@ -831,8 +853,9 @@ function Start-HandOffPlace([long]$At, [string]$WorkDir) {
   Remove-Item -LiteralPath $script:handOffStop -ErrorAction SilentlyContinue
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $script:node
-  # Chat 1's review (the net): it also lets go once the landing lock no longer names this script, and at twice the gate clock.
-  $capMs = [long]($gateMinutes * 2 * 60000)
+  # Chat 1's review (the net): it also lets go once the landing lock no longer names this script, and at its cap: the limits of the
+  # main run, the reruns and the mod check together (one check: it stands until the last of them ends), and some time to spare.
+  $capMs = [long](($gateMinutes + $rerunMinutes + $modMinutes + $handOffSpareMinutes) * 60000)
   $psi.Arguments = "tools/one-at-a-time.mjs --hold-place $At --watch $PID --until `"$($script:handOffStop)`" --lock `"$lockFile`" --max-ms $capMs"
   $psi.WorkingDirectory = $WorkDir
   $psi.UseShellExecute = $false
@@ -896,7 +919,15 @@ function Write-SleptNote([string[]]$Stretches, [double]$SleptMs) {
     try { [System.IO.File]::AppendAllText($script:gateLog, "`r`n$text`r`n"); return } catch { Start-Sleep -Milliseconds 200 }
   }
 }
-function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace) {
+# One check (2026-11-30): $Minutes is this run's limit, awake, from its slot, and $Limit its words (the reruns share theirs, so one gets what
+# is left); $script:gateUsed is how much of it the run took. $Events is the file where tools/test.mjs keeps its reporter's lines
+# (GOLIVE_EVENTS; Save-Stopped has them read after a stop) and -Daily asks for the daily run (GOLIVE_DAILY). $HoldDir is the folder the
+# hand-off place starts in: the gate worktree, also when the command runs below it. -BelowNormal starts the command below normal when
+# this script is above that: a program inherits it, and the test queue's fence still sets its own level.
+$script:gateUsed = [double]0
+function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace, [double]$Minutes = $gateMinutes, [string]$Limit = '', [string]$Events = '', [switch]$Daily, [string]$HoldDir = $WorkDir, [switch]$BelowNormal) {
+  $script:gateUsed = [double]0
+  if ($Limit -eq '') { $Limit = Span-Words $Minutes }
   $sleepGap = Get-SleepGapMs
   $line = "/s /c `"$Command >> `"$Output`" 2>&1`""
   $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -909,8 +940,14 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   $psi.EnvironmentVariables['NO_COLOR'] = '1'
   $psi.EnvironmentVariables['HEAVY_RUN_FIRST'] = '1'
   if ($CameAt -gt 0) { $psi.EnvironmentVariables['HEAVY_RUN_CAME_AT'] = [string]$CameAt }
-  if ($psi.EnvironmentVariables.ContainsKey('FORCE_COLOR')) { $psi.EnvironmentVariables.Remove('FORCE_COLOR') }
-  $process = [System.Diagnostics.Process]::Start($psi)
+  foreach ($name in 'FORCE_COLOR', 'GOLIVE_EVENTS', 'GOLIVE_DAILY') { if ($psi.EnvironmentVariables.ContainsKey($name)) { $psi.EnvironmentVariables.Remove($name) } }
+  if ($Events -ne '') { $psi.EnvironmentVariables['GOLIVE_EVENTS'] = $Events }
+  if ($Daily) { $psi.EnvironmentVariables['GOLIVE_DAILY'] = '1' }
+  $self = [System.Diagnostics.Process]::GetCurrentProcess()
+  $had = $self.PriorityClass
+  $lower = $BelowNormal -and ("$had" -in 'Normal', 'AboveNormal', 'High')
+  if ($lower) { $self.PriorityClass = 'BelowNormal' }
+  try { $process = [System.Diagnostics.Process]::Start($psi) } finally { if ($lower) { $self.PriorityClass = $had } }
   $process.StandardInput.Close()
   $launched = Get-Date
   $clockFrom = $null
@@ -953,18 +990,19 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
       $carry = if ($break -ge 0) { $fresh.Substring($break + 1) } else { $fresh }
       if ($fresh -match 'one-at-a-time: .* runs now') {
         $clockFrom = $now
-        if ($HoldPlace) { Start-HandOffPlace ($script:gateCameAt + 1) $WorkDir }
+        if ($HoldPlace) { Start-HandOffPlace ($script:gateCameAt + 1) $HoldDir }
         $sleptBefore = $sleptMs
       }
       elseif ($fresh -match '(?m)^waiting for ') { $queued = $true }
       # F95: awake too, or a sleep right after the launch would end the grace before the first "waiting for" line.
       elseif (-not $queued -and (($now - $launched).TotalMilliseconds - $sleptMs) / 1000 -ge $graceSeconds) { $clockFrom = $launched }
     }
-    Restore-HandOffPlace $WorkDir
-    if ($null -ne $clockFrom -and (($now - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 -gt $gateMinutes) {
+    Restore-HandOffPlace $HoldDir
+    if ($null -ne $clockFrom) { $script:gateUsed = (($now - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 }
+    if ($script:gateUsed -gt $Minutes) {
       Stop-GateTree $process
       Write-SleptNote $stretches $sleptMs
-      [System.IO.File]::AppendAllText($Output, "`r`nthe gate ran longer than $(Span-Words $gateMinutes) after it got its slot and was stopped`r`n")
+      [System.IO.File]::AppendAllText($Output, "`r`nthe gate ran longer than $Limit after it got its slot and was stopped`r`n")
       return -1
     }
     if ($null -eq $clockFrom -and (($now - $launched).TotalMilliseconds - $sleptMs) / 60000 -gt $gateQueueMinutes) {
@@ -976,14 +1014,66 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   }
   $process.WaitForExit()
   # A sleep right before the end shows only now.
-  $gap = ((Get-Date) - $lookAt).TotalMilliseconds
+  $endedAt = Get-Date
+  $gap = ($endedAt - $lookAt).TotalMilliseconds
   if ($gap -gt $sleepGap) {
     $sleptMs += $gap - $pollMs
     $stretches += Get-SleptStretch $lookAt ($gap - $pollMs)
   }
+  if ($null -ne $clockFrom) { $script:gateUsed = (($endedAt - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 }
   Write-SleptNote $stretches $sleptMs
-  Restore-HandOffPlace $WorkDir
+  Restore-HandOffPlace $HoldDir
   return $process.ExitCode
+}
+
+# One check: runs one failed test file again alone, with its output in $Log, and gives back its exit code. All reruns share one limit
+# ($rerunMinutes), so each gets what the ones before it left; with nothing left it does not start, and $Log says so as for a stop.
+$script:rerunUsed = [double]0
+function Invoke-RerunAlone([string]$File, [string]$WorkDir, [string]$Log, [string]$Events) {
+  $limit = "$(Span-Words $rerunMinutes) (all reruns together)"
+  $left = $rerunMinutes - $script:rerunUsed
+  if ($left -le 0) {
+    [System.IO.File]::WriteAllText($Log, "the gate ran longer than $limit before this rerun could start and was stopped`r`n")
+    return -1
+  }
+  Restore-HandOffPlace $WorkDir
+  $code = Invoke-GateCommand ($gateFileCommand.Replace('{file}', $File)) $WorkDir $Log $script:gateCameAt -Minutes $left -Limit $limit -Events $Events
+  $script:rerunUsed += $script:gateUsed
+  return $code
+}
+
+# One check: a property of what landing.mjs said, or $null when it said none.
+function Get-Said($Json, [string]$Name) {
+  if ($null -eq $Json -or $null -eq $Json.PSObject.Properties[$Name]) { return $null }
+  return $Json.PSObject.Properties[$Name].Value
+}
+function Test-SamePath([string]$One, [string]$Other) { return ($One.Replace('\', '/') -ieq $Other.Replace('\', '/')) }
+
+# One check: what a run that was stopped left to read (its open files, how long no file had ended), in a file for landing.mjs. The gate
+# worktree's own tools/test.mjs wrote those lines, so it reads them; when it cannot, no file is named.
+function Save-Stopped([string]$Events) {
+  $file = Join-Path $script:work 'stopped.json'
+  $text = '{}'
+  $reader = Join-Path $script:gateTemp 'tools\test.mjs'
+  if ($Events -ne '' -and (Test-Path -LiteralPath $reader)) {
+    $read = Invoke-Native $node @($reader, "--stopped=$Events") $script:gateTemp 60
+    if ($read.code -eq 0 -and $read.out -ne '') { $text = $read.out }
+  }
+  Write-Utf8 $file $text
+  return $file
+}
+
+# One check: refuses a go-live because a run of its gate was stopped: could-not-check, or own-gate when it hung in the change's own
+# files only (src/runStop.mjs stopKind). The landings line gets its `stop`. $Run is main, rerun (with its file, $Test) or mod.
+function Deny-Stopped([string]$What, [string]$Run, $Checked, [string]$Events = '', [string]$Test = '') {
+  $stopped = Save-Stopped $Events
+  $out = Join-Path $script:work 'stop.json'
+  $ask = @('stop-kind', '--run', $Run, '--by', [string]$Checked.json.stop, '--changed', $script:changedFile, '--stopped', $stopped, '--out', $out)
+  if ($Test -ne '') { $ask += @('--test', $Test) }
+  $said = Invoke-Landing $ask
+  if ($null -eq $said.json) { Refuse "${What}: $($Checked.json.why); its open files could not be read: $($said.err) (see $($script:gateLog))" 'could-not-check' }
+  $script:stopFile = $out
+  Refuse "${What}: $($Checked.json.why); $($said.json.why) (see $($script:gateLog))" ([string]$said.json.kind)
 }
 
 function Add-FileBytes([string]$To, [string]$From) {
@@ -1036,12 +1126,22 @@ function Invoke-Gate {
       Refuse "the gate cannot start: the node_modules junction failed: $(Git-Line $link) (see $($script:gateLog))"
     }
     $linked = $true
+    # One check: every path the change touches (a moved file's old path too), for what a stop means, the daily run and the mod check.
+    $changed = Invoke-Git $mainDir @('diff', '--name-only', '--no-renames', $script:beforeFull, $script:headFull)
+    if ($changed.code -ne 0) { Refuse "the gate cannot start: git cannot tell what the branch changes: $(Git-Line $changed) (see $($script:gateLog))" }
+    $script:changedFile = Join-Path $script:work 'changed.txt'
+    Write-Utf8 $script:changedFile $changed.out
     # F89 (2026-11-28, chat 1): the repo-wide guard tests first, before the gate queues for the test slot (Invoke-GuardStage).
     Invoke-GuardStage $temp $script:gateLog $gateGuardsCommand $guardSeconds (Short $script:headFull)
     # The board's own tests.
     [System.IO.File]::AppendAllText($script:gateLog, "gate: $gateBoardCommand`r`n")
+    # One check: the first go-live of a day also makes the daily run (src/goliveDaily.mjs).
+    $due = Invoke-Landing @('daily-due', '--log', $landingsLog)
+    $daily = (Get-Said $due.json 'due') -eq $true
+    if ($null -eq $due.json) { Say "note: whether the daily run is due could not be read, so it is left out: $($due.err)" }
+    $mainEvents = Join-Path $script:work 'events-main.jsonl'
     $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $code = Invoke-GateCommand $gateBoardCommand $temp $script:gateLog -HoldPlace
+    $code = Invoke-GateCommand $gateBoardCommand $temp $script:gateLog -HoldPlace -Minutes $gateMinutes -Events $mainEvents -Daily:$daily
     # One check (2026-11-30): how fast the PC was right before the tests, and how long they took (src/pcSpeed.mjs), for the landing
     # line. A measure and a warning: never a refusal, also when they cannot be read.
     $measured = Invoke-Landing @('check-of', '--file', $script:gateLog)
@@ -1058,6 +1158,19 @@ function Invoke-Gate {
     }
     $checked = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $script:gateLog, '--exit', "$code")
     if ($null -eq $checked.json) { Refuse "the gate's result could not be read: $($checked.err) (see $($script:gateLog))" }
+    $wasStopped = (Get-Said $checked.json 'stop') -in 'stall', 'limit'
+    # One check: what the daily run found, for the landings line ($dailyRun is $null when the main run did not make it).
+    $dailyRun = $null
+    if ($daily) {
+      $dailyOut = Join-Path $script:work 'daily.json'
+      $ask = @('daily-main', '--day', [string]$due.json.day, '--changed', $script:changedFile, '--file', $script:gateLog, '--exit', "$code", '--out', $dailyOut)
+      if ($wasStopped) { $ask += @('--stopped', (Save-Stopped $mainEvents)) }
+      $said = Invoke-Landing $ask
+      $dailyRun = $said.json
+      if ($null -ne $dailyRun) { $script:dailyFile = $dailyOut }
+      elseif ($said.code -ne 0) { Say "note: the daily run's result could not be read: $($said.err)" }
+    }
+    if ($wasStopped) { Deny-Stopped "the gate was stopped on $(Short $script:headFull)" 'main' $checked $mainEvents }
     if (-not $checked.json.ok) {
       # The live-board tests flake under load (two gates at once: EBUSY on a board folder, a board that is slow to stop). A run that
       # names its failing files gets each of them run again ALONE, one at a time, once. P3: the reruns go on while every one that failed
@@ -1077,16 +1190,32 @@ function Invoke-Gate {
       if ($left.Count -gt 0) { [System.IO.File]::AppendAllText($script:gateLog, "`r`nbefore the reruns: ended $($left.Count) process(es) the full run left in the worktree: $($left -join ', ')`r`n") }
       $againAlone = @()
       $ownAlone = $false
-      foreach ($file in $files) {
+      # One check: a daily run whose file the change does not touch refuses nothing, so its rerun comes last.
+      $dailyFile = if ($null -ne $dailyRun) { [string]$dailyRun.file } else { '' }
+      $dailyOnly = @()
+      if ($null -ne $dailyRun -and -not $dailyRun.own) { $dailyOnly = @($files | Where-Object { Test-SamePath $_ $dailyFile }) }
+      $counted = @($files | Where-Object { $dailyOnly -notcontains $_ })
+      $aloneCount = 0
+      foreach ($file in @($counted) + @($dailyOnly)) {
+        $aloneCount += 1
         $aloneLog = "$($script:gateLog).alone"
+        $aloneEvents = Join-Path $script:work "events-rerun-$aloneCount.jsonl"
         [System.IO.File]::AppendAllText($script:gateLog, "`r`n===== rerun alone: $file =====`r`n")
-        Restore-HandOffPlace $temp
-        $aloneCode = Invoke-GateCommand ($gateFileCommand.Replace('{file}', $file)) $temp $aloneLog $script:gateCameAt
+        $aloneCode = Invoke-RerunAlone $file $temp $aloneLog $aloneEvents
         if (Test-Path -LiteralPath $aloneLog) { Add-FileBytes $script:gateLog $aloneLog }
         $alone = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $aloneLog, '--exit', "$aloneCode")
         $aloneAt = Get-RunPriority $aloneLog
-        $aloneSeen += $aloneAt
+        $aloneStopped = (Get-Said $alone.json 'stop') -in 'stall', 'limit'
+        if ($dailyFile -ne '' -and (Test-SamePath $file $dailyFile)) {
+          $ask = @('daily-rerun', '--daily', $script:dailyFile, '--file', $aloneLog, '--exit', "$aloneCode", '--events', $aloneEvents)
+          if ($aloneStopped) { $ask += @('--stopped', (Save-Stopped $aloneEvents)) }
+          $said = Invoke-Landing $ask
+          if ($null -ne $said.json) { $dailyRun = $said.json } else { Say "note: the daily run's result could not be read: $($said.err)" }
+        }
         Remove-Item -LiteralPath $aloneLog -ErrorAction SilentlyContinue
+        if ($dailyOnly -contains $file) { continue }
+        $aloneSeen += $aloneAt
+        if ($aloneStopped) { Deny-Stopped "the rerun alone of $file was stopped on $(Short $script:headFull)" 'rerun' $alone $aloneEvents $file }
         # P3: the refusal comes after the reruns: own-gate at the first alone run that failed its tests, else pc-fault after the last.
         if ($null -eq $alone.json) { $againAlone += "the rerun alone $aloneAt of $file could not be read: $($alone.err)"; continue }
         if (-not $alone.json.ok) {
@@ -1095,14 +1224,18 @@ function Invoke-Gate {
         }
       }
       if ($againAlone.Count -gt 0) { Refuse "the gate failed on ${failedOn}: $why; $($againAlone -join '; ') (see $($script:gateLog))" $(if ($ownAlone) { 'own-gate' } else { 'pc-fault' }) }
-      $passedAlone = "$($files.Count) test file(s) failed under load (full run $fullAt), all passed alone ($((@($aloneSeen) | Select-Object -Unique) -join '; ')): the gate counts as passed"
+      $passedAlone = "$($counted.Count) test file(s) failed under load (full run $fullAt), all passed alone ($((@($aloneSeen) | Select-Object -Unique) -join '; ')): the gate counts as passed"
+      if ($counted.Count -eq 0) { $passedAlone = "only the daily run's $dailyFile failed, and the change touches nothing it tests: the gate counts as passed" }
       [System.IO.File]::AppendAllText($script:gateLog, "`r`nrerun: $passedAlone`r`n")
       Say "note: $passedAlone"
     }
-    # The hand-off is over: the last rerun has run (or none was needed).
-    Stop-HandOffPlace
-    # The mod's, only when the branch changes it.
-    $changed = Invoke-Git $mainDir @('diff', '--name-only', $script:beforeFull, $script:headFull)
+    if ($null -ne $dailyRun -and $dailyRun.result -ne 'green') {
+      $dailySays = "the daily run of $($dailyRun.file) ($($dailyRun.result)): $($dailyRun.why)"
+      [System.IO.File]::AppendAllText($script:gateLog, "`r`ndaily run: $dailySays`r`n")
+      Say "note: $dailySays"
+    }
+    # The mod's, only when the branch changes it. One check: through the test queue at the gate's place, as the reruns, so nothing goes
+    # beside it; its limit counts from its slot. The gate worktree's own queue tool, as theirs.
     if (@($changed.out -split "`n" | Where-Object { $_ -match '^mods/workers/' }).Count -gt 0) {
       $command = $gateModCommand
       if ($command -eq '') {
@@ -1112,13 +1245,18 @@ function Invoke-Gate {
       }
       $modLog = "$($script:gateLog).mod"
       [System.IO.File]::AppendAllText($script:gateLog, "`r`n===== mod gate: $command =====`r`n")
-      $modCode = Invoke-GateCommand $command (Join-Path $temp 'mods\workers') $modLog
+      $queueTool = Join-Path $temp 'tools\one-at-a-time.mjs'
+      Restore-HandOffPlace $temp
+      $modCode = Invoke-GateCommand "`"$node`" `"$queueTool`" mod-check -- $command" (Join-Path $temp 'mods\workers') $modLog $script:gateCameAt -Minutes $modMinutes -HoldDir $temp -BelowNormal
       if (Test-Path -LiteralPath $modLog) { Add-FileBytes $script:gateLog $modLog }
       $modChecked = Invoke-Landing @('gate-check', '--kind', 'mod', '--file', $modLog, '--exit', "$modCode")
       Remove-Item -LiteralPath $modLog -ErrorAction SilentlyContinue
       if ($null -eq $modChecked.json) { Refuse "the mod gate's result could not be read: $($modChecked.err) (see $($script:gateLog))" }
+      if ((Get-Said $modChecked.json 'stop') -eq 'limit') { Deny-Stopped "the mod gate was stopped on $(Short $script:headFull)" 'mod' $modChecked }
       if (-not $modChecked.json.ok) { Refuse "the mod gate failed on $(Short $script:headFull): $(Get-GateWhy $modChecked) (see $($script:gateLog))" $(if ($modChecked.json.cause -eq 'tests') { 'own-gate' } else { 'pc-fault' }) }
     }
+    # The hand-off is over: the last run of the gate has ended.
+    Stop-HandOffPlace
   } finally {
     # A refusal or a cut gate lets go of the landing's place in the queue first.
     Stop-HandOffPlace
@@ -1305,7 +1443,10 @@ function Write-LandingLine {
     }
     $file = Join-Path $script:work 'fields.json'
     Write-Utf8 $file (ConvertTo-Json -InputObject $fields -Compress -Depth 5)
-    $wrote = Invoke-Landing @('log-line', '--file', $landingsLog, '--fields', $file)
+    $ask = @('log-line', '--file', $landingsLog, '--fields', $file)
+    if ($script:stopFile -ne '') { $ask += @('--stop', $script:stopFile) }
+    if ($script:dailyFile -ne '') { $ask += @('--daily', $script:dailyFile) }
+    $wrote = Invoke-Landing $ask
     if ($wrote.code -ne 0) { Say "note: the landings line could not be written: $($wrote.err)" }
   } catch { Say "note: the landings line could not be written: $($_.Exception.Message)" }
 }

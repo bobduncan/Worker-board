@@ -142,7 +142,7 @@ const LAND = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n
 test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-Item lines, each import followed), and those copies answer awake-gap with the queue\'s own threshold', () => {
   const copies = copiedAside()
   for (const one of copies) assert.equal(one.from, one.to, 'each keeps its place')
-  assert.deepEqual(copies.map(one => one.to).sort(), ['src/landing.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
+  assert.deepEqual(copies.map(one => one.to).sort(), ['src/goliveDaily.mjs', 'src/goliveFiles.mjs', 'src/landing.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
   assert.equal((LAND.match(/Join-Path \$script:work '(?:tools|src)\\[^']+\.mjs'\)/g) ?? []).length, copies.length + 1, 'every file of the folder is copied by such a line (and landing.mjs is run once)')
   const dir = mkdtempSync(join(os.tmpdir(), 'land-awake-'))
   try {
@@ -153,8 +153,7 @@ test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-
     for (const { to } of copies) {
       const text = readFileSync(join(dir, to), 'utf8')
       const imported = [...text.matchAll(/(?:^(?:import|export)\b[^'"]*?from |^import |\bimport\()['"]([^'"]+)['"]/gm)].map(one => one[1])
-      assert.ok(imported.length > 0, `${to} imports something`)
-      for (const one of imported) assert.ok(one.startsWith('node:') || existsSync(join(dir, dirname(to), one)), `${to} imports ${one}, which is not copied aside`)
+        for (const one of imported) assert.ok(one.startsWith('node:') || existsSync(join(dir, dirname(to), one)), `${to} imports ${one}, which is not copied aside`)
     }
     const asked = beat => spawnSync(process.execPath, [join(dir, 'tools', 'landing.mjs'), 'awake-gap', '--beat', beat], { encoding: 'utf8', windowsHide: true })
     const said = asked('2000')
@@ -280,12 +279,13 @@ test('F95, real: land.ps1\'s own holder, ended by its cap after a sleep, is star
       `$lockFile = ${psWord(join(dir, 'landing.lock'))}`,
       `$queue = ${psWord(`${lock}.queue`)}`,
       '[System.IO.File]::WriteAllText($lockFile, "{`"pid`":$PID}")',
-      // Its cap is twice the gate clock: 4 s here, as after a sleep past it.
-      '$gateMinutes = [double](2 / 60); $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+      // Its cap is the three limits and the time to spare together: 4 s here, as after a sleep past it.
+      '$gateMinutes = [double](1 / 60); $rerunMinutes = $gateMinutes; $modMinutes = $gateMinutes; $handOffSpareMinutes = $gateMinutes; $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
       '$script:handOff = $null; $script:handOffStop = $null; $script:sleptCount = 0; $script:handOffAgain = 0',
       'function Get-Place { for ($n = 0; $n -lt 100; $n += 1) { $seen = @(Get-ChildItem -LiteralPath $queue -Filter "*.json" -ErrorAction SilentlyContinue); if ($seen.Count -gt 0) { return $seen[0].Name.Split("-")[0] }; Start-Sleep -Milliseconds 50 }; return "none" }',
       'Start-HandOffPlace ($script:gateCameAt + 1) $root',
       '$first = $script:handOff.Id',
+      '"cap=$($script:handOff.StartInfo.Arguments -match " --max-ms 4000$")"',
       '"place=$((Get-Place) -eq "$($script:gateCameAt + 1)".PadLeft(15, "0"))"',
       '$null = Get-SleptStretch (Get-Date) 18000000',
       'Restore-HandOffPlace $root',
@@ -312,12 +312,12 @@ test('F95, real: land.ps1\'s own holder, ended by its cap after a sleep, is star
     ].join('\r\n'))
     const { NODE_TEST_CONTEXT: _context, ...env } = process.env
     const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, timeout: 110_000, env: { ...env, HEAVY_RUN_LOCK: lock } })
-    for (const name of ['place', 'whileItRuns', 'ended', 'withoutSleep', 'again', 'samePlace', 'oncePerSleep', 'nextSleep', 'letGo']) assert.match(ran.stdout, new RegExp(`^${name}=True\\r?$`, 'm'), `${name}: ${ran.stdout}${ran.stderr}`)
+    for (const name of ['cap', 'place', 'whileItRuns', 'ended', 'withoutSleep', 'again', 'samePlace', 'oncePerSleep', 'nextSleep', 'letGo']) assert.match(ran.stdout, new RegExp(`^${name}=True\\r?$`, 'm'), `${name}: ${ran.stdout}${ran.stderr}`)
     // Asked at every look, at each command's end and before each rerun alone (a holder may end a moment after the look).
     const gate = fn('Invoke-GateCommand')
-    assert.equal((gate.match(/^ +Restore-HandOffPlace \$WorkDir$/gm) ?? []).length, 2)
+    assert.equal((gate.match(/^ +Restore-HandOffPlace \$HoldDir$/gm) ?? []).length, 2)
     assert.ok(gate.indexOf('Restore-HandOffPlace') < gate.indexOf('TotalMilliseconds - $sleptMs + $sleptBefore'), 'at every look, before the bounds')
-    assert.match(LAND, /^ +Restore-HandOffPlace \$temp\n +\$aloneCode = Invoke-GateCommand /m)
+    assert.match(LAND, /^ +Restore-HandOffPlace \$WorkDir\n +\$code = Invoke-GateCommand /m)
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }

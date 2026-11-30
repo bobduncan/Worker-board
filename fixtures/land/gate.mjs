@@ -5,8 +5,11 @@
 //     real folder where the junction was, so rmdir cannot remove it) | board-queued-then-pass (F14: waits in the one-at-a-time queue
 //     for 2.5 s, then runs now and passes) | board-hang-after-start <pid file> (F14: runs now, starts a child that writes its pid there,
 //     then hangs) | board-hang-after-noisy-start <pid file> (the same, with 64 KB of output right after the runs-now line)
+//     | board-hang-open | board-stall-open | board-daily-red | rerun-red-case | mod-in-queue | mod-hang (one check: see each below)
 import { spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { getPriority } from 'node:os'
+import { join } from 'node:path'
 
 // F68: `--priority=<word>` (anywhere) makes it write tools/test.mjs's first line, "test run: priority <word>" (- as a space).
 const words = process.argv.slice(2)
@@ -44,6 +47,51 @@ else if (mode === 'board-stalled') {
   console.log('\nstalled: no test output for 15 minutes; files still open: test/alpha.test.mjs (waits for a page)')
   process.exitCode = 1
 }
+// One check: a run that hangs (board-hang-open) or stalls (board-stall-open) with files open, as tools/test.mjs leaves it for land.ps1
+// (GOLIVE_EVENTS and its .quiet): `from` how long no file had ended (ms), `to` the open files (a comma between them).
+else if (mode === 'board-hang-open' || mode === 'board-stall-open') {
+  const at = (what, file) => JSON.stringify({ at: what, file: join(process.cwd(), file), test: null })
+  writeFileSync(process.env.GOLIVE_EVENTS, [at('start', 'test/other.test.mjs'), at('end', 'test/other.test.mjs'), ...to.split(',').map(file => at('start', file))].join('\n'))
+  writeFileSync(`${process.env.GOLIVE_EVENTS}.quiet`, from)
+  console.error('one-at-a-time: test runs now (waited 0 s)')
+  if (mode === 'board-hang-open') setTimeout(() => {}, 120000)
+  else {
+    console.log(`\nstalled: no test output for 15 minutes; files still open: ${to}`)
+    process.exitCode = 1
+  }
+}
+// One check: the daily run. It says whether it was asked for, as tools/test.mjs --gate does, and then landScriptFull fails.
+else if (mode === 'board-daily-red') {
+  const daily = process.env.GOLIVE_DAILY === '1'
+  console.log(`go-live check: ${daily ? 'runs' : 'leaves out'} test/landScriptFull.test.mjs (${daily ? 'the daily run' : 'it only tests the go-live code, which did not change'})`)
+  if (daily) console.log('✖ failing tests:\n\ntest at test\\landScriptFull.test.mjs:12:1\n✖ a made-up case (2ms)')
+  board(daily ? 1 : 0)
+  process.exitCode = daily ? 1 : 0
+}
+// One check: a rerun alone that fails again, with the failed case in its reporter's lines.
+else if (mode === 'rerun-red-case') {
+  writeFileSync(process.env.GOLIVE_EVENTS, [{ at: 'fail', file: join(process.cwd(), from), case: ['group', 'a made-up case'] }, { at: 'summary', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
+  board(1)
+  process.exitCode = 1
+}
+// One check: the mod check in the test queue. It writes what it sees to `from`.json (its folder, environment, priority, who holds the
+// slot and who waits), waits for the file `from`.go, and writes who waits at its end to `from`.ended. It ends by itself after a minute.
+else if (mode === 'mod-in-queue') {
+  const label = file => JSON.parse(readFileSync(file, 'utf8')).label
+  const waiting = () => readdirSync(`${process.env.HEAVY_RUN_LOCK}.queue`).filter(name => name.endsWith('.json')).sort().map(name => label(join(`${process.env.HEAVY_RUN_LOCK}.queue`, name)))
+  const saw = { cwd: process.cwd(), priority: getPriority(), holder: label(process.env.HEAVY_RUN_LOCK), waiting: waiting(), env: process.env }
+  writeFileSync(`${from}.new`, JSON.stringify(saw))
+  copyFileSync(`${from}.new`, `${from}.json`)
+  const until = Date.now() + 60_000
+  const look = setInterval(() => {
+    if (!existsSync(`${from}.go`) && Date.now() < until) return
+    clearInterval(look)
+    writeFileSync(`${from}.ended`, JSON.stringify(waiting()))
+    console.log('(pass) a made-up mod test [0.4ms]\n\n 2 pass\n 0 fail\nRan 2 tests across 1 files. [10ms]')
+    process.exitCode = Number(to ?? 0)
+  }, 50)
+}
+else if (mode === 'mod-hang') setTimeout(() => {}, 120000)
 else if (mode === 'board-slow-pass') setTimeout(() => board(0), Number(process.env.GATE_SLOW_MS ?? 8000))
 // F39 (part 6): a gate that leaves a process behind outside its tree, its folder in its command line (a WMI-started board's way).
 else if (mode === 'board-pass-leave-sleeper') {

@@ -11,6 +11,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
+import { gatePassed } from '../src/landing.mjs'
 import { OWN_QUIET_MS, quietTime, stopKind } from '../src/runStop.mjs'
 import { endedFiles } from '../src/testEvents.mjs'
 import { cliOf, runTests, stoppedRun } from '../tools/test.mjs'
@@ -164,4 +165,44 @@ test('the real case: GOLIVE_EVENTS names the file of the reporter\'s lines, whic
   assert.ok(existsSync(file))
   assert.equal(endedFiles(readFileSync(file, 'utf8')), 1)
   assert.deepEqual(stoppedRun(file, dir).open, [])
+}))
+
+// Mutants: each rerun gets the whole limit, the time used not added or only the last one's, a rerun with nothing left started, the words
+// of the limit, no look at the held place before a rerun.
+test('the real script: the reruns alone share one limit: each gets what the ones before it left, and with nothing left the next does not start', { timeout: 60_000, skip: process.platform !== 'win32' }, () => inFolder((dir) => {
+  const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
+  const fn = (name) => {
+    const from = land.search(new RegExp(`^function ${name}[ ({]`, 'm'))
+    assert.ok(from >= 0, `land.ps1 has ${name}`)
+    const line = land.slice(from, land.indexOf('\n', from))
+    return line.endsWith('}') ? line : land.slice(from, land.indexOf('\n}\n', from) + 3)
+  }
+  const harness = join(dir, 'reruns.ps1')
+  writeFileSync(harness, [
+    "$ErrorActionPreference = 'Stop'",
+    'Set-StrictMode -Version 2.0',
+    ...['Span-Words', 'Invoke-RerunAlone'].map(fn),
+    "$gateFileCommand = 'run {file}'; $rerunMinutes = [double]20; $script:gateCameAt = [long]5; $script:rerunUsed = [double]0; $script:gateUsed = [double]0",
+    'function Restore-HandOffPlace([string]$WorkDir) { "held $WorkDir" | Out-Host }',
+    'function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt, [double]$Minutes, [string]$Limit, [string]$Events) {',
+    '  "$Command in $WorkDir at $CameAt for $Minutes of $Limit to $Events" | Out-Host',
+    '  $script:gateUsed = $script:takes',
+    '  return 7',
+    '}',
+    'foreach ($takes in 8, 9.5, 2.5, 1) {',
+    '  $script:takes = [double]$takes',
+    "  \"code $(Invoke-RerunAlone \"f$takes\" 'W' (Join-Path '" + dir.replace(/'/g, "''") + "' \"$takes.log\") 'E')\"",
+    '}',
+  ].join('\r\n'))
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+  const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
+  assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
+    'held W', 'run f8 in W at 5 for 20 of 20 minutes (all reruns together) to E', 'code 7',
+    'held W', 'run f9.5 in W at 5 for 12 of 20 minutes (all reruns together) to E', 'code 7',
+    'held W', 'run f2.5 in W at 5 for 2.5 of 20 minutes (all reruns together) to E', 'code 7',
+    'code -1',
+  ], ran.stdout + ran.stderr)
+  const words = readFileSync(join(dir, '1.log'), 'utf8').trim()
+  assert.equal(words, 'the gate ran longer than 20 minutes (all reruns together) before this rerun could start and was stopped')
+  assert.deepEqual(gatePassed(words, 'board', -1), { ok: false, why: words, stop: 'limit', cause: 'pc' })
 }))
