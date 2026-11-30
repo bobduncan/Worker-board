@@ -9707,17 +9707,23 @@ one, as before. A gate and a measurement are alone all the same. tools/one-at-a-
   - an old copy's run, waiting or at work (no `lanes: 1` on its ticket or lock), and a lock that cannot be read. An old copy allows one
     slot, so it starts only when nothing runs, and three slots that always refill would keep it waiting for good. A copy from
     before P4 (6e18ab56) does not say on its lock that it is a gate. So until a worktree or the game has this change, its runs go
-    alone and the runs behind them wait: Away reaches three only among new copies.
+    alone and the runs behind them wait: Away reaches three only among new copies. What ends it: the game's pull request with this
+    change, and main merged into the open worktrees (the board's and the game's).
 - **One limit.** `limitFor` gives how many runs may hold a slot once this one has started: the slots, or less for the run itself, a run
   at work or a ticket ahead of it that must be alone. takeTurn and gateWaits both use it. A ticket behind changes nothing, so while
   a gate waits only the runs the order puts before it (the 30-minute lead) start, and the slots drain. A limit of one is the
   one-slot queue of before: same order, give-way and settle room. That includes the gap between a gate and its rerun.
 - **Two runs that take at once.** With one slot the lock file decided who was first; with more, two runs that both saw room could each
-  make a slot of their own. So a run makes its lock, looks at the others (`crowded`) and gives the slot back when it stands beside a
-  run it may not, before it says "runs now". At least one of two new copies sees the other. An old copy does not look again. A new
+  make a slot of their own. So a run makes its lock with `taking` (its ticket's name) and looks (`keeps`), before it says "runs now"; at
+  least one of two new copies sees the other. Chat 1's fixed rule, so that never both give their slot back: a run that has decided (no
+  `taking`) keeps its slot; of two that still decide, the one the queue's order puts first. Their tickets are still in the line then, so
+  a run gives its slot back when it is not its turn beside the decided runs and the tickets ahead of it. It waits for a taking run
+  behind it, or a lock just being written, for at most 5 s (HEAVY_RUN_TAKE_MS), and gives its slot back then. Waits only go from a run to
+  one behind it, so they make no ring. A ticket that came between the look and the take counts too: of two gates that want slot 1,
+  the one ahead goes first, also when the other made the lock. A waiter that sees a taking run looks again within 250 ms. An old copy does not look again. A new
   gate and an old copy both take only slot 1, so they never meet. Left: a new ordinary run that takes slot 2 or 3 and looks, and an
-  old copy (a gate too) that looked before that and takes slot 1 after it. That is a moment between two looks, and it ends with the old copies.
-- **One folder, one run.** Two runs of the same folder never go at once: tools/test.mjs ends every process of its folder after a
+  old copy (a gate too) that looked before that and takes slot 1 after it. That is a moment between two looks. Chat 1 accepts it: a go-live needs main merged in, so once this is on main a new gate is a new copy.
+- **One folder, one run.** Two runs of the same folder (also written differently: case, slashes, a trailing slash) never go at once: tools/test.mjs ends every process of its folder after a
   stall, and two builds share their output. One slot used to give this.
 - **gateWaits** counts every held slot, also one beyond the limit (Away went off while three ran). A yield run beside others gives way
   when a gate waits, also with a slot free. The give-way and settle-room rules themselves are unchanged.

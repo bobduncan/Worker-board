@@ -10,7 +10,7 @@ import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { modeOf } from '../src/cpuTopology.mjs'
-import { AWAY_SLOTS, HAND_OFF_LABEL, LANES_MARK, MODE_STALE_MS, ORDER_MARK, RUNS_BESIDE_GATE, besideOf, gateWaits, isIdleRun, limitFor, orderEntry, readMode, runOneAtATime, settleRoomOf, slotPath, slotsOf } from '../tools/one-at-a-time.mjs'
+import { AWAY_SLOTS, HAND_OFF_LABEL, LANES_MARK, MODE_STALE_MS, ORDER_MARK, RUNS_BESIDE_GATE, besideOf, gateWaits, isIdleRun, limitFor, orderEntry, readMode, runOneAtATime, sameFolder, settleRoomOf, slotPath, slotsOf } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-away-test-'))
@@ -101,7 +101,7 @@ async function threeRuns(lock) {
     await until(() => runs(run), `run ${n} beside the others`)
     all.push({ ...run, flag, end: async () => { raise(flag); assert.equal(await run.done, 0) } })
   }
-  for (const n of [1, 2, 3]) assert.ok(existsSync(slotPath(lock, n)), `slot ${n} is held`)
+  for (const n of [1, 2, 3]) assert.equal(JSON.parse(readFileSync(slotPath(lock, n), 'utf8')).taking, undefined, `slot ${n} is held, and its run has decided`)
   return all
 }
 
@@ -477,8 +477,8 @@ async function raced(label, env, other) {
   let once = false
   const done = runOneAtATime({
     label, command: node(''), cwd, env: envFor(lock, env), signals: new EventEmitter(), say: line => said.push(line), fence: async () => ({ fenced: false, why: 'a test' }),
-    beforeTake: () => {
-      if (once) return
+    atTake: when => {
+      if (once || when !== 'before') return
       once = true
       writeFileSync(slotPath(lock, 2), lockText({ cwd: 'C:/elsewhere', ...other(cwd) }))
     },
@@ -499,6 +499,147 @@ test('two runs that take a slot at the same moment: the one that sees the other 
   assert.deepEqual(await raced('slow-tier', {}, () => ({})), { beside: false, left: false }, 'an idle run, and an ordinary one')
   assert.deepEqual(await raced('check', {}, cwd => ({ cwd })), { beside: false, left: false }, 'two of one folder')
   assert.equal((await raced('check', {}, () => ({}))).beside, true, 'two ordinary runs go on')
+})
+
+test('a run that takes a slot waits for a run behind it that still decides, and keeps its slot once that one is gone; one that never decides costs only the take wait', { timeout: 30000 }, async () => {
+  for (const goes of [true, false]) {
+    const lock = newLock()
+    setMode(lock, { away: AWAY })
+    const said = []
+    const ran = () => said.some(line => / runs now /.test(line))
+    let takes = 0
+    const done = runOneAtATime({
+      label: 'test', command: node(''), cwd: newFolder(), env: envFor(lock, { ...FIRST, HEAVY_RUN_TAKE_MS: goes ? '20000' : '300' }), signals: new EventEmitter(), say: line => said.push(line), fence: async () => ({ fenced: false, why: 'a test' }),
+      atTake: when => {
+        if (when !== 'after') return
+        takes += 1
+        if (takes === 1) writeFileSync(slotPath(lock, 2), lockText({ taking: '000009999999999-00000001.json' }))
+      },
+    })
+    await until(() => takes === 1, 'the slot made')
+    if (goes) {
+      await new Promise(resolve => setTimeout(resolve, 300))
+      assert.equal(ran(), false, 'it waits for the other to decide')
+      assert.ok(existsSync(slotPath(lock, 1)), 'and keeps its slot')
+    } else {
+      await until(() => !existsSync(slotPath(lock, 1)), 'the slot given back after the take wait', 5000)
+      assert.equal(ran(), false)
+    }
+    rmSync(slotPath(lock, 2))
+    assert.equal(await done, 0)
+    if (goes) assert.equal(takes, 1, 'it never gave its slot back')
+  }
+})
+
+/**
+ * A process that runs this copy's runOneAtATime and stops at two barriers of its first take: before its lock is made, and (with
+ * `after`) once it is. At each it writes `<name>.<barrier>` and waits for `<name>.<barrier>.go`. It notes every lock it makes
+ * ('take'), and its command notes its start and its end.
+ */
+const RACER = join(scratch, 'racer.mjs')
+writeFileSync(RACER, `
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { runOneAtATime } from ${JSON.stringify(new URL('../tools/one-at-a-time.mjs', import.meta.url).href)}
+const [dir, name, label, after] = process.argv.slice(2)
+const note = what => appendFileSync(dir + '/notes.txt', name + ' ' + what + '\\n')
+const passed = new Set()
+async function barrier(at) {
+  if (passed.has(at) || (at === 'after' && after !== 'after')) return
+  passed.add(at)
+  writeFileSync(dir + '/' + name + '.' + at, '')
+  while (!existsSync(dir + '/' + name + '.' + at + '.go')) await sleep(5)
+}
+const code = "const fs = require('fs'); const note = what => fs.appendFileSync(process.argv[1] + '/notes.txt', process.argv[2] + ' ' + what + String.fromCharCode(10)); note('start'); setTimeout(() => note('end'), 150)"
+process.exitCode = await runOneAtATime({
+  label, command: ['node', '-e', code, dir, name], cwd: process.cwd(), fence: async () => ({ fenced: false, why: 'a test' }), say: () => {},
+  atTake: async when => {
+    if (when === 'after') note('take')
+    await barrier(when)
+  },
+})
+`)
+
+/** One race: `first` looks and stops before its take, then `second` (ahead of it in the line) does; then both take. */
+async function race({ round, first, second, after }) {
+  const lock = newLock()
+  const dir = newFolder()
+  setMode(lock, { away: AWAY })
+  const came = Date.now()
+  const racer = (name, { label, env = {}, ago = 0 }) => {
+    const child = spawn(process.execPath, [RACER, dir, name, label, after ? 'after' : ''], { env: envFor(lock, { ...env, HEAVY_RUN_CAME_AT: String(came - ago) }), cwd: newFolder(), stdio: ['ignore', 'ignore', 'pipe'] })
+    running.add(child)
+    let err = ''
+    child.stderr.on('data', data => (err += data))
+    return new Promise(resolve => child.on('close', code => { running.delete(child); resolve({ code, err }) }))
+  }
+  const at = (name, barrier) => existsSync(join(dir, `${name}.${barrier}`))
+  const go = (name, barrier) => writeFileSync(join(dir, `${name}.${barrier}.go`), '')
+  // With two barriers each must make a slot of its own: slot 1 is held while the first looks, and free when the second does.
+  if (after) writeFileSync(slotPath(lock, 1), lockText())
+  const one = racer('first', first)
+  await until(() => at('first', 'before'), 'the first at its take')
+  if (after) rmSync(slotPath(lock, 1))
+  const two = racer('second', second)
+  await until(() => at('second', 'before'), 'the second at its take')
+  // Without the second barrier both want slot 1: each is the quicker one in half of the rounds.
+  const [quick, slow] = round % 2 === 0 ? ['first', 'second'] : ['second', 'first']
+  const began = Date.now()
+  go(quick, 'before')
+  if (after) {
+    go(slow, 'before')
+    await until(() => at('first', 'after') && at('second', 'after'), 'each with a lock of its own')
+    assert.deepEqual([1, 2].map(n => JSON.parse(readFileSync(slotPath(lock, n), 'utf8')).taking !== undefined), [true, true], 'both still decide')
+    go(quick, 'after')
+  }
+  await new Promise(resolve => setTimeout(resolve, 60))
+  go(slow, after ? 'after' : 'before')
+  const ends = await Promise.all([one, two])
+  const took = Date.now() - began
+  assert.deepEqual(ends.map(end => end.code), [0, 0], ends.map(end => end.err).join('\n'))
+  const notes = readFileSync(join(dir, 'notes.txt'), 'utf8').trim().split('\n')
+  return { took, ran: notes.filter(line => !line.endsWith(' take')), takes: name => notes.filter(line => line === `${name} take`).length }
+}
+
+/** Twenty races, four at a time (each has its own lock). */
+async function twenty(setup, check) {
+  for (let from = 0; from < 20; from += 4) {
+    const results = await Promise.all([0, 1, 2, 3].map(n => race({ round: from + n, ...setup })))
+    results.forEach((result, n) => {
+      const round = `round ${from + n + 1}`
+      assert.deepEqual(result.ran, ['second start', 'second end', 'first start', 'first end'], `${round}: the one ahead goes first, and they never overlap`)
+      assert.ok(result.took < 15000, `${round}: both done in ${result.took} ms`)
+      check(result, round)
+    })
+  }
+}
+
+test('chat 1\'s fixed rule, 20 times with real processes: a gate and an ordinary run that each hold a slot and see each other: the gate keeps its slot at once, the other gives its back and goes after it', { timeout: 240000 }, async () => {
+  await twenty({ after: true, first: { label: 'check' }, second: { label: 'test', env: FIRST } }, (result, round) => {
+    assert.equal(result.takes('second'), 1, `${round}: the gate never gave its slot back`)
+    assert.ok(result.takes('first') >= 2, `${round}: the ordinary run gave its slot back`)
+  })
+})
+
+test('chat 1\'s fixed rule, 20 times with real processes: two gates that take at the same moment: the one ahead in the line goes first, whoever made the lock first', { timeout: 240000 }, async () => {
+  await twenty({ after: false, first: { label: 'test', env: FIRST }, second: { label: 'rerun', env: FIRST, ago: 60000 } }, () => {})
+})
+
+test('one folder written differently is one folder: upper and lower case, slashes, a trailing slash', { timeout: 60000, skip: process.platform !== 'win32' && 'Windows paths' }, async () => {
+  const cwd = newFolder()
+  const ways = { upper: cwd.toUpperCase(), lower: cwd.toLowerCase(), slashes: cwd.replaceAll('\\', '/'), trailing: `${cwd}\\`, 'trailing slash': `${cwd.replaceAll('\\', '/')}/`, all: `${cwd.replaceAll('\\', '/').toUpperCase()}/` }
+  for (const [way, folder] of Object.entries(ways)) assert.equal(sameFolder(cwd, folder), true, way)
+  assert.equal(sameFolder(cwd, `${cwd}2`), false, 'a folder whose name only begins the same')
+  assert.equal(sameFolder(cwd, undefined), false)
+  for (const way of ['all', 'trailing']) {
+    const lock = newLock()
+    setMode(lock, { away: AWAY })
+    writeFileSync(slotPath(lock, 1), lockText({ cwd: ways[way] }))
+    const run = start(lock, 'check', node(''), {}, { cwd })
+    await staysWaiting(run, way)
+    rmSync(slotPath(lock, 1))
+    assert.equal(await run.done, 0)
+  }
 })
 
 test('the run log names the slots of when the run took its slot', { timeout: 30000 }, async () => {
