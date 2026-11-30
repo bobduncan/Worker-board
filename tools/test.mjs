@@ -27,7 +27,8 @@
 //
 // One check (2026-11-30, the person's yes): `--gate` is land.ps1's gate and runs every test file, the long ones first. It leaves out
 // only landScriptFull.test.mjs when the go-live code did not change, unless land.ps1 asks for its daily run (GOLIVE_DAILY=1;
-// src/goliveFiles.mjs). Its first lines say so. It replaced S9's light check, which chose the slow files to run.
+// src/goliveFiles.mjs). Its first lines say so. It replaced S9's light check, which chose the slow files to run. Before
+// the run it times small program starts, and after it says how long the run took (src/pcSpeed.mjs).
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
@@ -36,6 +37,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
+import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
 
 /** Half the cores, at least one. */
 export function halfTheCores(cores) {
@@ -242,6 +244,8 @@ export function runTests({
   changed = undefined,
   // F95: the wall clock the stall watchdog reads (the tests' seam for a sleep of the PC).
   now = Date.now,
+  // One check: the run's last line, from how long it took awake (ms); none unless asked (a go-live's main run).
+  lastLine = null,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -321,6 +325,7 @@ export function runTests({
       } catch {
         // a file still held: the temporary folder stays
       }
+      if (lastLine !== null) out.write(`${lastLine(awake.read())}\n`)
       resolve(stalled ? 1 : code)
     }
     child.on('error', () => done(1))
@@ -358,7 +363,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     delete process.env.GOLIVE_DAILY
     const changed = changedFiles(git)
     const picked = goliveFiles({ all: testFiles(process.cwd()), changed, daily })
-    for (const line of picked.lines) process.stdout.write(`${line}\n`)
-    runTests({ files: picked.files, priority, changed }).then((code) => process.exit(code))
+    for (const line of [...picked.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
+    runTests({ files: picked.files, priority, changed, lastLine: mainRunLine }).then((code) => process.exit(code))
   } else runTests({ files, priority }).then((code) => process.exit(code))
 }

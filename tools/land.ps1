@@ -119,6 +119,7 @@ $script:snapshot = @()
 $script:landed = $false
 $script:pushed = $false
 $script:printOnly = $false
+$script:check = $null
 $cfg = $null
 $node = $null
 $remote = 'origin'
@@ -1036,6 +1037,13 @@ function Invoke-Gate {
     [System.IO.File]::AppendAllText($script:gateLog, "gate: $gateBoardCommand`r`n")
     $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $code = Invoke-GateCommand $gateBoardCommand $temp $script:gateLog -HoldPlace
+    # One check (2026-11-30): how fast the PC was right before the tests, and how long they took (src/pcSpeed.mjs), for the landing
+    # line. A measure and a warning: never a refusal, also when they cannot be read.
+    $measured = Invoke-Landing @('check-of', '--file', $script:gateLog)
+    if ($measured.code -eq 0 -and $null -ne $measured.json) {
+      $script:check = $measured.json
+      if ($script:check.slow -eq $true) { Say "note: the PC was slow: the main run took $($script:check.mainMin) min awake (see the 'main run' line in $($script:gateLog))" }
+    } else { Say "note: the PC's speed could not be read: $($measured.err)" }
     # P4 (keep the tests fast): the branch's new or changed test files over 5 s, from the gate's line. A report, not a gate:
     # the landing goes on; the step's report gives one line of reason for each.
     # P4 (nit of the core review): the threshold as the gate says it (tools/test.mjs SLOW_NEW_S), not a second copy here.
@@ -1280,6 +1288,7 @@ function Write-LandingLine {
       at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'); by = $By; branch = $Branch; head = $script:headFull; before = $script:beforeFull
       after = $script:afterFull; trial = $script:trialFull; result = $script:result; why = $script:why; boards = @($script:boardsAfter); cold = [bool]$Cold; gateLog = $script:gateLog
       branches = [ordered]@{ swept = @($script:branches.swept); kept = @($script:branches.kept); landed = $script:branches.landed }
+      check = $script:check
     }
     $file = Join-Path $script:work 'fields.json'
     Write-Utf8 $file (ConvertTo-Json -InputObject $fields -Compress -Depth 5)

@@ -366,8 +366,26 @@ export function inspectorDecision({ boards, processes = [], connections = [] }) 
  * ("<name> (<why>)"), and what became of the landed branch after the landing (`{ remote, local }`, each "removed" or "kept: <why>";
  * null before that point).
  */
-export function landingLine({ at, by, branch, head, before, after = null, trial = null, result, why = null, boards = [], cold = false, gateLog = null, branches = null }) {
+export function landingLine({ at, by, branch, head, before, after = null, trial = null, result, why = null, boards = [], cold = false, gateLog = null, branches = null, check = null }) {
   if (!RESULTS.includes(result)) throw new Error(`result must be one of ${RESULTS.join(', ')}, not ${result}`)
   const cleaned = { swept: Array.isArray(branches?.swept) ? branches.swept : [], kept: Array.isArray(branches?.kept) ? branches.kept : [], landed: branches?.landed ?? null }
-  return asciiJson({ at, by, branch, head, before, after: result === 'refused' ? null : after, trial, result, why, boards, cold: cold === true, gateLog, branches: cleaned })
+  return asciiJson({ at, by, branch, head, before, after: result === 'refused' ? null : after, trial, result, why, boards, cold: cold === true, gateLog, branches: cleaned, check })
+}
+
+/**
+ * One check (2026-11-30): what a go-live's main run says of the PC in its output (src/pcSpeed.mjs), for the landing line's `check`:
+ * `{ starts: { of, failed, medianMs, highestMs } | null, level, mainMin, slow }`. `starts` and `level` come from its first "pc speed"
+ * line (right before the tests), `mainMin` (minutes awake) and `slow` from its last "main run" line (a test may quote one before); each
+ * is null where there is no such line (a run that was stopped, or an older one). PURE.
+ */
+export function checkOf(output) {
+  const text = stripAnsi(output)
+  const said = /^pc speed: (\d+) program starts, (?:none worked|median (\d+) ms, highest (\d+) ms), (\d+) failed; CPU level (\w+)\s*$/m.exec(text)
+  const main = [...text.matchAll(/^main run: (\d+\.\d) min awake(, slow: .+?)?\s*$/gm)].at(-1)
+  const number = word => (word === undefined ? null : Number(word))
+  return {
+    starts: said === null ? null : { of: Number(said[1]), failed: Number(said[4]), medianMs: number(said[2]), highestMs: number(said[3]) },
+    level: said === null || said[5] === 'unknown' ? null : said[5],
+    mainMin: main === undefined ? null : Number(main[1]), slow: main === undefined ? null : main[2] !== undefined,
+  }
 }

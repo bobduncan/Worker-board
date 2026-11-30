@@ -47,7 +47,9 @@ describe('the real runs, at once', { concurrency: true }, () => {
     const written = world.landings()
     assert.equal(written.length, 1)
     const [line] = written
-    assert.deepEqual(Object.keys(line), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'why', 'boards', 'cold', 'gateLog', 'branches'])
+    assert.deepEqual(Object.keys(line), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check'])
+    assert.deepEqual(line.check, { starts: { of: 12, failed: 1, medianMs: 22, highestMs: 274 }, level: 'full', mainMin: 9.4, slow: true }, 'how fast the PC was (One check)')
+    assert.match(ran.out, /note: the PC was slow: the main run took 9\.4 min awake/, 'a warning, never a refusal')
     assert.deepEqual([line.by, line.branch, line.head, line.before, line.after, line.trial, line.result, line.why, line.cold], ['chat 3', 'feat', head, world.before, head, head, 'landed', null, false])
     assert.deepEqual(line.boards.map(one => [one.port, one.commit]), world.ports.map(port => [port, head.slice(0, 7)]))
     assert.ok(line.boards.every(one => Number.isFinite(one.since)))

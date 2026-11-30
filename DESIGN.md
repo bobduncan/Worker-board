@@ -8485,7 +8485,8 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   line each for main, the remote, the trial copy and the boards, so nobody has to guess.
 - **The log**: one line per run in `data/landings.jsonl`: `at`, `by`, `branch`, `head`, `before`, `after` (null when refused),
   `trial`, `result` (`landed`, `refused`, `rolled-back`, `rollback-failed`), `why`, `boards` (`[{ port, commit, since }]` after
-  the restart), `cold`, `gateLog`. Exit 0 only for `landed`.
+  the restart), `cold`, `gateLog`, `branches` (what the branch clean-up did) and `check` (how fast the PC was, "One check" below).
+  Exit 0 only for `landed`.
 - **The landing rules in setup** (the person's yes, 2026-11-04): `npm run new` asks, once, whether the board's chats may land by
   themselves; on y `src/landingSetup.mjs` adds the allow rule of `land.ps1` to the new project's settings and the `autoMode` lines to the
   person's `~/.claude/settings.json` (`$defaults` first, a line only once, nothing of the person's changed, a backup
@@ -9488,6 +9489,15 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   renamed file names its old path too). When git cannot tell, it runs. A test checks that the globs cover every repository file it
   imports and every module tools/test.mjs loads. It also runs as the daily run, when land.ps1 asks for it with GOLIVE_DAILY=1, which no
   test sees. A line says why it runs or that it is left out. A change of the go-live code is named as the reason also on a daily run.
+- **How fast the PC was** (src/pcSpeed.mjs). For days the checks got slower without anyone knowing that the PC itself was slow (F93).
+  Right before the tests, in its slot, `--gate` times 12 starts of a small program (`cmd /c exit 0`, at most 5 s each): "pc speed: 12
+  program starts, median 22 ms, highest 274 ms, 1 failed; CPU level full". A failed start is counted and not timed. The level comes
+  from the run's fence (S5: its priority). After the run: "main run: 5.7 min awake". Over 1.5 times the normal 6 minutes
+  (`NORMAL_MIN`, from the 8 go-lives of 2026-11-30 14:33-15:31, changed only by hand) it adds ", slow: over 9 min ...". land.ps1 reads
+  them right after the main run, before any rerun (`tools/landing.mjs check-of`, src/landing.mjs `checkOf`), says a warning when it
+  was slow, and puts them in the landing line's new field, `check`: `{ starts: { of, failed, medianMs, highestMs }, level, mainMin,
+  slow }`. Each is null where its line is missing (a run that was stopped). None of it ever refuses a go-live, also when it cannot
+  be read. Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
 - **What is gone:** the light check's choice (src/lightCheck.mjs, test/slow-files.json), probation, and the full run with its runner,
   schedule, board pass, reruns and kept turn (src/bigSuite.mjs, src/bigSuitePass.mjs, tools/big-suite.mjs, config
   `bigSuite`). land.ps1 no longer asks for its status. A stall's second line ("failed before the stall: ...", B1575) went too, because

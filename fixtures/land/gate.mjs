@@ -23,7 +23,12 @@ const board = fails => {
   console.log(`ℹ fail ${fails}`)
   console.log('ℹ cancelled 0')
 }
-if (mode === 'board-pass') board(0)
+if (mode === 'board-pass') {
+  // One check: what tools/test.mjs --gate says of the PC before and after the tests (src/pcSpeed.mjs).
+  console.log('pc speed: 12 program starts, median 22 ms, highest 274 ms, 1 failed; CPU level full')
+  board(0)
+  console.log('main run: 9.4 min awake, slow: over 9 min (1.5 times the normal 6)')
+}
 // P4: the gate's last line, with slow new or changed test files (board-pass-slow-new) or with none (board-pass-slow-none).
 else if (mode === 'board-pass-slow-new' || mode === 'board-pass-slow-none') {
   board(0)

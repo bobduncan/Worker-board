@@ -12,6 +12,7 @@ export const LAND_TEST = 'test/landScriptFull.test.mjs'
 export const LAND_GLOBS = [
   'tools/land.ps1', 'tools/landing.mjs', 'src/landing.mjs', 'fixtures/land/**', 'test/landWorld.mjs', 'test/runTree.mjs', 'tools/test.mjs',
   'tools/one-at-a-time.mjs', 'tools/remove-task-folder.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs',
+  'src/pcSpeed.mjs',
 ]
 /**
  * The long test files, the longest first (as of 2026-11-26): they start first, because node --test starts files in the order given, so

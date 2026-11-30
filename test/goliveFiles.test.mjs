@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { checkOf } from '../src/landing.mjs'
 import { LAND_GLOBS, LAND_TEST, LONG_FIRST, changedFiles, globToRegExp, goliveFiles, landTestWhy, testFiles } from '../src/goliveFiles.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -86,7 +87,7 @@ test('the change is read against refs/heads/main with --no-renames (a renamed fi
 test('the real case: node tools/test.mjs --gate in a branch runs every file but landScriptFull, and that one too for a change of the go-live code or the daily run; an old probation file changes nothing, and no test sees the daily variable', { timeout: 120_000 }, () => {
   const root = mkdtempSync(join(os.tmpdir(), 'golive-real-'))
   try {
-    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs']) {
+    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/pcSpeed.mjs']) {
       mkdirSync(join(root, dirname(file)), { recursive: true })
       copyFileSync(join(ROOT, file), join(root, file))
     }
@@ -128,6 +129,13 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     // What land.ps1, the old one too, reads of it: the priority line, the summary, the files by time (P4), and the slow new files' line.
     assert.match(elsewhere.text, /^test run: priority [a-z ]+$/m)
     assert.match(elsewhere.text, /^ℹ fail 0$/m)
+    // The PC's speed right before the tests, and the main run's time as the very last line (src/pcSpeed.mjs), as land.ps1 reads them.
+    assert.ok(elsewhere.text.indexOf('\npc speed: 12 program starts, ') < elsewhere.text.indexOf('\ntest run: priority '), elsewhere.text)
+    assert.match(elsewhere.text, /\nmain run: 0\.\d min awake\n$/)
+    const { starts, ...rest } = checkOf(elsewhere.text)
+    assert.deepEqual([starts.of, starts.failed, starts.medianMs >= 0, starts.highestMs >= starts.medianMs], [12, 0, true, true])
+    assert.deepEqual([rest.level, rest.slow, rest.mainMin < 2], [null, false, true], 'no fence here')
+    assert.equal(checkOf(gate({ HEAVY_RUN_PRIORITY: 'Idle' }).text).level, 'low')
     assert.match(elsewhere.text, /^test files by time \(seconds\), 2 files:\n(?: +\d+\.\d {2}test\/\w+\.test\.mjs\n){2}slow new or changed test files \(over 5 s\): none$/m)
     const daily = gate({ GOLIVE_DAILY: '1' })
     assert.match(daily.text, /^go-live check: 3 of 3 test files\ngo-live check: runs test\/landScriptFull\.test\.mjs \(the daily run\)\n/)

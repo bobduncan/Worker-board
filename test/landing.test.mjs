@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 
-import { RESULTS, STALE_LOCK_MS, landingRestarts, asciiJson, boardProcesses, failingFiles, gatePassed, gateVerdict, hhmm, inspectorDecision, landingLine, lockHolder, refreshLock, releaseLock, stripAnsi, takeLock } from '../src/landing.mjs'
+import { RESULTS, STALE_LOCK_MS, landingRestarts, asciiJson, boardProcesses, checkOf, failingFiles, gatePassed, gateVerdict, hhmm, inspectorDecision, landingLine, lockHolder, refreshLock, releaseLock, stripAnsi, takeLock } from '../src/landing.mjs'
 
 const scratch = mkdtempSync(join(tmpdir(), 'landing-test-'))
 after(() => rmSync(scratch, { recursive: true, force: true }))
@@ -224,7 +224,8 @@ test('the landings line has the fields in a fixed order, one line of plain ASCII
   })
   assert.ok(!line.includes('\n'))
   const read = JSON.parse(line)
-  assert.deepEqual(Object.keys(read), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'why', 'boards', 'cold', 'gateLog', 'branches'])
+  assert.deepEqual(Object.keys(read), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check'])
+  assert.equal(read.check, null, 'none given (an older script, or a refusal before the tests)')
   assert.equal(read.result, 'landed')
   // 2026-11-09: the branches, empty when the run gave none; as given otherwise.
   assert.deepEqual(read.branches, { swept: [], kept: [], landed: null })
