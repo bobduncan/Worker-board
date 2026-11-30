@@ -9,8 +9,8 @@ export type FolderRow = {
    * null when the folder is no git checkout.
    */
   branch: string | null
-  /** Its local branches, as git lists them; empty when it is no checkout. */
-  branches: string[]
+  /** Its local branches, as git listed them when its row was opened; null before that; empty when it is no checkout. */
+  branches: string[] | null
 }
 
 /** The folders as last read. */
@@ -157,6 +157,8 @@ declare module 'claude-code' {
       /** The ids of the folders whose local branches are shown. */
       expanded: string[]
       chats: ChatsView
+      /** 0.38.1: what this copy of the mod leaves for the next one in the same process (`KeptCopy`, hooks/kept.ts `parseKept` reads it). */
+      kept: { copy: number; [part: string]: unknown }
     }
   }
 }

@@ -1,8 +1,8 @@
 // The go-live script, tools/land.ps1, run for real in Windows PowerShell against made-up things only (the world: test/landWorld.mjs).
 // B1595 (2026-11-28): this file runs in every go-live, so it holds only the core: the happy landing (main, the remote and the trial
 // copy fast-forward, both boards come back on it), one refusal before anything changes, the rollback with ONE revert commit, and the
-// checks of the script's own text. Every other real run is in test/landScriptFull.test.mjs, a slow file (test/slow-files.json): the
-// big suite runs it, and any go-live that touches the script, its fixtures or this world.
+// checks of the script's own text. Every other real run is in test/landScriptFull.test.mjs, which runs in
+// a go-live that changes the go-live code, and once a day (src/goliveFiles.mjs).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -47,8 +47,11 @@ describe('the real runs, at once', { concurrency: true }, () => {
     const written = world.landings()
     assert.equal(written.length, 1)
     const [line] = written
-    assert.deepEqual(Object.keys(line), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'why', 'boards', 'cold', 'gateLog', 'branches'])
-    assert.deepEqual([line.by, line.branch, line.head, line.before, line.after, line.trial, line.result, line.why, line.cold], ['chat 3', 'feat', head, world.before, head, head, 'landed', null, false])
+    // P3: `kind` (src/landing.mjs landingKind) stands after result: landed here.
+    assert.deepEqual(Object.keys(line), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'kind', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check', 'stop', 'daily'])
+    assert.deepEqual(line.check, { starts: { of: 12, failed: 1, medianMs: 22, highestMs: 274 }, level: 'full', mainMin: 9.4, slow: true }, 'how fast the PC was (One check)')
+    assert.match(ran.out, /note: the PC was slow: the main run took 9\.4 min awake/, 'a warning, never a refusal')
+    assert.deepEqual([line.by, line.branch, line.head, line.before, line.after, line.trial, line.result, line.kind, line.why, line.cold], ['chat 3', 'feat', head, world.before, head, head, 'landed', 'landed', null, false])
     assert.deepEqual(line.boards.map(one => [one.port, one.commit]), world.ports.map(port => [port, head.slice(0, 7)]))
     assert.ok(line.boards.every(one => Number.isFinite(one.since)))
     assert.match(line.gateLog, /landings[\\/]\d{8}-\d{6}-feat\.log$/)
@@ -176,5 +179,5 @@ test('the script is plain ASCII and has no syntax error in Windows PowerShell', 
 test('F39, the re-check: a failed beat during the gate is tried once more before it ends the gate', () => {
   const source = readFileSync(SCRIPT, 'utf8').replace(/\r\n/g, '\n')
   const loop = source.slice(source.indexOf('function Invoke-GateCommand'), source.indexOf('function Add-FileBytes'))
-  assert.match(loop, /try \{ Update-LockBeat \$true \} catch \{\n\s+\$script:refused = \$false\n\s+\$script:why = \$null\n\s+Start-Sleep -Milliseconds 1000\n\s+try \{ Update-LockBeat \$true \} catch \{ Stop-GateTree \$process; throw \}/)
+  assert.match(loop, /try \{ Update-LockBeat \$true \} catch \{\n\s+\$script:refused = \$false\n\s+\$script:why = \$null\n\s+\$script:stage = \$null\n\s+Start-Sleep -Milliseconds 1000\n\s+try \{ Update-LockBeat \$true \} catch \{ Stop-GateTree \$process; throw \}/)
 })

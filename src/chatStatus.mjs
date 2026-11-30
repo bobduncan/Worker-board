@@ -104,6 +104,7 @@ function pausedWhy(held) {
  *   the Free of such a worker are the hand-over's; with null (the escape hatch, the main chat, the partner...) they do not apply;
  * - `modRun`: the Workers-mod rollout's entry for the chat (`status`), or null; `clearedAt`: when its card says it was cleared
  *   (null: never); `isPersonPause`: the person pauses all chats now; `isUnsaved`: it holds a step with no checkpoint since;
+ *   B1612: `pausedBackground`, what the pause's card says of its background work (only 'command' leaves the chat still), or null;
  *   the lazy clear: `clearing`, the stage of the clear still on its way in its envelope in flight (`{ stage, at }`,
  *   work/handover.mjs `clearingOf`), or null;
  * - `now`, `unknownAfterMs`: the board's clock and the report's age limit.
@@ -111,7 +112,7 @@ function pausedWhy(held) {
  * the age), `reportAt` the report's time, `age` how old the information is (`now - reportAt`; for an Unknown chat that has
  * not reported since its clear, counted from the clear; null where nothing is known).
  */
-export function statusOf({ lane, handover = null, modRun = null, clearedAt = null, isPersonPause = false, isUnsaved = false, clearing = null, now, unknownAfterMs = 30_000 }) {
+export function statusOf({ lane, handover = null, modRun = null, clearedAt = null, isPersonPause = false, isUnsaved = false, pausedBackground = null, clearing = null, now, unknownAfterMs = 30_000 }) {
   const report = lane.report ?? null
   const reportAt = finite(report?.at) ? report.at : null
   const out = (status, why = null, since = null, age = reportAt === null ? null : Math.max(0, now - reportAt)) => ({ status, why, since: finite(since) ? since : null, reportAt, age })
@@ -126,6 +127,8 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
   // 1. Working: a fresh report says busy (also background work after a reported step, and a wait for the partner). A fresh busy
   // report beats a pause note read from a lagging transcript; only the app's own stop line and the person's pause hold it.
   if (!asleep) {
+    // B1612: under the person's pause a lane held by a background command alone is stopped, as the card says (one reading, pause.mjs).
+    if (isPersonPause && pausedBackground === 'command' && state === 'working' && lane.heldBy === 'background') return out(STATUSES.PAUSED, 'background command runs', report?.since)
     // The asset wait (the person's "A, Working"): the provider's line, "Codex draws 4 pictures for it · 2 of 4 done · since 10:43".
     // The asset-stop rerun (2026-11-11, A245): a background-only lane whose asset requests are all final for over 30 running minutes says so, attention after 60.
     if (state === 'working' && lane.heldBy === 'background' && typeof lane.backgroundNoNews?.words === 'string') return { ...out(STATUSES.WORKING, lane.backgroundNoNews.words, lane.backgroundNoNews.since), attention: lane.backgroundNoNews.attention === true }

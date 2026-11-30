@@ -11,6 +11,7 @@
 // The rest (the chats, their roles and sessions, the prefix, the limits, the gaps, the board's start) comes from the kept state; it is
 // read anew only where `keptDecideWhy` says so. PURE.
 
+import { agentsOf } from '../chatReport.mjs'
 import { KEPT_STATE_MS, keptStateWhy } from '../keptState.mjs'
 import { toldPause } from '../limits.mjs'
 import { envelopesOf, owedOf } from './handover.mjs'
@@ -60,7 +61,7 @@ export function reportNow(lane, reports) {
   if (typeof lane.session !== 'string' || entry.session !== lane.session) return kept
   if (kept !== null && Number.isFinite(kept.at) && kept.at >= entry.at) return kept
   // Made from the entry alone, as state.mjs makes the lane's report (the core review: a kept `heardAt` or work spell must not outlive it).
-  const report = { state: entry.state, since: entry.since, background: entry.background, at: entry.at, mod: entry.mod ?? null }
+  const report = { state: entry.state, since: entry.since, background: entry.background, at: entry.at, mod: entry.mod ?? null, ...agentsOf(entry) }
   if (Number.isFinite(entry.run)) report.run = entry.run
   if (entry.word !== undefined) report.word = entry.word
   for (const key of ['turn', 'busyAt', 'workFrom', 'longEndAt', 'restAt', 'heardAt']) if (Number.isFinite(entry[key])) report[key] = entry[key]

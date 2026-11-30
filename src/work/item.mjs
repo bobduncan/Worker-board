@@ -20,7 +20,8 @@ export const HEAD_KEYS = {
   // Signals change 7 (B914, 2026-11-02): `Taken for` the minutes its take named ("90 min"), a fixed record nothing later
   // overwrites (B855's take of 90 min was gone from the Plan's `until` 4 minutes after it): the size of a step with no
   // refine Size (work/held.mjs).
-  step: ['Id', 'Kind', 'Title', 'Priority', 'State', 'Owner', 'Pinned', 'Queued by', 'Activity', 'Goal', 'Blocked by', 'Waits for', 'Waits on', 'Since', 'Estimate', 'Branch', 'Checkpoint', 'Plan', 'Taken for', 'Fix of', 'Checks', 'Not by', 'Attempts', 'Pictures', 'Refined', 'Asks', 'Queue when refined', 'Queue note', 'Line'],
+  // P3 (2026-11-28): `Returned` a step the go-live line gave back (goliveLine.mjs): "<why> · <gate log> · failing: <files>"; it goes out first, to its builder.
+  step: ['Id', 'Kind', 'Title', 'Priority', 'State', 'Owner', 'Pinned', 'Queued by', 'Activity', 'Goal', 'Blocked by', 'Waits for', 'Waits on', 'Put down', 'Since', 'Estimate', 'Branch', 'Returned', 'Checkpoint', 'Plan', 'Taken for', 'Fix of', 'Checks', 'Not by', 'Attempts', 'Pictures', 'Refined', 'Asks', 'Queue when refined', 'Queue note', 'Line'],
   // B299: `Advice` is the option the asking chat advises; `Via` says how it was asked: form (the app's question form,
   // answered in the chat only) or refine (a question of the Advisor's refine of the step it is Of). Warnings
   // (2026-10-19): `Filed` when it was filed, to the millisecond, as an instruction's (`askFiledMs`). Partner answers
@@ -46,6 +47,13 @@ export const HEAD_KEYS = {
 }
 const REQUIRED = ['Id', 'Kind', 'State', 'Since']
 const KIND_NAME = { step: 'a step', ask: 'an ask', instruction: 'an instruction', note: 'a note', incident: 'an incident' }
+/**
+ * B1631: the most characters an incident's `Evidence` keeps (api.mjs `incident`; every other line of one stays at 300). At 300
+ * board-slow's record was cut before the cause it names; the rule now says its cause first, its named calls within a share of this
+ * (watch.mjs `SLOW_WORDS_CHARS`).
+ */
+export const INCIDENT_EVIDENCE_CHARS = 2000
+
 export const ASK_KINDS = ['decide', 'look', 'provide', 'do']
 
 const HEAD_LINE = /^([A-Z][A-Za-z ]{1,24}): (.*)$/
@@ -179,4 +187,12 @@ export function askFiledMs(item) {
   const start = sinceMs(written)
   if (!Number.isFinite(start)) return Number.NaN
   return start + (/:\d\d:\d\d$/.test(written) ? 1000 : MINUTE) - 1
+}
+
+const ANY_STAMP = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s/
+
+/** When an item was made (ms): its first History line, else its Since; NaN when neither says. (B1629: here for qaTask.mjs and resultCheck.mjs alike.) */
+export function madeAtMs(item) {
+  const first = (item?.sections?.get('History') ?? []).map(one => ANY_STAMP.exec(String(one))?.[1]).find(Boolean)
+  return sinceMs(first ?? valueOf(item, 'Since'))
 }
