@@ -1052,7 +1052,7 @@ function Get-Said($Json, [string]$Name) {
   return $Json.PSObject.Properties[$Name].Value
 }
 
-# One check: what a run that was stopped left to read (its open files, how long no file had ended), in a file for landing.mjs. The gate
+# One check: what a run that was stopped left to read (its open files, how long nothing had ended), in a file for landing.mjs. The gate
 # worktree's own tools/test.mjs wrote those lines, so it reads them; when it cannot, no file is named.
 function Save-Stopped([string]$Events) {
   $file = Join-Path $script:work 'stopped.json'

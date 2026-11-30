@@ -8645,7 +8645,7 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   and both bounds count every minute, as before. Each stretch left out is said at once, with its length and start (a look that hung
   over 2 minutes counts as a sleep too, so it must not go unseen), and at each command's end the gate log gets them all, with the
   go-live's total so far. The 30 s grace of a command that never queues counts time awake too. The hand-off holder's cap (the
-  limits of the main run, the reruns and the mod check, and 30 minutes) still counts time asleep (`holdPlace`), so a long sleep ends it. Once a sleep was left out, `Restore-HandOffPlace`
+  limits of the main run, the reruns, the daily run and the mod check, and 30 minutes) still counts time asleep (`holdPlace`), so a long sleep ends it. Once a sleep was left out, `Restore-HandOffPlace`
   starts an ended holder again at the gate's place: asked at every look, at each command's end and before each rerun alone, at
   most once for each stretch left out. It can go once holdPlace itself leaves sleep out (after Away part 3). A busy PC whose
   looks come just under the threshold is no sleep, so a hung gate is still stopped. A test follows the script's own copy lines and
@@ -9752,31 +9752,41 @@ go-live, which left slow files out, and a separate full run (the "big suite") on
 of about 663 files. The full run then ran nearly all of them again, and it never had a green result on record. A go-live lands
 exactly the commit it tested, so one full check gives main its verdict at once.
 
-- **Every go-live runs every test file** (land.ps1's gate is `npm test -- --gate`; tools/test.mjs, src/goliveFiles.mjs). The long files
-  start first (`LONG_FIRST`, the order S9 measured: node --test starts files in the order given, so a long one does not end the run
-  alone). Its first lines say how many files run: "go-live check: 664 of 665 test files".
+- **Every go-live runs every test file** (land.ps1's gate is `npm test -- --gate`; tools/test.mjs, src/goliveFiles.mjs). Its first lines
+  say how many files run: "go-live check: 664 of 665 test files". node --test sorts the files by name, whatever order they are given
+  in (Node 24.19; the core review found that a list of the long ones first did nothing, and it went). An order needs `run({ files })`.
 - **The one exception is test/landScriptFull.test.mjs** (`LAND_TEST`), which only tests the go-live code. It runs when the branch
   changed that file or one of `LAND_GLOBS`, read as `git diff --name-only --no-renames refs/heads/main...HEAD` (or origin/main; a
   renamed file names its old path too). When git cannot tell, it runs. A test checks that the globs cover every repository file it
-  imports and every module tools/test.mjs loads. It also runs as the daily run, when land.ps1 asks for it with GOLIVE_DAILY=1, which no
-  test sees. A line says why it runs or that it is left out. A change of the go-live code is named as the reason also on a daily run.
-- **The daily run** (src/goliveDaily.mjs; land.ps1 asks tools/landing.mjs `daily-due`, `daily-main` and `daily-rerun`). It is due until
-  a go-live of that local day (the day it started on) has its verdict, green or red, also when that go-live was refused. Without a
-  verdict the next go-live makes it, at most 3 times in a day (`DAILY_TRIES`).
-  - The landings line has `daily`: `{ day, file, own, result, why, cases, open }`, null in a go-live that did not make it. `result` is
-    `green` (it passed, also when other files failed), `red` (it failed again alone; `cases` are its failed cases with their full
-    names) or `none` (it or the main run was stopped, `open` naming the files still open; there was no summary; or another file
-    ended the reruns before its own).
-  - `own` is true when the change touches the file or `LAND_GLOBS`: then it counts like any other file. When it is false, a red or
-    stopped rerun refuses nothing: that rerun comes last, and the gate counts as passed when nothing else failed.
-  - The board files one step for a red with `own` false, and one for a day with 3 tries and no verdict, with the open files
-    (src/goliveDailySteps.mjs, every 10 minutes on the board that runs the loops, from the landings lines of the last week; its record
-    is data/golive-daily-filed.json). None is filed while an open step of the daily check names the file. That result is then done
-    (`covered`): it files none when that step closes; a later one does.
-  - Tests: test/goliveDaily.test.mjs (also the real commands) and test/landScriptFull.test.mjs (the real script).
+  imports and every module tools/test.mjs loads. A line says why it runs or that it is left out.
+- **The daily run** (src/goliveDaily.mjs, land.ps1 `Invoke-DailyRun`): once a day landScriptFull runs all the same, by itself. At first it
+  ran in the main run. The core review (2026-11-30) showed that a slow or hanging one there refuses good changes, up to 3 a day, and can
+  stop the go-live line (that morning it took 1236 s, more than the main run's whole limit).
+  - It runs once the main run and the reruns passed, before the mod check, through the queue at the gate's place, with 10 minutes of its
+    own (`dailyMinutes`), in the hand-off place's cap too. It never refuses: only a landing lock lost while it runs still ends the go-live.
+  - Its output goes to `<gate log>.daily`, and the gate log only says where and what it found. So a file that fails in it is never read
+    as a failure of the change (a refusal's words, the step's `failing`), and no reader takes its name for a gate's log.
+  - It is due until a go-live of that local day (the day it ran) has its verdict, green or red. A refused go-live's counts too. Without
+    one the next go-live makes it, at most 3 times in a day (`DAILY_TRIES`). A go-live refused before it makes none, and that is no try.
+  - A change of the file or of `LAND_GLOBS` has it in its main run, where it counts like any other (`own`). Once that gate passed, only
+    that is noted: green. An `own` result of a go-live that did not land says nothing of main: it is no verdict and no try.
+  - The landings line has `daily`: `{ day, file, own, result, why, cases, open, log }`, else null. `result` is `green`, `red` (its own
+    summary counts failed tests; `cases` are those its reporter names, with their full names) or `none` (it stalled, ran out of time or
+    counted no failed test; `open` names the files still open). `log` is its output's file, null for `own`.
+  - The board files one step for a red one that is not `own`, with its cases, and one for a day with 3 tries and no verdict
+    (src/goliveDailySteps.mjs, from the landings lines of the last week; its record is data/golive-daily-filed.json). It looks every 10
+    minutes, one pass at a time, and only on the person's board (`startDailySteps` with server.mjs `lineRuns`): never on a trial copy, a
+    demo or a show-only board.
+  - A red files none only while an open red step names the file and every one of its failed cases, and that step is not in review (its
+    fix may be live, so this red shows that it did not hold). A step that gave no verdict never stands for a red (`covers` in
+    src/redStep.mjs). A day without a verdict files none while any step of the daily check is open. What such a step stands for is done
+    (`covered`) and files none once the step closes; a later result does.
+  - Tests: test/goliveDaily.test.mjs (also the real commands, the real work API with a store of its own, and the board's start of the
+    pass) and test/landScriptFull.test.mjs (the real script: red, stalled, late, own, after a refusal, before a failing mod check).
 - **Limits** (land.ps1, minutes awake, from a run's own slot): 20 for the main run (`gateMinutes`), 20 for all reruns together
-  (`rerunMinutes`; `Invoke-RerunAlone` gives each what the ones before it left, and one with nothing left does not start) and 20 for the
-  mod check (`modMinutes`). The wait for a slot keeps its 120. Nothing is tried again by itself.
+  (`rerunMinutes`; `Invoke-RerunAlone` gives each what the ones before it left, and one with nothing left does not start), 10 for
+  the daily run (`dailyMinutes`) and 20 for the mod check (`modMinutes`). The wait for a slot keeps its 120. Each number stands once, at
+  the top of land.ps1, and a test runs those lines. Nothing is tried again by itself.
 - **The mod check goes through the test queue** (`mod-check`). It held no slot before, so another run could go beside it. Now it runs
   as the reruns do: first-class, at the gate's place (`gateCameAt`), through the gate worktree's own queue tool. The hand-off place
   stands until it has ended, and starts again in the gate worktree after a sleep (`$HoldDir`). Its place in the queue, folder and exit code
@@ -9791,7 +9801,8 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   them right after the main run, before any rerun (`tools/landing.mjs check-of`, src/landing.mjs `checkOf`), says a warning when it
   was slow, and puts them in the landing line's new field, `check`: `{ starts: { of, failed, medianMs, highestMs }, level, mainMin,
   slow }`. Each is null where its line is missing (a run that was stopped). None of it ever refuses a go-live, also when it cannot
-  be read. Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
+  be read. So no test needs a real start to work: the rules have made-up starts, and the real ones are checked for their form only.
+  Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
 - **Which cases failed** (tools/openFilesReporter.mjs, src/testEvents.mjs `readRun`). The reporter, whose lines already named the open
   files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
   failures leaves out. A file that failed outside any case (it could not be loaded, or its process ended early) gets one with no case.
@@ -9799,31 +9810,37 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
   the log, whose readers would take it for part of a failure. The daily run's step uses it, and the comparison with main is to.
   Tests: test/testEvents.test.mjs (real runs).
-- **A run that is stopped** (src/runStop.mjs `stopKind`; land.ps1 asks it with tools/landing.mjs `stop-kind`). It hung (no output for 15 minutes) or its time
-  was up. Either says "could not check: the PC was slow or a test hung" with the files still open (`could-not-check`), never "the
-  change failed". It is `own-gate` only when the change touches every file still open and the run hung: a stall, in the main run or in
-  a rerun, or the main run's limit after at least 5 minutes in which no file ended (`OWN_QUIET_MS`). A hang in the main run mostly
-  shows only at the limit: the other files take about 6 of its 20 minutes, so 15 minutes without output come after it. Without the 5
-  minutes a slow PC that still works on the change's own files would count as the change's fault. The limit of the reruns is never
+- **A run that is stopped** (src/runStop.mjs `stopKind`; land.ps1 asks it with tools/landing.mjs `stop-kind`). It hung (no output for
+  15 minutes) or its time was up. Either says "could not check: the PC was slow or a test hung" with the files still open
+  (`could-not-check`), never "the change failed". It is `own-gate` only when the change touches every file still open and the run hung:
+  a stall, in the main run or in a rerun, or the main run's limit after at least 5 minutes in which no test and no test file ended
+  (`OWN_QUIET_MS`). A hang in the main run mostly shows only at the limit: the other files take about 6 of its 20 minutes, so 15
+  minutes without output come after it. Each test that ends counts, not only whole files: in the go-live of b1595 (2026-11-30, replayed
+  with this limit) landScriptFull was the only file open and still finished its cases, and it came close to `own-gate`. node --test tells
+  of each end at once, also while it holds back the file's output (a test reads that from a real run). The limit of the reruns is never
   `own-gate`: they share it. When the change, the open files or the quiet time cannot be read, it is `could-not-check`.
-  A rerun that is stopped ends the reruns at once, but for the daily run's own (a rerun that failed its own tests before it has
-  already ended them as `own-gate`). A mod check that is stopped is always `could-not-check`. A wait for a slot that ran out is
+  A rerun that is stopped ends the reruns at once (one that failed its own tests before it has already ended them as `own-gate`). A mod check that is stopped is always `could-not-check`. A wait for a slot that ran out is
   still `pc-fault`. The landings line of such a refusal has `kind` and `stop`: `{ run: 'main' | 'rerun' | 'mod', by: 'stall' |
   'limit', file, open, quietMin }`. `file` is the file that ran alone (null but for a rerun), `open` the files still open (a rerun's own
-  when they cannot be read) and `quietMin` how many whole minutes no file had ended (null when unknown); else `stop` is null.
+  when they cannot be read) and `quietMin` how many whole minutes no test or file had ended (null when unknown); else `stop` is null.
   All of it is time awake. tools/test.mjs writes its reporter's lines where `GOLIVE_EVENTS` says and leaves them there (no test sees
-  the variable), and at each look of the stall watchdog (30 s) how long no file has ended, to `<that file>.quiet`. That is at most a
+  the variable), and at each look of the stall watchdog (30 s) how long no test or file has ended, to `<that file>.quiet`. That is at most a
   look or two too short, never too long. After the stop the gate worktree's own `node tools/test.mjs --stopped=<file>` gives both as
   JSON: `{ open: [{ file, tests }], quietMs }`. When it cannot, no file is named. Tests: test/runStop.test.mjs, test/landingKind.test.mjs
   (every refusal of land.ps1) and test/landScriptFull.test.mjs (the real script).
+- **Tests of a run inside a run** (test/landWorld.mjs `cleanEnv`). In a go-live and in each rerun the queue gives every test
+  HEAVY_RUN_HELD=1, and a queue tool that a test starts then takes no slot and writes no "runs now" line. The test of the mod check's
+  slot passed by itself and would have failed in every go-live (the core review found it before the go). So every made-up landing, and
+  each run of the queue beside one, gets an environment without the HEAVY_RUN_* and GOLIVE_* variables but its own lock.
+  test/landScriptFull.test.mjs sets those variables itself, so it runs the same by itself as in a go-live.
 - **What is gone:** the light check's choice (src/lightCheck.mjs, test/slow-files.json), probation, and the full run with its runner,
   schedule, board pass, reruns and kept turn (src/bigSuite.mjs, src/bigSuitePass.mjs, tools/big-suite.mjs, config
   `bigSuite`). land.ps1 no longer asks for its status. A stall's second line ("failed before the stall: ...", B1575) went too, because
   only the full run read it.
 - **What stays:** the guard tests first (F89), other chats' `yield:` runs and the game's slow tier, the list of file times with the
   slow new or changed files (P4), and the code that files one fix step per red test file (src/redStep.mjs `fileRedSteps`). It files a
-  step once (its record is the caller's file) and none for a file that an open step of its kind names, also not once that one is closed. A refused or cut-off filing is
-  tried again after an hour. It can be called by itself.
+  step once (its record is the caller's file) and none for a file that an open step of its kind names, also not once that one is
+  closed; a caller may say what such a step must hold (`covers`). A refused or cut-off filing is tried again after an hour. It can be called by itself.
 - **Old copies and old files.** Other worktrees keep their own light check until they merge main, and it reads the full run's old
   state beside the PC's test lock (`<lock>.board-big-suite.*`). So those files stay until all have merged. This code reads none of them
   (a test puts an old one beside its lock), and no code of this copy starts a full run or names those files (a test reads all of it).
@@ -9905,7 +9922,7 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
     drops. Chat 1's review (the net): it also leaves once the landing lock no longer names land.ps1's pid (gone, or another landing's:
     a PowerShell that died without its tree and whose pid came back would keep a fresh first-class ticket for good; a lock half
     written by a beat is no reason), and at its cap (`--lock`, `--max-ms`; since
-    2026-11-30 the three limits of the gate and 30 minutes, twice the gate clock before). The game's copy of the queue tool has no
+    2026-11-30 the four limits of the gate and 30 minutes, twice the gate clock before). The game's copy of the queue tool has no
     holder (no land.ps1 runs it).
 
 ## F46: a build of the state walks the store once (2026-11-23, chat 4)

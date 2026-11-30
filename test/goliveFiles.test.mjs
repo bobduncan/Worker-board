@@ -83,7 +83,7 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     mkdirSync(join(root, 'test'))
     writeFileSync(join(root, 'package.json'), '{ "type": "module" }\n')
     writeFileSync(join(root, 'tools', 'land.ps1'), '# the go-live script\n')
-    const one = (name, more = '') => writeFileSync(join(root, 'test', `${name}.test.mjs`), `import { appendFileSync } from 'node:fs'\nimport test from 'node:test'\ntest('${name}', () => { appendFileSync('seen.txt', \`${name} \${process.env.GOLIVE_DAILY ?? 'none'}\\n\`)${more} })\n`)
+    const one = (name, more = '') => writeFileSync(join(root, 'test', `${name}.test.mjs`), `import { appendFileSync } from 'node:fs'\nimport test from 'node:test'\ntest('${name}', () => { appendFileSync('seen.txt', '${name}\\n')${more} })\n`)
     for (const name of ['first', 'startBoard', 'landScriptFull']) one(name)
     mkdirSync(join(root, '.no-hooks'))
     const git = (...args) => {
@@ -114,7 +114,7 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     commit('notes.md', 'a change elsewhere\n', 'elsewhere')
     const elsewhere = gate()
     assert.match(elsewhere.text, /^go-live check: 2 of 3 test files\ngo-live check: leaves out test\/landScriptFull\.test\.mjs \(it only tests the go-live code, which did not change\)\n/)
-    assert.deepEqual(elsewhere.seen, ['first none', 'startBoard none'])
+    assert.deepEqual(elsewhere.seen, ['first', 'startBoard'])
     // What land.ps1, the old one too, reads of it: the priority line, the summary, the files by time (P4), and the slow new files' line.
     assert.match(elsewhere.text, /^test run: priority [a-z ]+$/m)
     assert.match(elsewhere.text, /^ℹ fail 0$/m)
@@ -135,7 +135,7 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     commit('tools/land.ps1', '# the go-live script, changed\n', 'the go-live code')
     const code = gate()
     assert.match(code.text, /^go-live check: runs test\/landScriptFull\.test\.mjs \(tools\/land\.ps1 changed\)$/m)
-    assert.equal(code.seen.includes('landScriptFull none'), true)
+    assert.equal(code.seen.includes('landScriptFull'), true)
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
