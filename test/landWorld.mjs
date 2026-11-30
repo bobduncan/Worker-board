@@ -48,6 +48,21 @@ export const sleep = ms => new Promise(done => setTimeout(done, ms))
 export const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).trim()
 export const lines = text => text.replace(/\r/g, '').split('\n').filter(line => line !== '')
 
+/**
+ * B1595: asks `ask` until it answers (not null), `alive()` turns false or `ms` ran out; gives that first answer, or null.
+ * The answer is kept: asking once more after it (the old wait) failed a case on a busy PC when the second ask missed, though
+ * the board had answered (chat 1's reading of the 2026-11-30 go-live, three cases "did not start" well inside the wait).
+ */
+export async function firstAnswer(ask, { alive = () => true, ms, pauseMs = 100 }) {
+  const until = Date.now() + ms
+  for (;;) {
+    const answer = await ask()
+    if (answer !== null) return answer
+    if (!alive() || Date.now() >= until) return null
+    await sleep(pauseMs)
+  }
+}
+
 /** What a made-up board answers: `{ commit, since }`, null when it does not answer. */
 // B1595: 10 s per answer, not 3: with several landings at once a board that runs answered late, and a state read as
 // "down" made a case fail. A board that is down refuses at once; no made-up board hangs.
@@ -122,10 +137,9 @@ export async function makeWorld(t, { live = false } = {}) {
     world.started.push(child)
     // B1595: up to 2 minutes (it was 100 tries, about 10 s when it answers nothing at once): with several landings at once
     // on a busy PC a made-up board took longer to listen, and the case failed before its landing began.
-    const until = Date.now() + 120_000
-    while (Date.now() < until && child.exitCode === null && (await boardState(port)) === null) await sleep(100)
+    const state = await firstAnswer(() => boardState(port), { alive: () => child.exitCode === null, ms: 120_000 })
     const ended = child.exitCode === null ? '' : `; it ended with ${child.exitCode}: ${errors.trim().slice(-400)}`
-    assert.notEqual(await boardState(port), null, `the made-up board on ${port} did not start${ended}`)
+    assert.notEqual(state, null, `the made-up board on ${port} did not start${ended}`)
     child.stderr.unref?.()
     return child
   }
