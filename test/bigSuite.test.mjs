@@ -16,7 +16,7 @@ import {
 import { BIG_SUITE_LOOK_MS, BIG_SUITE_STALE_MS, LATE_LOOK_MS, NOT_RUN_STEP_AFTER, RETRY_MS, bigSuitePass, owedOf } from '../src/bigSuitePass.mjs'
 import { BIG_RUN_MAX_MS, RERUNS_MAX, RERUN_LABEL, RUNNER_CODE, RUNS_NOW, STOPPED, bigSuiteSteps, gaveWayOf, passedFiles, playOnce, repoTestPath, runLimited, runner, runsNowOf, slotRun, stalledFiles, stillWaits, testedCommit, verdictOf, waitsInRoom } from '../tools/big-suite.mjs'
 import * as tool from '../tools/one-at-a-time.mjs'
-import { stopTree } from '../tools/test.mjs'
+import { runTests, stopTree } from '../tools/test.mjs'
 
 const HOUR = 60 * 60 * 1000
 const local = (day, hours, minutes = 0) => new Date(2026, 10, day, hours, minutes).getTime()
@@ -1144,12 +1144,15 @@ test('F95, the real case: a run that a sleep stalled or cut off counts for nothi
     const full = { 'a stall': { code: 1, output: stalled }, 'a cut-off': { code: 1, output: TESTED }, 'a red with no file named': { code: 1, output: `${TESTED}ℹ tests 9\nℹ fail 1\n` } }
     for (const [what, ended] of Object.entries(full)) {
       const { run, calls, after } = await play(() => ({ ...ended, slept: SLEPT }))
-      assert.equal(run.outcome, 'slept', what)
+      assert.equal(run.outcome, 'slept', `${what}: ${run.why}`)
       assert.match(run.why, /^the PC slept 244 min during it: /)
       assert.deepEqual(calls, ['prepare c1abcdef0000', '', 'cleanUp'], `${what}: no rerun alone, it counts for nothing whatever they say`)
       assert.deepEqual({ ...after, lastTry: null }, { ...before, lastTry: null }, `${what}: nothing but the last try changed`)
       assert.equal(after.lastTry.outcome, 'slept')
-      assert.equal(dueNow({ results: after, mainHead: 'c1abcdef0000', now: Date.now() }), dueNow({ results: before, mainHead: 'c1abcdef0000', now: Date.now() }), 'still due')
+      const endedAt = Date.parse(after.lastTry.at) + after.lastTry.seconds * 1000
+      assert.equal(dueNow({ results: after, mainHead: 'c1abcdef0000', now: endedAt + HOUR - 1 }), null, 'not at once (chat 1\'s review: such runs would follow each other)')
+      assert.equal(dueNow({ results: { ...after, lastStart: undefined }, mainHead: 'c1abcdef0000', now: endedAt + HOUR - 1 }), null, 'nor as the first run')
+      assert.notEqual(dueNow({ results: after, mainHead: 'c1abcdef0000', now: endedAt + HOUR }), null, 'still due, an hour after it ended')
       assert.ok(statusLines(after).some(line => /^big suite: its run of main at c1abcde counts for nothing \(the PC slept 244 min/.test(line)), 'a gate hears why')
       assert.equal(owedOf(after, {}).length, 0, 'no fix step')
     }
@@ -1258,15 +1261,24 @@ test('F95: the same commit runs again only for a file with one green that needs 
 test('F95, chat 1: a red run gives a green to each probation file its own results show as passed or flaky; the failed ones start anew; one that never started, was still open or was not checked keeps its count', () => {
   const held = greens => ({ since: iso(local(25, 9)), commit: 'r0', greens })
   const before = { probation: { pass0: held(0), pass1: held(1), flaky0: held(0), never1: held(1), open1: held(1), late1: held(1), bad1: held(1), lied1: held(1) } }
-  const run = { commit: 'r1', outcome: 'failed', at: iso(local(26, 9)), failed: ['bad1', 'open1', 'late1', 'openNew', 'lied1'], flaky: ['flaky0'], stalled: ['open1', 'openNew'], unchecked: ['open1', 'late1', 'openNew'], passed: ['pass0', 'pass1', 'lied1'] }
+  const run = { commit: 'r1', outcome: 'failed', at: iso(local(26, 9)), failed: ['bad1', 'late1', 'lateNew', 'lied1'], flaky: ['flaky0'], unchecked: ['late1', 'lateNew'], passed: ['pass0', 'pass1', 'lied1'] }
   const greens = results => Object.fromEntries(Object.entries(results.probation).map(([file, one]) => [file, one.greens]))
   const after = recordRun(before, run)
-  assert.deepEqual(greens(after), { pass0: 1, flaky0: 1, never1: 1, open1: 1, late1: 1, bad1: 0, lied1: 0, openNew: 0 })
-  assert.equal(after.probation.open1.commit, 'r0', 'its entry stays as it was')
+  assert.deepEqual(greens(after), { pass0: 1, flaky0: 1, never1: 1, open1: 1, late1: 1, bad1: 0, lied1: 0, lateNew: 0 })
+  assert.equal(after.probation.late1.commit, 'r0', 'its entry stays as it was')
+  // Chat 1's review: after a stall no file gets a green, flaky or not, also when the stall names no open file.
+  for (const stalled of [['open1', 'openNew'], []]) {
+    const hung = recordRun(before, { ...run, failed: [...run.failed, ...stalled], stalled, unchecked: [...run.unchecked, ...stalled] })
+    assert.deepEqual(greens(hung), { pass0: 0, pass1: 1, flaky0: 0, never1: 1, open1: 1, late1: 1, bad1: 0, lied1: 0, lateNew: 0, ...(stalled.length > 0 ? { openNew: 0 } : {}) })
+  }
+  // A file the tested commit no longer has leaves probation, after a red run and a green one; never by a run that says nothing.
+  assert.equal('never1' in recordRun(before, { ...run, gone: ['never1'] }).probation, false)
+  assert.deepEqual(greens(recordRun(before, { ...run, outcome: 'passed', failed: [], gone: ['never1', 'pass0'] })), { flaky0: 1 })
+  for (const outcome of ['slept', 'could not run']) assert.equal('never1' in recordRun(before, { ...run, outcome, gone: ['never1'] }).probation, true, outcome)
   assert.equal(after.probation.bad1.commit, 'r1')
   assert.equal(after.last.passed, undefined, 'never in the record: hundreds of names')
   // A red run that names no file cannot say which one failed: no count moves.
-  assert.deepEqual(greens(recordRun(before, { ...run, failed: [], stalled: [], unchecked: [], flaky: [] })), greens(before))
+  assert.deepEqual(greens(recordRun(before, { ...run, failed: [], unchecked: [], flaky: [] })), greens(before))
 })
 
 test('F95: a run\'s own last lines show which files passed: those with a time, less the ones its reporter saw fail; without both, none', async () => {
@@ -1286,12 +1298,31 @@ test('F95: a run\'s own last lines show which files passed: those with a time, l
     const { probation, last } = readJson(files.results)
     assert.deepEqual([probation['test/good.test.mjs'].greens, probation[many.at(-1)].greens, probation['test/absent.test.mjs'].greens, probation[many[0]].greens], [1, 1, 1, 0])
     assert.equal(JSON.stringify(last).includes('test/good.test.mjs'), false)
-    // A stall: its open file keeps its count, also when nothing runs again alone; one that passed before it gets its green.
+    // A stall: its open file keeps its count, also when nothing runs again alone, and no file gets a green.
     ours(files)
     writeFileSync(files.results, JSON.stringify({ probation: { 'test/open.test.mjs': { greens: 1 }, 'test/good.test.mjs': { greens: 0 } } }))
     await playOnce({ files, steps: fakeSteps([], { run: async () => ({ code: 1, output: `${TESTED}stalled: no test output for 15 minutes; files still open: test/open.test.mjs (at its top level)\n\ntest files by time (seconds), 1 files:\n    1.0  test/good.test.mjs\ntest files that failed: none\n` }) }) })
     const stalled = readJson(files.results)
-    assert.deepEqual([stalled.last.outcome, stalled.probation['test/open.test.mjs'].greens, stalled.probation['test/good.test.mjs'].greens], ['failed', 1, 1])
+    assert.deepEqual([stalled.last.outcome, stalled.probation['test/open.test.mjs'].greens, stalled.probation['test/good.test.mjs'].greens], ['failed', 1, 0])
+    // The files the tested commit no longer has: asked of the run's folder, before it goes, and only by a run that ended.
+    const asked = []
+    const played = async (answer) => {
+      ours(files)
+      writeFileSync(files.results, JSON.stringify({ probation: { 'test/old.test.mjs': { greens: 1 }, 'test/good.test.mjs': { greens: 0 } } }))
+      const order = []
+      await playOnce({ files, steps: fakeSteps(order, { run: async () => answer, missing: (folder, names) => { asked.push(names); order.push('missing'); return ['test/old.test.mjs'] } }) })
+      return { order, held: Object.keys(readJson(files.results).probation) }
+    }
+    const green = await played({ code: 0, output: GREEN })
+    assert.deepEqual([asked, green.order.slice(-2), green.held], [[['test/old.test.mjs', 'test/good.test.mjs']], ['missing', 'cleanUp'], ['test/good.test.mjs']])
+    assert.deepEqual((await played({ code: 1, output: '' })).held, ['test/old.test.mjs', 'test/good.test.mjs'], 'a run that could not run asks nothing')
+    assert.equal(asked.length, 1)
+    const tested = join(dir, 'tested')
+    const { missing } = bigSuiteSteps(dir)
+    assert.deepEqual(missing(tested, ['test/x.test.mjs']), [], 'no folder to tell by')
+    mkdirSync(join(tested, 'test'), { recursive: true })
+    writeFileSync(join(tested, 'test', 'x.test.mjs'), '')
+    assert.deepEqual(missing(tested, ['test/x.test.mjs', 'test/y.test.mjs']), ['test/y.test.mjs'])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1371,14 +1402,20 @@ test('F95, replayed on the old code (edfaac6e): at the first look after a sleep 
     // A ticket that does not beat by then is no run (its process id was used again).
     beats(asleep)
     assert.equal(await look(woke + 2 * BIG_SUITE_LOOK_MS), 1)
-    // A look on time is none after a sleep, and neither is the board's first; two late ones in a row start on the second.
+    // A look on time is none after a sleep; of two a little late in a row (a slow board) the second starts one.
     assert.equal(await look(woke, { at: woke - BIG_SUITE_LOOK_MS - LATE_LOOK_MS }), 1)
-    assert.equal(await look(woke, {}), 1)
     const late = { at: woke - BIG_SUITE_LOOK_MS - LATE_LOOK_MS - 1 }
     assert.equal(await look(woke, late), 0)
-    assert.equal(await look(woke + 2 * BIG_SUITE_LOOK_MS, late), 1)
+    assert.equal(await look(woke + BIG_SUITE_LOOK_MS + LATE_LOOK_MS + 1, late), 1)
+    // Chat 1's review: a look later than a stale beat's age always starts nothing.
+    assert.equal(await look(woke, { at: asleep - 60000 }), 0, 'a board that started before the sleep and has not looked yet')
+    assert.equal(await look(woke, { at: asleep - 60000, woke: true }), 0, 'the look before the sleep was a little late')
+    const twice = { at: asleep - 60000 }
+    assert.deepEqual([await look(woke, twice), await look(woke + 5 * HOUR, twice)], [0, 0], 'two sleeps with no look on time between')
+    assert.equal(await look(woke, { at: woke - BIG_SUITE_LOOK_MS - tool.BEAT_STALE_MS, woke: true }), 1, 'a beat that old is not stale yet')
+    assert.equal(await look(woke, { at: woke - BIG_SUITE_LOOK_MS - tool.BEAT_STALE_MS - 1, woke: true }), 0)
     const server = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8')
-    assert.match(server, /const bigSuiteLooks = \{\}\r?\n[\s\S]{0,200}const lookAtBigSuite = /, 'kept between the board\'s passes')
+    assert.match(server, /const bigSuiteLooks = \{ at: Date\.now\(\) \}\r?\n[\s\S]{0,200}const lookAtBigSuite = /, 'kept between the board\'s passes, from the board\'s start')
     assert.match(server, /await bigSuitePass\(\{[\s\S]{0,250}looks: bigSuiteLooks,/)
   } finally {
     sleeper.kill()
@@ -1425,8 +1462,11 @@ test('F95: a big run and a rerun alone hold their slot at most 60 minutes awake:
     const step = tool.sleepGapOf(50) - 1
     assert.equal(await play('setTimeout(() => {}, 60000)', { lookMs: 50, now: () => { busy += 1; return busy * step } }), STOPPED)
     assert.ok(busy >= 30 && busy <= 35, `stopped at read ${busy}`)
-    assert.deepEqual(said, ['big suite: stopped after 60 minutes awake, its limit'])
-    assert.deepEqual(verdictOf(`${said[0]}\n`, STOPPED), { outcome: 'could not run', failed: [], why: 'stopped after 60 minutes awake, its limit' })
+    assert.deepEqual(said, ['big suite: stopped after 60 minutes awake, its limit', 'big suite: still open at its limit: none named'])
+    assert.deepEqual(verdictOf(`${said.join('\n')}\n`, STOPPED), { outcome: 'could not run', failed: [], why: 'stopped after 60 minutes awake, its limit; files still open: none named', limit: true })
+    const many = verdictOf(`${said[0]}\nbig suite: still open at its limit: ${'test/a.test.mjs (a case), '.repeat(40)}\n`, STOPPED).why
+    assert.ok(many.length < 500 && many.endsWith('...'), 'the record has the first of them, the log all')
+    assert.equal(verdictOf('', STOPPED).limit, undefined)
     assert.match(verdictOf('', STOPPED).why, /hold cap/)
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
@@ -1464,7 +1504,7 @@ test('F95, the real case: steps.run\'s rerun alone and the slot mode stop at the
     const ran = await bigSuiteSteps(dir, { ...plain, HEAVY_RUN_SLOTS: '2', BIG_SUITE_MAX_MS: '5000' }).run(folder, RERUN_LABEL, { upgrade: () => false, only: ['test/x.test.mjs'] })
     assert.equal(ran.code, STOPPED, ran.output)
     assert.match(ran.output, /^limits: none none$/m, 'the tests see neither limit')
-    assert.deepEqual(verdictOf(ran.output, ran.code, folder), { outcome: 'could not run', failed: [], why: 'stopped after 5 seconds awake, its limit' })
+    assert.deepEqual(verdictOf(ran.output, ran.code, folder), { outcome: 'could not run', failed: [], why: 'stopped after 5 seconds awake, its limit; files still open: none named', limit: true })
     assert.equal(existsSync(tool.slotPath(lock, 2)), false, 'its slot is free')
     const still = JSON.parse(readFileSync(lock, 'utf8'))
     assert.deepEqual([still.label, still.pid, still.since], ['other', other.pid, holds.since], 'the other run keeps its slot')
@@ -1480,7 +1520,7 @@ test('F95, the real case: steps.run\'s rerun alone and the slot mode stop at the
     git('worktree', 'add', '-q', '--detach', work)
     const said = []
     assert.equal(await slotRun(repo, work, [process.execPath, '-e', 'setTimeout(() => {}, 100000)'], line => said.push(line), '', { maxMs: 1000, env: plain }), STOPPED)
-    assert.match(said.join('\n'), /^big suite: tests main at [0-9a-f]{40}\nbig suite: stopped after 1 seconds awake, its limit$/)
+    assert.match(said.join('\n'), /^big suite: tests main at [0-9a-f]{40}\nbig suite: stopped after 1 seconds awake, its limit\nbig suite: still open at its limit: none named$/)
     // The slot mode takes the command line's limit too (the queue's own, by which a waiting run judges other holders, is never set: above).
     const source = readFileSync(new URL('../tools/big-suite.mjs', import.meta.url), 'utf8')
     assert.match(source, /slotRun\(argv\[1\], process\.cwd\(\), [^\n]+, undefined, mark, limits\)/)
@@ -1490,6 +1530,97 @@ test('F95, the real case: steps.run\'s rerun alone and the slot mode stop at the
     assert.ok(statusLines(results).some(line => /could not run main at a \(stopped after 60 minutes awake, its limit\)/.test(line)))
   } finally {
     if (other !== null) stopTree(other)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+// Chat 1's review of 4021a47c: four runs stopped at their limit after a gap of 160 s were `slept` each time: due again at once, with no
+// step. Mutants: the limit not looked at for the full run, for a rerun alone, the sum of the sleeps back in the catch.
+test('F95: a run stopped at its own limit "could not run", also when it slept, and so does one whose rerun alone hit it: its start moves, and three in a row get the step', async () => {
+  const { dir, files } = world()
+  const LIMIT = 'big suite: stopped after 60 minutes awake, its limit\nbig suite: still open at its limit: test/a.test.mjs (at its top level)\n'
+  const GAP = 160 * 1000
+  const play = (answer) => {
+    ours(files)
+    return playOnce({ files, steps: fakeSteps([], { run: async (folder, label, { only = [] } = {}) => answer(only) }) })
+  }
+  try {
+    writeFileSync(files.results, JSON.stringify({ lastStart: iso(Date.now() - 5 * HOUR), last: { commit: 'c0', outcome: 'passed' } }))
+    for (const count of [1, 2, 3]) {
+      const run = await play(() => ({ code: STOPPED, output: `${TESTED}${LIMIT}`, slept: GAP }))
+      assert.deepEqual([run.outcome, run.why], ['could not run', 'stopped after 60 minutes awake, its limit; files still open: test/a.test.mjs (at its top level)'])
+      const results = readJson(files.results)
+      assert.deepEqual([results.notRunInRow, results.lastStart], [count, run.at])
+      assert.equal(dueNow({ results, mainHead: 'c9', now: Date.parse(run.at) + HOUR / 2 }), null, 'the hour after its start holds')
+    }
+    assert.deepEqual(owedOf(readJson(files.results), {}).map(one => one.kind), ['not run'])
+    // A full run that slept and ended red: a rerun alone that hits its limit, awake or not, is no sleep either; nor one that cannot start.
+    for (const [alone, why] of [[{ code: STOPPED, output: LIMIT, slept: 0 }, /its limit/], [{ code: STOPPED, output: LIMIT, slept: GAP }, /its limit/], [{ code: 127, output: '', slept: 0 }, /could not run/]]) {
+      rmSync(files.results, { force: true })
+      const run = await play(only => (only.length === 0 ? { code: 1, output: red('test/a.test.mjs'), slept: GAP } : alone))
+      assert.deepEqual([run.outcome, readJson(files.results).notRunInRow], ['could not run', 1])
+      assert.match(run.why, why)
+    }
+    // The queue's own cap, and a run that names no commit, are still `slept` after a sleep.
+    for (const answer of [{ code: STOPPED, output: TESTED, slept: GAP }, { code: 0, output: GREEN.replace(TESTED, ''), slept: GAP }]) assert.equal((await play(() => answer)).outcome, 'slept')
+    assert.equal((await play(() => ({ code: 0, output: GREEN.replace(TESTED, ''), slept: 0 }))).outcome, 'could not run')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('F95, the real case: at its limit a run names the files still open, before the stall watchdog would; no run a test starts gets the reporter\'s file, and it is gone afterwards', { timeout: 60_000 }, async () => {
+  const folder = mkdtempSync(join(os.tmpdir(), 'big-open-'))
+  try {
+    writeFileSync(join(folder, 'ends.test.mjs'), "import test from 'node:test'\ntest('ends', () => {})\n")
+    writeFileSync(join(folder, 'hangs.test.mjs'), "import { writeFileSync } from 'node:fs'\nwriteFileSync('seen.txt', process.env.TEST_EVENTS_FILE ?? 'none')\nsetInterval(() => {}, 1000)\nawait new Promise(() => {})\n")
+    const { NODE_TEST_CONTEXT: _context, HEAVY_RUN_HELD: _held, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, ...plain } = process.env
+    const own = fileURLToPath(new URL('../tools/', import.meta.url))
+    const ran = spawnSync(process.execPath, [join(own, 'big-suite.mjs'), '--alone', '--', process.execPath, join(own, 'test.mjs'), 'ends.test.mjs', 'hangs.test.mjs'], { cwd: folder, encoding: 'utf8', windowsHide: true, timeout: 50_000, env: { ...plain, BIG_SUITE_MAX_MS: '8000', TEMP: folder, TMP: folder, TMPDIR: folder, WORKER_BOARD_HOME: join(folder, 'no-boards') } })
+    assert.equal(ran.status, STOPPED, ran.stdout + ran.stderr)
+    assert.match(ran.stdout, /^big suite: stopped after 8 seconds awake, its limit\r?\nbig suite: still open at its limit: hangs\.test\.mjs \(at its top level\)\r?$/m)
+    assert.equal(readFileSync(join(folder, 'seen.txt'), 'utf8'), 'none')
+    assert.deepEqual(readdirSync(folder).filter(name => name.startsWith('big-suite-open-')), [])
+    assert.equal(verdictOf(ran.stdout, ran.status).why, 'stopped after 8 seconds awake, its limit; files still open: hangs.test.mjs (at its top level)')
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+// Chat 1's review: node --test sends the end of b-fails at once, but holds its failure back behind a-hangs; its time then looked like a pass.
+test('F95, the real case: a file that fails after one that hangs gets no green from the stalled run, and neither does one that passes; a run that ends says which failed', { timeout: 120_000 }, async () => {
+  const { dir, files } = world()
+  try {
+    const folder = join(dir, 'run')
+    mkdirSync(join(folder, 'test'), { recursive: true })
+    const hang = join(folder, 'test', 'a-hangs.test.mjs')
+    writeFileSync(hang, 'setInterval(() => {}, 1000)\nawait new Promise(() => {})\n')
+    writeFileSync(join(folder, 'test', 'b-fails.test.mjs'), "import assert from 'node:assert'\nimport test from 'node:test'\ntest('b', () => assert.equal(1, 2))\n")
+    writeFileSync(join(folder, 'test', 'c-passes.test.mjs'), "import test from 'node:test'\ntest('c', () => {})\n")
+    const { NODE_TEST_CONTEXT: _context, HEAVY_RUN_PRIORITY: _priority, ...env } = process.env
+    const play = async () => {
+      let text = ''
+      const out = { write: (chunk) => { text += String(chunk); return true } }
+      const start = (program, args, options) => spawn(program, args, { ...options, env })
+      const code = await runTests({ files: ['test/**/*.test.mjs'], cores: 8, start, setPriority: () => {}, timeoutMs: 60_000, stallMs: 10_000, watchMs: 250, out, err: out, cwd: folder, env: { ...env, WORKER_BOARD_HOME: join(dir, 'no-boards') } })
+      return { code, text }
+    }
+    const names = ['test/a-hangs.test.mjs', 'test/b-fails.test.mjs', 'test/c-passes.test.mjs']
+    const stalled = await play()
+    assert.match(stalled.text, /^stalled: .*files still open: test\/a-hangs\.test\.mjs/m)
+    for (const name of names.slice(1)) assert.match(stalled.text, new RegExp(`^ +\\d+\\.\\d {2}${name}$`, 'm'), `${name} ended`)
+    ours(files)
+    writeFileSync(files.results, JSON.stringify({ probation: Object.fromEntries(names.map(name => [name, { greens: 1 }])) }))
+    const run = await playOnce({ files, steps: fakeSteps([], { run: async () => ({ code: stalled.code, output: `${TESTED}${stalled.text}`, slept: 0 }) }) })
+    assert.equal(run.outcome, 'failed')
+    assert.deepEqual(Object.fromEntries(Object.entries(readJson(files.results).probation).map(([name, held]) => [name, held.greens])), Object.fromEntries(names.map(name => [name, 1])))
+    // Without the hang the run ends, and says which file failed.
+    rmSync(hang)
+    const ended = await play()
+    assert.equal(ended.code, 1)
+    assert.match(ended.text, /^test files that failed: test\/b-fails\.test\.mjs$/m)
+    assert.deepEqual(passedFiles(ended.text), ['test/c-passes.test.mjs'])
+  } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
 })

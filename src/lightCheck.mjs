@@ -5,6 +5,7 @@
 // F90 (2026-11-30, part of F95): a light-check tool with the same code as before counts as unchanged. B1593's three-line header
 // comment in tools/one-at-a-time.mjs made its gate run every slow file, and it passed the 60-minute clock.
 
+import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import * as nodeModule from 'node:module'
 import path from 'node:path'
@@ -50,7 +51,8 @@ export function guardsOf(spec, file) {
 
 /**
  * F90: the code of an .mjs file's text without its comments and the space around it, as Node's own parser prints it, so two texts
- * with the same code differ only in those. null when that is not sure: a syntax error, anything read as a type (`f(a < b, c > (d))`
+ * with the same code differ only in those. It repairs some syntax errors (a missing `;` in a for header): loadsAsModule finds those.
+ * null when it is not sure: another syntax error, anything read as a type (`f(a < b, c > (d))`
  * reads as one call: strip mode then changes the text), or a Node without this parser.
  */
 export function codeOf(text, strip = nodeModule.stripTypeScriptTypes) {
@@ -66,18 +68,25 @@ export function codeOf(text, strip = nodeModule.stripTypeScriptTypes) {
   }
 }
 
+/** F90 (chat 1's review): whether Node itself takes a text as a module (`node --check`, the text on stdin); false when that cannot run. */
+export function loadsAsModule(text, run = spawnSync) {
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+  return run(process.execPath, ['--check', '--input-type=module', '-'], { input: text, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, timeout: 30_000, env }).status === 0
+}
+
 /**
  * F90: the light check's own tools among `changed` whose code the change left as it was (codeOf; chat 1, 2026-11-30: the code is
  * compared, not the text, so any comment or space around it may change): a file of LIGHT_CHECK_FILES that is an .mjs file and stands
- * on both sides. `before(file)` and `after(file)` give its text there (null when it is not there). When it is not sure, the file
- * counts as changed, and every slow file runs. PURE.
+ * on both sides, where Node takes both texts as a module (`loads`). `before(file)` and `after(file)` give its text there (null when
+ * it is not there). When it is not sure, the file counts as changed, and every slow file runs.
  */
-export function sameCodeFiles({ changed, before, after }) {
+export function sameCodeFiles({ changed, before, after, loads = loadsAsModule }) {
   return (changed ?? []).filter((file) => {
     const name = asRepoPath(file)
     if (!name.endsWith('.mjs') || !LIGHT_CHECK_FILES.includes(name)) return false
     const [old, now] = [before(name), after(name)]
     if (old === null || now === null) return false
+    if (!loads(old) || !loads(now)) return false
     const code = codeOf(old)
     return code !== null && code === codeOf(now)
   })

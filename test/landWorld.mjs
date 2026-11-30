@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { endRuns, runTree } from './runTree.mjs'
@@ -22,6 +22,12 @@ import { endRuns, runTree } from './runTree.mjs'
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const SCRIPT = join(ROOT, 'tools', 'land.ps1')
 export const FIXTURES = join(ROOT, 'fixtures', 'land')
+/**
+ * F95 (chat 1's review): the files land.ps1 copies aside, from its own Copy-Item lines, so no made-up checkout misses one: `from`,
+ * the file's path in this repository, and `to`, its path in the run's own folder.
+ */
+export const copiedAside = () => [...readFileSync(SCRIPT, 'utf8').replace(/\r\n/g, '\n').matchAll(/^ *Copy-Item -LiteralPath \(Join-Path \$PSScriptRoot '([^']+)'\) -Destination \(Join-Path \$script:work '([^']+)'\)$/gm)]
+  .map(one => ({ from: posix.join('tools', one[1].replace(/\\/g, '/')), to: one[2].replace(/\\/g, '/') }))
 export const isWindows = process.platform === 'win32'
 export const skip = isWindows ? false : 'tools/land.ps1 runs in Windows PowerShell only'
 export const MIN = 60_000

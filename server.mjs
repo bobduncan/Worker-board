@@ -2590,7 +2590,7 @@ async function main(args) {
       })
     })
     // F95: when the last look was, so the first one after a sleep of the PC starts nothing (src/bigSuitePass.mjs).
-    const bigSuiteLooks = {}
+    const bigSuiteLooks = { at: Date.now() }
     // One pass at a time (core review: a slow store or git must never let two passes file the same step).
     const lookAtBigSuite = () => loops.single('big-suite', async () => {
       if (!(await ownsLoops())) return

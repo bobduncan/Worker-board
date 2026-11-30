@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path'
 import test, { describe } from 'node:test'
 
 import { hhmm } from '../src/landing.mjs'
-import { assertCleanedUp, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep } from './landWorld.mjs'
+import { copiedAside, assertCleanedUp, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep } from './landWorld.mjs'
 import { runTree } from './runTree.mjs'
 
 /** B1595: how many real runs go at once (the clock cases count as one). */
@@ -582,9 +582,10 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     // The script runs from a folder of the made-up repository, as it does from the real one (its worktrees too).
     mkdirSync(join(world.main, 'tools'))
     await cp(SCRIPT, join(world.main, 'tools', 'land.ps1'))
-    await cp(join(ROOT, 'tools', 'landing.mjs'), join(world.main, 'tools', 'landing.mjs'))
-    mkdirSync(join(world.main, 'src'))
-    await cp(join(ROOT, 'src', 'landing.mjs'), join(world.main, 'src', 'landing.mjs'))
+    for (const { from } of copiedAside()) {
+      mkdirSync(dirname(join(world.main, from)), { recursive: true })
+      await cp(join(ROOT, from), join(world.main, from))
+    }
     const copy = join(world.root, 'elsewhere')
     git(world.root, 'clone', '-q', world.remote, copy)
     const home = join(world.root, 'pc')

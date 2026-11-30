@@ -8375,9 +8375,13 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   (`tools/landing.mjs awake-gap`; tools/one-at-a-time.mjs is copied aside with the helper for it). Without an answer it says so,
   and both bounds count every minute, as before. Each stretch left out is said at once, with its length and start (a look that hung
   over 2 minutes counts as a sleep too, so it must not go unseen), and at each command's end the gate log gets them all, with the
-  go-live's total so far. A busy PC whose
+  go-live's total so far. The 30 s grace of a command that never queues counts time awake too. The hand-off holder's cap (twice
+  `gateMinutes`) still counts time asleep (`holdPlace`), so a long sleep ends it. Once a sleep was left out, `Restore-HandOffPlace`
+  starts an ended holder again at the gate's place: asked at every look, at each command's end and before each rerun alone, at
+  most once for each stretch left out. It can go once holdPlace itself leaves sleep out (after Away part 3). A busy PC whose
   looks come just under the threshold is no sleep, so a hung gate is still stopped. A test follows the script's own copy lines and
-  every import of what they copy. Tests: test/awakeClock.test.mjs.
+  every import of what they copy. That list comes from one place (`copiedAside` in test/landWorld.mjs), which landScriptFull's
+  made-up checkout uses too. Tests: test/awakeClock.test.mjs.
   Past either bound the whole tree is killed (taskkill /T, then the leftover descendants by their parent chain) BEFORE the log line
   "the gate ran longer than N minutes after it got its slot and was stopped" (or "waited longer than ... for the one-at-a-time
   slot"), which `gatePassed` reads as the verdict, so the refusal names the timeout. The word HEAVY_RUN_FIRST stays with the helper:
@@ -9500,7 +9504,8 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
   passed the 60-minute clock. The code is compared, not the text (chat 1): a line break that changes the meaning is a change of
   code, as is a `//` line in a template. `codeOf` prints a text as Node's own parser does, without comments
   (`module.stripTypeScriptTypes`, transform mode; an experimental API). No slow test file reads one of these tools as text
-  (checked 2026-11-30); one that does must still run on any change to it. When it is not sure, every slow file runs: a syntax error, a Node without it,
+  (checked 2026-11-30); one that does must still run on any change to it. The parser repairs some syntax errors (a missing `;` in a for header), so Node itself must take both texts as a module first
+  (`loadsAsModule`: `node --check`, the text on stdin). When it is not sure, every slow file runs: a syntax error, a Node without it,
   anything it reads as a type (strip mode then changes the text: `f(a < b, c > (d))` reads as one call), a new or deleted tool. The
   log says which tool counts as unchanged.
   Its first lines say how many files run, and which slow files and why ("light check: runs test/x.test.mjs (area: src/y.mjs)").
@@ -9525,12 +9530,16 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
     stall stays red too (chat 1's review: a throw recorded the stall as "could not run" and kept the old green). The fix step says per file "left open in a
     stalled run (not rerun)" or "failed again when run alone".
   - F95 (2026-11-30): a run that a sleep of the PC cut off or stalled counts for nothing (`slept`): no red, no reset, no "could not
-    run", and it is still due (only `lastTry` changes, and a gate's start says why). `steps.run` measures the sleep since the run
+    run", and it is still due, an hour after it ended, so such runs never follow each other at once (only `lastTry` changes, and a
+    gate's start says why). `steps.run` measures the sleep since the run
     took its slot (src/awakeClock.mjs). After a full run that slept, the outcome is `slept` when:
     - it stalled, could not run, or failed without naming a file;
     - more files failed than run again alone (10).
     After any full run it is `slept` too when a rerun alone that slept itself does not pass. Otherwise the reruns decide as before: a
-    file that fails again awake is red, and a green run is green. The real cases: the runs of 2026-11-28 23:00Z and 2026-11-30
+    file that fails again awake is red, and a green run is green. A run stopped at its own limit is never `slept` (below), and
+    neither is one whose rerun alone hit its limit or could not run awake: they "could not run", so the start moves and they count
+    towards the step. As `slept`, a full run with any gap over 2.5 minutes in each hold would have run again and again unnoticed.
+    The real cases: the runs of 2026-11-28 23:00Z and 2026-11-30
     08:41Z were ended as stalled within seconds of the wake. After the second, the PC's restart also cut off carryTwoPc's rerun
     alone, which B1575's rule kept red, so it went on probation with landScript.
   - Core review: each file that failed in the full run runs again alone once (`yield:big-suite-rerun`, as land.ps1 does). One that passes
@@ -9554,20 +9563,24 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
     20:05Z, the first three gave way twice each, and no run reached the turn it keeps after three.
   - **The first look after a sleep starts nothing** (src/bigSuitePass.mjs `looks`, kept by server.mjs). Right after a wake, every
     beat is more than 5 minutes old, so a live run looks gone (a new runner started 16 s after the wake of 11-30 07:57:24Z). A look
-    over 5 s late comes after a sleep (`LATE_LOOK_MS`; a timer that is due fires at the wake). Never two looks in a row, so a slow
-    board still starts it. Filing goes on.
-  - **A run and a rerun alone hold their slot at most 60 minutes awake** (`BIG_RUN_MAX_MS`). Past it, the tests end with what they
-    started, the log says "big suite: stopped after 60 minutes awake, its limit", and the run "could not run": no red, no reset. Three
+    over 5 minutes late (`BEAT_STALE_MS`) always starts nothing. One between 5 s (`LATE_LOOK_MS`) and 5 minutes late may come after
+    a short sleep or on a slow board, so it starts nothing either, but never twice in a row. The first look is measured from the
+    board's start. Filing goes on.
+  - **A run and a rerun alone hold their slot at most 60 minutes awake** (`BIG_RUN_MAX_MS`). Past it, the log says "big suite: stopped after 60 minutes awake, its limit" and which files were still open (the stall watchdog
+    needs 15 minutes, so a hang after about minute 45 would go unnamed; tools/test.mjs writes its reporter's lines to the file in
+    TEST_EVENTS_FILE for it, and keeps that name from the tests). The tests end with what they started, and the run "could not
+    run", also when it slept, with the open files in its why, and so in the fix step: no red, no reset. Three
     such runs in a row get the board's fix step (`NOT_RUN_STEP_AFTER`, below). A `slept` run neither adds to that count nor resets it.
     The limit is kept inside the slot (`runLimited`, in the `--slot` mode and in `--alone` for a rerun), never as HEAVY_RUN_MAX_MS. A
     waiting run also judges other holders by that one (`whyStale`): with 60 minutes, the waiting big run would free the slot of a
     live run after 70 minutes, while any other run may hold its slot for 120, so two heavy runs could run side by side.
-    The stalled run of 11-27 15:42Z took 94 minutes; with the limit it is "could not run" instead of red.
+    The stalled run of 11-27 15:42Z took 94 minutes, in Low; with the limit it is "could not run" instead of red.
   - **The longest wait a kept turn can give a go-live.** A run that gave way three times keeps its next turn, which starts only with
     no gate in the line. A gate that comes right after it waits:
     1. The kept turn: up to 60 minutes awake, read every 30 s. The last three full runs that ended by themselves before 11-29 took
        36, 43 and 45 minutes, and one on 11-27 took 47.
-    2. The stop: ending the tests and the sweep of the folder (its PowerShell gets at most a minute), then the slot goes back. Together
+    2. The stop: ending the tests (taskkill, which has no time limit of its own and normally takes a moment) and the sweep of the
+       folder (its PowerShell gets at most a minute), then the slot goes back. Together, when taskkill returns at once,
        about 62 minutes of the gate's 120 (`gateQueueMinutes`, both awake), so about 58 are left.
     3. What goes ahead of the gate then: other gates that came before it, and every ordinary run that came at least 30 minutes
        before it (FIRST_LEAD_MS). That can be runs that queued behind the kept turn in its first 30 minutes, if the gate came in its
@@ -9596,10 +9609,13 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
     - starts only the counts of the files that failed anew;
     - gives a green to each other probation file that its own results show as run and passed, or that is flaky. The results are its
       last list of file times, less its "test files that failed" line (`passedFiles`; tools/test.mjs writes both from its reporter);
+    - gives no green at all after a stall, flaky or not (chat 1's review). node --test says at once that a file ended, but holds its
+      failures back behind the earliest open file, so a file that failed looked like a pass. The run has no such line then;
     - leaves the count of a file that never started, was still open, or failed and was not run again alone (past the 10 reruns, or a
       rerun that could not run after a stall); such a file that is new still goes on probation;
     - moves no count when it names no failed file, because nobody can tell which one failed.
-    Each green run counts one for every probation file, as before.
+    Each green run counts one for every probation file, as before. A red or a green run also drops the entries of files that the
+    tested commit no longer has (renamed, deleted; `missing` asks the run's folder before it goes): no run could give them a green.
   - The board's pass (src/bigSuitePass.mjs, every 10 minutes, only on the PC's first board; config `bigSuite`) files one fix step
     for each red streak and file (`owedOf`):
     - a red that lasts across landings files once, and a set that shrinks files nothing;

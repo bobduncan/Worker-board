@@ -83,6 +83,9 @@ export const nightDone = now => nightStart(now, 0)
  * PC until 4 hours after the last start (labelFor). null when none is. PURE.
  */
 export function dueNow({ results, mainHead, now }) {
+  // F95 (chat 1's review): a run that slept is still due, but an hour after it ended: such runs never follow each other at once.
+  const tried = results.lastTry
+  if (tried?.outcome === 'slept' && now - (ms(tried.at) + (tried.seconds ?? 0) * 1000) < SETTLE_MS) return null
   const lastStart = ms(results.lastStart)
   if (!Number.isFinite(lastStart)) return 'no run yet'
   const night = nightStart(now)
@@ -112,12 +115,14 @@ export function labelFor({ results, now }) {
 /**
  * The results after a run (`outcome` passed, failed, could not run or slept; `failed` the files that failed again alone, `flaky` the ones that
  * passed alone, `stalled` the ones a stalled run left open, also in `failed`, never rerun: B1575; F95: `unchecked` the files of
- * `failed` that no rerun alone checked, `passed` the ones the run's own results show as run and passed). A red run puts its failing files on probation and starts their counts anew (two green runs IN A ROW per file;
+ * `failed` that no rerun alone checked, `passed` the ones the run's own results show as run and passed, `gone` the probation files
+ * the tested commit no longer has, whose entries go). A red run puts its failing files on probation and starts their counts anew (two green runs IN A ROW per file;
  * F95: before, one failing file set every count back to 0). It gives a green to each other file there that `passed` or is flaky
- * (chat 1); a file that never started, was still open or is `unchecked` keeps its count. Each green run counts one for every file
+ * (chat 1), but none at all after a stall (`stalled` is given): node --test holds back the failures of the files after the open one,
+ * so a stalled run cannot show that a file passed. A file that never started, was still open or is `unchecked` keeps its count. Each green run counts one for every file
  * there, and a file leaves after PROBATION_GREENS of them. A run that could not run keeps the last result and says so
  * (`couldNotRun`). F95: a run a sleep of the PC cut off or stalled (`slept`) changes nothing but `lastTry`, not even `lastStart`: it
- * is still due. PURE.
+ * is still due, an hour after it ended. PURE.
  */
 export function recordRun(results, run) {
   const entry = { commit: run.commit, outcome: run.outcome, at: run.at, seconds: run.seconds, failed: run.failed ?? [], flaky: run.flaky ?? [], stalled: run.stalled ?? [], why: run.why ?? null, label: run.label ?? null }
@@ -128,14 +133,15 @@ export function recordRun(results, run) {
   // Core review: the could-not-runs in a row (a suite that never finishes never turns red: the board files a step after 3).
   if (run.outcome === 'could not run') return { ...results, lastStart, again, lastTry: entry, couldNotRun: entry, notRunInRow: (results.notRunInRow ?? 0) + 1, notRunSince: results.notRunSince ?? run.at }
   const probation = { ...(results.probation ?? {}) }
+  for (const file of run.gone ?? []) delete probation[file]
   const oneGreen = (file) => {
     const greens = (probation[file].greens ?? 0) + 1
     if (greens >= PROBATION_GREENS) delete probation[file]
     else probation[file] = { ...probation[file], greens }
   }
   if (run.outcome === 'failed') {
-    // A red run that names no file cannot say which one failed, so no count moves.
-    const good = new Set(entry.failed.length === 0 ? [] : [...(run.passed ?? []), ...entry.flaky])
+    // A red run that names no file cannot say which one failed, nor a stalled one which passed: no green.
+    const good = new Set(entry.failed.length === 0 || run.stalled !== undefined ? [] : [...(run.passed ?? []), ...entry.flaky])
     for (const file of Object.keys(probation)) if (good.has(file) && !entry.failed.includes(file)) oneGreen(file)
     const unchecked = new Set(run.unchecked ?? [])
     for (const file of entry.failed.filter(one => !(unchecked.has(one) && probation[one] !== undefined))) probation[file] = { since: run.at, commit: run.commit, greens: 0 }

@@ -15,7 +15,11 @@ import {
 
 /** How often the board looks. */
 export const BIG_SUITE_LOOK_MS = 10 * 60 * 1000
-/** F95: a look this much later than BIG_SUITE_LOOK_MS after the one before comes after a sleep (a timer that is due fires at the wake). */
+/**
+ * F95: a look this much later than BIG_SUITE_LOOK_MS after the one before may come after a sleep (a timer that is due fires at the
+ * wake) or on a slow board: it starts nothing, but never two such looks in a row. Past the age of a stale beat (BEAT_STALE_MS, 5
+ * minutes) it always starts nothing: every beat is old then, however late the look before was (chat 1's review).
+ */
 export const LATE_LOOK_MS = 5 * 1000
 /** A pass that runs longer than this is hung (loops.single): above the look, so two passes never run side by side (verifier). */
 export const BIG_SUITE_STALE_MS = 30 * 60 * 1000
@@ -122,11 +126,12 @@ async function fileOwed({ results, files, landings, filed, commitsBetween, make,
  * of what it filed; `mainHead()` main's head (null when git cannot tell); `commitsBetween(from, to)` the commits of `to` that are not in
  * `from` (a Set; all of `to`'s recent ones when `from` is null); `start()` starts the runner (detached); `make(call)` one work-API action
  * as the person; `read()` the work store; `say(line)` where a filing that failed is told; `looks` (F95) an object the caller keeps
- * between its passes, with when the last look was. Resolves to what it did (for the tests).
+ * between its passes, with when the last look was (`at`; at first when the board started). Resolves to what it did (for the tests).
  */
 export async function bigSuitePass({ lock, tool, landings, filed, mainHead, commitsBetween, start, make, read, now = Date.now(), alive, say = () => {}, looks = {} }) {
-  // Never two in a row: a board whose looks all come late still starts the big suite.
-  const woke = Number.isFinite(looks.at) && now - looks.at > BIG_SUITE_LOOK_MS + LATE_LOOK_MS && looks.woke !== true
+  // Never two a little late in a row: a slow board, whose looks all come late, still starts the big suite.
+  const late = Number.isFinite(looks.at) ? now - looks.at - BIG_SUITE_LOOK_MS : 0
+  const woke = late > (tool.BEAT_STALE_MS ?? 5 * 60 * 1000) || (late > LATE_LOOK_MS && looks.woke !== true)
   looks.at = now
   looks.woke = woke
   const files = stateFiles(lock)

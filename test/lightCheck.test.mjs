@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { LIGHT_CHECK_FILES, changeBase, changedFiles, codeOf, globToRegExp, guardsOf, lightFiles, readSlowFiles, sameCodeFiles, slowFilesToRun, testFiles } from '../src/lightCheck.mjs'
+import { LIGHT_CHECK_FILES, changeBase, changedFiles, codeOf, globToRegExp, guardsOf, lightFiles, loadsAsModule, readSlowFiles, sameCodeFiles, slowFilesToRun, testFiles } from '../src/lightCheck.mjs'
 import { gateFiles } from '../tools/test.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -221,6 +221,13 @@ test('F90: a light-check tool with the same code counts as unchanged; another fi
   for (const [now, why] of [['x() // b\n', 'a comment after code'], ['\nx() // a\n', 'an empty line'], ['/** b */\nx() // a\n', 'a block comment']]) assert.deepEqual(sameCodeFiles(sides('x() // a\n', now)), ['tools/one-at-a-time.mjs'], why)
   assert.deepEqual(sameCodeFiles(sides('const t = `\n// a\n`\n', 'const t = `\n// b\n`\n')), [], 'a // line in a template is text')
   assert.deepEqual(sameCodeFiles(sides('x(\n// a\n)\n', 'x(\n// b\n// c\n)\n')), ['tools/one-at-a-time.mjs'], 'a // line in the middle of code')
+  // Chat 1's review: the parser repairs a missing ; in a for header, so Node itself must take both texts.
+  const [whole, broken] = ['for (let i = 0; i < 3; i += 1) {}\n', 'for (let i = 0; i < 3 i += 1) {}\n']
+  assert.equal(codeOf(whole), codeOf(broken), 'the same code to the parser')
+  assert.deepEqual([loadsAsModule(whole), loadsAsModule(broken), loadsAsModule('export const a = await 1\n')], [true, false, true])
+  assert.deepEqual(sameCodeFiles(sides(whole, broken)), [])
+  assert.deepEqual(sameCodeFiles(sides(broken, whole)), [])
+  assert.equal(loadsAsModule('x()\n', () => ({ status: null })), false, 'a check that could not run')
   assert.deepEqual(sameCodeFiles(sides(null, queue)), [], 'a new tool')
   assert.deepEqual(sameCodeFiles(sides(queue, null)), [], 'a deleted tool')
   assert.deepEqual(sameCodeFiles(sides('x(\n', 'x(\n')), [], 'a text that cannot be read')

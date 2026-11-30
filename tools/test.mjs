@@ -163,8 +163,9 @@ export function fileTimes(text, cwd = process.cwd()) {
  */
 export function timeLines(times, changed = undefined, slowS = SLOW_NEW_S, failed = []) {
   const lines = [`test files by time (seconds), ${times.length} files:`, ...times.map(one => `${one.seconds.toFixed(1).padStart(7)}  ${one.file}`)]
-  // F95: from the reporter's own fail lines, so the big suite knows which of these files passed (src/bigSuite.mjs recordRun).
-  lines.push(`test files that failed: ${failed.length === 0 ? 'none' : failed.join(', ')}`)
+  // F95: from the reporter's own fail lines, so the big suite knows which of these files passed (src/bigSuite.mjs recordRun). Not
+  // after a stall (`failed` null): node --test sends a file's end at once, but holds its failures back behind the open file.
+  if (failed !== null) lines.push(`test files that failed: ${failed.length === 0 ? 'none' : failed.join(', ')}`)
   if (changed !== undefined && changed !== null) {
     const mine = new Set(changed.map(one => String(one).replace(/\\/g, '/').toLowerCase()))
     const slow = times.filter(one => one.seconds > slowS && mine.has(one.file.toLowerCase()))
@@ -183,11 +184,10 @@ export function timeLines(times, changed = undefined, slowS = SLOW_NEW_S, failed
 export function stallLines(open, stallMs, cwd = process.cwd(), failed = []) {
   const span = stallMs >= 60000 ? `${Math.round(stallMs / 60000)} minutes` : `${Math.round(stallMs / 1000)} seconds`
   const shown = file => relative(cwd, file).replace(/\\/g, '/')
-  const named = open.map(one => `${shown(one.file)}${one.tests.length === 0 ? ' (at its top level)' : ` (${one.tests.join('; ')})`}`)
   const openNow = new Set(open.map(one => one.file))
   const before = failed.filter(file => !openNow.has(file)).map(shown)
   return [
-    `stalled: no test output for ${span}; files still open: ${named.length === 0 ? 'none named' : named.join(', ')}`,
+    `stalled: no test output for ${span}; files still open: ${openNames(open, cwd)}`,
     ...(before.length > 0 ? [`failed before the stall: ${before.join(', ')}`] : []),
   ]
 }
@@ -205,6 +205,11 @@ export function failedFiles(text) {
     if (read?.at === 'fail' && typeof read.file === 'string' && !failed.includes(read.file)) failed.push(read.file)
   }
   return failed
+}
+
+/** The files of openFiles as a line names them, with the tests open in each (the stall line; the big suite's limit, F95). PURE. */
+export function openNames(open, cwd = process.cwd()) {
+  return open.length === 0 ? 'none named' : open.map(one => `${repoName(one.file, cwd)}${one.tests.length === 0 ? ' (at its top level)' : ` (${one.tests.join('; ')})`}`).join(', ')
 }
 
 /** A test file as the log names it: its path from `cwd`, with /. (Here, not in runTests: its promise's `resolve` is another one.) */
@@ -288,6 +293,8 @@ export function runTests({
   changed = undefined,
   // F95: the wall clock the stall watchdog reads (the tests' seam for a sleep of the PC).
   now = Date.now,
+  // F95: the file the reporter's lines go to, for a caller that names the open files itself (the big suite at its limit); it removes it.
+  eventsFile = null,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -304,7 +311,7 @@ export function runTests({
   lower(priority)
   const began = Date.now()
   const folder = mkdtempSync(join(os.tmpdir(), 'test-run-'))
-  const events = join(folder, 'open-files.jsonl')
+  const events = eventsFile ?? join(folder, 'open-files.jsonl')
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
@@ -359,7 +366,7 @@ export function runTests({
       // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
       try {
         const reported = readFileSync(events, 'utf8')
-        const failed = failedFiles(reported).map(file => repoName(file, cwd))
+        const failed = stalled ? null : failedFiles(reported).map(file => repoName(file, cwd))
         out.write(`\n${timeLines(fileTimes(reported, cwd), changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S), failed).join('\n')}\n`)
       } catch {
         // no reporter's lines: no times
@@ -379,6 +386,9 @@ export function runTests({
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { priority, gate, guards, files } = cliOf(process.argv.slice(2))
+  // F95: from the big suite (tools/big-suite.mjs runLimited); out of the environment, so no run a test starts writes to it.
+  const eventsFile = process.env.TEST_EVENTS_FILE || null
+  delete process.env.TEST_EVENTS_FILE
   if (guards) {
     // F89: the guard set alone, outside the test slot (about 10 s): land.ps1's first stage, and a builder's look before land.ps1.
     // Loaded here, not at the top: the copies of this tool that the light check's tests make need no more files.
@@ -404,5 +414,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const picked = gateFiles({ root: process.cwd(), git, probation: readJson(stateFiles(lockPath()).results).probation ?? {} })
     for (const line of picked.lines) process.stdout.write(`${line}\n`)
     runTests({ files: picked.files, priority, changed: picked.changed ?? null }).then((code) => process.exit(code))
-  } else runTests({ files, priority }).then((code) => process.exit(code))
+  } else runTests({ files, priority, eventsFile }).then((code) => process.exit(code))
 }
