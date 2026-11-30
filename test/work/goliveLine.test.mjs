@@ -25,6 +25,7 @@ import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, landingResult, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
 import { idleWorkers, match, readyList, RETURNED_RANK } from '../../src/work/handOut.mjs'
+import { reconcile } from '../../src/work/reconcile.mjs'
 import { valueOf } from '../../src/work/item.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import { LAMP, NOW, fresh, item, items, remove } from '../qaKit.mjs'
@@ -930,5 +931,23 @@ test('the CPU mode: the mode file\'s level, else the board\'s own; updateLine ke
     assert.equal((await readLine(file)).faults, 1)
   } finally {
     await rm(data, { recursive: true, force: true })
+  }
+})
+
+test('the review of B1629 (chat 1): a refresh after work line names no move for the step, and the board advance refuses to move it; only the line does', async () => {
+  const { store, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const all = await items(store.dir)
+    const refresh = reconcile({ store: { items: all, flow: DEFAULT_FLOW, problems: [] }, lanes: [{ name: 'Lamplighter', state: 'free', isMain: false, isLeftover: false, isRunning: true, lastActivityAt: NOW, task: null }], now: NOW + 60_000, times: { graceMs: 600_000, askMs: 3_600_000, idleMs: 600_000 }, prefix: '' })
+    assert.deepEqual(refresh.moves.filter(one => one.id === id), [])
+    const pushed = await store.server({ action: 'advance', id, to: 'review' })
+    assert.deepEqual([pushed.status, pushed.why], [409, `${id} is in the go-live line: only the line moves it (line-landed, line-returned, line-out).`])
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line')
+    // The line's own move still works.
+    assert.equal((await store.server({ action: 'line-landed', id, merged: hex(1), at: NOW + 120_000 })).ok, true)
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'review')
+  } finally {
+    await done()
   }
 })

@@ -5427,6 +5427,8 @@ async function advance(body, w) {
   const found = await load(body.id, w, { kind: ['step'] })
   if (!found.ok) return found
   const to = line(body.to, 40)
+  // P3 (chat 1's review of B1629): a step in the go-live line moves only by the line's own actions (line-landed, line-returned, line-out).
+  if (stateOf(found.item) === 'in line') return refuse(409, `${valueOf(found.item, 'Id')} is in the go-live line: only the line moves it (line-landed, line-returned, line-out).`)
   // Redesign Part 2 (2026-10-25): the board gives a ready task to a worker (`for`), or takes a given one back.
   if (to === 'queued') return give(found, body, w)
   if (to === 'refined' && body.takeBack !== undefined) return takeBackGiven(found, body.takeBack, w)

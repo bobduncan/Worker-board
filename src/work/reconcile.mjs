@@ -273,6 +273,9 @@ export function reconcile({ store, flow = store.flow, lanes = [], now, times, pr
       // move of a step whose worker rests reads the lanes, above.
       // Signals change 3: the give-back is the hand-over's and the owner-gone repair's (the work API's give-back path), never a refresh's.
       if (move.to === 'queued' || move.from === 'queued' || move.when === REST_GUARD || move.when === GIVE_BACK_GUARD) continue
+      // P3 (chat 1's review of B1629, 2026-11-30): a step in the go-live line is moved by the line's runner alone (line-landed, line-returned,
+      // line-out), never by a refresh: "in line → review" without a landing would leave a step in review that nobody checks.
+      if (move.from === 'in line') continue
       // This move's own guard (mayMove holds when any of the server's moves to that state does: the review of the
       // incident fixes, where the queue of a fix was named under B303's move, without a worker).
       if (!mayMove({ ...flow, [kind]: { ...flow[kind], moves: [move] } }, item, move.to, 'server', { store: { items }, freeChats: new Set(), now, overlaps, hasPartner, prefix }).ok) continue
