@@ -157,9 +157,9 @@ const isStill = lane => lane === undefined || lane.state === 'off' || lane.state
 /** The lane runs a turn: working, and not between two turns. */
 const isInTurn = lane => lane.state === 'working' && (lane.between ?? null) === null
 /**
- * The lane shows work of its own that runs: a turn, or background work it started.
- * The asset-stop rerun (2026-11-11): a chat whose lane works for its pictures (`heldBy` asset) with real background work still running
- * (its report says so) runs a turn as before: the lane's hold is no longer the one sign of it.
+ * The lane shows work of its own that runs: a turn, or background work it started (Resume all's sign, `hasStarted`).
+ * The asset-stop rerun (2026-11-11): background work counts by the report too, also where the lane works for its pictures
+ * (`heldBy` asset): the lane's hold is no longer the one sign of it. Pause all reads both the same way (`backgroundKindOf`).
  */
 const showsWork = lane => isInTurn(lane) || lane.heldBy === 'background' || lane.report?.background === true
 
