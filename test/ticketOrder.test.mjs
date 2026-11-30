@@ -220,7 +220,9 @@ test('a dead run\'s ticket goes in the end, also when it cannot be read: at once
     ]
     utimesSync(files[3], old, old)
     // An idle run gives an unread ticket two of its own beats.
-    assert.equal(await start(lock, label, node(''), { HEAVY_RUN_BEAT_MS: '200' }).done, 0, label)
+    const run = start(lock, label, node(''), { HEAVY_RUN_BEAT_MS: '200' })
+    await until(() => / runs now /.test(run.err), `${label}: its turn, with every dead ticket gone`)
+    assert.equal(await run.done, 0, label)
     assert.deepEqual(files.filter(file => existsSync(file)), [], label)
   }
 })
@@ -269,7 +271,8 @@ test('a process that ends while it writes a new ticket: what it wrote is no tick
 test('after its move to the queue a run keeps its room ticket for the linger, then lets it go; a gate sends it back, with one ticket in all', { timeout: 60000 }, async () => {
   const lock = newLock()
   const order = join(dirname(lock), 'order.txt')
-  const run = start(lock, 'yield:s', node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(order)}, 'S'); setTimeout(() => process.exit(0), fs.readFileSync(${JSON.stringify(order)}, 'utf8') === 'S' ? 60000 : 50)`), { HEAVY_RUN_SETTLE_MS: '300' })
+  const left = join(dirname(lock), 'left.txt')
+  const run = start(lock, 'yield:s', node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(order)}, 'S'); if (fs.readFileSync(${JSON.stringify(order)}, 'utf8') !== 'S') fs.writeFileSync(${JSON.stringify(left)}, String(fs.readdirSync(${JSON.stringify(settleRoomOf(lock))}).length)); setTimeout(() => process.exit(0), fs.readFileSync(${JSON.stringify(order)}, 'utf8') === 'S' ? 60000 : 50)`), { HEAVY_RUN_SETTLE_MS: '300' })
   await until(() => existsSync(order), 'S at work')
   const mine = folder => jsonIn(folder).filter(name => name.endsWith(`-${String(run.child.pid).padStart(8, '0')}.json`))
   const both = () => [mine(`${lock}.queue`).length, mine(settleRoomOf(lock)).length].join()
@@ -294,6 +297,7 @@ test('after its move to the queue a run keeps its room ticket for the linger, th
   rmSync(lock)
   assert.equal(await run.done, 0, run.err)
   assert.equal(readFileSync(order, 'utf8'), 'SS')
+  assert.equal(readFileSync(left, 'utf8'), '0', 'its turn came within the linger, and its room ticket went with its queue ticket')
   assert.equal(both(), '0,0')
 })
 
