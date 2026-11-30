@@ -28,6 +28,8 @@ test('the settings: one in Full and three while Away unless set, 1 to 3 each, an
     if (wrong !== 'null') assert.match(configProblem(text), /testSlots.*a whole number from 1 to 3/, text)
   }
   assert.equal(configProblem('{"testSlots":2,"testSlotsAway":3}'), null)
+  // The Away switch's keeper folder is a path on this PC too.
+  assert.ok(PC_KEYS.includes('keepAwakeDir'))
   for (const key of ['testSlots', 'testSlotsAway']) {
     assert.ok(PC_KEYS.includes(key))
     assert.equal(settingFileFor({ settingsFile: 'D:/x/board-settings.json' }, 'D:/b/config.json', key), 'D:/b/config.json')
@@ -108,6 +110,7 @@ test('the ⚙ panel: each number with its own − and +, off at 1 and 3; one cli
   const page = await openPage({ state: () => panelState(slots), answers: request => { slots = { ...slots, [request.body.key]: request.body.value }; return reply(panelState(slots).boardSettings) } })
   try {
     assert.deepEqual([page.find('#test-slots').hidden, page.find('#test-slots-away').hidden], [false, false])
+    assert.match(page.text('#test-slots'), /More than 1 hasn't been measured on this PC yet: tests may fail more often./)
     assert.deepEqual([page.text('#test-slots-value'), page.text('#test-slots-away-value'), page.text('#max-workers-value')], ['2', '3', '5'])
     assert.deepEqual([page.find(step('testSlotsAway', 1)).disabled, page.find(step('testSlotsAway', -1)).disabled], [true, false])
     await page.click(step('testSlots', -1))
