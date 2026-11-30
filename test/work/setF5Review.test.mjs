@@ -24,7 +24,7 @@ const REFUSAL = 'PreToolUse:mcp__ccd_session_mgmt__set_session_model hook error:
 const item = (head, sections = {}) => ({ head: new Map(Object.entries(head)), sections: new Map(Object.entries(sections)), problem: null })
 const step = (id, state, more = {}, sections = {}) => item({ Id: id, Kind: 'step', Title: `Task ${id}`, State: state, Activity: 'Garden', Since: stamp(NOW - 60 * MIN), ...more }, { History: [`- ${stamp(NOW - 60 * MIN)} Partner: made`], ...sections })
 const LEAD = { name: 'Lead', isMain: true, isLeftover: false, state: 'working', isRunning: true }
-const viewOf = ({ chats = [LEAD], outbox = [], items = new Map(), now = NOW, held = [] }) => buildView({ state: { chats, today: [], limits: {}, pause: null, chatPrefix: '', restart: { main: 'Lead' }, readyList: { ready: [], held } }, items, outbox, settings: {}, now })
+const viewOf = ({ chats = [LEAD], outbox = [], items = new Map(), now = NOW, held = [], ready = [] }) => buildView({ state: { chats, today: [], limits: {}, pause: null, chatPrefix: '', restart: { main: 'Lead' }, readyList: { ready, held } }, items, outbox, settings: {}, now })
 
 test('review 1, 2: a partner switch Main carried out is never "not delivered", at 11 min nor hours later', () => {
   const word = { id: 'p1', to: 'Lead', command: 'partner-effort', about: 'Partner', mode: 'high', forModel: true, state: 'delivered', at: NOW, takenAt: NOW + 5000, deliveredAt: NOW + 6000, text: 'partner effort' }
@@ -71,20 +71,41 @@ test('review 7: review-held reads a fix held back by an overlap with a moving st
   assert.equal(holdMoves(viewOf({ items: new Map([['B1149', step('B1149', 'refined')]]) }), 'waits: same files as B1149, under way'), false)
 })
 
-test('P3 × F74 (chat 1\'s core review of the combo): a hold behind a step in the go-live line, or behind a ready put-down step, is a wait while it moves', () => {
+test('P3 × F74, B1615 (chat 1\'s re-check): one rule for a refined blocker or put-down step: listed by the ready list it moves; held, only as its own hold moves', () => {
   // In the go-live line: the line lands it (hours apart at times); a line that stands still is line-stopped's or line-lost's case.
   const inLine = new Map([['B7', step('B7', 'in line')]])
-  assert.equal(holdMoves(viewOf({ items: inLine }), 'waits: same files as B7, in the go-live line'), true)
-  assert.equal(holdMoves(viewOf({ items: inLine }), 'blocked by B7 (in line)'), true)
-  // Put down while it waited for B9 (F74), B9 done: nearly finished work the hand-out gives out next, so the fix behind its files waits for it.
+  assert.equal(holdMoves(viewOf({ items: inLine }), 'waits: same files as B7, in the go-live line'), true, 'line 3')
+  assert.equal(holdMoves(viewOf({ items: inLine }), 'blocked by B7 (in line)'), true, 'line 4')
+  // Put down while it waited for B9 (F74), B9 done, and on the ready list: it waits only for a free worker, so a fix behind its files or
+  // blocked by it waits as for a step in progress.
   const putDown = (more = {}) => step('B11', 'refined', { 'Put down': `Worker 2 · ${stamp(NOW - 30 * MIN)}`, Branch: 'b11-lamps', ...more })
-  const ready = new Map([['B9', step('B9', 'done')], ['B11', putDown({ 'Blocked by': 'B9' })]])
-  assert.equal(holdMoves(viewOf({ items: ready }), 'waits: same files as B11, put down (nearly finished: it comes first)'), true)
-  // Still blocked: the ready list holds it too, so nothing moves.
-  const blocked = new Map([['B9', step('B9', 'review')], ['B11', putDown({ 'Blocked by': 'B9' })]])
-  assert.equal(holdMoves(viewOf({ items: blocked }), 'waits: same files as B11, put down'), false)
-  // A refined step nobody put down stands still, as before.
-  assert.equal(holdMoves(viewOf({ items: new Map([['B11', step('B11', 'refined')]]) }), 'waits: same files as B11, under way'), false)
+  const items = new Map([['B9', step('B9', 'done')], ['B11', putDown()]])
+  const listed = viewOf({ items, ready: [{ id: 'B11', rank: -0.5 }] })
+  assert.equal(holdMoves(listed, 'waits: same files as B11, put down (nearly finished: it comes first)'), true, 'line 10')
+  assert.equal(holdMoves(listed, 'blocked by B11 (refined)'), true, 'line 11')
+  // Held by the ready list for words, a standard, an ask or its refine: the hold stands still, whatever its Put down line says (re-check, finding 1).
+  for (const why of ['waits for: the lamps of the square first', 'waits for its standard', 'its refine is not ready']) {
+    const heldView = viewOf({ items, held: [{ id: 'B11', why }] })
+    assert.equal(holdMoves(heldView, 'waits: same files as B11, put down (nearly finished: it comes first)'), false, why)
+    assert.equal(holdMoves(heldView, 'blocked by B11 (refined)'), false, why)
+  }
+  // Held for the person's answer to an ask: the person's own hold, no case (B660), as for any fix.
+  assert.equal(holdMoves(viewOf({ items, held: [{ id: 'B11', why: 'waits for the answer to Q9' }] }), 'blocked by B11 (refined)'), true, 'line 19')
+  // Held by the ready list behind a step in progress: its own hold moves, so it moves.
+  const behind = viewOf({ items: new Map([...items, ['B9', step('B9', 'in progress', { Owner: 'Worker 3' })]]), held: [{ id: 'B11', why: 'blocked by B9 (in progress)' }] })
+  assert.equal(holdMoves(behind, 'blocked by B11 (refined)'), true, 'line 22')
+  // A refined step the lists know nothing of stands still, put down or not.
+  assert.equal(holdMoves(viewOf({ items }), 'waits: same files as B11, put down'), false, 'line 24')
+  assert.equal(holdMoves(viewOf({ items: new Map([['B11', step('B11', 'refined')]]) }), 'waits: same files as B11, under way'), false, 'line 25')
+  // Finding 2a: a put-down fix B12 blocked by B9, in review for its check: the block moves while that check is not late; a check that is
+  // late (review-stuck's case), or the same block on a fix nobody put down, stands still as before.
+  const fix = step('B12', 'refined', { 'Put down': `Worker 2 · ${stamp(NOW - 30 * MIN)}`, 'Fix of': 'B10', 'Blocked by': 'B9' })
+  const checked = minutes => ({ 'What we build': ['- a lamp at every bench'], History: [`- ${stamp(NOW - minutes * MIN)} Worker 4: in progress → review`, `- ${stamp(NOW - minutes * MIN)} server: check passed`] })
+  const checking = new Map([['B9', step('B9', 'review', { Owner: 'Worker 4' }, checked(20))], ['B10', step('B10', 'review')], ['B12', fix]])
+  assert.equal(holdMoves(viewOf({ items: checking, held: [{ id: 'B12', why: 'blocked by B9 (review)' }] }), 'blocked by B9 (review)', new Set(), 'B12'), true, 'line 30')
+  assert.equal(holdMoves(viewOf({ items: checking, held: [{ id: 'B12', why: 'blocked by B9 (review)' }] }), 'blocked by B9 (review)'), false, 'no put-down fix named: as before')
+  const late = new Map([...checking, ['B9', step('B9', 'review', { Owner: 'Worker 4' }, checked(300))]])
+  assert.equal(holdMoves(viewOf({ items: late, held: [{ id: 'B12', why: 'blocked by B9 (review)' }] }), 'blocked by B9 (review)', new Set(), 'B12'), false, 'the check is late: review-stuck\'s case')
 })
 
 test('review 9: a failed partner word whose retry is still to come shows settling, not "flip the switch again"', () => {

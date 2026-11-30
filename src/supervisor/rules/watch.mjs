@@ -19,7 +19,7 @@ import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
-import { blockersOpen, overlapIn } from '../../work/guards.mjs'
+import { overlapIn } from '../../work/guards.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
 import { isFailedForGood, stoppedChats, whyClosed } from '../../work/outboxSweep.mjs'
 import { FIRST_SAYING, chatsByRole, oldModFinding } from '../../oldMods.mjs'
@@ -843,34 +843,54 @@ function stepMoves(view, id, visited) {
   visited.add(id)
   const state = stateOf(step)
   if (MOVING.includes(state)) return true
+  if (state === 'refined') return refinedMoves(view, id, visited)
   if (state !== 'review') return false
   const chain = chainWaitOf(id, view.items, view.held, view.now, view.recaps)
   if (chain === null) return false
   if (chain.atWork) return true
-  const why = (view.held ?? []).find(one => one.id === chain.end)?.why ?? null
-  if (why === null) return stateOf(view.items.get(chain.end)) === 'refined'
-  return holdMoves(view, why, visited)
+  return refinedMoves(view, chain.end, visited)
 }
 
 /**
- * F74 × P3 (chat 1's core review of the combo, 2026-11-30): a step put down while it waited, whose blockers are done, is nearly
- * finished work the hand-out gives out next (handOut.mjs NEARLY_RANK): a fix held behind its files waits for it as for one in progress.
+ * B1615 (X274) and chat 1's re-check of the combo (2026-11-30), the ONE rule for a refined step: a step the board put down (F74), a fix
+ * nobody holds, a chain's last fix: it moves when the ready list lists it (it waits only for a free worker); one the ready list holds
+ * moves only when its own hold moves (a block by steps that move or wait for the person, a wait on the person: `personHold`); one held
+ * for anything else (its refine open, an ask, a standard, words, outside the focus) stands still, and so does one the lists know nothing
+ * of (B1021's chain end read "refined" as moving before; the hand-out's own answer decides now).
  */
-const readyPutDown = (view, id) => {
-  const step = view.items.get(id)
-  return step !== undefined && stateOf(step) === 'refined' && putDownOf(step) !== null && blockersOpen(step, { store: { items: view.items } }).length === 0
+function refinedMoves(view, id, visited) {
+  if (stateOf(view.items.get(id)) !== 'refined') return false
+  const why = (view.held ?? []).find(one => one.id === id)?.why ?? null
+  if (why !== null) return personHold(view, why) || holdMoves(view, why, visited, id)
+  // Not held: listed, it waits only for a free worker; neither (its refine open, a view without the hand-out's lists): it stands still.
+  return (view.ready ?? []).some(one => one.id === id)
 }
 
-/** B1021: whether a held why is a block by steps that all move or wait for the person (`stepMoves`, B916's `personHold`). */
-export function holdMoves(view, held, visited = new Set()) {
+/**
+ * Chat 1's re-check (finding 2a): a fix the board put down (F74) that is blocked by a step in review for its check waits as it did while
+ * its worker held it: the block moves while review-stuck finds that check not late (a check that really is stuck is review-stuck's case).
+ */
+function checkMoves(view, blocker, of) {
+  if (of === null || of === undefined || putDownOf(view.items.get(of)) === null) return false
+  const step = view.items.get(blocker)
+  if (step === undefined || stateOf(step) !== 'review') return false
+  const wait = reviewWaitOf(step, view.items, view.held, view.now)
+  return wait?.kind === 'check' && reviewLateOf(view, step, wait)?.late !== true
+}
+
+/**
+ * B1021: whether a held why is a block by steps that all move or wait for the person (`stepMoves`, B916's `personHold`). `of` is the
+ * held step itself (review-held's fix), for the case of a put-down fix behind a check (`checkMoves`).
+ */
+export function holdMoves(view, held, visited = new Set(), of = null) {
   // F5 review 7: a step held back by a Touches overlap waits for that step: a wait while it moves.
   const overlap = /^waits: same files as (B[0-9]+)\b/.exec(held ?? '')?.[1] ?? null
   // F5 verifier 3, 6: any overlap hold is a wait while its step is under way, waiting on the person included (the ready list holds
-  // it only then; the step itself is the one named).
-  if (overlap !== null) return OVERLAP_WAITS.includes(stateOf(view.items.get(overlap))) || readyPutDown(view, overlap) || stepMoves(view, overlap, visited)
+  // it only then; the step itself is the one named). A refined step (put down, F74) moves by the one rule (`stepMoves` → `refinedMoves`).
+  if (overlap !== null) return OVERLAP_WAITS.includes(stateOf(view.items.get(overlap))) || stepMoves(view, overlap, visited)
   if (!BLOCKED_HOLD.test(held)) return false
   const ids = [...new Set(held.match(/B[0-9]+/g) ?? [])]
-  return ids.length > 0 && ids.every(id => waitsForPerson(view.items.get(id), view.items, view.held, view.now, view.recaps) || stepMoves(view, id, visited))
+  return ids.length > 0 && ids.every(id => waitsForPerson(view.items.get(id), view.items, view.held, view.now, view.recaps) || stepMoves(view, id, visited) || checkMoves(view, id, of))
 }
 
 /**
@@ -978,7 +998,7 @@ export function reviewLateOf(view, item, wait, seenOf = () => undefined) {
   }
   if (wait.kind === 'fix' && wait.held !== null) {
     // B1021 (X148): nothing is handed out while a limit is full, and a block by steps that move is a wait the board planned.
-    if (isPaused(view) || isFull(view) || personHold(view, wait.held) || holdMoves(view, wait.held)) return not
+    if (isPaused(view) || isFull(view) || personHold(view, wait.held) || holdMoves(view, wait.held, new Set(), wait.end)) return not
     // Counted per why, from when the board first saw this hold (the fix's Since is its move to refined, long before a
     // blocker or an ask may have cleared: B614 refined at 16:39, blocked by B623 until 19:56), and from the end of a full limit.
     const key = `review-held ${wait.end} ${wait.held.slice(0, 80)}`

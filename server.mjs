@@ -2148,7 +2148,10 @@ async function main(args) {
     const commit = /^[0-9a-f]{4,40}$/i.test(String(body.commit ?? '')) ? String(body.commit) : checkpointOf(item)?.commit ?? null
     if (item === null || commit === null || !/^[0-9a-f]{4,40}$/i.test(commit)) return null
     const branch = item.head.get('Branch') ?? null
-    return { commit, pushed: (await isPushed({ commit, branch: typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null })) === true }
+    const named = typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null
+    // Chat 1's re-check of the combo (2026-11-30): a checkpoint commit already on origin/main (the branch landed and was removed) is live:
+    // the API keeps the step and asks for no push.
+    return { commit, pushed: (await isPushed({ commit, branch: named })) === true, onMain: (await isPushed({ commit, branch: 'main' })) === true }
   }
   const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
@@ -2162,7 +2165,7 @@ async function main(args) {
     // F74 (chat 1's re-check): the put-down's push check asks git here, before the call enters the store's queue, for the one commit the
     // call is about (the checkpoint's); the API reads the answer, and none counts as not pushed.
     const pushedAhead = (await loops.run('put-down-push', () => pushedAheadOf(body))) ?? null
-    const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null) }) })
+    const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null), onMain: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.onMain : null) }) })
     trace?.mark('action')
     // T9.1.1: a result check is a Quality Assurance task the work API makes itself (api.mjs `qaStep`): no word to the Advisor.
     // B359: a failed check counts an attempt of its goal: the guard looks whether it fires.
@@ -2228,7 +2231,9 @@ async function main(args) {
   // B467: a folder of requests that cannot be read is shown as a failed loop, and the state goes on without the requests.
   const withAssets = async sources => ({ ...sources, assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
     // P3: the go-live line, for the place a step in it shows ("in the go-live line, place 2").
-    goliveLine: lineRuns ? await readLine(lineFileOf(join(HERE, 'data'))).catch(error => { loops.failed('golive-line-read', error); return null }) : null })
+    // Chat 1's re-check of the combo: the line read as the runner's other reads are (goliveRunner.mjs lineReads): a busy file tried again, a
+    // failure shown until the next good read clears it.
+    goliveLine: lineRuns ? await lineReads({ lineFile: lineFileOf(join(HERE, 'data')), loops }).line() : null })
   let readLines = raw => raw.historyLines ?? store.lines()
   // B155: when the board first saw each step ticked, kept in its data folder from now on; null before its first look.
   const FINISHED_FILE = join(HERE, 'data', 'finished.json')

@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { failingFiles, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
-import { ROLLBACK_FAILED_WORDS, itemFor, landingOf, landingResult, landingsOf, lineFileOf, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
+import { ROLLBACK_FAILED_WORDS, itemFor, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
 export const LINE_EVERY_MS = 30_000
@@ -31,8 +31,19 @@ export const LINE_EVERY_MS = 30_000
  * `again`), a missing file as none, and each read a loop of its own ('golive-pause', 'golive-step'): a failure is on the page until
  * the next good read clears it (B467). An unreadable pause file counts as PAUSED, so no landing starts on a read that failed.
  */
-export function lineReads({ pauseFile, readItem, loops, fs = { readFile } }) {
+export function lineReads({ pauseFile = null, readItem = async () => null, loops, fs = { readFile }, lineFile = null }) {
   return {
+    /** The line itself for the page's state (server.mjs withAssets): a busy file tried again, a failure logged as 'golive-line-read' until the next good read. */
+    line: async () => {
+      try {
+        const text = await again(() => fs.readFile(lineFile, 'utf8')).catch(absentAs(''))
+        loops.succeeded('golive-line-read')
+        return parseLine(text)
+      } catch (error) {
+        loops.failed('golive-line-read', error)
+        return null
+      }
+    },
     paused: async () => {
       try {
         const text = await again(() => fs.readFile(pauseFile, 'utf8')).catch(absentAs(null))

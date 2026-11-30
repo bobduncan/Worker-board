@@ -178,7 +178,7 @@ const OVER_LONG = { fiveHour: { used: 0, at: ago(150), resetsAt: null, resetAt: 
 const FULL = { fiveHour: { used: 100, at: ago(100), resetsAt: ago(-50), resetAt: null, level: 'full', stopAt: 95 } }
 const LIMIT_OVER = { fiveHour: { used: 0, at: ago(30), resetsAt: null, resetAt: ago(30), level: 'ok', stopAt: 95 } }
 const watchWith = (store, held, limits, seen) => WATCH_RULES.find(one => one.id === 'review-held').check(
-  buildView({ state: { chats: [LEAD, PAINTER], today: [], limits, pause: null, chatPrefix: '', readyList: { ready: [], held } }, items: store, outbox: [], settings: {}, seen: null, now: NOW }),
+  buildView({ state: { chats: [LEAD, PAINTER], today: [], limits, pause: null, chatPrefix: '', readyList: { ready: [{ id: 'B1020' }], held } }, items: store, outbox: [], settings: {}, seen: null, now: NOW }),
   { seen, observed: [] })
 
 test('review-held (B1021, X148): a blocker whose own chain moves is a wait; a full limit is no time', () => {
@@ -205,7 +205,7 @@ test('review-held (B1021, X148): a blocker whose own chain moves is a wait; a fu
 
 test('review-held (B1021): a hold counts from the end of a full limit; the rule is skipped while one is full', () => {
   const rule = WATCH_RULES.find(one => one.id === 'review-held')
-  const full = buildView({ state: { chats: [LEAD, PAINTER], today: [], limits: FULL, pause: null, chatPrefix: '', readyList: { ready: [], held: HELD } }, items: HELD_STORE, outbox: [], settings: {}, seen: null, now: NOW })
+  const full = buildView({ state: { chats: [LEAD, PAINTER], today: [], limits: FULL, pause: null, chatPrefix: '', readyList: { ready: [{ id: 'B1020' }], held: HELD } }, items: HELD_STORE, outbox: [], settings: {}, seen: null, now: NOW })
   assert.equal(rule.skips(full), 'a limit is full')
   // Seen 180 min ago, the limit over 60 min ago: 60 min count, under the review minutes (90): no case; the same hold with no limit: 180 min.
   const key = new Map([[`review-held B614 ${CHOICE_WHY}`, ago(180)]])
@@ -218,7 +218,7 @@ test('review-held (B1021): a hold counts from the end of a full limit; the rule 
 })
 
 test('the health summary reads X148 as waiting, not odd, while the limit is full or the chain moves; odd once it stands still', () => {
-  const board = (store, held, limits) => buildView({ state: { chats: [LEAD, PAINTER], today: [], limits, pause: null, chatPrefix: '', readyList: { ready: [], held } }, items: store, outbox: [], settings: {}, seen: new Map([[BLOCKED_KEY, ago(240)]]), now: NOW })
+  const board = (store, held, limits) => buildView({ state: { chats: [LEAD, PAINTER], today: [], limits, pause: null, chatPrefix: '', readyList: { ready: [{ id: 'B1020' }], held } }, items: store, outbox: [], settings: {}, seen: new Map([[BLOCKED_KEY, ago(240)]]), now: NOW })
   const OVER_LONG = { fiveHour: { used: 0, at: ago(150), resetsAt: null, resetAt: ago(150), level: 'ok', stopAt: 95 } }
   const STILL = [...BLOCK_HELD, { id: 'B1020', why: CHOICE_WHY }]
   const full = healthSummary(board(chainStore('refined'), STILL, FULL), NOW)

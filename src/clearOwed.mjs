@@ -25,11 +25,26 @@ export const CLEAR_MOD = '0.17.0'
  */
 export const REPORTED = /(?<!in line) → review\b|: reported again\b| → in line\b/
 /**
- * P3 × F74 (chat 1's core review of the combo, 2026-11-30): the one rule for when a worker's step ends for it, for every reader that
- * asks (the Supervisor's health summary first): its own report (above), or the board's put-down of its step (holderTimers.mjs
- * `putDownWords`: "<chat> put it down"). The landing's own "in line → review" is the board's, never the worker's.
+ * P3 × F74 (chat 1's core review and re-check of the combo, 2026-11-30): the one rule for when a worker's steps ended FOR THAT WORKER,
+ * for every reader that asks (the Supervisor's health summary first), over every step (an earlier holder's report or put-down is never
+ * the next holder's): its own report lines (REPORTED, written by the worker: its move to review or into the go-live line, a report
+ * again; the landing's own "in line → review" is the board's), and the board's put-downs that name it (holderTimers.mjs `givenBackOf`
+ * with putDown: "<chat> put it down"). `[{ id, at }]`, newest first.
  */
-export const STEP_ENDED = new RegExp(`${REPORTED.source}|\\bput it down\\b`)
+export function endedByOf(items, chat, prefix = '') {
+  const who = plain(chat, prefix)
+  const found = []
+  for (const item of items?.values?.() ?? []) {
+    const id = valueOf(item, 'Id')
+    for (const line of item.sections?.get('History') ?? []) {
+      const hit = LINE.exec(String(line))
+      if (hit === null || !REPORTED.test(line) || plain(hit[2], prefix) !== who) continue
+      found.push({ id, at: sinceMs(hit[1]) })
+    }
+    for (const back of givenBackOf(item)) if (back.putDown && plain(back.chat, prefix) === who) found.push({ id, at: back.at })
+  }
+  return found.filter(one => Number.isFinite(one.at)).sort((a, b) => b.at - a.at)
+}
 /** "- 2026-10-24 18:21 Worker 4: in progress → review": when, and who wrote it. */
 const LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d) ([^:]{1,80}):/
 
