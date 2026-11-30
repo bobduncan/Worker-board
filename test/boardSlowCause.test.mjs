@@ -220,6 +220,26 @@ test('B1631: a call its mod repeated is named by the arrival that did the work, 
   assert.equal(waitedOf(slowCalls(tracer.lines())[0]), 12_005)
 })
 
+test('B1631: the rebuilds of a finished call are its handler\'s, never one its answer starts after it (clearAfterStepBoard, the refused go-live of 17:44)', () => {
+  const SENT = 1796050000000
+  let now = SENT
+  let rebuilds = 4
+  const tracer = callTracer({ now: () => now, rebuildsNow: () => rebuilds })
+  const trace = tracer.open({ request: `s-${SENT}-1` })
+  trace.set({ action: 'next', rebuilds: 0 })
+  // The answer is out; the read it started in the background begins before its connection closes.
+  rebuilds += 1
+  now += 20
+  assert.equal(trace.end().rebuilds, 0)
+  // A kept answer's repeat says none, as before.
+  assert.equal(tracer.open({ request: `s-${SENT}-2` }).end().rebuilds, undefined)
+  // Cut off once its handler had said them: the handler's too.
+  const late = tracer.open({ request: `s-${SENT}-3` })
+  late.set({ rebuilds: 2 })
+  rebuilds += 3
+  assert.equal(late.end({ isCut: true }).rebuilds, 2)
+})
+
 test('B1631: a call cut off before its answer is named by the part it was in, never "the answer" (the turn ends of 2026-11-30 14:22, cut at 30 s in their decision)', () => {
   const cutAt = (action, marks) => {
     const SENT = 1796050000000
@@ -243,10 +263,10 @@ test('B1631: a call cut off before its answer is named by the part it was in, ne
   assert.equal(slowCause([{ request: null, arrived: 1, action: 'turn-ended', marks: { action: 100, answered: 9000 } }]).slow[0].part, 'answered')
 })
 
-test('B1631: two calls of one chat with one request id are two calls: the slow one is named (the next and the pause-state of 2026-11-29, as kept)', () => {
+test('B1631: two calls of one chat with one request id are two calls: the slow one is named (Worker 8\'s next and pause-state of 2026-11-30 14:22:29, as kept)', () => {
   const lines = [
-    { request: 's-1796044957295-3', attempt: 1, sent: 1796044957295, arrived: 1796044957299, action: 'next', rebuilds: 2, status: 200, marks: { lock: 0, body: 1, known: 1, begin: 1, fresh: 1, ctx: 5425, action: 6127, answered: 6146 }, total: 6150, beforeBoard: 4, inFlight: 12 },
-    { request: 's-1796044957295-3', attempt: 2, sent: 1796044957295, arrived: 1796044957300, action: 'pause-state', rebuilds: 2, status: 200, marks: { lock: 0, body: 0, known: 0, begin: 0, fresh: 0, ctx: 5425, action: 6518, answered: 6539 }, total: 6544, beforeBoard: 5, inFlight: 13 },
+    { request: 's-1796044949392-3', attempt: 1, sent: 1796044949392, arrived: 1796044949396, action: 'next', rebuilds: 2, status: 200, marks: { lock: 0, body: 1, known: 1, begin: 1, fresh: 1, ctx: 5425, action: 6127, answered: 6146 }, total: 6150, beforeBoard: 4, inFlight: 12 },
+    { request: 's-1796044949392-3', attempt: 2, sent: 1796044949392, arrived: 1796044949397, action: 'pause-state', rebuilds: 2, status: 200, marks: { lock: 0, body: 0, known: 0, begin: 0, fresh: 0, ctx: 5425, action: 6518, answered: 6539 }, total: 6544, beforeBoard: 5, inFlight: 13 },
   ]
   // Each group says its own calls in flight, never the most of all.
   assert.deepEqual(slowCause(lines).slow, [
@@ -254,9 +274,9 @@ test('B1631: two calls of one chat with one request id are two calls: the slow o
     { action: 'next', part: 'ctx', pct: 88, calls: 1, inFlight: 12, rebuilds: 2 },
   ])
   // An arrival the board refused before it knew the action (its restart) is that call's first try, no call of its own.
-  const refused = { request: 's-1796044957295-3', attempt: 1, sent: 1796044957295, arrived: 1796044950000, marks: { answered: 1 }, total: 6000, beforeBoard: 3 }
-  assert.deepEqual(slowCalls([refused, lines[0]]).map(one => [one.action, one.arrivals, one.arrived, one.beforeBoard]), [['next', 2, 1796044950000, 3]])
-  assert.deepEqual(slowCalls([refused, ...lines]).map(one => [one.action, one.arrivals, one.arrived]), [['next', 2, 1796044950000], ['pause-state', 1, 1796044957300]])
+  const refused = { request: 's-1796044949392-3', attempt: 1, sent: 1796044949392, arrived: 1796044949393, marks: { answered: 1 }, total: 6000, beforeBoard: 3 }
+  assert.deepEqual(slowCalls([refused, lines[0]]).map(one => [one.action, one.arrivals, one.arrived, one.beforeBoard]), [['next', 2, 1796044949393, 3]])
+  assert.deepEqual(slowCalls([refused, ...lines]).map(one => [one.action, one.arrivals, one.arrived]), [['next', 2, 1796044949393], ['pause-state', 1, 1796044949397]])
 })
 
 test('B1631: a slow call is named for 10 minutes from its answer, however long it took', () => {

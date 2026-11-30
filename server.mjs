@@ -4319,6 +4319,7 @@ async function main(args) {
       }
       const stall = callStall(asked.action, session, request)
       trace?.mark('begin')
+      const rebuildsAt = rebuilds
       // B736 (X89): a call answered after its mod gave up on it is counted for the rule board-slow.
       try {
         const fresh = await checkFresh(body)
@@ -4338,6 +4339,7 @@ async function main(args) {
       } finally {
         stall.done()
         hearing?.answered(request, clock())
+        trace?.set({ rebuilds: rebuilds - rebuildsAt })
       }
     }),
     take: counted(async body => {

@@ -75,7 +75,8 @@ export function cpuShare(before, after) {
  * answer was out, B1631, as when the mod gave up: the line says `cut`). `probe()` is the probes' timer
  * body (`start()` runs it every PROBE_MS). `lines()` the lines kept in memory (the tests'), `flush()` appends now.
  * Ports: `now`, `statProbe()` (a promise: one tiny file-system call), `cpus()` (os.cpus), `boardCpu()` (process.cpuUsage, µs),
- * `rebuildsNow()` (the state rebuilds begun so far), `jobsDuring(from, to)` (the stall log's jobs that ran then), `append(text)`, `read()` and `rewrite(text)` (the file).
+ * `rebuildsNow()` (the state rebuilds begun so far: a cut call's are counted from its arrival to its end, as its handler, which says a
+ * finished call's, is still at work; a finished call's own answer may start one after it, which is not its), `jobsDuring(from, to)` (the stall log's jobs that ran then), `append(text)`, `read()` and `rewrite(text)` (the file).
  */
 export function callTracer({
   now = Date.now, statProbe = null, cpus = null, boardCpu = null, jobsDuring = () => [], append = null, read = null, rewrite = null,
@@ -213,7 +214,7 @@ export function callTracer({
         const from = sent !== null && sent <= arrived ? sent : arrived
         const used = typeof boardCpu === 'function' && cpuBefore !== null ? boardCpu() : null
         const line = {
-          request: id, attempt, sent, arrived, ...fields, ...(rebuildsBefore === null ? {} : { rebuilds: rebuildsNow() - rebuildsBefore }), ...(isCut ? { cut: true } : {}), marks,
+          request: id, attempt, sent, arrived, ...(isCut && rebuildsBefore !== null ? { rebuilds: rebuildsNow() - rebuildsBefore } : {}), ...fields, ...(isCut ? { cut: true } : {}), marks,
           total: sent === null ? null : at - sent, beforeBoard: sent === null ? null : arrived - sent,
           inFlight: flight,
           loopMax: probeMax(loop, from, at), fsMax: probeMax(files, from, at, fsPending), cpuMax: probeMax(cpu, from, at),

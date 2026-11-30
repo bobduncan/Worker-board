@@ -8232,7 +8232,7 @@ the decision.
   slow call is named for 10 minutes from its answer (the window went by its arrival before). A call the mod repeats (over 10 s, the
   calls that open the rule) is named by the arrival that did the work (`callOf`): a later one's wait before the board holds the first;
   a call cut off before its answer (`cut`) by the part it was in (`partUnderWay`), and its rebuilds are counted to its end (the
-  tracer's `rebuildsNow`); two calls that share a request id (a `next` and a `pause-state` made in one ms) are two. And the record kept none of it: an incident's `Evidence` was cut
+  tracer's `rebuildsNow`; a finished call's stay its handler's count, as its answer may start a read after it, which is not the call's); two calls that share a request id (a `next` and a `pause-state` made in one ms) are two. And the record kept none of it: an incident's `Evidence` was cut
   at 300 characters as every line, and board-slow said its cause last, after the late calls and the stalls (X93's was cut in its
   stalls). Now the evidence of an incident keeps 2000 (work/item.mjs `INCIDENT_EVIDENCE_CHARS`; its other lines stay at 300) and
   board-slow says its cause first, so the readers that cut shorter (the judge word 240, `work health` 80, the obsolete check 140, the page 600) show it too, and no word
@@ -8249,7 +8249,8 @@ the decision.
   calls, each second they are in the window and in the incident's record; a burst within its limit). Mutants: the ready list, the owed clear, the
   reports or the pause from the kept state; no whole read for an unknown chat; the gives reading anew; a whole read per decision;
   slowCause without in flight; B1631: the slowest action alone, the calls grouped by action alone, the evidence at 300, the cause last, the last ones left out, no limit, the last arrival's parts,
-  a cut call named by its answer, one call per request id, the window by arrival, every group with the most in flight of all.
+  a cut call named by its answer, one call per request id, the window by arrival, every group with the most in flight of all,
+  the tracer's count for a finished call.
 
 **B1603 (X93, its sixth return, 2026-11-29): the Supervisor's sync off the loop.** B1579's proof hour (11-28 20:03-21:03) still had four
 loop stalls over 1 s (2.3, 2.3, 3.4, 3.7 s), all with sync in flight on its 3-minute grid (one with sync alone), none held by a rebuild
