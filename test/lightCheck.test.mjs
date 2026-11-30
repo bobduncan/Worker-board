@@ -100,7 +100,7 @@ test('S9: without test/slow-files.json every test file runs, and the log says so
 test('S9, the real case: node tools/test.mjs --gate in a branch leaves a slow file out, runs it once the branch touches its area, and says why', { timeout: 120_000 }, () => {
   const root = mkdtempSync(join(os.tmpdir(), 'light-real-'))
   try {
-    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/lightCheck.mjs', 'src/bigSuite.mjs']) {
+    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/lightCheck.mjs', 'src/bigSuite.mjs', 'src/awakeClock.mjs']) {
       mkdirSync(join(root, dirname(file)), { recursive: true })
       copyFileSync(join(ROOT, file), join(root, file))
     }

@@ -247,6 +247,8 @@ function Initialize-Settings {
   New-Item -ItemType Directory -Force -Path (Join-Path $script:work 'tools'), (Join-Path $script:work 'src') | Out-Null
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'landing.mjs') -Destination (Join-Path $script:work 'tools\landing.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\landing.mjs') -Destination (Join-Path $script:work 'src\landing.mjs')
+  # F95: landing.mjs reads the test queue's sleep threshold from it (awake-gap); it imports node's own modules only.
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'one-at-a-time.mjs') -Destination (Join-Path $script:work 'tools\one-at-a-time.mjs')
   $script:remote = [string](Get-Setting 'remote' 'origin')
   $script:trialRemote = [string](Get-Setting 'trialRemote' 'local')
   $configuredMain = [string](Get-Setting 'main' '')
@@ -842,7 +844,55 @@ function Stop-HandOffPlace {
   Remove-Item -LiteralPath $script:handOffStop -ErrorAction SilentlyContinue
   $script:handOff = $null
 }
+# F95 (chat 1's review): the holder's cap counts the time asleep (holdPlace in tools/one-at-a-time.mjs reads the wall clock), so a
+# gate that now survives a long sleep would lose its place at the wake, and its reruns their cover. Once a sleep was left out, a
+# holder that has ended is started again at the same place, at most once for each stretch left out (one that ends for another
+# reason is not started over and over). It may end a moment after the look that saw the sleep, so every later look asks again,
+# and so does the start of each rerun. Goes once holdPlace itself leaves sleep out (after Away part 3).
+$script:sleptCount = 0
+$script:handOffAgain = 0
+function Restore-HandOffPlace([string]$WorkDir) {
+  if ($null -eq $script:handOff -or $script:handOffAgain -ge $script:sleptCount -or -not $script:handOff.HasExited) { return }
+  $script:handOffAgain += 1
+  $script:handOff = $null
+  Start-HandOffPlace ($script:gateCameAt + 1) $WorkDir
+}
+# F95 (2026-11-30): both bounds count only the time the PC is awake (three go-lives of 11-23 to 11-29 were stopped within 10 s of a
+# wake). PowerShell cannot import the test queue's threshold (tools/one-at-a-time.mjs sleepGapOf, as src/awakeClock.mjs uses it), so
+# it is asked for once; without an answer the bounds count every minute, as before.
+$script:sleepGapMs = $null
+function Get-SleepGapMs {
+  if ($null -eq $script:sleepGapMs) {
+    $asked = Invoke-Landing @('awake-gap', '--beat', "$pollMs")
+    if ($null -ne $asked.json -and $null -ne $asked.json.PSObject.Properties['gapMs'] -and [double]$asked.json.gapMs -gt 0) { $script:sleepGapMs = [double]$asked.json.gapMs }
+    else {
+      $script:sleepGapMs = [double]::MaxValue
+      Say "note: the gate's clock also counts the time the PC sleeps (no threshold: $($asked.err))"
+    }
+  }
+  return $script:sleepGapMs
+}
+# F95 (chat 1): every stretch the clocks leave out is said at once, with its length, so a look that hung (it counts as a sleep too)
+# cannot go unseen. At the command's end the gate log gets them all, with the go-live's total so far; a rerun's own log goes away.
+# (What the gate left running may still hold the log for a moment; the script's words stand all the same.)
+$script:sleptTotalMs = [double]0
+function Get-SleptMinutes([double]$Ms) { return (Span-Words ([math]::Max(1, [math]::Round($Ms / 60000)))) }
+function Get-SleptStretch([datetime]$From, [double]$Ms) {
+  $script:sleptCount += 1
+  $text = "$(Get-SleptMinutes $Ms) from $($From.ToString('HH:mm:ss'))"
+  Say "note: the clocks of this run leave out $text (the PC slept, or a look hung)"
+  return $text
+}
+function Write-SleptNote([string[]]$Stretches, [double]$SleptMs) {
+  if ($null -eq $Stretches -or $Stretches.Count -eq 0) { return }
+  $script:sleptTotalMs += $SleptMs
+  $text = "note: the clocks of this run left out $($Stretches -join ', '); in this go-live so far: $(Get-SleptMinutes $script:sleptTotalMs)"
+  for ($try = 0; $try -lt 5; $try += 1) {
+    try { [System.IO.File]::AppendAllText($script:gateLog, "`r`n$text`r`n"); return } catch { Start-Sleep -Milliseconds 200 }
+  }
+}
 function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace) {
+  $sleepGap = Get-SleepGapMs
   $line = "/s /c `"$Command >> `"$Output`" 2>&1`""
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'cmd.exe'
@@ -864,8 +914,20 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   $readFrom = [long]0
   $carry = ''
   $beatAt = Get-Date
+  # F95: the time asleep since the launch, and how much of it came before the clock started. From look to look, so a sleep that
+  # falls in a look's own work (the lock's beat) is left out too.
+  $lookAt = $launched
+  $sleptMs = [double]0
+  $sleptBefore = [double]0
+  $stretches = @()
   while (-not $process.WaitForExit($pollMs)) {
     $now = Get-Date
+    $gap = ($now - $lookAt).TotalMilliseconds
+    if ($gap -gt $sleepGap) {
+      $sleptMs += $gap - $pollMs
+      $stretches += Get-SleptStretch $lookAt ($gap - $pollMs)
+    }
+    $lookAt = $now
     # F39: the landing lock's beat while the gate runs (it is taken before the gate), once a minute.
     # A lock lost during the gate (another landing broke it) ends the gate: never gate on without the lock (F39, review).
     if (($now - $beatAt).TotalSeconds -ge $lockBeatSeconds) {
@@ -886,22 +948,35 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
       if ($fresh -match 'one-at-a-time: .* runs now') {
         $clockFrom = $now
         if ($HoldPlace) { Start-HandOffPlace ($script:gateCameAt + 1) $WorkDir }
+        $sleptBefore = $sleptMs
       }
       elseif ($fresh -match '(?m)^waiting for ') { $queued = $true }
-      elseif (-not $queued -and ($now - $launched).TotalSeconds -ge $graceSeconds) { $clockFrom = $launched }
+      # F95: awake too, or a sleep right after the launch would end the grace before the first "waiting for" line.
+      elseif (-not $queued -and (($now - $launched).TotalMilliseconds - $sleptMs) / 1000 -ge $graceSeconds) { $clockFrom = $launched }
     }
-    if ($null -ne $clockFrom -and ($now - $clockFrom).TotalMinutes -gt $gateMinutes) {
+    Restore-HandOffPlace $WorkDir
+    if ($null -ne $clockFrom -and (($now - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 -gt $gateMinutes) {
       Stop-GateTree $process
+      Write-SleptNote $stretches $sleptMs
       [System.IO.File]::AppendAllText($Output, "`r`nthe gate ran longer than $(Span-Words $gateMinutes) after it got its slot and was stopped`r`n")
       return -1
     }
-    if ($null -eq $clockFrom -and ($now - $launched).TotalMinutes -gt $gateQueueMinutes) {
+    if ($null -eq $clockFrom -and (($now - $launched).TotalMilliseconds - $sleptMs) / 60000 -gt $gateQueueMinutes) {
       Stop-GateTree $process
+      Write-SleptNote $stretches $sleptMs
       [System.IO.File]::AppendAllText($Output, "`r`nthe gate waited longer than $(Span-Words $gateQueueMinutes) for the one-at-a-time slot and was stopped`r`n")
       return -1
     }
   }
   $process.WaitForExit()
+  # A sleep right before the end shows only now.
+  $gap = ((Get-Date) - $lookAt).TotalMilliseconds
+  if ($gap -gt $sleepGap) {
+    $sleptMs += $gap - $pollMs
+    $stretches += Get-SleptStretch $lookAt ($gap - $pollMs)
+  }
+  Write-SleptNote $stretches $sleptMs
+  Restore-HandOffPlace $WorkDir
   return $process.ExitCode
 }
 
@@ -1000,6 +1075,7 @@ function Invoke-Gate {
       foreach ($file in $files) {
         $aloneLog = "$($script:gateLog).alone"
         [System.IO.File]::AppendAllText($script:gateLog, "`r`n===== rerun alone: $file =====`r`n")
+        Restore-HandOffPlace $temp
         $aloneCode = Invoke-GateCommand ($gateFileCommand.Replace('{file}', $file)) $temp $aloneLog $script:gateCameAt
         if (Test-Path -LiteralPath $aloneLog) { Add-FileBytes $script:gateLog $aloneLog }
         $alone = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $aloneLog, '--exit', "$aloneCode")

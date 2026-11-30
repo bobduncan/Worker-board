@@ -8369,6 +8369,19 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   its ticket goes ahead of the ordinary runs), and the gate's clock (`gateMinutes`, 60) starts only once the run holds its slot (the
   helper's line "one-at-a-time: ... runs now" in the gate log; while it says "waiting for ..." the clock does not run; a command
   that never queues counts from its launch after a 30 s grace); the wait for the slot has its own bound (`gateQueueMinutes`, 120).
+  F95 (2026-11-30): both count only the time the PC is awake, for the gate and for each rerun (three go-lives of that week were
+  stopped within 10 s of a wake). A gap between two looks over the queue's own threshold (`sleepGapOf`, below) is a sleep, and a
+  sleep before the slot gives no extra time after it. PowerShell cannot import the threshold, so the script asks for it once
+  (`tools/landing.mjs awake-gap`; tools/one-at-a-time.mjs is copied aside with the helper for it). Without an answer it says so,
+  and both bounds count every minute, as before. Each stretch left out is said at once, with its length and start (a look that hung
+  over 2 minutes counts as a sleep too, so it must not go unseen), and at each command's end the gate log gets them all, with the
+  go-live's total so far. The 30 s grace of a command that never queues counts time awake too. The hand-off holder's cap (twice
+  `gateMinutes`) still counts time asleep (`holdPlace`), so a long sleep ends it. Once a sleep was left out, `Restore-HandOffPlace`
+  starts an ended holder again at the gate's place: asked at every look, at each command's end and before each rerun alone, at
+  most once for each stretch left out. It can go once holdPlace itself leaves sleep out (after Away part 3). A busy PC whose
+  looks come just under the threshold is no sleep, so a hung gate is still stopped. A test follows the script's own copy lines and
+  every import of what they copy. That list comes from one place (`copiedAside` in test/landWorld.mjs), which landScriptFull's
+  made-up checkout uses too. Tests: test/awakeClock.test.mjs.
   Past either bound the whole tree is killed (taskkill /T, then the leftover descendants by their parent chain) BEFORE the log line
   "the gate ran longer than N minutes after it got its slot and was stopped" (or "waited longer than ... for the one-at-a-time
   slot"), which `gatePassed` reads as the verdict, so the refusal names the timeout. The word HEAVY_RUN_FIRST stays with the helper:
@@ -9369,7 +9382,8 @@ gate's whole hour. At 12:05 the 45-minute age rule removed a live gate's lock, a
   re-check stays under the lock.
 - **A hung test costs minutes, not the hour** (tools/test.mjs). node --test runs with `--test-timeout` (10 minutes,
   TEST_TIMEOUT_MS), never `--test-force-exit` (the first F39 gate: it ended files while their tests still waited). A test that hangs and leaves a timer keeps its file open until the watchdog.
-  A stall watchdog ends the run with its whole tree when there has been no output for 15 minutes (TEST_STALL_MS): a file
+  A stall watchdog ends the run with its whole tree when there has been no output for 15 minutes awake (TEST_STALL_MS; F95: time
+  asleep does not count, src/awakeClock.mjs, read at every look and every output, and the run says how much it left out): a file
   that hangs at its top level. It ends with "stalled: ...; files still open: ..." (a second reporter, tools/openFilesReporter.mjs,
   writes which files are taken up and ended). Since the review a stall is a refusal with no rerun (see below).
   B1575: the reporter also writes a line per failed test, and a stall's second line, "failed before the stall: ...", names the

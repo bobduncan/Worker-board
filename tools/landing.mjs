@@ -2,6 +2,7 @@
 // Each command prints one line of ASCII JSON; its exit code is the verdict: 0 ok, 1 not ok, 2 a wrong call.
 //
 //   node tools/landing.mjs gate-check --kind board|mod --file <gate log> [--exit <code>]
+//   node tools/landing.mjs awake-gap --beat <ms between looks>   (F95: the test queue's sleep threshold, for land.ps1's clocks)
 //   node tools/landing.mjs lock-take --file <lock> --by <chat> --branch <branch> --pid <pid> [--stale-minutes 15] [--check-pid yes]
 //   node tools/landing.mjs lock-refresh --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave> [--phase land]
 //   node tools/landing.mjs lock-release --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave>
@@ -53,7 +54,7 @@ function readList(file) {
 
 const say = value => process.stdout.write(`${asciiJson(value)}\n`)
 
-/** Runs one command; the number is the exit code. */
+/** Runs one command; the number is the exit code (a promise of it for awake-gap). */
 export function command(name, args) {
   const given = options(args)
   if (name === 'gate-check') {
@@ -62,6 +63,15 @@ export function command(name, args) {
     const result = gateVerdict(readText(need(given, 'file')), kind, exit)
     say(result)
     return result.ok ? 0 : 1
+  }
+  if (name === 'awake-gap') {
+    // F95: from tools/one-at-a-time.mjs (copied aside with this file); loaded here, so no other command needs it.
+    const beatMs = Number(need(given, 'beat'))
+    if (!(beatMs > 0)) throw new Error('a wrong call: --beat needs milliseconds')
+    return import('./one-at-a-time.mjs').then(({ sleepGapOf }) => {
+      say({ gapMs: sleepGapOf(beatMs) })
+      return 0
+    })
   }
   if (name === 'lock-take') {
     const staleMs = given['stale-minutes'] === undefined ? STALE_LOCK_MS : Number(given['stale-minutes']) * MIN
@@ -96,12 +106,12 @@ export function command(name, args) {
     process.stdout.write(`${line}\n`)
     return 0
   }
-  throw new Error(`a wrong call: the command ${name} is not one of gate-check, lock-take, lock-refresh, lock-release, inspect, log-line`)
+  throw new Error(`a wrong call: the command ${name} is not one of gate-check, awake-gap, lock-take, lock-refresh, lock-release, inspect, log-line`)
 }
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
-    process.exitCode = command(process.argv[2] ?? '', process.argv.slice(3))
+    process.exitCode = await command(process.argv[2] ?? '', process.argv.slice(3))
   } catch (error) {
     process.stderr.write(`${error.message}\n`)
     process.exitCode = 2
