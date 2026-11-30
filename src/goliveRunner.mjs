@@ -1,0 +1,344 @@
+// P3, the go-live line's runner (chat 1's go, 2026-11-28): a loop of the board that writes the CPU mode file (the person's board), every
+// ~30 s. It never starts a landing while the line is stopped, while Pause all is on, while the CPU mode is not full, or while a landing
+// holds data/landing.lock. It takes the first item of the line not held, merges origin/main into its branch itself (a temporary worktree
+// in the OS temp folder, merge, push, removed again), then starts tools/land.ps1 detached and hidden, so the landing outlives the board's
+// own restart that land.ps1 makes. The result is read from data/landings.jsonl by branch and head at or after the start, also after a
+// restart of the board (the line's file keeps the landing's pid and start). The plain rules are src/work/goliveLine.mjs; everything that
+// touches the PC is a seam here (`git`, `runLand`, `readLandings`, `now`, ...), so the tests replay a line with fakes.
+//
+// Chat 1's core review (2026-11-28): the line's file is the truth. An item leaves it only by a work action or by a result read here; the
+// step's state is read fresh from its own file (`stepState`), never from a kept store read. Only the change's own refusal or a merge
+// conflict returns a step; a fault (any other refusal, a rollback, git that did not answer, a landing that ended without a line) keeps
+// the item first and tries again later, and three in a row stop the line with a note to Main.
+
+import { execFile, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { failingFiles, pidRuns } from './landing.mjs'
+import { absentAs, again } from './write.mjs'
+import { isHolding, parsePause } from './work/pause.mjs'
+import { ROLLBACK_FAILED_WORDS, itemFor, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
+
+/** How often the board looks at the line. */
+export const LINE_EVERY_MS = 30_000
+
+/**
+ * Chat 1's core review of the combo (2026-11-30): the runner's two reads between its looks, the pause file (`pauseFile`, pause.mjs
+ * PAUSE_FILE) and a step's own file (`readItem(id)`, store `readItemFile`): tried again while Windows holds the file (write.mjs
+ * `again`), a missing file as none, and each read a loop of its own ('golive-pause', 'golive-step'): a failure is on the page until
+ * the next good read clears it (B467). An unreadable pause file counts as PAUSED, so no landing starts on a read that failed.
+ */
+export function lineReads({ pauseFile = null, readItem = async () => null, loops, fs = { readFile }, lineFile = null }) {
+  return {
+    /** The line itself for the page's state (server.mjs withAssets): a busy file tried again, a failure logged as 'golive-line-read' until the next good read. */
+    line: async () => {
+      try {
+        const text = await again(() => fs.readFile(lineFile, 'utf8')).catch(absentAs(''))
+        loops.succeeded('golive-line-read')
+        return parseLine(text)
+      } catch (error) {
+        loops.failed('golive-line-read', error)
+        return null
+      }
+    },
+    paused: async () => {
+      try {
+        const text = await again(() => fs.readFile(pauseFile, 'utf8')).catch(absentAs(null))
+        loops.succeeded('golive-pause')
+        return isHolding(parsePause(text))
+      } catch (error) {
+        loops.failed('golive-pause', error)
+        return true
+      }
+    },
+    stepState: async id => {
+      try {
+        const file = await again(() => readItem(id)).catch(absentAs(null))
+        loops.succeeded('golive-step')
+        return file?.item?.head?.get('State') ?? null
+      } catch (error) {
+        loops.failed('golive-step', error)
+        return null
+      }
+    },
+  }
+}
+const GIT_MS = 120_000
+/** The states of a step that has left the line for good: its item goes. */
+const CLOSED = ['done', 'dropped']
+
+/** git as the runner calls it: `{ code, out, err }`, never throwing; always hidden (no console window pops up). */
+export function gitCall(args, { cwd, timeout = GIT_MS } = {}) {
+  return new Promise(resolve => {
+    execFile('git', ['--no-optional-locks', ...args], { cwd, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+      resolve({ code: error === null ? 0 : (Number.isInteger(error.code) ? error.code : 1), out: String(stdout ?? '').trim(), err: String(stderr ?? '').trim() })
+    })
+  })
+}
+
+/** The options land.ps1 is started with: its own process group (it outlives the board), no console window, no pipes held. */
+export const LAND_SPAWN_OPTIONS = Object.freeze({ detached: true, windowsHide: true, stdio: 'ignore' })
+
+/** Starts `<board>/tools/land.ps1 <branch> -By "<by>"` detached and hidden; its pid (null when it could not start). */
+export function startLand({ boardDir, branch, by, start = spawn }) {
+  const child = start('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(boardDir, 'tools', 'land.ps1'), branch, '-By', by], { cwd: boardDir, ...LAND_SPAWN_OPTIONS })
+  child.on?.('error', () => {})
+  child.unref?.()
+  return Number.isInteger(child.pid) ? child.pid : null
+}
+
+/** The `-By` of a landing the line starts, ASCII only (it goes through a command line): "go-live line - <step> - <worker>". */
+export const lineBy = item => `go-live line - ${item.step} - ${item.by || 'its builder'}`
+
+/**
+ * Merges origin/main into the item's head in a temporary worktree and pushes the result to the branch: `{ ok: true, head }` (the head
+ * that lands: the merge, or the item's own head when main is in it already), `{ conflict: true, why, files }` (this item's own trouble:
+ * the merge conflicts, its branch is gone from origin or moved since it went in the line: only it is returned), or `{ ok: false, why }`
+ * (git did not answer: a fault, tried again later). The branch is looked at first, alone (`ls-remote`), so a branch gone from origin
+ * never fails the fetch of main for the whole line. A head the runner pushed itself before (`item.pushing`, recorded before the push) is
+ * the item's too. `onPush(head)` records the head before it is pushed. The main checkout's own branch is set to the head that lands
+ * (land.ps1 lands `refs/heads/<branch>` of the main checkout).
+ */
+export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpdir(), id = () => randomBytes(4).toString('hex'), onPush = async () => {} }) {
+  // The branch is looked at alone first, never in one fetch with main: a branch gone from origin fails nothing else.
+  const listed = await git(['ls-remote', 'origin', `refs/heads/${item.branch}`], { cwd: boardDir })
+  if (listed.code !== 0) return { ok: false, why: `origin could not be read: ${listed.err || listed.out || `code ${listed.code}`}` }
+  const remote = (listed.out.split(/\s+/)[0] ?? '').toLowerCase()
+  if (remote === '') return { conflict: true, why: `${item.branch} is gone from origin`, files: [] }
+  const base = remote === item.head.toLowerCase() || remote === item.pushing ? remote : null
+  if (base === null) return { conflict: true, why: `${item.branch} moved on origin after it went in the line (${remote.slice(0, 8)}, not ${item.head.slice(0, 8)}): put it in the line again`, files: [] }
+  const fetched = await git(['fetch', '-q', 'origin', item.branch], { cwd: boardDir })
+  if (fetched.code !== 0) return { ok: false, why: `fetch of ${item.branch} from origin failed: ${fetched.err || fetched.out || `code ${fetched.code}`}` }
+  const dir = join(tempRoot, `golive-${item.step}-${id()}`)
+  const added = await git(['worktree', 'add', '-q', '--detach', dir, base], { cwd: boardDir })
+  if (added.code !== 0) return { ok: false, why: `a merge worktree could not be made: ${added.err || added.out}` }
+  try {
+    const merged = await git(['merge', '--no-edit', '-q', 'origin/main'], { cwd: dir })
+    if (merged.code !== 0) {
+      const unmerged = await git(['diff', '--name-only', '--diff-filter=U'], { cwd: dir })
+      const files = unmerged.out === '' ? [] : unmerged.out.split(/\r?\n/).map(one => one.trim()).filter(Boolean)
+      await git(['merge', '--abort'], { cwd: dir })
+      if (files.length === 0) return { ok: false, why: `the merge of origin/main into ${item.branch} failed without a conflict: ${merged.err || merged.out}` }
+      return { conflict: true, why: `merging origin/main into ${item.branch} conflicts in ${files.join(', ')}`, files }
+    }
+    const head = (await git(['rev-parse', 'HEAD'], { cwd: dir })).out.toLowerCase()
+    if (!/^[0-9a-f]{40}$/.test(head)) return { ok: false, why: 'the merged head could not be read' }
+    // Chat 1's third look (A): never push a merge that no longer holds the item's own changes: its head must be in the merge, and the
+    // merge's tree must differ from main's (a main that reverted this very change fast-forwards the branch onto the revert).
+    const holds = await git(['merge-base', '--is-ancestor', base, head], { cwd: dir })
+    if (holds.code !== 0) return { ok: false, why: `the merge of ${item.branch} does not hold its own head ${base.slice(0, 8)}` }
+    const trees = await Promise.all([git(['rev-parse', `${head}^{tree}`], { cwd: dir }), git(['rev-parse', 'refs/remotes/origin/main^{tree}'], { cwd: dir })])
+    if (trees.some(one => one.code !== 0 || one.out === '')) return { ok: false, why: 'the trees of the merge and of main could not be read' }
+    if (trees[0].out === trees[1].out) return { conflict: true, why: `merging origin/main into ${item.branch} leaves none of its own changes (main holds them, or a revert of them): nothing was pushed`, files: [] }
+    if (head !== remote) {
+      await onPush(head)
+      const pushed = await git(['push', '-q', 'origin', `HEAD:refs/heads/${item.branch}`], { cwd: dir })
+      if (pushed.code !== 0) return { ok: false, why: `the merge could not be pushed: ${pushed.err || pushed.out}` }
+    }
+    const set = await git(['update-ref', `refs/heads/${item.branch}`, head], { cwd: boardDir })
+    if (set.code !== 0) return { ok: false, why: `the branch could not be set to the merge: ${set.err || set.out}` }
+    return { ok: true, head }
+  } finally {
+    await git(['worktree', 'remove', '--force', dir], { cwd: boardDir })
+    await git(['worktree', 'prune'], { cwd: boardDir })
+  }
+}
+
+/**
+ * Chat 1's third look (C): whether origin/main already holds the item's head and kept it: `{ landed: true, merged }` (merged: the head,
+ * a commit of main since land.ps1 only fast-forwards), `{ landed: false }`, or `{ error }` (git did not answer). Kept means no landing
+ * revert of this branch followed it on main: land.ps1 is the one way a board change goes live and the one that reverts a landing, always
+ * with the subject "Revert the landing of <branch> (...)" (tools/land.ps1 Invoke-Rollback), so its subject after the head says it. Fetches
+ * main itself (alone, never with the branch).
+ */
+export async function landedOnMain(item, { git = gitCall, boardDir }) {
+  const fetched = await git(['fetch', '-q', 'origin', 'main'], { cwd: boardDir })
+  if (fetched.code !== 0) return { error: `fetch of main from origin failed: ${fetched.err || fetched.out || `code ${fetched.code}`}` }
+  const heads = [...new Set([item.head, item.pushing].filter(one => typeof one === 'string' && one !== ''))]
+  let reverted = null
+  for (const head of heads) {
+    const known = await git(['merge-base', '--is-ancestor', head, 'refs/remotes/origin/main'], { cwd: boardDir })
+    if (known.code !== 0 && known.code !== 1) return { error: `main could not be compared with ${head.slice(0, 8)}` }
+    // Chat 1's third check (4): main's commits that the head lacks, newest first: a landing revert of this branch there, not reverted
+    // itself, means main took the branch's earlier landing back (whether this head is on main or not).
+    const after = await git(['log', '--format=%H%x09%s', `${head}..refs/remotes/origin/main`], { cwd: boardDir })
+    if (after.code !== 0) return { error: 'main\'s log could not be read' }
+    const revert = revertOf(after.out, item.branch)
+    if (known.code === 0) return revert === null ? { landed: true, merged: head } : { landed: false, reverted: revert }
+    reverted = reverted ?? revert
+  }
+  return reverted === null ? { landed: false } : { landed: false, reverted }
+}
+
+/**
+ * The landing revert of `branch` that stands on main, from main's log (`<sha>\t<subject>` lines, newest first): the sha of the newest
+ * "Revert the landing of <branch> (" (land.ps1 Invoke-Rollback's subject) unless a newer "Revert "Revert the landing of <branch> (" undid
+ * it; null for none.
+ */
+export function revertOf(log, branch) {
+  const undo = `Revert "Revert the landing of ${branch} (`
+  const revert = `Revert the landing of ${branch} (`
+  for (const line of String(log ?? '').split(/\r?\n/)) {
+    const [sha, ...words] = line.split('\t')
+    const subject = words.join('\t')
+    if (subject.startsWith(undo)) return null
+    if (subject.startsWith(revert)) return sha
+  }
+  return null
+}
+
+/**
+ * The runner. `pass()` makes one look and answers what it did: `{ did, step?, why? }` (`did`: 'none', 'landing', 'started', 'landed',
+ * 'again', 'returned', 'gone', 'fault', 'stopped', 'error'). Seams: `git`, `runLand({ branch, by })` → pid, `readLandings()` → landings
+ * lines (goliveLine.mjs `landingsOf`), `now()`, `paused()`, `level()`, `lockBusy()` (words of who lands, or null), `runs(pid)`,
+ * `stepState(id)` (the step's state read fresh from its own file; null when it cannot be read), `apply(body)` (the work API as the
+ * board), `readLog(path)` (a gate log's text, or null).
+ */
+export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ branch, by }) => startLand({ boardDir, branch, by }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
+  now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, runs = pidRuns, stepState = async () => null, apply, readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir() }) {
+  const file = lineFileOf(dataDir)
+  let running = null
+
+  const failingOf = async gateLog => {
+    if (typeof gateLog !== 'string' || gateLog === '') return []
+    const text = await readLog(gateLog)
+    return typeof text === 'string' ? failingFiles(text) : []
+  }
+  /** The work API's answer means the step is no longer in the line (refused as not in line, or gone): its item may go. */
+  const isLeft = done => done?.ok === true || ((done?.status === 409 || done?.status === 404) && /not in the go-live line|no such item/.test(String(done?.why ?? '')))
+  /** Gives the step back (its own trouble); the faults in a row start again from none. */
+  const giveBack = async (item, { why, gateLog = null, failing = [], settles = true }) => {
+    const done = await apply({ action: 'line-returned', id: item.step, why, gateLog, failing })
+    // The change's own trouble settles the faults in a row; a rollback (settles false) counts as one instead.
+    if (isLeft(done)) await updateLine(file, line => (settles ? withSettled(withoutItem(line, item.step)) : withoutItem(line, item.step)))
+    return { did: done?.ok === true ? 'returned' : 'error', step: item.step, why: done?.ok === true ? why : done?.why ?? 'line-returned was refused' }
+  }
+  /** A fault of the PC or the checkout: the item stays first and waits; the third in a row stops the line and Main is told. */
+  const fault = async (item, why) => {
+    const line = await updateLine(file, kept => withFault(kept, item.step, why, now()))
+    if (line.stopped !== null && line.stopped !== undefined) {
+      await apply({ action: 'line-stopped', why })
+      return { did: 'stopped', step: item.step, why }
+    }
+    return { did: 'fault', step: item.step, why }
+  }
+  /**
+   * Chat 1's third check (3): a rollback returns the step (its words, never its gate's failing files) and is a fault of the line too: it
+   * counts toward the stop, with a note to Main. A failed rollback (main or a board may be broken) stops the line at once.
+   */
+  const rolledBack = async (item, result) => {
+    const back = await giveBack(item, { why: result.why, gateLog: result.gateLog, failing: [], settles: false })
+    const stopNow = result.stop === true
+    const why = stopNow ? ROLLBACK_FAILED_WORDS : result.why
+    // Counted and told once per landing: a give-back the store refused leaves the item for the next pass, marked with its start.
+    let counts = false
+    const line = await updateLine(file, kept => {
+      const still = itemFor(kept, item.step)
+      if (item.counted === item.startedAt || (still !== null && still.counted === item.startedAt)) return kept
+      counts = true
+      const next = withLineFault(kept, why, now(), stopNow, stopNow ? 'rollback-failed' : 'faults')
+      return still === null ? next : withChange(next, item.step, { counted: item.startedAt })
+    })
+    const isStopped = line.stopped !== null && line.stopped !== undefined
+    if (counts && isStopped) await apply({ action: 'line-stopped', why, text: stoppedWords(why, line.stopped.reason) })
+    else if (counts) await apply({ action: 'line-stopped', why, text: `The go-live line rolled ${item.step} back (${result.why}); it went back to its builder. ${line.faults} fault(s) in a row now: the line stops at three.` })
+    return { ...back, did: isStopped ? 'stopped' : back.did }
+  }
+  const landed = async (item, merged, at) => {
+    const done = await apply({ action: 'line-landed', id: item.step, merged, at, result: item.result, whole: item.whole, inLineAt: item.at })
+    if (isLeft(done)) await updateLine(file, line => withSettled(withoutItem(line, item.step)))
+    return { did: done?.ok === true ? 'landed' : 'error', step: item.step, ...(done?.ok === true ? {} : { why: done?.why ?? 'line-landed was refused' }) }
+  }
+
+  const settle = async item => {
+    const result = landingResult(item, await readLandings(), { now: now(), runs })
+    if (result === null) return { did: 'landing', step: item.step }
+    if (result.kind === 'gone') {
+      await updateLine(file, line => withChange(line, item.step, { goneAt: now() }))
+      return { did: 'gone', step: item.step }
+    }
+    if (result.kind === 'again') {
+      // Only the slot was busy: it stays first, waiting, and is tried at the next pass.
+      await updateLine(file, line => withChange(line, item.step, { state: 'waiting', pid: undefined, startedAt: undefined, goneAt: undefined }))
+      return { did: 'again', step: item.step, why: result.line.why }
+    }
+    if (result.kind === 'landed') return landed(item, result.line.after ?? item.head, result.line.at)
+    if (result.rollback === true) return rolledBack(item, result)
+    if (result.kind === 'returned') return giveBack(item, { why: result.why, gateLog: result.gateLog, failing: await failingOf(result.gateLog) })
+    // A landing that ended with no line may have landed all the same: origin/main holds its head, kept.
+    if (result.line === null) {
+      const onMain = await landedOnMain(item, { git, boardDir })
+      if (onMain.landed === true) return landed(item, onMain.merged, now())
+    }
+    return fault(item, result.why)
+  }
+
+  /** The first item to land: waiting, not held, its step in the line by its own file; a closed step's item goes. Null for none. */
+  const pick = async line => {
+    for (const one of line.items) {
+      if (one.state !== 'waiting' || one.held) continue
+      const state = await stepState(one.step)
+      if (CLOSED.includes(state)) {
+        await updateLine(file, kept => withoutItem(kept, one.step))
+        continue
+      }
+      if (state === 'in line') return one
+    }
+    return null
+  }
+
+  const once = async () => {
+    const line = await readLine(file)
+    const landing = landingOf(line)
+    if (landing !== null) return settle(landing)
+    const hold = startHold({ stopped: line.stopped, paused: await paused(), level: await level(), lockBusy: lockBusy() })
+    if (hold !== null) return { did: 'none', why: hold }
+    const next = await pick(line)
+    if (next === null) return { did: 'none', why: line.items.length === 0 ? 'the line is empty' : 'no item may land now' }
+    // A fault's wait: the item stays first and the line waits for it.
+    if (Number.isFinite(next.retryAt) && now() < next.retryAt) return { did: 'none', step: next.step, why: `${next.step} is tried again after its fault (${next.lastError ?? 'a fault'})` }
+    // C: already on origin/main and kept (its line was lost, or it landed by hand): landed, before any merge or return.
+    const onMain = await landedOnMain(next, { git, boardDir })
+    if (typeof onMain.error === 'string') return fault(next, onMain.error)
+    if (onMain.landed === true) return landed(next, onMain.merged, now())
+    // Third check (4): main took this branch's earlier landing back: merging main would undo the change on its own branch. Never merged.
+    if (typeof onMain.reverted === 'string') return giveBack(next, { why: `main reverted your earlier landing (${onMain.reverted.slice(0, 8)}): revert that revert on your branch first` })
+    const merged = await mergeMain(next, { git, boardDir, tempRoot, onPush: head => updateLine(file, kept => withChange(kept, next.step, { pushing: head })) })
+    if (merged.conflict === true) return giveBack(next, { why: merged.why })
+    if (merged.ok !== true) return fault(next, merged.why)
+    // The main chat or the person may have held it or taken it out while it merged: read it again just before land.ps1.
+    const now_ = await readLine(file)
+    const still = itemFor(now_, next.step)
+    if (still === null || still.held || still.state !== 'waiting' || now_.stopped !== null) return { did: 'none', step: next.step, why: still === null ? `${next.step} left the line while it merged` : `${next.step} was held while it merged` }
+    if (await stepState(next.step) !== 'in line') return { did: 'none', step: next.step, why: `${next.step} left the line while it merged` }
+    const startedAt = now()
+    const pid = await runLand({ branch: next.branch, by: lineBy(next) })
+    await updateLine(file, kept => withChange(kept, next.step, { state: 'landing', head: merged.head, pid: Number.isInteger(pid) ? pid : null, startedAt, lastError: undefined, retryAt: undefined }))
+    return { did: 'started', step: next.step, pid }
+  }
+
+  return {
+    file,
+    /** One look; a look while one runs waits for it and answers its result. */
+    pass() {
+      if (running === null) running = once().finally(() => { running = null })
+      return running
+    },
+  }
+}
+
+/** The CPU mode the runner goes by: the heavy-run queue's mode file (`level` full or low), else the board's own level. */
+export async function modeLevel({ modeFile, fallback = () => 'full', read = path => readFile(path, 'utf8') }) {
+  try {
+    const level = JSON.parse(String(await read(modeFile)).replace(/^﻿/, ''))?.level
+    if (level === 'full' || level === 'low') return level
+  } catch {
+    // no mode file (no core map): the board's own level
+  }
+  return fallback()
+}
+
+export { stoppedWords }

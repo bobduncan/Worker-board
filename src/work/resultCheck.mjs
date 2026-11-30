@@ -8,6 +8,8 @@ import { linksOf } from './links.mjs'
 import { standardOf } from './standard.mjs'
 
 const VERDICTS = ['pass', 'fail', 'ask']
+/** How many points a check or a self-check keeps (the most a step ever had is 31; every agreed point is owed, so the cap stays well above). */
+export const POINTS_MAX = 80
 /** B701: the plain lines of a check the person's task window shows (what was tried, why it fell short, the one-line conclusion). */
 export const NOTES = ['tried', 'why', 'conclusion']
 const NOTE_MAX = 400
@@ -43,7 +45,8 @@ export function parsePoints(value) {
   if (all.length === 0) return { ok: false, why: 'Give every agreed point in "points", each "pass: <point>", "fail: <point>" or "ask: <point>".' }
   const points = []
   const notes = {}
-  for (const one of all.slice(0, 40)) {
+  // P1 (chat 1's re-check, 2): the first POINTS_MAX point lines are kept; the plain lines are read apart and never count toward it.
+  for (const one of all) {
     const found = one.trim().replace(/^[-*]\s+/, '').match(/^(\w+)\s*[:–-]\s*(.+)$/)
     const verdict = found?.[1].toLowerCase()
     // B701: the lines the person's task window reads (`tried`, `why`, `conclusion`) are no points: kept apart, never counted.
@@ -53,7 +56,7 @@ export function parsePoints(value) {
     }
     if (found === null || !VERDICTS.includes(verdict)) return { ok: false, why: `"${one.trim().slice(0, 60)}" is no point: write "pass: <point>", "fail: <point>" or "ask: <point>" (or "tried: <the way>", "why: <why it fell short>", "conclusion: <one line>").` }
     // B381: a point is kept whole (a long one up to 4000 characters), so its fix step carries all of it.
-    points.push({ verdict, text: found[2].replace(/\s+/g, ' ').trim().slice(0, 4000) })
+    if (points.length < POINTS_MAX) points.push({ verdict, text: found[2].replace(/\s+/g, ' ').trim().slice(0, 4000) })
   }
   if (points.length === 0) return { ok: false, why: 'Give every agreed point in "points", each "pass: <point>", "fail: <point>" or "ask: <point>": the lines "tried:", "why:" and "conclusion:" are no points.' }
   return { ok: true, points, notes }
@@ -122,6 +125,154 @@ export function answerReading(text) {
   if (/^(?:approved?|done|yes|yep|ok|okay|keep(?: it)?|accepted|accept|agreed|good|fine)\b/i.test(words)) return /\b(?:but|however|except|although)\b/i.test(words) ? null : 'yes'
   return null
 }
+
+/**
+ * P1 (the delivery review's proposal 1, 2026-11-28): the builder checks its own result before it reports. A report of a step that
+ * needs the result check (`needsResultCheck`) carries the check's own fields, `points` (every agreed point, read by `parsePoints`:
+ * one parser; fewer than the step's agreed points is refused, `fewPointsWhy`) and `score` (owed when the Standard line has a target,
+ * `scoreWanted`), and at will `evidence`; the report keeps them under "## Self-check" in the shape of "## Checked" and writes the
+ * History line "self-check: 5 of 7 points pass, 1 fail, 1 ask, score 70 of 75" (`selfCheckWords`). The independent check (`checked`)
+ * stays as it is and decides; the retrospective reads both lines per step. A report with no points on such a step is refused with the
+ * points to tick (`selfCheckWanted`); one that fails a point or scores under its target (`selfCheckMissOf`) is refused the first time
+ * (`selfCheckRefused`, the self-check kept on the step) and goes through with the same miss (`sameMiss`), said back (`selfCheckStands`).
+ */
+export const SELF_CHECK = 'Self-check'
+const SELF_CHECK_LINE = /^self-check: /
+
+/** The agreed points a step's self-check (or its fix's check, `checked`) owes: every agreed point but the "Not in it" lines. */
+export const owedPoints = item => agreedPoints(item).filter(one => !/^Not in it\b/i.test(one))
+
+/** Chat 1's condition (c): the refusal's list of points is cut before the chat's message limit, so the instruction always arrives. */
+export const SELF_CHECK_LIST_CHARS = 1200
+const SELF_CHECK_POINT_CHARS = 160
+
+/**
+ * The points of the refusal, each cut to SELF_CHECK_POINT_CHARS, the list to SELF_CHECK_LIST_CHARS with "… and n more" (the step's
+ * record has them all: `work next`). An empty list for a step with no agreed points (a Standard line alone).
+ */
+export function selfCheckPointLines(points) {
+  const lines = []
+  let used = 0
+  for (const [index, point] of points.entries()) {
+    const text = point.length > SELF_CHECK_POINT_CHARS ? `${point.slice(0, SELF_CHECK_POINT_CHARS - 1).trimEnd()}…` : point
+    if (used + text.length > SELF_CHECK_LIST_CHARS && index > 0) {
+      lines.push(`… and ${points.length - index} more (work next shows them all)`)
+      break
+    }
+    lines.push(`- ${text}`)
+    used += text.length
+  }
+  return lines
+}
+
+/**
+ * One rule for the report's self-check and for `checked` (chat 1's re-check, 1): every agreed point is owed (`owedPoints`; a fix:
+ * every fail text and every "Makes pass" line). The refusal's words when fewer are ticked, with the points listed, or null. The
+ * independent check keeps its reach (`fixOnly`: B526, a fix's check ticks every fail text and Makes pass line; on any other step a
+ * checker may add, split or fold points, and `parentPointsOf` ties them back), so there the count binds a fix alone.
+ */
+export function fewPointsWhy(id, item, ticked, { fixOnly = false } = {}) {
+  const fixOf = valueOf(item, 'Fix of')
+  if (fixOnly && fixOf === null) return null
+  const owed = owedPoints(item)
+  if (ticked >= owed.length) return null
+  const head = fixOf === null
+    ? `${id} has ${owed.length} agreed points: tick each of them in "points" (pass:, fail: or ask:), not ${ticked}.`
+    : `${id} is a fix of ${fixOf}: tick each of its ${owed.length} agreed points, every fail text and every "Makes pass" line of its What we build, not ${ticked}.`
+  return [head, ...selfCheckPointLines(owed)].join('\n')
+}
+
+/** The refusal of a report without the self-check on a step that needs the result check: the exact points to tick. */
+export function selfCheckWanted(id, item) {
+  const points = owedPoints(item)
+  const standard = standardOf(item)
+  const target = targetOf(standard)
+  return [
+    `Before reporting ${id}, check your own result against its agreed points and standard: tick each in "points" ("pass: <point>", "fail: <point>", or "ask: <point>" for a point only the person can judge)${target === null ? ', score it ("score": "<n> of <target>") where the kind\'s definition of done gives a rubric' : `, and score it against the kind's definition of done ("score": "<n> of ${target}")`}, then report again. A near miss is fixed in this step first.`,
+    ...(points.length === 0 ? [] : ['The points:', ...selfCheckPointLines(points)]),
+    ...(standard === null ? [] : [`Standard: ${standard}`]),
+  ].join('\n')
+}
+
+/** Chat 1's condition (b): the refusal of a self-check without a score on a step whose Standard line has a target. */
+export const scoreWanted = (id, target) => `${id}'s standard has the target ${target}: give your self-check's score too ("score": "<n> of ${target}", the judges' middle score against the kind's definition of done), then report again.`
+
+/** The target of a Standard line ("map · <picture> · target 75"), as a number, or null. */
+export const targetOf = standard => {
+  const found = String(standard ?? '').match(/\btarget\s+(\d{1,4})\b/i)
+  return found === null ? null : Number(found[1])
+}
+
+/** The first number of a score ("66 of 75" → 66), or null. */
+export const scoreOf = score => {
+  const found = String(score ?? '').match(/^\s*(\d{1,4})\b/)
+  return found === null ? null : Number(found[1])
+}
+
+/**
+ * Chat 1's core review (1): what a self-check misses: `{ fails: [the fail texts], under: { scored, target } | null }`, or null when
+ * every point passes (an ask point is no miss) and the score is not under the step's target.
+ */
+export function selfCheckMissOf(points, score, item) {
+  const fails = points.filter(one => one.verdict === 'fail').map(one => one.text)
+  const target = targetOf(standardOf(item))
+  const scored = scoreOf(score)
+  const under = target !== null && scored !== null && scored < target ? { scored, target } : null
+  return fails.length === 0 && under === null ? null : { fails, under }
+}
+
+/**
+ * Whether the step's recorded self-check (`selfCheckOf`, the one a refusal kept) misses the same: the same fail texts (any order)
+ * and under the target alike. The second report with the same miss goes through: the builder says it cannot pass in this step.
+ */
+export function sameMiss(recorded, miss, item) {
+  if (recorded === null || miss === null) return false
+  const before = selfCheckMissOf(recorded.points, recorded.score ?? '', item)
+  if (before === null) return false
+  const sorted = list => [...list].sort().join('\n')
+  return sorted(before.fails) === sorted(miss.fails) && (before.under === null) === (miss.under === null)
+}
+
+const missWords = miss => [miss.fails.length > 0 ? `fails ${miss.fails.length} point${miss.fails.length === 1 ? '' : 's'}` : null, miss.under === null ? null : `scores ${miss.under.scored} under its target ${miss.under.target}`].filter(Boolean).join(' and ')
+const missIt = miss => (miss.fails.length > 0 && miss.under === null ? (miss.fails.length === 1 ? 'it' : 'them') : 'that')
+
+/** The refusal (409) of a first report whose self-check misses: fix it in this step now; a second report with the same miss goes through. */
+export const selfCheckRefused = (id, miss) => `Your self-check ${missWords(miss)}: fix ${missIt(miss)} in ${id} now, then report (a point only the person can judge is an "ask:" point). When it cannot pass in this step, report again with the same points and say why in the result: the result check then decides.`
+
+/** What the answer says when a report with the same miss goes through: the check will fail it. */
+export const selfCheckStands = miss => `Your self-check still ${missWords(miss)}: the result check will fail ${missIt(miss)} and make a fix step.`
+
+/** The lines of the "## Self-check" section a report writes: the shape of "## Checked" (Evidence, Score, the points). */
+export const selfCheckLines = (points, score, evidence) => [...(evidence === '' ? [] : [`Evidence: ${evidence}`]), ...(score === '' ? [] : [`Score: ${score}`]), ...points.map(one => `- ${one.verdict}: ${one.text}`)]
+
+/**
+ * The History line's words of a self-check: "self-check: 5 of 7 points pass, 1 fail, 1 ask, score 70 of 75" (the fail and ask counts
+ * when there are any; chat 1's review (5)); `refused` for the first report a miss sent back: "self-check refused: ...: fix it in this
+ * step first". The retrospective (selfcheck/a.mjs) reads both.
+ */
+export function selfCheckWords(points, score, refused = false) {
+  const count = verdict => points.filter(one => one.verdict === verdict).length
+  const counts = [`${count('pass')} of ${points.length} points pass`, count('fail') > 0 ? `${count('fail')} fail` : null, count('ask') > 0 ? `${count('ask')} ask` : null, score === '' ? null : `score ${score}`].filter(Boolean).join(', ')
+  return refused ? `self-check refused: ${counts}: fix it in this step first` : `self-check: ${counts}`
+}
+
+/**
+ * The step's self-check as its "## Self-check" section keeps it: `{ evidence, score, points, passed, total }`, or null when its last
+ * report carried none (a report without one, allowed on a step that needs no result check, leaves no section).
+ */
+export function selfCheckOf(item) {
+  const lines = (item?.sections?.get(SELF_CHECK) ?? []).map(one => one.trim()).filter(Boolean)
+  if (lines.length === 0) return null
+  const named = name => lines.find(one => one.startsWith(`${name}: `))?.slice(name.length + 2) ?? null
+  const points = lines.flatMap(one => {
+    const found = one.match(/^-\s+(pass|fail|ask):\s+(.+)$/)
+    return found === null ? [] : [{ verdict: found[1], text: found[2] }]
+  })
+  return { evidence: named('Evidence'), score: named('Score'), points, passed: points.filter(one => one.verdict === 'pass').length, total: points.length }
+}
+
+/** Whether the step's History holds a self-check line since its last report (the retrospective's and the tests' reading). */
+export const selfCheckedSinceReport = item => sinceReport(item).some(one => SELF_CHECK_LINE.test(one))
 
 /** Whether the board's own check (git) passed last: its History's last "check passed", "failed" or "pending". */
 export function gitCheckPassed(item) {

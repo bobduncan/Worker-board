@@ -1883,6 +1883,22 @@ function drawStoreNote(state) {
   if (shown !== null) note.textContent = shown.text
 }
 
+// golive:start
+/** P3 (chat 1's third look, D): the note on top while the go-live line is stopped (amber: it needs Main), or null. */
+function lineStoppedNote(line) {
+  const why = typeof line?.stopped?.why === 'string' && line.stopped.why !== '' ? line.stopped.why : null
+  return why === null ? null : `Go-live line stopped: ${why} — Main: line-go`
+}
+// golive:end
+
+/** P3: the note on top while the go-live line is stopped (see `lineStoppedNote`). */
+function drawLineNote(state) {
+  const text = lineStoppedNote(state.goliveLine ?? null)
+  const note = $('line-note')
+  note.hidden = text === null
+  if (text !== null) note.textContent = text
+}
+
 /** B404: the note on top when a background loop of the board keeps failing ("Delivery failing since 23:10 (...)"). */
 function drawLoopsNote(state) {
   const line = typeof state.loops?.line === 'string' && state.loops.line !== '' ? state.loops.line : null
@@ -21890,6 +21906,8 @@ const UNDER_WAY_STATES = {
   taken: ['Taken', 'queued'],
   queued: ['Given', 'queued'],
   review: ['In review', 'review'],
+  // P3: a reviewed board branch waiting in the go-live line: its own row, "In the go-live line, place N" (its status), its builder free.
+  'in line': ['In the go-live line', 'review'],
 }
 const FINISHED_STATES = ['done', 'dropped', 'answered']
 /** What a task not refined yet waits for, by where its refine stands (its `refineState`). */
@@ -21962,9 +21980,9 @@ function backlogBlocks(list, readyList, { showDone = false } = {}) {
       const tone = status === null ? under[1] : status.tone === 'working' ? 'progress' : status.tone
       // 2026-10-26 (the person: "it says worker 4 is doing something"): a step in review is not its builder at work. Its worker
       // column says who built it, and its state whom it waits for: the Advisor's check (where that stands), or what it says in its title.
-      const isReview = state === 'review'
+      const isReview = state === 'review' || state === 'in line'
       rows.progress.push({
-        ...base, who: isReview && owner !== '' ? `built by ${owner}` : owner, state: isReview ? checkStandWords(step.reviewStand) ?? said : said, tone,
+        ...base, who: isReview && owner !== '' ? `built by ${owner}` : owner, state: state === 'review' ? checkStandWords(step.reviewStand) ?? said : said, tone,
         order: Object.values(UNDER_WAY_STATES).indexOf(under),
       })
       continue
@@ -22159,6 +22177,11 @@ async function editStepClick(button) {
 }
 
 // refine:start
+/** P3: whether a step stands in the go-live line (its store state, or its one status). */
+function isInLine(step) {
+  return step?.item?.state === 'in line' || step?.state === 'in line' || step?.stepStatus?.kind === 'line'
+}
+
 /**
  * B233: what the Refine part of a step's window shows, worked out without the page. The person, 2026-10-14: "the goal
  * is to let AI clarify what the orginal problem is that we try to solve, if any, or what the goal is. Ask any
@@ -22167,7 +22190,8 @@ async function editStepClick(button) {
  * name, or null when the board has none. Null for a step that cannot be refined (no id, or finished).
  */
 function refineView(step, advisor) {
-  if (typeof step.id !== 'string' || step.status === 'done') return null
+  // P3: a step in the go-live line is built and reviewed: its window is a plain one (its description, never the refine view).
+  if (typeof step.id !== 'string' || step.status === 'done' || isInLine(step)) return null
   const refined = step.refined ?? null
   const ask = step.refineAsk?.isOpen === true ? step.refineAsk : null
   const meta = refined === null ? '' : [`round ${refined.round}`, refined.by === null ? null : `by ${refined.by}`, refined.at].filter(Boolean).join(' · ')
@@ -23919,6 +23943,7 @@ function draw(state) {
   drawSettingsIgnoredNote(state)
   drawHomeFilesNote(state)
   drawLoopsNote(state)
+  drawLineNote(state)
   drawCpu(state)
   drawMainGame(state)
   drawLimits(state)

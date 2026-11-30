@@ -3723,7 +3723,8 @@ async function afterWorkAnswer($: EngineInterface, action: string, input: Record
   // B298: a close (or next) tells which of the person's instructions stay open.
   const open = openFrom(read)
   if (open !== null) openInstructions = open
-  if (action === 'report') {
+  // 0.39.0 (P3): a step put in the go-live line ends the worker's step as a report does (the line lands it, the worker is free).
+  if (action === 'report' || (action === 'line' && answer.ok)) {
     if (turn === turnNumber) {
       hasReported = true
       reportedStep = typeof input.id === 'string' && /^[A-Z]\d{1,6}$/.test(input.id) ? input.id : null
@@ -3866,6 +3867,11 @@ const WORK_TOOL = {
     + 'of the draft the goal had. "list": every item. "rename" ("from", "to"): the main chat: every open item naming the old '
     + 'name of a chat moves to its new name, for a rename the board could not follow itself (a chat replaced by a new one). '
     + '"touches" ("id", "text", "why"): the main chat replaces the Touches of a step not done or dropped, when the line was written too wide; the next hand-out reads it. '
+    + '"line" ("id", "branch", "head", "go", "result", "merged", and the self-check "points", "score", "evidence" as for report): ONLY once chat 1 has said the go-live line '
+    + 'is on (until then the board answers "keeps no go-live line": land with land.ps1 and report as before, your worktree kept until live); then, after chat 1\'s go on a board branch, '
+    + 'pushed and its worktree removed, the step goes in the go-live line instead of land.ps1 and report: you are free at once; the line lands it (then it is in review, '
+    + 'checked as after a report) or gives it back to you. "line-hold" ("id", "on" on or off), "line-move" ("id", "before"), "line-out" ("id"): the main chat holds, '
+    + 'reorders or takes a step out of the line (back to its builder first); "line-go": the main chat lets the line go on after it stopped on three faults. '
     + '"partner-answer" ("id", "text", "why"): the partner answers an ask the board routed to it for the person ("text" its '
     + 'answer, normally the advice; "why" one line); the asking chat is woken as with the person\'s answer, and the answer '
     + 'stands in the partner\'s daily note with an Undo. "escalate" ("id", "why"): the partner hands a routed ask to the person. '
@@ -3886,7 +3892,10 @@ const WORK_TOOL = {
     properties: {
       action: { type: 'string', enum: WORK_ACTIONS },
       id: { type: 'string', description: 'The item: B12 (a step), Q3 (an ask), I4 (an instruction), X5 (an incident).' },
-      branch: { type: 'string', description: 'take: the branch you work the step on.' },
+      branch: { type: 'string', description: 'take: the branch you work the step on. line: the board branch that goes live.' },
+      head: { type: 'string', description: 'line: the commit you pushed the branch at (its hash).' },
+      go: { type: 'string', description: 'line: chat 1\'s go, its words and its time ("go for B12 · 15:24").' },
+      before: { type: 'string', description: 'line-move: the step to put it in front of; none: last.' },
       step: { type: 'integer', description: 'step: the step of your plan you are on now.' },
       steps: { type: 'integer', description: 'step: how many steps your plan has, when they are not named.' },
       names: { type: 'array', items: { type: 'string' }, description: 'step: your steps by name, in order.' },

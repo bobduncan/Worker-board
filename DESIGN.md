@@ -4433,7 +4433,7 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   "blocked by B<n>, ..." when every blocker waits for the person alone, `waitsForPerson`: their answer, verdict in a recap or Accept, also at
   the end of the blocker's chain of fixes with no link at work; one blocker that waits for a check or a worker keeps it a case; once their wait
   ends the hold counts from then, as nothing was watched meanwhile; B1021, X148: nor is a block by steps that all move, `holdMoves`: each
-  with a worker, or behind a chain at work or ending in a refined fix not held; B1295, X209: nor is a hold in words, "waits for: <words>"
+  with a worker, or behind a chain at work or ending in a refined fix that moves, or a refined step the ready list lists or holds for the person's open ask or a why that moves (B1615, X274: a fix blocked on purpose by a ready step waiting for a free worker); B1295, X209: nor is a hold in words, "waits for: <words>"
   (work block, not the rethink), on a fix whose Goal is the focus goal or under it, a wait on purpose for 12 h (`FOCUS_WORDS_HOLD_MS`;
   none-ready takes it to the partner and Main, but only when nothing is ready and a worker is free, so past the cap it is a case
   again); on any other goal it is a case at 60 min as before; and nothing is said while a limit is full, the rule does not run,
@@ -8620,8 +8620,10 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   run's output goes to `data/landings/<time>-<branch>.log`, which a refusal names, with the failing test files. **A run that
   fails under load** (2026-11-07: row-words was refused twice by live-board tests that pass alone, different sets each time; two
   gates at once give EBUSY on a board folder): each failing test file is run again ALONE, one at a time, once (`node --test <file>`
-  in the gate worktree, setting `gateFile`), its output appended to the log under `===== rerun alone: <file> =====`; the first that
-  fails again refuses ("rerun alone: <file> failed again (<why>)"); all passing counts as passed, with the log line "N test
+  in the gate worktree, setting `gateFile`), its output appended to the log under `===== rerun alone: <file> =====`. P3: the reruns go on
+  while every file that failed again failed for the PC (its verdict's `cause` pc: a timeout, a cancellation, a stall, no summary); the
+  first that fails its own tests (cause tests) ends them, and the refusal names every rerun that failed ("rerun alone: <file> failed again
+  (<why>)"), its stage own-gate, else pc-fault; all passing counts as passed, with the log line "N test
   file(s) failed under load, all passed alone". Never a second full run, and no rerun for a run that names no files (no summary,
   a crash). F68 (chat 1, 2026-11-25): the rerun alone goes through the queue first-class, so it never runs beside another heavy run
   (`node tools/one-at-a-time.mjs rerun -- node tools/test.mjs --priority=below-normal <file>`), and a refusal names each run's
@@ -9967,6 +9969,157 @@ lock's `branch` (its `cwd` becomes the branch, `gate` keeps the folder), so b144
 that is unknown, leaves the run as it was, and a branch without a step id stays unmatched. The memory of the last pass keys the branch as
 it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
+
+## P1: the builder checks its own result first (2026-11-28, chat 3, the delivery review's proposal 1)
+
+The review (`.claude/plans/2026-11-26-delivery-review.md`): 35% of steps failed their first result check, mostly near misses (median
+score 66 against 75; 71% of points pass), and those took about seven times as long. Now the builder runs the check's own points on its
+work before it reports, in `work report` itself (api.mjs `selfCheckOfReport`): on a step that needs the result check (resultCheck.mjs
+`needsResultCheck`) the report carries `points` (every agreed point but the Not in it lines, `owedPoints`; a fix every fail text and
+"Makes pass" line, the count `checked` demands, one rule), `score` and at will `evidence`: the fields of `work checked`, read by the same
+`parsePoints`, so there is no copy of the points and no second parser. The step keeps them under "## Self-check" in the shape of
+"## Checked" (`selfCheckLines`, read back by `selfCheckOf`) and in one History line by the reporter, `self-check: 5 of 6 points pass,
+score 70 of 75`, right after the report's own line; a report again replaces the section and adds a line. A report without `points` on
+such a step, or with fewer points than its agreed points (every step, not only a fix: chat 1's review, 3; `fewPointsWhy`, the one
+owed-count rule of the report and of `checked`, the points listed; the check itself binds a fix alone, as B526 had it: on any other
+step a checker may add, split or fold points, so the independent check stays as it was), is refused at once (400)
+with the exact points and the Standard line to tick (`selfCheckWanted`, the list cut by `selfCheckPointLines` at 160 characters a point
+and 1200 the list, "… and n more"; a Standard line with a target wants the score too, `scoreWanted`; a step without agreed points or
+standard reports as before): a warning after the report is in would change nothing, and a missing field is refused as `result` is. The
+self-check is read after B1081's open-fix refusal, so nobody self-checks a report that is refused anyway. A self-check that fails a point
+or scores under the target (`selfCheckMissOf`: `targetOf` the Standard line, `scoreOf` the score; an ask point is no miss) is refused
+the first time (409, `selfCheckRefused`: fix it in this step now, then report), and the refusal keeps that self-check on the step (the
+section and a History line `self-check refused: …: fix it in this step first`; the state and the holder unchanged, nothing moves). A
+second report with the same miss (`sameMiss`: the same fail texts, under the target alike) goes through: the builder says it cannot pass
+in this step, its result says why, and the answer says the check will fail it (`selfCheckStands`, also in the answer's `selfCheck`).
+No race with the checker, whose task starts once the board's own check passes, and no "report again" advice (chat 1's review, 1). The
+History line carries the counts, `self-check: 5 of 7 points pass, 1 fail, 1 ask, score 70 of 75`. The independent check (the Quality
+Assurance task) stays exactly as it is and decides; its `work next` shows the agreed points, never the self-check; roles/worker.md tells
+the checker to skip the step's `## Self-check` section and the builder's score and tick every point itself. No page change: the record
+carries the lines. The retrospective reads both History lines per step (`.claude/overview/delivery-review/scripts/selfcheck/a.mjs`:
+first-try pass rate with and without a self-check, the score gap, reports over a known miss, a fail or a low score, never an ask).
+Replay: B1352's Play link opened the map on World 1's lava; ticking its own point "ember pits and cool light" against that link fails
+in the self-check, and the fix round B1451 is saved. Tests: test/work/selfCheck.test.mjs; the old report fixtures carry their points
+(test/qaKit.mjs `ticks`: one pass per agreed point).
+
+Known and left (chat 1's review, 6): the Workers mod's tool text still says a report takes id, result and merged, so a first report is
+often refused once, and the refusal says what to send; the text follows in the mod's next release (after B1586's 0.37.1, not in P1).
+taskTimes.mjs ends a task's time at a report call, a refused one too (a refused self-check then counts as the task's end a few minutes
+early). `parsePoints` keeps the first 80 point lines (the plain tried/why/conclusion lines are read apart and never count); the most
+agreed points a step ever had is 31. A self-check refused on a step in review (a report again) does not stop the repair faultsGone's
+re-run of the board's own check (repair.mjs), so the Quality Assurance task can start on the old report; rare, left.
+
+## F74: a waiting step is put down, the worker takes new work (2026-11-27, chat 3; the person's wish of 2026-11-26 and "Yes, simplify" of 2026-11-27)
+
+The person (2026-11-26): "after it's finished it should give priority to work that's almost completed vs completely new items, so it
+doesn't stall"; the live case: three ready World 2-4 maps waited from 09:08 with no worker while Worker 1 held a step blocked by two others for
+14 hours. Two core reviews of a two-step design (a worker holding a waiting step beside an active one) kept finding a worker switched mid-step:
+about fifteen board parts assume one step per worker. The person chose the simpler way: a worker holds ONE step, and a step that only waits is
+PUT DOWN. Design note: `.claude/plans/2026-11-27-f74-simple-design.md`; brief `.claude/overview/briefs/f74-simple.md`.
+
+- The put-down is the give-back the board already has (api.mjs `giveBackHeld`: the flow's server move taken or in progress to refined, Owner
+  cleared), with three differences (`putDown`): the step keeps its wait record, it gets the head line `Put down: <builder> · <stamp>`
+  (holderTimers.mjs `putDownLine`, `putDownOf`), and its History line says `given back by the board: Worker 1 put it down (waits for B1440)`
+  (`putDownWords`; GIVEN_BACK reads it as a give-back, so the next worker gets the continuation line from the branch and the checkpoint).
+- When: api.mjs `putDownWaiting`, after the holder's own `work block` (a step into Blocked by, or a chat into Waits on: parked.mjs `waitOf`,
+  the one reading of "only waits": a blocker not done, a chat's answer; no landing kind) and after its `work step` (the checkpoint), only with
+  a checkpoint that has a commit and a branch that is not none. Not put down: a step without its checkpoint (the answer says what to write and
+  that the board then puts it down), a record the main chat or the person wrote, and the go-live itself (no record: the landing keeps its
+  worker; a refused go-live is review). The answer tells the worker to remove its task folder with the board's one command
+  (tools/remove-task-folder.mjs): the next worker makes its own from the branch.
+- Held: the ready list holds the put-down step by its record (guards.mjs `readyHold`: an open Blocked by as today; new: a Waits on on an
+  ownerless step, "waits on chat 1 (its go to land)"). The wait ends by the blocker's done (api.mjs `unblockDependants`) or by the main chat,
+  the person or the step's builder clearing the Waits on (`unblock` admits the builder of a put-down step).
+- Then: handOut.mjs ranks it NEARLY_RANK (-0.5: after the checks of finished work, before the board's repairs and the focus goal), preferring
+  its builder when that one is idle at the give, else the first idle worker; never kept (also not for the blocker's owner, a follow-up today):
+  nothing stalls while the builder is busy. Nearly finished covers the real fix rounds too (`isNearlyFinished`: Fix of a root in review or done
+  whose History names the failed check or the send-back; a next try of an unbuilt or dropped root ranks as its chain); the person's pick rule
+  stands as the comment above `readyList` says, judged before the band. `givenBackRefusal` is not raised for a put-down: the builder is the one we
+  want back on it. The take removes the Put down line.
+- Unchanged: everything that reads "the worker's step" (the hand-over, the holder timers, pickHeld, Resume all, the limit words, the wake's
+  resume line, work next, the row, the mod's card): one step per worker.
+
+Tests: test/work/putDown.test.mjs (the record then the checkpoint puts it down and the worker is given the next ready step at once; the wait
+ends: ready first at NEARLY_RANK, the builder preferred when idle, else the first idle worker, never kept, another worker takes it and goes on
+from the checkpoint; a wait on a chat: put down at once, held by the record, the builder may clear it; not put down without a checkpoint, on
+the main chat's record, with a branch of none, nor for the go-live; the fix rounds and the pick rule; the words and their reading); the existing
+hand-over, holder-timer, Resume all, row and status tests unchanged. 13 mutants red (a 14th, the owner check in `putDownWaiting`, is also made
+by the give-back itself).
+
+### Chat 1's core review of the put-down (d7f9599e, 2026-11-27): three blockers, eight should-fixes
+
+The one judgement is parked.mjs `putDownCheck`: the record (`waitOf`), its writer (`recordWriterOf`: the newest "blocked by B<n>" or "waits on"
+History line; only the holder's own record puts down, never the main chat's or another chat's), the go-live words (`isGoLiveWait`:
+landedWait.mjs LANDING_WHAT, "its go to land": the go-live keeps its worker, chat 1's landing ends that wait), the landing lock (its branch
+under land.ps1: no put-down), and a fresh checkpoint (a commit, written since this holder's take: `lastTakenAt`, on a branch). The push is
+the caller's check: the work context's `isPushed` (the server's git) and the hand-over's; a commit not on the remote keeps the step and the
+answer says what to push. api.mjs `putDownWaiting` answers `{ done, words }`: a hint ("it stays yours until ...") is no put-down, and the
+answer after a put-down says the record once and the put-down once (`putDownAnswer`, the step as it stands now). The retried record that
+changes nothing still puts down once the checkpoint came, and the hand-over's pass puts down an idle holder's waiting step too
+(handoverBoard.mjs `putDownDue`: steps already waiting when this went live, the live B1442). A put-down keeps the person's pin; it bars
+nobody (handover.mjs `notOfferedAgain` skips the put-down line, as `givenBackRefusal` does) and shows no amber "did not resume" (`givenBackFrom`
+skips it); a put-down step keeps counting its Touches (guards.mjs `overlapIn`: "same files as B1442, put down (nearly finished: it comes
+first)"); its worktree is left for the sweep once unused since (worktrees.mjs `isLeftBack`, whatever the builder's process does); a put-down
+step that waits on a chat keeps its Late card and its side word in its builder's name (state.mjs `isWaitingHeld`). The send-back's fix round
+is read from the fix's own History ("made by your Send back in Q<n>"). Tests: test/work/putDown.test.mjs, 14 cases including a real lane
+state for the Late; 15 more mutants red.
+
+### Chat 1's re-check (67c914b7, 2026-11-27): the scope narrowed to blocked-by waits
+
+Most findings came from guessing what a chat wait means from its words, so: ONLY a "Blocked by <step>" wait is put down. A wait on a chat
+(a review, the go-live, any words) keeps its step as before F74, and the Late card and the side word handle a long one; a blocker recorded
+beside a chat wait keeps the step too. The put-down happens only on the holder's own block of a step, or at its first checkpoint after that
+record (the checkpoint newer than the record and than this holder's take); the hand-over's pass puts nothing down, and the steps already
+blocked when this went live are put down at their holder's next checkpoint. The push is checked before the call enters the store's queue
+(server.mjs `pushedAheadOf`: git once, for the one commit the call is about) and the API takes no answer as not pushed: the step stays and
+the answer says to push and write the checkpoint again; an unreadable landing lock is no put-down either. The overlap guard counts a put-down
+step's Touches only once its blocker is done (it is ready again, nearly finished), so two blocked put-down steps never hold each other. The
+person's pin stays on a put-down: a pinned step waits for its pinned worker (the person's choice), never for the pick. The worktree sweep
+removes a put-down folder only while the step still has no owner and the folder is unused since. The worker role says it in its own words
+(roles/worker.md). Tests: test/work/putDown.test.mjs (12); 25 mutants red.
+
+Chat 1's re-check of fd6b6720 (2026-11-27): between two READY put-down steps on the same files only the older put-down (its stamp, then the
+lower id) holds the other, never both ways (guards.mjs `isNewerPutDown`), so one of them goes out; a blocked put-down step is still held by a
+ready one. The push check names the step's own branch: the commit must be on origin's branch of that name (server.mjs `isPushed` with
+`branch`), not on any remote branch.
+
+## P3: the go-live line (2026-11-28, chat 1's go; the delivery review's proposal 3)
+
+A reviewed board branch no longer waits on its worker for the one landing slot. After chat 1's go the worker calls `work line` (api.mjs
+`lineUp`: the report's own checks, `reportPrecheck`, shared with `report`; then the branch on origin at the named head and no worktree of it
+left): the step moves in progress → in line (a state in no hold set, no Waits on) and its item goes last in `data/golive-line.json`
+(src/work/goliveLine.mjs, the file is the line's truth). The worker is free at once; its move into the line counts as its report for the
+clear and for a check that fails later (clearOwed.mjs, handover.mjs `REPORTED`). The runner (src/goliveRunner.mjs, the mode-writer board
+only, every 30 s) lands one at a time: never while the line is stopped, Pause all is on, the CPU mode is not full or a landing holds the
+lock. It looks at the branch on origin first (`ls-remote`), merges origin/main itself in a temp worktree (the head recorded as `pushing`
+before the push), re-reads the item just before land.ps1 (a hold or take-out during the merge stops the start), starts land.ps1 detached
+and hidden, and reads the result from landings.jsonl by branch and head in the landing's window (a refusal without a head by branch).
+Landed: `line-landed`, the report's done-path for the builder, "Went live ... (waited N min in the line)". Only the change's own refusal
+(a test file that failed again alone, the mod gate) or a merge conflict, a branch gone or moved, returns the step (`line-returned`:
+refined, `Returned: <why> · <gate log> · failing: <files>`, Branch kept, rank -2 in the hand-out, its builder preferred). Any other result
+is a fault: the item stays first and waits 2, 5 then 10 min; three in a row stop the line and Main gets a note (`line-go` lets it go on).
+A landing gone 20 min without a line whose head origin/main holds counts as landed. Main and the person hold, move or take out an item
+(`line-hold`, `line-move`, `line-out`: back to refined as returned). The page shows "In the go-live line, place N" under In progress, with a
+plain window; the watch rule line-lost names a step in line the line holds no item for. A step in the line still holds its Touches.
+Tests: test/work/goliveLine.test.mjs (the replay of three branches, one refused for its own reason; faults, stop and go; stale reads; gone
+branches; holds during the merge; restart; the hand-out; the page and the rules), test/backlogBlocks.test.mjs, test/refine.test.mjs.
+
+### Chat 1's third look at P3 (3af4681a, 2026-11-28)
+
+The runner reads a landing only by the landings line's `kind` (src/landing.mjs `landingKind`, made by tools/landing.mjs log-line from the
+line's result and the `stage` land.ps1's `Refuse <why> <stage>` names; land.ps1 only passes the stage on): landed, slot-busy (the lock is
+another's: tried again at once), own-merge (main moved after the runner's merge, or local main is ahead of origin: a fault), own-gate (a
+test file failed again alone, or the mod gate's tests failed: the gate verdict's `cause` "tests", never a stop, a stall, a cap, no
+summary, an exit code, or a run whose every failure is a timeout or a cancellation), rolled-back, rollback-failed, pc-fault (every
+other refusal; a line without a kind: a fault). own-gate returns the step; rolled-back returns it ("rolled back: <why>", never merged
+with main again, no failing files named) AND counts one fault toward the stop, once per landing, with a note to Main; rollback-failed
+returns it and stops the line at once ("the rollback failed: main or a board may be broken"). Main holding a landing revert of the
+branch that no newer revert undid is never merged: the step is returned to revert that revert. test/landingKind.test.mjs holds the table
+of all 38 Refuse paths of land.ps1 and the shape of its rerun loop (rerun while every failure was the PC's). A merge that no
+longer holds the item's head, or whose tree is main's (main reverted the change), is never pushed: the step is returned. A head origin/main
+already holds with no "Revert the landing of <branch> (" after it (land.ps1's own revert subject) is landed at once, before any merge or
+return. A stopped line is the Supervisor rule line-stopped until line-go and an amber note on top of the board; line-out also takes a
+step in line whose item is gone, the action line-lost names.
 
 ## The settle room (2026-11-28, chat 2, chat 1's deadlock of 18:33-18:55)
 

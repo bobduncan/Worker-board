@@ -125,7 +125,7 @@ import { handedWithStatuses } from './src/chatStatus.mjs'
 import { withRefineQueue } from './src/work/advisorWork.mjs'
 import { isReadAction, keepPersonAction, workApi } from './src/work/api.mjs'
 import { effortOf, setsRefusedOf } from './src/work/effort.mjs'
-import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
+import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, checkpointOf, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
 import { OWNER_JOB, OWNER_ROLE, ownerFirst, ownerStartWords, talkPartnerOf } from './src/talkPartner.mjs'
 import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
@@ -135,7 +135,9 @@ import { wakeIdsOf } from './src/ownChat.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
-import { goLiveNow, landingRestarts, lockHolder, STALE_LOCK_MS } from './src/landing.mjs'
+import { goLiveNow, landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
+import { gitCall, goliveRunner, LINE_EVERY_MS, lineReads, modeLevel } from './src/goliveRunner.mjs'
+import { lineFileOf } from './src/work/goliveLine.mjs'
 import { basesNow, faultsNow, patientReportCheck } from './src/work/check.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
@@ -154,7 +156,7 @@ import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
 import { itemsOf, keptItemsOf, storeKeeper } from './src/work/read.mjs'
 import { requestKeeper } from './src/work/requests.mjs'
-import { readAutopilotClearedFile, readObsoleteFile, readStore } from './src/work/store.mjs'
+import { readAutopilotClearedFile, readItemFile, readObsoleteFile, readStore } from './src/work/store.mjs'
 import { obsoleteView, openItemsOf } from './src/work/obsolete.mjs'
 import { evidenceLanes, obsoleteEvidence } from './src/work/obsoleteEvidence.mjs'
 import { giveBackHeld, stoppedChats, takeFor } from './src/work/outboxSweep.mjs'
@@ -1092,15 +1094,28 @@ async function main(args) {
   // B304: the repositories the board knows, each with the branch work is merged into: the game's, and the board's own.
   const knownRepos = () => [...(hasGame ? [{ dir: config.gameRepo, base: config.baseBranch }] : []), { dir: HERE, base: 'main' }]
   /**
+   * Chat 1's last check of the combo (2026-11-30): the ONE git lookup of a commit's remote branches, for `isPushed` and `pushedAheadOf`
+   * alike, so the branch match cannot drift apart: the first repository the board knows that answers, `{ repo, onBranch(name) }`
+   * (`onBranch`: whether a remote branch of that name, origin/<name>, holds the commit; `onBranch(null)`: any remote branch), or null
+   * when no repository knows the commit.
+   */
+  const remoteBranchesOf = async commit => {
+    for (const repo of knownRepos()) {
+      const out = await gitRunner()(['-C', repo.dir, 'branch', '-r', '--contains', commit])
+      if (out === null) continue
+      const lines = out.split(/\r?\n/).map(line => line.trim().replace(/^\*\s*/, '')).filter(Boolean)
+      // F74 (chat 1's nit): with a branch named, the commit must be on THAT branch of a remote (origin/<branch>), not on any remote branch.
+      return { repo, onBranch: name => (typeof name === 'string' && name !== '' ? lines.some(line => line.endsWith(`/${name}`)) : lines.length > 0) }
+    }
+    return null
+  }
+  /**
    * Signals change 3: whether a commit is on a remote branch of a repository the board knows (true, false), or null when
    * no repository knows it: the continuation line to a given-back step's next worker names a local-only commit.
    */
-  const isPushed = async ({ commit }) => {
-    for (const repo of knownRepos()) {
-      const out = await gitRunner()(['-C', repo.dir, 'branch', '-r', '--contains', commit])
-      if (out !== null) return out.trim() !== ''
-    }
-    return null
+  const isPushed = async ({ commit, branch = null }) => {
+    const found = await remoteBranchesOf(commit)
+    return found === null ? null : found.onBranch(branch)
   }
   /** Signals change 3: whether a chat's process runs, by the board's last state (true, false, or null: not a lane, not known). */
   const runsNow = name => {
@@ -1189,6 +1204,19 @@ async function main(args) {
   // T5.2 A1: the generated view is a runtime file (`backlogViewOf`: `<data>/local/backlog.md` once the data moves), never written into the game checkout.
   const viewFile = workDir === null ? null : !isShowOnly ? backlogViewOf(config) : isOwnWork(config) ? join(workDir, 'backlog.md') : null
   const workWriters = viewFile === null ? null : { dir: workDir, viewFile }
+  // P3, the go-live line (src/goliveRunner.mjs): run by the board that writes the CPU mode file (the person's board) alone.
+  const lineRuns = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) && workDir !== null
+  /** P3: the board's git for `line`: the branch's head on origin (null when origin has none) and the worktrees that have it checked out. */
+  const lineGitOf = async ({ branch }) => {
+    if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return { remoteHead: null, worktrees: [] }
+    const remote = await gitCall(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: HERE })
+    if (remote.code !== 0) return { error: `git ls-remote: ${remote.err || remote.code}` }
+    const listed = await gitCall(['worktree', 'list', '--porcelain'], { cwd: HERE })
+    if (listed.code !== 0) return { error: `git worktree list: ${listed.err || listed.code}` }
+    const worktrees = listed.out.split(/\r?\n\r?\n/).filter(block => block.split(/\r?\n/).includes(`branch refs/heads/${branch}`))
+      .map(block => block.split(/\r?\n/).find(one => one.startsWith('worktree '))?.slice('worktree '.length)).filter(Boolean)
+    return { remoteHead: remote.out.split(/\s+/)[0] || null, worktrees }
+  }
   /**
    * Focus 2 (spec 2026-10-18, sections 3 and 6): a move of the Focus page, or a draft of the partner's (the page's route,
    * or the work tool's definition-draft and how-draft through the work API), written into the
@@ -1982,6 +2010,8 @@ async function main(args) {
         return done
       },
       dir: workDir, now: clock(), prefix: state.chatPrefix ?? '', roleOf: chat => roles.get(chat) ?? null,
+      // F74: the put-down's checks (api.mjs `putDownWaiting`): the branch a landing runs for now, and whether a commit is on the remote.
+      landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }),
       // One question per task (2026-10-31): the step a chat's card names at that moment (the lane's task), for an ask that names none.
       cardStepOf: chat => [...lanes, ...(state.advisor ? [state.advisor] : []), ...(state.advisorHelper ? [state.advisorHelper] : [])].find(lane => lane.name === chat)?.task?.stepId ?? null,
       routingPolicy: config.routing,
@@ -2025,6 +2055,9 @@ async function main(args) {
       hasPartner: (state.advisor ?? null) !== null,
       // Worktree clean-up (2026-10-24): a result check is filed only once its own check-<id> worktrees are gone.
       checkWorktrees: id => stepLeftovers({ id, which: 'check', repos: knownRepos(), project: chatHomeOf(config), run: gitRunner(), fs: WORKTREE_FILES }),
+      // P3, the go-live line: only the board that runs it (the mode writer) takes a step in; the board's git says whether the branch
+      // is on origin at the named head and whether a worktree of it is left.
+      ...(lineRuns ? { lineFile: lineFileOf(join(HERE, 'data')), lineGit: lineGitOf } : {}),
       // Partner answers (2026-10-19): the focus goal, whose daily note lists the partner's answers of the day.
       focusGoal: state.focus?.id ?? null,
       // Autopilot (2026-10-31): whether it is on; an ask a chat files is routed at once (src/work/autopilot.mjs). A recap wait
@@ -2115,6 +2148,26 @@ async function main(args) {
   const keepStability = isDemo || isShowOnly || workDir === null ? null : stabilityKeeper({ dir: join(HERE, 'data'), clock })
   const workReads = new Set(['next', 'list', 'pause-state', 'route-state', 'health'])
   /** One action on the store; after a change the board reads it anew, and after a report (or a recheck) it runs its own check. */
+  /**
+   * F74: the commit a `step` or `block` call may put a step down on (the body's, else the step's checkpoint), and whether git finds it
+   * on a remote branch. A store or git that fails is no silent null (B467): the loop 'put-down-push' records it, and the API counts
+   * no answer as not pushed.
+   */
+  const pushedAheadOf = async body => {
+    if (workDir === null || !['step', 'block'].includes(body?.action) || typeof body?.id !== 'string') return null
+    if (body.action === 'block' && !/^b\d+$/i.test(String(body.on ?? ''))) return null
+    const item = (await readStore(workDir)).items.get(body.id) ?? null
+    const commit = /^[0-9a-f]{4,40}$/i.test(String(body.commit ?? '')) ? String(body.commit) : checkpointOf(item)?.commit ?? null
+    if (item === null || commit === null || !/^[0-9a-f]{4,40}$/i.test(commit)) return null
+    const branch = item.head.get('Branch') ?? null
+    const named = typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null
+    // Chat 1's re-check of the combo (2026-11-30): one git lookup (`remoteBranchesOf`) answers both: on the step's branch of a remote
+    // (`pushed`), and on the repository's base already (`onMain`: the branch landed and was removed, or a branch not pushed yet whose
+    // start is the base's). No repository knows the commit: not pushed, not on main.
+    const found = await remoteBranchesOf(commit)
+    if (found === null) return { commit, pushed: false, onMain: false }
+    return { commit, pushed: found.onBranch(named), onMain: found.onBranch(found.repo.base) }
+  }
   const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
     if (workWriters === null && !workReads.has(body?.action)) return { ok: false, status: 409, why: `This board only shows. Change the work on the board that delivers: http://${HOST}:${recordingPort}/` }
@@ -2124,7 +2177,10 @@ async function main(args) {
     const ctx = await workCtx({ kept: kept || body?.action === 'health', chat: as === undefined && typeof body?.chat === 'string' ? body.chat : null, action: body?.action ?? null, of: typeof body?.of === 'string' ? body.of : null, forYou: (Array.isArray(body?.forYou) && body.forYou.length > 0) || (typeof body?.forYouText === 'string' && body.forYouText !== ''), trace })
     // B1139: the call's context is there (a kept state, or the rebuild it waited for).
     trace?.mark('ctx')
-    const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }) })
+    // F74 (chat 1's re-check): the put-down's push check asks git here, before the call enters the store's queue, for the one commit the
+    // call is about (the checkpoint's); the API reads the answer, and none counts as not pushed.
+    const pushedAhead = (await loops.run('put-down-push', () => pushedAheadOf(body))) ?? null
+    const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null), onMain: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.onMain : null) }) })
     trace?.mark('action')
     // T9.1.1: a result check is a Quality Assurance task the work API makes itself (api.mjs `qaStep`): no word to the Advisor.
     // B359: a failed check counts an attempt of its goal: the guard looks whether it fires.
@@ -2189,7 +2245,11 @@ async function main(args) {
   const assetsRead = workDir === null ? null : assetReader(resolve(HERE, assetsOf(config)))
   // B467: a folder of requests that cannot be read is shown as a failed loop, and the state goes on without the requests.
   // B1612: and the go-live that runs now (its lock), which holds the pause's Safe.
-  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow() })
+  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
+    // P3: the go-live line, for the place a step in it shows ("in the go-live line, place 2").
+    // Chat 1's re-check of the combo: the line read as the runner's other reads are (goliveRunner.mjs lineReads): a busy file tried again, a
+    // failure shown until the next good read clears it.
+    goliveLine: lineRuns ? await lineReads({ lineFile: lineFileOf(join(HERE, 'data')), loops }).line() : null })
   let readLines = raw => raw.historyLines ?? store.lines()
   // B155: when the board first saw each step ticked, kept in its data folder from now on; null before its first look.
   const FINISHED_FILE = join(HERE, 'data', 'finished.json')
@@ -3036,6 +3096,42 @@ async function main(args) {
       process.on('exit', () => lagProbe.stop())
       setInterval(() => { lag.minute().catch(error => console.log(`Lag recorder: the minute's line was not written (${error.message}).`)) }, LAG_EVERY_MS).unref()
     }
+  }
+  // P3, the go-live line's runner: every ~30 s on the person's board; never while Pause all is on, the CPU mode is not full or a landing
+  // holds the lock. land.ps1 runs detached, so its own restart of this board cuts nothing: the line's file keeps the landing.
+  if (lineRuns && workWriters !== null) {
+    const lockFile = join(HERE, 'data', 'landing.lock')
+    // Chat 1's core review of the combo: both reads tried again on a busy file, cleared on the page by a good read; an unreadable pause
+    // file counts as paused (src/goliveRunner.mjs `lineReads`).
+    const reads = lineReads({ pauseFile: join(workDir, PAUSE_FILE), readItem: id => readItemFile(workDir, id), loops })
+    const runner = goliveRunner({
+      dataDir: join(HERE, 'data'), boardDir: HERE, now: clock,
+      paused: reads.paused,
+      level: () => modeLevel({ modeFile: modeFileOf(), fallback: () => cpu?.view().level ?? 'full' }),
+      lockBusy: () => {
+        const holder = lockHolder(lockFile, clock())
+        if (holder === null || holder.ageMs >= STALE_LOCK_MS || (Number.isInteger(holder.pid) && !pidRuns(holder.pid))) return null
+        return `${holder.by} lands ${holder.branch}`
+      },
+      // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
+      stepState: reads.stepState,
+      apply: async body => {
+        const done = await workAction(body, 'server')
+        if (done.ok) {
+          work.reset?.()
+          readState.reset()
+        }
+        return done
+      },
+    })
+    const lookAtLine = () => {
+      if (isClosing) return
+      void loops.run('golive-line', async () => {
+        const done = await runner.pass()
+        if (done.did === 'error') throw new Error(`${done.step}: ${done.why}`)
+      })
+    }
+    setInterval(lookAtLine, LINE_EVERY_MS)
   }
 
   /**
