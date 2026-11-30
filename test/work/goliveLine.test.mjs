@@ -1154,10 +1154,11 @@ test('go: an item put in the line without a go is held and says so; the go recor
     const other = await taken(store, 'b-other')
     remote.set('b-other', hex('b'))
     assert.equal((await store.lamplighter(lineBody(other, 'b-other', hex('b'), { go: undefined }))).ok, true)
-    const moved = await store.later(50 * 60_000, 'keeper')({ action: 'line-move', id })
+    const moved = await store.later(50 * 60_000, 'Keeper')({ action: 'line-move', id })
     assert.equal(moved.ok, true, moved.why)
     const after = itemFor(await readLine(lineFileOf(data)), id)
     assert.ok(after.waitsGoSince > line.items[0].waitsGoSince, 'the move restarted the wait')
+    assert.equal((await store.later(51 * 60_000, 'Keeper')({ action: 'line-move', id, before: other })).ok, true, 'first again')
     const heads = new Map([['b-lamps', hex('a')]])
     const clock = { now: NOW + 10 * 60_000 }
     const started = []
