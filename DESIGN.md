@@ -9795,8 +9795,8 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
 The person, 2026-11-30: "Yes, one check"; their rule: "the point of tests is to run them all quickly and stably". Brief:
 .claude/overview/briefs/one-check.md; why: .claude/plans/golive-big-wins-2026-11-30.md. S9 (2026-11-26) had a light check for each
 go-live, which left slow files out, and a separate full run (the "big suite") on a schedule. By 11-30 the light check left out 0-11
-of about 663 files. The full run then ran nearly all of them again, and it never had a green result on record. A go-live lands
-exactly the commit it tested, so one full check gives main its verdict at once.
+of about 663 files. The full run then ran nearly all of them again. Its first green result came that evening (ef89be55, after two files had
+passed alone), hours after the decision. A go-live lands exactly the commit it tested, so one full check gives main its verdict at once.
 
 - **Every go-live runs every test file** (land.ps1's gate is `npm test -- --gate`; tools/test.mjs, src/goliveFiles.mjs). Its first lines
   say how many files run, such as "go-live check: 683 of 684 test files". node --test sorts the files by name, whatever order they are given
@@ -9887,7 +9887,8 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   each run of the queue beside one, gets an environment without the HEAVY_RUN_* and GOLIVE_* variables but its own lock.
   test/landScriptFull.test.mjs sets those variables itself, so it runs the same by itself as in a go-live.
 - **A test that also fails on main** (src/compareWithMain.mjs; the person, 2026-11-30: "we check the test suite only once? if its
-  green fine, if its red, only then can we compare with main right?"). land.ps1 does not ask it yet. `nextStep` is the whole decision
+  green fine, if its red, only then can we compare with main right?"). land.ps1 does not ask it yet; tools/landing.mjs `run-result`
+  writes down one run and `rerun-step` asks, and keeps `{ excused, lastTry }` for the landings line. `nextStep` is the whole decision
   for one red file, asked after each run; nothing stored is compared:
   1. its rerun alone passes: it passes;
   2. it fails again alone: it runs alone on main's current code (`beforeFull`). When every case that failed in the rerun also fails
@@ -9901,7 +9902,8 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   name must fail at least as often on main. Only runs that ended by themselves and named their failed cases are compared, so not one
   that stalled, crashed or failed outside any case, and not a rerun that ran fewer tests than main's run: tests that disappear could
   hide behind an old failure. A hang in a run on the change is `could-not-check`, or `own-gate` when the change touched every file that
-  was still open. When the time for all reruns is up, in any of the three runs, it is always `could-not-check`.
+  was still open (`stopKind`'s answer). When the time for all reruns is up, in any of the three runs, it is always `could-not-check`. A run
+  that never got its slot, any of the three, refuses as `pc-fault` at once: a last try could wait as long again.
 
   **Never compared** (`neverCompared`; then the second red refuses at once): a test file that the change adds or edits; a guard test
   (test/guard-files.json); and nothing in the whole go-live when the change touches what runs or judges the tests (`RUNNER_FILES`,

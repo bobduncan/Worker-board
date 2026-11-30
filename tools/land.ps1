@@ -276,6 +276,9 @@ function Initialize-Settings {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\goliveDaily.mjs') -Destination (Join-Path $script:work 'src\goliveDaily.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\goliveFiles.mjs') -Destination (Join-Path $script:work 'src\goliveFiles.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\testEvents.mjs') -Destination (Join-Path $script:work 'src\testEvents.mjs')
+  # A test that also fails on main: the decision, and the list of guard tests it asks for.
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\compareWithMain.mjs') -Destination (Join-Path $script:work 'src\compareWithMain.mjs')
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\guardFiles.mjs') -Destination (Join-Path $script:work 'src\guardFiles.mjs')
   # F95: landing.mjs reads the test queue's sleep threshold from it (awake-gap); it imports node's own modules only.
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'one-at-a-time.mjs') -Destination (Join-Path $script:work 'tools\one-at-a-time.mjs')
   $script:remote = [string](Get-Setting 'remote' 'origin')

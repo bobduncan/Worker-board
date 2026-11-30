@@ -8,6 +8,10 @@
 //   node tools/landing.mjs daily-run --day <YYYY-MM-DD> --file <its own log> --exit <code> [--events <lines>] [--stopped <json>] --out <json>
 //   node tools/landing.mjs stop-kind --run main|rerun|mod --by stall|limit --changed <paths> --stopped <json> [--test <the rerun's file>] --out <json>
 //     (--changed: one path a line; --stopped: what tools/test.mjs --stopped said; the --out file goes into the landings line)
+//   node tools/landing.mjs run-result --test <file> --file <that run's own log> --exit <code> --events <lines> --stopped <json> --changed <paths> --out <json>
+//   node tools/landing.mjs run-result --error <why it could not be made> --out <json>   (one run as src/compareWithMain.mjs takes it)
+//   node tools/landing.mjs rerun-step --test <file> --changed <paths> --root <gate worktree> --commit <main's> --notes <json> --alone <json>
+//     [--main <json>] [--last <json>]   (what comes next for a red file; --notes is kept for the landings line: { excused, lastTry })
 //   node tools/landing.mjs awake-gap --beat <ms between looks>   (F95: the test queue's sleep threshold, for land.ps1's clocks)
 //   node tools/landing.mjs lock-take --file <lock> --by <chat> --branch <branch> --pid <pid> [--stale-minutes 15] [--check-pid yes]
 //   node tools/landing.mjs lock-refresh --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave> [--phase land]
@@ -22,8 +26,10 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { excusedNote, neverCompared, nextStep, runResult } from '../src/compareWithMain.mjs'
 import { dailyDue, dailyOf, ownDaily } from '../src/goliveDaily.mjs'
 import { asRepoPath } from '../src/goliveFiles.mjs'
+import { guardFiles } from '../src/guardFiles.mjs'
 import { STALE_LOCK_MS, asciiJson, checkOf, pidRuns, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
 import { stopKind } from '../src/runStop.mjs'
 
@@ -87,6 +93,18 @@ function readStopped(file) {
   return { open, quietMs: Number.isFinite(said?.quietMs) ? said.quietMs : null }
 }
 
+/** The files still open in a stopped run of `test` alone, or of all files (null). One alone was open, also when its lines cannot be read. */
+const openOf = (open, test) => (open.length === 0 && test !== null ? [asRepoPath(test)] : open)
+
+/** The guard tests of a checkout, or null when the list is not there or cannot be read. */
+function readGuards(root) {
+  try {
+    return guardFiles(root)
+  } catch {
+    return null
+  }
+}
+
 const say = value => process.stdout.write(`${asciiJson(value)}\n`)
 
 /** Runs one command; the number is the exit code (a promise of it for awake-gap). */
@@ -121,12 +139,41 @@ export function command(name, args) {
   if (name === 'stop-kind') {
     const [run, by, test] = [need(given, 'run'), need(given, 'by'), given.test ?? null]
     const { open, quietMs } = readStopped(need(given, 'stopped'))
-    // A rerun alone has one file only, so that one was open, also when its lines cannot be read.
-    const named = open.length === 0 && test !== null ? [asRepoPath(test)] : open
+    const named = openOf(open, test)
     const { kind, why } = stopKind({ main: run === 'main', by, open: named, changed: readPaths(need(given, 'changed')), quietMs })
     const stop = { run, by, file: test === null ? null : asRepoPath(test), open: named, quietMin: quietMs === null ? null : Math.floor(quietMs / MIN) }
     writeFileSync(need(given, 'out'), JSON.stringify(stop))
     say({ ...stop, kind, why })
+    return 0
+  }
+  if (name === 'run-result') {
+    const out = need(given, 'out')
+    const of = () => {
+      const test = need(given, 'test')
+      return runResult({
+        verdict: gateVerdict(readText(need(given, 'file')), 'board', Number(need(given, 'exit'))), events: readText(need(given, 'events')), file: asRepoPath(test),
+        open: openOf(readStopped(need(given, 'stopped')).open, test), changed: readPaths(need(given, 'changed')),
+      })
+    }
+    const result = given.error === undefined ? of() : { ok: false, error: given.error }
+    writeFileSync(out, JSON.stringify(result))
+    say(result)
+    return 0
+  }
+  if (name === 'rerun-step') {
+    const [file, main, notes] = [asRepoPath(need(given, 'test')), need(given, 'commit'), need(given, 'notes')]
+    const unread = { ok: false, error: 'its result could not be read' }
+    const runs = { alone: readObject(need(given, 'alone')) ?? unread }
+    for (const one of ['main', 'last']) if (given[one] !== undefined) runs[one] = readObject(given[one]) ?? unread
+    const next = nextStep({ never: neverCompared({ file, changed: readPaths(need(given, 'changed')), guards: readGuards(need(given, 'root')) }), ...runs })
+    const tried = runs.last !== undefined
+    if (next.step === 'excused' || tried) {
+      const kept = readObject(notes) ?? { excused: [], lastTry: [] }
+      if (next.step === 'excused') kept.excused.push({ file, cases: next.cases, main })
+      if (tried) kept.lastTry.push({ file, ok: next.step === 'pass' })
+      writeFileSync(notes, JSON.stringify(kept))
+    }
+    say({ ...next, note: next.step === 'excused' ? excusedNote({ file, cases: next.cases, main }) : null })
     return 0
   }
   if (name === 'awake-gap') {
@@ -171,7 +218,7 @@ export function command(name, args) {
     process.stdout.write(`${line}\n`)
     return 0
   }
-  throw new Error(`a wrong call: the command ${name} is not one of gate-check, check-of, daily-due, daily-own, daily-run, stop-kind, awake-gap, lock-take, lock-refresh, lock-release, inspect, log-line`)
+  throw new Error(`a wrong call: the command ${name} is not one of gate-check, check-of, daily-due, daily-own, daily-run, stop-kind, run-result, rerun-step, awake-gap, lock-take, lock-refresh, lock-release, inspect, log-line`)
 }
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

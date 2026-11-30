@@ -4,6 +4,8 @@
 // is made at that moment, on the commit the branch was checked against.
 
 import { RUNNER_FILES, asRepoPath } from './goliveFiles.mjs'
+import { stopKind } from './runStop.mjs'
+import { readRun } from './testEvents.mjs'
 
 /** At most this many failing cases are named in a line; the log has them all. */
 const NAMED = 5
@@ -74,9 +76,21 @@ export function sameFailures({ alone, main }) {
 }
 
 /**
- * What a go-live does next for a test file that failed in its main run: `{ step, why, cases, kind }`.
+ * One run of `file` as nextStep takes it. `verdict` is gateVerdict's of that run's own log (src/landing.mjs), `events` its reporter's
+ * lines, `open` the files still open when it was stopped and `changed` the change's paths (null when nobody can tell). PURE.
+ */
+export function runResult({ verdict, events, file, open, changed }) {
+  const stop = verdict.stop === 'limit' ? 'time' : verdict.stop ?? null
+  const ownOpen = stop === 'stall' && stopKind({ main: false, by: 'stall', open, changed }).kind === 'own-gate'
+  return { ok: verdict.ok === true, cause: verdict.cause ?? null, stop, ownOpen, run: readRun(events, file) }
+}
+
+/**
+ * What a go-live does next for a test file that failed in its main run: `{ step, why, cases, kind }`, with `stopped` (`alone`, `main`
+ * or `last`) when it is because that run was stopped.
  * Each result so far is `{ ok, run, stop, ownOpen, cause, error }`: whether it passed; what its reporter wrote (src/testEvents.mjs readRun
- * of that file); `stop` is `stall` when it hung, `time` when the time for all reruns together was up, or null; `ownOpen`, for a stall,
+ * of that file); `stop` is `stall` when it hung, `time` when the time for all reruns together was up, `queue` when it never got its
+ * slot, or null; `ownOpen`, for a stall,
  * is true when the change touched every file that was still open; `cause` is gatePassed's (src/landing.mjs): `tests` when the run's own
  * summary counts failing tests that are not all timeouts, else `pc`; `error` says why the run could not be made at all (main's worktree).
  * `alone` is the rerun alone, `main` the run on main's current code, `last` the last try on the change, the last two null until made;
@@ -87,21 +101,21 @@ export function sameFailures({ alone, main }) {
  * - `last-try`: run it alone on the change one last time, then ask again (`why`: what main's run said, or why there was none: the rerun
  *   alone cannot be compared, so main's run could change nothing);
  * - `refused`: the change is refused, with `kind` (`own-gate` once a run alone on the change failed for its tests, or hung in the
- *   change's own files only; `pc-fault` when each failed for the PC), the `cases` that failed last and `why`, which says what main's
- *   run said, or why it was not asked;
+ *   change's own files only; `pc-fault` when each failed for the PC, or when one of the three runs never got its slot: nothing more
+ *   waits for one then), the `cases` that failed last and `why`, which says what main's run said, or why it was not asked;
  * - `could-not-check`: a run on the change hung, or the time was up in any of them (then never "the change failed").
  * PURE.
  */
 export function nextStep({ never = null, alone, main = null, last = null }) {
   const casesOf = one => one?.run?.cases ?? []
-  const unchecked = why => ({ step: 'could-not-check', why, cases: [], kind: 'could-not-check' })
-  const timeUp = whose => unchecked(`${whose} was stopped: the time for the reruns was up`)
+  const unchecked = (stopped, why) => ({ step: 'could-not-check', why, cases: [], kind: 'could-not-check', stopped })
+  const timeUp = (stopped, whose) => unchecked(stopped, `${whose} was stopped: the time for the reruns was up`)
   // A run on the change that was stopped says nothing of the change, unless it hung in the change's own files only (its own hanging test).
   // The time may be up for the files before this one, so that is never the change's fault.
-  const stopped = (one, whose) => {
-    if (one.stop === 'time') return timeUp(whose)
-    if (one.ownOpen !== true) return unchecked(`${whose} hung`)
-    return { step: 'refused', why: `${whose} hung, and the change touched every test file that was still open`, cases: [], kind: 'own-gate' }
+  const stopped = (one, name, whose) => {
+    if (one.stop === 'time') return timeUp(name, whose)
+    if (one.ownOpen !== true) return unchecked(name, `${whose} hung`)
+    return { step: 'refused', why: `${whose} hung, and the change touched every test file that was still open`, cases: [], kind: 'own-gate', stopped: name }
   }
   const isStopped = one => one.stop === 'stall' || one.stop === 'time'
   // `last` is null when the rerun alone decides.
@@ -111,16 +125,18 @@ export function nextStep({ never = null, alone, main = null, last = null }) {
     cases: casesOf(last).length > 0 ? casesOf(last) : casesOf(alone),
     kind: [alone, last].some(one => one?.cause === 'tests') ? 'own-gate' : 'pc-fault',
   })
-  if (isStopped(alone)) return stopped(alone, 'the rerun alone')
+  const noSlot = [['the rerun alone', alone], ["main's run", main], ['the last try', last]].find(([, one]) => one?.stop === 'queue')
+  if (noSlot !== undefined) return { step: 'refused', why: `${noSlot[0]} never got its slot`, cases: casesOf(alone), kind: 'pc-fault' }
+  if (isStopped(alone)) return stopped(alone, 'alone', 'the rerun alone')
   if (alone.ok === true) return { step: 'pass', why: 'it passed alone', cases: [], kind: null }
   if (never !== null) return refused(`it failed again alone, and it is not compared with main: ${never}`)
   const unsure = notComparable(alone, 'the rerun alone')
   if (unsure === null && main === null) return { step: 'run-main', why: 'it failed again alone', cases: casesOf(alone), kind: null }
-  if (unsure === null && main.stop === 'time') return timeUp("main's run")
+  if (unsure === null && main.stop === 'time') return timeUp('main', "main's run")
   const { same, why } = unsure === null ? sameFailures({ alone, main }) : { same: false, why: `not compared with main: ${unsure}` }
   if (same) return { step: 'excused', why: 'each case that failed also fails on main', cases: casesOf(alone), kind: null }
   if (last === null) return { step: 'last-try', why, cases: casesOf(alone), kind: null }
-  if (isStopped(last)) return stopped(last, 'the last try')
+  if (isStopped(last)) return stopped(last, 'last', 'the last try')
   if (last.ok === true) return { step: 'pass', why: `it passed in the last try (${why})`, cases: [], kind: null }
   return refused(`it failed again alone and in the last try; ${why}`)
 }

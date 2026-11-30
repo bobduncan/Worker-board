@@ -1,14 +1,18 @@
 // A go-live is not refused for a test that also fails on main (2026-11-30, the person's rule; src/compareWithMain.mjs): the decision and
 // what is never excused. test/testEvents.test.mjs has the real runs the failed cases come from.
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import { join, posix } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { caseNames, excusedNote, neverCompared, nextStep, sameFailures } from '../src/compareWithMain.mjs'
+import { caseNames, excusedNote, neverCompared, nextStep, runResult, sameFailures } from '../src/compareWithMain.mjs'
 import { LAND_GLOBS, RUNNER_FILES, testFiles } from '../src/goliveFiles.mjs'
 import { guardFiles } from '../src/guardFiles.mjs'
+import { gateVerdict } from '../src/landing.mjs'
+import { stopKind } from '../src/runStop.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const FILE = 'test/x.test.mjs'
@@ -121,6 +125,115 @@ test('a run on the change that hangs is could-not-check, or own-gate when the ch
   }
   assert.deepEqual([stepOf({ alone: red([A]), main: red([A], { stop: 'time' }) }), stepOf({ alone: red([A]), main: red([A], { stop: 'time', ownOpen: true }) })], ['could-not-check', 'could-not-check'])
   assert.equal(stepOf({ alone: red([A], { ownOpen: true }) }), 'run-main', 'a run that ended has no open file')
+})
+
+// Mutants: a last try after it, own-gate after a rerun that failed its own tests, the wait on main compared as a run that did not end, each of
+// the three runs left out, the words of another run.
+test("a run that never got its slot is the PC's, in each of the three runs, and nothing more waits for one; a rerun that failed its own tests before it changes nothing", () => {
+  const queue = { ok: false, cause: 'pc', stop: 'queue', run: null }
+  for (const [input, whose, cases] of [
+    [{ alone: queue }, 'the rerun alone', []],
+    [{ never: 'it is a guard test', alone: queue }, 'the rerun alone', []],
+    [{ alone: red([A]), main: queue }, "main's run", [A]],
+    [{ alone: red([A]), main: GREEN, last: queue }, 'the last try', [A]],
+    [{ alone: red([]), last: queue }, 'the last try', []],
+  ]) assert.deepEqual(nextStep(input), { step: 'refused', why: `${whose} never got its slot`, cases, kind: 'pc-fault' })
+})
+
+// Mutants: no name, another run's name, a name for a run that was not stopped or on main's stall, and for a wait that ran out.
+test('an answer because a run was stopped says which one, and its kind is the one stopKind gives for that run', () => {
+  const time = { stop: 'time' }
+  for (const [input, stopped] of [
+    [{ alone: red([], { stop: 'stall' }) }, 'alone'], [{ alone: red([], time) }, 'alone'], [{ alone: red([A]), main: red([], time) }, 'main'],
+    [{ alone: red([A]), main: GREEN, last: red([], { stop: 'stall' }) }, 'last'], [{ alone: red([A]), main: GREEN, last: red([], time) }, 'last'],
+    [{ alone: red([], { stop: 'stall', ownOpen: true }) }, 'alone'],
+  ]) assert.equal(nextStep(input).stopped, stopped)
+  for (const input of [{ alone: GREEN }, { alone: red([A]) }, { alone: red([A]), main: red([], { stop: 'stall' }) }, { alone: red([A]), main: GREEN, last: red([A]) }, { alone: { ...red([]), stop: 'queue' } }]) {
+    assert.equal(nextStep(input).stopped, undefined)
+  }
+  for (const [by, changed] of [['stall', [FILE]], ['stall', []], ['limit', [FILE]], ['limit', []]]) {
+    const alone = runResult({ verdict: { ok: false, why: 'stopped', stop: by, cause: 'pc' }, events: '', file: FILE, open: [FILE], changed })
+    assert.equal(nextStep({ alone }).kind, stopKind({ main: false, by, open: [FILE], changed }).kind, `${by} ${changed}`)
+  }
+})
+
+// Mutants: limit not read as the time, ownOpen after a limit, or with another open file, another file's cases, the cause left out, a green
+// run red.
+test('a run as nextStep takes it: its verdict, what its reporter wrote of this file, and whether it hung in the change\'s own files only', () => {
+  const verdict = (over = {}) => ({ ok: false, why: 'x', cause: 'pc', ...over })
+  const fail = (file, name) => JSON.stringify({ at: 'fail', file: `C:\\land-gate-0a\\${file.replace('/', '\\')}`, case: ['group', name] })
+  const events = [fail(FILE, 'a'), fail('test/other.test.mjs', 'b'), JSON.stringify({ at: 'summary', tests: 7 })].join('\n')
+  const result = (over = {}) => runResult({ verdict: verdict({ cause: 'tests' }), events, file: FILE, open: [], changed: [], ...over })
+  assert.deepEqual(result(), { ok: false, cause: 'tests', stop: null, ownOpen: false, run: { ended: true, tests: 7, cases: [A], fileFailed: false } })
+  assert.deepEqual([result({ verdict: { ok: true, why: null } }).ok, result({ verdict: { ok: true, why: null } }).cause], [true, null])
+  const stops = ['limit', 'stall', 'queue'].map(stop => result({ verdict: verdict({ stop }), open: [FILE], changed: [FILE] }))
+  assert.deepEqual(stops.map(one => [one.stop, one.ownOpen]), [['time', false], ['stall', true], ['queue', false]])
+  for (const [open, changed] of [[[FILE, 'test/other.test.mjs'], [FILE]], [[FILE], []], [[], [FILE]], [[FILE], null]]) {
+    assert.equal(result({ verdict: verdict({ stop: 'stall' }), open, changed }).ownOpen, false, JSON.stringify([open, changed]))
+  }
+})
+
+// The real commands land.ps1 asks. Mutants: a note before the answer is final, no note, a note that takes the place of the one before, the last
+// try's result left out or turned, another commit, the guard list or the change not read, an unread run that throws, the error not kept.
+test("the real commands: run-result writes a run, rerun-step answers with nextStep's words, and what the landings line needs is kept for every file", { timeout: 60_000 }, () => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'compare-main-'))
+  try {
+    const at = name => join(dir, name)
+    const write = (name, text) => {
+      writeFileSync(at(name), text)
+      return at(name)
+    }
+    const ask = (...args) => {
+      const ran = spawnSync(process.execPath, [join(ROOT, 'tools', 'landing.mjs'), ...args], { encoding: 'utf8', windowsHide: true })
+      return { status: ran.status, said: ran.stdout === '' ? null : JSON.parse(ran.stdout), err: ran.stderr }
+    }
+    const changed = write('changed.txt', 'src/wake.mjs\r\n')
+    const logs = { red: write('red.log', 'ℹ fail 1\n'), green: write('green.log', 'ℹ fail 0\n') }
+    const failed = name => JSON.stringify({ at: 'fail', file: FILE, case: ['group', name] })
+    const result = (name, log, exit, ...cases) => {
+      const events = write(`${name}.jsonl`, [...cases.map(failed), JSON.stringify({ at: 'summary', tests: 3 })].join('\n'))
+      const ran = ask('run-result', '--test', FILE, '--file', log, '--exit', exit, '--events', events, '--stopped', at('none.json'), '--changed', changed, '--out', at(`${name}.json`))
+      assert.equal(ran.status, 0, ran.err)
+      assert.deepEqual(JSON.parse(readFileSync(at(`${name}.json`), 'utf8')), ran.said)
+      return at(`${name}.json`)
+    }
+    const alone = result('alone', logs.red, '1', 'a')
+    assert.deepEqual(JSON.parse(readFileSync(alone, 'utf8')).run, { ended: true, tests: 3, cases: [A], fileFailed: false })
+    const notes = at('notes.json')
+    const commit = 'abcdef0123456789abcdef0123456789abcdef01'
+    const step = (file, ...runs) => ask('rerun-step', '--test', file, '--changed', changed, '--root', ROOT, '--commit', commit, '--notes', notes, ...runs)
+    const kept = () => JSON.parse(readFileSync(notes, 'utf8'))
+    assert.deepEqual(step(FILE, '--alone', alone).said, { step: 'run-main', why: 'it failed again alone', cases: [A], kind: null, note: null })
+    assert.equal(existsSync(notes), false, 'nothing is final yet')
+    const onMain = result('main', logs.red, '1', 'a', 'b')
+    const excused = step('test\\x.test.mjs', '--alone', alone, '--main', onMain).said
+    assert.deepEqual([excused.step, excused.note], ['excused', `not this change's fault: ${FILE}: 'group > a' also fails on main abcdef01`])
+    assert.deepEqual(kept(), { excused: [{ file: FILE, cases: [A], main: commit }], lastTry: [] })
+    const passes = result('mainGreen', logs.green, '0')
+    assert.equal(step('test/y.test.mjs', '--alone', alone, '--main', passes).said.step, 'last-try')
+    assert.deepEqual(kept().lastTry, [])
+    assert.equal(step('test/y.test.mjs', '--alone', alone, '--main', passes, '--last', result('lastGreen', logs.green, '0')).said.step, 'pass')
+    assert.equal(step('test/z.test.mjs', '--alone', alone, '--main', passes, '--last', result('lastRed', logs.red, '1', 'a')).said.step, 'refused')
+    assert.deepEqual(kept(), { excused: [{ file: FILE, cases: [A], main: commit }], lastTry: [{ file: 'test/y.test.mjs', ok: true }, { file: 'test/z.test.mjs', ok: false }] })
+    // Main's worktree could not be made, and a result that nobody can read.
+    assert.equal(ask('run-result', '--error', "main's worktree could not be made: disk full", '--out', at('error.json')).status, 0)
+    assert.match(step(FILE, '--alone', alone, '--main', at('error.json')).said.why, /main's worktree could not be made: disk full$/)
+    assert.deepEqual([step(FILE, '--alone', at('gone.json')).said].map(one => [one.step, one.why]), [['last-try', 'not compared with main: its result could not be read']])
+    // Never compared: the guard list of --root, and the change.
+    const guard = guardFiles(ROOT)[0]
+    assert.match(step(guard, '--alone', alone).said.why, /it is a guard test$/)
+    write('changed.txt', `${FILE}\n`)
+    assert.match(step(FILE, '--alone', alone).said.why, /the change adds or edits this test file$/)
+    rmSync(changed)
+    assert.match(step(FILE, '--alone', alone).said.why, /the change could not be read$/)
+    write('changed.txt', 'src/wake.mjs\n')
+    const noList = ask('rerun-step', '--test', FILE, '--changed', changed, '--root', dir, '--commit', commit, '--notes', notes, '--alone', alone).said
+    assert.match(noList.why, /the list of guard tests could not be read$/)
+    assert.equal(gateVerdict(readFileSync(logs.red, 'utf8'), 'board', 1).cause, 'tests', 'the made-up log reads as a run that failed its tests')
+    assert.equal(ask('rerun-step', '--test', FILE).status, 2, 'a wrong call')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 // Two red files in one go-live: each is asked by itself, and the first refused one ends it (land.ps1 asks them in order).
