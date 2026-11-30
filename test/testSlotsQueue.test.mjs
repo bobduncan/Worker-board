@@ -901,6 +901,29 @@ test('one checkout written differently is one: upper and lower case, slashes, a 
   }
 })
 
+test('a command is told how many runs may go at once: the slots when its run took its own; one for a gate and a measurement; a run under it keeps that, and a run of its own never passes on one it was started with', { timeout: 60000 }, async () => {
+  const said = async (lock, label, extra = {}, command = node("require('fs').writeFileSync(process.env.TOLD, String(process.env.HEAVY_RUN_AT_ONCE))")) => {
+    const told = newFlag()
+    assert.equal(await start(lock, label, command, { TOLD: told, ...extra }).done, 0)
+    return readFileSync(told, 'utf8')
+  }
+  const lock = newLock()
+  for (const slots of [1, 2, 3]) {
+    setMode(lock, { slots })
+    assert.equal(await said(lock, 'check'), String(slots))
+    assert.equal(await said(lock, 'slow-tier'), String(slots), 'others may start beside it')
+  }
+  for (const [label, extra] of [['test', FIRST], ['measure-x', {}], ['perf-x', {}]]) assert.equal(await said(lock, label, extra), '1', label)
+  setMode(lock, { level: 'low', slots: 3 })
+  assert.equal(await said(lock, 'check'), '1', 'Low')
+  // Started with an old number: its own counts. Under another run: the outer one's.
+  setMode(lock, { slots: 2 })
+  assert.equal(await said(lock, 'check', { HEAVY_RUN_AT_ONCE: '3' }), '2')
+  const inner = ['node', HELPER, 'inner', '--', ...node("require('fs').writeFileSync(process.env.TOLD, String(process.env.HEAVY_RUN_AT_ONCE))")]
+  assert.equal(await said(lock, 'test', FIRST, inner), '1', 'under a gate')
+  assert.equal(await said(lock, 'check', {}, inner), '2')
+})
+
 test('the run log names the slots of when the run took its slot', { timeout: 30000 }, async () => {
   const lock = newLock()
   setMode(lock, { slots: 3 })
