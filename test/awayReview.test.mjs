@@ -168,6 +168,8 @@ test('a click that waits for a pass which then fails still runs its own pass, an
   const board = boardOn(await folder(t), { more: { read: () => new Promise((done, no) => reads.push({ done, no })) } })
   const first = board.limiter.apply()
   const failed = assert.rejects(first, { code: 'EIO' })
+  // The pass reads first, so the first read is its own.
+  while (reads.length < 1) await new Promise(done => setImmediate(done))
   const click = board.limiter.set('low', 'x')
   while (reads.length < 2) await new Promise(done => setImmediate(done))
   reads[1].done(JSON.stringify({ level: 'full', at: 5 }))
