@@ -1883,6 +1883,22 @@ function drawStoreNote(state) {
   if (shown !== null) note.textContent = shown.text
 }
 
+// golive:start
+/** P3 (chat 1's third look, D): the note on top while the go-live line is stopped (amber: it needs Main), or null. */
+function lineStoppedNote(line) {
+  const why = typeof line?.stopped?.why === 'string' && line.stopped.why !== '' ? line.stopped.why : null
+  return why === null ? null : `Go-live line stopped: ${why} — Main: line-go`
+}
+// golive:end
+
+/** P3: the note on top while the go-live line is stopped (see `lineStoppedNote`). */
+function drawLineNote(state) {
+  const text = lineStoppedNote(state.goliveLine ?? null)
+  const note = $('line-note')
+  note.hidden = text === null
+  if (text !== null) note.textContent = text
+}
+
 /** B404: the note on top when a background loop of the board keeps failing ("Delivery failing since 23:10 (...)"). */
 function drawLoopsNote(state) {
   const line = typeof state.loops?.line === 'string' && state.loops.line !== '' ? state.loops.line : null
@@ -2572,8 +2588,16 @@ function drawStability(state) {
 // A restart of the app
 
 // pause:start
-/** B364: the ring's states, in the order the names beside it are listed, with what is said after a group's names. */
-const PAUSE_STATES = [['working', ''], ['asking', ' (waiting for you)'], ['typing', ''], ['still', ''], ['off', ' (not running)']]
+/**
+ * B364: the ring's states, in the order the names beside it are listed, each with what its chats run in the background
+ * (`background`, null for nothing; B1612) and what is said after the group's names (after one name, and after more). A helper, or work that may be one, holds
+ * Safe; a command alone does not.
+ */
+const PAUSE_STATES = [
+  ['working', null, ''], ['asking', null, ' (waiting for you)'], ['typing', null, ''],
+  ['background', 'agent', ' (background helper runs)', ' (background helpers run)'], ['background', 'unknown', ' (background work)'],
+  ['still', null, ''], ['still', 'command', ' (background command runs)', ' (background commands run)'], ['off', null, ' (not running)'],
+]
 
 /**
  * B364 (the user's pick B of 2026-10-19): while pausing, the panel is one ring with a slice per chat (`pause.chats`,
@@ -2592,13 +2616,19 @@ function pauseRing(pause) {
   const running = chats.filter(chat => chat.state !== 'off')
   const still = running.filter(chat => chat.state === 'still').length
   const groups = PAUSE_STATES
-    .map(([state, after]) => ({ state, names: chats.filter(chat => chat.state === state).map(chat => chat.name), after }))
+    .map(([state, background, one, more = one]) => ({ state, names: chats.filter(chat => chat.state === state && (chat.background ?? null) === background).map(chat => chat.name), one, more }))
     .filter(group => group.names.length > 0)
-    .map(({ state, names, after }) => ({ state, text: `${names.join(', ')}${after}` }))
+    .map(({ state, names, one, more }) => ({ state, text: `${names.join(', ')}${names.length === 1 ? one : more}` }))
+  const commands = chats.filter(chat => chat.background === 'command').map(chat => chat.name)
+  // B1612: a go-live that runs holds Safe too. It is no chat, so it has no slice.
+  const goLive = pause.goLive ?? null
+  if (goLive !== null) groups.unshift({ state: 'background', text: goLive.branch === null ? 'A go-live runs' : `A go-live of ${goLive.branch} runs` })
   const notes = [
     `Paused since ${clock(pause.since)}.`,
     // B386: which chat a line is being typed into is a detail, not said on the panel.
     ...chats.filter(chat => chat.state === 'typing').map(chat => `A line is being typed into ${chat.name}.`),
+    // B1612: a background command holds nothing, but its end starts a turn (then the card says Pausing… again), and an app restart ends it.
+    ...(commands.length === 0 ? [] : [commands.length === 1 ? `A background command still runs (${commands[0]}): its end starts a turn; an app restart ends it.` : `Background commands still run (${commands.join(', ')}): the end of each starts a turn; an app restart ends them.`]),
     // B442: lines the pause holds back wait for the resume; they keep nothing from being safe.
     ...((pause.held ?? []).length === 0 ? [] : [`${pause.held.length === 1 ? '1 line waits' : `${pause.held.length} lines wait`} for the resume (${pause.held.map(one => `${one.chat}${one.step === null ? '' : `: ${one.step}`}`).join(', ')}).`]),
     // Pause truth item 7 and review 4, 8: a step in review has no chat to resume; what it waits on is said only where the board knows it.
@@ -8104,9 +8134,11 @@ const sentToast = sent => `${sent.length === 1 ? 'Answer' : `${sent.length} answ
 
 /**
  * B402: whether the calm window that shows the ask `calmAt` closes on this refresh: the ask was answered elsewhere
- * (another tab, its chat, the partner) or is gone. A window opened on an answered ask (no `calmAt`) stays.
+ * (another tab, its chat, the partner). One that is gone has no subject, and `drawDetails` closes its window. A window opened
+ * on an answered ask (no `calmAt`) stays. 2026-11-30 (Q961: its link to B1607 only closed the popup): `need` is what the window
+ * is about now, and a link in the ask may have opened a step (no need): that is not this ask.
  */
-const isAnsweredElsewhere = (calmAt, need) => calmAt !== undefined && (need === undefined || need === null || (need.id === calmAt && !isCalm(need)))
+const isAnsweredElsewhere = (calmAt, need) => calmAt !== undefined && need?.id === calmAt && !isCalm(need)
 // calm:end
 
 // question:start
@@ -8714,7 +8746,7 @@ const NOT_COMPACTED = [
   [/not reported yet/, 'not compacted: its task is not reported yet', false],
   [/more of the same work/, 'not compacted: more of the same work follows', false],
   [/compacting with \/compact once/, 'compaction on its way', false],
-  // Mod 0.9.0 could not compact in the app's chats; a chat gets the newer one only when the app starts anew.
+  // Mod 0.9.0 could not compact in the app's chats; a chat gets the newer one when it loads it by itself or the app starts anew.
   [/headless|\$\.session\.compact/, 'not compacted: needs a restart of the app for the new Workers mod', true],
   [/size is not known/, 'not compacted: its size could not be read', true],
   [/could not be read/, 'not compacted: its card could not be read', true],
@@ -21886,6 +21918,8 @@ const UNDER_WAY_STATES = {
   taken: ['Taken', 'queued'],
   queued: ['Given', 'queued'],
   review: ['In review', 'review'],
+  // P3: a reviewed board branch waiting in the go-live line: its own row, "In the go-live line, place N" (its status), its builder free.
+  'in line': ['In the go-live line', 'review'],
 }
 const FINISHED_STATES = ['done', 'dropped', 'answered']
 /** What a task not refined yet waits for, by where its refine stands (its `refineState`). */
@@ -21958,9 +21992,9 @@ function backlogBlocks(list, readyList, { showDone = false } = {}) {
       const tone = status === null ? under[1] : status.tone === 'working' ? 'progress' : status.tone
       // 2026-10-26 (the person: "it says worker 4 is doing something"): a step in review is not its builder at work. Its worker
       // column says who built it, and its state whom it waits for: the Advisor's check (where that stands), or what it says in its title.
-      const isReview = state === 'review'
+      const isReview = state === 'review' || state === 'in line'
       rows.progress.push({
-        ...base, who: isReview && owner !== '' ? `built by ${owner}` : owner, state: isReview ? checkStandWords(step.reviewStand) ?? said : said, tone,
+        ...base, who: isReview && owner !== '' ? `built by ${owner}` : owner, state: state === 'review' ? checkStandWords(step.reviewStand) ?? said : said, tone,
         order: Object.values(UNDER_WAY_STATES).indexOf(under),
       })
       continue
@@ -22155,6 +22189,11 @@ async function editStepClick(button) {
 }
 
 // refine:start
+/** P3: whether a step stands in the go-live line (its store state, or its one status). */
+function isInLine(step) {
+  return step?.item?.state === 'in line' || step?.state === 'in line' || step?.stepStatus?.kind === 'line'
+}
+
 /**
  * B233: what the Refine part of a step's window shows, worked out without the page. The person, 2026-10-14: "the goal
  * is to let AI clarify what the orginal problem is that we try to solve, if any, or what the goal is. Ask any
@@ -22163,7 +22202,8 @@ async function editStepClick(button) {
  * name, or null when the board has none. Null for a step that cannot be refined (no id, or finished).
  */
 function refineView(step, advisor) {
-  if (typeof step.id !== 'string' || step.status === 'done') return null
+  // P3: a step in the go-live line is built and reviewed: its window is a plain one (its description, never the refine view).
+  if (typeof step.id !== 'string' || step.status === 'done' || isInLine(step)) return null
   const refined = step.refined ?? null
   const ask = step.refineAsk?.isOpen === true ? step.refineAsk : null
   const meta = refined === null ? '' : [`round ${refined.round}`, refined.by === null ? null : `by ${refined.by}`, refined.at].filter(Boolean).join(' · ')
@@ -23915,6 +23955,7 @@ function draw(state) {
   drawSettingsIgnoredNote(state)
   drawHomeFilesNote(state)
   drawLoopsNote(state)
+  drawLineNote(state)
   drawCpu(state)
   drawMainGame(state)
   drawLimits(state)

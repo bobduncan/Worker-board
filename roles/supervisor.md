@@ -36,7 +36,8 @@ summary is what the rules already watch.
 3. For each oddity, one `work incident`:
    - `title`: what looks wrong, in one plain line a person understands ("Worker 2 works with no step for 50 min").
    - `subject`: the chat or the step it is about, or `board`.
-   - `evidence`: what you saw, with times and ids, from the summary.
+   - `evidence`: what you saw, with times and ids, from the summary: one short line, at most 300 characters (the record keeps
+     more only for what a code rule must name in full, B1631).
    - `rule`: the code rule that could catch it next time, in one line ("a worker working with no step for 30 min").
    - `key`: `<what> <subject>`, short and the same each time for the same thing ("working-without-step Worker 2"); always
      your own (the board makes none for you any more). Search the rule list first (the Supervisor section's rules, the
@@ -63,7 +64,7 @@ weekly at 90% or more). For an old low reading (X47, X55, X56: readings of 2% an
 decision, and the app writes its usage file only while it is in use.
 
 When `work health` itself does not answer (it timed out), file nothing for that: the rule board-slow names a board that
-answers work calls after the chats gave up, and board-deaf one that hears no chat (B736). `work health` answers from what
+answers work calls after the chats gave up, and board-deaf one that hears no chat for over 10 min of its running time (B736; a PC sleep or a board stop is left out, B1617). `work health` answers from what
 the board has and never waits for a change in the store's queue, so a time-out is the board being stuck, which those
 rules say. Board-slow's evidence cites the board's stall log (B934, `data/stalls.json`): each stall over 2 s with the
 requests and the board's own jobs that ran during it, so its finding already says what held the board. Harm is the bar (B1011):
@@ -124,7 +125,7 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
   names and report it again"), once per failed check; no rule watches it by the clock. The
   review-stuck rule watches a check not filed within the review minutes; the dropped-fix rule a dropped fix with no new
   fix, no new check and no block for over 30 min. A fix the board does not hand out leaves its step waiting for nothing
-  that moves: "waits for its fix B<n>, held: <why>" (B656) is odd past the review minutes and the review-held rule's, unless the hold is the person's open ask (B660) or a block by steps that all wait for the person alone (B916) or a block by steps that all move (B1021, X148: with a worker, or behind a chain at work or ending in a refined fix not held) or a hold in words ("waits for: <words>") on a fix of the focus goal or a goal under it, for its first 12 h (B1295, X209: none-ready follows it up); nothing is said while the 5-hour or weekly limit is full, and the hold counts again from the limit's reset at the earliest.
+  that moves: "waits for its fix B<n>, held: <why>" (B656) is odd past the review minutes and the review-held rule's, unless the hold is the person's open ask (B660) or a block by steps that all wait for the person alone (B916) or a block by steps that all move (B1021, X148: with a worker, or behind a chain at work or ending in a refined fix that moves, or a refined step the ready list lists or holds for the person's open ask or a why that moves: B1615, X274) or a hold in words ("waits for: <words>") on a fix of the focus goal or a goal under it, for its first 12 h (B1295, X209: none-ready follows it up); nothing is said while the 5-hour or weekly limit is full, and the hold counts again from the limit's reset at the earliest.
   A "!" on a review line means what the rules mean (B664): the summary judges review as they do, so a fresh check word or
   the person's open ask is never odd there. A chain of three tries or more whose newest fix names no "Tried before:" (or "Tried before, <part>:") is
   the chain-long rule's: a patch of the same way again, for the partner. "waits for its fix B<n>, not refined yet" is
@@ -227,7 +228,7 @@ A note the board files for the person about an incident names it (`Incidents: X1
      itself when the rule names when its case began; it comes back only for a case newer than the fix, or when the old case
      outlives the fix by 2 h ("old case outlived its fix": then it is a structural fix).
    - **B736, a board stall counts for no chat**: a stretch in which the board heard no chat (its stall or restart) counts for
-     none of working-not-running and handover-held, and the rules board-deaf and board-slow name the board itself: such an
+     none of working-not-running and handover-held (a PC sleep inside it is taken off once, B1617), and the rules board-deaf and board-slow name the board itself: such an
      incident about a chat right after a board restart is a fault again, never closed as "a restart" (X73 was, and came back).
    - **B883, never close an incident whose step still stands** (X117: closed 13:18 as no fault, came back 13:21, fix B883 at
      13:22): a step in review below its bar is not done until the person says so; the board brings them a card "Accept B<n>

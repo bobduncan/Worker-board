@@ -345,8 +345,8 @@ function helperIdle(view, { seen = new Map(), observed = [] } = {}) {
   return found
 }
 
-/** The states in which a ready task's Touches hold it back from the hand-out: given or under way (work/handOut.mjs `match`). */
-const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you']
+/** The states in which a ready task's Touches hold it back from the hand-out: given, under way, or in the go-live line (work/handOut.mjs `match`). */
+const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 'in line']
 /** B1279: the states of a lane's wake (src/wake.mjs `statusOf`) in which it is on its way. */
 const WAKING = ['on-its-way', 'sent', 'launched']
 /** B728: a closed worker the board asked the main chat to start this long ago, still closed, with a ready task waiting. */

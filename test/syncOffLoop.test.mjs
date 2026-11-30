@@ -52,7 +52,7 @@ test('the 20:18:43 case: a stall a part of sync held names sync and the part; a 
   const rule = WATCH_RULES.find(one => one.id === 'board-slow')
   const late = [{ at: AT - 60_000, ms: 30_000 }, { at: AT, ms: 28_000 }]
   const [found] = rule.check(buildView({ state: { lateCalls: late, slowCause: { ...cause, build: 'thread' } }, items: new Map(), now: AT + 60_000 }), { seen: new Map(), observed: [] })
-  assert.match(found.evidence, /; the loop stalls then were held by sync's watch rule stale-checkpoint 1$/)
+  assert.match(found.evidence, /; the loop stalls then were held by sync's watch rule stale-checkpoint 1\. answered /)
 })
 
 /** Rules as the sync run has them: one that finds two, one that skips, one that throws, one that finds one. */

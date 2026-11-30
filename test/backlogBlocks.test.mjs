@@ -127,6 +127,16 @@ test('the blocks in order, In progress above the Queue; each task in the block o
   assert.deepEqual(shown.at(-1).rows.map(row => row.step.id), ['B21'])
 })
 
+test('P3: a step in the go-live line has its own row under In progress, "In the go-live line, place N", built by its worker; never under Not refined yet', () => {
+  const state = stateOf([...STORE, { Id: 'B4', Title: 'Land the lamps', State: 'in line', Owner: 'Worker 3', Branch: 'b4-lamps' }], { goliveLine: { items: [{ step: 'B9', state: 'waiting', held: false }, { step: 'B4', state: 'waiting', held: false }] } })
+  const blocks = plain(page.backlogBlocks(page.coordinateList(state.backlog), state.readyList))
+  const rows = Object.fromEntries(blocks.map(block => [block.key, block.rows.map(row => row.step.id)]))
+  assert.ok(rows.progress.includes('B4'), JSON.stringify(rows))
+  assert.ok(!rows.new.includes('B4'))
+  const row = blocks[0].rows.find(one => one.step.id === 'B4')
+  assert.deepEqual([row.who, row.state], ['built by Worker 3', 'In the go-live line, place 2'])
+})
+
 test('the Queue keeps each task\'s place when the search narrows it; the waits of a task not refined yet; without a store the status decides', () => {
   const state = stateOf(STORE)
   const found = plain(page.backlogBlocks(page.coordinateList(state.backlog, { find: 'Ranger' }), state.readyList))

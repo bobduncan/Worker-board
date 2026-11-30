@@ -11,7 +11,7 @@ import test from 'node:test'
 
 import { step, typed } from '../fixtures/lines.mjs'
 import { parseConfig } from '../src/config.mjs'
-import { DEAF_KEEP_MS, deafSpans, hearingLog, sentAtOf } from '../src/hearing.mjs'
+import { DEAF_KEEP_MS, deafNotOffMs, deafSpans, hearingLog, sentAtOf } from '../src/hearing.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { workApi } from '../src/work/api.mjs'
@@ -46,7 +46,7 @@ const wakesOf = sent => (sent === null ? null : {
   record: { wakes: new Map([...sent].map(([chat, one]) => [chat, [{ spell: one.since, attempts: [{ path: 'message', at: one.at, by: 'Lead', jobId: `wake:${one.since}:${chat}`, sentAt: one.at, runBefore: null, verdict: null, verdictAt: null, why: null }], turnEndedAt: null, told: { failed: false, nobody: false } }]])) },
   senderClaims: true, canLaunch: false,
 })
-function build({ now, reports = [], hearing = null, items = [], written = now - 20_000, appStartedAt = at(9, 0), startedAt = at(20, 59), asleepWakes = null }) {
+function build({ now, reports = [], hearing = null, items = [], written = now - 20_000, appStartedAt = at(9, 0), startedAt = at(20, 59), asleepWakes = null, lines = [], aliveAt = null }) {
   const work = storeFromText('## Garden\n', { now: now - 60 * MIN })
   for (const item of items) work.items.set(item.head.get('Id'), item)
   const raw = {
@@ -56,7 +56,7 @@ function build({ now, reports = [], hearing = null, items = [], written = now - 
     planLineTexts: {}, work, adviceText: null, folders: null, askTexts: [], pictureLists: {}, appStartedAt,
   }
   return buildState(raw, {
-    lines: [], outbox: [], runs: [], now, config, seen: { shown: {}, other: {} },
+    lines, aliveAt, outbox: [], runs: [], now, config, seen: { shown: {}, other: {} },
     board: { startedAt, offSince: null }, reports: new Map(reports), hearing, wakes: wakesOf(asleepWakes),
   })
 }
@@ -157,6 +157,53 @@ test('the limit: past 10 minutes of hearing nobody the lanes read as before, and
   const closed = build({ now: short, reports: EVENING, hearing: { deaf: [], open: { from: DEAF_FROM }, lateCalls: [] }, written: DEAF_FROM - MIN })
   assert.equal(lane(closed, 'Digger').state, 'off')
   assert.deepEqual(check('board-deaf', closed, short), [])
+})
+
+// B1617 (X258 on 2026-11-30: "the board heard no chat for 535 min (since 00:02)"): the PC slept from 00:01:45 to 08:57:37, as the
+// history's gap line says, and the last chat was heard at 00:02:20, after the board's last look.
+const night = (h, m, s = 0) => new Date(2026, 10, 30, h, m, s).getTime()
+const SLEPT = night(0, 1, 45)
+const WOKE = night(8, 57, 37)
+const LAST_HEARD = night(0, 2, 20)
+const look = (when, state) => ({ at: when, chat: 'Digger', state, task: null })
+const GAP_WRITTEN = { lines: [look(SLEPT - 6 * MIN, 'working'), { at: SLEPT, gap: true }, look(WOKE, 'free')] }
+const GAP_OPEN = { lines: [look(SLEPT - 6 * MIN, 'working')], aliveAt: SLEPT }
+const nightState = (now, gap) => build({ now, hearing: { deaf: [], open: { from: LAST_HEARD }, lateCalls: [] }, ...gap })
+
+test('B1617 (X258): a PC sleep is no time the board heard no chat, with the gap line written and with the gap still open', () => {
+  for (const [name, gap, now] of [['written', GAP_WRITTEN, WOKE + 23_000], ['open', GAP_OPEN, WOKE - 1000]]) {
+    const state = nightState(now, gap)
+    assert.deepEqual([state.deafNow?.from, state.gaps.length, state.gaps[0]?.from], [LAST_HEARD, 1, SLEPT], `${name}: the stretch is open and the sleep is read`)
+    assert.deepEqual(check('board-deaf', state, now), [], `${name}: no board-deaf`)
+  }
+})
+
+test('B1617: past 10 running minutes of hearing nobody after the wake board-deaf fires, naming the running time only', () => {
+  const ten = WOKE + DEAF_KEEP_MS
+  assert.deepEqual(check('board-deaf', nightState(ten, GAP_WRITTEN), ten), [], 'ten running minutes are not past the limit')
+  const now = WOKE + 11 * MIN
+  const found = check('board-deaf', nightState(now, GAP_WRITTEN), now)
+  assert.equal(found.length, 1)
+  assert.match(found[0].text, /^the board heard no chat for 11 min \(since 00:02\)/)
+  assert.match(found[0].evidence, /; the 535 min the board itself was off are left out$/)
+})
+
+test('B1617: a sleep inside a deaf stretch is taken off once: a chat quiet since before the night is raised on time after it', () => {
+  // Off since 23:59:00: 2 min 45 s until the sleep; from the wake to 08:58:20 the board heard nobody yet (43 s left out).
+  const state = {
+    chats: [{ name: 'Lead', isMain: true, state: 'free' }, { name: 'Digger', state: 'off', offSince: SLEPT - 165_000, isRunning: false }],
+    gaps: [{ from: SLEPT, to: WOKE }], deaf: [{ from: LAST_HEARD, to: night(8, 58, 20) }],
+  }
+  assert.deepEqual(check('working-not-running', state, night(9, 0)), [], '4 min 25 s of running time the board heard chats')
+  const found = check('working-not-running', state, night(9, 1))
+  assert.deepEqual(subjects(found), ['Digger'])
+  assert.match(found[0].text, /for 5 min$/)
+})
+
+test('B1617: only the part of a gap inside the deaf stretch is off time: a gap before or after it, or past its end, takes off no more', () => {
+  // Without the floor at 0 every old gap adds its distance to the deaf time, which hides a quiet chat again.
+  assert.equal(deafNotOffMs([{ from: 100, to: 120 }], [{ from: 0, to: 50 }, { from: 130, to: 140 }], 90, 150), 20, 'gaps outside the stretch change nothing')
+  assert.equal(deafNotOffMs([{ from: 100, to: 120 }], [{ from: 110, to: 140 }], 90, 150), 10, 'a gap past its end takes off the overlap alone')
 })
 
 test('the hearing log: the start up to the first report and a quiet stretch between two are deaf; one in which the app started is not', () => {

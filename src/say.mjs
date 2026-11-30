@@ -840,12 +840,20 @@ export const reportedBackgroundWords = (to, step, reportedAt) => ({
 })
 
 /**
+ * F98: how long an idle report with background work stands before the board types its line about it: a minute longer than the mod says
+ * so when it is not sure after a load (`UNSURE_MS`, mods/workers/hooks/register.tsx; a change there changes this one too).
+ */
+export const REPORTED_BACKGROUND_MS = 11 * 60_000
+
+/**
  * B739: the lines still to type, one for each worker whose last report (state.mjs `clearOwed`: newer than its last clear, its
  * Workers mod able to clear, the step not dropped) stands while its turn has ended and background work it started runs.
  * Once for each report: not again while a word for the same chat, step and report time was sent, whatever became of it.
- * Never while the person pauses all chats. `outbox` is everything sent.
+ * Never while the person pauses all chats. `outbox` is everything sent. F98 (the review): the chat's own report of it must have
+ * stood for REPORTED_BACKGROUND_MS: after a load of the mod a chat that is not sure says "background" for a while when nothing
+ * runs, and the line would start a turn to stop work that is not there. It is never urgent: the clear goes with the next task.
  */
-export function reportedBackgroundDue(state, outbox) {
+export function reportedBackgroundDue(state, outbox, now) {
   if (isHolding(state.pause)) return []
   const words = []
   for (const lane of state.chats ?? []) {
@@ -855,6 +863,8 @@ export function reportedBackgroundDue(state, outbox) {
     // The lazy clear (Task 4, D7): a worker on its next step owes the clear of its last one while its background work is that
     // step's own: only a worker that holds no step is told to stop it.
     if ((lane.held ?? null) !== null) continue
+    // A lane with no report of its own (an older mod) is read from its conversation, as before.
+    if (lane.report != null && !(Number.isFinite(lane.report.since) && now - lane.report.since > REPORTED_BACKGROUND_MS)) continue
     const isTold = (outbox ?? []).some(sent => sent.command === 'report-background' && sent.to === lane.name && sent.about === owed.step && sent.reportedAt === owed.reportedAt)
     if (!isTold) words.push(reportedBackgroundWords(lane.name, owed.step, owed.reportedAt))
   }
