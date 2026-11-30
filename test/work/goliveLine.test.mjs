@@ -48,6 +48,8 @@ async function setUp(more = {}) {
   const worktrees = new Map()
   const lineGit = async ({ branch }) => ({ remoteHead: remote.get(branch) ?? null, worktrees: worktrees.get(branch) ?? [] })
   const store = await fresh({ lineFile: lineFileOf(data), goFile: goFileOf(data), lineGit, ...more })
+  // The person's own flow.json, with the line (chat 1's re-check: no file at all keeps the line off).
+  await writeFile(join(store.dir, 'flow.json'), JSON.stringify(DEFAULT_FLOW))
   // Chat 1's go kept on the board: the harness records one (`goFor`) so a lined item is not held; the go tests leave it out.
   store.goFile = goFileOf(data)
   store.recordGo = async (branch, head, more = {}) => writeGos(store.goFile, withGo(await readGos(store.goFile), { branch, head, by: 'chat 1', at: NOW, ...more }))
@@ -193,6 +195,12 @@ test('chat 1\'s core review (finding 4): the line stays off while flow.json is b
       const refused = await store.spare(lineBody(id, 'b-lamps', hex('a')))
       assert.deepEqual([refused.status, /keeps no go-live line/.test(refused.why)], [409, true], left.join(' → '))
     }
+    // No flow.json at all (a store on the default flow): off too, until the person's own file says so.
+    await rm(flowFile)
+    const none = await store.spare(lineBody(id, 'b-lamps', hex('a')))
+    assert.deepEqual([none.status, /keeps no go-live line/.test(none.why)], [409, true], 'no flow.json')
+    assert.equal(lineIsOn({ flow: DEFAULT_FLOW, problems: [], flowFile: false }), false)
+    assert.equal(lineIsOn({ flow: DEFAULT_FLOW, problems: [], flowFile: true }), true)
     // The whole line back: on.
     if (kept === null) await rm(flowFile)
     else await writeFile(flowFile, kept)

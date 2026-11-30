@@ -3140,6 +3140,8 @@ const NO_LINE = 'This board keeps no go-live line: land with tools/land.ps1 and 
 const LINE_MOVES = [['in progress', 'in line'], ['in line', 'review'], ['in line', 'refined']]
 /** Whether the store's own flow.json holds the whole go-live line: every one of its moves, and no recorded problem with the file. */
 export function lineIsOn(store) {
+  // No flow.json at all: the default flow (which has the line) stands in, but the person's own file must say so.
+  if (store?.flowFile === false) return false
   if ((store?.problems ?? []).some(one => one?.file === 'flow.json')) return false
   const moves = store?.flow?.step?.moves ?? []
   return LINE_MOVES.every(([from, to]) => moves.some(one => one?.from === from && one?.to === to))

@@ -26,6 +26,7 @@ export const ACTIVE_KEPT_MS = 90_000
 /** The blocker's words while the person is busy on the page. */
 export const PERSON_BUSY = 'the person is busy on the page'
 
+import { REPORTED } from './clearOwed.mjs'
 import { sinceMs, valueOf } from './work/item.mjs'
 
 const list = names => {
@@ -101,10 +102,11 @@ export function activePages({ keptMs = ACTIVE_KEPT_MS } = {}) {
 export function reportedNotLogged({ items = [], now, loggedAt = new Map() }) {
   const names = new Set()
   for (const item of items) {
-    if (valueOf(item, 'Kind') !== 'step' || valueOf(item, 'State') !== 'review') continue
+    // P3 (chat 1's re-check): a step in the go-live line was reported too (clearOwed.mjs REPORTED, the one rule): its clear is owed the same.
+    if (valueOf(item, 'Kind') !== 'step' || !['review', 'in line'].includes(valueOf(item, 'State'))) continue
     const owner = valueOf(item, 'Owner')
     if (owner === null) continue
-    const line = (item.sections?.get('History') ?? []).findLast(one => / → review\b|: reported again\b/.test(one))
+    const line = (item.sections?.get('History') ?? []).findLast(one => REPORTED.test(one))
     const stamp = /^- (\d{4}-\d\d-\d\d \d\d:\d\d)/.exec(line ?? '')
     const at = stamp === null ? Number.NaN : sinceMs(stamp[1])
     if (!Number.isFinite(at) || now - at >= REPORTED_BLOCKS_MS) continue
