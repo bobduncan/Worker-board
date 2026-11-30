@@ -9692,11 +9692,24 @@ only showed in the full gate's result after the slot's wait and the whole run.
 
 ## The Away switch, part 3: three test slots (2026-11-30, chat 4; quiet gates: chat 1)
 
-While Away is on, three heavy runs go at once (the person, 2026-11-29: "while im away you can run all the tests you want"). Off or Low:
-one, as before. A gate and a measurement are alone all the same. tools/one-at-a-time.mjs:
+While Away is on, three heavy runs go at once (the person, 2026-11-29: "while im away you can run all the tests you want"). Low: one.
+Full while the person is there: a number of its own, 1 when this lands, so nothing changes then (the person, 2026-11-30, agreed to more
+than one at once while they are there too: that week 465 runs of the chats waited 185 hours, overlapping, for 21 hours of work).
+A gate and a measurement are alone all the same, under the same rule. tools/one-at-a-time.mjs:
 
-- **One place.** `slotsOf` reads the mode file through `readMode`, so the fence's rules hold here too: no file, a board that is gone or a
-  beat over 2 minutes old is no Away. Away counts only in Full and until its `until`. While it is on, HEAVY_RUN_SLOTS does nothing.
+- **One place.** The numbers are the board's settings `testSlots` (Full, 1) and `testSlotsAway` (Away, 3), 1 to 3 each (src/config.mjs:
+  defaults, range, this PC's keys). The mode-writer board puts both in the mode file (`slots: { full, away }`) with every beat, and
+  `slotsOf` picks one: Low is one, Away counts only in Full and until its `until`. The queue tool has no number for either;
+  a wrong one counts as one. HEAVY_RUN_SLOTS (one unless set) counts only without a mode file to go by (none, a board that is gone,
+  a beat over 2 minutes old) or with one that gives no numbers (a board of before).
+- **Set, shown, set back.** The ⚙ panel of the PC's first board has both, each with − and +; another board shows neither and refuses a
+  change (409), since it would do nothing. A change goes into config.json and the mode file at once, so waiting runs have it at
+  their next look (5 s); by hand in config.json it needs a restart of the board. The CPU line says how many go at once now
+  ("one test run at a time", "up to 2 test runs at once"), read by the queue's own `slotsOf`. Back to one: "−" in the panel. Runs at
+  work finish; nothing new starts until none holds a slot. Low does the same at once (and slows what runs).
+- **The person's cores** stay free: each run is fenced to the work cores, as with one slot, whatever the number; a fence call that fails
+  leaves its run unfenced, as before. The runs share the work cores and each `npm test` takes half the PC's cores, so two fill them.
+  Chat 1 compares lag, failures and waiting with .claude/plans/golive-baseline-2026-11-30.md after raising Full to 2.
 - **It follows the switch.** A waiting run and the give-way look read the slots at every look, not once at their start. When Away
   ends, the runs at work finish and nothing new starts until no run holds a slot.
 - **"This run must be alone"** is one check, `besideOf` (how many runs may go beside the run of a lock or a ticket), for:
@@ -9751,8 +9764,9 @@ one, as before. A gate and a measurement are alone all the same. tools/one-at-a-
   when a gate waits, also with a slot free. The give-way and settle-room rules themselves are unchanged.
 - **Idle runs** start only when no run holds a slot and no ticket waits: their limit is one, whatever the slots.
 - **Copies from before F39** (no `order: 2`) rank behind every other ticket, so nothing drains for them; they merge main.
-- The run log's `slots` are those when the run took its slot. The lag recorder looks at every one of Away's slots.
+- The run log's `slots` are those when the run took its slot. The lag recorder looks at every slot the range allows (3).
 
-Tests: test/oneAtATimeAway.test.mjs (the mode file by the board's own `modeOf`; the old copy is the real one, git show 6e18ab56, as in
+Tests: test/testSlots.test.mjs (the settings, the writer, the CPU line, the panel); test/oneAtATimeAway.test.mjs (the mode file by the
+board's own `modeOf`; the old copy is the real one, git show 6e18ab56, as in
 the settle room's test). The tests of `slotsOf` in test/oneAtATime.test.mjs name a lock of their own: without one they read the live
 board's mode file and went red while Away was on, which would have refused every landing.

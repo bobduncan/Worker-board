@@ -127,6 +127,13 @@ export const DEFAULTS = {
    * sets another (the panel takes 1 to 10; a whole number of at least 1 in the file wins, whatever it is).
    */
   maxWorkers: 5,
+  /**
+   * Away, part 3 (the person, 2026-11-30): how many heavy test runs go at once on this PC in Full while the person is there
+   * (`testSlots`) and while Away is on (`testSlotsAway`). The only place of both numbers: the mode-writer board gives them to
+   * the test queue in its mode file, and the ⚙ panel changes them at once. Low is always one; a gate and a measurement run alone.
+   */
+  testSlots: 1,
+  testSlotsAway: 3,
   /** An estimate older than this is shown as old. */
   estimateOldMinutes: 15,
   /** How far the timeline looks back from now, and at least how far ahead: the person plans with what comes. */
@@ -487,6 +494,7 @@ export function parseConfig(text, env) {
   if (Number.isFinite(raw.offAfterMinutes) && raw.offAfterMinutes >= 1) config.offAfterMinutes = raw.offAfterMinutes
   // Redesign Part 2: the hand-out's settings; one that is not right is left at its default (maxWorkers: 5).
   if (Number.isInteger(raw.maxWorkers) && raw.maxWorkers >= 1) config.maxWorkers = raw.maxWorkers
+  for (const key of TEST_SLOT_KEYS) if (isTestSlots(raw[key])) config[key] = raw[key]
   if (Number.isFinite(raw.followUpMinutes) && raw.followUpMinutes >= 0) config.followUpMinutes = raw.followUpMinutes
   // T8.5: any other value keeps the default. Step 6: an old config.json's takeWithinMinutes and heldGiveMinutes are ignored.
   if (raw.handover === 'sequence' || raw.handover === 'timers') config.handover = raw.handover
@@ -592,6 +600,7 @@ export function configProblem(fileText) {
   if (has('runGame') && !(Array.isArray(raw.runGame) && raw.runGame.every(word => typeof word === 'string' && word !== ''))) return wrong('runGame', 'a list of words, the program first')
   if (has('advisorParts') && !(isAdvisorParts(raw.advisorParts) && raw.advisorParts.length > 0)) return wrong('advisorParts', `a list of one or more of the Focus tab's parts: ${ADVISOR_PARTS.join(', ')}`)
   if (has('cpuLimit') && cpuLevelOf(raw.cpuLimit) === null) return wrong('cpuLimit', '"full" or "low"')
+  for (const key of TEST_SLOT_KEYS) if (has(key) && !isTestSlots(raw[key])) return wrong(key, `a whole number from ${TEST_SLOTS_RANGE[0]} to ${TEST_SLOTS_RANGE[1]}`)
   if (has('keepAwakeDir') && typeof raw.keepAwakeDir !== 'string') return wrong('keepAwakeDir', 'a folder path, or "" for ~/.claude/keep-awake')
   if (has('appAccount') && !(typeof raw.appAccount === 'string' && (raw.appAccount.trim() === '' || ACCOUNT.test(raw.appAccount.trim())))) return wrong('appAccount', 'the id of a Claude account folder (8-4-4-4-12 letters and digits), or ""')
   if (has('browsersRule') && typeof raw.browsersRule !== 'boolean') return wrong('browsersRule', 'true or false')
@@ -729,7 +738,12 @@ export class BrokenConfig extends Error {}
  * T5.2 P4: the keys that belong to this PC, kept in config.json once the project has a board-settings.json (paths on this PC, its ports, its
  * Codex, its pictures home); every other key is the project's, in settings.json.
  */
-export const PC_KEYS = Object.freeze(['project', 'gameRepo', 'appSessions', 'transcripts', 'usageHistory', 'port', 'gamePort', 'codex', 'soundLibrary', 'chatHome', 'data', 'pc', 'label', 'sync', 'picturesHome', 'appAccount', 'browsersRule', 'heavyModeWriter'])
+export const PC_KEYS = Object.freeze(['project', 'gameRepo', 'appSessions', 'transcripts', 'usageHistory', 'port', 'gamePort', 'codex', 'soundLibrary', 'chatHome', 'data', 'pc', 'label', 'sync', 'picturesHome', 'appAccount', 'browsersRule', 'heavyModeWriter', 'testSlots', 'testSlotsAway'])
+
+/** Away, part 3: the two settings of the test slots, and the numbers each takes (config.json and the ⚙ panel). */
+export const TEST_SLOT_KEYS = Object.freeze(['testSlots', 'testSlotsAway'])
+export const TEST_SLOTS_RANGE = Object.freeze([1, 3])
+export const isTestSlots = value => Number.isInteger(value) && value >= TEST_SLOTS_RANGE[0] && value <= TEST_SLOTS_RANGE[1]
 
 /** The project's settings file's name in its data folder: beside the carry tool's `settings/` folder there, never the same name. */
 export const SETTINGS_FILE = 'board-settings.json'

@@ -10,7 +10,7 @@ import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { modeOf } from '../src/cpuTopology.mjs'
-import { AWAY_SLOTS, HAND_OFF_LABEL, LANES_MARK, MODE_STALE_MS, ORDER_MARK, RUNS_BESIDE_GATE, besideOf, gateWaits, isIdleRun, limitFor, orderEntry, readMode, runOneAtATime, sameFolder, settleRoomOf, slotPath, slotsOf } from '../tools/one-at-a-time.mjs'
+import { HAND_OFF_LABEL, LANES_MARK, MODE_STALE_MS, ORDER_MARK, RUNS_BESIDE_GATE, besideOf, gateWaits, isIdleRun, limitFor, orderEntry, readMode, runOneAtATime, sameFolder, settleRoomOf, slotPath, slotsOf } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-away-test-'))
@@ -46,9 +46,10 @@ const newFolder = () => {
 
 const AWAY = { since: 1, who: 'the board page', until: null, weekStopAt: null }
 /** Writes the mode file of `lock` as the board writes it (its own modeOf; its owner this process, its beat now). */
-function setMode(lock, { level = 'full', away = null, beat = Date.now() } = {}) {
+const SLOTS = { full: 1, away: 3 }
+function setMode(lock, { level = 'full', away = null, beat = Date.now(), slots = SLOTS } = {}) {
   const masks = { person: 0x00000Fn, work: 0xFFFFF0n, low: 0xC00000n, threads: { work: 20, low: 2 } }
-  writeFileSync(`${lock}.mode.json`, JSON.stringify(modeOf({ level, masks, since: 1, who: 'the board page', away, owner: { pid: process.pid, port: 4310, project: 'D:\\boards\\x' }, beat })))
+  writeFileSync(`${lock}.mode.json`, JSON.stringify(modeOf({ level, masks, since: 1, who: 'the board page', away, slots, owner: { pid: process.pid, port: 4310, project: 'D:\\boards\\x' }, beat })))
 }
 
 function envFor(lock, extra = {}) {
@@ -115,14 +116,26 @@ function putTicket(lock, ago, more = {}) {
   return file
 }
 
-test('Away: slotsOf gives three from the file the board writes, whatever HEAVY_RUN_SLOTS says; else the env or one', () => {
+test('slotsOf gives the number of the file the board writes for Away or Full, whatever HEAVY_RUN_SLOTS says; Low is one; else the env or one', () => {
   const lock = newLock()
   const slots = (extra = {}, seams = {}) => slotsOf({ HEAVY_RUN_LOCK: lock, ...extra }, seams)
-  assert.equal(AWAY_SLOTS, 3)
   assert.equal(slots(), 1, 'no mode file')
   setMode(lock)
   assert.equal(slots(), 1, 'Full without Away')
-  assert.equal(slots({ HEAVY_RUN_SLOTS: '2' }), 2, 'the env as before')
+  assert.equal(slots({ HEAVY_RUN_SLOTS: '2' }), 1, 'no env raises it')
+  setMode(lock, { slots: { full: 2, away: 3 } })
+  assert.equal(slots(), 2, 'the number of Full')
+  assert.equal(slots({ HEAVY_RUN_SLOTS: '1' }), 2)
+  setMode(lock, { level: 'low', slots: { full: 2, away: 3 } })
+  assert.equal(slots({ HEAVY_RUN_SLOTS: '2' }), 1, 'Low is one, whatever is set')
+  for (const wrong of [0, -1, 1.5, '2', null]) {
+    setMode(lock, { slots: { full: wrong, away: wrong } })
+    assert.equal(slots({ HEAVY_RUN_SLOTS: '2' }), 1, `a number that is not right is one: ${JSON.stringify(wrong)}`)
+  }
+  setMode(lock, { slots: null })
+  assert.equal(slots({ HEAVY_RUN_SLOTS: '2' }), 2, 'a board of before gives no numbers: the env as before')
+  setMode(lock, { slots: null, away: AWAY })
+  assert.equal(slots(), 1, 'and the tool has no number of its own for Away')
   setMode(lock, { away: AWAY })
   assert.equal(slots(), 3, 'Away')
   assert.equal(slots({ HEAVY_RUN_SLOTS: '1' }), 3, 'no env lowers it')
@@ -144,8 +157,8 @@ test('Away: slotsOf gives three from the file the board writes, whatever HEAVY_R
 test('Away: readMode says away only while it is on, beside the level and cores of before', () => {
   const lock = newLock()
   setMode(lock, { away: AWAY })
-  assert.deepEqual(readMode({ HEAVY_RUN_LOCK: lock }), { level: 'full', mask: 0xFFFFF0n, cores: 20, away: true })
-  setMode(lock)
+  assert.deepEqual(readMode({ HEAVY_RUN_LOCK: lock }), { level: 'full', mask: 0xFFFFF0n, cores: 20, away: true, slots: SLOTS })
+  setMode(lock, { slots: null })
   assert.deepEqual(readMode({ HEAVY_RUN_LOCK: lock }), { level: 'full', mask: 0xFFFFF0n, cores: 20 })
 })
 
@@ -468,7 +481,32 @@ test('two runs of one folder never go at once; another folder\'s run does', { ti
   assert.deepEqual(await Promise.all([one.done, same.done]), [0, 0])
 })
 
-/** A run in this process whose `beforeTake` makes `lockOf` in slot 2 once, between its look and its own lock. */
+test('Full with two slots while the person is there: two runs go at once and a third waits; a gate runs alone; set back to one, nothing starts until no run holds a slot', { timeout: 60000 }, async () => {
+  const lock = newLock()
+  setMode(lock, { slots: { full: 2, away: 3 } })
+  const [a, b, gateFlag] = [newFlag(), newFlag(), newFlag()]
+  const first = start(lock, 'first', untilFlag(a))
+  await until(() => runs(first), 'the first run')
+  const second = start(lock, 'second', untilFlag(b))
+  await until(() => runs(second), 'the second beside it')
+  const third = start(lock, 'third', node(''))
+  await staysWaiting(third, 'two slots are held')
+  setMode(lock)
+  raise(a)
+  await first.done
+  await staysWaiting(third, 'set back to one: the second still runs')
+  raise(b)
+  assert.deepEqual(await Promise.all([second.done, third.done]), [0, 0])
+  setMode(lock, { slots: { full: 2, away: 3 } })
+  const gate = start(lock, 'test', untilFlag(gateFlag), FIRST)
+  await until(() => runs(gate), 'the gate')
+  const beside = start(lock, 'beside', node(''))
+  await staysWaiting(beside, 'nothing beside a gate, also in Full')
+  raise(gateFlag)
+  assert.deepEqual(await Promise.all([gate.done, beside.done]), [0, 0])
+})
+
+/** A run in this process whose `atTake` makes `lockOf` in slot 2 once, between its look and its own lock. */
 async function raced(label, env, other) {
   const lock = newLock()
   setMode(lock, { away: AWAY })

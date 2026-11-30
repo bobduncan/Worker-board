@@ -55,8 +55,9 @@
 //   its lock has stayed the same for two beats of the waiter's own clock. A holder is stopped after 120 minutes (HEAVY_RUN_MAX_MS:
 //   its command ends with code 124), and its lock is stale past that with a margin. Waiters beat their ticket at every look; a ticket
 //   with an old beat, or an old copy's ticket older than 3 hours, is dropped.
-// - Away, part 3 (2026-11-30): while the board's mode file (`<lock>.mode.json`) says Away in Full, three runs go at once, whatever
-//   HEAVY_RUN_SLOTS says. Every look reads it again: after Away off or Low the runs at work go on and nothing new starts until none
+// - Away, part 3 (2026-11-30): while the board's mode file (`<lock>.mode.json`) gives the slots, that many runs go at once: its `slots`
+//   has one number for Full and one for Away (the board's settings `testSlots` and `testSlotsAway`); HEAVY_RUN_SLOTS does nothing
+//   then, and Low is one. Every look reads it again: after Away off or Low the runs at work go on and nothing new starts until none
 //   holds a slot. One check (besideOf, limitFor) says which runs must be alone: a gate and what belongs to it (RUNS_BESIDE_GATE), a
 //   measurement, and an old copy's run (a ticket or lock without `lanes: 1`). Such a run starts only when nothing runs, nothing starts
 //   beside it, and while it waits in the queue only the runs the order puts before it start. Two runs of one folder never go at once,
@@ -136,8 +137,6 @@ export function lockPath(env = process.env) {
 
 /** How many heavy runs may go at once (HEAVY_RUN_SLOTS, default 1). */
 export const DEFAULT_SLOTS = 1
-/** The Away switch, part 3 (2026-11-30): how many go at once while the board's mode file says Away. */
-export const AWAY_SLOTS = 3
 /** The mark of a ticket and a lock of a copy that knows the rules below; one without it is an old copy's. */
 export const LANES_MARK = 1
 /**
@@ -159,9 +158,18 @@ export function besideOf(info) {
   if (info.first === true) return RUNS_BESIDE_GATE
   return MEASURE_LABEL.test(String(info.label ?? '')) ? 0 : Infinity
 }
-/** The slots now: AWAY_SLOTS while the mode file says Away (no env changes that), else HEAVY_RUN_SLOTS. Read again at every look. */
+/**
+ * The slots now, read again at every look. Low: one. Else the number the board's mode file gives for Full or for Away (its settings
+ * `testSlots` and `testSlotsAway` are the only place of both; this tool has no number of its own, and no env changes them); one when
+ * that number is not right. Without a mode file to go by, or with one that gives no numbers (a board of before): HEAVY_RUN_SLOTS.
+ */
 export function slotsOf(env = process.env, seams = {}) {
-  if (readMode(env, seams).away === true) return AWAY_SLOTS
+  const mode = readMode(env, seams)
+  if (mode.level === 'low') return DEFAULT_SLOTS
+  if (mode.slots) {
+    const set = mode.away === true ? mode.slots.away : mode.slots.full
+    return Number.isInteger(set) && set >= 1 ? set : DEFAULT_SLOTS
+  }
   const number = Math.floor(Number(env.HEAVY_RUN_SLOTS))
   return Number.isFinite(number) && number >= 1 ? number : DEFAULT_SLOTS
 }
@@ -891,7 +899,7 @@ export const FENCE_PRIORITY = { full: 'BelowNormal', low: 'Idle' }
 /** How old the mode file's beat may be (the board beats on every CPU pass, every few seconds). */
 export const MODE_STALE_MS = 2 * 60 * 1000
 
-/** The mode file beside the lock: `{ level, mask, cores }` for the level (and `away: true` while Away is on), or `{ why }` when there is none to go by. */
+/** The mode file beside the lock: `{ level, mask, cores }` for the level (and `away: true` while Away is on, `slots` when it gives them), or `{ why }` when there is none to go by. */
 export function readMode(env = process.env, { alive = pidRuns, now = Date.now } = {}) {
   let mode
   try {
@@ -912,7 +920,7 @@ export function readMode(env = process.env, { alive = pidRuns, now = Date.now } 
   }
   // The Away switch: on only in Full, as the board writes it (an object), until its `until` if it has one.
   const away = level === 'full' && typeof mode.away === 'object' && mode.away !== null && !(Number.isFinite(mode.away.until) && mode.away.until <= now())
-  return { level, mask: BigInt(hex), cores, ...(away ? { away: true } : {}) }
+  return { level, mask: BigInt(hex), cores, ...(away ? { away: true } : {}), ...(typeof mode.slots === 'object' && mode.slots !== null ? { slots: mode.slots } : {}) }
 }
 
 /** The PowerShell that sets a process's cores and answers the cores it then has (a decimal number). */

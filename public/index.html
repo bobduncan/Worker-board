@@ -91,6 +91,19 @@
           <button class="cpu-level cpu-step" type="button" data-setting="maxWorkers" data-step="1" title="One worker more at most" aria-label="One worker more">+</button>
           <span class="cpu-count">The board starts a new worker when tasks wait and none is free, up to this. Workers already running stay.</span>
         </div>
+        <div class="cpu board-setting" id="test-slots" role="group" aria-label="Test runs at once" hidden>
+          <span class="cpu-label">Test runs at once</span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlots" data-step="-1" title="One test run fewer at once" aria-label="One test run fewer at once">−</button>
+          <span class="cpu-number" id="test-slots-value" role="status"></span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlots" data-step="1" title="One test run more at once" aria-label="One test run more at once">+</button>
+          <span class="cpu-count">In Full while you are here. Go-live checks and measurements still run alone, Low is always 1. Runs already going finish first.</span>
+        </div>
+        <div class="cpu board-setting" id="test-slots-away" role="group" aria-label="Test runs at once while Away" hidden>
+          <span class="cpu-label">Test runs at once while Away</span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlotsAway" data-step="-1" title="One test run fewer at once while Away" aria-label="One test run fewer at once while Away">−</button>
+          <span class="cpu-number" id="test-slots-away-value" role="status"></span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlotsAway" data-step="1" title="One test run more at once while Away" aria-label="One test run more at once while Away">+</button>
+        </div>
         <section class="code-jobs" id="code-jobs" aria-labelledby="code-jobs-title" hidden>
           <span class="cpu-label" id="code-jobs-title">What the board does by itself on this PC</span>
           <ul class="code-job-list" id="code-job-list"></ul>
