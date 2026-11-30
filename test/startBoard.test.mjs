@@ -349,8 +349,11 @@ async function runWatchingLog(args, env, words) {
   if (seen === null && holds()) seen = ended
   return { said, seen, ended }
 }
-/** At once: the script ends within this of its board's own line. A wait-out ends at the keeper's start + 20 s, the line at its boot + the 8 s port retry. */
-const AT_ONCE_MS = 6_000
+/**
+ * At once: the script ends within this of its board's own line (its next look, a 1.5 s probe, its end, beside 11 other files: chat 1's
+ * recheck). A wait-out ends at the keeper's start + 20 s, the line at its boot (round 5) or its boot + the 8 s port retry (round 4).
+ */
+const AT_ONCE_MS = 10_000
 
 test('F10, round 5: an early end that is no port race (the child dies before it is up) fails at once with the log\'s words, not after the 20 s wait', windows, async t => {
   const port = String(await freePort())
