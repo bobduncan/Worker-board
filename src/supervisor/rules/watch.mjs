@@ -832,10 +832,10 @@ const OVERLAP_WAITS = [...MOVING, 'waiting on you']
 
 /**
  * B1021 (X148: B1018 blocked by B1014, which waited for its own ready fix B1020 while the limit held every hand-out): whether a
- * step that blocks a held fix moves: it is with a worker (queued, taken, in progress), or in review behind a chain of open fixes
- * at work (`chainWaitOf` atWork) or ending in a refined fix the ready list does not hold, or whose last fix is held only by a block
- * of steps that move or wait for the person themselves. A step in review for its check, a chain ending in a fix not refined yet
- * or held for another reason, or any other state stands still. `visited` keeps a loop of blocks from running on.
+ * step that blocks a held fix moves: it is with a worker (queued, taken, in progress, in line), or in review behind a chain of open
+ * fixes at work (`chainWaitOf` atWork) or ending in a refined fix that moves (`refinedMoves`). B1615 (X274: B1583 behind its fix B1614,
+ * blocked on purpose by B1607, a ready step waiting only for a free worker): a refined blocker moves the same way. A step in review for
+ * its check, a chain ending in a fix not refined yet, or any other state stands still. `visited` keeps a loop of blocks from running on.
  */
 function stepMoves(view, id, visited) {
   const step = view.items.get(id)
@@ -853,10 +853,11 @@ function stepMoves(view, id, visited) {
 
 /**
  * B1615 (X274) and chat 1's re-check of the combo (2026-11-30), the ONE rule for a refined step: a step the board put down (F74), a fix
- * nobody holds, a chain's last fix: it moves when the ready list lists it (it waits only for a free worker); one the ready list holds
- * moves only when its own hold moves (a block by steps that move or wait for the person, a wait on the person: `personHold`); one held
- * for anything else (its refine open, an ask, a standard, words, outside the focus) stands still, and so does one the lists know nothing
- * of (B1021's chain end read "refined" as moving before; the hand-out's own answer decides now).
+ * nobody holds, a chain's last fix: it moves when the ready list lists it (it waits only for a free worker: ready-while-free and
+ * handover-unanswered watch that wait); one the ready list holds moves only when its own hold moves: the person's open ask or rethink
+ * hold (B660, `personHold`: the person has it on their list already), or a block by steps that move or wait for the person
+ * (`holdMoves`). Held for anything else (a hold in words, a standard, an answer not folded in yet, its refine open, outside the focus),
+ * or on neither list, it stands still (B1021's chain end read "refined" as moving before; the hand-out's own answer decides now).
  */
 function refinedMoves(view, id, visited) {
   if (stateOf(view.items.get(id)) !== 'refined') return false
@@ -905,7 +906,7 @@ export function holdMoves(view, held, visited = new Set(), of = null) {
  * from the end of the person's last pause. No ready list in the view: nothing.
  * B1021 (X148: B923 → B953 → B972 → B991 → B1018, held "blocked by B1014 (review)", B1014 behind its own ready fix B1020, while the
  * 5-hour limit held every hand-out): a block by steps that all move (`holdMoves`: with a worker, or behind a chain at work or
- * ending in a refined fix not held) is a wait, no case; nothing is said while a limit is full (the rule does not run, so the
+ * ending in a refined fix that moves; B1615, X274: a refined blocker the ready list lists, or holds for the person's open ask or a why that moves) is a wait, no case; nothing is said while a limit is full (the rule does not run, so the
  * watch forgets the key and the hold counts again from the first run after it, and from the limit's reset at the earliest,
  * `limitEndOf`). A chain that stands still after the reset fires as before.
  * B1295 (X209): nor is a hold in words ("waits for: <words>", not the rethink) on a fix of the focus goal or a goal under it, for its
@@ -1968,7 +1969,7 @@ export const WATCH_RULES = [
   { id: 'odd-effort', kind: 'watch', says: 'a chat whose effort is not a level', check: oddEffort },
   { id: 'review-stuck', kind: 'watch', says: 'a step in review with no result check for too long', check: reviewStuck, skips: SKIPS_ON_PAUSE },
   { id: 'dropped-fix', kind: 'watch', says: 'a step in review whose fix was dropped, with no new fix, no new check and no block for over 30 min', check: fixDropped, skips: SKIPS_ON_PAUSE },
-  { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move)', check: reviewHeld, skips: SKIPS_HELD },
+  { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move or are ready for a worker)', check: reviewHeld, skips: SKIPS_HELD },
   { id: 'chain-long', kind: 'watch', says: 'a chain of three tries or more whose newest fix names no "Tried before:" (a patch of the same way again)', check: chainLong },
   { id: 'open-fix', kind: 'watch', says: 'a step in review behind a fix the partner has not refined for over 60 min, its last refine word unanswered for 30 (not while the person\'s pick on a rebuild of its goal is open; then 60 min from the pick)', check: openFix, skips: SKIPS_ON_PAUSE },
   { id: 'stale-checkpoint', kind: 'watch', says: 'a step in progress whose worker works on it for hours with no checkpoint', check: staleCheckpoint, skips: SKIPS_ON_PAUSE_OR_LIMIT },
