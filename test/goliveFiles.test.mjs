@@ -167,7 +167,7 @@ test('no code of this copy starts the old full run or names its state files, and
   const below = dir => readdirSync(join(ROOT, dir), { recursive: true }).map(name => `${dir}/${String(name).replace(/\\/g, '/')}`)
   const code = [...['src', 'tools', 'public', 'mods'].flatMap(below), 'server.mjs', 'start-board.mjs', 'package.json']
     .filter(name => !name.includes('/node_modules/') && /\.(?:[cm]?js|tsx?|ps1|json)$/.test(name))
-  for (const name of ['server.mjs', 'src/redStep.mjs', 'tools/land.ps1', 'tools/one-at-a-time.mjs']) assert.ok(code.includes(name), name)
+  for (const name of ['server.mjs', 'src/redStep.mjs', 'src/work/goliveLine.mjs', 'tools/land.ps1', 'tools/one-at-a-time.mjs']) assert.ok(code.includes(name), name)
   assert.deepEqual(code.filter(name => old.test(name)), [], 'its modules are gone')
   // Labels of other runs in tests and comments are no start; what is left is code.
   const named = code.filter(name => old.test(codeOf(readFileSync(join(ROOT, name), 'utf8').replace(/\r\n/g, '\n').replace(/^\s*#.*$/gm, ''))))
