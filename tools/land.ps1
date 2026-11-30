@@ -784,7 +784,7 @@ function Stop-GateTree([System.Diagnostics.Process]$Root) {
 # P4 follow-up (B1579, 2026-11-28): $CameAt (ms since 1970) is the place in the queue a run keeps: a rerun alone gives the moment its
 # gate was launched (HEAVY_RUN_CAME_AT), so whatever waited behind the gate waits behind its reruns too, in every copy of the queue
 # code (the place is in the ticket's name). B1579's rerun came 30 minutes after the gate and ranked behind five runs that came
-# 14:04-14:26: the big suite took the slot for its whole run while the landing held its lock.
+# 14:04-14:26: a full run (since removed) took the slot for its whole run while the landing held its lock.
 # F89 (2026-11-28, chat 1): the repo-wide guard tests first (test/guard-files.json, the one list: tools/test.mjs --guards runs it,
 # roles/worker.md names the command), in the gate's worktree, before the gate queues for the test slot. Four go-lives of that day
 # (the retro tab, B1579, B1586, F74) each lost about an hour of the line on what this set finds in about 10 s. A guard file that

@@ -25,7 +25,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { appendFile, copyFile, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { constants as osConstants, cpus as osCpus, homedir, setPriority, tmpdir } from 'node:os'
+import { constants as osConstants, cpus as osCpus, homedir, setPriority } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -53,8 +53,6 @@ import { fixHomeFile, homeFilesNow } from './src/homeFiles.mjs'
 import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, localFile, picturesOf, resolveStored, retroFolderOf, retroSkillOf, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
 import { REFERENCE_BYTES, ideasFolder, referencesFolder, checkDesign, designActivity, designState, picturesActivity, inTurn, parseDesignSettings, promptFor } from './src/design.mjs'
 import { bugsState, fileBug, waitingFolder } from './src/bugs.mjs'
-import { stateFiles as bigSuiteFiles } from './src/bigSuite.mjs'
-import { BIG_SUITE_LOOK_MS, BIG_SUITE_STALE_MS, bigSuitePass } from './src/bigSuitePass.mjs'
 import { ideasFile, ideasOver, placeReferences } from './src/ideas.mjs'
 import { boardView, exitAt, keptStart, lastStopOf, stopWhy, writeStop } from './src/boardSelf.mjs'
 import { START_ANEW, keep, startEnv } from './src/keeper.mjs'
@@ -2562,61 +2560,6 @@ async function main(args) {
     await assetsQueue.pass()
   })
   if (assetsQueue !== null) setInterval(lookAtAssets, ASSETS_MS)
-  // S9 (the PC plan, the person's choice of 2026-11-25): the big suite runs every test file of main when the PC is idle, at least every
-  // 4 hours and once each night (src/bigSuite.mjs, tools/big-suite.mjs), while each go-live's gate is the light check. Only the PC's
-  // first board starts it (config `bigSuite` says otherwise), where the loops run; it files the fix step of a red run once.
-  // Core review: never a board in the temporary folder (the tests' copied boards, which may be first in a list of their own).
-  const runsBigSuite = !isDemo && !isShowOnly && historyFrom === undefined
-    && !resolve(HERE).toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())
-    && (config.bigSuite ?? (firstBoard !== null && resolve(firstBoard).toLowerCase() === resolve(HERE).toLowerCase()))
-  if (runsBigSuite) {
-    // Core review: git gets a minute at most, so a pass never hangs on it.
-    const gitOf = args => new Promise(done => {
-      const child = spawn('git', args, { cwd: HERE, windowsHide: true })
-      let out = ''
-      const timer = setTimeout(() => {
-        child.kill()
-        done({ code: 1, out })
-      }, 60_000)
-      timer.unref()
-      child.stdout.on('data', chunk => { out += chunk })
-      child.on('error', () => {
-        clearTimeout(timer)
-        done({ code: 1, out })
-      })
-      child.on('close', code => {
-        clearTimeout(timer)
-        done({ code, out })
-      })
-    })
-    // One pass at a time (core review: a slow store or git must never let two passes file the same step).
-    const lookAtBigSuite = () => loops.single('big-suite', async () => {
-      if (!(await ownsLoops())) return
-      const heavy = await import('./tools/one-at-a-time.mjs')
-      const lock = heavy.lockPath()
-      await bigSuitePass({
-        lock, tool: heavy, landings: join(HERE, 'data', 'landings.jsonl'), filed: join(HERE, 'data', 'big-suite-filed.json'),
-        say: line => console.error(line),
-        mainHead: async () => {
-          const head = await gitOf(['rev-parse', 'refs/heads/main'])
-          return head.code === 0 ? head.out.trim() : null
-        },
-        commitsBetween: async (from, to) => {
-          const list = await gitOf(from === null ? ['rev-list', '--max-count=500', to] : ['rev-list', `${from}..${to}`])
-          return new Set(list.code === 0 ? list.out.split('\n').map(one => one.trim()).filter(Boolean) : [])
-        },
-        start: () => {
-          const log = openSync(bigSuiteFiles(lock).log, 'a')
-          const child = spawn(process.execPath, [join(HERE, 'tools', 'big-suite.mjs'), '--run', HERE], { detached: true, stdio: ['ignore', log, log], windowsHide: true, cwd: HERE })
-          child.on('error', error => console.error(`big suite: the runner could not start: ${error.message}`))
-          child.unref()
-          closeSync(log)
-        },
-        make: call => workAction(call, 'person'), read: () => readStore(workDir),
-      })
-    }, { staleMs: BIG_SUITE_STALE_MS })
-    setInterval(lookAtBigSuite, BIG_SUITE_LOOK_MS)
-  }
   // T5.2 P2: a stored path's place, through the table (today: `join(project, path)`; P3 moves the pictures and the store with it).
   const inProject = (project, path) => resolveStored({ ...config, project }, path, { boardDir: HERE })
   /** The picture readers' and writers' home: `root` the boundary, `abs` the table's answer for a stored path (src/pictures.mjs). */
