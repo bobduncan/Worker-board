@@ -136,13 +136,17 @@ test('Away from Low runs the Full restore: what Low limited is set back to Norma
   }
 })
 
-test('Away on a PC with no core map: the listing runs once per 30 s and nothing is ever set', async () => {
+test('Away on a PC with no core map: the listing runs once per 30 s and nothing is ever set, not for a chat and what it started either', async () => {
   const dir = await temp()
   try {
     const clock = { now: NOW }
     let lists = 0
     let sets = 0
-    const processes = { list: async () => { lists += 1; return [] }, set: async changes => { sets += 1; return changes.map(one => one.pid) } }
+    const list = [
+      { pid: 200, parent: 1, name: 'claude.exe', commandLine: `${CLI} --resume=${A} --allowedTools=x`, priority: 8, created: 20 },
+      { pid: 201, parent: 200, name: 'node.exe', commandLine: 'node run.js', priority: 8, created: 21 },
+    ]
+    const processes = { list: async () => { lists += 1; return list }, set: async changes => { sets += 1; return changes.map(one => one.pid) } }
     const limiter = make(dir, { clock, processes })
     await limiter.away({ on: true }, 'x')
     assert.equal(lists, 1)
@@ -173,15 +177,14 @@ test('the server: keepers only on the mode-writer board, synced on every listing
   assert.match(server, /cpu\.away\(\{ on: body\.away, until: body\.until, weekStopAt: body\.weekStopAt \}, body\?\.who \?\? null\) : cpu\.set\(body\?\.level, body\?\.who \?\? null\)/)
 })
 
-test('the page: Away hidden where it cannot run, the until box cleared when its time has passed, and a rule for it in the CSS', async () => {
+test('the page: Away hidden where it cannot run, and a rule for the until box in the CSS', async () => {
   const [script, css] = await Promise.all([readFile(join(HERE, '..', 'public', 'board.js'), 'utf8'), readFile(join(HERE, '..', 'public', 'board.css'), 'utf8')])
   const page = {}
-  vm.runInNewContext(`${script.slice(script.indexOf('// cpu:start'), script.indexOf('// cpu:end'))}\nthis.cpuView = cpuView; this.awayUntilValue = awayUntilValue`, page)
+  vm.runInNewContext(`${script.slice(script.indexOf('// cpu:start'), script.indexOf('// cpu:end'))}\nthis.cpuView = cpuView`, page)
   const cpu = { available: true, level: 'full', count: 0, fault: null, cores: 24, lowCores: 2, away: null }
   assert.equal(page.cpuView(cpu).awayAvailable, false)
   assert.equal(page.cpuView({ ...cpu, awayAvailable: true }).awayAvailable, true)
   assert.match(script, /button\.dataset\.cpu === 'away' && shown\.awayAvailable !== true/)
-  const now = new Date(2026, 10, 29, 12, 0).getTime()
   const rule = css.match(/\.cpu-until \{[^}]*\}/)[0]
   for (const part of ['border: 1px solid var(--line)', 'border-radius: 7px', 'font: inherit', 'margin-left: 8px']) assert.ok(rule.includes(part), part)
   assert.doesNotMatch(rule, /amber|orange|red|#f/i)

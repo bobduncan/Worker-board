@@ -1,5 +1,5 @@
-// Away switch, review round 2 (the verifier): listings while the keepers have work, stale listings, a guard known by pid AND start time,
-// a start that timed out, the note on the page, the stop file taken back, and no Away on a board that cannot end it.
+// Away switch, review round 2 (the verifier) and later: listings while the keepers have work and the time each is taken, the keepers' note
+// and information on the page, no Away on a board that cannot end it, and the until box.
 
 import assert from 'node:assert/strict'
 import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -14,29 +14,9 @@ import { cpuLimiter, fileTimeOf } from '../src/cpu.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const T0 = 6_000_000
-const STOP = 'K:\\keep\\stay-awake.stop'
-const AWAY = { since: 1, who: 'x', until: null, weekStopAt: null }
 const GUARD_LINE = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "K:\\keep\\stay-awake-guard.ps1" -Until "2026-11-29 18:00" -Name away'
 /** A guard in a listing, born at `bornMs` (a clock time); `line` may be another command line. */
 const guard = (pid, bornMs, line = GUARD_LINE) => ({ pid, name: 'powershell.exe', commandLine: line, created: fileTimeOf(bornMs), createdText: String(fileTimeOf(bornMs)) })
-const keyOf = bornMs => String(fileTimeOf(bornMs))
-
-/** Keepers on a fake PC; `startTakes` ms pass during a start. */
-function fake({ answer = '0 4321', startTakes = 0, saved = null, clock = { now: T0 } } = {}) {
-  const starts = []
-  const stops = []
-  const removed = []
-  const store = { value: saved }
-  const made = keepers({
-    dir: 'K:\\keep', now: () => clock.now, exists: () => true,
-    run: async script => { starts.push(script); clock.now += startTakes; return typeof answer === 'function' ? answer() : answer },
-    writeStop: async path => { stops.push(path) },
-    removeStop: async path => { removed.push(path) },
-    owned: { read: async () => store.value, write: async one => { store.value = one }, clear: async () => { store.value = null } },
-  })
-  return { made, starts, stops, removed, store, clock }
-}
-
 test('N1: Away off on a PC with no core map keeps listing every 30 s while the guard lives, writes the stop file again, and stops listing once it is gone', async () => {
   const clock = { now: T0 }
   const stops = []

@@ -10,7 +10,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
-import { cpuLimiter, parseAway, readAway, saveLevel } from '../src/cpu.mjs'
+import { cpuLimiter, parseAway, readKept, saveLevel } from '../src/cpu.mjs'
 import { masksOf, modeOf, modeWriter, parseTopology } from '../src/cpuTopology.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -66,7 +66,7 @@ test('Away on while Low sets Full and is kept; Full keeps it; Low ends it; the s
     const again = limiter(dir, { clock })
     await again.made.ready()
     assert.deepEqual(again.made.view().away, saved.away)
-    assert.deepEqual(await readAway(join(dir, 'cpu.json')), saved.away)
+    assert.deepEqual((await readKept(join(dir, 'cpu.json'))).away, saved.away)
     // Full keeps Away.
     await made.set('full', 'a chat')
     assert.deepEqual(made.view().away, saved.away)
@@ -140,12 +140,12 @@ test('an old cpu.json without away reads as off', async () => {
   const dir = await temp()
   try {
     await writeFile(join(dir, 'cpu.json'), `${JSON.stringify({ level: 'low', at: 5, who: 'a chat' })}\n`)
-    assert.equal(await readAway(join(dir, 'cpu.json')), null)
+    assert.equal((await readKept(join(dir, 'cpu.json'))).away, null)
     const { made } = limiter(dir)
     await made.ready()
     assert.deepEqual([made.view().level, made.view().away], ['low', null])
     await writeFile(join(dir, 'cpu.json'), '{ broken')
-    assert.equal(await readAway(join(dir, 'cpu.json')), null)
+    assert.equal((await readKept(join(dir, 'cpu.json'))).away, null)
     await saveLevel(join(dir, 'cpu.json'), 'full', 7, 'x')
     assert.equal(JSON.parse(await readFile(join(dir, 'cpu.json'), 'utf8')).away, undefined)
   } finally {

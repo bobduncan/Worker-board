@@ -169,7 +169,7 @@ test('calls run one after another: Away off during a start writes the stop once 
   assert.equal(a.starts.length, 2)
 })
 
-test('a failed start (WMI refused, no answer, or a throw) is told while Away is on, cleared by a good start or by Away off, and tried again after 2 minutes', async () => {
+test('a failed start (WMI refused, no answer, or a throw) is told while Away is on, cleared by a listing that shows the pair or by Away off, and tried again after 2 minutes', async () => {
   for (const answer of ['8 0', '', () => { throw new Error('timeout') }]) {
     const { made, starts, clock } = fake({ answer })
     await made.sync(AWAY, { list: [] })
@@ -186,7 +186,9 @@ test('a failed start (WMI refused, no answer, or a throw) is told while Away is 
   clock.now += 121_000
   answer = '0 4321'
   await made.sync(AWAY, { list: [] })
-  assert.equal(made.note(), null, 'a good start clears it')
+  assert.equal(made.note(), 'The keepers did not start: the PC may sleep.', 'WMI only says that a process was made')
+  await made.sync(AWAY, { list: [BOARD_GUARD] })
+  assert.equal(made.note(), null, 'a listing that shows the pair clears it')
 })
 
 test('without the scripts nothing happens, no listing is wanted, and the note says so only while Away is on', async () => {

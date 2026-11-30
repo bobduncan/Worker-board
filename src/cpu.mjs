@@ -18,7 +18,7 @@ import { runHere } from './spawnThread.mjs'
 import { constants as osConstants, cpus, setPriority } from 'node:os'
 import { dirname } from 'node:path'
 
-import { writeAtomic } from './write.mjs'
+import { again, writeAtomic } from './write.mjs'
 
 export const LEVELS = ['full', 'low']
 
@@ -52,43 +52,30 @@ export function parseLevel(value) {
   return LEVELS.includes(level) ? level : null
 }
 
-/** The level saved in data/cpu.json, else `fallback` (config.json's `cpuLimit`, "off" unless set). */
-export async function readLevel(file, fallback = 'full') {
+/**
+ * What data/cpu.json keeps, all from one read (tried again while Windows holds the file): `{ level, at, who, away }`. The level, else
+ * `fallback` (config.json's `cpuLimit`); F44: when it was set (ms) and S4: by whom (the board page, a chat, a script), or null; the Away
+ * switch (`{ since, who, until, weekStopAt }`), or null: off. Only a file that is not there, or broken, keeps nothing. Any other error is
+ * thrown (the core review: a file held for a moment at a board start read as "Away off" and ended the keepers).
+ */
+export async function readKept(file, fallback = 'full', read = path => readFile(path, 'utf8')) {
+  let text = ''
   try {
-    const level = parseLevel(JSON.parse(await readFile(file, 'utf8')).level)
-    if (level !== null) return level
+    text = await again(() => read(file))
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  let kept = null
+  try {
+    kept = JSON.parse(text)
   } catch {
     // Not there, or broken: the default stands.
   }
-  return parseLevel(fallback) ?? 'full'
-}
-
-/** F44: when the level saved in data/cpu.json was set (ms), or null. */
-export async function readLevelAt(file) {
-  try {
-    const at = JSON.parse(await readFile(file, 'utf8')).at
-    return Number.isFinite(at) && at > 0 ? at : null
-  } catch {
-    return null
-  }
-}
-
-/** S4: who set the level saved in data/cpu.json (the board page, a chat, a script), or null. */
-export async function readLevelWho(file) {
-  try {
-    const who = JSON.parse(await readFile(file, 'utf8')).who
-    return typeof who === 'string' && who !== '' ? who : null
-  } catch {
-    return null
-  }
-}
-
-/** The Away switch kept in data/cpu.json (`away: { since, who, until, weekStopAt }`), or null: no key, or a broken one, is off. */
-export async function readAway(file) {
-  try {
-    return awayOf(JSON.parse(await readFile(file, 'utf8')).away)
-  } catch {
-    return null
+  return {
+    level: parseLevel(kept?.level) ?? parseLevel(fallback) ?? 'full',
+    at: Number.isFinite(kept?.at) && kept.at > 0 ? kept.at : null,
+    who: typeof kept?.who === 'string' && kept.who !== '' ? kept.who : null,
+    away: awayOf(kept?.away),
   }
 }
 
@@ -726,7 +713,7 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayInfo = () => null, awayHere = false, listFor = () => false, fence = () => null, heavyFence = () => null, testSlots = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [] }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayInfo = () => null, awayHere = false, listFor = () => false, fence = () => null, heavyFence = () => null, testSlots = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [], read = path => readFile(path, 'utf8') }) {
   const available = platform === 'win32'
   let level = null
   // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
@@ -784,55 +771,83 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
 
   // Every write of cpu.json (a level, the Away switch, its expiry) goes down one chain, each writing the state as it is when its turn comes.
   let saving = Promise.resolve()
+  // A write that failed: what is kept differs from what is on. Every pass tries it again, and the page says so until it took.
+  let unsaved = false
   const persist = () => {
-    saving = saving.catch(() => {}).then(() => saveLevel(file, level, since ?? now(), who, away))
+    saving = saving.catch(() => {}).then(async () => {
+      try {
+        await saveLevel(file, level, since ?? now(), who, away)
+        unsaved = false
+      } catch (error) {
+        unsaved = true
+        throw error
+      }
+    })
     return saving
+  }
+  /**
+   * The one rule for every change of the level or Away, also its expiry and a kept one that is dropped (the core review): it is told
+   * whether or not it could be saved. A failed save ended the click before anyone was told, so the keepers went on and a board start
+   * brought Away back; now a later pass saves it (`unsaved`).
+   */
+  const changed = async () => {
+    await persist().catch(() => {})
+    heard()
+  }
+  /** A click's change: told, applied, and the click hears it when it still could not be saved. */
+  const clicked = async () => {
+    await changed()
+    await apply()
+    return unsaved ? { ok: false, status: 500, why: 'Switched, but not saved yet: the board tries again at each refresh.' } : { ok: true, result: view() }
   }
 
   const load = async () => {
     if (level === null) {
-      level = await readLevel(file, fallback)
-      since = await readLevelAt(file)
-      who = await readLevelWho(file)
-      away = await readAway(file)
+      // It throws while Windows holds the file: nothing is set or told then, and the next pass reads it again.
+      const found = await readKept(file, fallback, read)
+      // Another call read it meanwhile, and a click may have changed it since.
+      if (level !== null) return level
+      level = found.level
+      since = found.at
+      who = found.who
+      away = found.away
       // A kept Away that cannot stand is dropped: with Low, past its until, or an until further than 7 days (+ a minute of rounding).
       const kept = away
       if (away !== null && (!awayHere || level === 'low' || (away.until !== null && (away.until <= now() || away.until > now() + AWAY_MAX_MS + 60_000)))) away = null
       if (away !== null && away.weekStopAt !== null && !(away.weekStopAt >= 50 && away.weekStopAt <= 100)) away = { ...away, weekStopAt: null }
       if (level === 'low') lowSince = since ?? now()
-      try {
-        if (JSON.stringify(away) !== JSON.stringify(kept)) await persist()
-      } finally {
-        heard()
-      }
+      if (JSON.stringify(away) !== JSON.stringify(kept)) await changed()
+      else heard()
     }
     return level
   }
 
+  /** B440: the board's own processes at Normal on all cores; true only when Windows took every one (else tried again next pass). */
+  const freeOwn = async () => {
+    const own = boardChanges(spare, cores)
+    const done = own.length === 0 ? [] : await processes.set(own).catch(() => [])
+    const isDone = own.every(one => Array.isArray(done) && done.includes(one.pid))
+    if (own.length > 0) tell(`CPU for Claude: the board's own processes ${isDone ? 'are at Normal on all cores' : 'could not be set to Normal yet; tried again next pass'}.`)
+    return isDone
+  }
+
   async function once() {
+    // F24: the first pass gives the board its own Normal back before it reads cpu.json, which Windows may hold. Both levels want it.
+    const isFirst = available && level === null
+    if (isFirst && !isFreed) {
+      isFreed = await freeOwn()
+      isRestored = isFreed
+    }
     const current = await load()
-    // Away with an until ends by itself at that time; saved and told like any change.
+    // Away with an until ends by itself at that time.
     if (away !== null && away.until !== null && now() >= away.until) {
       away = null
-      try {
-        await persist()
-      } finally {
-        heard()
-      }
+      await changed()
     }
-    if (available && current === 'full' && !isFreed) {
-      // B440: done only when Windows took every one of them; a slow or failed call is tried again on the next pass.
-      const own = boardChanges(spare, cores)
-      const done = own.length === 0 ? [] : await processes.set(own).catch(() => [])
-      isFreed = own.every(one => Array.isArray(done) && done.includes(one.pid))
-      if (own.length > 0) tell(`CPU for Claude: the board's own processes ${isFreed ? 'are at Normal on all cores' : 'could not be set to Normal yet; tried again next pass'}.`)
-    }
-    if (available && current === 'low' && !isRestored) {
-      const own = boardChanges(spare, cores)
-      const done = own.length === 0 ? [] : await processes.set(own).catch(() => [])
-      isRestored = own.every(one => Array.isArray(done) && done.includes(one.pid))
-      if (own.length > 0) tell(`CPU for Claude: the board's own processes ${isRestored ? 'are at Normal on all cores' : 'could not be set to Normal yet; tried again next pass'}.`)
-    }
+    if (available && !isFirst && current === 'full' && !isFreed) isFreed = await freeOwn()
+    if (available && !isFirst && current === 'low' && !isRestored) isRestored = await freeOwn()
+    // What could not be saved is tried again, after the board's own priority and before the listing.
+    if (unsaved) await persist().catch(() => {})
     // S8: Full does nothing between its passes, and nothing at all on a PC without a core map (or a board that is not the mode
     // writer): then only the restore passes after Low run, as before S8.
     const fenceMask = current === 'full' ? fence() : null
@@ -933,7 +948,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     return running
   }
 
-  const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note(), away, awayNote: awayNote(), awayInfo: awayInfo(), awayAvailable: available && awayHere, testSlots: testSlots() })
+  const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note(), away, awayNote: awayNote(), awayInfo: awayInfo(), awayAvailable: available && awayHere, unsaved, testSlots: testSlots() })
 
   return {
     available,
@@ -954,10 +969,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
         restore = RESTORE_PASSES
         isFreed = false
       }
-      await persist()
-      heard()
-      await apply()
-      return { ok: true, result: view() }
+      return clicked()
     },
     /** The Away switch: on implies Full (a switch from Low restores as `set('full')` does); off keeps the level. */
     async away(call, by = null) {
@@ -979,10 +991,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       } else {
         away = null
       }
-      await persist()
-      heard()
-      await apply()
-      return { ok: true, result: view() }
+      return clicked()
     },
     async ready() {
       await load()

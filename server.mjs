@@ -47,7 +47,7 @@ import { plainName } from './src/work/names.mjs'
 import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
-import { keepers, leftoverFile } from './src/away.mjs'
+import { endAwayAtShutdown, keepers, leftoverFile } from './src/away.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
@@ -3009,7 +3009,7 @@ async function main(args) {
   const lagProbe = heavyMode === null ? null : probeChild()
   let lag = null
   // The Away switch's keepers (the person's keeper pair): the mode-writer board only; they start through the hidden PowerShell helper.
-  const awayKeepers = heavyMode === null ? null : keepers({ dir: keepAwakeDirOf(config), run: script => powershell(script, '', 30_000), leftover: leftoverFile(join(HERE, 'data', 'away-keepers.json')) })
+  const awayKeepers = heavyMode === null ? null : keepers({ dir: keepAwakeDirOf(config, HERE), run: script => powershell(script, '', 30_000), leftover: leftoverFile(join(HERE, 'data', 'away-keepers.json')) })
   const cpu = isDemo || historyFrom !== undefined || config.project === '' ? null : cpuLimiter({
     file: join(HERE, 'data', 'cpu.json'),
     fallback: isShowOnly ? 'full' : config.cpuLimit,
@@ -3808,6 +3808,7 @@ async function main(args) {
     console.log(`Shut down: ${shutdown.isNow ? 'at once, on the person\'s word' : pause?.isSafe === true ? 'every chat ended its turn' : 'the wait for the chats ended'}; the board stops and stays down until it is started again (npm run resume, or its icon).`)
     const inTime = await settleWithin([reconciling, ...runningChecks.values()], RESTART_WAIT_MS)
     if (!inTime) console.log('Shut down: the board did not wait longer than 10 s for its running work.')
+    await endAwayAtShutdown({ cpu, keepers: awayKeepers, settle: settleWithin, ms: RESTART_WAIT_MS, log: line => console.log(line) })
     await reportsSave?.flush()
     await workCalls.flush()
     await tracer?.flush()

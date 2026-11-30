@@ -14,6 +14,8 @@ import { join } from 'node:path'
 
 /** A start is not repeated within this long (ms). */
 export const RESTART_AFTER_MS = 2 * 60 * 1000
+/** With Away on, the page says that the PC may sleep once no listing has shown the board's pair for this long (ms). */
+export const NOT_SHOWN_MS = 2 * 60 * 1000
 /** The stop file is written again for this long (ms), then the board gives up and says so. */
 export const STOP_GIVE_UP_MS = 10 * 60 * 1000
 /** Without an until the guard is asked for this long (ms). */
@@ -87,7 +89,9 @@ function untilOfLine(line) {
  * taken before the last start returned says nothing. Away on and no board pair in the listing: start one, not again within 2
  * minutes. Away off (also found off after a restart while a pair still runs): write the pair's stop file, and again on each
  * listing that still shows the pair, for 10 minutes. Away on again takes the stop file back. Without the scripts in `dir` it does
- * nothing and `note()` says so while Away is on. `run(script)` runs a PowerShell script (hidden) and answers its output;
+ * nothing and `note()` says so while Away is on. The core review: only a listing that shows the pair proves that it runs. So the note
+ * that the PC may sleep stands from a refused start, or from NOT_SHOWN_MS without such a listing (an accepted start that ended at
+ * once, or listings that fail), and goes only with one. `run(script)` runs a PowerShell script (hidden) and answers its output;
  * `writeStop(path)` and `removeStop(path)` make and take back the stop file; `leftover()` removes the old ownership file once.
  */
 export function keepers({ dir, run, writeStop = path => writeFile(path, ''), removeStop = path => rm(path, { force: true }), now = Date.now, exists = existsSync, leftover = async () => {} }) {
@@ -95,6 +99,8 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
   let startedAt = -Infinity
   let readyAt = -Infinity
   let startFailed = false
+  // When Away last went on in this run, or a listing last showed the board's pair, whichever is later (ms).
+  let shownAt = -Infinity
   // Away went off here and its stop is not finished; and since when the stop file is being written (null: not yet).
   let stopPending = false
   let stopSince = null
@@ -149,6 +155,7 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
     if (listing === null) return
     if (listing.list.some(isBoardPair)) {
       startFailed = false
+      shownAt = now()
       startedAt = -Infinity
       return
     }
@@ -157,14 +164,15 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
     let output = ''
     try { output = await run(keeperStartScript({ dir, until: untilText(away.until ?? now() + OPEN_ASK_MS) })) } catch {}
     readyAt = now()
-    startFailed = startedPid(output) === null
+    // A start WMI took only says that a process was made: a listing that shows the pair ends the note.
+    if (startedPid(output) === null) startFailed = true
   }
 
   return {
     note: () => {
       if (!here()) return isOn ? 'No keepers here: the PC may sleep.' : null
       if (stopFailed) return STOP_FAILED_NOTE
-      if (isOn) return startFailed ? START_FAILED_NOTE : null
+      if (isOn) return startFailed || now() - shownAt >= NOT_SHOWN_MS ? START_FAILED_NOTE : null
       return null
     },
     /** Plain information, never the problem note: a chat's keeper pair, in the minutes after the person switched Away off. */
@@ -173,6 +181,7 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
       const on = away !== null && away !== undefined
       if (on) {
         stopPending = false
+        if (!isOn) shownAt = now()
       } else if (isOn) {
         stopPending = true
         offAt = now()
@@ -184,4 +193,17 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
     /** True while a listing is needed: the stop is being written (until it gives up), a start is under 2 minutes old, or none was read yet. */
     wantsListing: () => here() && !stopFailed && (!seen || stopPending || stopSince !== null || now() - startedAt < RESTART_AFTER_MS),
   }
+}
+
+/**
+ * The person's Shut down ends Away (the core review): the keepers run outside the board, and nothing could end them once it is closed for
+ * good. Never at a restart, a go-live or a crash, where Away goes on. It waits for the stop file, at most `ms` in all, and says when it
+ * was not written in that time. `settle(promises, ms)` is loops.mjs's settleWithin.
+ */
+export async function endAwayAtShutdown({ cpu, keepers: pair, settle, ms, log = () => {} }) {
+  if (cpu === null || pair === null || cpu.view().away === null) return
+  // The switch tells the keepers once its save ended or failed, well before the end of its pass (a listing may take 20 s). The second
+  // call is done once every call before it is, the one that writes the stop file among them.
+  await settle([cpu.away({ on: false }, 'Shut down').catch(() => {})], ms / 2)
+  if (!(await settle([pair.sync(null, null)], ms / 2))) log('Shut down: Away was switched off, but the end of its keepers was not confirmed in time; they may keep the PC awake until their own end.')
 }
