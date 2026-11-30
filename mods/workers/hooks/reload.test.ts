@@ -6,6 +6,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { FsEntry, On } from 'claude-code'
 
+import { TAKEN_ALREADY_WHY } from './board'
 import { chatText, parseChat } from './chats'
 import { backgroundIn, beginOf, endedTasks, isCallOpen, parseKept, seqAhead } from './kept'
 
@@ -174,7 +175,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
       }
       return ok(w.answers[action] ?? { text: '' })
     }
-    if (e.url.endsWith('/api/bridge/typed')) w.order.push(`told ${JSON.stringify({ typed: body.typed, outcome: (body.outcome as { typed?: unknown } | undefined)?.typed })}`)
+    if (e.url.endsWith('/api/bridge/typed')) w.order.push(`told ${JSON.stringify({ typed: body.typed, why: (body.outcome as { why?: unknown } | undefined)?.why })}`)
     return ok({})
   })
   on('prompt.submit', async (_$, e) => {
@@ -757,6 +758,8 @@ describe('0.38.1: what else a load would lose goes on, and nothing is typed twic
     await $.turn.complete({ ...ENDED, turnId: 't1' })
     await rest()
     expect(w.order.filter(one => one === 'save-log' || one === '/clear' || one === 'prompt')).toEqual([])
+    // The board is told why in the words it settles as delivered.
+    expect(w.order.filter(one => one.startsWith('told'))).toEqual([`told ${JSON.stringify({ why: TAKEN_ALREADY_WHY })}`])
   }, { after: { answers: SAVED } })
 
   copies('the line after a clear that ran goes into the fresh conversation with its start\'s words, once', cleared, async ($, { w, clock }) => {
