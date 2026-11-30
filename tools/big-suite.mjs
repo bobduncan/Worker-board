@@ -19,6 +19,12 @@
 //
 // B1575: a stalled run reruns alone the files that failed before the stall (tools/test.mjs's "failed before the stall:" line); the
 // files it left open stay red and are never rerun, and the record keeps them apart (`stalled`). A stall is never green.
+//
+// F95 (2026-11-30): a run that spans a sleep of the PC counts only for what was shown awake (src/awakeClock.mjs measures the sleep).
+// It is `slept` (src/bigSuite.mjs recordRun: it counts for nothing) when it stalled or could not run, when it names no failing file,
+// when a failing file was never rerun (past RERUNS_MAX), or when a rerun alone that slept itself did not pass. A file that fails
+// again in a rerun without a sleep is red as before. The real case: the run of 2026-11-30 08:41Z (asleep 08:57-13:02Z) stalled
+// on landScript, and the PC's restart cut off carryTwoPc's rerun alone; both went on probation.
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
@@ -29,6 +35,7 @@ import { fileURLToPath } from 'node:url'
 import {
   IDLE_LABEL, ORDINARY_LABEL, RERUN_LABEL, RUN_FOLDER, bigRunQueued, giveBackRunner, labelFor, readJson, recordRun, stateFiles, statusLines, takeRunner, touchRunner, writeJson,
 } from '../src/bigSuite.mjs'
+import { awakeClock } from '../src/awakeClock.mjs'
 import { asRepoPath } from '../src/lightCheck.mjs'
 import { failingCases, failingFiles, gatePassed, testCount } from '../src/landing.mjs'
 import { startEnv } from '../src/keeper.mjs'
@@ -39,6 +46,8 @@ import { boardFolders, stopInside } from './test.mjs'
 export const STOPPED = 124
 const NODE_MODULES_MARKER = 'happy-dom'
 const UPGRADE_LOOK_MS = 60 * 1000
+/** F95: how often a run's awake clock is read (with every output and its end), so a sleep of the PC shows as a gap. */
+const AWAKE_LOOK_MS = 30 * 1000
 /**
  * P4 follow-up (B1579's rerun, 2026-11-28): the code a waiting big run queues with. A runner started at 12:43 (before P4 went live
  * at 13:34) queued again at 14:04 with its folder's old copy of one-at-a-time and the old label, so it never gave way, and took the
@@ -201,11 +210,11 @@ export function bigSuiteSteps(repo, env = process.env) {
       if (link.status !== 0) throw new Error(`mklink failed: ${(link.stderr || link.stdout).trim()}`)
     },
     /**
-     * Runs the suite in `folder` with `label` (`only` the test files, none for every file); resolves to `{ code, output, ranAt }`, `ranAt`
-     * when it took its slot. `upgrade()` true stops an idle run that still waits in the idle room (and only then: core review). `slot`
+     * Runs the suite in `folder` with `label` (`only` the test files, none for every file); resolves to `{ code, output, ranAt, slept }`,
+     * `ranAt` when it took its slot, `slept` (F95) how long the PC slept since then (ms; `now` is the tests' wall clock). `upgrade()` true stops an idle run that still waits in the idle room (and only then: core review). `slot`
      * (B1573): the run first checks out main's newest commit in its slot (the big run; a rerun alone keeps the commit tested).
      */
-    run(folder, label, { upgrade, only = [], slot = false, stale = () => false }) {
+    run(folder, label, { upgrade, only = [], slot = false, stale = () => false, now = Date.now, awakeLookMs = AWAKE_LOOK_MS }) {
       return new Promise((resolve) => {
         rotateLog(files.log)
         appendFileSync(files.log, `\n===== big suite ${label} in ${folder} at ${new Date().toISOString()} =====\n`)
@@ -221,8 +230,18 @@ export function bigSuiteSteps(repo, env = process.env) {
         const child = spawn(process.execPath, [path.join(folder, 'tools', 'one-at-a-time.mjs'), label, '--', ...command], { cwd: folder, env: { ...startEnv(env), HEAVY_RUN_YIELD: '1', HEAVY_RUN_MARK: mark }, windowsHide: true })
         let output = ''
         let ranAt = null
+        // F95: the time asleep since the run took its slot: before it, a run only waited, and one that gave way starts over.
+        const awake = awakeClock({ beatMs: awakeLookMs, now })
+        let sleptBefore = 0
+        const slept = () => {
+          awake.read()
+          return ranAt === null ? 0 : awake.slept() - sleptBefore
+        }
+        const awakeLook = setInterval(() => awake.read(), awakeLookMs)
+        awakeLook.unref()
         const take = (chunk) => {
           const text = String(chunk)
+          awake.read()
           output += text
           // P4: a run that gave way to a gate starts over: what it said before (the half of a stopped suite) is no part of its verdict,
           // and it holds no slot until its next "runs now" (so an idle one may be started anew as ordinary again). Core review 6: what
@@ -235,7 +254,10 @@ export function bigSuiteSteps(repo, env = process.env) {
             ranAt = null
           }
           // On the whole output, not the chunk: the line may come in two pieces (verifier).
-          if (ranAt === null && runsNow.test(output)) ranAt = Date.now()
+          if (ranAt === null && runsNow.test(output)) {
+            ranAt = Date.now()
+            sleptBefore = awake.slept()
+          }
           appendFileSync(files.log, text)
         }
         child.stdout.on('data', take)
@@ -258,11 +280,13 @@ export function bigSuiteSteps(repo, env = process.env) {
         look.unref()
         child.on('error', () => {
           clearInterval(look)
-          resolve({ code: 127, output, ranAt, mark })
+          clearInterval(awakeLook)
+          resolve({ code: 127, output, ranAt, mark, slept: slept() })
         })
         child.on('close', (code) => {
           clearInterval(look)
-          resolve({ code: code ?? 1, output, ranAt, mark })
+          clearInterval(awakeLook)
+          resolve({ code: code ?? 1, output, ranAt, mark, slept: slept() })
         })
       })
     },
@@ -338,6 +362,9 @@ export async function playOnce({ files, steps, now = Date.now }) {
   const started = now()
   let began = started
   let verdict = { outcome: 'could not run', failed: [], why: null }
+  // F95: how long the PC slept in the run's own parts (the full run, its reruns alone), and why what they say cannot be trusted.
+  let sleptMs = 0
+  let unsure = null
   let { label, idleUntil } = labelFor({ results: readJson(files.results), now: started })
   // P4 follow-up (B1579's rerun): this runner's code and its folder's queue tool are `queued`'s; once main changed them, it ends
   // before it queues (again), and while it waits: the board starts a fresh runner on the new code.
@@ -361,13 +388,20 @@ export async function playOnce({ files, steps, now = Date.now }) {
     // Core review: a run counts from when it took its slot (an idle run that waited from 23:00 and ran at 01:10 is the night run).
     if (Number.isFinite(ran.ranAt)) began = ran.ranAt
     verdict = verdictOf(ran.output, ran.code, folder)
+    const sleptRun = ran.slept > 0
+    if (sleptRun) sleptMs += ran.slept
+    if (sleptRun && verdict.outcome === 'could not run') unsure = verdict.why
+    if (sleptRun && verdict.stalled) unsure = verdict.why
     // B1573: the commit it tested; a run that names none never counts as a run of the queued commit.
     const tested = testedCommit(ran.output, ran.mark)
     if (tested) commit = tested
     else if (verdict.outcome !== 'could not run') throw new Error('the run named no commit it tested (no "big suite: tests main at" line)')
     // B1575: a stalled run reruns alone only the files that failed before the stall; the open ones stay red.
     const rerun = verdict.stalled ? verdict.before : verdict.failed
-    if (verdict.outcome === 'failed' && rerun.length > 0) {
+    if (sleptRun && verdict.outcome === 'failed' && verdict.failed.length === 0) unsure = verdict.why
+    if (sleptRun && rerun.length > RERUNS_MAX) unsure ??= `${rerun.length} files failed, and only ${RERUNS_MAX} run again alone`
+    // F95: a run the sleep spoiled needs no reruns: it counts for nothing whatever they say.
+    if (unsure === null && verdict.outcome === 'failed' && rerun.length > 0) {
       const again = verdict.stalled ? [...verdict.stalled] : []
       const flaky = []
       // Chat 1's core review (2026-11-29): the failing cases of each file that fails again alone, so a go-live can tell the same red
@@ -381,6 +415,11 @@ export async function playOnce({ files, steps, now = Date.now }) {
         if (!touchRunner(files.runner)) return lost()
         const alone = await steps.run(folder, RERUN_LABEL, { upgrade: () => false, only: [file] })
         const aloneVerdict = verdictOf(alone.output, alone.code, folder)
+        if (alone.slept > 0) sleptMs += alone.slept
+        if (alone.slept > 0 && aloneVerdict.outcome !== 'passed') {
+          unsure = `the rerun alone of ${file}: ${aloneVerdict.why}`
+          break
+        }
         // Verifier: a rerun that could not run (the cap, a spawn that failed) proves nothing either way: the big run could not run.
         // Chat 1's review (B1575): after a stall the run is red anyway, so such a rerun stays red and the open files still go on
         // probation (a throw recorded the stall as "could not run" and kept the old green).
@@ -405,7 +444,9 @@ export async function playOnce({ files, steps, now = Date.now }) {
     }
   } catch (error) {
     verdict = { outcome: 'could not run', failed: [], why: error.message }
+    if (sleptMs > 0) unsure = error.message
   }
+  if (unsure !== null) verdict = { outcome: 'slept', failed: [], why: `the PC slept ${Math.max(1, Math.round(sleptMs / 60000))} min during it: ${unsure}` }
   if (!touchRunner(files.runner)) return lost()
   // B1575: the record keeps the files a stall left open apart (`stalled`, also in `failed`); `before` was only the rerun's list.
   const { before: _before, ...kept } = verdict

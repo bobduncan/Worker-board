@@ -8,6 +8,9 @@
 // hours), and every result here names that tested commit.
 // B1575: a stalled run's record keeps the files it left open apart (`stalled`: never rerun alone), and its fix step says per file
 // whether it was rerun.
+// F95 (2026-11-30): a run that a sleep of the PC cut off or stalled counts for nothing (outcome `slept`: no red, no reset, no
+// could-not-run, and it is still due); a red run starts anew only the count of the files that failed; and the same commit runs
+// again for its second green while a file is on probation.
 
 import { readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -72,8 +75,8 @@ export const nightDone = now => nightStart(now, 0)
 
 /**
  * Whether a big run is due now, and why (the person's words: when the PC is idle, at least every 4 hours and once each night): no run
- * yet; the night run (from 01:00, none started since); or main moved past the last run (or that run was not green) and an hour has
- * gone since the last start (core review: a run after every landing cost more than the gates it saved). Such a run waits for an idle
+ * yet; the night run (from 01:00, none started since); or main moved past the last run (or that run was not green, or F95: a file
+ * is on probation, so the same commit may give it its second green) and an hour has gone since the last start (core review: a run after every landing cost more than the gates it saved). Such a run waits for an idle
  * PC until 4 hours after the last start (labelFor). null when none is. PURE.
  */
 export function dueNow({ results, mainHead, now }) {
@@ -82,7 +85,8 @@ export function dueNow({ results, mainHead, now }) {
   const night = nightStart(now)
   if (now >= night && !(lastStart >= nightDone(now))) return 'the night run'
   const changed = (mainHead && results.last?.commit !== mainHead) || results.last?.outcome !== 'passed'
-  if (changed && now - lastStart >= SETTLE_MS) return now - lastStart >= EVERY_MS ? 'every 4 hours' : 'main moved'
+  const why = changed ? 'main moved' : Object.keys(results.probation ?? {}).length > 0 ? 'files on probation' : null
+  if (why !== null && now - lastStart >= SETTLE_MS) return now - lastStart >= EVERY_MS ? 'every 4 hours' : why
   return null
 }
 
@@ -101,19 +105,21 @@ export function labelFor({ results, now }) {
 }
 
 /**
- * The results after a run (`outcome` passed, failed or could not run; `failed` the files that failed again alone, `flaky` the ones that
- * passed alone, `stalled` the ones a stalled run left open, also in `failed`, never rerun: B1575). A red run puts its failing files on probation and starts every probation count anew (two green runs IN A ROW); each
- * green run counts one for every file there, and a file leaves after PROBATION_GREENS of them. A run that could not run keeps the last
- * result and says so (`couldNotRun`). PURE.
+ * The results after a run (`outcome` passed, failed, could not run or slept; `failed` the files that failed again alone, `flaky` the ones that
+ * passed alone, `stalled` the ones a stalled run left open, also in `failed`, never rerun: B1575). A red run puts its failing files on probation and starts their counts anew (two green runs IN A ROW per file;
+ * F95: the other files keep theirs, where one failing file set every count back to 0); each green run counts one for every file
+ * there, and a file leaves after PROBATION_GREENS of them. A run that could not run keeps the last result and says so
+ * (`couldNotRun`). F95: a run a sleep of the PC cut off or stalled (`slept`) changes nothing but `lastTry`, not even `lastStart`: it
+ * is still due. PURE.
  */
 export function recordRun(results, run) {
   const entry = { commit: run.commit, outcome: run.outcome, at: run.at, seconds: run.seconds, failed: run.failed ?? [], flaky: run.flaky ?? [], stalled: run.stalled ?? [], why: run.why ?? null, label: run.label ?? null, cases: run.cases ?? {} }
+  if (run.outcome === 'slept') return { ...results, lastTry: entry }
   const lastStart = run.at
   // Core review: the could-not-runs in a row (a suite that never finishes never turns red: the board files a step after 3).
   if (run.outcome === 'could not run') return { ...results, lastStart, lastTry: entry, couldNotRun: entry, notRunInRow: (results.notRunInRow ?? 0) + 1, notRunSince: results.notRunSince ?? run.at }
   const probation = { ...(results.probation ?? {}) }
   if (run.outcome === 'failed') {
-    for (const [file, held] of Object.entries(probation)) probation[file] = { ...held, greens: 0 }
     // Chat 1's core review (2026-11-29): with the cases it failed alone (src/landing.mjs redOnMainExcuse reads them in a go-live).
     for (const file of entry.failed) probation[file] = { since: run.at, commit: run.commit, greens: 0, cases: entry.cases[String(file).replace(/\\/g, '/')] ?? null }
   } else {
@@ -193,7 +199,7 @@ export const STALE_MS = 8 * 60 * 60 * 1000
 
 /**
  * The big suite's lines for a gate's start and `node tools/big-suite.mjs --status`: a red run with its files, the files on probation, a
- * run that could not run, and (core review) a big suite with no run yet or no green run for 8 hours, while the light checks leave the
+ * run that could not run or that a sleep of the PC cut off or stalled (F95), and (core review) a big suite with no run yet or no green run for 8 hours, while the light checks leave the
  * slow files to it. PURE.
  */
 export function statusLines(results, now = Date.now()) {
@@ -206,6 +212,7 @@ export function statusLines(results, now = Date.now()) {
   if (held.length > 0) lines.push(`big suite: on probation in the light check: ${held.join(', ')}`)
   const tried = results.lastTry
   const notRun = results.couldNotRun
+  if (tried?.outcome === 'slept') lines.push(`big suite: its run of main at ${String(tried.commit).slice(0, 7)} counts for nothing (${tried.why})`)
   if (notRun && tried && notRun.commit === tried.commit && notRun.at === tried.at) lines.push(`big suite: could not run main at ${String(notRun.commit).slice(0, 7)} (${notRun.why})`)
   const green = ms(results.lastGreenAt)
   if (!last) lines.push('big suite: no run yet; the light checks leave the slow test files to it')

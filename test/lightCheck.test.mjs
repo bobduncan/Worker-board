@@ -80,7 +80,7 @@ test('S9: without test/slow-files.json every test file runs, and the log says so
 test('S9, the real case: node tools/test.mjs --gate in a branch leaves a slow file out, runs it once the branch touches its area, and says why', { timeout: 120_000 }, () => {
   const root = mkdtempSync(join(os.tmpdir(), 'light-real-'))
   try {
-    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/lightCheck.mjs', 'src/bigSuite.mjs']) {
+    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/lightCheck.mjs', 'src/bigSuite.mjs', 'src/awakeClock.mjs']) {
       mkdirSync(join(root, dirname(file)), { recursive: true })
       copyFileSync(join(ROOT, file), join(root, file))
     }
@@ -145,7 +145,7 @@ test('S9, the real case: node tools/test.mjs --gate in a branch leaves a slow fi
 
 // The second core review (2026-11-26).
 test('S9, core review: a change to the light check itself (its list, its choice, the test runner) runs every slow file', () => {
-  assert.deepEqual(LIGHT_CHECK_FILES, ['test/slow-files.json', 'src/lightCheck.mjs', 'tools/test.mjs', 'src/bigSuite.mjs', 'tools/one-at-a-time.mjs'])
+  assert.deepEqual(LIGHT_CHECK_FILES, ['test/slow-files.json', 'src/lightCheck.mjs', 'tools/test.mjs', 'src/bigSuite.mjs', 'src/awakeClock.mjs', 'tools/one-at-a-time.mjs'])
   for (const own of LIGHT_CHECK_FILES) {
     const runs = slowFilesToRun({ spec: SPEC, changed: ['DESIGN.md', own] })
     assert.deepEqual(runs.map(one => one.file), ['test/slowBoard.test.mjs', 'test/slowTool.test.mjs'], own)

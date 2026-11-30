@@ -1115,6 +1115,111 @@ test('P4 follow-up, real git: codeMoved says yes only when main changed the queu
   }
 })
 
+// F95, the real case: the run of 2026-11-30 08:41:41Z spanned a sleep (08:57:40-13:02:24Z), stalled with landScript open, and the
+// PC's restart cut off carryTwoPc's rerun alone: both went on probation and every count went back to 0. Mutants: the sleep not looked
+// at (today), a slept stall red, its reruns run anyway, `lastStart` moved, a could-not-run counted, `last` replaced.
+test('F95, the real case: a run that a sleep stalled or cut off counts for nothing: no red, no reset, no could-not-run, and it is still due; without the sleep the same run is red', async () => {
+  const { dir, files } = world()
+  const HELD = { since: iso(local(27, 12)), commit: 'r0', greens: 1 }
+  const before = {
+    lastStart: iso(Date.now() - 6 * HOUR), last: { commit: 'c0', outcome: 'passed', at: iso(Date.now() - 6 * HOUR) }, lastTry: { commit: 'c0', outcome: 'passed' }, lastGreen: 'c0',
+    couldNotRun: null, notRunInRow: 2, notRunSince: iso(local(28, 9)), redSince: null, probation: { 'test/startBoard.test.mjs': HELD },
+  }
+  const SLEPT = 244 * 60 * 1000
+  const stalled = `${TESTED}✖ two PCs (480663.2336ms)\n\nstalled: no test output for 15 minutes; files still open: test/landScript.test.mjs (F39: two landings)\nfailed before the stall: test/carryTwoPc.test.mjs\n`
+  const play = async (answer) => {
+    ours(files)
+    writeFileSync(files.results, JSON.stringify(before))
+    const calls = []
+    const run = await playOnce({ files, steps: fakeSteps(calls, { run: async (folder, label, { only = [] } = {}) => { calls.push(only.join(' ')); return answer(only) } }) })
+    return { run, calls, after: readJson(files.results) }
+  }
+  try {
+    const full = { 'a stall': { code: 1, output: stalled }, 'a cut-off': { code: 1, output: TESTED }, 'a red with no file named': { code: 1, output: `${TESTED}ℹ tests 9\nℹ fail 1\n` } }
+    for (const [what, ended] of Object.entries(full)) {
+      const { run, calls, after } = await play(() => ({ ...ended, slept: SLEPT }))
+      assert.equal(run.outcome, 'slept', what)
+      assert.match(run.why, /^the PC slept 244 min during it: /)
+      assert.deepEqual(calls, ['prepare c1abcdef0000', '', 'cleanUp'], `${what}: no rerun alone, it counts for nothing whatever they say`)
+      assert.deepEqual({ ...after, lastTry: null }, { ...before, lastTry: null }, `${what}: nothing but the last try changed`)
+      assert.equal(after.lastTry.outcome, 'slept')
+      assert.equal(dueNow({ results: after, mainHead: 'c1abcdef0000', now: Date.now() }), dueNow({ results: before, mainHead: 'c1abcdef0000', now: Date.now() }), 'still due')
+      assert.ok(statusLines(after).some(line => /^big suite: its run of main at c1abcde counts for nothing \(the PC slept 244 min/.test(line)), 'a gate hears why')
+      assert.equal(owedOf(after, {}).length, 0, 'no fix step')
+    }
+    // The same stall without a sleep is red as before, and so is its file that could not be run again alone (B1575).
+    const awake = await play(only => (only.length === 0 ? { code: 1, output: stalled, slept: 0 } : { code: 1, output: '', slept: 0 }))
+    assert.deepEqual([awake.run.outcome, awake.run.failed], ['failed', ['test/landScript.test.mjs', 'test/carryTwoPc.test.mjs']])
+    assert.deepEqual(Object.keys(awake.after.probation).sort(), ['test/carryTwoPc.test.mjs', 'test/landScript.test.mjs', 'test/startBoard.test.mjs'])
+    const cut = await play(() => ({ code: 1, output: '', slept: 0 }))
+    assert.deepEqual([cut.run.outcome, cut.after.notRunInRow], ['could not run', 3])
+    // A green run is green, also one that slept.
+    const green = await play(() => ({ code: 0, output: GREEN, slept: SLEPT }))
+    assert.equal(green.run.outcome, 'passed')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('F95: after a full run that slept, a file that fails again alone awake is red; one whose rerun slept too, or more failing files than run again alone, make it count for nothing', async () => {
+  const { dir, files } = world()
+  const play = async (fullFiles, alone) => {
+    ours(files)
+    rmSync(files.results, { force: true })
+    const calls = []
+    const run = await playOnce({ files, steps: fakeSteps(calls, { run: async (folder, label, { only = [] } = {}) => { calls.push(only.join(' ')); return only.length === 0 ? { code: 1, output: red(...fullFiles), slept: 10 * 60000 } : alone(only[0]) } }) })
+    return { run, calls: calls.filter(one => one.startsWith('test/')) }
+  }
+  try {
+    const real = await play(['test/a.test.mjs', 'test/b.test.mjs'], file => (file === 'test/a.test.mjs' ? { code: 0, output: GREEN, slept: 60000 } : { code: 1, output: red(file), slept: 0 }))
+    assert.deepEqual([real.run.outcome, real.run.failed, real.run.flaky], ['failed', ['test/b.test.mjs'], ['test/a.test.mjs']], 'a rerun that passes is a pass, also one that slept')
+    const again = await play(['test/a.test.mjs', 'test/b.test.mjs'], () => ({ code: 1, output: red('test/a.test.mjs'), slept: 3 * 60000 }))
+    assert.equal(again.run.outcome, 'slept')
+    assert.match(again.run.why, /^the PC slept 13 min during it: the rerun alone of test\/a\.test\.mjs: /)
+    assert.deepEqual(again.calls, ['test/a.test.mjs'], 'no more reruns')
+    assert.deepEqual(readJson(files.results).probation ?? {}, {})
+    const many = Array.from({ length: RERUNS_MAX + 1 }, (_, n) => `test/f${n}.test.mjs`)
+    const lots = await play(many, file => ({ code: 1, output: red(file), slept: 0 }))
+    assert.deepEqual([lots.run.outcome, lots.calls], ['slept', []])
+    // A rerun that slept after a full run that did not: the same.
+    ours(files)
+    const late = await playOnce({ files, steps: fakeSteps([], { run: async (folder, label, { only = [] } = {}) => (only.length === 0 ? { code: 1, output: red('test/a.test.mjs'), slept: 0 } : { code: STOPPED, output: '', slept: 5 * 60000 }) }) })
+    assert.equal(late.outcome, 'slept')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('F95, the real case: steps.run says how long the PC slept since it took its slot, never the sleep it waited through', { timeout: 60_000 }, async () => {
+  const { dir, folder, env } = bigWorld(["console.log('ℹ tests 1')", "console.log('ℹ fail 0')"])
+  try {
+    // The second read is the first output's (the "runs now" line): three hours before the slot. The third: five hours after it.
+    let reads = 0
+    let asleep = 0
+    const now = () => {
+      reads += 1
+      if (reads === 2) asleep += 3 * HOUR
+      if (reads === 3) asleep += 5 * HOUR
+      return Date.now() + asleep
+    }
+    const ran = await bigSuiteSteps(dir, env).run(folder, RERUN_LABEL, { upgrade: () => false, only: ['test/x.test.mjs'], now })
+    assert.equal(ran.code, 0, ran.output)
+    assert.ok(ran.slept > 4.9 * HOUR && ran.slept < 5.1 * HOUR, `${ran.slept / HOUR} h`)
+    const awake = await bigSuiteSteps(dir, env).run(folder, RERUN_LABEL, { upgrade: () => false, only: ['test/x.test.mjs'] })
+    assert.equal(awake.slept, 0, 'no sleep')
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+test('F95: a commit whose last run was green runs again while a file is on probation, an hour after the last start; with none it does not', () => {
+  const day = local(26, 14)
+  const results = { last: { commit: 'a', outcome: 'passed' }, probation: { 'test/a.test.mjs': { greens: 1 } } }
+  assert.equal(dueNow({ results: { ...results, lastStart: iso(day - HOUR) }, mainHead: 'a', now: day }), 'files on probation')
+  assert.equal(dueNow({ results: { ...results, lastStart: iso(day - HOUR + 60000) }, mainHead: 'a', now: day }), null, 'not within the hour')
+  assert.equal(dueNow({ results: { ...results, probation: {}, lastStart: iso(day - 5 * HOUR) }, mainHead: 'a', now: day }), null, 'nothing new, green, no file on probation')
+})
+
 test('chat 1\'s core review (2026-11-29): a red big run records the cases each file failed alone (its last run, its probation entry); a flaky file records none', async () => {
   const { dir, files } = world()
   try {

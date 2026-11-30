@@ -18,6 +18,8 @@
 // folder (on a path boundary; never in a folder that is or holds a board's, nor when the list of boards cannot be read).
 // B1575: a second stall line names the files that failed before the stall ("failed before the stall: ..."), which the big suite
 // reruns alone; land.ps1's refusal of a stall stays.
+// F95 (2026-11-30): the 15 minutes are time awake (src/awakeClock.mjs): a run that spans a sleep of the PC goes on after it. Two full
+// runs (2026-11-28 23:00Z, 2026-11-30 08:41Z) were ended as stalled seconds after the wake, with a file on probation for nothing.
 //
 // F68 (chat 1, 2026-11-25): a gate refusal names the priority of each run. The full run stays low; land.ps1's rerun alone of a failed
 // file asks for its priority by name (`--priority=below-normal` for now: the PC plan keeps Full free of lag until the core fence, S5,
@@ -34,6 +36,7 @@ import os from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { awakeClock } from '../src/awakeClock.mjs'
 import { readJson, stateFiles } from '../src/bigSuite.mjs'
 import { changedFiles, lightFiles, lightLines, readSlowFiles, testFiles } from '../src/lightCheck.mjs'
 import { lockPath } from './one-at-a-time.mjs'
@@ -89,7 +92,7 @@ export function gateFiles({ root, git, probation = {} }) {
 }
 /** F39: a test that runs longer than this fails (node --test's own timeout). */
 export const TEST_TIMEOUT_MS = 10 * 60 * 1000
-/** F39: no output of the run for this long ends it. */
+/** F39: no output of the run for this long ends it (F95: time awake). */
 export const STALL_MS = 15 * 60 * 1000
 const WATCH_MS = 30 * 1000
 const REPORTER = pathToFileURL(fileURLToPath(new URL('./openFilesReporter.mjs', import.meta.url))).href
@@ -274,6 +277,8 @@ export function runTests({
   watchMs = positive(process.env.TEST_WATCH_MS, WATCH_MS), out = process.stdout, err = process.stderr, cwd = process.cwd(), env = process.env,
   // P4: the branch's files on a go-live's light check (the slow new or changed test files are named), undefined elsewhere.
   changed = undefined,
+  // F95: the wall clock the stall watchdog reads (the tests' seam for a sleep of the PC).
+  now = Date.now,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -310,9 +315,11 @@ export function runTests({
     }
     out.write(`test run: priority ${priorityWord(had)}\n`)
   }
-  let lastOutput = Date.now()
+  // F95: read at every look and every output, so an output that comes before the first look after a wake counts as awake time too.
+  const awake = awakeClock({ beatMs: watchMs, now })
+  let lastOutput = awake.read()
   const pass = (to) => (chunk) => {
-    lastOutput = Date.now()
+    lastOutput = awake.read()
     to.write(chunk)
   }
   child.stdout?.on('data', pass(out))
@@ -320,7 +327,7 @@ export function runTests({
   return new Promise((resolve) => {
     let stalled = false
     const watch = setInterval(() => {
-      if (Date.now() - lastOutput < stallMs) return
+      if (awake.read() - lastOutput < stallMs) return
       stalled = true
       clearInterval(watch)
       let text = ''

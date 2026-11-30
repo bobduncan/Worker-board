@@ -247,6 +247,8 @@ function Initialize-Settings {
   New-Item -ItemType Directory -Force -Path (Join-Path $script:work 'tools'), (Join-Path $script:work 'src') | Out-Null
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'landing.mjs') -Destination (Join-Path $script:work 'tools\landing.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\landing.mjs') -Destination (Join-Path $script:work 'src\landing.mjs')
+  # F95: landing.mjs reads the test queue's sleep threshold from it (awake-gap); it imports node's own modules only.
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'one-at-a-time.mjs') -Destination (Join-Path $script:work 'tools\one-at-a-time.mjs')
   $script:remote = [string](Get-Setting 'remote' 'origin')
   $script:trialRemote = [string](Get-Setting 'trialRemote' 'local')
   $configuredMain = [string](Get-Setting 'main' '')
@@ -852,7 +854,23 @@ function Stop-HandOffPlace {
   Remove-Item -LiteralPath $script:handOffStop -ErrorAction SilentlyContinue
   $script:handOff = $null
 }
+# F95 (2026-11-30): both bounds count only the time the PC is awake (three go-lives of 11-23 to 11-29 were stopped within 10 s of a
+# wake). PowerShell cannot import the test queue's threshold (tools/one-at-a-time.mjs sleepGapOf, as src/awakeClock.mjs uses it), so
+# it is asked for once; without an answer the bounds count every minute, as before.
+$script:sleepGapMs = $null
+function Get-SleepGapMs {
+  if ($null -eq $script:sleepGapMs) {
+    $asked = Invoke-Landing @('awake-gap', '--beat', "$pollMs")
+    if ($null -ne $asked.json -and $null -ne $asked.json.PSObject.Properties['gapMs'] -and [double]$asked.json.gapMs -gt 0) { $script:sleepGapMs = [double]$asked.json.gapMs }
+    else {
+      $script:sleepGapMs = [double]::MaxValue
+      Say "note: the gate's clock also counts the time the PC sleeps (no threshold: $($asked.err))"
+    }
+  }
+  return $script:sleepGapMs
+}
 function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace) {
+  $sleepGap = Get-SleepGapMs
   $line = "/s /c `"$Command >> `"$Output`" 2>&1`""
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'cmd.exe'
@@ -874,8 +892,16 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   $readFrom = [long]0
   $carry = ''
   $beatAt = Get-Date
+  # F95: the time asleep since the launch, and how much of it came before the clock started. From look to look, so a sleep that
+  # falls in a look's own work (the lock's beat) is left out too.
+  $lookAt = $launched
+  $sleptMs = [double]0
+  $sleptBefore = [double]0
   while (-not $process.WaitForExit($pollMs)) {
     $now = Get-Date
+    $gap = ($now - $lookAt).TotalMilliseconds
+    if ($gap -gt $sleepGap) { $sleptMs += $gap - $pollMs }
+    $lookAt = $now
     # F39: the landing lock's beat while the gate runs (it is taken before the gate), once a minute.
     # A lock lost during the gate (another landing broke it) ends the gate: never gate on without the lock (F39, review).
     if (($now - $beatAt).TotalSeconds -ge $lockBeatSeconds) {
@@ -895,17 +921,18 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
       $carry = if ($break -ge 0) { $fresh.Substring($break + 1) } else { $fresh }
       if ($fresh -match 'one-at-a-time: .* runs now') {
         $clockFrom = $now
+        $sleptBefore = $sleptMs
         if ($HoldPlace) { Start-HandOffPlace ($script:gateCameAt + 1) $WorkDir }
       }
       elseif ($fresh -match '(?m)^waiting for ') { $queued = $true }
       elseif (-not $queued -and ($now - $launched).TotalSeconds -ge $graceSeconds) { $clockFrom = $launched }
     }
-    if ($null -ne $clockFrom -and ($now - $clockFrom).TotalMinutes -gt $gateMinutes) {
+    if ($null -ne $clockFrom -and (($now - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 -gt $gateMinutes) {
       Stop-GateTree $process
       [System.IO.File]::AppendAllText($Output, "`r`nthe gate ran longer than $(Span-Words $gateMinutes) after it got its slot and was stopped`r`n")
       return -1
     }
-    if ($null -eq $clockFrom -and ($now - $launched).TotalMinutes -gt $gateQueueMinutes) {
+    if ($null -eq $clockFrom -and (($now - $launched).TotalMilliseconds - $sleptMs) / 60000 -gt $gateQueueMinutes) {
       Stop-GateTree $process
       [System.IO.File]::AppendAllText($Output, "`r`nthe gate waited longer than $(Span-Words $gateQueueMinutes) for the one-at-a-time slot and was stopped`r`n")
       return -1
