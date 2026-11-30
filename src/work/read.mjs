@@ -3,6 +3,7 @@
 // be read is said in one line on top of the board, naming the folder and what to run; nothing is drawn from the
 // backlog file instead (the person, 2026-10-17: "I want to prevent confusing behavior. I rather have it fail.").
 
+import { UNMARKED } from '../rebuildMarks.mjs'
 import { storeAsBacklog, storeProblems } from './adapter.mjs'
 import { isHeld } from './askHold.mjs'
 import { askPartsOf } from './askWords.mjs'
@@ -27,18 +28,19 @@ const REREAD_MS = 30_000
  * cannot be read. A good read is kept for `rereadMs`; `reset()` (after a change through the work API) drops it. A
  * failed read is never kept: the next refresh tries again. B1603 (review lens 2): a read that began before a `reset()` is given to
  * its caller but never kept, so no read from before a write is served after it (the Supervisor's incidents read the keeper since).
+ * B1638: a read made for a caller with marks (`keeper({ mark })`, the Supervisor's sync) times its synchronous work (`readStore`).
  */
 export function storeKeeper({ dir, clock = Date.now, fs, rereadMs = REREAD_MS }) {
   let kept = null
   let last = null
   let readAt = 0
   let resets = 0
-  const keeper = async () => {
+  const keeper = async ({ mark = UNMARKED } = {}) => {
     const now = clock()
     if (kept !== null && now - readAt < rereadMs) return kept
     const round = resets
     try {
-      const read = { ok: true, dir, ...(await readStore(dir, fs)) }
+      const read = { ok: true, dir, ...(await readStore(dir, fs, { mark })) }
       last = read
       if (round === resets) {
         kept = read
@@ -62,11 +64,12 @@ export function storeKeeper({ dir, clock = Date.now, fs, rereadMs = REREAD_MS })
 /**
  * B1603 (X93): the store's items for a reader that may share the board's read (the Supervisor's sync): the keeper's (`storeKeeper`:
  * read anew after each write's reset, and at least every REREAD_MS), never its `last()`, which still holds a read from before a write;
- * when the keeper cannot read (or there is none), `readFresh()` (a whole read, which throws as before).
+ * when the keeper cannot read (or there is none), `readFresh({ mark })` (a whole read, which throws as before). B1638: `mark` times
+ * the synchronous work of the read made here, when one is.
  */
-export async function keptItemsOf(keeper, readFresh) {
-  const kept = typeof keeper === 'function' ? await keeper() : null
-  return kept?.ok === true ? kept.items : (await readFresh()).items
+export async function keptItemsOf(keeper, readFresh, mark = UNMARKED) {
+  const kept = typeof keeper === 'function' ? await keeper({ mark }) : null
+  return kept?.ok === true ? kept.items : (await readFresh({ mark })).items
 }
 
 /** A path in a command line: quoted when it holds a space. */

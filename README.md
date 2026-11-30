@@ -473,7 +473,7 @@ starts with an empty history (re-reading long histories was most of the chats' u
 no token cost: `<project>\.claude\chat-logs\<chat>\<YYYY-MM-DD HHmm> <step>.txt`, each message with its time and
 speaker and every tool call and result in full, with an exact copy of the transcript beside it (`.jsonl`); a log not
 finished when the board stops is finished at its next start (`data\chat-logs.json`). A moment the board itself stalls
-(its event loop held, or a work call answered after over 2 s) is written to `data\stalls.json` with what the board ran
+(its event loop held, or a work call answered after over 2 s) is written to `data\stalls.json` with the part that held the loop and what the board ran
 then (B934), and the supervisor's rule board-slow cites it; harm is the bar (B1011): a call answered after 2 to 10 s stays in that
 log and opens no finding, board-slow sounds only for calls answered after the chat gave up (10 s) or stuck over a minute (a popup ask about the board's own tools that no late answer stands for). A sleep of the PC (a stall of the loop over 10 min, across a clock jump or a start of the board; a work call that waited long while the loop kept ticking is a hang, not a sleep; a call spanning a logged sleep is that sleep) is kept in the log as a sleep, in plain words, and is never a slow board. The chat's card moves to its new
 session id and the board follows it, so its lane, steps, asks and instructions stay the same chat's; the lane says

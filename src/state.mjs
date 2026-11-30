@@ -2657,7 +2657,9 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // The review of Pause 2: a line handed to a chat and not typed yet starts a turn: no Safe while one is on its way.
     ...pauseFacts({
       assets: assetRecords,
-      pause: pauseRecord, items: raw.work.items, lanes: [...chats.filter(lane => !lane.isLeftover), ...[advisorCard, helperLane, ownerLane].filter(one => one !== null)], prefix, now,
+      // B1639: the Supervisor's chat holds a pause as the Advisor's does (a turn, its question form, a helper), but only while
+      // pausing: the resume and what runs after it wait for the chats that hold steps, and it is woken by nobody's resume.
+      pause: pauseRecord, items: raw.work.items, lanes: [...chats.filter(lane => !lane.isLeftover), ...[advisorCard, helperLane, ownerLane, pauseRecord.state === 'pausing' ? supervisorLane : null].filter(one => one !== null)], prefix, now,
       // The person, 2026-10-28 ("adisor seems finished, why is that one still showing as running?"): a word the chat took
       // starts a turn, but once the chat says its turn ended after the take, that turn is over: no typing any more.
       pending: sent.filter(message => message.state === 'taken' && now - (message.takenAt ?? message.at) < TAKEN_SHOWN_MS && !endedSince(message)),
