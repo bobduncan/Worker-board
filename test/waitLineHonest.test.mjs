@@ -261,6 +261,21 @@ test('review 2: "on it" goes stale after REPORT_STALE_MS of heard running time (
   assert.match(server, /unknownMs: \(Number\.isFinite\(config\.unknownAfterSeconds\)[^\n]*, startedAt \}\)/)
 })
 
+test('B1617: heardOf takes each minute off once: a sleep or a pause inside a deaf stretch is not taken off again as deaf time', () => {
+  const HOUR = 60 * MIN
+  // Quiet since a minute before a 9 h sleep; the board heard no chat from 30 s into it to 30 s after the wake, 2 min 30 s ago.
+  const wake = at(3)
+  const slept = wake - 9 * HOUR
+  const state = { gaps: [{ from: slept, to: wake }], deaf: [{ from: slept + 30_000, to: wake + 30_000 }] }
+  assert.equal(heardOf(state, NOW)(slept - MIN), 3.5 * MIN, '1 min before the sleep and 2 min 30 s since the board heard chats again')
+  const w = word({ at: slept - 10 * MIN, takenAt: slept - 9 * MIN, deliveredAt: slept - 9 * MIN, pickedUpAt: slept - 9 * MIN })
+  const rep = report('busy', slept - 9 * MIN, { word: 'w1', turn: slept - 9 * MIN, at: slept - MIN })
+  assert.equal(lineOf(w, { rep, heard: heardOf(state, NOW) }).state, 'late', 'a report quiet 3 min 30 s of heard time is stale, whatever the night')
+  // The person's pause ended 4 minutes ago, inside a deaf stretch that began in it and ended 3 minutes ago.
+  const paused = { pause: { state: 'running', since: at(4) }, deaf: [{ from: at(20), to: at(3) }] }
+  assert.equal(heardOf(paused, NOW)(at(30)), 3 * MIN, 'the deaf minutes of the pause are taken off once')
+})
+
 test('review 3: a "closed: <why>" line without closedAt is dated by the first moment it was seen, and goes after 10 minutes', () => {
   const older = word({ id: 'w0', command: 'obsolete-check', about: 'obsolete', ask: null, state: 'waiting', at: at(20), deliveredAt: undefined, takenAt: undefined })
   const newer = { ...older, id: 'w1', at: at(2) }

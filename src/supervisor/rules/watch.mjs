@@ -33,7 +33,7 @@ import { OTHER_ACCOUNT_TAIL, RESTART_WHY } from '../../ownChat.mjs'
 import { BOUNDED_RULES, COUNTS_BY_KEY } from './repair.mjs'
 import { BOARD_TRIES } from '../../refineGate.mjs'
 import { rebuildHoldOf } from '../../goalGuard.mjs'
-import { DEAF_KEEP_MS } from '../../hearing.mjs'
+import { DEAF_KEEP_MS, deafNotOffMs } from '../../hearing.mjs'
 import { isSleep, stallWords } from '../../stallWords.mjs'
 import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
@@ -106,7 +106,8 @@ const watchOf = ctx => key => {
 
 /**
  * `lasted`'s span, with `seenOf(key)` the time the key was first seen (undefined: now). B736: `heard` (the rules about a
- * chat that does not run) leaves out the stretches the board heard no chat too (`deafMs`).
+ * chat that does not run) leaves out the stretches the board heard no chat too (`deafMs`, without the off time in them:
+ * B1617, a sleep inside such a stretch is taken off once, by `boardOffMs`).
  */
 function spanOf(view, seenOf, key, since = null, { heard = false, floor = -Infinity } = {}) {
   const first = Math.min(Number.isFinite(since) ? since : Infinity, seenOf(key) ?? view.now)
@@ -118,7 +119,7 @@ function spanOf(view, seenOf, key, since = null, { heard = false, floor = -Infin
  * X80 (the PC slept 17:06 to 21:08, and a step with ten minutes of work read four hours quiet): how long the board itself
  * did not run between `from` and now, a PC sleep or a board stop. B710: read from the history's gap lines over all of it
  * (`view.gaps`, state.mjs), not guessed from holes in today's window, which a gap that began before it escaped. Without
- * gap lines it is 0, and the wall time counts.
+ * gap lines it is 0, and the wall time counts. B1617: board-deaf counts by it too, and `deafMs` leaves this time to it.
  */
 export function boardOffMs(view, from) {
   if (!Number.isFinite(from)) return 0
@@ -129,12 +130,13 @@ export function boardOffMs(view, from) {
  * B736 (X73, X87: from 21:12 to 21:21 the board heard no chat while every chat worked, and three chats were "not running"
  * for 8 minutes): how long between `from` and now the board heard no chat though chats ran (view.mjs `deaf`, the one that
  * lasts now up to now). A stall or a restart of the board is no chat's fault: the rules about a chat that does not run
- * (working-not-running, handover-held) leave it out, as they leave out `boardOffMs`.
+ * (working-not-running, handover-held) leave it out, as they leave out `boardOffMs`. B1617: without the board's off time in
+ * those stretches, which is `boardOffMs`'s (hearing.mjs `deafNotOffMs`, as waitLine.mjs `heardOf`): each minute goes once.
  */
 export function deafMs(view, from) {
   if (!Number.isFinite(from)) return 0
   const spans = (view.deaf ?? []).map(span => (view.deafNow !== null && view.deafNow !== undefined && span.from === view.deafNow.from ? { ...span, to: view.now } : span))
-  return spans.reduce((sum, span) => sum + Math.max(0, Math.min(span.to, view.now) - Math.max(span.from, from)), 0)
+  return deafNotOffMs(spans, view.gaps, from, view.now)
 }
 
 /**
@@ -1364,17 +1366,20 @@ function oldLimitReading(view) {
 /**
  * 18. B736 (the limit of X73's fix): the board heard no chat for longer than DEAF_KEEP_MS while chats wrote their
  * conversations (view.mjs `deafNow`): from then on its lanes are read as before (unknown, then off), and this one finding
- * says the board is what is stuck, so a hung board is never hidden behind lanes that keep their last state.
+ * says the board is what is stuck, so a hung board is never hidden behind lanes that keep their last state. B1617 (X258:
+ * "heard no chat for 535 min" after a night in which the PC slept 8 h 55 min of it): it counts and prints the board's
+ * RUNNING time only (`boardOffMs`, also a gap still open right after a wake, before its gap line is written).
  */
 function boardDeaf(view) {
   const open = view.deafNow ?? null
   if (open === null || isPaused(view)) return []
-  const ms = view.now - open.from
+  const off = boardOffMs(view, open.from)
+  const ms = view.now - open.from - off
   if (ms <= DEAF_KEEP_MS) return []
   return [{
     rule: 'board-deaf', key: 'board-deaf board', subject: 'board',
     text: `the board heard no chat for ${minutes(ms)} min (since ${clockOf(open.from)}) while chats wrote their conversations`,
-    evidence: `no take or report reached the board since ${clockOf(open.from)}; chats wrote their conversations since; the lanes kept their last state for ${minutes(DEAF_KEEP_MS)} min, then read as before`,
+    evidence: `no take or report reached the board since ${clockOf(open.from)}; chats wrote their conversations since; the lanes kept their last state for ${minutes(DEAF_KEEP_MS)} min, then read as before${off > 0 ? `; the ${minutes(off)} min the board itself was off are left out` : ''}`,
   }]
 }
 
@@ -1922,7 +1927,7 @@ export const WATCH_RULES = [
   { id: 'nobody-answers-wakes', kind: 'watch', says: 'nobody answers the board\'s wake-ups: every chat with work could not be woken, and the launch when nobody ran failed', check: nobodyAnswersWakes },
   { id: 'check-unreachable', kind: 'watch', says: 'chats the start-up check could not reach, one incident per cause (the other Claude account, a restart of the app to do, no chat in the app) naming the chats; the per-chat wake rules stand down for them', check: checkUnreachable },
   { id: 'old-limit-reading', kind: 'watch', says: 'a limit near a stop (5-hour 80%, weekly 90%) still last read over 60 min ago, not counting a pause, while a worker works and the supervisor has looked it up', check: oldLimitReading, skips: SKIPS_ON_PAUSE },
-  { id: 'board-deaf', kind: 'watch', says: 'the board heard no chat for over 10 min while chats wrote their conversations', check: boardDeaf, skips: SKIPS_ON_PAUSE },
+  { id: 'board-deaf', kind: 'watch', says: 'the board heard no chat for over 10 min of its running time while chats wrote their conversations', check: boardDeaf, skips: SKIPS_ON_PAUSE },
   { id: 'board-slow', kind: 'watch', says: 'two work calls within 2 min answered after the chat gave up on them', check: boardSlow },
   { id: 'week-stop-ignored', kind: 'watch', says: 'the week at the stop line (98%), a worker told to stop still works 20 min after its word reached it', check: weekStopIgnored, skips: SKIPS_ON_PAUSE },
   { id: 'five-hour-stop-ignored', kind: 'watch', says: 'a step given or a worker started while the 5-hour limit is at its stop line (95%) with its reset over 10 min off', check: fiveHourStopIgnored, skips: SKIPS_ON_PAUSE },

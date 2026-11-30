@@ -2048,7 +2048,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     && String(one.head.get('Owner') ?? '').replace(prefix, '').trim().toLowerCase() === name.toLowerCase() && sinceMs(one.head.get('Since')) >= busyAt)
   // B736 (X73, X87): while the board itself hears no chat (hearing.mjs) though chats write their conversations, a lane
   // is read as it was when the board last heard any chat, for up to DEAF_KEEP_MS: a stall or a restart of the board is
-  // no chat's fault. A chat silent on its own before then stays as silent as it was.
+  // no chat's fault. A chat silent on its own before then stays as silent as it was. B1617: this keep is WALL time on
+  // purpose (a sleep inside the stretch counts, so after a sleep the lanes read as now); board-deaf counts running time.
   const ranSince = at => Object.values(raw.tails ?? {}).some(tail => Number.isFinite(tail?.modifiedAt) && tail.modifiedAt > at)
   const deaf = !(reports instanceof Map) ? [] : deafSpans(hearing, { now, appStartedAt: raw.appStartedAt ?? null, ranSince })
   const deafNow = deaf.find(span => span.to === now && Number.isFinite(hearing?.open?.from) && span.from === hearing.open.from) ?? null
