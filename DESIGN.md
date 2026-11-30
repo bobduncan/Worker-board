@@ -9799,7 +9799,7 @@ of about 663 files. The full run then ran nearly all of them again, and it never
 exactly the commit it tested, so one full check gives main its verdict at once.
 
 - **Every go-live runs every test file** (land.ps1's gate is `npm test -- --gate`; tools/test.mjs, src/goliveFiles.mjs). Its first lines
-  say how many files run: "go-live check: 664 of 665 test files". node --test sorts the files by name, whatever order they are given
+  say how many files run, such as "go-live check: 683 of 684 test files". node --test sorts the files by name, whatever order they are given
   in (Node 24.19; the core review found that a list of the long ones first did nothing, and it went). An order needs `run({ files })`.
 - **The one exception is test/landScriptFull.test.mjs** (`LAND_TEST`), which only tests the go-live code. It runs when the branch
   changed that file or one of `LAND_GLOBS`, read as `git diff --name-only --no-renames refs/heads/main...HEAD` (or origin/main; a
