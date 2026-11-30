@@ -814,11 +814,13 @@ summary. that doesnt read like it was in progress text"), in two stages (below).
 **Never refine a step in review** (B1629; B1582 and B1567, 2026-11-30: a refine for one changed point closed both unchecked).
 Its result check reads the points it was built and reported to, so `refine` and `refined` refuse (409) a step in review, or in
 the go-live line, and nothing is written. To change what the check should look at, write the change in a work note of the
-step (`work note`, `of` B<id>) and tell the worker that holds its check task; the refusal names both. Work that the agreed
+step (`work note`, `to` main, `of` B<id>) and tell the worker that holds its check task, or, while the step waits for its
+fix, the one at that fix; the refusal names the call and the chat. Work that the agreed
 points do not ask for is a new step. An answer of the user's to a question of such a step stays on it ("Your words"); say
 what follows from it the same way, not with `refined`. The fix a failed check or a Send back makes is a step of its own and is
 refined as any. In any other state the last agreed points stay in the step's file until `refined` writes the new ones: an
-open round has none, so never read `## What we build` in the file as the open round's.
+open round has none, so never read `## What we build` in the file as the open round's. Once a worker holds the step, its
+record shows them as "Agreed points from the last round", as its report and its check go by them: call `refined` before it reports.
 
 **A bug from the Bugs tab** (B856: the title starts "Bug:", the last Context line is "From the Bugs tab."). It is the person's own report: keep their words (*What is wrong*, *What was expected*, *Where*) and their screenshots in what you write, and pass the step's picture again as `picture` (a refine without one removes it). Its what starts with "Reproduce it first, before any change: see it happen as the person did (their screenshot), then fix it; when it cannot be made to happen, ask the person". A board bug is already marked a fix and a game bug is a normal step: leave the marks as they are, and give a game bug no goal of its own.
 

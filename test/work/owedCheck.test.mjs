@@ -80,6 +80,9 @@ const oldFile = text => text.replace(/^- .* server: owes (?:a|no) result check.*
 const withHistory = (time, ...lines) => text => text.replace(/\n## History\n(?:- .*\n)+/, found => `${found}${lines.map(one => `- 2026-10-27 ${time} ${one}\n`).join('')}`)
 const noStandard = text => text.replace('\n## Standard\nlamp look · pictures/lamp.png · target 75\n', `\n## Standard\n${NONE}\n`).replace('  Standard: lamp look · pictures/lamp.png · target 75\n', `  Standard: ${NONE}\n`)
 
+/** The kept points as a chat's record shows them in an open round 2. */
+const KEPT_SECTION = `## Agreed points from the last round (round 2 is open; the report and its check go by these until refined)\n${POINTS.join('\n')}`
+
 /** Every file of the store as it stands. */
 async function files(dir) {
   const names = (await readdir(dir)).filter(one => one.endsWith('.md')).sort()
@@ -147,27 +150,51 @@ test('refine keeps the old points in the file until refined, and never shows the
   const answer = ok(await store.partner({ ...ROUND_TWO, id }))
   assert.deepEqual(await pointsOf(store, id), POINTS, 'the file keeps them')
   assert.deepEqual(agreedPoints(await item(store.dir, id)).length, 3)
-  // The window, the refine's answer, and what the worker reads (next, take, a checkpoint) show no points for this round.
+  // Its holder is judged by them: the window, the refine's answer and what the worker reads (next, take, a block) show them, under
+  // their own label, never as this round's "What we build".
   const work = async () => ({ ok: true, items: await items(store.dir) })
   assert.deepEqual(itemOfStep(await work(), id).what, [])
+  assert.deepEqual(itemOfStep(await work(), id).kept, { title: 'Agreed points from the last round', note: 'round 2 is open; the report and its check go by these until refined', lines: ['a lamp at every bench', 'warm yellow light, never white', 'Not in it: new paths'] })
   for (const [how, text] of [
     ['refine', answer.result.text],
     ['next', ok(await store.lamplighter({ action: 'next' })).result.text],
     ['take', ok(await store.lamplighter({ action: 'take', minutes: 30, id })).result.text],
-    ['note', ok(await store.person({ action: 'words', id, text: 'Keep it warm.' })).result.text],
-  ]) assert.doesNotMatch(text, /What we build|a lamp at every bench/, how)
+    ['block', ok(await store.keeper({ action: 'block', id, on: 'B1' })).result.text],
+  ]) {
+    assert.ok(text.includes(KEPT_SECTION), `${how}: ${text}`)
+    assert.doesNotMatch(text, /## What we build/, how)
+  }
   ok(await store.partner({ action: 'refined', id, what: ['a lamp at the gate'], size: '1 h' }))
   assert.deepEqual(await pointsOf(store, id), ['- a lamp at the gate'])
-  assert.deepEqual(itemOfStep(await work(), id).what, ['a lamp at the gate'])
+  assert.deepEqual([itemOfStep(await work(), id).what, itemOfStep(await work(), id).kept], [['a lamp at the gate'], null])
+  assert.doesNotMatch(ok(await store.lamplighter({ action: 'next' })).result.text, /Agreed points from the last round/)
   assert.match(ok(await store.lamplighter({ action: 'next' })).result.text, /## What we build\n- a lamp at the gate/)
 }))
 
-test('a given step refined anew before its take: the hand-out\'s answer carries no points of the old round', () => withStore(async store => {
+test('nobody holds it yet (new, refined, queued): no kept point is shown; from its take on they are, until it is done', () => withStore(async store => {
   const { result: { id } } = ok(await store.partner(LAMP_NONE))
+  const shown = async () => itemOfStep({ ok: true, items: await items(store.dir) }, id)
+  assert.equal(await state(store, id), 'refined')
+  assert.doesNotMatch(ok(await store.partner({ ...ROUND_TWO, id })).result.text, /a lamp at every bench/)
+  assert.deepEqual([(await shown()).what, (await shown()).kept], [[], null])
   await queueFor(store.dir, id, 'Lamplighter', { now: NOW + MIN })
-  ok(await store.partner({ ...ROUND_TWO, id }))
-  assert.doesNotMatch(ok(await store.lamplighter({ action: 'take', minutes: 30, id, branch: 'b-lamps' })).result.text, /What we build/)
+  assert.doesNotMatch(ok(await store.lamplighter({ action: 'next' })).result.text, /a lamp at every bench/)
+  assert.equal((await shown()).kept, null)
+  await byHand(store, id, text => text.replace('State: queued', 'State: new'))
+  assert.equal((await shown()).kept, null)
+  await byHand(store, id, text => text.replace('State: new', 'State: queued'))
+  assert.ok(ok(await store.lamplighter({ action: 'take', minutes: 30, id, branch: 'b-lamps' })).result.text.includes(KEPT_SECTION))
   assert.deepEqual(await pointsOf(store, id), POINTS)
+  for (const held of ['taken', 'waiting on you', 'in line']) {
+    await byHand(store, id, text => text.replace(/^State: .*$/m, `State: ${held}`))
+    assert.equal((await shown()).kept.lines.length, 3, held)
+  }
+  await byHand(store, id, text => text.replace(/^State: .*$/m, 'State: in progress'))
+  // Reported, it is refined no more: its check goes by them for good.
+  ok(await report(store, id))
+  assert.deepEqual([(await shown()).kept.note, (await shown()).what], ['round 2 is open; the report and its check go by these', []])
+  ok(await store.person({ action: 'tick', id }))
+  assert.equal((await shown()).kept.lines.length, 3)
 }))
 
 test('a step never refined has no points, and its first round gives it none', () => withStore(async store => {
@@ -211,10 +238,10 @@ test('refine and refined refuse a step in review before anything is written, and
   ok(await check(store, id))
   const qa = valueOf(await openQa(store.dir, id), 'Id')
   const before = await files(store.dir)
-  const refusal = who => `${id} is in review: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, of ${id}) and tell ${who}.`
+  const refusal = who => `${id} is in review: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}) and tell ${who}.`
   const round = { ...ROUND_TWO, id, questions: ['One lamp or two? Advised: A — two'] }
-  assert.deepEqual(await store.partner(round), { ok: false, status: 409, why: refusal(`the worker that gets its check task ${qa}`) })
-  assert.deepEqual(await store.partner({ action: 'refined', id, what: ['a lamp at the gate'], size: '1 h' }), { ok: false, status: 409, why: refusal(`the worker that gets its check task ${qa}`) })
+  assert.deepEqual(await store.partner(round), { ok: false, status: 409, why: refusal(`the worker that gets its check task (${qa})`) })
+  assert.deepEqual(await store.partner({ action: 'refined', id, what: ['a lamp at the gate'], size: '1 h' }), { ok: false, status: 409, why: refusal(`the worker that gets its check task (${qa})`) })
   // Not one file changed: no step, no question made or withdrawn.
   assert.deepEqual(await files(store.dir), before)
   // Answered, `refined` would go through but for the review.
@@ -223,8 +250,25 @@ test('refine and refined refuse a step in review before anything is written, and
   assert.deepEqual(await refresh(store), [])
   await takeQa(store, qa)
   const held = await files(store.dir)
-  assert.deepEqual(await store.partner({ action: 'refined', id, what: ['a lamp at the gate'], size: '1 h' }), { ok: false, status: 409, why: refusal(`Checker, who holds its check task ${qa}`) })
+  assert.deepEqual(await store.partner({ action: 'refined', id, what: ['a lamp at the gate'], size: '1 h' }), { ok: false, status: 409, why: refusal(`Checker, who holds its check task (${qa})`) })
   assert.deepEqual(await files(store.dir), held)
+}))
+
+test('the refusal of a step that waits for its fix names who is at the last open fix, as it gets no check task of its own', () => withStore(async store => {
+  const { id } = await reported(store, { lamp: LAMP_NONE })
+  const { result: { fix } } = ok(await fileCheck(store, id, FAILS))
+  const told = async () => (await store.partner({ ...ROUND_TWO, id })).why.match(/ and tell (.*)\.$/)[1]
+  assert.equal(await told(), `the worker that gets the check task of its fix ${fix}`)
+  await queueFor(store.dir, fix, 'Lamplighter', { now: NOW + MIN })
+  ok(await store.lamplighter({ action: 'take', minutes: 30, id: fix, branch: 'b-fix' }))
+  assert.equal(await told(), `Lamplighter, who builds its fix ${fix}`)
+  ok(await report(store, fix))
+  ok(await check(store, fix))
+  const qa = valueOf(await openQa(store.dir, fix), 'Id')
+  assert.equal(await told(), `the worker that gets the check task of its fix ${fix} (${qa})`)
+  // B1567's own state: its fix in review, with a checker at it.
+  await takeQa(store, qa)
+  assert.equal(await told(), `Checker, who holds the check task of its fix ${fix} (${qa})`)
 }))
 
 test('refine and refined refuse a step in the go-live line too, and no other state', () => withStore(async store => {
@@ -288,6 +332,28 @@ test('an owed check stays off a step that owed none at its report, whatever is w
   ok(await check(store, id))
   assert.equal(await state(store, id), 'done')
   assert.equal(await openQa(store.dir, id), null)
+}))
+
+test('a chat\'s own words with an arrow are no hand-in: the record and a passed check stand', () => withStore(async store => {
+  const words = ['delete the branch, then report again (review → review)', 'waits for its check; a failed point → review again', 'after the merge it goes in progress → in line', 'in progress → review']
+  const { id } = await reported(store, { lamp: LAMP_NONE })
+  await byHand(store, id, emptied)
+  const owes = async () => owesResultCheck(await item(store.dir, id), await items(store.dir))
+  for (const next of words) {
+    for (const commit of ['none', '8b01e129']) {
+      // Hours after its check task was made, which then no longer speaks for the step.
+      ok(await store.later(300 * MIN, 'Lamplighter')({ action: 'step', id, commit, next, minutes: 5 }))
+      assert.equal(await owes(), true, next)
+      assert.deepEqual(await refresh(store), [], next)
+    }
+  }
+  await byHand(store, id, withHistory('14:30', 'Checker: result check passed: 2 of 2 points pass', 'Lamplighter: checkpoint none · done: in progress → review', 'Lamplighter: checkpoint 8b01e129 · a point → review'))
+  assert.equal(resultCheckOf(await item(store.dir, id)), 'passed')
+  // Every line `move` writes still counts, with its why or without, and so does a report again.
+  for (const line of ['Lamplighter: in progress → review', 'server: in line → review', 'person: done → review (taken back)', 'Lamplighter: reported again']) {
+    const step = await item(store.dir, id)
+    assert.equal(resultCheckOf({ ...step, sections: new Map([...step.sections, ['History', [...history(step), `- 2026-10-27 14:31 ${line}`]]]) }), null, line)
+  }
 }))
 
 test('a report between refine and refined counts the points the step was built to', () => withStore(async store => {
@@ -487,12 +553,22 @@ test('a step in review from before the record: owed by its points, its Standard,
   assert.equal((await said(store, byTask)).at(-2), 'server: owes a result check: the one owed since its last report has not passed')
 }))
 
-test('a step from before the record: a check task made before its last report asks for nothing', () => withStore(async store => {
+test('a step from before the record: a check task made before its last report counts while it is open, and not once it is over', () => withStore(async store => {
   const { id } = await reported(store, { lamp: LAMP_NONE })
-  ok(await store.keeper({ action: 'drop', id: valueOf(await openQa(store.dir, id), 'Id'), why: 'given to another' }))
+  const qa = valueOf(await openQa(store.dir, id), 'Id')
   ok(await report(store, id, 5 * MIN))
+  ok(await check(store, id))
+  assert.equal(valueOf(await openQa(store.dir, id), 'Id'), qa, 'the same task serves the new report')
   await byHand(store, id, oldFile, emptied)
-  assert.equal(owesResultCheck(await item(store.dir, id), await items(store.dir)), false)
+  const owes = async () => owesResultCheck(await item(store.dir, id), await items(store.dir))
+  assert.equal(await owes(), true, 'open')
+  assert.deepEqual(await refresh(store), [])
+  await takeQa(store, qa)
+  assert.equal(await owes(), true, 'at work')
+  for (const over of ['dropped', 'done']) {
+    await byHand(store, qa, text => text.replace(/^State: .*$/m, `State: ${over}`))
+    assert.equal(await owes(), false, over)
+  }
 }))
 
 // ---- as before ----

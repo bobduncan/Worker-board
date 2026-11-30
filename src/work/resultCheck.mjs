@@ -69,8 +69,14 @@ export function parsePoints(value) {
 const wordsOf = line => line.replace(HISTORY_TIME, '').match(/^.*?:\s(.*)$/)?.[1] ?? ''
 const historyOf = item => item?.sections?.get('History') ?? []
 const RESULT = /^result check (?:passed|failed|waits)\b/
+/**
+ * B1629 (chat 1's review): the History line of a move as api.mjs `move` writes it, to one of `states`, or "reported again": a state's
+ * name (words only) at the start, the arrow, the new state, then the end or " (" (its why). A chat's own words never count: a
+ * checkpoint ("checkpoint <commit> · ... → review") or a step of its plan has more than words before its arrow.
+ */
+const handIn = states => new RegExp(`^(?:[\\p{L}-]+(?: [\\p{L}-]+){0,3} → (?:${states})(?:$| \\()|reported again\\b)`, 'u')
 /** A report's History line: a move to review, or "reported again". */
-const REPORTED = /^(?:\S[^:]* → review\b|reported again\b)/
+const REPORTED = handIn('review')
 
 /** The words of the step's History since its last report: a report anew asks for a check anew (the review). */
 function sinceReport(item) {
@@ -106,7 +112,7 @@ const OWES = /^owes (a|no) result check\b/
  * B1629: a History line with which a step was handed in: a report, or (in a flow with a go-live line) the move to "in line", which
  * its builder makes with all that a report needs; the line's landing then moves it to review.
  */
-const HANDED_IN = /^(?:\S[^:]* → (?:review|in line)\b|reported again\b)/
+const HANDED_IN = handIn('review|in line')
 
 /** When the step was last handed in (ms): that History line's own minute; NaN when it never was. */
 function handedInAtMs(item) {
@@ -120,8 +126,9 @@ function handedInAtMs(item) {
  * from the points and the Standard of that moment and wrote it in History (`reportOwes`); no edit after it, by a call or by hand,
  * changes the answer. Whether an owed check is over is each reader's own question, as before: a passed check (`resultCheckOf`),
  * its fix done (`fixesThrough`), the person's tick or Accept (the step is done), or a board with no partner (guards.mjs).
- * A step reported before this record owes one when its points or Standard ask for it, or when a check task was made for it since
- * its last report, whatever became of that task (both times are to the minute: a task of the report's own minute counts).
+ * A step reported before this record owes one when its points or Standard ask for it, when a check task of it is still open
+ * (one made before its last report serves that report too: api.mjs `qaStep`), or when one was made for it since its last report,
+ * whatever became of that task (both times are to the minute: a task of the report's own minute counts).
  * Never a Quality Assurance task. `items` is the store's items by id. Read by guards.mjs (review → done), api.mjs (`recapOnDone`,
  * `check`), `reviewWaitOf` and repair.mjs (`isMergedAndChecked`); nobody works it out from the points or the Standard again.
  */
@@ -133,7 +140,7 @@ export function owesResultCheck(item, items) {
   if (needsResultCheck(item)) return true
   const id = item?.head === undefined ? null : valueOf(item, 'Id')
   const at = handedInAtMs(item)
-  return id !== null && [...(items?.values() ?? [])].some(one => valueOf(one, 'Checks') === id && !(madeAtMs(one) < at))
+  return id !== null && [...(items?.values() ?? [])].some(one => valueOf(one, 'Checks') === id && (isOpenStep(one) || !(madeAtMs(one) < at)))
 }
 
 /**
@@ -940,11 +947,38 @@ export function hasKeptPoints(item) {
 }
 
 /**
- * B1629: the step as its window and the chats are shown it: an open refine round has no points until `refined`, so kept ones are
- * left out. What was built is judged by the kept ones all the same (`agreedPoints`: a check task's points, a fix's).
+ * B1629: the step without its kept points: an open refine round has no points of its own until `refined`. What was built is
+ * judged by the kept ones all the same (`agreedPoints`: the report's record, a check task's points, a fix's).
  */
 export function withoutKeptPoints(item) {
   return hasKeptPoints(item) ? { ...item, sections: new Map([...item.sections].filter(([name]) => name !== POINTS)) } : item
+}
+
+/** The states in which nobody holds a step: the next round's points will be the ones it is built to, so kept ones are not shown. */
+const NOT_HELD = ['new', 'refined', 'queued']
+/** The states in which a step is no longer refined: its kept points are the ones its check goes by, for good. */
+const NOT_REFINED = ['review', 'done', 'dropped']
+/** The label of kept points, in the record a chat reads and in the step's window. */
+export const KEPT_TITLE = 'Agreed points from the last round'
+
+/**
+ * B1629 (chat 1's review: a worker that takes a step in an open round is judged by points it could not see): the kept points of a
+ * step that somebody holds or held (from taken onwards), as its window and the chats show them, under their own label, never as
+ * the open round's: `{ title, note, lines }`, `note` saying which round is open and what goes by them. Null for any other step.
+ */
+export function keptPointsOf(item) {
+  const state = item?.head === undefined ? null : valueOf(item, 'State')
+  if (!hasKeptPoints(item) || NOT_HELD.includes(state)) return null
+  const round = item.sections.get('Refined')[0].match(/\bround\s+(\d+)/i)?.[1] ?? null
+  const note = `${round === null ? 'a new round' : `round ${round}`} is open; the report and its check go by these${NOT_REFINED.includes(state) ? '' : ' until refined'}`
+  return { title: KEPT_TITLE, note, lines: item.sections.get(POINTS) }
+}
+
+/** B1629: the step as a chat reads its record: its kept points under their own label (`keptPointsOf`), or left out. */
+export function withKeptLabel(item) {
+  const kept = keptPointsOf(item)
+  if (kept === null) return withoutKeptPoints(item)
+  return { ...item, sections: new Map([...item.sections].map(([name, lines]) => (name === POINTS ? [`${kept.title} (${kept.note})`, lines] : [name, lines]))) }
 }
 
 /**

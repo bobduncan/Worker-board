@@ -12,7 +12,7 @@ import { linksOf, withLinks } from './links.mjs'
 import { migrateBacklog } from './migrate.mjs'
 import { stepWaitsForPartner } from './partnerAnswers.mjs'
 import { effortOf, modelOf } from './effort.mjs'
-import { checkedOf, reviewWaitOf, triesOf, withoutKeptPoints } from './resultCheck.mjs'
+import { checkedOf, keptPointsOf, reviewWaitOf, triesOf, withoutKeptPoints } from './resultCheck.mjs'
 import { standardOf } from './standard.mjs'
 import { refineAsksOf } from './stepAsks.mjs'
 import { readStore } from './store.mjs'
@@ -157,11 +157,14 @@ export function itemOfStep(work, key) {
   if (found === null) return null
   const { id, item } = found
   // B1629: an open refine round has no points until it is refined: the last agreed ones the file keeps are not shown as its.
+  // Once somebody holds it, they stand in `kept`, under their own label (`keptPointsOf`); null for none.
   const shown = withoutKeptPoints(item)
+  const kept = keptPointsOf(item)
   const section = name => (shown.sections.get(name) ?? []).map(one => one.trim()).filter(Boolean)
   return {
     id, title: valueOf(item, 'Title'), summary: section('Summary'), picture: section('Picture')[0] ?? null, goal: valueOf(item, 'Goal'),
     what: section('What we build').map(one => one.replace(/^[-*]\s+/, '')), requirements: section('Requirements').map(one => one.replace(/^[-*]\s+/, '')),
+    kept: kept === null ? null : { title: kept.title, note: kept.note, lines: kept.lines.map(one => one.trim().replace(/^[-*]\s+/, '')).filter(Boolean) },
     touches: touchesLines(item), history: section('History').map(one => one.replace(/^[-*]\s+/, '')),
     // B303: the queue the main chat asked before the step's refine, or null (gone with redesign Part 2, at its rollout).
     queueWhenRefined: valueOf(item, 'Queue when refined'),

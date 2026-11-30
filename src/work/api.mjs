@@ -34,7 +34,7 @@ import { acceptRefine, answerRefine } from './refineText.mjs'
 import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from '../places.mjs'
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
-import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, noTriedBefore, openFixesOf, owesResultCheck, parentPointsOf, parsePoints, reportOwes, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, setRefine, triedBeforeWanted, warningLines, withoutKeptPoints } from './resultCheck.mjs'
+import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, noTriedBefore, openFixesOf, owesResultCheck, parentPointsOf, parsePoints, reportOwes, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, setRefine, triedBeforeWanted, warningLines, withKeptLabel } from './resultCheck.mjs'
 import { barredFrom, buildersWithFixes, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
@@ -628,8 +628,8 @@ function move(item, to, role, w, ctx = flowCtx(w, [item]), why = '', writer = nu
   return { ok: true, item: appendHistory(moved, writer ?? (role === 'server' ? 'server' : w.who), `${from} → ${to}${why}`, w.now) }
 }
 
-/** The step's record as a chat reads it (B1629: an open refine round has no points until it is refined; the kept ones are left out). */
-const recordOf = item => serializeItem(withoutKeptPoints(item))
+/** The step's record as a chat reads it (B1629: the points kept while a refine round is open are never shown as that round's). */
+const recordOf = item => serializeItem(withKeptLabel(item))
 
 const changed = (item, text = recordOf(item), more = {}) => ({ ok: true, result: { id: valueOf(item, 'Id'), text, changed: true, ...more } })
 
@@ -4547,10 +4547,24 @@ const REPORTED_STATES = ['review', 'in line']
 function refineRefused(item, w) {
   if (!REPORTED_STATES.includes(stateOf(item))) return null
   const id = valueOf(item, 'Id')
-  const qa = openQaTaskOf(w.store.items, id)
+  return refuse(409, `${id} is ${stateOf(item) === 'review' ? 'in review' : stateOf(item)}: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}) and tell ${checkerWords(item, w)}.`)
+}
+
+/**
+ * B1629: whom a change of a reported step is told: the worker that holds its check task. A step that waits for its fix
+ * (`reviewWaitOf`) gets no check task of its own (B1567, with B1620 checking its fix B1582): the one at its last open fix, the
+ * holder of that fix's check task or else its builder.
+ */
+function checkerWords(item, w) {
+  const wait = reviewWaitOf(item, w.store.items)
+  const at = wait?.kind === 'fix' ? wait.end : valueOf(item, 'Id')
+  const whose = wait?.kind === 'fix' ? `the check task of its fix ${at}` : 'its check task'
+  const qa = openQaTaskOf(w.store.items, at)
   const holder = qa === null ? null : valueOf(qa, 'Owner')
-  const checker = qa === null ? 'the worker that gets its check task' : holder === null ? `the worker that gets its check task ${valueOf(qa, 'Id')}` : `${holder}, who holds its check task ${valueOf(qa, 'Id')}`
-  return refuse(409, `${id} is ${stateOf(item) === 'review' ? 'in review' : stateOf(item)}: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, of ${id}) and tell ${checker}.`)
+  if (holder !== null) return `${holder}, who holds ${whose} (${valueOf(qa, 'Id')})`
+  const builder = qa === null && wait?.kind === 'fix' ? valueOf(w.store.items.get(at), 'Owner') : null
+  if (builder !== null) return `${builder}, who builds its fix ${at}`
+  return `the worker that gets ${whose}${qa === null ? '' : ` (${valueOf(qa, 'Id')})`}`
 }
 
 /**

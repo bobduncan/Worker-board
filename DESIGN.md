@@ -492,12 +492,17 @@ wrote the new one, and so did the person's answers, their "accepted" and Autopil
 One helper, `setRefine` (src/work/resultCheck.mjs), now writes a round's sections for all three (`refine`, `refineText`,
 `refineByAdvice`): the points are replaced only by a round that has its own, so the last agreed ones stay in the file until
 `refined`. An open round has no points of its own (`hasKeptPoints`: its block names no "What we build:"), so the kept ones
-are never shown or used as its: not in the step's window (`itemOfStep`), not in the record a chat reads (`work next`,
-`take` and every answer, `recordOf`), not as its "Tried before:" (`hasTriedBefore`). What was built is judged by them all
-the same: a check task's points, a fix's points and the report's record (below, "Done only after a check", item 11).
+are never shown or used as its: not as What we build in the step's window (`itemOfStep`) or in the record a chat reads
+(`work next`, `take` and every answer, `recordOf`), not as its "Tried before:" (`hasTriedBefore`). What was built is judged
+by them all the same: a check task's points, a fix's points and the report's record (below, "Done only after a check",
+item 11). So whoever is judged by them sees them (chat 1's review; `keptPointsOf`): while nobody holds the step (new,
+refined, queued) they are left out; from its take on, reported and done too, the record and the window show them under
+their own label, "Agreed points from the last round (round 2 is open; the report and its check go by these until refined)"
+(without "until refined" in review and after).
 `refine` and `refined` refuse (409, `refineRefused`) a step that is in review, or in the go-live line of a flow that has
 one, before anything is written, so no question is made or withdrawn; the refusal names the way to say a change: a work
-note of the step, and the worker that holds its check task. The person's own answers are not refused. Tests:
+note of the step, to main, and whom to tell (`checkerWords`): the worker that holds its check task, or, when it waits for
+its fix and so gets no check task, the one at its last open fix (its checker, else its builder). The person's own answers are not refused. Tests:
 `test/work/owedCheck.test.mjs`.
 
 **The question first, every option with its picture (2026-10-31).** The person, on the window of B893 (a refine question
@@ -3311,7 +3316,9 @@ worker for another try, until the attempts stall; only then the person's call, w
     pending": "owes a result check: 2 agreed points" (or "its Standard asks for it"), or "owes no result check: ..."
     (`reportOwes`; a line, not a key of the head, so an older board still reads the file). The newest such line since the step
     was last handed in decides: by its report, or by its move to "in line" in a flow with a go-live line, which writes the
-    line then and again as it lands. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
+    line then and again as it lands. Only the line `move` writes counts (`handIn`: a state's name, the arrow, the new state,
+    then the end or " ("), or "reported again", for the last report (`REPORTED`) too: a checkpoint with "→ review" in its
+    words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
     nor do points written into a step that owed none.
     An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
     with no partner. A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
@@ -3320,8 +3327,8 @@ worker for another try, until the attempts stall; only then the person's call, w
     check task made after the board's check (`check`), what a step in review waits for (`reviewWaitOf`, and with it the
     repair that makes a missed check task) and what a step in review frees (`isMergedAndChecked`, repair.mjs). Only the
     report and the rule itself read `needsResultCheck`. A step reported before this has no such line: it owes a check when
-    its points or Standard ask for one, or when a check task was made for it since its last report (whatever became of that
-    task); no file is rewritten for it. Incidents that would show it failing: none of its own; a step closed with neither a
+    its points or Standard ask for one, when a check task of it is still open (whenever it was made: it serves the new
+    report too), or when one was made for it since its last report (whatever became of that task); no file is rewritten for it. Incidents that would show it failing: none of its own; a step closed with neither a
     "result check passed" line nor the person's own word while its report says it owes one.
 
 ## The goal re-check before its tick (B358)

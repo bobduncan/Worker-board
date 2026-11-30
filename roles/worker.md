@@ -276,7 +276,8 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   nothing: make it bite first.
 - A step with agreed points ("What we build") or a Standard line is done only after the result check (B356). Your report fixes
   whether it owes one (B1629: its History says "owes a result check: ..."); no edit of the points or the Standard after it
-  changes that, and nobody refines a step in review. Once the board's check of your report passed, the board makes a task for it, "B<n> Quality Assurance: B<id> <title>", and gives
+  changes that, and nobody refines a step in review. When its record shows "Agreed points from the last round", a new refine
+  round is open: build to those points, as your report and its check go by them until the new ones are there. Once the board's check of your report passed, the board makes a task for it, "B<n> Quality Assurance: B<id> <title>", and gives
   it to a worker that did not build the step (never to you for your own; below, "A Quality Assurance task"), which ticks
   every agreed point against the standard. A failed point comes back as a fix step, "Fix: <the failed points>", on the
   board's list: the board gives it to you when you are free at that moment, else to any worker; do it as any step; the
