@@ -45,6 +45,15 @@ test('every program the board code starts is started hidden (windowsHide: true),
   assert.deepEqual(missing, [], `add windowsHide: true to:\n${missing.join('\n')}`)
 })
 
+test('P3: the go-live line starts land.ps1 hidden and detached (its start goes through a seam the scan above cannot see)', async () => {
+  const { LAND_SPAWN_OPTIONS, startLand } = await import('../src/goliveRunner.mjs')
+  let options = null
+  startLand({ boardDir: ROOT, branch: 'b1-x', by: 'go-live line', start: (_command, _args, given) => { options = given; return { pid: 1 } } })
+  assert.equal(options.windowsHide, true)
+  assert.equal(options.detached, true)
+  assert.equal(LAND_SPAWN_OPTIONS.windowsHide, true)
+})
+
 // P4 (chat 1, 2026-11-27): a process made through WMI (Win32_Process Create) has WMI as its parent, not the caller's hidden console,
 // so windowsHide does not reach it: without a startup of ShowWindow 0 a console program opens a visible window (a test's stand-in
 // keeper opened one for up to 60 s on every run, while the person played). This check covers every file, test/ and fixtures too.

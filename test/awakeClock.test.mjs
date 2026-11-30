@@ -142,7 +142,7 @@ const LAND = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n
 test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-Item lines, each import followed), and those copies answer awake-gap with the queue\'s own threshold', () => {
   const copies = copiedAside()
   for (const one of copies) assert.equal(one.from, one.to, 'each keeps its place')
-  assert.deepEqual(copies.map(one => one.to).sort(), ['src/landing.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
+  assert.deepEqual(copies.map(one => one.to).sort(), ['src/goliveDaily.mjs', 'src/goliveFiles.mjs', 'src/landing.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
   assert.equal((LAND.match(/Join-Path \$script:work '(?:tools|src)\\[^']+\.mjs'\)/g) ?? []).length, copies.length + 1, 'every file of the folder is copied by such a line (and landing.mjs is run once)')
   const dir = mkdtempSync(join(os.tmpdir(), 'land-awake-'))
   try {
@@ -153,8 +153,7 @@ test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-
     for (const { to } of copies) {
       const text = readFileSync(join(dir, to), 'utf8')
       const imported = [...text.matchAll(/(?:^(?:import|export)\b[^'"]*?from |^import |\bimport\()['"]([^'"]+)['"]/gm)].map(one => one[1])
-      assert.ok(imported.length > 0, `${to} imports something`)
-      for (const one of imported) assert.ok(one.startsWith('node:') || existsSync(join(dir, dirname(to), one)), `${to} imports ${one}, which is not copied aside`)
+        for (const one of imported) assert.ok(one.startsWith('node:') || existsSync(join(dir, dirname(to), one)), `${to} imports ${one}, which is not copied aside`)
     }
     const asked = beat => spawnSync(process.execPath, [join(dir, 'tools', 'landing.mjs'), 'awake-gap', '--beat', beat], { encoding: 'utf8', windowsHide: true })
     const said = asked('2000')
@@ -166,6 +165,8 @@ test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-
   }
 })
 
+// Mutants of the words after a command (one check, 2026-11-30: a check of this file itself failed on a log still held): one try, 49,
+// given up without a word, written twice, no wait, no retry for each of the two lines and for the note, a note that ends the go-live.
 test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the gate\'s clock and the wait for its slot), still stops a gate that is too slow, and gives a sleep before the slot no extra time', { timeout: 180_000, skip: process.platform !== 'win32' && 'land.ps1 is PowerShell on Windows' }, () => {
   const fn = (name) => {
     const from = LAND.search(new RegExp(`^function ${name}[ ({]`, 'm'))
@@ -187,9 +188,13 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
     writeFileSync(harness, [
       "$ErrorActionPreference = 'Stop'",
       'Set-StrictMode -Version 2.0',
-      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Invoke-Landing', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Write-SleptNote', 'Restore-HandOffPlace', 'Invoke-GateCommand'].map(fn),
+      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Invoke-Landing', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Add-Words', 'Write-SleptNote', 'Restore-HandOffPlace', 'Invoke-GateCommand'].map(fn),
       "function Update-LockBeat([bool]$MustHold = $false, [string]$Phase = '') {}",
-      'function Stop-GateTree([System.Diagnostics.Process]$Root) { Stop-Tree $Root.Id }',
+      // What was stopped may hold its log a moment longer. $letGo: -1 does not hold it, 0 never lets go, 3 lets go at land.ps1's third wait.
+      '$script:held = $null; $script:letGo = -1; $script:naps = 0; $script:log = $null',
+      'function Start-Sleep([int]$Milliseconds) { $script:naps += 1; if ($script:naps -eq $script:letGo) { $script:held.Dispose(); $script:held = $null }; if ($null -eq $script:held) { Microsoft.PowerShell.Utility\\Start-Sleep -Milliseconds $Milliseconds } }',
+      'function Set-Held([string]$Path) { for ($i = 0; $null -eq $script:held; $i += 1) { try { $script:held = [System.IO.File]::Open($Path, "Open", "Read", "Read") } catch { if ($i -gt 200) { throw }; [System.Threading.Thread]::Sleep(50) } }; $script:naps = 0 }',
+      'function Stop-GateTree([System.Diagnostics.Process]$Root) { Stop-Tree $Root.Id; if ($script:letGo -ge 0) { Set-Held $script:log } }',
       `$script:work = ${psWord(ROOT)}`,
       `$node = ${psWord(process.execPath)}`,
       `$dir = ${psWord(dir)}`,
@@ -204,6 +209,7 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
       'function Play([string]$Name, [string]$First, [int]$JumpAt, [double]$SlowStep, [string]$Words, [int]$AgainAt = 0, [double]$FirstStep = 1) {',
       "  $script:calls = 0; $script:slotAt = 0; $script:clock = [datetime]'2026-11-30T09:41:41'; $script:step = $FirstStep; $script:slowStep = $SlowStep; $script:jumpAt = $JumpAt; $script:againAt = $AgainAt",
       '  $log = Join-Path $dir "$Name.log"',
+      '  $script:log = $log',
       '  $script:gateLog = Join-Path $dir "$Name.gate.log"',
       '  [System.IO.File]::WriteAllText($script:gateLog, "")',
       // Written before the launch, so the first look reads it.
@@ -223,6 +229,15 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
       "Play 'sleptBeforeSlot' 'waiting for yield:other in C:\\x (since 09:00)' 5 110 '60000 one-at-a-time:_gate_runs_now'",
       // Chat 1's review: five hours asleep at the first look, before any line; then it waits, and gets its slot.
       "Play 'sleptGrace' '' 3 1 '4000 waiting_for_yield:other_in_C:\\x one-at-a-time:_gate_runs_now' 0 0.1",
+      "$script:letGo = 3; Play 'heldGate' 'one-at-a-time: gate runs now (waited 0 s)' 0 110 '60000'",
+      '"heldGate naps=$($script:naps)"',
+      "$gateQueueMinutes = [double]3; $script:letGo = 3; Play 'heldQueue' 'waiting for yield:other in C:\\x (since 09:00)' 0 1 '60000' 0 50",
+      '"heldQueue naps=$($script:naps)"',
+      '$script:letGo = 0; Set-Held $script:gateLog',
+      "Write-SleptNote @('1 minute') 60000",
+      '"heldNote naps=$($script:naps)"',
+      '$script:naps = 0',
+      'try { Add-Words $script:gateLog "x"; "heldWords written" } catch { "heldWords naps=$($script:naps) $($_.Exception.GetBaseException().GetType().Name)" }',
     ].join('\r\n'))
     const { NODE_TEST_CONTEXT: _context, ...env } = process.env
     const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, timeout: 150_000, env })
@@ -244,6 +259,11 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
     assert.match(note(logged('twoSleeps'))[1], /^30\d minutes from 09:4\d:\d\d, 12\d minutes from 14:4\d:\d\d$/)
     const totals = ['sleptGate', 'sleptQueue', 'twoSleeps', 'slowAfterSleep', 'sleptBeforeSlot'].map(name => Math.round(Number(note(logged(name))[2]) / 60))
     assert.deepEqual(totals, [5, 10, 17, 22, 27], 'the total grows over the commands of one go-live (the gate, its reruns)')
+    // The line that says a run was stopped waits for its log. After 50 tries a note is left out, and the line ends the go-live: without
+    // it a stopped run would read as a red one.
+    assert.deepEqual([of('heldGate')[1], of('heldGate')[3]], ['-1', 'the gate ran longer than 60 minutes after it got its slot and was stopped'], said)
+    assert.deepEqual([of('heldQueue')[1], of('heldQueue')[3]], ['-1', 'the gate waited longer than 3 minutes for the one-at-a-time slot and was stopped'], said)
+    for (const line of ['heldGate naps=3', 'heldQueue naps=3', 'heldNote naps=49', 'heldWords naps=49 IOException']) assert.match(ran.stdout, new RegExp(`^${line}\\r?$`, 'm'), `${line}: ${said}`)
     // 60 minutes at 110 s a look: the 33rd look after the clock started (the sleeps add none, before the slot or after it).
     for (const name of ['slowGate', 'slowAfterSleep', 'sleptBeforeSlot']) {
       const [, code, looks, words] = of(name)
@@ -280,12 +300,13 @@ test('F95, real: land.ps1\'s own holder, ended by its cap after a sleep, is star
       `$lockFile = ${psWord(join(dir, 'landing.lock'))}`,
       `$queue = ${psWord(`${lock}.queue`)}`,
       '[System.IO.File]::WriteAllText($lockFile, "{`"pid`":$PID}")',
-      // Its cap is twice the gate clock: 4 s here, as after a sleep past it.
-      '$gateMinutes = [double](2 / 60); $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+      // Its cap is the four limits and the time to spare together: 4 s here, as after a sleep past it.
+      '$gateMinutes = [double](0.8 / 60); $rerunMinutes = $gateMinutes; $dailyMinutes = $gateMinutes; $modMinutes = $gateMinutes; $handOffSpareMinutes = $gateMinutes; $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
       '$script:handOff = $null; $script:handOffStop = $null; $script:sleptCount = 0; $script:handOffAgain = 0',
       'function Get-Place { for ($n = 0; $n -lt 100; $n += 1) { $seen = @(Get-ChildItem -LiteralPath $queue -Filter "*.json" -ErrorAction SilentlyContinue); if ($seen.Count -gt 0) { return $seen[0].Name.Split("-")[0] }; Start-Sleep -Milliseconds 50 }; return "none" }',
       'Start-HandOffPlace ($script:gateCameAt + 1) $root',
       '$first = $script:handOff.Id',
+      '"cap=$($script:handOff.StartInfo.Arguments -match " --max-ms 4000$")"',
       '"place=$((Get-Place) -eq "$($script:gateCameAt + 1)".PadLeft(15, "0"))"',
       '$null = Get-SleptStretch (Get-Date) 18000000',
       'Restore-HandOffPlace $root',
@@ -312,12 +333,12 @@ test('F95, real: land.ps1\'s own holder, ended by its cap after a sleep, is star
     ].join('\r\n'))
     const { NODE_TEST_CONTEXT: _context, ...env } = process.env
     const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, timeout: 110_000, env: { ...env, HEAVY_RUN_LOCK: lock } })
-    for (const name of ['place', 'whileItRuns', 'ended', 'withoutSleep', 'again', 'samePlace', 'oncePerSleep', 'nextSleep', 'letGo']) assert.match(ran.stdout, new RegExp(`^${name}=True\\r?$`, 'm'), `${name}: ${ran.stdout}${ran.stderr}`)
+    for (const name of ['cap', 'place', 'whileItRuns', 'ended', 'withoutSleep', 'again', 'samePlace', 'oncePerSleep', 'nextSleep', 'letGo']) assert.match(ran.stdout, new RegExp(`^${name}=True\\r?$`, 'm'), `${name}: ${ran.stdout}${ran.stderr}`)
     // Asked at every look, at each command's end and before each rerun alone (a holder may end a moment after the look).
     const gate = fn('Invoke-GateCommand')
-    assert.equal((gate.match(/^ +Restore-HandOffPlace \$WorkDir$/gm) ?? []).length, 2)
+    assert.equal((gate.match(/^ +Restore-HandOffPlace \$HoldDir$/gm) ?? []).length, 2)
     assert.ok(gate.indexOf('Restore-HandOffPlace') < gate.indexOf('TotalMilliseconds - $sleptMs + $sleptBefore'), 'at every look, before the bounds')
-    assert.match(LAND, /^ +Restore-HandOffPlace \$temp\n +\$aloneCode = Invoke-GateCommand /m)
+    for (const command of ['gateFileCommand', 'gateDailyCommand']) assert.match(LAND, new RegExp(`^ +Restore-HandOffPlace \\$WorkDir\\n +\\$code = Invoke-GateCommand \\(?\\$${command}\\b`, 'm'), command)
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }

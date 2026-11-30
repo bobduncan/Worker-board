@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { readRun } from '../src/testEvents.mjs'
+import openFilesReporter from '../tools/openFilesReporter.mjs'
 import { fileTimes, openFiles } from '../tools/test.mjs'
 
 const REPORTER = new URL('../tools/openFilesReporter.mjs', import.meta.url).href
@@ -27,7 +28,7 @@ function play(files) {
 }
 const HEAD = "import assert from 'node:assert'\nimport test, { before, describe, it } from 'node:test'\nconst bad = () => assert.equal(1, 2)\n"
 
-// Mutants: the group's name left out, the groups of another file or a sibling kept, a parent or group that failed for its case named, a
+// Mutants: the group's name left out, the groups of a sibling kept, a parent or group that failed for its case named, a
 // todo named, a failed hook or a case it cancelled left out, the count of one file's own summary, a case twice named once.
 test('the real run: a failed case has its full name, also the same name in two groups, in a test in a test and beside another file; a group that failed for its case, a todo and a pass are none, a failed hook and what it cancelled are', () => {
   const { status, text } = play({
@@ -62,6 +63,17 @@ test('the real run: a failed case has its full name, also the same name in two g
   // The readers of the other lines still read them: no file is open, and each has its time.
   assert.deepEqual(openFiles(text), [])
   assert.equal(fileTimes(text).length, 2)
+})
+
+// node --test gives these events file by file today, so no real run mixes them. Mutant: one list of groups for all files.
+test('the groups are kept apart per file, also when the events of two files come mixed', async () => {
+  const [a, b] = ['C:\\gate\\test\\a.test.mjs', 'C:\\gate\\test\\b.test.mjs']
+  const start = (file, nesting, name) => ({ type: 'test:start', data: { file, nesting, name } })
+  const fail = (file, name) => ({ type: 'test:fail', data: { file, nesting: 1, name, details: { error: { failureType: 'testCodeFailure' } } } })
+  const events = [start(a, 0, 'group a'), start(b, 0, 'group b'), start(a, 1, 'case'), fail(a, 'case'), start(b, 1, 'case'), fail(b, 'case')]
+  let text = ''
+  for await (const line of openFilesReporter(events)) text += line
+  assert.deepEqual([readRun(text, 'test/a.test.mjs').cases, readRun(text, 'test/b.test.mjs').cases], [[['group a', 'case']], [['group b', 'case']]])
 })
 
 // Mutants: the file's own failure named as a case, or left out; a green run not ended.
