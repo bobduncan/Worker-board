@@ -4371,8 +4371,9 @@ async function main(args) {
         readState.reset()
         return done
       }
-      // B358: a goal ticked on the Goals part gets its re-check by the partner first, while a partner is on the board.
-      if (body?.command === 'state' && body?.state === 'done' && ((await readState()).advisor ?? null) !== null) return focusNow({ command: 'goal-done', id: body.id, overturn: body.overturn === true })
+      // B358: a goal ticked on the Goals part gets its re-check by the partner first, when the settings name one (B1634:
+      // `namesPartner`). While that partner's chat is missing the move is refused; only a board that names none ticks at once.
+      if (body?.command === 'state' && body?.state === 'done' && namesPartner(config)) return focusNow({ command: 'goal-done', id: body.id, overturn: body.overturn === true })
       const done = await editGoals(body, {
         canWrite: writesMap,
         file: projectFile(config, 'goals'),

@@ -1,6 +1,7 @@
-// B1634, end to end on a running board (a copy on a made-up project in a temporary folder): while the partner's chat is archived, a
-// report whose own check passed gets its check task and stays in review, through the board's refreshes and after the chat is back; a
-// board whose settings name no partner ("advisor": "") closes the same report by its own check. Made-up names only.
+// B1634, end to end on a running board (a copy on a made-up project in a temporary folder): a step reported before the partner's
+// chat is archived stays in review through the board's refreshes (until then one refresh closed it), and one reported meanwhile gets
+// its check task at once; both are still in review once the chat is back, and a goal's tick is refused while it is missing. A board
+// whose settings name no partner ("advisor": "") closes a report by its own check and ticks a goal at once. Made-up names only.
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -70,7 +71,10 @@ async function until(what, look, ms = 60_000) {
   }
 }
 
-/** A running board with a step that owes a result check, in progress with the Digger, its work outside git; `settings` joins its config.json. */
+/**
+ * A running board with a goal, and a step that owes a result check in progress with each of the Digger and the Planter (`steps`, by
+ * chat), its work outside git; `settings` joins its config.json.
+ */
 async function garden(t, settings = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'board-partner-missing-'))
   const started = []
@@ -86,7 +90,7 @@ async function garden(t, settings = {}) {
   }
   const chats = join(project, '.claude', 'chats')
   await put(join(chats, 'list.json'), '{"prefix":"Game - ","main":"Main"}')
-  const people = [['main-id', 'Main', 'main'], ['digger-id', 'Digger', 'worker'], ['advisor-id', 'Advisor', 'worker']]
+  const people = [['main-id', 'Main', 'main'], ['digger-id', 'Digger', 'worker'], ['planter-id', 'Planter', 'worker'], ['advisor-id', 'Advisor', 'worker']]
   const appFile = name => join(app, 'a', 'b', `local_${name.toLowerCase()}.json`)
   const appChat = (name, cliSessionId, isArchived = false) => JSON.stringify({ title: `Game - ${name}`, sessionId: `local_${name}`, cliSessionId, cwd: project, isArchived, createdAt: name.length, lastActivityAt: NOW })
   for (const [id, name, role] of people) {
@@ -95,18 +99,24 @@ async function garden(t, settings = {}) {
     await put(join(transcripts, `${id}.jsonl`), `${typed(NOW - 9 * MIN, 'Status?')}\n${answer(NOW - 8 * MIN, 'All fine.')}\n`)
   }
   await put(join(project, 'pictures', 'lamp.txt'), 'a lamp at every bench')
+  const goals = join(project, '.claude', 'goals.md')
+  await put(goals, '# Goals\nLast id: G1\n\n- [~] G1 A garden people visit\n    Done when: ten visitors walk every path in a day\n')
 
   const work = join(project, '.claude', 'work')
   await writeStore(work, migrateBacklog('## Lamps\n- [ ] B1 Trim the wicks (for Digger; about 1 h)\n', { now: NOW }), undefined, { now: NOW })
-  const ctx = { dir: work, now: NOW, prefix: 'Game - ', roleOf: chat => ({ Main: 'main', Digger: 'worker', Advisor: 'advisor' })[chat] ?? null, freeChats: new Set(['Digger']) }
+  const ctx = { dir: work, now: NOW, prefix: 'Game - ', roleOf: chat => ({ Main: 'main', Digger: 'worker', Planter: 'worker', Advisor: 'advisor' })[chat] ?? null, freeChats: new Set(['Digger', 'Planter']) }
   const call = async body => {
     const done = await workApi(body, ctx)
     assert.equal(done.ok, true, done.why)
     return done.result
   }
-  const { id } = await call({ chat: 'Advisor', action: 'new', title: 'Light the garden lamps', activity: 'Lamps', goal: 'G3', text: 'Warm light on every path.', summary: 'Every path has a warm lamp.', size: '1 h', what: ['a lamp at every bench'], standard: 'none (no look)' })
-  await queueFor(work, id, 'Digger', { now: NOW })
-  await call({ chat: 'Digger', action: 'take', minutes: 30, id, branch: 'none' })
+  const steps = {}
+  for (const [chat, title] of [['Digger', 'Light the garden lamps'], ['Planter', 'Light the gate']]) {
+    const { id } = await call({ chat: 'Advisor', action: 'new', title, activity: 'Lamps', goal: 'G1', text: 'Warm light on every path.', summary: 'Every path has a warm lamp.', size: '1 h', what: ['a lamp at every bench'], standard: 'none (no look)' })
+    await queueFor(work, id, chat, { now: NOW })
+    await call({ chat, action: 'take', minutes: 30, id, branch: 'none' })
+    steps[chat] = id
+  }
 
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({
@@ -118,12 +128,17 @@ async function garden(t, settings = {}) {
   const base = `http://127.0.0.1:${port}`
   const token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
   assert.ok(token, 'the served page carries the token')
+  const item = id => readFile(join(work, `${id}.md`), 'utf8')
+  const tasks = async id => {
+    const texts = await Promise.all((await readdir(work)).filter(name => /^B\d+\.md$/.test(name)).map(name => readFile(join(work, name), 'utf8')))
+    return texts.filter(text => new RegExp(`^Checks: ${id}$`, 'm').test(text)).length
+  }
   return {
-    id,
-    report: async () => {
+    steps,
+    report: async chat => {
       const reply = await fetch(`${base}/api/bridge/work`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key, 'X-Workers-Mod': MOD },
-        body: JSON.stringify({ chat: 'Digger', session: 'digger-id', action: 'report', id, merged: 'none', result: 'Context: The paths were dark. Change: Every bench has a lamp. Details: pictures/lamp.txt', points: ['pass: a lamp at every bench'] }),
+        body: JSON.stringify({ chat, session: `${chat.toLowerCase()}-id`, action: 'report', id: steps[chat], merged: 'none', result: 'Context: The paths were dark. Change: Every bench has a lamp. Details: pictures/lamp.txt', points: ['pass: a lamp at every bench'] }),
       })
       assert.equal(reply.status, 200, await reply.text())
     },
@@ -132,36 +147,59 @@ async function garden(t, settings = {}) {
       await writeFile(appFile('Advisor'), appChat('Advisor', 'advisor-id', isArchived))
       await until(`the partner's chat ${isArchived ? 'missing' : 'back'}`, async () => ((await fetch(`${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json())).advisor === null) === isArchived)
     },
-    item: () => readFile(join(work, `${id}.md`), 'utf8'),
-    tasks: async () => {
-      const texts = await Promise.all((await readdir(work)).filter(name => /^B\d+\.md$/.test(name)).map(name => readFile(join(work, name), 'utf8')))
-      return texts.filter(text => new RegExp(`^Checks: ${id}$`, 'm').test(text)).length
+    /** The person marks the goal done on the Goals part: the reply, and the goal map after it. */
+    tick: async (more = {}) => {
+      const reply = await fetch(`${base}/api/goals`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': token, Origin: base }, body: JSON.stringify({ command: 'state', id: 'G1', state: 'done', ...more }) })
+      return { status: reply.status, body: await reply.text(), map: await readFile(goals, 'utf8') }
     },
+    /** How the step stands, and how many check tasks it has. */
+    stands: async id => [stateOf(await item(id)), await tasks(id)],
+    /** The board writes the check task just after its "check passed" line: waits for the task itself, or for the step closed instead. */
+    checked: id => until(`${id} with its check task, or closed`, async () => stateOf(await item(id)) === 'done' || await tasks(id) > 0),
   }
 }
-const checkPassed = g => until('the board\'s own check passed', async () => /^- \S+ \S+ server: check passed/m.test(await g.item()))
-const stateOf = text => /^State: (.*)$/m.exec(text)[1]
+const stateOf = text => /^State: (.*)$/m.exec(text)?.[1]
 /** Time for two refreshes of the board and what each does after it. */
 const refreshes = () => wait((2 * REFRESH_SECONDS + 3) * 1000)
 
-test('a report while the partner\'s chat is archived: its check task at once, and the step stays in review until the chat is back and after', { timeout: 300_000 }, async t => {
+test('the partner\'s chat archived: a step reported before it stays in review through the refreshes, one reported meanwhile gets its check task, and a goal is not ticked', { timeout: 300_000 }, async t => {
   const g = await garden(t)
+  // The real order: in review with its check task while the chat is there, then the chat is missing at a refresh.
+  const { Digger: before, Planter: meanwhile } = g.steps
+  await g.report('Digger')
+  await g.checked(before)
+  assert.deepEqual(await g.stands(before), ['review', 1], 'reported while the chat is there')
   await g.archive(true)
-  await g.report()
-  await checkPassed(g)
-  assert.deepEqual([stateOf(await g.item()), await g.tasks()], ['review', 1])
   await refreshes()
-  assert.equal(stateOf(await g.item()), 'review', 'the chat is missing')
+  assert.deepEqual(await g.stands(before), ['review', 1], 'two refreshes with the chat missing')
+
+  await g.report('Planter')
+  await g.checked(meanwhile)
+  assert.deepEqual(await g.stands(meanwhile), ['review', 1], 'reported while the chat is missing')
+  for (const more of [{}, { overturn: true }]) {
+    const ticked = await g.tick(more)
+    assert.equal(ticked.status, 409, ticked.body)
+    assert.match(ticked.body, /its chat is not in the app's list now/)
+    assert.match(ticked.map, /^- \[~\] G1 /m)
+    assert.doesNotMatch(ticked.map, /Recheck asked|Overturned/)
+  }
+
   await g.archive(false)
   await refreshes()
-  assert.deepEqual([stateOf(await g.item()), await g.tasks()], ['review', 1], 'the chat is back')
+  assert.deepEqual([await g.stands(before), await g.stands(meanwhile)], [['review', 1], ['review', 1]], 'the chat is back')
+  const back = await g.tick()
+  assert.equal(back.status, 200, back.body)
+  assert.match(back.map, /^- \[~\] G1 [\s\S]*Recheck asked: /m)
 })
 
-test('a board whose settings name no partner closes the same report by its own check, with no check task', { timeout: 300_000 }, async t => {
+test('a board whose settings name no partner closes a report by its own check, with no check task, and ticks a goal at once', { timeout: 300_000 }, async t => {
   const g = await garden(t, { advisor: '' })
-  await g.report()
-  await checkPassed(g)
-  await until('the step done', async () => stateOf(await g.item()) === 'done')
+  await g.report('Digger')
+  await g.checked(g.steps.Digger)
   await refreshes()
-  assert.deepEqual([stateOf(await g.item()), await g.tasks()], ['done', 0])
+  assert.deepEqual(await g.stands(g.steps.Digger), ['done', 0])
+  const ticked = await g.tick()
+  assert.equal(ticked.status, 200, ticked.body)
+  assert.match(ticked.map, /^- \[x\] G1 /m)
+  assert.doesNotMatch(ticked.map, /Recheck asked/)
 })

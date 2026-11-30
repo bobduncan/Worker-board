@@ -3361,7 +3361,8 @@ worker for another try, until the attempts stall; only then the person's call, w
    (config.mjs `namesPartner`, the one rule: `advisor` left out is "Advisor", `"advisor": ""` names none), never whether the
    chat is in the app's list now. Until then one refresh with the partner's chat missing (archived for a restart, renamed, its
    app file unreadable) closed every step in review whose own check had passed. The reconcile call (state.mjs), the work API
-   (server.mjs, so also `qaAsk`) and the repair `unchecked` (the state's `hasPartner`, in the view) all take it from there.
+   (server.mjs, so also `qaAsk`), the repair `unchecked` (the state's `hasPartner`, in the view) and a goal's tick (B358,
+   server.mjs) all take it from there.
    `state.advisor` is the chat's card, null while it is missing: only who can be told or woken now goes by that, so an ask
    routed to a missing partner still goes to the person at once. Failing would look like a step that owes a result check going
    review → done with no "result check passed", fix done, tick or Accept, on a board whose settings name a partner.
@@ -3426,10 +3427,12 @@ Part 4 of G11's how (agreed 2026-10-18 21:21). The person, 20:56: "before we can
 the goal needs to be done if its actually complete"; 21:18: "verifying its actually reached and otherwise
 automatically create follow up steps".
 
-1. A tick on the Goals part (the server routes `state` done there while a partner is on the board) and Yes to "Did we reach
+1. A tick on the Goals part (the server routes `state` done there when the settings name a partner, `namesPartner`) and Yes to "Did we reach
    the goal?" ask the partner for the goal's re-check (src/focus.mjs `goalDone`, `askRecheck`): `Recheck asked:
    <date time>` under the goal, once, and the word `goal re-check:` (the goal, its Done when and goal definition, the job). A goal
-   without a Done when is refused (B354). Without a partner on the board the Goals part ticks as before.
+   without a Done when is refused (B354). B1634: while the named partner's chat is missing from the
+   app's list, the tick (its second click too) is refused (409: its chat is not in the app's list now) and the goal stays as it
+   is. Only on a board whose settings name no partner the Goals part ticks at once, as before.
 2. The partner's helper re-checks it and the partner files `work checked G<n>` (src/work/api.mjs `goalCheck`): every
    Done when point and goal definition line pass, fail or ask, the evidence picture, the score. The board writes `Rechecked
    (<date time>, <who>): <passed|failed|waits for you> · <n> of <m> points pass · gap: ... · evidence <path>` under the

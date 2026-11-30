@@ -55,16 +55,30 @@ async function stateOf(store, { apps = APPS.here, config = NAMED, now = LATER } 
   return state
 }
 
-/** One refresh of the board: the state is built, and the board makes the moves it names, by the work API as the server asks it. */
-async function refresh(store, more = {}) {
-  const state = await stateOf(store, more)
-  const hasPartner = namesPartner(more.config ?? NAMED)
+/** What the server tells its work API on a board with these settings, whatever the list shows (the running board's test reads its own). */
+const BY_SETTINGS = namesPartner(NAMED)
+/** What it told it until B1634 while the partner's chat was missing: whether the chat is in the list. */
+const BY_LIST = false
+
+const asServer = (store, body, hasPartner) => workApi(body, { ...store.ctx, now: LATER, as: 'server', hasPartner })
+
+/**
+ * The board makes the moves a state's plan names, through the work API as the server. `hasPartner` is what the API is told: each
+ * test says it, so none gets the new rule unasked. The ids moved.
+ */
+async function deliver(store, state, hasPartner) {
   let n = 0
   const done = await deliverWork({
     state, dir: store.dir, outbox: memoryStore(), now: LATER, maxChars: 2000, newId: () => `m${++n}`, keep: { messageMs: 600_000, answerMs: 48 * 60 * MIN },
-    apply: body => workApi(body, { ...store.ctx, now: LATER, as: 'server', hasPartner }),
+    apply: body => asServer(store, body, hasPartner),
   })
-  return { state, moved: done.moved, plans: state.reconciled.moves.map(one => `${one.id} ${one.to}`) }
+  return done.moved
+}
+
+/** One refresh of the board: its state is built, and the moves its plan names are made. */
+async function refresh(store, { hasPartner, ...more }) {
+  const state = await stateOf(store, more)
+  return { state, moved: await deliver(store, state, hasPartner), plans: state.reconciled.moves.map(one => `${one.id} ${one.to}`) }
 }
 const unchecked = (state, all, { now = LATER, outbox = [] } = {}) => REPAIR_RULES.find(rule => rule.id === 'unchecked')
   .check(buildView({ state, items: all, outbox, now, limits: {}, pause: null }), { seen: new Map(), observed: [] })
@@ -96,10 +110,11 @@ test('the rule: the settings name a partner unless their name is empty; left out
 for (const way of MISSING) {
   test(`the real case: the partner's chat ${way} at one refresh, back at the next: a step that owes its result check stays in review`, () => withStore(async store => {
     const { id } = await reported(store)
-    const gone = await refresh(store, { apps: APPS[way] })
+    // The work API is told what it was told until B1634, so only the plan keeps the step in review here.
+    const gone = await refresh(store, { apps: APPS[way], hasPartner: BY_LIST })
     assert.equal(gone.state.advisor, null, 'the chat is missing')
     assert.deepEqual([gone.plans, gone.moved, await stepState(store, id)], [[], [], 'review'])
-    const back = await refresh(store)
+    const back = await refresh(store, { hasPartner: BY_SETTINGS })
     assert.equal(back.state.advisor.name, 'Partner')
     assert.deepEqual([back.plans, back.moved, await stepState(store, id)], [[], [], 'review'])
   }))
@@ -111,9 +126,41 @@ test('the same for a step whose last result check failed and whose fix is not do
   assert.equal(filed.ok, true, filed.why)
   assert.equal(typeof filed.result.fix, 'string')
   for (const way of [...MISSING, 'here']) {
-    const { plans } = await refresh(store, { apps: APPS[way] })
+    const { plans } = await refresh(store, { apps: APPS[way], hasPartner: BY_LIST })
     assert.deepEqual([plans.filter(one => one.startsWith(`${id} `)), await stepState(store, id)], [[], 'review'], way)
   }
+}))
+
+const failedCheck = async store => {
+  const { id } = await reported(store)
+  const filed = await fileCheck(store, id, FAILS)
+  assert.equal(filed.ok, true, filed.why)
+  return id
+}
+for (const [what, make] of [['owes its first check', async store => (await reported(store)).id], ['failed its check, with its fix open', failedCheck]]) {
+  test(`the work API's own move to done, for a step that ${what}: refused while the chat is missing, by a call and by a stale plan`, () => withStore(async store => {
+    const id = await make(store)
+    const state = await stateOf(store, { apps: APPS.archived })
+    const stale = { ...state, reconciled: { ...state.reconciled, moves: [{ id, to: 'done' }] } }
+    const refused = await asServer(store, { action: 'advance', id, to: 'done' }, BY_SETTINGS)
+    assert.deepEqual([refused.ok, await stepState(store, id)], [false, 'review'])
+    assert.deepEqual([(await deliver(store, stale, BY_SETTINGS)).includes(id), await stepState(store, id)], [false, 'review'])
+    // Told what it was told until B1634, the same plan closes it: the refusal is the rule's own.
+    assert.deepEqual([(await deliver(store, stale, BY_LIST)).includes(id), await stepState(store, id)], [true, 'done'])
+  }))
+}
+
+test('the board\'s own check run again on a step whose check failed, with its fix open: it stays in review while the chat is missing', () => withStore(async store => {
+  const id = await failedCheck(store)
+  const check = async hasPartner => {
+    const again = await store.person({ action: 'recheck', id })
+    assert.equal(again.ok, true, again.why)
+    const done = await asServer(store, { action: 'check', id, passed: true, lines: ['work in garden', 'branch gone', 'result named'] }, hasPartner)
+    assert.equal(done.ok, true, done.why)
+    return [done.result.qa, await stepState(store, id)]
+  }
+  assert.deepEqual(await check(BY_SETTINGS), [undefined, 'review'])
+  assert.deepEqual(await check(BY_LIST), [undefined, 'done'], 'what it was told until B1634 closes it')
 }))
 
 test('a missed check task is made by the repair while the chat is missing too', () => withStore(async store => {
@@ -155,7 +202,7 @@ test('a board whose settings name no partner: its refresh closes a step in revie
   const all = await withoutTask(store, id)
   const apps = [...APPS.here, app('Advisor')]
   assert.deepEqual(unchecked(await stateOf(store, { apps, config: NONE }), all), [])
-  const { state, plans, moved } = await refresh(store, { apps, config: NONE })
+  const { state, plans, moved } = await refresh(store, { apps, config: NONE, hasPartner: namesPartner(NONE) })
   assert.equal(state.advisor, null)
   assert.ok(plans.includes(`${id} done`) && moved.includes(id), plans.join(', '))
   assert.equal(await stepState(store, id), 'done')
