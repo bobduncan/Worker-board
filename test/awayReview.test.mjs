@@ -282,7 +282,7 @@ test('the person\'s Shut down ends Away and waits for the stop file, also when t
 test('a stop file that was refused and is written at a later listing is no failure any more, and neither is one that Away on takes back', async () => {
   let refused = true
   const clock = { now: T0 }
-  const pair = keepers({ dir: 'K:\\keep', now: () => clock.now, exists: () => true, run: async () => '0 4321', writeStop: async () => { if (refused) throw busy('EPERM') }, removeStop: async () => {} })
+  const pair = keepers({ dir: 'K:\\keep', now: () => clock.now, exists: () => true, run: async () => '0 4321', writeStop: async () => { if (refused) throw busy('EIO') }, removeStop: async () => {} })
   await pair.sync(AWAY, { list: [GUARD] })
   assert.equal(pair.stopRefused(), false)
   await pair.sync(null, null)
