@@ -4423,8 +4423,11 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   still names the figure's real age. B727 (X56 reopened 3 min after a 20 h sleep, X84 filed from a wall-clock step age): the board's off time
   (`boardOffMs`, the history's gap lines) does not count in the rule's age either, so after a wake the supervisor's next lookup comes first.
   B736: `holder-not-running`, `working-not-running` and `not-cleared` also leave out the stretches the board heard no chat
-  (`deafMs`, the view's `deaf`: a stall or a restart of the board is no chat's fault). `board-deaf` (B736: the board heard no
-  chat for over 10 min while chats wrote their conversations; the lanes read as before from then on, so a hung board is not
+  (`deafMs`, the view's `deaf`: a stall or a restart of the board is no chat's fault), without the off time inside them, which
+  `boardOffMs` takes off already (B1617: hearing.mjs `deafNotOffMs`, shared with `heardOf`; a night's sleep taken off twice
+  hid a quiet chat for hours). `board-deaf` (B736: the board heard no chat for over 10 min of its running time while chats
+  wrote their conversations (B1617, X258: a sleep of 8 h 55 min read as 535 min of hearing nobody; a gap still open right
+  after a wake is off time too, and the evidence names the off time left out); the lanes read as before from then on, so a hung board is not
   hidden) and `board-slow` (B736, the rule X89's sweep wanted: two work calls within 2 min that the board answered after the
   chat's Workers mod had given up, 10 s, read from each call's request id; one finding naming the longest wait; B934: its
   evidence cites the newest three stalls of the board's stall log in those 10 min, or says the log names none).
@@ -4474,7 +4477,7 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   sweep checks leave a kept state from before such a jump (`keptSinceJump`). Other readers of `readState.last()` can still see one until
   the next read.
   The clock of every age the supervisor measures: RUNNING TIME (board-off time left out by `boardOffMs`) in `stale-checkpoint`, `open-fix`,
-  `effort-mismatch`, `review-stuck`, `dropped-fix`, `old-limit-reading` (B727) and the health summary's step and checkpoint ages (B727: a
+  `effort-mismatch`, `review-stuck`, `dropped-fix`, `board-deaf` (B1617), `old-limit-reading` (B727) and the health summary's step and checkpoint ages (B727: a
   gap inside adds "(PC off <h>)"); WALL TIME on purpose in the health summary's chat-state age, the age of a step behind a blocker, a
   limit reading's "(old: N min)" and the clock times in the findings' texts (they say what the clock showed), and in the rules whose
   words wait on a chat (`undelivered`, `unknown-lane`), which the chat's own clock decides. How long a thing
@@ -5432,7 +5435,9 @@ timers. Now each chat says it (principle 3, know don't guess).
   longer than `unknownAfterSeconds`: from its start to the first report, or between two. While one lasts and chats
   still write their conversations, each lane is read as it was when the board last heard any chat, for up to 10 min
   (`DEAF_KEEP_MS`); a chat already silent on its own stays as silent as it was. A stretch the Claude app started in, or
-  one in which no conversation was written (every chat closed), is no fault of the board and counts as before.
+  one in which no conversation was written (every chat closed), is no fault of the board and counts as before. The
+  stretches are wall time, and so is the lanes' 10 min keep (after a sleep the lanes read as now); whoever counts them
+  leaves the board's off time inside them out, each minute once (`deafNotOffMs`, B1617).
   Work health reads the state and the store the board has, and so does the bridge's check of who called it (B760: it
   still waited for a whole read after its answer). Checked end to end on a copy of the board (B760): the evening
   replayed through its own pass, with the settings' least unknown and off times (`test/boardDeafLive.test.mjs`), and a
@@ -6871,7 +6876,8 @@ visibly). The states and the words stay; what they say is now only what the boar
   Idle and not picking the word up for rule 8's limit (`undeliveredMinutes`, `wordJudge`'s `limitMs`) in running time: Late.
 - **On it** is Late ("No answer since HH:MM") only when the chat stopped (an `ended` report, the lane not running) or its report went
   stale: older than `REPORT_STALE_MS` (2 min, the Unknown pill's `UNKNOWN_ATTENTION_MS`) of the board's HEARD running time (`heardOf`:
-  from the later of the report and the board's start, the deaf spans `state.deaf` left out, as watch.mjs `deafMs`), so a board stall or
+  from the later of the report and the board's start, the deaf spans `state.deaf` left out, as watch.mjs `deafMs`,
+  each minute once: a sleep or a pause inside a deaf span is not taken off again, B1617), so a board stall or
   a landing restart turns no line amber. Past `unknownAfterSeconds` and before that it says quietly "· no news from <Chat> since HH:MM".
   A fresh turn that runs long is quiet ("<Chat> is on it · since HH:MM · for 95 min", from `JUDGE_LONGEST_MS`, the one constant). No
   limit per kind. The judge line (`needsPill` false) needs the same fresh report. While the person pauses, a stopped or quiet chat
