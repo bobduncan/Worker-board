@@ -91,7 +91,9 @@ async function atWork(store, lamp = LAMP_NONE) {
   ok(await store.lamplighter({ action: 'take', minutes: 30, id, branch: 'b-lamps' }))
   return id
 }
-const report = (store, id, ms = MIN) => store.later(ms, 'Lamplighter')({ action: 'report', id, result: 'Every path has a warm lamp.', merged: 'c0ffee1' })
+/** The builder reports it, with every point ticked (a board that wants a self-check reads them, this one leaves them). */
+const TICKED = { points: [...PASSES.points, 'pass: the old paths stay', 'pass: the gate too'], score: '80 of 75' }
+const report = (store, id, ms = MIN) => store.later(ms, 'Lamplighter')({ action: 'report', id, result: 'Every path has a warm lamp.', merged: 'c0ffee1', ...TICKED })
 const check = (store, id, passed = true) => store.server({ action: 'check', id, passed, lines: passed ? ['work in garden'] : ['the branch is still there'] })
 /** A step with no points and the Standard "none": it needs no result check. */
 async function plain(store) {
@@ -182,8 +184,8 @@ test('the person\'s answers, their Accept as refined and Autopilot\'s advice kee
     if (way === 'autopilot') assert.deepEqual(done.result.refines.map(one => one.step), [id])
     assert.deepEqual(await pointsOf(store, id), POINTS, way)
     assert.deepEqual(itemOfStep({ ok: true, items: await items(store.dir) }, id).what, [], way)
-    ok(await store.lamplighter({ action: 'report', id, result: 'Every path has a warm lamp.', merged: 'c0ffee1' }))
-    ok(await store.server({ action: 'check', id, passed: true, lines: ['work in garden'] }))
+    ok(await report(store, id))
+    ok(await check(store, id))
     assert.equal(await state(store, id), 'review', way)
   }
 }))
@@ -245,7 +247,7 @@ test('refine and refined refuse a step in the go-live line too, and no other sta
 test('a report writes whether its step owes a result check, right before its board check', () => withStore(async store => {
   const id = await atWork(store)
   ok(await report(store, id))
-  assert.deepEqual((await said(store, id)).slice(-3), ['Lamplighter: in progress → review', 'server: owes a result check: 2 agreed points', 'server: check pending'])
+  assert.deepEqual((await said(store, id)).slice(-2), ['server: owes a result check: 2 agreed points', 'server: check pending'])
   const none = await plain(store)
   ok(await report(store, none))
   assert.equal((await said(store, none)).at(-2), 'server: owes no result check: no agreed points and no Standard to check')
@@ -263,7 +265,9 @@ test('no edit after the report takes the owed check away: points emptied, or rep
   }
   for (const [what, changes] of Object.entries(edits)) {
     const lamp = { ...LAMP, title: `Light the lamps: ${what}`, standard: changes.length === 2 ? 'lamp look · pictures/lamp.png · target 75' : NONE }
-    const { id } = await reported(store, { lamp })
+    const id = await atWork(store, lamp)
+    ok(await report(store, id))
+    ok(await check(store, id))
     await byHand(store, id, ...changes)
     assert.deepEqual(await refresh(store), [], what)
     assert.equal(await wait(store, id), 'check', what)
