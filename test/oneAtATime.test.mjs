@@ -69,6 +69,44 @@ const lockText = (over = {}) => JSON.stringify({ pid: process.pid, label: 'someo
 const node = (code) => ['node', '-e', code]
 const quick = node("console.log('ran')")
 
+/** A command that runs until the file `flag` is there. */
+const untilFlag = (flag) => [...node("const f = process.argv[1]; (function look() { if (require('fs').existsSync(f)) return; setTimeout(look, 20) })()"), flag]
+
+/**
+ * Starts a run that beats every 200 ms, and answers the lock as its run decided and after two beats, and how the run ended. Its command
+ * ends only then, or once the 30 s are over, so all that time is for the beats: one of 1.5 s was over, and its lock gone, long before
+ * a wait of 5 s (one-check's go-live, 2026-11-30). Not counted: the lock that still says `taking`, whose next text (the run decided,
+ * test-slots) has a new beat time too.
+ */
+async function beating() {
+  const lock = newLock()
+  const flag = join(scratch, `beating-${++counter}`)
+  const run = start(lock, 'beating', untilFlag(flag), { HEAVY_RUN_BEAT_MS: '200' })
+  const beats = []
+  let text = 'not there yet'
+  const look = () => {
+    try {
+      text = readFileSync(lock, 'utf8')
+      const info = JSON.parse(text)
+      if (info.taking === undefined && !beats.some((one) => one.beat === info.beat)) beats.push(info)
+    } catch (error) {
+      text = `it cannot be read (${error.code ?? error.message})`
+    }
+    return beats.length >= 3
+  }
+  try {
+    const until30 = Date.now() + 30_000
+    while (!look()) {
+      if (Date.now() > until30) assert.fail(`${Math.max(0, beats.length - 1)} of 2 beats in 30 s; the lock: ${text}; the run: ${run.err.trim()}`)
+      await new Promise((done) => setTimeout(done, 20))
+    }
+  } finally {
+    // Also when it failed: the command never stays behind.
+    writeFileSync(flag, '')
+  }
+  return { lock, beats, ended: await run.done }
+}
+
 function fixture(name, text) {
   const file = join(scratch, name)
   writeFileSync(file, text)
@@ -279,12 +317,8 @@ test('F39: the real case of 2026-11-21 replayed: a first-class ticket counts 30 
 })
 
 test('F39: the holder beats while its command runs, and gives the lock back after', async () => {
-  const lock = newLock()
-  const run = start(lock, 'beating', node('setTimeout(() => {}, 1500)'), { HEAVY_RUN_BEAT_MS: '200' })
-  const seen = await until(() => existsSync(lock) && JSON.parse(readFileSync(lock, 'utf8')), 'the lock')
-  const firstBeat = seen.beat
-  await until(() => { try { const now = JSON.parse(readFileSync(lock, 'utf8')); return now.beat !== firstBeat && now } catch { return false } }, 'a newer beat', 5000)
-  assert.equal((await run.done).code, 0)
+  const { lock, ended } = await beating()
+  assert.equal(ended.code, 0)
   assert.equal(existsSync(lock), false)
 })
 
@@ -435,15 +469,14 @@ test('F39 review, blocker 1: an old copy\'s ordinary ticket goes after every fir
 })
 
 test('F39 review 3: each beat moves startedAt too (old copies judge by it), and since keeps when the slot was taken', async () => {
-  const lock = newLock()
-  const run = start(lock, 'beating', node('setTimeout(() => {}, 1500)'), { HEAVY_RUN_BEAT_MS: '200' })
-  const first = await until(() => existsSync(lock) && JSON.parse(readFileSync(lock, 'utf8')), 'the lock')
-  const later = await until(() => { try { const now = JSON.parse(readFileSync(lock, 'utf8')); return now.beat !== first.beat && now } catch { return false } }, 'a newer beat', 5000)
-  assert.equal(later.since, first.since)
-  assert.equal(later.startedAt, later.beat)
-  assert.notEqual(later.startedAt, first.startedAt)
-  assert.equal(later.order, ORDER_MARK)
-  assert.equal((await run.done).code, 0)
+  const { beats: [first, ...later], ended } = await beating()
+  for (const one of later) {
+    assert.equal(one.since, first.since)
+    assert.equal(one.startedAt, one.beat)
+    assert.notEqual(one.startedAt, first.startedAt)
+    assert.equal(one.order, ORDER_MARK)
+  }
+  assert.equal(ended.code, 0)
 })
 
 test('F39 review 4: a live holder with an old beat (the PC slept) is not freed before two beats of the waiter\'s clock, nor while its lock changes', async () => {
