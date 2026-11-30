@@ -513,6 +513,18 @@ test('a measurement waits for an idle PC and nothing starts beside it; an ordina
   assert.equal(await big.done, 0)
 })
 
+test('an idle run that need not be alone (the slow tier) still waits until nothing runs, with two slots free', { timeout: 60000 }, async () => {
+  const lock = newLock()
+  setMode(lock, { slots: 3 })
+  const flag = newFlag()
+  const work = start(lock, 'work', untilFlag(flag))
+  await until(() => runs(work), 'a run at work')
+  const idle = start(lock, 'slow-tier', node(''))
+  await staysWaiting(idle, 'the PC is not idle')
+  raise(flag)
+  assert.deepEqual(await Promise.all([work.done, idle.done]), [0, 0])
+})
+
 test('a run that just took its slot counts once, though its ticket is still there for a moment; a ticket that is another run\'s counts beside the lock', { timeout: 30000 }, async () => {
   const lock = newLock()
   setMode(lock, { slots: 2 })
@@ -904,6 +916,20 @@ test('a taking run ahead counts by its lock, also when its ticket was dropped in
   assert.equal(run.ran(), false)
   rmSync(slotPath(run.lock, 2))
   assert.equal(await done, 0)
+})
+
+test('a run that must be alone only ever makes slot 1: when an old copy is quicker there, it makes no other slot', { timeout: 30000 }, async () => {
+  const slots = []
+  const run = inProcess('test', FIRST, (when, slot, one) => {
+    slots.push(slot)
+    if (when === 'before' && slots.length === 1) writeFileSync(slotPath(one.lock, 1), lockText({ lanes: undefined }))
+  })
+  const done = run.start()
+  await until(() => run.said.some(line => /waiting for someone/.test(line)), 'the run waiting for the old copy')
+  assert.equal(run.ran(), false)
+  rmSync(slotPath(run.lock, 1))
+  assert.equal(await done, 0)
+  assert.deepEqual([...new Set(slots)], [slotPath(run.lock, 1)])
 })
 
 test('a taking run ahead of the same work: this run gives its slot back, though there is room for both', { timeout: 30000 }, async () => {
