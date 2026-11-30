@@ -92,11 +92,10 @@ and the briefings for the main chat and the workers.
    ```
    → the tests end with `fail 0`. They run at low priority (below normal) on half the PC's cores (`tools/test.mjs`), so
    games and programs get the CPU first. One heavy run at a time happens on the PC, across every chat, worktree and
-   landing (2026-11-11; `HEAVY_RUN_SLOTS=2` allows two), first come first served: `npm test` waits its turn while
-   another run holds it (`tools/one-at-a-time.mjs`). A landing's gate is the light check (`npm test -- --gate`): it leaves the
-   slowest test files (`test/slow-files.json`) out unless the change touches their area, and the big suite
-   (`tools/big-suite.mjs`) runs every file when the PC is idle, at least every 4 hours and each night; `node
-   tools/big-suite.mjs --status` says how it stands. `npm run demo -- --port 4311` shows the page with made-up data, if you
+   landing (2026-11-11), or as many as the PC's first board sets (`testSlots`, below), first come first served: `npm test` waits its turn while
+   another run holds it (`tools/one-at-a-time.mjs`). A landing's gate (`npm test -- --gate`) runs every test
+   file but `test/landScriptFull.test.mjs`, which only tests the go-live code: that one runs when that code changes
+   (`src/goliveFiles.mjs`). `npm run demo -- --port 4311` shows the page with made-up data, if you
    want to look first (Ctrl+C ends it).
 3. **The Workers mod (optional).** The board carries it, in `mods\workers` (B251). In the board's folder:
    ```
@@ -334,8 +333,9 @@ board switches the partner to high effort and asks it for a fundamental evaluati
 it brings you 2 or 3 other ways to pick (with `approveRebuilds` on, it goes ahead with its advised way and gives you a
 recap); the Focus page shows the count, the evaluation, and a rebuild that waits for you.
 It is also the board's ⚙ panel (B361): "Approve rebuilds by itself" (Off,
-On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10). A click there writes the
-setting into config.json, every other setting kept, and the board runs on it at once.
+On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10). "Test runs at once" (`testSlots`, 1 unless set, 1 to 3) is
+in the panel of the PC's first board only, and the CPU line says how many go at once now. Low is always 1, and a go-live check or a
+measurement runs alone. A click there writes the setting into config.json, every other setting kept, and the board runs on it at once.
 `autopilot` (false unless set; the ⚙ panel's "Autopilot", Off and On, 2026-10-31): the work runs until a goal is ready.
 You are asked when a goal starts, when it is ready, and for what no chat can do; everything else is decided for you, with
 Undo. While it is on the board routes every open ask once (src/work/autopilot.mjs): a detail question to the partner, the

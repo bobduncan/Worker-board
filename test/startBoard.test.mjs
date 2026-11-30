@@ -10,18 +10,19 @@ import { dirname, join } from 'node:path'
 import test, { describe } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 
-import { ANSWER_MS, WAIT_MS, boardAt, earlyEndVerdict } from '../start-board.mjs'
+import { ANSWER_MS, boardAt, earlyEndVerdict } from '../start-board.mjs'
 import { startEnv } from '../src/keeper.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'start-board.mjs')
-const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 30_000, env: startEnv(process.env) })
 /**
  * B1555 (faster slow tests): spawnSync's answer, without holding this process: the cases that wait on a slow board run side by side
  * (a spawnSync would hold every other case's waits too). `{ status, stdout, stderr }`, the child killed at `timeout`.
+ * B1577 (chat 1's review): the kill at 120 s, above the script's own limits (two 20 s listings, a 30 s WMI start, the 20 s wait): a slow
+ * but right start is never killed; each case's own words say whether it ended at once.
  */
-function spawnAsync(command, args, { timeout = 30_000, env = process.env } = {}) {
+function spawnAsync(command, args, { timeout = 120_000, env = process.env } = {}) {
   return new Promise(done => {
     const child = spawn(command, args, { env, windowsHide: true })
     let stdout = ''
@@ -48,24 +49,6 @@ test('a page that is not the worker board is not taken for it', async t => {
   assert.equal(await boardAt(await freePort()), false)
 })
 
-test('the script starts the board once, says where, and leaves a running board alone', async t => {
-  const port = String(await freePort())
-  const first = run('--demo', '--port', port)
-  const pid = Number(first.stdout.match(/process (\d+)/)?.[1])
-  t.after(async () => {
-    if (Number.isInteger(pid)) try { process.kill(pid) } catch {}
-    const until = Date.now() + 10_000
-    while (await boardAt(port) && Date.now() < until) await new Promise(done => setTimeout(done, 200))
-  })
-  assert.equal(first.status, 0, first.stderr)
-  assert.ok(first.stdout.startsWith(`The worker board runs: http://127.0.0.1:${port}/ (process ${pid}; its words go to data/board.log)`), first.stdout)
-  assert.equal(await boardAt(port), true)
-  const again = run('--demo', '--port', port)
-  assert.deepEqual([again.status, again.stdout.trim()], [0, `The worker board runs already: http://127.0.0.1:${port}/`])
-  const quiet = run('--demo', '--port', port, '--quiet')
-  assert.deepEqual([quiet.status, quiet.stdout], [0, ''])
-})
-
 // Signals change 5 (2026-11-02, D3): the script starts the keeper, never a bare board, and a cold start has a new token.
 
 test('startEnv: what a keeper hands its own board is not handed on; the rest of the env is', () => {
@@ -74,22 +57,6 @@ test('startEnv: what a keeper hands its own board is not handed on; the rest of 
   assert.equal(env.WORKER_BOARD_CHILD, '1', 'the env it was given is left as it was')
 })
 
-test('run from inside a board\'s process, the script still starts a keeper with a new token', async t => {
-  const port = String(await freePort())
-  const kept = 'a1'.repeat(32)
-  const first = spawnSync(process.execPath, [SCRIPT, '--demo', '--port', port], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, WORKER_BOARD_CHILD: '1', WORKER_BOARD_TOKEN: kept } })
-  const pid = Number(first.stdout.match(/process (\d+)/)?.[1])
-  t.after(async () => {
-    if (Number.isInteger(pid)) try { process.kill(pid) } catch {}
-    const until = Date.now() + 10_000
-    while (await boardAt(port) && Date.now() < until) await new Promise(done => setTimeout(done, 200))
-  })
-  assert.equal(first.status, 0, first.stderr)
-  const token = /[0-9a-f]{64}/.exec(await fetch(`http://127.0.0.1:${port}/`).then(reply => reply.text()))?.[0]
-  assert.ok(token !== undefined && token !== kept, 'a new token')
-  const state = await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json())
-  assert.equal(state.version.canRestart, true, 'the board runs under a keeper: it can be started anew')
-})
 
 // F10 (2026-11-14): the boards survive a Claude app update: the keeper is started through WMI, outside the caller's process tree and
 // its job. The proof is the update's own mechanism (chat 1's review): tools/job-kill.ps1 runs a shell (a node process that runs
@@ -101,21 +68,24 @@ const DATA = join(dirname(fileURLToPath(import.meta.url)), '..', 'data')
 const JOB_KILL = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'job-kill.ps1')
 const windows = { skip: process.platform !== 'win32' ? 'Windows only' : false }
 const isAlive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
-const parentNameOf = pid => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId)).Name`], { encoding: 'utf8', timeout: 30_000, windowsHide: true }).stdout.trim()
+// B1577 (chat 1's review): the cleanups and the parent's name through spawnAsync, so one case's PowerShell never holds the others'
+// waits (a 1.5 s probe whose answer had come was read as a timeout after a 2.5 s spawnSync, measured).
+const psRun = command => spawnAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { timeout: 30_000 }).then(said => said.stdout.trim())
+const parentNameOf = pid => psRun(`$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId)).Name`)
 /** Ends every keeper and board of the demo on `port` (the keeper's line is "server.mjs" --log --demo --port N), until none is left. */
 async function sweep(port) {
-  const psRun = command => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', timeout: 30_000, windowsHide: true }).stdout.trim()
-  const until = Date.now() + 15_000
+  const until = Date.now() + 60_000
   let left = '1'
   while (Date.now() < until && left !== '0') {
-    psRun(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
+    await psRun(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
     await new Promise(done => setTimeout(done, 400))
-    left = psRun(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' }).Count`)
+    left = await psRun(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' }).Count`)
   }
   assert.equal(left, '0', `nothing of the demo on ${port} is left running`)
 }
+/** Ends the keeper `pid` (when known) and then everything of the demo on `port`. */
 const stopDemo = async (pid, port) => {
-  if (Number.isInteger(pid)) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
+  if (Number.isInteger(pid)) await spawnAsync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 30_000 })
   await sweep(port)
 }
 /** The shell's script: runs start-board.mjs for the demo on `port`, prints its words, lingers (as a chat's shell would). */
@@ -149,9 +119,10 @@ async function fakeBoard(t, port, delayMs, script = FAKE) {
   // Its command line is the demo's own board's (this folder's server.mjs, --demo, the port): what start-board.mjs --demo looks for.
   const child = spawn(process.execPath, ['-e', script, join(HERE, 'server.mjs'), '--demo', '--port', String(port), String(port), String(delayMs)], { stdio: 'ignore', windowsHide: true })
   t.after(() => { try { child.kill() } catch {} })
-  const until = Date.now() + 5000
+  // B1577: 30 s to listen (5 s failed twice in full checks); the loop returns as soon as the port is open.
+  const until = Date.now() + 30_000
   while (Date.now() < until) {
-    const open = await new Promise(done => { const s = createConnection({ port: Number(port), host: '127.0.0.1' }); s.once('connect', () => { s.destroy(); done(true) }); s.once('error', () => done(false)) })
+    const open =await new Promise(done => { const s = createConnection({ port: Number(port), host: '127.0.0.1' }); s.once('connect', () => { s.destroy(); done(true) }); s.once('error', () => done(false)) })
     if (open) return child
     await new Promise(done => setTimeout(done, 100))
   }
@@ -211,7 +182,40 @@ test('F24, re-check (c): importing start-board.mjs raises nothing (only the scri
 
 // B1555 (faster slow tests): the cases that wait on a slow or made-up board run side by side, each on a port of its own. The keeper's
 // own cases (a job, --stop, --anew) stay one after another among themselves: they start and end real keepers.
-describe('B1555: start-board.mjs against slow, held and lost ports, side by side', { concurrency: 8 }, () => {
+describe('B1555: start-board.mjs against slow, held and lost ports, side by side', { concurrency: 10 }, () => {
+  // B1577: the two plain starts run here too (each a real keeper on a port of its own), through spawnAsync so the others wait on.
+  // B1577 (chat 1's review): each cleanup is set before the first run and ends the keeper and its board by the port too (a killed or
+  // failed start leaves no pid, and a WMI keeper is no child of the script); the page is asked with ANSWER_MS, as side by side it may
+  // take more than the probe's 1.5 s.
+  test('the script starts the board once, says where, and leaves a running board alone', async t => {
+    const port = String(await freePort())
+    let pid
+    t.after(() => stopDemo(pid, port))
+    const first = await runAsync('--demo', '--port', port)
+    pid = Number(first.stdout.match(/process (\d+)/)?.[1])
+    assert.equal(first.status, 0, first.stderr)
+    assert.ok(first.stdout.startsWith(`The worker board runs: http://127.0.0.1:${port}/ (process ${pid}; its words go to data/board.log)`), first.stdout)
+    assert.equal(await boardAt(port, ANSWER_MS), true)
+    const again = await runAsync('--demo', '--port', port)
+    assert.deepEqual([again.status, again.stdout.trim()], [0, `The worker board runs already: http://127.0.0.1:${port}/`])
+    const quiet = await runAsync('--demo', '--port', port, '--quiet')
+    assert.deepEqual([quiet.status, quiet.stdout], [0, ''])
+  })
+
+  test('run from inside a board\'s process, the script still starts a keeper with a new token', async t => {
+    const port = String(await freePort())
+    const kept = 'a1'.repeat(32)
+    let pid
+    t.after(() => stopDemo(pid, port))
+    const first = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { env: { ...process.env, WORKER_BOARD_CHILD: '1', WORKER_BOARD_TOKEN: kept } })
+    pid = Number(first.stdout.match(/process (\d+)/)?.[1])
+    assert.equal(first.status, 0, first.stderr)
+    const token = /[0-9a-f]{64}/.exec(await fetch(`http://127.0.0.1:${port}/`).then(reply => reply.text()))?.[0]
+    assert.ok(token !== undefined && token !== kept, 'a new token')
+    const state = await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json())
+    assert.equal(state.version.canRestart, true, 'the board runs under a keeper: it can be started anew')
+  })
+
   describe('the keeper and its job, one after another', { concurrency: 1 }, () => {
     test('F10: a board started from a shell inside a job survives the job\'s termination (the keeper\'s parent is WmiPrvSE, not the shell); the line names the keeper\'s pid', windows, async t => {
       const port = String(await freePort())
@@ -222,7 +226,7 @@ describe('B1555: start-board.mjs against slow, held and lost ports, side by side
       assert.ok(Number.isInteger(pid), said.stdout)
       assert.doesNotMatch(said.stdout, /started as a child, not through WMI/, 'the WMI route, not the fallback')
       assert.match(said.stdout, /terminated exited=True/, 'the shell died with its job')
-      assert.equal(parentNameOf(pid), 'WmiPrvSE.exe', 'the keeper was made by WMI, not by the shell')
+      assert.equal(await parentNameOf(pid), 'WmiPrvSE.exe', 'the keeper was made by WMI, not by the shell')
       assert.equal(isAlive(pid), true, 'the keeper outlived the job')
       // B1555: side by side the page may take more than the probe's 1.5 s; a slow board is a running board (F24a), a dead one is refused at once.
       assert.equal(await boardAt(port, ANSWER_MS), true, 'the board still answers after the job that started it was terminated')
@@ -244,11 +248,11 @@ describe('B1555: start-board.mjs against slow, held and lost ports, side by side
 
     test('F10: --stop writes the stop sign first (so the watcher leaves the board down), ends the keeper and its board, and writes the sign again once they are gone; --anew starts a new keeper while one answers', windows, async t => {
       const port = String(await freePort())
-      const first = run('--demo', '--port', port)
+      const first = await runAsync('--demo', '--port', port)
       const pid = Number(first.stdout.match(/process (\d+)/)?.[1])
       t.after(() => stopDemo(pid, port))
       assert.equal(first.status, 0, first.stderr)
-      const anew = run('--demo', '--port', port, '--anew')
+      const anew = await runAsync('--demo', '--port', port, '--anew')
       const second = Number(anew.stdout.match(/process (\d+)/)?.[1])
       t.after(() => stopDemo(second, port))
       assert.ok(Number.isInteger(second) && second !== pid, `a second keeper although the board answers: ${anew.stdout} ${anew.stderr}`)
@@ -259,21 +263,21 @@ describe('B1555: start-board.mjs against slow, held and lost ports, side by side
       const before = existsSync(sign) ? readFileSync(sign, 'utf8') : null
       t.after(() => { if (before === null) rmSync(sign, { force: true }); else writeFileSync(sign, before) })
       rmSync(sign, { force: true })
-      const stopped = run('--stop', '--demo', '--port', port)
+      const stopped = await runAsync('--stop', '--demo', '--port', port)
       assert.equal(stopped.status, 0, stopped.stderr)
       assert.match(stopped.stdout, new RegExp(`^The worker board on port ${port} is stopped \\(keeper .*\\); no stop sign \\(a demo is not this folder's board\\)\\.`))
       assert.equal(existsSync(sign), false, 'a demo\'s stop writes no stop sign')
       assert.deepEqual([isAlive(pid), isAlive(second), await boardAt(port)], [false, false, false], 'keepers and board gone')
       // The real board's --stop (its own port, no keeper running here): the sign, written first and again, with by: 'command'.
       const began = Date.now()
-      const real = run('--stop')
+      const real = await runAsync('--stop')
       assert.equal(real.status, 0, real.stderr)
       assert.match(real.stdout, /^No board of this folder was running on port \d+; the stop sign is written; the watcher leaves it down until the next start\.$/m)
       const written = JSON.parse(readFileSync(sign, 'utf8'))
       assert.deepEqual([written.why, written.by, written.at >= began], ['stopped', 'command', true])
       // Another port of the folder: no sign either.
       rmSync(sign, { force: true })
-      const other = run('--stop', '--port', String(Number(port) + 1))
+      const other = await runAsync('--stop', '--port', String(Number(port) + 1))
       assert.match(other.stdout, /no stop sign \(port \d+ is not this folder's board\)/)
       assert.equal(existsSync(sign), false)
     })
@@ -282,7 +286,7 @@ describe('B1555: start-board.mjs against slow, held and lost ports, side by side
     const port = String(await freePort())
     const fake = await fakeBoard(t, port, 10_000)
     const began = Date.now()
-    const said = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { timeout: 40_000, env: startEnv(process.env) })
+    const said = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { env: startEnv(process.env) })
     assert.deepEqual([said.status, said.stdout.trim()], [0, `The worker board runs already: http://127.0.0.1:${port}/`], said.stderr)
     assert.ok(Date.now() - began >= 10_000, 'it waited for the answer')
     assert.ok(ANSWER_MS > 10_000)
@@ -294,11 +298,11 @@ describe('B1555: start-board.mjs against slow, held and lost ports, side by side
   test('F24a: a board of this folder that never answers is still a running board (its keeper brings it back): nothing started, the line says why', windows, async t => {
     const port = String(await freePort())
     const fake = await fakeBoard(t, port, 120_000)
-    const said = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { timeout: 40_000, env: startEnv(process.env) })
+    const said = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { env: startEnv(process.env) })
     assert.equal(said.status, 0, said.stderr)
     assert.match(said.stdout.trim(), new RegExp(`^The worker board runs already: http://127\\.0\\.0\\.1:${port}/ \\((a keeper of this folder runs \\(process ${fake.pid}\\)|process ${fake.pid} of this folder holds the port) but did not answer within 15 seconds: slow or starting; nothing started\\)$`))
     assert.equal(fake.exitCode, null, 'the made-up board was left alone')
-    const quiet = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port, '--quiet'], { timeout: 40_000, env: startEnv(process.env) })
+    const quiet = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port, '--quiet'], { env: startEnv(process.env) })
     assert.deepEqual([quiet.status, quiet.stdout], [0, ''])
   })
 
@@ -306,7 +310,7 @@ describe('B1555: start-board.mjs against slow, held and lost ports, side by side
     const port = String(await freePort())
     await fakeBoard(t, port, 120_000)
     // A PATH without PowerShell: the listing cannot start; the holder alone does not decide.
-    const said = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { timeout: 40_000, env: { ...startEnv(process.env), PATH: dirname(process.execPath), Path: dirname(process.execPath) } })
+    const said = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { env: { ...startEnv(process.env), PATH: dirname(process.execPath), Path: dirname(process.execPath) } })
     assert.equal(said.status, 1)
     assert.match(said.stderr.trim(), new RegExp(`^The worker board on http://127\\.0\\.0\\.1:${port}/ did not answer within 15 seconds and the PC's processes could not be listed \\(.+\\): whether this folder's board runs is unknown; nothing started\\.$`))
     assert.equal(said.stdout, '')
@@ -316,16 +320,67 @@ describe('B1555: start-board.mjs against slow, held and lost ports, side by side
     await new Promise(done => server.once('listening', done))
     t.after(() => server.close())
     const port = String(server.address().port)
-    const said = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { timeout: 40_000, env: startEnv(process.env) })
+    const said = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { env: startEnv(process.env) })
     assert.equal(said.status, 1)
     assert.match(said.stderr.trim(), new RegExp(`^Port ${port} is held by process ${process.pid} \\(.*startBoard\\.test\\.mjs.*\\), not by this folder's board: nothing started\\.$`))
     assert.equal(said.stdout, '')
   })
 
-
 })
 
-// B1555: these run alone, after the cases side by side: two time an end "at once" (under the 20 s wait), and the port race needs its winner up on time (side by side under a full gate the keeper won the port itself, twice).
+// B1577 (chat 1's review): rounds 5 and 4 and the port race run alone, one after another, after the cases side by side. The script judges
+// an early end from the folder's one data/board.log, so beside other starts round 5 could take round 4's "Port N is in use" for its own
+// lost race (a product change would be needed to run them side by side). "At once" counts from the board's own end (its line in the log),
+// not from this test's spawn: a clock from the spawn also counted the PC's listing and WMI start and failed at 16.5-23 s under load.
+/** The script's run beside a watch on the folder's board.log: `{ said, seen, ended }`, the moments the log first held `words` and the run ended. */
+async function runWatchingLog(args, env, words) {
+  const log = join(DATA, 'board.log')
+  const from = existsSync(log) ? statSync(log).size : 0
+  let ended = null
+  const running = spawnAsync(process.execPath, [SCRIPT, ...args], { env }).then(said => { ended = Date.now(); return said })
+  const holds = () => existsSync(log) && readFileSync(log).subarray(from).toString('utf8').includes(words)
+  let seen = null
+  while (seen === null && ended === null) {
+    if (holds()) seen = Date.now()
+    else await new Promise(done => setTimeout(done, 100))
+  }
+  const said = await running
+  // An end before the watch saw the line: the line counts from the end (at once).
+  if (seen === null && holds()) seen = ended
+  return { said, seen, ended }
+}
+/**
+ * At once: the script ends within this of its board's own line (its next look, a 1.5 s probe, its end, beside 11 other files: chat 1's
+ * recheck). A wait-out ends at the keeper's start + 20 s, the line at its boot (round 5) or its boot + the 8 s port retry (round 4).
+ */
+const AT_ONCE_MS = 10_000
+
+test('F10, round 5: an early end that is no port race (the child dies before it is up) fails at once with the log\'s words, not after the 20 s wait', windows, async t => {
+  const port = String(await freePort())
+  t.after(() => sweep(port))
+  // The fallback route (the keeper as this script's child) hands the caller's env on; the test hook ends the board at once.
+  const { said, seen, ended } = await runWatchingLog(['--demo', '--port', port], { ...startEnv(process.env), WORKER_BOARD_START_ROUTE: 'child', WORKER_BOARD_FAIL_START: '1' }, 'WORKER_BOARD_FAIL_START is set')
+  assert.equal(said.status, 1, `${said.stdout} ${said.stderr}`)
+  assert.match(said.stderr, /WORKER_BOARD_FAIL_START is set|before it was up/)
+  assert.doesNotMatch(said.stderr, /did not answer on .* within 20 seconds/, 'at once, not after the wait')
+  assert.ok(seen !== null, `the board's own line is in data/board.log: ${said.stderr}`)
+  assert.ok(ended - seen < AT_ONCE_MS, `at once: ${ended - seen} ms after the board's own line (not after the 20 s wait)`)
+})
+
+test('F10, round 4: under --anew a lost race IS a failure (the winner is the old board the cold restart kills next): 1 at once, with the log\'s words; the verdict in words', windows, async t => {
+  const port = String(await freePort())
+  await fakeBoard(t, port, 120_000, RACE_FAKE)
+  t.after(() => sweep(port))
+  const { said, seen, ended } = await runWatchingLog(['--demo', '--port', port, '--anew'], startEnv(process.env), `Port ${port} is in use`)
+  assert.equal(said.status, 1, `${said.stdout} ${said.stderr}`)
+  assert.doesNotMatch(said.stderr, /did not answer on .* within 20 seconds/, 'at once, not after the wait')
+  assert.match(said.stderr, new RegExp(`Port ${port} is in use`), 'its own lost race, in the log\'s words')
+  assert.ok(seen !== null, `its board's own "Port ${port} is in use" line is in data/board.log`)
+  assert.ok(ended - seen < AT_ONCE_MS, `at once: ${ended - seen} ms after its board's "Port ${port} is in use" line (not after the 20 s wait)`)
+  assert.deepEqual([earlyEndVerdict({ words: 'Port 4310 is in use: the board may be running already.', isAnew: false }), earlyEndVerdict({ words: 'Port 4310 is in use', isAnew: true }), earlyEndVerdict({ words: 'The board ended with code 1 before it was up', isAnew: false }), earlyEndVerdict({ words: '' })], ['race', 'fail', 'fail', 'fail'])
+})
+
+// B1555/B1582: the port race runs alone too: its winner must answer only once the loser is gone (side by side under a full gate the keeper won the port itself, twice).
 test('F10, re-check item 2: a keeper that loses the port race (another keeper\'s board holds the port and answers seconds later) is no failure: the script waits for the board and ends with 0', windows, async t => {
   const port = String(await freePort())
   // A board of this folder (the demo's own, by its command line) that holds the port and is up after 14 s: the race's winner. The check
@@ -341,7 +396,7 @@ test('F10, re-check item 2: a keeper that loses the port race (another keeper\'s
   t.after(() => sweep(port))
   const logFile = join(HERE, 'data', 'board.log')
   const from = existsSync(logFile) ? readFileSync(logFile).length : 0
-  const said = spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { timeout: 40_000, env: { ...startEnv(process.env), WORKER_BOARD_SKIP_CHECK: '1' } })
+  const said = spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { env: { ...startEnv(process.env), WORKER_BOARD_SKIP_CHECK: '1' } })
   let ended = false
   said.then(() => { ended = true })
   const keepers = () => spawnAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--log --demo --port ${port}' }).Count`], { timeout: 30_000 }).then(one => one.stdout.trim())
@@ -358,29 +413,4 @@ test('F10, re-check item 2: a keeper that loses the port race (another keeper\'s
   assert.ok(lost, `the keeper lost the race: its board's "Port ${port} is in use" line (the script ended first: ${stdout} ${stderr})`)
   assert.equal(status, 0, `it waited for the winner's board, instead of failing on the keeper's early end: ${stdout} ${stderr}`)
   assert.match(stdout, new RegExp(`^The worker board runs already: http://127\\.0\\.0\\.1:${port}/ \\(another keeper won the port; this one, process \\d+, ended\\)`))
-})
-test('F10, round 5: an early end that is no port race (the child dies before it is up) fails at once with the log\'s words, not after the 20 s wait', windows, async t => {
-  const port = String(await freePort())
-  t.after(() => sweep(port))
-  // The fallback route (the keeper as this script's child) hands the caller's env on; the test hook ends the board at once.
-  const began = Date.now()
-  const said = await spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port], { timeout: 40_000, env: { ...startEnv(process.env), WORKER_BOARD_START_ROUTE: 'child', WORKER_BOARD_FAIL_START: '1' } })
-  assert.equal(said.status, 1, `${said.stdout} ${said.stderr}`)
-  // B1582: "at once" is under the script's own wait (WAIT_MS, 20 s): a start that waits it out takes longer than that by itself; a
-  // tighter bound (12 s) failed under a full suite's load, where the keeper's start alone takes seconds.
-  assert.ok(Date.now() - began < WAIT_MS, `at once, not after the ${WAIT_MS / 1000} s wait: ${Date.now() - began} ms`)
-  assert.match(said.stderr, /WORKER_BOARD_FAIL_START is set|before it was up/)
-  assert.doesNotMatch(said.stderr, /did not answer on .* within 20 seconds/)
-})
-
-test('F10, round 4: under --anew a lost race IS a failure (the winner is the old board the cold restart kills next): 1 at once, with the log\'s words; the verdict in words', windows, async t => {
-  const port = String(await freePort())
-  await fakeBoard(t, port, 120_000, RACE_FAKE)
-  t.after(() => sweep(port))
-  const began = Date.now()
-  const said = await runAsync('--demo', '--port', port, '--anew')
-  assert.equal(said.status, 1, `${said.stdout} ${said.stderr}`)
-  assert.ok(Date.now() - began < WAIT_MS, `at once, not after the ${WAIT_MS / 1000} s wait (B1582: under it, as round 5): ${Date.now() - began} ms`)
-  assert.match(said.stderr, /is in use|before it was up/)
-  assert.deepEqual([earlyEndVerdict({ words: 'Port 4310 is in use: the board may be running already.', isAnew: false }), earlyEndVerdict({ words: 'Port 4310 is in use', isAnew: true }), earlyEndVerdict({ words: 'The board ended with code 1 before it was up', isAnew: false }), earlyEndVerdict({ words: '' })], ['race', 'fail', 'fail', 'fail'])
 })

@@ -25,7 +25,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { appendFile, copyFile, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { constants as osConstants, cpus as osCpus, homedir, setPriority, tmpdir } from 'node:os'
+import { constants as osConstants, cpus as osCpus, homedir, setPriority } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -40,7 +40,7 @@ import { landedWaitOf } from './src/work/landedWait.mjs'
 import { chatLogKeeper, isReadOut, leftSubjects } from './src/chatLogs.mjs'
 import { backgroundOf } from './src/chatReport.mjs'
 import { findCodex, makePicture } from './src/codex.mjs'
-import { checkSetting, panelSettings, rebuildsApproved, settingChanged } from './src/boardSettings.mjs'
+import { checkSetting, panelSettings, rebuildsApproved, settingChanged, TEST_SLOTS_ELSEWHERE, testSlotsOf } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf, notesToMain } from './src/work/lists.mjs'
 import { plainName } from './src/work/names.mjs'
@@ -54,8 +54,6 @@ import { fixHomeFile, homeFilesNow } from './src/homeFiles.mjs'
 import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, localFile, picturesOf, resolveStored, retroFolderOf, retroSkillOf, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
 import { REFERENCE_BYTES, ideasFolder, referencesFolder, checkDesign, designActivity, designState, picturesActivity, inTurn, parseDesignSettings, promptFor } from './src/design.mjs'
 import { bugsState, fileBug, waitingFolder } from './src/bugs.mjs'
-import { stateFiles as bigSuiteFiles } from './src/bigSuite.mjs'
-import { BIG_SUITE_LOOK_MS, BIG_SUITE_STALE_MS, bigSuitePass } from './src/bigSuitePass.mjs'
 import { ideasFile, ideasOver, placeReferences } from './src/ideas.mjs'
 import { boardView, exitAt, keptStart, lastStopOf, stopWhy, writeStop } from './src/boardSelf.mjs'
 import { START_ANEW, keep, startEnv } from './src/keeper.mjs'
@@ -135,6 +133,7 @@ import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
 import { goLiveNow, landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
+import { startDailySteps } from './src/goliveDailySteps.mjs'
 import { gitCall, goliveRunner, LINE_EVERY_MS, lineApply, lineReads, modeLevel } from './src/goliveRunner.mjs'
 import { lineFileOf } from './src/work/goliveLine.mjs'
 import { patientReportCheck } from './src/work/check.mjs'
@@ -2627,61 +2626,6 @@ async function main(args) {
     await assetsQueue.pass()
   })
   if (assetsQueue !== null) setInterval(lookAtAssets, ASSETS_MS)
-  // S9 (the PC plan, the person's choice of 2026-11-25): the big suite runs every test file of main when the PC is idle, at least every
-  // 4 hours and once each night (src/bigSuite.mjs, tools/big-suite.mjs), while each go-live's gate is the light check. Only the PC's
-  // first board starts it (config `bigSuite` says otherwise), where the loops run; it files the fix step of a red run once.
-  // Core review: never a board in the temporary folder (the tests' copied boards, which may be first in a list of their own).
-  const runsBigSuite = !isDemo && !isShowOnly && historyFrom === undefined
-    && !resolve(HERE).toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())
-    && (config.bigSuite ?? (firstBoard !== null && resolve(firstBoard).toLowerCase() === resolve(HERE).toLowerCase()))
-  if (runsBigSuite) {
-    // Core review: git gets a minute at most, so a pass never hangs on it.
-    const gitOf = args => new Promise(done => {
-      const child = spawn('git', args, { cwd: HERE, windowsHide: true })
-      let out = ''
-      const timer = setTimeout(() => {
-        child.kill()
-        done({ code: 1, out })
-      }, 60_000)
-      timer.unref()
-      child.stdout.on('data', chunk => { out += chunk })
-      child.on('error', () => {
-        clearTimeout(timer)
-        done({ code: 1, out })
-      })
-      child.on('close', code => {
-        clearTimeout(timer)
-        done({ code, out })
-      })
-    })
-    // One pass at a time (core review: a slow store or git must never let two passes file the same step).
-    const lookAtBigSuite = () => loops.single('big-suite', async () => {
-      if (!(await ownsLoops())) return
-      const heavy = await import('./tools/one-at-a-time.mjs')
-      const lock = heavy.lockPath()
-      await bigSuitePass({
-        lock, tool: heavy, landings: join(HERE, 'data', 'landings.jsonl'), filed: join(HERE, 'data', 'big-suite-filed.json'),
-        say: line => console.error(line),
-        mainHead: async () => {
-          const head = await gitOf(['rev-parse', 'refs/heads/main'])
-          return head.code === 0 ? head.out.trim() : null
-        },
-        commitsBetween: async (from, to) => {
-          const list = await gitOf(from === null ? ['rev-list', '--max-count=500', to] : ['rev-list', `${from}..${to}`])
-          return new Set(list.code === 0 ? list.out.split('\n').map(one => one.trim()).filter(Boolean) : [])
-        },
-        start: () => {
-          const log = openSync(bigSuiteFiles(lock).log, 'a')
-          const child = spawn(process.execPath, [join(HERE, 'tools', 'big-suite.mjs'), '--run', HERE], { detached: true, stdio: ['ignore', log, log], windowsHide: true, cwd: HERE })
-          child.on('error', error => console.error(`big suite: the runner could not start: ${error.message}`))
-          child.unref()
-          closeSync(log)
-        },
-        make: call => workAction(call, 'person'), read: () => readStore(workDir),
-      })
-    }, { staleMs: BIG_SUITE_STALE_MS })
-    setInterval(lookAtBigSuite, BIG_SUITE_LOOK_MS)
-  }
   // T5.2 P2: a stored path's place, through the table (today: `join(project, path)`; P3 moves the pictures and the store with it).
   const inProject = (project, path) => resolveStored({ ...config, project }, path, { boardDir: HERE })
   /** The picture readers' and writers' home: `root` the boundary, `abs` the table's answer for a stored path (src/pictures.mjs). */
@@ -3037,8 +2981,10 @@ async function main(args) {
   // (`heavyModeWriter: true`, chat 1's review): at start, on every level change and as a beat on every CPU pass; removed on a
   // clean stop. Only that board reads the core map (once per PC, cached also when there is none). No map: no file, and the
   // queue keeps today's behaviour; the CPU line says so as information.
-  const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, run: fn => loops.run('cpu-mode', fn) }) : null
+  const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, slots: () => testSlotsOf(config), run: fn => loops.run('cpu-mode', fn) }) : null
   let coreMapNote = null
+  // Test-slots: how many heavy runs the queue lets go at once now, by the queue tool's own rule, for the CPU line.
+  let queueSlots = () => null
   // S8: the work cores' mask (a decimal string, as cpu.mjs sets it), for Full's pass over what the chats started; null: Full fences nothing.
   let workMask = null
   // The cores of a heavy run's own fence in Full (S5: all the work cores), for the runs that are going when Low ends.
@@ -3075,6 +3021,7 @@ async function main(args) {
     note: () => coreMapNote,
     fence: () => workMask,
     heavyFence: () => heavyMask,
+    testSlots: () => queueSlots(),
     project: config.project,
     onList: listing => lag?.hear(listing),
     seenFile: heavyMode === null ? null : join(HERE, 'data', 'cpu-seen.json'),
@@ -3085,6 +3032,8 @@ async function main(args) {
     applyCpu()
     setInterval(applyCpu, Math.max(5, config.refreshSeconds) * 1000)
     if (lagProbe !== null) {
+      const { slotsOf } = await import('./tools/one-at-a-time.mjs')
+      queueSlots = () => slotsOf()
       lag = lagRecorder({
         file: join(HERE, 'data', 'perf', 'lag.jsonl'), cores: logicalCores(), probe: lagProbe.run, gpu: nvidiaGpu(),
         cpus: osCpus, threads: () => personThreads,
@@ -3133,6 +3082,15 @@ async function main(args) {
     }
     setInterval(lookAtLine, LINE_EVERY_MS)
   }
+  // One check (2026-11-30): files the fix step of a go-live's daily run of the go-live script's test, on the person's board only.
+  startDailySteps({
+    runs: lineRuns && workWriters !== null, dataDir: join(HERE, 'data'), loops, ownsLoops, now: clock, isClosing: () => isClosing,
+    make: call => workAction(call, 'person'), read: () => readStore(workDir), say: line => console.error(line),
+    changed: () => {
+      work.reset?.()
+      readState.reset()
+    },
+  })
 
   /**
    * The Retrospective tab (chat 1's brief, 2026-11-27): the pages of the project's weekly retrospective and the button that asks
@@ -3180,7 +3138,7 @@ async function main(args) {
   let sayNow = null
   // B361: the settings panel's "Approve rebuilds by itself" and the other settings, one change at a time.
   const SETTINGS_WHY_NOT = 'This board shows the history of another board: change its settings on that board.'
-  const boardSettingsNow = () => panelSettings(config, { canSet: historyFrom === undefined, whyNot: SETTINGS_WHY_NOT })
+  const boardSettingsNow = () => panelSettings(config, { canSet: historyFrom === undefined, whyNot: SETTINGS_WHY_NOT, slotsHere: heavyMode !== null })
   let settingsQueue = Promise.resolve()
   const settingsTurn = run => {
     const turn = settingsQueue.then(run, run)
@@ -3991,6 +3949,7 @@ async function main(args) {
       const checked = checkSetting(body)
       if (!checked.ok) return checked
       if (historyFrom !== undefined) return { ok: false, status: 409, why: SETTINGS_WHY_NOT }
+      if (checked.key === 'testSlots' && heavyMode === null) return { ok: false, status: 409, why: TEST_SLOTS_ELSEWHERE }
       if (!isDemo) {
         // T5.2 P4: into the project's board-settings.json when it has one (this PC's keys still into config.json).
         const file = settingFileFor(config, join(HERE, 'config.json'), checked.key)
@@ -4009,6 +3968,8 @@ async function main(args) {
       }
       if (checked.key === 'routingMode') config.routing = parseRoutingPolicy({ ...(config.routing?.policy ?? {}), mode: checked.value })
       else config[checked.key] = checked.value
+      // Test-slots: into the queue's mode file at once, so a waiting run reads it at its next look.
+      if (checked.key === 'testSlots') await heavyMode.beat()
       readState.reset()
       // Autopilot (2026-10-31): switched on, the open asks are routed at once; switched off, nothing is routed back by itself.
       // 2026-11-02 (the person: "if autopilot is turned on, the outstanding, needing for attentions get reevaluated and possible

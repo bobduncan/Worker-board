@@ -80,6 +80,13 @@
 //   (`<lock>.new`) and renamed into place, so it appears whole; and one reader (ticketsIn, also the board's view) reads queue, room,
 //   queue and gives each ticket once. A ticket that cannot be read keeps its place until its run has ended (the process its name
 //   says) or it was not written for 5 minutes.
+// - Test-slots (2026-11-30, the person's wish; chat 1's plan): as many runs go at once as the mode file of the PC's first board says
+//   (slotsOf; its setting `testSlots`), read again at every look; Low, or no good mode file, is one, and HEAVY_RUN_SLOTS counts only on a
+//   lock of a test's own. One rule (mayStart) decides every start. A run that must be alone (besideOf: a gate and what belongs to it, a
+//   measurement, an old copy's run without `lanes: 2`) starts only when nothing runs, nothing starts beside it, and while it waits in
+//   the queue only the runs the order puts before it start. Two runs of one checkout, or of the same work
+//   outside one (workOf), never go at once, and an idle run still waits
+//   until nothing runs. A run makes its slot's lock with `taking`, looks again, and starts only once its lock says it decided.
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, statSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
@@ -112,6 +119,11 @@ const UNREADABLE_LOOK_MS = 250
 const TICKET_READ_PAUSE_MS = 2
 /** Ticket order: how soon a run looks again while its own ticket is not in its place. */
 const NO_TICKET_LOOK_MS = 50
+/** Test-slots: how long a run that just made its slot waits for one behind it that is still deciding, and how often it looks. */
+const TAKE_WAIT_MS = 5000
+const TAKE_LOOK_MS = 20
+/** Test-slots: how long a run tries to write into its lock that it has decided (a reader may hold the file open a moment). */
+const TAKE_DECIDE_MS = 1000
 /** Ticket order: how long a run's ticket stays in the settle room after its queue ticket is made, for copies that read each folder once. */
 export const MOVE_LINGER_MS = 1000
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
@@ -140,11 +152,78 @@ export function lockPath(env = process.env) {
   return env.HEAVY_RUN_LOCK || path.join(os.tmpdir(), LOCK_NAME)
 }
 
-/** How many heavy runs may go at once (HEAVY_RUN_SLOTS, default 1). */
+/** How many heavy runs may go at once when nothing says more. */
 export const DEFAULT_SLOTS = 1
-export function slotsOf(env = process.env) {
+/**
+ * Test-slots (the person, 2026-11-30: "2-3 tests at once if you meassure that it wont lag and that its not the case in low mode"): the
+ * slots now, read again at every look. Only the mode file of a live board with a fresh beat allows more than one (readMode): in Full
+ * its `slots.full` (the board's setting `testSlots`, the one place of the number). Low, no file, one that is old or cannot be read, and one
+ * without a right number: one. HEAVY_RUN_SLOTS counts only on a lock of a test's own, never on this PC's real one.
+ */
+export function slotsOf(env = process.env, seams = {}) {
   const number = Math.floor(Number(env.HEAVY_RUN_SLOTS))
-  return Number.isFinite(number) && number >= 1 ? number : DEFAULT_SLOTS
+  if (number >= 1 && Number.isFinite(number) && !isRealLock(env)) return number
+  const mode = readMode(env, seams)
+  return mode.level === 'full' && Number.isInteger(mode.slots?.full) && mode.slots.full >= 1 ? mode.slots.full : DEFAULT_SLOTS
+}
+/** Whether `env` names this PC's real lock (by default, or written out). */
+function isRealLock(env) {
+  const plain = (file) => path.resolve(file).toLowerCase()
+  return plain(lockPath(env)) === plain(path.join(os.tmpdir(), LOCK_NAME))
+}
+
+/** The mark of a ticket and a lock of a copy that knows the rules below; one without it is an old copy's (1: away-slots, never live). */
+export const LANES_MARK = 2
+/** A label without its leading `yield:` and `idle:`. */
+const plainLabel = (label) => String(label ?? '').replace(/^(?:(?:yield|idle):)+/i, '')
+/**
+ * Chat 1, 2026-11-30: how many runs may go beside a landing's gate (and its reruns alone, its mod check and the hand-off holder's
+ * place). 0: refused go-lives are the person's first question, and load from other runs is suspected, not proven; so a gate is as
+ * quiet as with one slot. Raise it only once the measurement shows that gates can take the load (then also look at gateWaits,
+ * which counts the hand-off holder's ticket as a waiting gate).
+ */
+export const RUNS_BESIDE_GATE = 0
+/** Labels (plainLabel) of runs that measure: their numbers prove nothing beside another run. (The big suite, slow tier, draw and trial jobs are none.) */
+export const MEASURE_LABEL = /^(?:perf-|b\d+-measure\d*$|measure)/i
+/**
+ * The one check "this run must be alone": how many runs may go beside the run of a lock or a ticket. A gate and a measurement: none.
+ * So for an old copy's: its ticket starts only when nothing runs (slots that always refill would keep it waiting for good), and its
+ * lock may be a gate's without saying so (copies from before P4). So for one that cannot be read.
+ */
+export function besideOf(info) {
+  if (info?.lanes !== LANES_MARK) return 0 // ends with the game's copy of this change, and main merged into the open worktrees
+  if (info.first === true) return RUNS_BESIDE_GATE
+  return MEASURE_LABEL.test(plainLabel(info.label)) ? 0 : Infinity
+}
+
+/** The checkout or worktree a folder lies in (the nearest folder up with a .git), as one spelling, or null. */
+export function checkoutOf(cwd) {
+  if (typeof cwd !== 'string' || cwd === '') return null
+  for (let at = path.resolve(cwd); ; at = path.dirname(at)) {
+    if (existsSync(path.join(at, '.git'))) return at.toLowerCase()
+    if (at === path.dirname(at)) return null
+  }
+}
+
+/**
+ * The step a label names (the first one), as `b1629`, or null: check-b1629, yield:b1629-mutant1 and b1629-r2, not b16290. The board's
+ * rule is namesStep (src/work/stepNames.mjs); this file is also copied alone, so it has its own: a test says that both agree.
+ */
+export function stepInLabel(label) {
+  return /(?:^|[^a-z0-9])(b\d+)/i.exec(String(label ?? ''))?.[1].toLowerCase() ?? null
+}
+
+/**
+ * What a run works on, from its folder and label; null without a folder. Two runs of the same work never go at once: runs of one
+ * worktree share its node_modules link and build output, and a stalled run's sweep (the board's tools/test.mjs) ends every process of
+ * its folder. In a checkout it is the checkout alone, whatever the label. Elsewhere (many runs start in the project folder) it is the
+ * folder and the step its label names (stepInLabel), or else the label's first part, up to the first `-` (yield:ticket-side is
+ * ticket). It cannot see jobs for other work, by their labels, that work in the same worktree from outside it.
+ */
+export function workOf({ cwd, label } = {}) {
+  if (typeof cwd !== 'string' || cwd === '') return null
+  const part = stepInLabel(label) ?? plainLabel(label).split('-')[0].toLowerCase()
+  return checkoutOf(cwd) ?? `${path.resolve(cwd).toLowerCase()}|${part}`
 }
 
 /**
@@ -514,9 +593,11 @@ function lineOf(file, mine) {
  * slot for one ordinary run ahead of the gate; stopping a background run costs its restart, keeping it costs the gate the whole run.
  */
 export function gateWaits(file, slots = 1) {
-  if (!queueOf([`${file}.queue`]).some((one) => one.first && !one.unknown)) return false
-  for (let n = 1; n <= slots; n += 1) if (!existsSync(slotPath(file, n))) return false
-  return true
+  const order = queueOf([`${file}.queue`])
+  // Test-slots: a gate has no room by takeTurn's own rule (mayStart), counting every held slot, also one beyond `slots`.
+  let held = 0
+  for (let n = 1, count = slotCountOf(file, slots); n <= count; n += 1) if (existsSync(slotPath(file, n))) held += 1
+  return order.some((one) => one.first && !one.unknown && held >= Math.min(slots, 1 + one.beside))
 }
 
 /** P4: whether a gate is in the line at all: a first-class ticket waits, or a first-class run of this copy holds a slot (its lock says so). */
@@ -593,12 +674,12 @@ function ticketsSeen(folders, watched, beatMs, now = Date.now()) {
 /**
  * A queue ticket as queueOrder reads it, from its file name and its JSON: one place for every reader (this helper, the board's view
  * src/testQueue.mjs). `settles`: a run that gave way to a gate (its ticket's `gaveWay`), which takes no slot while a gate is in the line.
- * Ticket order: a ticket that cannot be read now (`info` null) is `unknown`. It may be a gate's or not, so aheadOf counts it both ways;
+ * Ticket order: a ticket that cannot be read now (`info` null) is `unknown`. It may be a gate's or not, so linesOf gives it both ways;
  * it stops no yield run and settles nobody (gateWaits, gateInLine).
  */
 export function orderEntry(name, info) {
-  if (!info) return { name, first: true, fair: true, settles: false, unknown: true }
-  return { name, first: info?.first === true, fair: info?.order === ORDER_MARK, settles: Number.isInteger(info?.gaveWay) && info.gaveWay > 0 }
+  if (!info) return { name, first: true, fair: true, settles: false, unknown: true, beside: 0 }
+  return { name, first: info?.first === true, fair: info?.order === ORDER_MARK, settles: Number.isInteger(info?.gaveWay) && info.gaveWay > 0, beside: besideOf(info) }
 }
 
 /** When a ticket came, from its name (`<ms, 15 digits>-<pid>.json`). */
@@ -622,17 +703,43 @@ export function queueOrder(tickets) {
 }
 
 /**
- * How many tickets go before `ticketName` in the queue's order (`first` is kept for the callers of before F39: the ticket says it).
- * Ticket order (chat 1's review): an unknown ticket only ever makes this run wait longer. As a gate it may also move a settling run
- * back, behind it, so the larger count of two orders holds: with every unknown ticket a gate, and with every one ordinary. It never
- * tries a mix. With one slot that was never too low, but with two or more it was in 211 of 127,928 random lines (chat 1's
- * reviewer), so a run could start too early. Before more than one slot (Away, part 3) this must count right for every mix.
+ * The lines a run must go by when some tickets in it are unread (`unknown`): each may be a gate's or not. A run starts only when it
+ * may in every one of them, so an unread ticket only ever makes it wait longer.
+ * Only the LATEST gate moves a settling run back, so n + 1 lines stand for every mix of n: for each number of the unread tickets,
+ * oldest first, those as gates and the later ones as ordinary. (An older one as a gate too comes earlier itself and moves no other;
+ * one that settles, or an old copy's, only comes later than an ordinary one.) test/aheadOfMixes.test.mjs compares with every mix.
  */
+export function linesOf(order) {
+  const unknown = order.filter((one) => one.unknown).sort((a, b) => (a.name < b.name ? -1 : 1))
+  return Array.from({ length: unknown.length + 1 }, (_, gates) => {
+    const asGate = new Set(unknown.slice(0, gates))
+    return order.map((one) => (one.unknown ? { ...one, first: asGate.has(one) } : one))
+  })
+}
+
+/** The tickets before `ticketName` in one line (`first` is kept for the callers of before F39: the ticket says it). */
+function ticketsAhead(line, ticketName, first) {
+  const sorted = queueOrder(line.some((one) => one.name === ticketName) ? line : [...line, { name: ticketName, first: first === true, fair: true }])
+  return sorted.slice(0, sorted.findIndex((one) => one.name === ticketName))
+}
+
+/** How many tickets go before `ticketName` in the queue's order: the most in any line of linesOf. */
 export function aheadOf(order, ticketName, first) {
-  const mine = order.find((one) => one.name === ticketName) ?? { name: ticketName, first: first === true, fair: true }
-  const all = order.some((one) => one.name === ticketName) ? order : [...order, mine]
-  const count = (tickets) => queueOrder(tickets).findIndex((one) => one.name === ticketName)
-  return Math.max(count(all), count(all.map((one) => (one.unknown ? { ...one, first: false } : one))))
+  return Math.max(...linesOf(order).map((line) => ticketsAhead(line, ticketName, first).length))
+}
+
+/**
+ * Test-slots, the one rule: whether the run of `ticketName` may start beside `holders` (the locks of the runs that hold a slot), in every
+ * line of linesOf. The limit is how many may hold a slot once it has started: `slots`, or less when the run itself (`own`, its
+ * besideOf), a holder or a ticket before it must be alone; it starts when fewer tickets go before it than there is room under that
+ * limit. With a limit of one this is exactly the one-slot queue, so whoever waits behind such a ticket lets the line drain.
+ */
+export function mayStart(order, ticketName, first, { slots, own = Infinity, holders = [] }) {
+  return linesOf(order).every((line) => {
+    const ahead = ticketsAhead(line, ticketName, first)
+    const limit = Math.min(slots, 1 + own, ...holders.map((one) => 1 + besideOf(one)), ...ahead.map((one) => 1 + (one.beside ?? Infinity)))
+    return ahead.length < limit - holders.length
+  })
 }
 
 /** Ticket order: how many files this process wrote beside the folders: each try has a name of its own, so a held one is never in the way. */
@@ -658,7 +765,7 @@ function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay
    * as its gate read as stale. startedAt stays when it came.
    */
   const beat = () => {
-    const text = JSON.stringify({ pid: process.pid, label, cwd, startedAt: new Date(at).toISOString(), ...(first ? { first: true } : {}), ...(idle ? { idle: true } : {}), ...gave, order: ORDER_MARK, beat: new Date().toISOString() })
+    const text = JSON.stringify({ pid: process.pid, label, cwd, startedAt: new Date(at).toISOString(), ...(first ? { first: true } : {}), ...(idle ? { idle: true } : {}), ...gave, order: ORDER_MARK, lanes: LANES_MARK, beat: new Date().toISOString() })
     newTickets += 1
     const beside = path.join(newFolder, `${path.basename(folder)}.${name}.${process.pid}-${newTickets}.new`)
     try {
@@ -696,10 +803,10 @@ function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay
 
 /**
  * Waits for a slot and takes it, first come first served. Resolves to the function that gives it back, or to null when
- * `stop` aborted the wait. The poll and say intervals are in `timing`; `slots` how many may run at once. S3: an `idle` run waits
+ * `stop` aborted the wait. The poll and say intervals are in `timing`; `slotsNow` says how many may run at once, asked at every look. S3: an `idle` run waits
  * in the idle room until the queue holds no ticket, then takes a free slot at once or goes back to the room.
  */
-async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first = false, idle = false, holdMaxMs = HOLD_MAX_MS, gaveWay = null, mark = '', yields = false }) {
+async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 1, first = false, idle = false, holdMaxMs = HOLD_MAX_MS, gaveWay = null, mark = '', yields = false }) {
   mkdirSync(path.dirname(file), { recursive: true })
   const queue = `${file}.queue`
   mkdirSync(queue, { recursive: true })
@@ -767,15 +874,87 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
       // stopped
     }
   }
+  const own = besideOf({ first, label, lanes: LANES_MARK })
+  const work = workOf({ cwd, label })
+  const sameWork = (one) => work !== null && workOf(one ?? {}) === work
+  /** Whether this run may hold a slot beside `holders`: `most` slots at most, `mine` its own orderEntry, `more` runs that take one now. */
+  const mayHold = (holders, mine, most, more = []) => {
+    // A run that just took its slot still has its ticket for a moment (its lock says which): it counts once, as a holder.
+    const held = new Set(holders.map((one) => one?.ticket).filter(Boolean))
+    const line = lineOf(file, mine).filter((one) => !held.has(one.name))
+    const order = [...line, ...more.filter((one) => !line.some((ticket) => ticket.name === one.name))]
+    return !holders.some(sameWork) && mayStart(order, mine.name, first, { slots: most, own, holders })
+  }
+  /**
+   * Test-slots: whether this run keeps `slot`, which it just made (its lock says `taking`: its ticket's name). With one slot the lock
+   * file itself decided who was first; with more, two runs that both saw room can each make a slot of their own. Each makes its
+   * lock, then looks, so at least one sees the other. Chat 1's fixed rule, so never both give theirs back: a run that has decided
+   * (no `taking`) keeps its slot; of two that still decide, the one the queue's order puts first. So this run gives its slot
+   * back when it is not its turn beside the decided runs and the runs ahead of it. A taking run's place comes from its lock, so it
+   * counts also when its ticket was dropped meanwhile (a pause of over 5 minutes) and every run sees the same order.
+   * It waits for a taking run behind it (or a lock just being written) only when the two may not go together, at most the take wait,
+   * then gives its slot back. That ends: takeTurn's look counts a taking lock as a run that holds a slot, under the same rule, so
+   * this run, its ticket still in line, makes no slot again until that very lock has decided or is gone (DESIGN.md says why it
+   * always is). It also gives up when `slot` is no longer its own: freed while this run was paused, perhaps another's by now.
+   */
+  const keeps = async (slot, text, mine, most) => {
+    for (const end = Date.now() + timing.takeWait; !stop.signal.aborted; await nap(TAKE_LOOK_MS)) {
+      if (readLock(slot)?.raw !== text) return false
+      const slots = Math.min(most, slotsNow())
+      const decided = []
+      const taking = []
+      let unread = false
+      for (let n = 1, count = slotCountOf(file, slots); n <= count; n += 1) {
+        const there = slotPath(file, n) === slot ? null : readLock(slotPath(file, n))
+        if (there === null || (there.info && !pidRuns(there.info.pid))) continue
+        if (there.info?.pid === process.pid && there.info.label === label && there.info.cwd === cwd) continue
+        if (there.info === null) unread = true
+        else (typeof there.info.taking === 'string' ? taking : decided).push(there.info)
+      }
+      const entries = taking.map((one) => orderEntry(one.taking, one))
+      if (!mayHold(decided, mine, slots, entries)) return false
+      // The taking runs the order puts behind this one, in any of its lines (an unread ticket may move a settling one).
+      const order = [...lineOf(file, mine), ...entries]
+      const before = new Set(linesOf(order).flatMap((line) => ticketsAhead(line, mine.name, first).map((one) => one.name)))
+      if (taking.some((one) => before.has(one.taking) && sameWork(one))) return false
+      if (!unread && mayHold([...decided, ...taking.filter((one) => !before.has(one.taking))], mine, slots, entries.filter((one) => before.has(one.name)))) return true
+      if (Date.now() >= end) return false
+    }
+    return false
+  }
+  /** Writes into our lock at `slot` that this run has decided: its new text, or null when the lock is not ours any more or will not be written. */
+  const decide = async (slot, text, held) => {
+    const now = new Date().toISOString()
+    const decided = JSON.stringify({ ...held, startedAt: now, beat: now })
+    for (const end = Date.now() + TAKE_DECIDE_MS; ; await sleep(10)) {
+      if (rewriteLock(slot, text, decided)) return decided
+      const there = readLock(slot)
+      if (there === null || (there.raw !== null && there.raw !== text) || Date.now() >= end) return null
+    }
+  }
   /** Takes the first free slot we can make: the function that gives it back, or null when another run was quicker. */
-  const takeFree = (free) => {
-    for (const slot of free) {
+  const takeFree = async (free, mine, most) => {
+    // A run that must be alone takes slot 1 alone, as an old copy does: there the file itself decides between the two.
+    for (const slot of free.filter((n) => n <= Math.min(most, 1 + own)).map((n) => slotPath(file, n))) {
       const taken = new Date().toISOString()
       // P4: a first-class run's lock says so, so a run that gave way sees a gate that holds the slot too (its settle time).
-      const held = { pid: process.pid, label, cwd, since: taken, ...(first ? { first: true } : {}), ...(yields ? { yields: true } : {}), order: ORDER_MARK }
+      const held = { pid: process.pid, label, cwd, since: taken, ticket: mine.name, ...(first ? { first: true } : {}), ...(yields ? { yields: true } : {}), order: ORDER_MARK, lanes: LANES_MARK }
       // F39, review: `startedAt` moves with every beat (old copies judge a lock by it alone); `since` stays.
-      let text = JSON.stringify({ ...held, startedAt: taken, beat: taken })
+      // While it decides it also says how often it gave way, which its place in the line goes by (orderEntry).
+      let text = JSON.stringify({ ...held, taking: mine.name, ...(gaveWay?.times > 0 ? { gaveWay: gaveWay.times } : {}), startedAt: taken, beat: taken })
+      await timing.atTake?.('before', slot)
       if (createLock(slot, text)) {
+        await timing.atTake?.('after', slot)
+        const kept = await keeps(slot, text, mine, most)
+        if (kept) await timing.atTake?.('decide', slot)
+        // A run starts only once its own lock says that it has decided: every other run goes by that lock.
+        const decided = kept ? await decide(slot, text, held) : null
+        if (decided === null) {
+          // Only our own text is removed; one Windows would not remove now is this run's own leftover, removed at its next look.
+          giveBack(slot, text)
+          return null
+        }
+        text = decided
         // F14: the moment the work begins, for a log of the run (land.ps1 starts the gate's clock here). P4: the caller's mark last.
         say(`one-at-a-time: ${label} runs now (waited ${Math.round((Date.now() - came) / 1000)} s)${mark}`)
         // F39: the beat, while the command runs: only into the lock that is still ours. S3, chat 1's review: after a sleep of the PC
@@ -804,6 +983,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
   }
   try {
     while (!stop.signal.aborted) {
+      const slots = slotsNow()
       const holders = []
       const free = []
       for (let n = 1, count = slotCountOf(file, slots); n <= count; n++) {
@@ -817,15 +997,13 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
           seen = null
         }
         if (seen) holders.push(seen.info)
-        else if (n <= slots) free.push(slot)
+        else if (n <= slots) free.push(n)
       }
       ticket.beat()
       // P4: the settle time of a run that gave way: no slot while a gate is in the line, nor for GATE_SETTLE_MS after one was.
       if (settles && gateInLine(file, slots)) gateSeenAt = Date.now()
       const settling = settles && Date.now() - gateSeenAt < (timing.settle ?? GATE_SETTLE_MS)
       if (settles && !idle) moveTicket(settling ? settleRoomOf(file) : queue)
-      // Room is our slots less every run that holds one, ours or beyond (2026-11-11).
-      const room = Math.min(free.length, slots - holders.length)
       const running = () => holders.map((one) => `${one.label} in ${one.cwd} (since ${clock(one.since ?? one.startedAt)})`).join('; ')
       if (idle) {
         // S3, review: a ticket of ours that could not be removed after a look (Windows holds a file just made) goes at the next one.
@@ -836,11 +1014,13 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
         const others = ticketsSeen(lineFolders(file), watchedTickets, timing.beat).filter((one) => one.pid !== process.pid)
         // P4, core review 3: a leftover room ticket of this very run is never older than itself.
         const oldest = ticketsSeen([idleRoomOf(file)], watchedTickets, timing.beat).filter((one) => one.pid !== process.pid || one.name === ticket.name)[0]
-        if (!settling && placed === null && room > 0 && others.length === 0 && (oldest === undefined || oldest.name === ticket.name)) {
+        if (!settling && placed === null && holders.length === 0 && free.length > 0 && others.length === 0 && (oldest === undefined || oldest.name === ticket.name)) {
           // Its room ticket stays meanwhile (another name): it is never out of sight, and an ordinary run never reads that room.
           placed = ticketIn(queue, Date.now(), { label, cwd, atTicket })
-          // One look in the queue's own order: a run that came a moment before goes first, and this one goes back to the room.
-          const giveBackSlot = aheadOf(lineOf(file, orderEntry(placed.name, { order: ORDER_MARK })), placed.name, false) < room ? takeFree(free) : null
+          // One look in the queue's own order: a run that came a moment before goes first, and this one goes back to the room. An idle PC
+          // is one where nothing runs, not one with a free slot: one slot at most, whatever the number.
+          const mine = orderEntry(placed.name, { label, order: ORDER_MARK, lanes: LANES_MARK })
+          const giveBackSlot = mayHold(holders, mine, 1) ? await takeFree(free, mine, 1) : null
           if (placed.leave()) placed = null
           if (giveBackSlot && placed === null) return giveBackSlot
           if (giveBackSlot) {
@@ -866,25 +1046,26 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
         await nap(lookAfter(timing.poll))
         continue
       }
-      const order = lineOf(file, orderEntry(ticket.name, { first, order: ORDER_MARK, gaveWay: gaveWay?.times }))
+      const mine = orderEntry(ticket.name, { first, label, order: ORDER_MARK, lanes: LANES_MARK, gaveWay: gaveWay?.times })
       // F14: a first-class run (a landing's gate) counts only the first-class tickets before it; an ordinary run counts every ticket
       // before it and every first-class one.
-      const ahead = aheadOf(order, ticket.name, first)
-      // Our turn when fewer runs came before us than there is room (a ticket we cannot read: go by the room).
-      if (!settling && room > 0 && ahead < room) {
-        const giveBackSlot = takeFree(free)
+      const ahead = () => aheadOf(lineOf(file, mine), mine.name, first)
+      // Our turn when the one rule says so (mayStart) and a slot is free.
+      if (!settling && free.length > 0 && mayHold(holders, mine, slots)) {
+        const giveBackSlot = await takeFree(free, mine, slots)
         if (giveBackSlot) return giveBackSlot
         await nap(50)
         continue
       }
       if (Date.now() - saidAt >= timing.say) {
-        const before = ahead > 0 ? `, ${ahead} ahead of this run` : ''
+        const before = ahead() > 0 ? `, ${ahead()} ahead of this run` : ''
         say(`waiting for ${settling ? `the gates to settle (${running() || 'no run'})` : running() || 'a free slot'}${before}${gaveSaid}`)
         saidAt = Date.now()
       }
       // P4: a first-class run looks every quarter poll while a run that gives way holds a slot (its lock says `yields`), so it takes
       // the slot it is given within a quarter poll, not a whole one.
-      await nap(lookAfter(first && holders.some((one) => one.yields === true) ? giveWayLookOf(timing.poll) : timing.poll))
+      // Test-slots: a run that only just takes its slot may give it back within the moment.
+      await nap(lookAfter(holders.some((one) => typeof one.taking === 'string') ? Math.min(250, timing.poll) : first && holders.some((one) => one.yields === true) ? giveWayLookOf(timing.poll) : timing.poll))
     }
     return null
   } finally {
@@ -928,7 +1109,7 @@ export const FENCE_PRIORITY = { full: 'BelowNormal', low: 'Idle' }
 /** How old the mode file's beat may be (the board beats on every CPU pass, every few seconds). */
 export const MODE_STALE_MS = 2 * 60 * 1000
 
-/** The mode file beside the lock: `{ level, mask, cores }` for the level, or `{ why }` when there is none to go by. */
+/** The mode file beside the lock: `{ level, mask, cores }` for the level (and its `slots` when it has them), or `{ why }` when there is none to go by. */
 export function readMode(env = process.env, { alive = pidRuns, now = Date.now } = {}) {
   let mode
   try {
@@ -947,7 +1128,7 @@ export function readMode(env = process.env, { alive = pidRuns, now = Date.now } 
   if (level === null || typeof hex !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(hex) || BigInt(hex) === 0n || !Number.isInteger(cores) || cores < 1) {
     return { why: 'the mode file names no level and mask' }
   }
-  return { level, mask: BigInt(hex), cores }
+  return { level, mask: BigInt(hex), cores, ...(typeof mode.slots === 'object' && mode.slots !== null ? { slots: mode.slots } : {}) }
 }
 
 /** The PowerShell that sets a process's cores and answers the cores it then has (a decimal number). */
@@ -1034,6 +1215,9 @@ export async function runOneAtATime({
   // Ticket order: called once a ticket is written but not in its place ('written'), between a move's two steps ('moving') and at the
   // end of every look's move ('moved') (the tests' seam for a run that stands still there).
   atTicket = undefined,
+  // Test-slots: awaited before ('before') and after ('after') a slot's lock is made, and between its last look and its decision
+  // ('decide') (the tests' seam for two runs that take at once).
+  atTake = undefined,
 }) {
   // S3, review: a first-class run (a landing's gate) never waits for an idle PC, whatever its label.
   const idle = env.HEAVY_RUN_FIRST !== '1' && isIdleRun(label, env)
@@ -1047,6 +1231,8 @@ export async function runOneAtATime({
   let quiet = () => {}
   const came = Date.now()
   let began = null
+  // Test-slots: the slots the log names are those when the run took its slot (or now, for one that never did).
+  let slotsThen = null
   let code = null
   let fenceSaid = null
   // P4: a background run gives way to a gate while it holds the slot; how often in a row, and since when it came.
@@ -1056,7 +1242,7 @@ export async function runOneAtATime({
   const mark = markOf(env)
   /** P4: one record in the run log per give-way (core review 4: a run that never finishes still shows in the log). */
   const logGaveWay = () => logRun(env, {
-    at: new Date(came).toISOString(), label, cwd, first: false, ...(idle ? { idle: true } : {}), slots: slotsOf(env),
+    at: new Date(came).toISOString(), label, cwd, first: false, ...(idle ? { idle: true } : {}), slots: slotsThen ?? slotsOf(env),
     waitedS: Math.round(((began ?? Date.now()) - came) / 1000), ranS: began === null ? 0 : Math.round((Date.now() - began) / 1000),
     exit: null, fence: fenceSaid, stopped: 'gave way to a gate', gaveWay: gaveWay.times,
   })
@@ -1079,13 +1265,14 @@ export async function runOneAtATime({
     // P4: one pass per hold; a hold that gave way to a gate waits again where it came from, and its command starts over.
     for (;;) {
       if (env.HEAVY_RUN_HELD !== '1') {
-        const timing = { poll: positive(env.HEAVY_RUN_POLL_MS, POLL_MS), say: positive(env.HEAVY_RUN_SAY_MS, SAY_MS), beat: positive(env.HEAVY_RUN_BEAT_MS, BEAT_MS), settle: positive(env.HEAVY_RUN_SETTLE_MS, GATE_SETTLE_MS), cameAt: positive(env.HEAVY_RUN_CAME_AT, undefined), now, atTicket, linger: positive(env.HEAVY_RUN_LINGER_MS, MOVE_LINGER_MS) }
-        giveLockBack = await takeTurn({ file: lockPath(env), label, cwd, timing, say, stop, slots: slotsOf(env), first: env.HEAVY_RUN_FIRST === '1', idle, holdMaxMs: positive(env.HEAVY_RUN_MAX_MS, HOLD_MAX_MS), gaveWay: mayGiveWay ? gaveWay : null, mark, yields: mayGiveWay })
+        const timing = { poll: positive(env.HEAVY_RUN_POLL_MS, POLL_MS), say: positive(env.HEAVY_RUN_SAY_MS, SAY_MS), beat: positive(env.HEAVY_RUN_BEAT_MS, BEAT_MS), settle: positive(env.HEAVY_RUN_SETTLE_MS, GATE_SETTLE_MS), cameAt: positive(env.HEAVY_RUN_CAME_AT, undefined), now, atTicket, atTake, takeWait: positive(env.HEAVY_RUN_TAKE_MS, TAKE_WAIT_MS), linger: positive(env.HEAVY_RUN_LINGER_MS, MOVE_LINGER_MS) }
+        giveLockBack = await takeTurn({ file: lockPath(env), label, cwd, timing, say, stop, slotsNow: () => slotsOf(env), first: env.HEAVY_RUN_FIRST === '1', idle, holdMaxMs: positive(env.HEAVY_RUN_MAX_MS, HOLD_MAX_MS), gaveWay: mayGiveWay ? gaveWay : null, mark, yields: mayGiveWay })
         if (!giveLockBack || signalled) {
           code = signalExit(signalled)
           return code
         }
         began = Date.now()
+        slotsThen = slotsOf(env)
       }
       // P4, core review 4: a run that gave way GAVE_WAY_SAID times in a row keeps the turn it takes with no gate in the line, so a gate
       // can never starve it; a gate that comes meanwhile waits for it (said here, so the log shows why).
@@ -1102,15 +1289,19 @@ export async function runOneAtATime({
       const fenceEnv = fence.fenced ? { HEAVY_RUN_MASK: `0x${fence.mask.toString(16).toUpperCase()}`, HEAVY_RUN_CORES: String(fence.cores), HEAVY_RUN_PRIORITY: fence.priority } : {}
       fenceSaid = fence.fenced ? `${fence.level} ${fenceEnv.HEAVY_RUN_MASK} ${fence.priority}` : `unfenced: ${fence.why}`
       // The run that holds the slot, for a log under it (tools/vitest-run-log.mjs leaves its own slot out of the PC's other runs).
+      // Test-slots: how many runs may go at once, for a command that shares its work out by it (the board's tools/test.mjs): the slots when
+      // this run took its own, and one for a run that is alone. A run under another keeps the outer run's number, and a run of its own
+      // never passes on one it was started with.
+      const atOnce = env.HEAVY_RUN_HELD === '1' ? env.HEAVY_RUN_AT_ONCE : String(Math.min(slotsThen ?? DEFAULT_SLOTS, 1 + besideOf({ first: env.HEAVY_RUN_FIRST === '1', label, lanes: LANES_MARK })))
       const ownerPid = env.HEAVY_RUN_HELD === '1' && env.HEAVY_RUN_PID ? env.HEAVY_RUN_PID : String(process.pid)
       const exited = new Promise((resolve) => {
         forceExit = () => resolve(signalExit(signalled))
         // P4 (nit of the core review): nor HEAVY_RUN_YIELD or the caller's mark: the runs the command starts are its own. P4 follow-up: nor
         // HEAVY_RUN_CAME_AT (a rerun's tests would queue their own runs at the gate's place, as the 11-27 fence leaked).
-        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, ...plain } = env
+        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, ...plain } = env
         // S5: the fence's priority; a run under another keeps the one it was born with (an idle fence is never lifted).
         const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : null
-        child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
+        child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
         child.on('error', (error) => {
           say(`one-at-a-time: could not start the command: ${error.message}`)
           resolve(127)
@@ -1121,9 +1312,8 @@ export async function runOneAtATime({
         // does not end within GIVE_WAY_STOP_MS ends the run instead of starting a second copy (core review, nit).
         if (mayGiveWay && !keepsTurn) {
           const file = lockPath(env)
-          const slots = slotsOf(env)
           const look = setInterval(() => {
-            if (givingWay || capped || signalled || !gateWaits(file, slots)) return
+            if (givingWay || capped || signalled || !gateWaits(file, slotsOf(env))) return
             givingWay = true
             clearInterval(look)
             stopTree(child, 'SIGTERM')
@@ -1189,7 +1379,7 @@ export async function runOneAtATime({
       const now = Date.now()
       const waited = (began ?? now) - came
       logRun(env, {
-        at: new Date(came).toISOString(), label, cwd, first: env.HEAVY_RUN_FIRST === '1', ...(idle ? { idle: true } : {}), slots: slotsOf(env),
+        at: new Date(came).toISOString(), label, cwd, first: env.HEAVY_RUN_FIRST === '1', ...(idle ? { idle: true } : {}), slots: slotsThen ?? slotsOf(env),
         waitedS: Math.round(waited / 1000), ranS: began === null ? 0 : Math.round((now - began) / 1000),
         exit: code, fence: fenceSaid, stopped: began === null ? `before its turn${signalled ? ` (${signalled})` : ''}` : signalled,
         ...(gaveWay.times > 0 ? { gaveWay: gaveWay.times } : {}),

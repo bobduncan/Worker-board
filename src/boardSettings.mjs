@@ -7,17 +7,23 @@
 // for the focus goal (a rebuild of another goal is the person's). Every reader of `approveRebuilds` reads it through
 // `rebuildsApproved`. The recaps of finished work (B360) go where Autopilot says (`recapsShowOf`).
 
-import { DEFAULTS } from './config.mjs'
+import { DEFAULTS, isTestSlots, TEST_SLOTS_RANGE } from './config.mjs'
 import { ASSET_KINDS, PROVIDERS } from './providers/index.mjs'
 
 /** B-max: the panel's range for `maxWorkers` (the page's stepper in public/board.js stops at the same ends). */
 export const MAX_WORKERS_RANGE = Object.freeze([1, 10])
-const isWorkerCount = value => Number.isInteger(value) && value >= MAX_WORKERS_RANGE[0] && value <= MAX_WORKERS_RANGE[1]
+/** The settings that take a whole number in a range. */
+const NUMBER_RANGES = { maxWorkers: MAX_WORKERS_RANGE, testSlots: TEST_SLOTS_RANGE }
 
 /** The settings the panel may change, each with the values it takes (`maxWorkers`: its range, a whole number between the ends). */
 // The backup focus (2026-11-24): `handOutBeyondFocus`, whether a free worker also takes any refined backlog step once
 // nothing of the focus, the backup or the person's queue is ready (src/work/handOut.mjs `readyList`). Off by default.
-export const PANEL_SETTINGS = { approveRebuilds: [false, true], routingMode: ['off', 'observe'], maxWorkers: MAX_WORKERS_RANGE, autopilot: [false, true], handOutBeyondFocus: [false, true] }
+export const PANEL_SETTINGS = { approveRebuilds: [false, true], routingMode: ['off', 'observe'], maxWorkers: MAX_WORKERS_RANGE, autopilot: [false, true], handOutBeyondFocus: [false, true], testSlots: TEST_SLOTS_RANGE }
+
+/** Test-slots: what a change is refused with on a board that does not set the number for the PC. */
+export const TEST_SLOTS_ELSEWHERE = "Test runs at once is set on the PC's first board: change it there."
+/** Test-slots: the number the board runs on, its default when the setting is not right. */
+export const testSlotsOf = config => (isTestSlots(config?.testSlots) ? config.testSlots : DEFAULTS.testSlots)
 
 /**
  * Whether a rebuild the goal guard calls for goes ahead without the person's yes: the person's own "Approve rebuilds by
@@ -34,11 +40,12 @@ export const BOTHER_ME_REMOVED = 'Bother me was removed: questions come at once;
 
 /**
  * The panel's settings as the page shows them, and whether this board may change them (`canSet`, `whyNot`). `approveRebuilds`
- * as the person set it (the panel hides it while `autopilot` is on).
+ * as the person set it (the panel hides it while `autopilot` is on). `testSlots` only on the board that sets it for the PC
+ * (`slotsHere`, the mode writer); on any other board it would do nothing.
  */
-export function panelSettings(config, { canSet = true, whyNot = null } = {}) {
+export function panelSettings(config, { canSet = true, whyNot = null, slotsHere = false } = {}) {
   const maxWorkers = Number.isInteger(config.maxWorkers) && config.maxWorkers >= 1 ? config.maxWorkers : DEFAULTS.maxWorkers
-  return { approveRebuilds: config.approveRebuilds === true, maxWorkers, autopilot: config.autopilot === true, handOutBeyondFocus: config.handOutBeyondFocus === true, canSet, whyNot: canSet ? null : whyNot }
+  return { approveRebuilds: config.approveRebuilds === true, maxWorkers, autopilot: config.autopilot === true, handOutBeyondFocus: config.handOutBeyondFocus === true, ...(slotsHere ? { testSlots: testSlotsOf(config) } : {}), canSet, whyNot: canSet ? null : whyNot }
 }
 
 const refused = (status, why) => ({ ok: false, status, why })
@@ -61,9 +68,12 @@ export function checkSetting(body) {
   const key = body?.key
   if (key === 'botherMe') return refused(400, BOTHER_ME_REMOVED)
   if (key === 'providers') return checkProvider(body?.value)
-  if (typeof key !== 'string' || !Object.hasOwn(PANEL_SETTINGS, key)) return refused(400, 'Send key "approveRebuilds", "routingMode", "maxWorkers", "autopilot" or "handOutBeyondFocus".')
+  if (typeof key !== 'string' || !Object.hasOwn(PANEL_SETTINGS, key)) return refused(400, 'Send key "approveRebuilds", "routingMode", "maxWorkers", "autopilot", "handOutBeyondFocus" or "testSlots".')
   const value = body?.value
-  if (key === 'maxWorkers') return isWorkerCount(value) ? { ok: true, key, value } : refused(400, `maxWorkers takes a whole number from ${MAX_WORKERS_RANGE[0]} to ${MAX_WORKERS_RANGE[1]}.`)
+  if (Object.hasOwn(NUMBER_RANGES, key)) {
+    const [least, most] = NUMBER_RANGES[key]
+    return Number.isInteger(value) && value >= least && value <= most ? { ok: true, key, value } : refused(400, `${key} takes a whole number from ${least} to ${most}.`)
+  }
   if (!PANEL_SETTINGS[key].includes(value)) return refused(400, `${key} takes ${PANEL_SETTINGS[key].map(one => JSON.stringify(one)).join(' or ')}.`)
   return { ok: true, key, value }
 }
