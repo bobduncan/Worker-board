@@ -887,6 +887,22 @@ test('a taking run ahead counts by its lock, also when its ticket was dropped in
   assert.equal(await done, 0)
 })
 
+test('a taking run ahead of the same work: this run gives its slot back, though there is room for both', { timeout: 30000 }, async () => {
+  for (const same of [true, false]) {
+    const run = inProcess('check', {}, (when, slot, one) => {
+      if (when === 'after' && one.takes === 1) writeFileSync(slotPath(one.lock, 2), lockText({ taking: '000000000000001-00000001.json', order: ORDER_MARK, ...(same ? { cwd: one.cwd } : {}) }))
+    })
+    const done = run.start()
+    if (same) {
+      await until(() => run.said.some(line => /waiting for/.test(line)), 'the run waiting after its give-back')
+      assert.equal(run.ran(), false)
+      rmSync(slotPath(run.lock, 2))
+    }
+    assert.equal(await done, 0)
+    assert.equal(run.takes, same ? 2 : 1)
+  }
+})
+
 test('a run paused so long that its slot was freed and taken by another never starts on it, whether it was paused before its look or just before its decision, and leaves the other\'s lock alone', { timeout: 30000 }, async () => {
   for (const pausedAt of ['after', 'decide']) {
     const other = lockText({ label: 'the other', first: true })
