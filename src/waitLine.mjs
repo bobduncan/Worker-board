@@ -52,6 +52,7 @@ import { refinedAt } from './backlog.mjs'
 import { UNKNOWN_ATTENTION_MS } from './chatStatus.mjs'
 import { blocksOf } from './goals.mjs'
 import { STOP_HANDS_MS, isHandTaken } from './hands.mjs'
+import { deafNotOffMs } from './hearing.mjs'
 import { answeredCard, planAnswered } from './plan.mjs'
 import { PLAN_DECISIONS, PLAN_MOVES } from './planMoves.mjs'
 import { isLate } from './store.mjs'
@@ -911,16 +912,17 @@ export function runningOf(state, now) {
  * P3 (the review of 2026-11-09, 2): the board's HEARD running time since `from`, for a report's quiet: counted from the later of `from` and
  * the board's start (`startedAt`: a report kept across a restart did not go quiet while the board was down), the pause and off time left
  * out as `runningOf` does, and the stretches the board heard no chat though chats ran (`state.deaf`, watch.mjs `deafMs`): a board stall or
- * a landing restart is no chat's fault.
+ * a landing restart is no chat's fault. B1617: each minute is taken off once: the deaf time counts from the pause's end and without the
+ * off time in it (hearing.mjs `deafNotOffMs`), so a PC sleep or a pause inside a deaf stretch hides no quiet chat.
  */
 export function heardOf(state, now, startedAt = null) {
   const running = runningOf(state, now)
   const deaf = Array.isArray(state?.deaf) ? state.deaf : []
+  const gaps = Array.isArray(state?.gaps) ? state.gaps : []
   return from => {
     if (!isTime(from)) return 0
-    const start = isTime(startedAt) ? Math.max(from, startedAt) : from
-    const off = deaf.reduce((sum, span) => sum + (isTime(span?.from) && isTime(span?.to) ? Math.max(0, Math.min(span.to, now) - Math.max(span.from, start)) : 0), 0)
-    return Math.max(0, running(start) - off)
+    const start = afterPause(state?.pause ?? null, isTime(startedAt) ? Math.max(from, startedAt) : from)
+    return Math.max(0, running(start) - deafNotOffMs(deaf, gaps, start, now))
   }
 }
 

@@ -12,6 +12,7 @@
 // PURE. Every fact comes from the store (the step's state, Since, Checkpoint, Branch, History, the asks), the lane (its
 // state and report), the outbox (its resume envelopes, the person's stop words) and pause.json; nothing is stored anew.
 
+import { latestTurnStart } from '../chatReport.mjs'
 import { afterPause, checkpointOf } from './pause.mjs'
 import { waitsOnOf } from './waitsOn.mjs'
 import { assetProgressAt, assetWaitOf } from './assetWait.mjs'
@@ -183,8 +184,7 @@ function goOnsOf(item, name, prefix, from) {
 /**
  * The worker's work spell after `at`, from its lane: `{ ms, end }`, the latest LONG one when there is one, else the latest; null for
  * none. F26 (B1151, 2026-11-14, chat 1's design after its review of chat 4's fix): three readings, each only after `at`:
- * - a turn of any kind that ended: the latest start of the transcript's typed turn (`turnAt`), the mod's own `turn` and the board's
- *   receipt `busyAt` (a turn the chat's own background work began moves only those two), to the report's idle since; an `ended`
+ * - a turn of any kind that ended: its start (chatReport.mjs `latestTurnStart`) to the report's idle since; an `ended`
  *   report measures to the turn's own end (`restAt`, the chat's last rest), never to the session's end (finding 5);
  * - work going on (busy, or idle with background work): from when the chat left rest (`workFrom`, bridge.mjs `spellOf`), so chained
  *   turns and background time count as one stretch (finding 2), else from the latest start; to the report's last receipt;
@@ -193,8 +193,7 @@ function goOnsOf(item, name, prefix, from) {
 function busySpellAfter(worker, at) {
   const report = worker.report ?? null
   const spells = []
-  const starts = [worker.turnAt, report?.turn, report?.busyAt].filter(start => finite(start) && start > at)
-  const turnAt = starts.length === 0 ? worker.turnAt : Math.max(...starts)
+  const turnAt = latestTurnStart(worker)
   if (finite(turnAt) && turnAt > at) {
     const end = report?.state === 'idle' && finite(report.since) ? report.since : report?.state === 'ended' && finite(report.restAt) ? report.restAt : null
     if (end !== null && end >= turnAt) spells.push({ ms: end - turnAt, end })
