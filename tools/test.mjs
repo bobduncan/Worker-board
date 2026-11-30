@@ -16,8 +16,8 @@
 // to a file of their own). A stalled run is a refusal (src/landing.mjs gatePassed), never rerun file by file: node --test held
 // back the results of the files after the open one. The watchdog also ends what the run started outside its tree that names its
 // folder (on a path boundary; never in a folder that is or holds a board's, nor when the list of boards cannot be read).
-// One check (2026-11-30): `GOLIVE_EVENTS=<file>` (land.ps1) keeps the reporter's lines in that file, and how long no test file has
-// ended in <file>.quiet; `--stopped=<file>` reads both after a stop (src/runStop.mjs says what they mean).
+// One check (2026-11-30): `GOLIVE_EVENTS=<file>` (land.ps1) keeps the reporter's lines in that file, and how long no test or test
+// file has ended in <file>.quiet; `--stopped=<file>` reads both after a stop (src/runStop.mjs says what they mean).
 // F95 (2026-11-30): the 15 minutes are time awake (src/awakeClock.mjs): a run that spans a sleep of the PC goes on after it. Two full
 // runs (2026-11-28 23:00Z, 2026-11-30 08:41Z) were ended as stalled seconds after the wake.
 //
@@ -27,9 +27,9 @@
 // another from its parent gets the asked one) and writes the priority node --test has as its first line,
 // "test run: priority <word>", which land.ps1 names in its refusal.
 //
-// One check (2026-11-30, the person's yes): `--gate` is land.ps1's gate and runs every test file, the long ones first. It leaves out
-// only landScriptFull.test.mjs when the go-live code did not change, unless land.ps1 asks for its daily run (GOLIVE_DAILY=1;
-// src/goliveFiles.mjs). Its first lines say so. It replaced S9's light check, which chose the slow files to run. Before
+// One check (2026-11-30, the person's yes): `--gate` is land.ps1's gate and runs every test file. It leaves out only
+// landScriptFull.test.mjs when the go-live code did not change (src/goliveFiles.mjs; its daily run goes by itself, after the rest:
+// src/goliveDaily.mjs). Its first lines say so. It replaced S9's light check, which chose the slow files to run. Before
 // the run it times small program starts, and after it says how long the run took (src/pcSpeed.mjs).
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -39,7 +39,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
 import { quietTime } from '../src/runStop.mjs'
-import { endedFiles } from '../src/testEvents.mjs'
+import { endings } from '../src/testEvents.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
 
@@ -174,7 +174,7 @@ export function stallLines(open, stallMs, cwd = process.cwd()) {
 
 /**
  * One check: what a stopped run left in `eventsFile` (its reporter's lines) and beside it: `{ open, quietMs }`, the files still open
- * with their tests, as paths from `cwd` with /, and how long awake no file had ended at its last look (src/runStop.mjs stopKind reads
+ * with their tests, as paths from `cwd` with /, and how long awake no test or file had ended at its last look (src/runStop.mjs stopKind reads
  * both). Nothing that can be read: no file, and null.
  */
 export function stoppedRun(eventsFile, cwd = process.cwd()) {
@@ -335,7 +335,7 @@ export function runTests({
       const at = awake.read()
       if (eventsFile !== null) {
         try {
-          writeFileSync(`${eventsFile}.quiet`, String(quiet(endedFiles(linesSoFar()), at)))
+          writeFileSync(`${eventsFile}.quiet`, String(quiet(endings(linesSoFar()), at)))
         } catch {
           // the file is held: the next look writes it
         }
@@ -403,11 +403,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const run = spawnSync('git', args, { cwd: process.cwd(), encoding: 'utf8', windowsHide: true })
       return run.status === 0 ? run.stdout : null
     }
-    const daily = process.env.GOLIVE_DAILY === '1'
-    // Out of the environment: a go-live that a test starts asks for itself.
-    delete process.env.GOLIVE_DAILY
     const changed = changedFiles(git)
-    const picked = goliveFiles({ all: testFiles(process.cwd()), changed, daily })
+    const picked = goliveFiles({ all: testFiles(process.cwd()), changed })
     for (const line of [...picked.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
     runTests({ files: picked.files, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
   } else runTests({ files, priority, eventsFile }).then((code) => process.exit(code))

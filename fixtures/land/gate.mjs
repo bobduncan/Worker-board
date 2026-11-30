@@ -5,7 +5,7 @@
 //     real folder where the junction was, so rmdir cannot remove it) | board-queued-then-pass (F14: waits in the one-at-a-time queue
 //     for 2.5 s, then runs now and passes) | board-hang-after-start <pid file> (F14: runs now, starts a child that writes its pid there,
 //     then hangs) | board-hang-after-noisy-start <pid file> (the same, with 64 KB of output right after the runs-now line)
-//     | board-hang-open | board-stall-open | board-daily-red | rerun-red-case | mod-in-queue | mod-hang (one check: see each below)
+//     | board-hang-open | board-stall-open | board-pass-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
 import { spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { getPriority } from 'node:os'
@@ -60,17 +60,15 @@ else if (mode === 'board-hang-open' || mode === 'board-stall-open') {
     process.exitCode = 1
   }
 }
-// One check: the daily run. It says whether it was asked for, as tools/test.mjs --gate does, and then landScriptFull fails.
-else if (mode === 'board-daily-red') {
-  const daily = process.env.GOLIVE_DAILY === '1'
-  console.log(`go-live check: ${daily ? 'runs' : 'leaves out'} test/landScriptFull.test.mjs (${daily ? 'the daily run' : 'it only tests the go-live code, which did not change'})`)
-  if (daily) console.log('✖ failing tests:\n\ntest at test\\landScriptFull.test.mjs:12:1\n✖ a made-up case (2ms)')
-  board(daily ? 1 : 0)
-  process.exitCode = daily ? 1 : 0
+// One check: a main run that has the go-live script's own test in it, as tools/test.mjs --gate says it for a change of what that tests.
+else if (mode === 'board-pass-own') {
+  console.log('go-live check: runs test/landScriptFull.test.mjs (fixtures/land/x.txt changed)')
+  board(0)
 }
-// One check: a rerun alone that fails again, with the failed case in its reporter's lines.
-else if (mode === 'rerun-red-case') {
+// One check: the daily run by itself. It fails, with a failed case in its reporter's lines and its file in the list of failures.
+else if (mode === 'daily-red') {
   writeFileSync(process.env.GOLIVE_EVENTS, [{ at: 'fail', file: join(process.cwd(), from), case: ['group', 'a made-up case'] }, { at: 'summary', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
+  console.log(`✖ failing tests:\n\ntest at ${from.replace(/\//g, '\\')}:12:1\n✖ a made-up case (2ms)\n  AssertionError: no\n`)
   board(1)
   process.exitCode = 1
 }

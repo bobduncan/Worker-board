@@ -1,13 +1,15 @@
 // What a test run did, from the lines of its own reporter (tools/openFilesReporter.mjs), never from the log (2026-11-30). The log's
 // list of failures has no names of groups, and a line added to it would change what its other readers make of it.
 
-/** How many test files have ended so far, by the reporter's lines (the end of a file names no test). PURE. */
-export function endedFiles(text) {
+/**
+ * How many tests, groups and test files have ended so far, by the reporter's lines. node --test tells of each at once, also while it
+ * holds back the output of the file, so a slow file that still gets its tests done counts as at work. PURE.
+ */
+export function endings(text) {
   let count = 0
   for (const line of String(text ?? '').split('\n')) {
     try {
-      const one = JSON.parse(line)
-      if (one?.at === 'end' && one.test === null) count += 1
+      if (JSON.parse(line)?.at === 'end') count += 1
     } catch {
       // a line that is still being written, or that a stop cut off
     }

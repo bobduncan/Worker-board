@@ -133,7 +133,7 @@ import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
 import { goLiveNow, landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
-import { DAILY_LOOK_MS, dailyStepsPass } from './src/goliveDailySteps.mjs'
+import { startDailySteps } from './src/goliveDailySteps.mjs'
 import { gitCall, goliveRunner, LINE_EVERY_MS, lineReads, modeLevel } from './src/goliveRunner.mjs'
 import { lineFileOf } from './src/work/goliveLine.mjs'
 import { patientReportCheck } from './src/work/check.mjs'
@@ -3077,24 +3077,15 @@ async function main(args) {
     }
     setInterval(lookAtLine, LINE_EVERY_MS)
   }
-  // One check (2026-11-30): files the fix step of a go-live's daily run of the go-live script's test (src/goliveDailySteps.mjs). One pass
-  // at a time: a slow store must never let two of them file the same step.
-  if (!isDemo && !isShowOnly && historyFrom === undefined && workWriters !== null) {
-    const lookAtDaily = () => {
-      if (isClosing) return
-      void loops.single('golive-daily', async () => {
-        if (!(await ownsLoops())) return
-        const made = await dailyStepsPass({
-          landings: join(HERE, 'data', 'landings.jsonl'), filed: join(HERE, 'data', 'golive-daily-filed.json'), now: clock(),
-          make: call => workAction(call, 'person'), read: () => readStore(workDir), say: line => console.error(line),
-        })
-        if (made.length === 0) return
-        work.reset?.()
-        readState.reset()
-      })
-    }
-    setInterval(lookAtDaily, DAILY_LOOK_MS)
-  }
+  // One check (2026-11-30): files the fix step of a go-live's daily run of the go-live script's test, on the person's board only.
+  startDailySteps({
+    runs: lineRuns && workWriters !== null, dataDir: join(HERE, 'data'), loops, ownsLoops, now: clock, isClosing: () => isClosing,
+    make: call => workAction(call, 'person'), read: () => readStore(workDir), say: line => console.error(line),
+    changed: () => {
+      work.reset?.()
+      readState.reset()
+    },
+  })
 
   /**
    * The Retrospective tab (chat 1's brief, 2026-11-27): the pages of the project's weekly retrospective and the button that asks

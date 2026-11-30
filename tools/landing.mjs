@@ -3,9 +3,9 @@
 //
 //   node tools/landing.mjs gate-check --kind board|mod --file <gate log> [--exit <code>]
 //   node tools/landing.mjs check-of --file <gate log, before any rerun>   (One check: the PC's speed and the main run's time)
-//   node tools/landing.mjs daily-due --log <data/landings.jsonl>   (One check: whether this go-live makes the daily run)
-//   node tools/landing.mjs daily-main --day <YYYY-MM-DD> --changed <paths> --file <gate log, before any rerun> --exit <code> [--stopped <json>] --out <json>
-//   node tools/landing.mjs daily-rerun --daily <json, also written> --file <its rerun's log> --exit <code> [--events <lines>] [--stopped <json>]
+//   node tools/landing.mjs daily-due --log <data/landings.jsonl> --changed <paths>   (One check: whether this go-live makes the daily run)
+//   node tools/landing.mjs daily-own --day <YYYY-MM-DD> --file <gate log> --out <json>
+//   node tools/landing.mjs daily-run --day <YYYY-MM-DD> --file <its own log> --exit <code> [--events <lines>] [--stopped <json>] --out <json>
 //   node tools/landing.mjs stop-kind --run main|rerun|mod --by stall|limit --changed <paths> --stopped <json> [--test <the rerun's file>] --out <json>
 //     (--changed: one path a line; --stopped: what tools/test.mjs --stopped said; the --out file goes into the landings line)
 //   node tools/landing.mjs awake-gap --beat <ms between looks>   (F95: the test queue's sleep threshold, for land.ps1's clocks)
@@ -22,7 +22,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { dailyDue, dailyOfMain, dailyOfRerun } from '../src/goliveDaily.mjs'
+import { dailyDue, dailyOf, ownDaily } from '../src/goliveDaily.mjs'
 import { asRepoPath } from '../src/goliveFiles.mjs'
 import { STALE_LOCK_MS, asciiJson, checkOf, pidRuns, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
 import { stopKind } from '../src/runStop.mjs'
@@ -104,17 +104,16 @@ export function command(name, args) {
     return 0
   }
   if (name === 'daily-due') {
-    say(dailyDue(readText(need(given, 'log'))))
+    say(dailyDue({ text: readText(need(given, 'log')), changed: readPaths(need(given, 'changed')) }))
     return 0
   }
-  if (name === 'daily-main' || name === 'daily-rerun') {
-    const output = readText(need(given, 'file'))
-    const verdict = gateVerdict(output, 'board', Number(need(given, 'exit')))
-    const { open } = readStopped(given.stopped)
-    const out = need(given, name === 'daily-main' ? 'out' : 'daily')
-    const daily = name === 'daily-main'
-      ? dailyOfMain({ day: need(given, 'day'), changed: readPaths(need(given, 'changed')), output, verdict, open })
-      : dailyOfRerun({ daily: JSON.parse(readText(out)), output, verdict, events: given.events === undefined ? '' : readText(given.events), open })
+  if (name === 'daily-own' || name === 'daily-run') {
+    const log = need(given, 'file')
+    const [day, out, output] = [need(given, 'day'), need(given, 'out'), readText(log)]
+    const daily = name === 'daily-own' ? ownDaily({ day, output }) : dailyOf({
+      day, output, log, verdict: gateVerdict(output, 'board', Number(need(given, 'exit'))),
+      events: given.events === undefined ? '' : readText(given.events), open: readStopped(given.stopped).open,
+    })
     if (daily !== null) writeFileSync(out, JSON.stringify(daily))
     say(daily)
     return 0
@@ -172,7 +171,7 @@ export function command(name, args) {
     process.stdout.write(`${line}\n`)
     return 0
   }
-  throw new Error(`a wrong call: the command ${name} is not one of gate-check, check-of, daily-due, daily-main, daily-rerun, stop-kind, awake-gap, lock-take, lock-refresh, lock-release, inspect, log-line`)
+  throw new Error(`a wrong call: the command ${name} is not one of gate-check, check-of, daily-due, daily-own, daily-run, stop-kind, awake-gap, lock-take, lock-refresh, lock-release, inspect, log-line`)
 }
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

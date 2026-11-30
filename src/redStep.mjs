@@ -25,20 +25,26 @@ export function writeJson(file, value) {
   renameSync(temp, file)
 }
 
-/** The test files that an open (not done, not dropped) step whose title matches `title` names. PURE. */
-export function filesOfOpenSteps(stored, title) {
+/**
+ * The test files that an open step whose title matches `title` names: one that is not done or dropped, nor in a state of `closed`. Its
+ * text must also hold each of `names` (the failed cases, as the new step would name them). PURE.
+ */
+export function filesOfOpenSteps(stored, title, { names = [], closed = [] } = {}) {
   const named = new Set()
   for (const item of stored?.items?.values?.() ?? []) {
     const head = item?.head
-    if (!head || !title.test(head.get('Title') ?? '') || ['done', 'dropped'].includes(head.get('State'))) continue
+    if (!head || !title.test(head.get('Title') ?? '') || ['done', 'dropped', ...closed].includes(head.get('State'))) continue
     const text = [...(item.sections?.values?.() ?? [])].flat().join('\n')
+    if (!names.every(name => text.includes(name))) continue
     for (const match of text.matchAll(/test\/[\w./-]+\.test\.mjs/g)) named.add(match[0])
   }
   return named
 }
 
 /**
- * Files what is owed: `owed` is a list of `{ key, files, step }`, `key` what it is kept under in `filed`, `files` the red test files and
+ * Files what is owed: `owed` is a list of `{ key, files, step, covers }`, `key` what it is kept under in `filed`, `files` the red test files,
+ * `covers` (when not given, any open step of the caller's kind) which open steps already say it, `{ title, names, closed }` as
+ * filesOfOpenSteps takes them, and
  * `step(fresh)` the step (`{ title, text }`, text its lines, with each file's name) for those no open step names. `title` matches the
  * titles of the caller's steps; `by` says who filed it, the step's last line; `read()` is the work store; `make(call)` one work-API
  * action as the person; `say(line)` tells of a refusal.
@@ -53,7 +59,7 @@ export async function fileRedSteps({ owed, filed, title, by, read, make, now = D
     const kept = readJson(filed)[one.key]
     if (kept !== undefined && (kept.id !== undefined || kept.covered === true || now - Date.parse(kept.at) < RETRY_MS)) continue
     const stored = await read()
-    const open = filesOfOpenSteps(stored, title)
+    const open = filesOfOpenSteps(stored, one.covers?.title ?? title, one.covers)
     const fresh = one.files.filter(file => !open.has(file))
     const place = bugPlace('board', stored?.items, stored?.activities)
     if (fresh.length === 0) writeJson(filed, { ...readJson(filed), [one.key]: { files: one.files, at: new Date(now).toISOString(), covered: true } })

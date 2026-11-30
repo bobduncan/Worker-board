@@ -435,7 +435,7 @@ export function inspectorDecision({ boards, processes = [], connections = [] }) 
  * ("<name> (<why>)"), and what became of the landed branch after the landing (`{ remote, local }`, each "removed" or "kept: <why>";
  * null before that point). One check: `check` is checkOf's, or null; `stop`, for a refusal because a run of the gate was stopped, is
  * `{ run, by, file, open, quietMin }` (tools/landing.mjs stop-kind), else null; `daily` is the daily run's, `{ day, file, own, result,
- * why, cases, open }` (src/goliveDaily.mjs), or null when this go-live did not make it.
+ * why, cases, open, log }` (src/goliveDaily.mjs), or null when this go-live has none.
  */
 export function landingLine({ at, by, branch, head, before, after = null, trial = null, result, stage = null, why = null, boards = [], cold = false, gateLog = null, branches = null, check = null, stop = null, daily = null }) {
   if (!RESULTS.includes(result)) throw new Error(`result must be one of ${RESULTS.join(', ')}, not ${result}`)

@@ -82,6 +82,13 @@ export async function boardState(port) {
   }
 }
 
+/**
+ * This process's environment without the queue's and the go-live's own variables. A test runs inside a run of the test queue in every
+ * go-live, and that gives it HEAVY_RUN_HELD=1: a queue tool it starts would then take no slot and say no "runs now" (the core review
+ * of 2026-11-30: a test of the mod check's slot would have failed in every go-live, and passed when run by itself).
+ */
+export const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:HEAVY_RUN|GOLIVE)_/i.test(name)))
+
 /** Gives the made-up checkouts, remote, boards and settings of one test; everything is removed after it. */
 export async function makeWorld(t, { live = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'land-script-'))
@@ -128,7 +135,7 @@ export async function makeWorld(t, { live = false } = {}) {
   world.config = (changes = {}) => {
     const settings = {
       main: world.main, boards: [{ dir: world.main, port: world.ports[0] }, { dir: world.trial, port: world.ports[1] }], remote: 'origin', trialRemote: 'local',
-      gateBoard: world.gate('board-pass'), gateMod: world.gate('mod-pass'), gateFile: `${world.gate('board-fail')} {file}`, tempRoot: world.tmp, nodeModules: join(world.main, 'node_modules'), nodeModulesMarker: 'marker.txt',
+      gateBoard: world.gate('board-pass'), gateMod: world.gate('mod-pass'), gateFile: `${world.gate('board-fail')} {file}`, gateDaily: `${world.gate('board-pass')} {file}`, tempRoot: world.tmp, nodeModules: join(world.main, 'node_modules'), nodeModulesMarker: 'marker.txt',
       comeBackSeconds: 20, pollMs: 200, lockStaleMinutes: 15, ...(live ? {} : { processesFile: world.processesFile, connectionsFile: world.connectionsFile }), ...changes,
     }
     writeFileSync(world.configFile, JSON.stringify(settings))
@@ -188,7 +195,7 @@ export async function makeWorld(t, { live = false } = {}) {
   }
   /** Runs the script as a chat does, with the made-up settings. `{ status, out }`; the words as lines. */
   // B1575: a late landing is ended with its whole tree, and one still running at the clean-up too (test/runTree.mjs).
-  world.land = (...args) => runTree('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, ...args, '-Config', world.configFile], { cwd: root, env: { ...process.env, ...world.env } }, { lateMs: 380_000, runs: world.runs })
+  world.land = (...args) => runTree('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, ...args, '-Config', world.configFile], { cwd: root, env: { ...cleanEnv(), ...world.env } }, { lateMs: 380_000, runs: world.runs })
   world.landings = () => (existsSync(join(world.data, 'landings.jsonl')) ? readFileSync(join(world.data, 'landings.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
   world.worktrees = () => git(world.main, 'worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).length
   return world
