@@ -3,7 +3,7 @@
 // the end at Shut down, and the until box. No keeper, PowerShell or PC setting is touched here: only made-up listings and files.
 
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 import { endAwayAtShutdown, keepers, NOT_SHOWN_MS } from '../src/away.mjs'
-import { cpuLimiter, readKept } from '../src/cpu.mjs'
+import { cpuLimiter, readKept, saveLevel } from '../src/cpu.mjs'
 import { settleWithin } from '../src/loops.mjs'
 import { keepAwakeDirOf } from '../src/projectPaths.mjs'
 import { openPage, reply } from './pageHarness.mjs'
@@ -38,6 +38,8 @@ function boardOn(dir, { clock = { now: T0 }, listing = () => [], spare = [], mor
   const stops = []
   const starts = []
   const calls = []
+  /** While `held`, Windows refuses every save of cpu.json, as after the write's own tries (test/awayLimiter.test.mjs has a real one). */
+  const board = { held: false }
   const pair = keepers({
     dir: 'K:\\keep', now: () => clock.now, exists: () => true,
     run: async script => { starts.push(script); return '0 4321' },
@@ -47,22 +49,10 @@ function boardOn(dir, { clock = { now: T0 }, listing = () => [], spare = [], mor
     file: join(dir, 'cpu.json'), platform: 'win32', cores: 8, sessions: async () => [], now: () => clock.now, awayHere: true, spare,
     processes: { list: async () => { calls.push('list'); return listing() }, set: async changes => { calls.push('set'); return changes.map(one => one.pid) } },
     onLevel: state => { heard.push(state); pair.sync(state.away, null) },
-    onList: one => pair.sync(one.away, one), listFor: () => pair.wantsListing(), awayNote: () => pair.note(), ...more,
+    onList: one => pair.sync(one.away, one), listFor: () => pair.wantsListing(), awayNote: () => pair.note(),
+    save: async (...kept) => { if (board.held) throw busy('EPERM'); return saveLevel(...kept) }, ...more,
   })
-  return { limiter, pair, heard, stops, starts, calls, clock }
-}
-
-/** Every save of cpu.json fails while a folder stands in its place; `free()` takes it away. */
-async function holdPlace(dir) {
-  const file = join(dir, 'cpu.json')
-  const before = await readFile(file, 'utf8')
-  await rm(file)
-  await mkdir(file)
-  await writeFile(join(file, 'in.txt'), 'x')
-  return async () => {
-    await rm(file, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
-    await writeFile(file, before)
-  }
+  return Object.assign(board, { limiter, pair, heard, stops, starts, calls, clock })
 }
 
 // ---- cpu.json is read once, and a file that is held is not "no Away"
@@ -134,13 +124,13 @@ for (const [what, change] of [
     const board = boardOn(dir, { listing: () => [GUARD] })
     assert.equal((await board.limiter.away({ on: true, until: T0 + HOUR }, 'x')).ok, true)
     await board.pair.sync(AWAY, null)
-    const free = await holdPlace(dir)
+    board.held = true
     const done = await change(board)
     if (done !== null) assert.deepEqual([done.ok, done.status, /^Switched, but not saved yet/.test(done.why)], [false, 500, true])
     assert.deepEqual([board.heard.at(-1).away, board.limiter.view().away, board.limiter.view().unsaved], [null, null, true])
     await board.pair.sync(null, null)
     assert.deepEqual([...new Set(board.stops)], [STOP])
-    await free()
+    board.held = false
     assert.notEqual(JSON.parse(await readFile(join(dir, 'cpu.json'), 'utf8')).away, undefined, 'the file still has the old Away')
     await board.limiter.apply()
     assert.equal(board.limiter.view().unsaved, false)
@@ -155,10 +145,10 @@ test('Away switched on that cannot be saved is on and told, and saved at a later
   const board = boardOn(dir)
   assert.equal((await board.limiter.set('full', 'x')).ok, true)
   assert.equal(board.limiter.view().unsaved, false)
-  const free = await holdPlace(dir)
+  board.held = true
   assert.equal((await board.limiter.away({ on: true }, 'x')).status, 500)
   assert.deepEqual([board.heard.at(-1).away === null, board.limiter.view().away === null], [false, false])
-  await free()
+  board.held = false
   await board.limiter.apply()
   assert.deepEqual([board.limiter.view().unsaved, JSON.parse(await readFile(join(dir, 'cpu.json'), 'utf8')).away.who], [false, 'x'])
 })
@@ -167,11 +157,11 @@ test('a kept Away that cannot stand is dropped and told at the start, also when 
   const dir = await folder(t)
   const text = JSON.stringify({ level: 'full', at: 5, away: { ...AWAY, until: T0 - 1 } })
   await writeFile(join(dir, 'cpu.json'), text)
-  const free = await holdPlace(dir)
-  const board = boardOn(dir, { more: { read: async () => text } })
+  const board = boardOn(dir)
+  board.held = true
   await board.limiter.ready()
   assert.deepEqual([board.heard.length, board.heard[0].away, board.limiter.view().unsaved], [1, null, true])
-  await free()
+  board.held = false
   await board.limiter.apply()
   assert.equal(JSON.parse(await readFile(join(dir, 'cpu.json'), 'utf8')).away, undefined)
 })
@@ -258,19 +248,20 @@ test('the person\'s Shut down ends Away and waits for the stop file, also when t
   for (const how of ['works', 'the save fails', 'the listing hangs']) {
     const dir = await folder(t)
     let hangs = false
-    const board = boardOn(dir, { listing: () => (hangs ? new Promise(() => {}) : [GUARD]) })
+    let shown = []
+    const board = boardOn(dir, { listing: () => (hangs ? new Promise(() => {}) : shown) })
     const logs = []
-    const end = () => endAwayAtShutdown({ cpu: board.limiter, keepers: board.pair, settle: settleWithin, ms: how === 'works' ? 5000 : 8000, log: line => logs.push(line) })
+    const end = () => endAwayAtShutdown({ cpu: board.limiter, keepers: board.pair, settle: settleWithin, ms: 1500, log: line => logs.push(line) })
     await board.limiter.set('full', 'x')
     await end()
     assert.deepEqual([board.stops, board.heard.length], [[], 2], 'Away off: nothing')
+    shown = [GUARD]
     await board.limiter.away({ on: true }, 'x')
     board.clock.now += 30_000
     hangs = how === 'the listing hangs'
-    const free = how === 'the save fails' ? await holdPlace(dir) : async () => {}
+    board.held = how === 'the save fails'
     await end()
     assert.deepEqual([board.stops[0], board.limiter.view().away, logs], [STOP, null, []], how)
-    await free()
   }
   const logs = []
   await endAwayAtShutdown({ cpu: { view: () => ({ away: AWAY }), away: async () => ({ ok: true }) }, keepers: { sync: () => new Promise(() => {}) }, settle: settleWithin, ms: 40, log: line => logs.push(line) })
@@ -347,6 +338,8 @@ test('a click that is refused keeps the time just chosen; one that is switched b
   try {
     const text = '2099-01-02T18:05'
     await page.type('#cpu-away-until', text)
+    // A redraw first: from then on the box no longer counts as just typed in.
+    await page.reread()
     await page.click('[data-cpu="away"]')
     assert.deepEqual([page.find('#cpu-away-until').value, /CPU for Claude not changed: no/.test(page.text('#cpu-note'))], [text, true])
     cpu = { ...CPU, away: AWAY, unsaved: true }
