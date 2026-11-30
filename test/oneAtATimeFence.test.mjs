@@ -138,7 +138,9 @@ const PROBE = [
   "const { spawn, execFileSync } = require('node:child_process')",
   "const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore', windowsHide: true })",
   'const root = Number(process.env.HEAVY_RUN_PID)',
-  "const ps = '$all = Get-CimInstance Win32_Process; $ids = @(' + root + '); do { $n = $ids.Count; $ids = @(@($ids) + @($all | Where-Object { $ids -contains $_.ParentProcessId } | ForEach-Object { [int]$_.ProcessId }) | Select-Object -Unique) } while ($ids.Count -gt $n); foreach ($id in $ids) { try { $p = Get-Process -Id $id -ErrorAction Stop; [Console]::Out.WriteLine([string]$id + \" \" + $p.ProcessName + \" \" + $p.ProcessorAffinity.ToInt64() + \" \" + $p.PriorityClass) } catch {} }'",
+  // F88 (2026-11-28): a child is only one made after its parent. Windows gives a dead process's pid out again, and a python3 whose
+  // long-gone parent had the pid of a process of this tree was counted as the run's (a go-live refused on "python3 35052 is on ffffff").
+  "const ps = '$all = Get-CimInstance Win32_Process; $born = @{}; foreach ($p in $all) { $born[[int]$p.ProcessId] = $p.CreationDate }; $ids = @(' + root + '); do { $n = $ids.Count; $ids = @(@($ids) + @($all | Where-Object { ($ids -contains $_.ParentProcessId) -and $born.ContainsKey([int]$_.ParentProcessId) -and $_.CreationDate -ge $born[[int]$_.ParentProcessId] } | ForEach-Object { [int]$_.ProcessId }) | Select-Object -Unique) } while ($ids.Count -gt $n); foreach ($id in $ids) { try { $p = Get-Process -Id $id -ErrorAction Stop; [Console]::Out.WriteLine([string]$id + \" \" + $p.ProcessName + \" \" + $p.ProcessorAffinity.ToInt64() + \" \" + $p.PriorityClass) } catch {} }'",
   "const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true })",
   'sleeper.kill()',
   "process.stdout.write('MASK ' + process.env.HEAVY_RUN_MASK + ' CORES ' + process.env.HEAVY_RUN_CORES + '\\nTREE\\n' + out)",
