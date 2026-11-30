@@ -1505,13 +1505,19 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   **helper** (the report's `agents` true) still changes files, so it holds Safe, and the card says "Worker 2 (background
   helper runs)"; a **command** alone (`agents` false) leaves its chat still and holds nothing: "Worker 1 (background
   command runs)", and the details say that an app restart ends it; where the board is not told which (`unknown`: a Workers
-  mod that sends no `agents`, or a chat read from its transcript) it may be a helper, so it holds Safe as "background
+  mod that sends no `agents` (every mod until the one that does is live), or a chat read from its transcript) it may be a helper, so it holds Safe as "background
   work", never as working (principle 3). An asleep chat's background work ended with its process. A lane the board
   cannot read still counts as working (B1611), and Resume all's reading of background work is unchanged (`showsWork`).
-  Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). The transcript does not tell the
+  Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
+  is a background command of the chat that runs it, and a PC restart cuts it off halfway, so it holds Safe on its own
+  (chat 1's point): by its lock (`landing.mjs` `goLiveNow`, read by the server for every state as `goLive`), not by the
+  chat's background work, so it depends on no mod. Its check counts as its landing does; a stale lock, or one whose
+  process ended, does not (`landingRuns`, the same rule as `landingRestarts`, which asks for the land phase too). The
+  card says "A go-live of <branch> runs"; it is no chat, so it has no slice. The transcript does not tell the
   kinds apart: the board reads only its last part, and a helper started before that would be let go. Failing would show as
-  the card naming an idle chat under a pause, or Safe while a helper writes. Tests: `test/work/pause.test.mjs` (both
-  pauses) and `test/pauseBanner.test.mjs` (from the report to the card).
+  the card naming an idle chat under a pause, or Safe while a helper writes or a go-live runs. Tests: `test/work/pause.test.mjs` (both
+  pauses) and `test/pauseBanner.test.mjs` (from the report to the card), and
+  `test/landing.test.mjs` (the lock).
 
 **The Design tab** (the person, 2026-10-12: "i want to be able to prompt an initial idea. let it build a visual in
 codex about what i want, present it to me, if i agree can add information to it what i want and put it either on

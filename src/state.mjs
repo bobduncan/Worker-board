@@ -2662,6 +2662,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
       // starts a turn, but once the chat says its turn ended after the take, that turn is over: no typing any more.
       pending: sent.filter(message => message.state === 'taken' && now - (message.takenAt ?? message.at) < TAKEN_SHOWN_MS && !endedSince(message)),
       held: sent.filter(message => message.isHeld === true),
+      goLive: raw.goLive ?? null,
     }),
     // `hasActed`: the main chat ran a turn since the pause's last change, or runs one now (the review of Pause 2: once its
     // process runs while resuming and it has not, the board types "resume" into it).

@@ -231,8 +231,9 @@ const hasStarted = (lane, since) => {
  * (`{ to }`). Null without pause.json. Pausing: `working` (chats running a turn now), `asking` (chats in the app's
  * question form: a turn in flight that waits for the person), `typing` (chats a line was handed to, which starts a
  * turn), and `isSafe` when all three are empty and no chat runs a helper, or what may be one, in the background (its state
- * `background`, B1612; a background command alone leaves its chat still): an app restart loses only a turn in flight,
- * files on disk survive (the review of Pause 2). `unsaved` (`{ chat, id }`: a step held with no checkpoint since the pause) and `offBoard` (`{ chat,
+ * `background`, B1612; a background command alone leaves its chat still) and no go-live runs (`goLive`, `{ branch, phase }`
+ * by its lock, landing.mjs `goLiveNow`, never by a chat's background work; in the facts only while it runs): an app restart
+ * loses only a turn in flight, files on disk survive (the review of Pause 2), but it cuts a go-live off halfway. `unsaved` (`{ chat, id }`: a step held with no checkpoint since the pause) and `offBoard` (`{ chat,
  * id, title }`: one held so by a chat the board does not show, named by its title) are said, and block nothing: such a
  * step resumes from its branch and History. `chats` (B364): every lane as `{ name, state }`, state one of working,
  * asking, typing, background, still or off (its process does not run); B1612: a background one, and a still one with a
@@ -245,7 +246,7 @@ const hasStarted = (lane, since) => {
  * a chat that has started a turn since the resume is no longer named. `held` (B442): the lines the pause holds back, waiting
  * in the outbox until the resume, `{ to, step }`.
  */
-export function pauseFacts({ pause, items, lanes = [], prefix = '', pending = [], held = [], now = null, assets = [] }) {
+export function pauseFacts({ pause, items, lanes = [], prefix = '', pending = [], held = [], now = null, assets = [], goLive = null }) {
   if (pause === null || pause === undefined) return null
   const laneOf = chat => lanes.find(lane => plain(lane.name, prefix) === plain(chat, prefix))
   const holders = holdersOf(items, prefix).filter(holder => laneOf(holder.chat) !== undefined)
@@ -280,7 +281,8 @@ export function pauseFacts({ pause, items, lanes = [], prefix = '', pending = []
     const holding = (held ?? []).filter(one => typeof one?.to === 'string' && one.to !== '').map(one => ({ chat: withoutPrefix(one.to, prefix), step: typeof one.step === 'string' && one.step !== '' ? one.step : null }))
     return {
       state: 'pausing', since: pause.since, working, asking, typing, unsaved, offBoard,
-      isSafe: working.length === 0 && asking.length === 0 && typing.length === 0 && !chats.some(one => one.state === 'background'), chats,
+      isSafe: working.length === 0 && asking.length === 0 && typing.length === 0 && !chats.some(one => one.state === 'background') && goLive === null, chats,
+      ...(goLive === null ? {} : { goLive }),
       ...(holding.length === 0 ? {} : { held: holding }),
     }
   }

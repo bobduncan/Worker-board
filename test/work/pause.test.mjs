@@ -410,6 +410,17 @@ test('B1612: a helper in the background holds Safe and is named, never as workin
   assert.deepEqual(told(said(true, { state: 'off', between: null, heldBy: null, isRunning: false })), [[], 'off', true])
 })
 
+test('B1612: a go-live that runs holds Safe, whatever the chats do, and is named; without one the same chats are safe', () => {
+  const lanes = [idleSince('Worker 1', NOW - 30 * MIN)]
+  const facts = goLive => pauseFacts({ pause: { state: 'pausing', since: NOW }, items: new Map(), lanes, goLive })
+  for (const phase of ['gate', 'land']) {
+    const held = facts({ branch: 'b1612-pause', phase })
+    assert.deepEqual([held.isSafe, held.goLive, held.working, stateIn(held)], [false, { branch: 'b1612-pause', phase }, [], { 'Worker 1': 'still (command)' }], phase)
+  }
+  const free = facts(null)
+  assert.deepEqual([free.isSafe, 'goLive' in free], [true, false])
+})
+
 test('review 3: a lane the board cannot read and a turn open behind a stale "suspended" count as working; background work that may be a helper holds Safe apart (B1612)', () => {
   const items = new Map()
   const pause = { state: 'pausing', since: NOW, by: 'person' }

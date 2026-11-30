@@ -2603,6 +2603,9 @@ function pauseRing(pause) {
     .map(([state, background, after]) => ({ state, names: chats.filter(chat => chat.state === state && (chat.background ?? null) === background).map(chat => chat.name), after }))
     .filter(group => group.names.length > 0)
     .map(({ state, names, after }) => ({ state, text: `${names.join(', ')}${after}` }))
+  // B1612: a go-live that runs holds Safe too. It is no chat, so it has no slice.
+  const goLive = pause.goLive ?? null
+  if (goLive !== null) groups.unshift({ state: 'background', text: goLive.branch === null ? 'A go-live runs' : `A go-live of ${goLive.branch} runs` })
   const notes = [
     `Paused since ${clock(pause.since)}.`,
     // B386: which chat a line is being typed into is a detail, not said on the panel.

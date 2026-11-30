@@ -13,6 +13,7 @@ import { answer, line, step, typed } from '../fixtures/lines.mjs'
 import { noteReport } from '../src/bridge.mjs'
 import { parseConfig } from '../src/config.mjs'
 import { savedEntry } from '../src/reportsKept.mjs'
+import { rawOf } from '../src/stateBuild.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { storeFromText } from '../src/work/read.mjs'
 import { memoryStore } from '../src/store.mjs'
@@ -50,7 +51,7 @@ const NAMES = ['Main', 'Board', 'Support']
 const ALL_RUN = { shown: { Main: NOW - 5_000, Board: NOW - 5_000, Support: NOW - 5_000 }, other: {} }
 const BOARD = { startedAt: NOW - 60 * MIN, offSince: null }
 
-function build({ pause = null, steps = [held('B269', 'Board'), held('B280', 'Support')], tails = {}, outbox = [], seen = ALL_RUN, board = BOARD, restartNote = null, reports = null } = {}) {
+function build({ pause = null, steps = [held('B269', 'Board'), held('B280', 'Support')], tails = {}, outbox = [], seen = ALL_RUN, board = BOARD, restartNote = null, reports = null, goLive = null } = {}) {
   const work = storeFromText('## Board\n', { now: NOW - 120 * MIN })
   for (const item of steps) work.items.set(item.head.get('Id'), item)
   work.pause = pause
@@ -61,7 +62,7 @@ function build({ pause = null, steps = [held('B269', 'Board'), held('B280', 'Sup
     tails: Object.fromEntries(NAMES.map(name => [`cli-${name}`, { text: turns[name].lines.join('\n'), isCut: false, modifiedAt: turns[name].at }])),
     planLineTexts: {},
     work, adviceText: null, folders: null, askTexts: [], pictureLists: {},
-    appStartedAt: NOW - 3 * 60 * MIN, restartNote,
+    appStartedAt: NOW - 3 * 60 * MIN, restartNote, goLive,
   }
   return buildState(raw, { lines: [], outbox, runs: [], now: NOW, config, seen, board, reports })
 }
@@ -224,6 +225,20 @@ test('B1612: the card, from the reports: a command alone leaves its chat still a
   assert.deepEqual(helper.groups, [{ state: 'background', text: 'Board (background helper runs)' }, { state: 'still', text: 'Main, Support' }])
   assert.deepEqual(helper.slices, ['still', 'background', 'still'])
   assert.deepEqual(ringWith(undefined).groups[0], { state: 'background', text: 'Board (background work)' })
+})
+
+// B1612 (chat 1): the go-live goes by its lock, not by the chats, so it holds whatever their mods say.
+test('B1612: the card names a go-live that runs and is not safe until it ends; the server hands its lock to the state', async () => {
+  const pause = { state: 'pausing', since: PAUSED, by: 'person' }
+  const raw = await rawOf({ config, sources: {}, goLive: { branch: 'b1612-pause', phase: 'gate' } }, async () => undefined)
+  assert.deepEqual(raw.goLive, { branch: 'b1612-pause', phase: 'gate' })
+  const ring = pauseRingOf(build({ pause, goLive: raw.goLive }).pause)
+  assert.deepEqual([ring.head, ring.isDone, ring.still, ring.of], ['Pausing…', false, 3, 3])
+  assert.deepEqual(ring.groups, [{ state: 'background', text: 'A go-live of b1612-pause runs' }, { state: 'still', text: 'Main, Board, Support' }])
+  assert.deepEqual(pauseRingOf(build({ pause, goLive: { branch: null, phase: 'land' } }).pause).groups[0], { state: 'background', text: 'A go-live runs' })
+  assert.equal(pauseRingOf(build({ pause }).pause).isDone, true)
+  const server = await readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs'), 'utf8')
+  assert.match(server, /const withAssets = async sources => \(\{ \.\.\.sources, goLive: goLiveNow\(join\(HERE, 'data'\), clock\(\)\),/)
 })
 
 test('review 4: after a cycle (pause.json says running) "Resume all" for chats cut off shows again; review 5: End resume while resuming', () => {
