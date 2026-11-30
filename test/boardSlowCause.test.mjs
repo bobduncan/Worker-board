@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { busiestOf, partsOf, pcTop, slowCause } from '../src/callTrace.mjs'
+import { busiestOf, callTracer, partsOf, pcTop, slowCalls, slowCause, waitedOf } from '../src/callTrace.mjs'
 import { withHolds } from '../src/rebuildMarks.mjs'
 import { recordFindings } from '../src/supervisor/incidents.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
@@ -38,10 +38,10 @@ const clock = ms => { const d = new Date(ms); return `${pad(d.getHours())}:${pad
 test('the cause of the slow calls of 19:50 to 19:55: where they waited, the board\'s CPU, the loop, the PC', () => {
   const pc = { at: 1795632905000, top: [{ name: 'msedge.exe', cores: 6.1 }, { name: 'node.exe', cores: 2.3 }] }
   const cause = slowCause(LIVE, { from: AT - 10 * 60_000, pc })
-  // One per request (its last arrival): the five calls the chats waited on.
+  // One per request: the five calls the chats waited on (Main's next of four arrivals by the one that took longest, B1631).
   assert.equal(cause.calls, 5)
   assert.equal(cause.from, 1795632601388)
-  assert.deepEqual(cause.parts.map(([part]) => part), ['beforeBoard', 'decide', 'answered', 'ctx'])
+  assert.deepEqual(cause.parts.map(([part]) => part), ['decide', 'ctx', 'answered', 'beforeBoard'])
   assert.equal(cause.parts.reduce((a, [, pct]) => a + pct, 0) <= 100, true)
   // The board's own CPU over the calls' time: 52 s of 123 s, the board computed part of it.
   assert.equal(cause.boardShare, Math.round(((13327 + 874 + 11516 + 13609 + 10750) / (28053 + 8684 + 30124 + 48930 + 7705)) * 100))
@@ -61,8 +61,8 @@ test('board-slow cites the cause: a full PC and a busy board read apart, and the
   const found = rule.check(buildView({ state, items: new Map(), now: AT }), { seen: new Map(), observed: [] })
   assert.equal(found.length, 1)
   const words = found[0].evidence.split('. ').find(part => part.startsWith('cause: '))
-  assert.equal(words, `cause: 5 slow calls since ${clock(1795632601388)} waited in before the board took it ${cause.parts[0][1]}%, the hand-over's decide ${cause.parts[1][1]}%, the answer ${cause.parts[2][1]}%, the state it read ${cause.parts[3][1]}%`
-    + `; slow next: before the board took it ${cause.slow[0].pct}% of 1 call; slow turn-ended: the hand-over's decide ${cause.slow[1].pct}% of 2 calls`
+  assert.equal(words, `cause: 5 slow calls since ${clock(1795632601388)} waited in the hand-over's decide ${cause.parts[0][1]}%, the state it read ${cause.parts[1][1]}%, the answer ${cause.parts[2][1]}%, before the board took it ${cause.parts[3][1]}%`
+    + `; slow next: the state it read 94% of 1 call; slow turn-ended: the hand-over's decide ${cause.slow[1].pct}% of 2 calls`
     + `; slow turn-ended: the answer ${cause.slow[2].pct}% of 1 call; slow turn-ended: before the board took it ${cause.slow[3].pct}% of 1 call`
     + `; the board's own CPU (its build thread included) was ${cause.boardShare}% of their time (the board computed part of it); the loop held up to 14.3 s; the PC's CPU up to 100%`
     + `; busiest at ${clock(1795632905000)}: msedge.exe 6.1 cores, node.exe 2.3 cores; the state is built in its thread`)
@@ -132,22 +132,22 @@ const HOUR = [
 /** Each call's own cause: its action, its largest part with that part's share, the calls in flight and the rebuilds during it. */
 const OWN = [['block', 'lock', 81, 1, 0], ['pause-state', 'fresh', 87, 1, 1], ['next', 'ctx', 73, 1, 2], ['next', 'ctx', 94, 1, 2], ['take', 'ctx', 68, 1, 2], ['pause-state', 'ctx', 84, 1, 1], ['next', 'ctx', 78, 1, 2]]
 const answeredAt = line => line.arrived + line.marks.answered
-/** The cause the board makes at `now`: the calls answered by then that arrived in its 10 minutes (server.mjs). */
+/** The cause the board makes at `now`: the calls answered by then, in its 10 minutes (server.mjs). */
 const causeAt = now => slowCause(HOUR.filter(line => answeredAt(line) <= now), { from: now - 10 * 60_000 })
 
-test('B1631: every slow call of the proof hour is named from its answer until it leaves the 10 minutes, by its own action and largest part', () => {
+test('B1631: every slow call of the proof hour is named from its answer for 10 minutes, by its own action and largest part', () => {
   for (const [index, call] of HOUR.entries()) {
     const [action, part, pct, inFlight, rebuilds] = OWN[index]
     // On its own, the cause is the call's own.
     assert.deepEqual(slowCause([call]).slow, [{ action, part, pct, calls: 1, inFlight, rebuilds }])
     // Beside the others, at every second it is in the window: one entry of its action and its own part, with its calls in flight and rebuilds.
     let looked = 0
-    for (let now = answeredAt(call); now - 10 * 60_000 <= call.arrived; now += 1000) {
+    for (let now = answeredAt(call); now - 10 * 60_000 <= answeredAt(call); now += 1000) {
       const named = causeAt(now).slow.filter(one => one.action === action && one.part === part)
       assert.deepEqual(named.map(one => [one.inFlight, one.rebuilds]), [[inFlight, rebuilds]], `${call.action} ${call.request} at ${clock(now)}`)
       looked += 1
     }
-    assert.ok(looked > 590, `${call.request}: ${looked} looks`)
+    assert.equal(looked, 601, `${call.request}: ${looked} looks`)
   }
 })
 
@@ -188,6 +188,84 @@ test('B1631: a slow call without marked parts or without an action is named too'
   const state = { lateCalls: [{ at: now - 2000, ms: 12_000 }, { at: now - 1000, ms: 11_000 }], slowCause: { ...cause, build: 'thread' } }
   const [found] = rule.check(buildView({ state, items: new Map(), now }), { seen: new Map(), observed: [] })
   assert.match(found.evidence, /; slow take: no part marked of 1 call; slow \?: the answer 100% of 1 call; the state is built in its thread\. answered /)
+})
+
+test('B1631: a call its mod repeated is named by the arrival that did the work, with its wait from the first send and the rebuilds of all its arrivals', () => {
+  const SENT = 1796050000000
+  let now = SENT
+  let rebuilds = 0
+  const tracer = callTracer({ now: () => now, rebuildsNow: () => rebuilds })
+  const request = `s-${SENT}-7`
+  // A take: the state 8 s, the store 3 s, 3 rebuilds meanwhile, its answer at 11 s; its mod gave up at 10 s (the connection closed).
+  const first = tracer.open({ request })
+  first.set({ action: 'take', chat: 'Worker 3' })
+  first.mark('fresh')
+  now += 8000
+  first.mark('ctx')
+  rebuilds += 3
+  now += 2000
+  first.end({ isCut: true })
+  // Its repeat 2 s later gets the kept answer.
+  now += 2000
+  const again = tracer.open({ request })
+  again.set({ action: 'take', repeat: true })
+  now += 5
+  again.mark('known')
+  again.end()
+  const cause = slowCause(tracer.lines())
+  assert.equal(cause.calls, 1)
+  assert.equal(cause.from, SENT)
+  assert.deepEqual(cause.slow, [{ action: 'take', part: 'ctx', pct: 80, calls: 1, inFlight: 1, rebuilds: 3 }])
+  // The wait is the chat's, from its first send to the answer it got.
+  assert.equal(waitedOf(slowCalls(tracer.lines())[0]), 12_005)
+})
+
+test('B1631: a call cut off before its answer is named by the part it was in, never "the answer" (the turn ends of 2026-11-30 14:22, cut at 30 s in their decision)', () => {
+  const cutAt = (action, marks) => {
+    const SENT = 1796050000000
+    let now = SENT
+    const trace = callTracer({ now: () => now }).open({ request: `s-${SENT}-1` })
+    trace.set({ action })
+    for (const [mark, at] of marks) {
+      now = SENT + at
+      trace.mark(mark)
+    }
+    now = SENT + 30_000
+    return slowCause([trace.end({ isCut: true })]).slow[0].part
+  }
+  // As Worker 1's turn end of 14:22:51: the store's answer after 0.9 s, then the decision until its mod gave up.
+  assert.equal(cutAt('turn-ended', [['ctx', 0], ['action', 928]]), 'decide')
+  assert.equal(cutAt('next', [['begin', 1], ['fresh', 5]]), 'ctx')
+  assert.equal(cutAt('take', [['fresh', 5], ['ctx', 900]]), 'action')
+  assert.equal(cutAt('next', [['ctx', 5], ['action', 900]]), 'answered')
+  assert.equal(cutAt('next', []), 'lock')
+  // A call answered in full keeps its answer's time under "the answer".
+  assert.equal(slowCause([{ request: null, arrived: 1, action: 'turn-ended', marks: { action: 100, answered: 9000 } }]).slow[0].part, 'answered')
+})
+
+test('B1631: two calls of one chat with one request id are two calls: the slow one is named (the next and the pause-state of 2026-11-29, as kept)', () => {
+  const lines = [
+    { request: 's-1796044957295-3', attempt: 1, sent: 1796044957295, arrived: 1796044957299, action: 'next', rebuilds: 2, status: 200, marks: { lock: 0, body: 1, known: 1, begin: 1, fresh: 1, ctx: 5425, action: 6127, answered: 6146 }, total: 6150, beforeBoard: 4, inFlight: 12 },
+    { request: 's-1796044957295-3', attempt: 2, sent: 1796044957295, arrived: 1796044957300, action: 'pause-state', rebuilds: 2, status: 200, marks: { lock: 0, body: 0, known: 0, begin: 0, fresh: 0, ctx: 5425, action: 6518, answered: 6539 }, total: 6544, beforeBoard: 5, inFlight: 13 },
+  ]
+  // Each group says its own calls in flight, never the most of all.
+  assert.deepEqual(slowCause(lines).slow, [
+    { action: 'pause-state', part: 'ctx', pct: 83, calls: 1, inFlight: 13, rebuilds: 2 },
+    { action: 'next', part: 'ctx', pct: 88, calls: 1, inFlight: 12, rebuilds: 2 },
+  ])
+  // An arrival the board refused before it knew the action (its restart) is that call's first try, no call of its own.
+  const refused = { request: 's-1796044957295-3', attempt: 1, sent: 1796044957295, arrived: 1796044950000, marks: { answered: 1 }, total: 6000, beforeBoard: 3 }
+  assert.deepEqual(slowCalls([refused, lines[0]]).map(one => [one.action, one.arrivals, one.arrived, one.beforeBoard]), [['next', 2, 1796044950000, 3]])
+  assert.deepEqual(slowCalls([refused, ...lines]).map(one => [one.action, one.arrivals, one.arrived]), [['next', 2, 1796044950000], ['pause-state', 1, 1796044957300]])
+})
+
+test('B1631: a slow call is named for 10 minutes from its answer, however long it took', () => {
+  const arrived = 1796050000000
+  const call = { request: `s-${arrived}-1`, sent: arrived, arrived, action: 'take', marks: { ctx: 600_000, answered: 610_000 }, total: 610_000, beforeBoard: 0 }
+  const at = now => slowCause([call], { from: now - 10 * 60_000 })?.slow.map(one => one.action) ?? null
+  assert.deepEqual(at(arrived + 611_000), ['take'])
+  assert.deepEqual(at(arrived + 610_000 + 600_000), ['take'])
+  assert.equal(at(arrived + 610_000 + 600_001), null)
 })
 
 /** A work store of its own in a temporary folder, the board's own calls on it, and the record of an incident. */

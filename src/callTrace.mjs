@@ -71,14 +71,15 @@ export function cpuShare(before, after) {
 
 /**
  * The tracer. `open({ request, arrived })` answers one call's trace (or null when tracing is off): `mark(name)` notes a point,
- * `set(fields)` adds the action, chat, status, repeat, rebuilds, `end()` writes its line once. `probe()` is the probes' timer
+ * `set(fields)` adds the action, chat, status, repeat, `end({ isCut })` writes its line once (`isCut`: its connection closed before its
+ * answer was out, B1631, as when the mod gave up: the line says `cut`). `probe()` is the probes' timer
  * body (`start()` runs it every PROBE_MS). `lines()` the lines kept in memory (the tests'), `flush()` appends now.
  * Ports: `now`, `statProbe()` (a promise: one tiny file-system call), `cpus()` (os.cpus), `boardCpu()` (process.cpuUsage, µs),
- * `jobsDuring(from, to)` (the stall log's jobs that ran then), `append(text)`, `read()` and `rewrite(text)` (the file).
+ * `rebuildsNow()` (the state rebuilds begun so far), `jobsDuring(from, to)` (the stall log's jobs that ran then), `append(text)`, `read()` and `rewrite(text)` (the file).
  */
 export function callTracer({
   now = Date.now, statProbe = null, cpus = null, boardCpu = null, jobsDuring = () => [], append = null, read = null, rewrite = null,
-  keepMs = TRACE_KEEP_MS, appendMs = APPEND_MS, trimEvery = TRIM_EVERY, mostProbes = MOST_PROBES, onSlow = null, slowMs = SLOW_CALL_MS,
+  keepMs = TRACE_KEEP_MS, appendMs = APPEND_MS, trimEvery = TRIM_EVERY, mostProbes = MOST_PROBES, onSlow = null, slowMs = SLOW_CALL_MS, rebuildsNow = null,
 } = {}) {
   const loop = []
   const files = []
@@ -191,6 +192,7 @@ export function callTracer({
     const marks = {}
     const fields = {}
     const cpuBefore = typeof boardCpu === 'function' ? boardCpu() : null
+    const rebuildsBefore = typeof rebuildsNow === 'function' ? rebuildsNow() : null
     const flight = inFlight
     let isEnded = false
     return {
@@ -200,7 +202,7 @@ export function callTracer({
       set(more) {
         if (!isEnded && more !== null && typeof more === 'object') Object.assign(fields, more)
       },
-      end() {
+      end({ isCut = false } = {}) {
         if (isEnded) return null
         isEnded = true
         inFlight -= 1
@@ -211,7 +213,7 @@ export function callTracer({
         const from = sent !== null && sent <= arrived ? sent : arrived
         const used = typeof boardCpu === 'function' && cpuBefore !== null ? boardCpu() : null
         const line = {
-          request: id, attempt, sent, arrived, ...fields, marks,
+          request: id, attempt, sent, arrived, ...fields, ...(rebuildsBefore === null ? {} : { rebuilds: rebuildsNow() - rebuildsBefore }), ...(isCut ? { cut: true } : {}), marks,
           total: sent === null ? null : at - sent, beforeBoard: sent === null ? null : arrived - sent,
           inFlight: flight,
           loopMax: probeMax(loop, from, at), fsMax: probeMax(files, from, at, fsPending), cpuMax: probeMax(cpu, from, at),
@@ -265,7 +267,17 @@ export function callTracer({
 /** B1139 (tools/call-trace-read.mjs before B1535): the parts of a call in the order they happen, each the time from the mark before it. */
 export const PARTS = ['lock', 'body', 'known', 'begin', 'fresh', 'ctx', 'action', 'decide', 'handout', 'answered']
 
-/** One line's parts in ms: `{ beforeBoard, lock, body, ... }` (a part without its mark is left out). PURE. */
+/**
+ * B1631: the part a call was in when it was cut off, from its last mark: the next one of `PARTS` (only a turn end has a decide and a
+ * hand-out). Until then that time read as 'answered': the 11 turn ends of 2026-11-29 and 30 cut at 30 s were named by their answer. PURE.
+ */
+function partUnderWay(line) {
+  const last = PARTS.findLastIndex(part => part !== 'answered' && Number.isFinite(line.marks?.[part]))
+  const next = PARTS[last + 1]
+  return ['decide', 'handout'].includes(next) && line.action !== 'turn-ended' ? 'answered' : next
+}
+
+/** One line's parts in ms: `{ beforeBoard, lock, body, ... }` (a part without its mark is left out; a cut line's last time is `partUnderWay`'s). PURE. */
 export function partsOf(line) {
   const out = {}
   if (Number.isFinite(line?.beforeBoard)) out.beforeBoard = line.beforeBoard
@@ -273,7 +285,7 @@ export function partsOf(line) {
   for (const part of PARTS) {
     const at = line?.marks?.[part]
     if (!Number.isFinite(at)) continue
-    out[part] = at - last
+    out[part === 'answered' && line.cut === true ? partUnderWay(line) : part] = at - last
     last = at
   }
   return out
@@ -285,16 +297,43 @@ export function waitedOf(line) {
   return Number.isFinite(ms) ? ms : null
 }
 
-/** The calls of `lines` (one per request id: its last arrival, which carries the answer the chat got) taking over `overMs` from their send. PURE. */
+/**
+ * B1631: one call of a chat from its arrivals at the board (`arrivals`, in the order they ended): the wait of the last, which carries the
+ * answer the chat got; when it first arrived and what it waited before that; and where it waited (its marks, the calls in flight) from
+ * the arrival that did the work: the one the board held longest, a repeat that only got the kept answer left out. A later arrival's own
+ * `beforeBoard` holds the earlier ones, so it would name the chat's repeat as the cause. The rebuilds are the most in one arrival. PURE.
+ */
+function callOf(arrivals) {
+  const last = arrivals.at(-1)
+  if (arrivals.length === 1) return { ...last, arrivals: 1 }
+  const first = arrivals.reduce((a, b) => (b.arrived < a.arrived ? b : a))
+  const own = arrivals.filter(one => one.repeat !== true)
+  const worked = (own.length === 0 ? arrivals : own).reduce((a, b) => ((b.marks?.answered ?? 0) > (a.marks?.answered ?? 0) ? b : a))
+  return { ...last, arrived: first.arrived, beforeBoard: first.beforeBoard, marks: worked.marks, cut: worked.cut, inFlight: worked.inFlight,
+    action: worked.action ?? last.action, decideWhy: worked.decideWhy, rebuilds: mostOf(arrivals, 'rebuilds'), arrivals: arrivals.length }
+}
+
+/**
+ * The calls of `lines` taking over `overMs` from their send, answered at `from` or later, the first arrived first. One per request id
+ * (`callOf`); B1631: one per id and action, as a chat's two processes may make the same id in one ms (2026-11-29 and 30: a `next` and a
+ * `pause-state`, 10 times, and 3 slow ones stood behind the other). An arrival with no action (refused before it was read) is the first's. PURE.
+ */
 export function slowCalls(lines, { overMs = SLOW_CALL_MS, from = -Infinity } = {}) {
   const byRequest = new Map()
-  const loose = []
+  const calls = []
   for (const line of lines) {
-    if (!Number.isFinite(line?.arrived) || line.arrived < from) continue
-    if (typeof line.request === 'string') byRequest.set(line.request, { ...line, arrivals: (byRequest.get(line.request)?.arrivals ?? 0) + 1 })
-    else loose.push({ ...line, arrivals: 1 })
+    if (!Number.isFinite(line?.arrived)) continue
+    if (typeof line.request === 'string') byRequest.set(line.request, [...(byRequest.get(line.request) ?? []), line])
+    else calls.push([line])
   }
-  return [...byRequest.values(), ...loose]
+  for (const all of byRequest.values()) {
+    const actions = [...new Set(all.map(one => one.action).filter(action => typeof action === 'string'))]
+    if (actions.length < 2) calls.push(all)
+    else for (const [index, action] of actions.entries()) calls.push(all.filter(one => one.action === action || (index === 0 && typeof one.action !== 'string')))
+  }
+  return calls
+    .filter(all => all.at(-1).arrived + (all.at(-1).marks?.answered ?? 0) >= from)
+    .map(callOf)
     .filter(line => (waitedOf(line) ?? 0) > overMs)
     .sort((a, b) => a.arrived - b.arrived)
 }
