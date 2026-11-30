@@ -11,7 +11,7 @@ import path from 'node:path'
 export const LAND_TEST = 'test/landScriptFull.test.mjs'
 export const LAND_GLOBS = [
   'tools/land.ps1', 'tools/landing.mjs', 'src/landing.mjs', 'fixtures/land/**', 'test/landWorld.mjs', 'test/runTree.mjs', 'tools/test.mjs',
-  'tools/openFilesReporter.mjs', 'src/testEvents.mjs', 'tools/one-at-a-time.mjs', 'tools/remove-task-folder.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs',
+  'tools/openFilesReporter.mjs', 'src/testEvents.mjs', 'src/runStop.mjs', 'tools/one-at-a-time.mjs', 'tools/remove-task-folder.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs',
   'src/pcSpeed.mjs',
 ]
 /**

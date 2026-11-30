@@ -16,6 +16,8 @@
 // to a file of their own). A stalled run is a refusal (src/landing.mjs gatePassed), never rerun file by file: node --test held
 // back the results of the files after the open one. The watchdog also ends what the run started outside its tree that names its
 // folder (on a path boundary; never in a folder that is or holds a board's, nor when the list of boards cannot be read).
+// One check (2026-11-30): `GOLIVE_EVENTS=<file>` (land.ps1) keeps the reporter's lines in that file, and how long no test file has
+// ended in <file>.quiet; `--stopped=<file>` reads both after a stop (src/runStop.mjs says what they mean).
 // F95 (2026-11-30): the 15 minutes are time awake (src/awakeClock.mjs): a run that spans a sleep of the PC goes on after it. Two full
 // runs (2026-11-28 23:00Z, 2026-11-30 08:41Z) were ended as stalled seconds after the wake.
 //
@@ -30,12 +32,14 @@
 // src/goliveFiles.mjs). Its first lines say so. It replaced S9's light check, which chose the slow files to run. Before
 // the run it times small program starts, and after it says how long the run took (src/pcSpeed.mjs).
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
+import { quietTime } from '../src/runStop.mjs'
+import { endedFiles } from '../src/testEvents.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
 
@@ -63,17 +67,19 @@ export function cliOf(argv) {
   let priority = LOW
   let gate = false
   let guards = false
+  let stopped = null
   const files = []
   for (const arg of argv) {
     const asked = /^--priority=(.*)$/.exec(arg)
-    if (arg === '--gate') gate = true
+    if (arg.startsWith('--stopped=')) stopped = arg.slice('--stopped='.length)
+    else if (arg === '--gate') gate = true
     else if (arg === '--guards') guards = true
     else if (asked === null) files.push(arg)
     else if (asked[1] === 'normal') priority = NORMAL
     else if (asked[1] === 'below-normal') priority = LOW
     else throw new Error(`tools/test.mjs: unknown priority "${asked[1]}" (normal or below-normal)`)
   }
-  return { priority, gate, guards, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
+  return { priority, gate, guards, stopped, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
 }
 
 /** F39: a test that runs longer than this fails (node --test's own timeout). */
@@ -166,6 +172,27 @@ export function stallLines(open, stallMs, cwd = process.cwd()) {
   ]
 }
 
+/**
+ * One check: what a stopped run left in `eventsFile` (its reporter's lines) and beside it: `{ open, quietMs }`, the files still open
+ * with their tests, as paths from `cwd` with /, and how long awake no file had ended at its last look (src/runStop.mjs stopKind reads
+ * both). Nothing that can be read: no file, and null.
+ */
+export function stoppedRun(eventsFile, cwd = process.cwd()) {
+  const read = (file) => {
+    try {
+      return readFileSync(file, 'utf8')
+    } catch {
+      // the run was stopped before its first line or look
+      return ''
+    }
+  }
+  const quiet = read(`${eventsFile}.quiet`)
+  return {
+    open: openFiles(read(eventsFile)).map(one => ({ file: relative(cwd, resolve(cwd, one.file)).replace(/\\/g, '/'), tests: one.tests })),
+    quietMs: /^\d+$/.test(quiet) ? Number(quiet) : null,
+  }
+}
+
 /** F39, review 9: the folders of the boards on this PC (boards.json): a run there never sweeps them. */
 export function boardFolders(env = process.env) {
   let text
@@ -246,6 +273,8 @@ export function runTests({
   now = Date.now,
   // One check: the run's last line, from how long it took awake (ms); none unless asked (a go-live's main run).
   lastLine = null,
+  // One check: where the reporter's lines go, and stay when the run ends or is stopped (stoppedRun); a temporary file unless given.
+  eventsFile = null,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -261,8 +290,8 @@ export function runTests({
   }
   lower(priority)
   const began = Date.now()
-  const folder = mkdtempSync(join(os.tmpdir(), 'test-run-'))
-  const events = join(folder, 'open-files.jsonl')
+  const folder = eventsFile === null ? mkdtempSync(join(os.tmpdir(), 'test-run-')) : null
+  const events = eventsFile ?? join(folder, 'open-files.jsonl')
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
@@ -293,16 +322,28 @@ export function runTests({
   child.stderr?.on('data', pass(err))
   return new Promise((resolve) => {
     let stalled = false
-    const watch = setInterval(() => {
-      if (awake.read() - lastOutput < stallMs) return
-      stalled = true
-      clearInterval(watch)
-      let text = ''
+    const quiet = quietTime()
+    const linesSoFar = () => {
       try {
-        text = readFileSync(events, 'utf8')
+        return readFileSync(events, 'utf8')
       } catch {
         // nothing reported yet
+        return ''
       }
+    }
+    const watch = setInterval(() => {
+      const at = awake.read()
+      if (eventsFile !== null) {
+        try {
+          writeFileSync(`${eventsFile}.quiet`, String(quiet(endedFiles(linesSoFar()), at)))
+        } catch {
+          // the file is held: the next look writes it
+        }
+      }
+      if (at - lastOutput < stallMs) return
+      stalled = true
+      clearInterval(watch)
+      const text = linesSoFar()
       out.write(`\n${stallLines(openFiles(text), stallMs, cwd).join('\n')}\n`)
       stopTree(child)
       stopInside(cwd, began, spawnSync, boardFolders(env))
@@ -321,7 +362,7 @@ export function runTests({
         // no reporter's lines: no times
       }
       try {
-        rmSync(folder, { recursive: true, force: true })
+        if (folder !== null) rmSync(folder, { recursive: true, force: true })
       } catch {
         // a file still held: the temporary folder stays
       }
@@ -335,8 +376,12 @@ export function runTests({
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { priority, gate, guards, files } = cliOf(process.argv.slice(2))
-  if (guards) {
+  const { priority, gate, guards, stopped, files } = cliOf(process.argv.slice(2))
+  // One check: where land.ps1 wants the reporter's lines of this run. Out of the environment: a test that starts a run has its own.
+  const eventsFile = process.env.GOLIVE_EVENTS || null
+  delete process.env.GOLIVE_EVENTS
+  if (stopped !== null) process.stdout.write(`${JSON.stringify(stoppedRun(stopped))}\n`)
+  else if (guards) {
     // F89: the guard set alone, outside the test slot (about 10 s): land.ps1's first stage, and a builder's look before land.ps1.
     // Loaded here, not at the top: the copies of this tool that goliveFiles.test.mjs makes need no more files.
     const { GUARD_LIST, guardFiles } = await import('../src/guardFiles.mjs')
@@ -364,6 +409,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const changed = changedFiles(git)
     const picked = goliveFiles({ all: testFiles(process.cwd()), changed, daily })
     for (const line of [...picked.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
-    runTests({ files: picked.files, priority, changed, lastLine: mainRunLine }).then((code) => process.exit(code))
-  } else runTests({ files, priority }).then((code) => process.exit(code))
+    runTests({ files: picked.files, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
+  } else runTests({ files, priority, eventsFile }).then((code) => process.exit(code))
 }

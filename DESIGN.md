@@ -9505,6 +9505,17 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
   the log, whose readers would take it for part of a failure. The daily run's step and the comparison with main are to use it.
   Tests: test/testEvents.test.mjs (real runs).
+- **A run that is stopped** (src/runStop.mjs `stopKind`; land.ps1 does not ask it yet). It hung (no output for 15 minutes) or its time
+  was up. Either says "could not check: the PC was slow or a test hung" with the files still open (`could-not-check`), never "the
+  change failed". It is `own-gate` only when the change touches every file still open and the run hung: a stall, in the main run or in
+  a rerun, or the main run's limit after at least 5 minutes in which no file ended (`OWN_QUIET_MS`). A hang in the main run mostly
+  shows only at the limit: the other files take about 6 of its 20 minutes, so 15 minutes without output come after it. Without the 5
+  minutes a slow PC that still works on the change's own files would count as the change's fault. The limit of the reruns is never
+  `own-gate`: they share it. When the change, the open files or the quiet time cannot be read, it is `could-not-check`.
+  All of it is time awake. tools/test.mjs writes its reporter's lines where `GOLIVE_EVENTS` says and leaves them there (no test sees
+  the variable), and at each look of the stall watchdog (30 s) how long no file has ended, to `<that file>.quiet`. That is at most a
+  look or two too short, never too long. After the stop `node tools/test.mjs --stopped=<file>` gives both as JSON: `{ open:
+  [{ file, tests }], quietMs }`. Tests: test/runStop.test.mjs.
 - **What is gone:** the light check's choice (src/lightCheck.mjs, test/slow-files.json), probation, and the full run with its runner,
   schedule, board pass, reruns and kept turn (src/bigSuite.mjs, src/bigSuitePass.mjs, tools/big-suite.mjs, config
   `bigSuite`). land.ps1 no longer asks for its status. A stall's second line ("failed before the stall: ...", B1575) went too, because
