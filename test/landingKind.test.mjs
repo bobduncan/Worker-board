@@ -27,6 +27,8 @@ const SITES = [
   ["'main moved during the gate: merge and land again'", 'own-merge'], ['"merge main into $Branch first"', 'own-merge'],
   ['"main could not be compared with', null], ['"nothing to land', null], ['"the landing lock is not ours any more', null],
   ['"the gate cannot start: $nodeModules', null], ['"the gate cannot start: git worktree add failed', null], ['"the gate cannot start: the node_modules junction', null],
+  // F89 (chat 2): the guard tests before the test slot; their red is the change's own (chat 3's merge of P3, 2026-11-30).
+  ['"the guard tests failed on $Head in $span s, before the test slot', 'own-gate'],
   ['"the gate\'s result could not be read', null], ['"the gate failed on ${failedOn}: $why (see', null],
   ['"the gate failed on ${failedOn}: $why; $($againAlone -join', 'gate'], ['"the mod gate cannot run', null], ['"the mod gate\'s result could not be read', null],
   ['"the mod gate failed on', 'gate'], ['$script:teardownWhy', null], ['"the landing lock could not be taken', null], ["$took.json.why", 'slot-busy'],
@@ -37,7 +39,7 @@ const SITES = [
 function refusals(text) {
   return text.split('\n').flatMap((line, index) => [...line.matchAll(/(?<![\w-])Refuse (?!\[)(.+?)(?:\s*\}\s*)?$/g)].map(found => {
     const call = found[1]
-    const stage = /\s'(own-merge|slot-busy)'$/.exec(call)?.[1] ?? (/\$\(if \((?:\$\w+\.json\.cause -eq 'tests'|\$ownAlone)\) \{ 'own-gate' \} else \{ 'pc-fault' \}\)$/.test(call) ? 'gate' : null)
+    const stage = /\s'(own-merge|slot-busy|own-gate)'$/.exec(call)?.[1] ??(/\$\(if \((?:\$\w+\.json\.cause -eq 'tests'|\$ownAlone)\) \{ 'own-gate' \} else \{ 'pc-fault' \}\)$/.test(call) ? 'gate' : null)
     return { line: index + 1, call, stage }
   })).filter(one => !one.call.startsWith('([string]'))
 }
