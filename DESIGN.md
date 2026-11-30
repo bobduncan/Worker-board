@@ -8253,8 +8253,8 @@ first: every chat work call (`/api/bridge/work`) gets one line in `data/call-tra
 only), one per arrival: `sent` (the request id's time, the first send of a repeated id), `arrived` (the handler took it), `marks`
 in ms after `arrived` (lock: the loop lock's check, body, known: a repeat looked up, begin: the day record's clock, fresh:
 checkFresh, ctx: the call's context, action: the store's answer, decide and handout: turn-ended's hand-over, answered: the answer
-out), `total` and `beforeBoard` from the send, the action, chat, status, `repeat`, `attempt` (the mod's repeats of one id), the
-rebuilds that started, the calls in flight, and from the send to the answer the board's jobs that ran (the stall log's
+out), `total` and `beforeBoard` from the send, the action, chat, status, `repeat`, `attempt` (the mod's repeats of one id), `cut`
+(B1631: its connection closed before its answer was out), the rebuilds that started, the calls in flight, and from the send to the answer the board's jobs that ran (the stall log's
 `jobsDuring`), the loop's delay, the file system's (a `stat` timed every 500 ms: it waits in libuv's threadpool behind every other
 file call, so a full threadpool shows here while the loop itself runs free) and the PC's CPU share. Measure only: no order and no
 answer changes. `node tools/call-trace-read.mjs --minutes 30` prints the calls over 5 s from their send, part by part, and where
@@ -8394,18 +8394,34 @@ the decision.
   told the main chat it paused for the limit is decided after a whole read: limits.mjs `toldPause`, the state's own reader of both
   forms (its message to the main chat in its transcript tail, its note to it in the store), asked by `pausedTold` (chat 1's review: no
   second copy of the rule); a tail that cannot be read reads anew too (`tail unread`).
-- **board-slow names it by code** (callTrace.mjs `slowCause`): the slowest action and its largest part (`slowestOf`), the most calls
-  in flight at once, the most rebuilds in one call, and the decisions that read the state anew with why (`decideWhysOf`), so the evidence
-  reads "slowest turn-ended: the hand-over's decide 96% of its 8 calls; 6 in flight at most; up to 9 state rebuilds in one call".
+- **board-slow names it by code** (callTrace.mjs `slowCause`, watch.mjs `slowWords`): every slow action (`slowActionsOf`), its calls
+  grouped by their own largest part, the longest waited first and none left out, each with the most calls in flight at one's arrival and
+  the most rebuilds in one call, and the decisions that read the state anew with why (`decideWhysOf`), so the evidence reads "slow
+  turn-ended: the hand-over's decide 96% of 8 calls, 6 in flight at most, up to 9 state rebuilds in one call". Until B1631 (2026-11-30)
+  it named the slowest action alone: in the proof hour (15:15 to 16:15, seven calls over 5 s) a take of 5.2 s stood behind a slower
+  action in every 10 minutes that held it and was never named, and one pause-state stood behind the other's part until 15:41. Now each
+  slow call is named for 10 minutes from its answer (the window went by its arrival before). A call the mod repeats (over 10 s, the
+  calls that open the rule) is named by the arrival that did the work (`callOf`): a later one's wait before the board holds the first;
+  a call cut off before its answer (`cut`) by the part it was in (`partUnderWay`), and its rebuilds are counted to its end (the
+  tracer's `rebuildsNow`; a finished call's stay its handler's count, as its answer may start a read after it, which is not the call's); two calls that share a request id (a `next` and a `pause-state` made in one ms) are two. And the record kept none of it: an incident's `Evidence` was cut
+  at 300 characters as every line, and board-slow said its cause last, after the late calls and the stalls (X93's was cut in its
+  stalls). Now the evidence of an incident keeps 2000 (work/item.mjs `INCIDENT_EVIDENCE_CHARS`; its other lines stay at 300) and
+  board-slow says its cause first, so the readers that cut shorter (the judge word 240, `work health` 80, the obsolete check 140, the page 600) show it too, and no word
+  typed into a chat holds it whole (only the record itself does: `work list X<n>` and the answer to a change of it);
+  the named actions take 700 fewer (watch.mjs `SLOW_WORDS_CHARS`): past that the last are named by action and part alone, and only
+  when those do not fit either the rest is counted.
 - Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from
   `buildState`: a step made ready since is given, one given to another chat since is not given twice, a report since owes its clear,
   a peer whose turn began since is no free peer, a pause started since holds, the four reasons for a whole read),
   `test/stateThreadBoard.test.mjs` (the 17:23 case through a copy of the board whose every build takes 6 s: eight turn ends within a
   second each answered within 2 s, three ready steps given to three workers once each, every decision `kept`; the 19:50 turn end no
   longer waits for a build; a worker that told the main chat it paused is decided after a whole read and given nothing; kept facts
-  that fail are decided again after a whole read) and `test/boardSlowCause.test.mjs` (the 17:23 lines). Mutants: the ready list, the owed clear, the
+  that fail are decided again after a whole read) and `test/boardSlowCause.test.mjs` (the 17:23 lines; B1631: the proof hour's seven
+  calls, each second they are in the window and in the incident's record; a burst within its limit). Mutants: the ready list, the owed clear, the
   reports or the pause from the kept state; no whole read for an unknown chat; the gives reading anew; a whole read per decision;
-  slowCause without in flight.
+  slowCause without in flight; B1631: the slowest action alone, the calls grouped by action alone, the evidence at 300, the cause last, the last ones left out, no limit, the last arrival's parts,
+  a cut call named by its answer, one call per request id, the window by arrival, every group with the most in flight of all,
+  the tracer's count for a finished call.
 
 **B1603 (X93, its sixth return, 2026-11-29): the Supervisor's sync off the loop.** B1579's proof hour (11-28 20:03-21:03) still had four
 loop stalls over 1 s (2.3, 2.3, 3.4, 3.7 s), all with sync in flight on its 3-minute grid (one with sync alone), none held by a rebuild

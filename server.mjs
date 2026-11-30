@@ -464,7 +464,8 @@ export function createBoard({
       }
       // B1139: the work call's trace begins when the board's handler takes it, and ends when its answer is out (or cut off).
       const trace = pathname === '/api/bridge/work' ? traceCall(typeof req.headers['x-work-request'] === 'string' ? req.headers['x-work-request'] : null) : null
-      if (trace !== null) res.once('close', () => trace.end())
+      // B1631: closed before its answer was out (the mod gave up): the line says so, and names the part it was in.
+      if (trace !== null) res.once('close', () => trace.end({ isCut: !res.writableFinished }))
       // B404: a board that restarts takes no more work; the chat is told to try again in a moment.
       if (isClosing()) {
         req.resume()
@@ -953,7 +954,7 @@ async function main(args) {
   const tracer = traceFile === null ? null : callTracer({
     onSlow: () => void pcBusy.look(),
     now: clock, statProbe: () => stat(join(HERE, 'data')), cpus: osCpus, boardCpu: () => process.cpuUsage(),
-    jobsDuring: (from, to) => stalls.jobsDuring(from, to),
+    jobsDuring: (from, to) => stalls.jobsDuring(from, to), rebuildsNow: () => rebuilds,
     append: text => appendFile(traceFile, text), read: () => readFile(traceFile, 'utf8'), rewrite: text => writeUnflushed(traceFile, text),
   })
   if (!isDemo && historyFrom === undefined) {
@@ -4406,6 +4407,8 @@ async function main(args) {
       } finally {
         stall.done()
         hearing?.answered(request, clock())
+        // B1631: from its begin to its handler's end, never to its close: its answer may start a read after it, which is not the call's.
+        // A call cut off before this gets the tracer's count instead (callTrace.mjs `rebuildsNow`: from its arrival to its cut).
         trace?.set({ rebuilds: rebuilds - rebuildsAt })
       }
     }),
