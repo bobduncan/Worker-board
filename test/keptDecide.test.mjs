@@ -106,6 +106,9 @@ test('the chats\' reports as the board holds them now: a newer report of the lan
   // Made from the newer entry alone: the kept report's heardAt and work spell do not outlive it (the core review, finding 2).
   const heard = reportNow({ ...lane, report: { ...lane.report, heardAt: AT - 90 * MIN, workFrom: AT - 80 * MIN } }, busy)
   assert.deepEqual(heard, { state: 'busy', since: AT - 2000, background: false, at: AT - 2000, mod: MOD })
+  // B1612: what its background work is, as state.mjs has it on the lane.
+  const work2 = agents => reportNow(lane, new Map([['Worker 2', { ...busy.get('Worker 2'), state: 'idle', background: true, ...(agents === undefined ? {} : { agents }) }]]))
+  assert.deepEqual([work2(false).agents, work2(true).agents, 'agents' in work2()], [false, true, false])
   // In the facts: a peer whose turn began since the kept read is no free peer beside the deciding worker.
   const work = workOf(step('B1'))
   const kept = stateOf(work, { now: AT - 20_000, reports: reportsOf(AT - 30_000) })

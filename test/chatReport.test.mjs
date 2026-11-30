@@ -27,6 +27,9 @@ test('parseReport reads the mod\'s report, and nothing else', () => {
   assert.equal(parseReport({ state: 'idle', since: 'soon' }, 200).since, 200)
   assert.equal(parseReport({ state: 'idle', background: true }, 200).background, true)
   assert.equal(parseReport({ state: 'idle', background: 'yes' }, 200).background, false)
+  // B1612: whether a helper is among the background work, only beside background work and only when the mod says so.
+  const agents = more => parseReport({ state: 'idle', background: true, ...more }, 200).agents
+  assert.deepEqual([agents({ agents: true }), agents({ agents: false }), agents({}), agents({ agents: 'no' }), agents({ agents: true, background: false })], [true, false, undefined, undefined, undefined])
   for (const wrong of [null, undefined, 'busy', 7, [], { state: 'BUSY' }, { since: 100 }]) assert.equal(parseReport(wrong, 200), null)
 })
 

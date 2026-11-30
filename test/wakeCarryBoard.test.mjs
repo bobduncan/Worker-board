@@ -166,9 +166,9 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
   // the grace's bite is test/wakeCarry.test.mjs `mainCoversResume` (red with the grace taken out), and this case is the board's own flow.
   test('chat 1\'s re-check 1, on the board: Resume all on a running board, the asleep holder that has not started gets ONE courier word', { timeout: 300_000 }, async t => {
     const { json, words, state, checkNow, resumeNow } = await boardWith(t, { refused: true, files: HELD })
-    // B1568: Resume all comes to the running board once it heard its chats, as the person's click does. A board that starts while resuming
-    // reads its lanes unknown until their reports come, and an unknown lane counts as started (pause.mjs `runsTurn`): the resume then ended
-    // in the board's first seconds, before its word was made (the flake under load: no word at all, 2026-11-29).
+    // B1568: Resume all comes to the running board once it heard its chats, as the person's click does. A board that started while resuming
+    // ended the resume in its first seconds, before its word was made (the flake under load: no word at all, 2026-11-29): mended in
+    // B1611, whose restart case is test/asleepAfterRestart.test.mjs.
     await until(async () => (await state()).chats?.find(lane => lane.name === 'Worker 2')?.asleep === true, 'Worker 2 read asleep')
     await resumeNow({ state: 'resuming', since: Date.now() - 4 * MIN, pausedSince: NOW - 60 * MIN, by: 'person' })
     await until(async () => (await state()).pause?.waiting?.some(one => one.chat === 'Worker 2') === true, 'the resume waiting for Worker 2', 120_000)

@@ -48,7 +48,7 @@ import { holdsRefine } from './work/refineWait.mjs'
 import { newestRefines, refineAsk, removalAsk } from './work/askOpen.mjs'
 export { refineAsk } from './work/askOpen.mjs'
 import { recapsOf } from './work/recap.mjs'
-import { afterPause, checkpointOf, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
+import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
 import { AWAY_LINE } from './appAccount.mjs'
 import { lateWaitOf, recapSuspension, waitSuspension, waitsOnOf } from './work/waitsOn.mjs'
 import { isAskedSide, isLimitFull, sideClosesOf, sideFullMarkOf, sideKeepOf, sideKeptOf, sideKeyOf, sideStateOf, sideWordOf } from './work/sideWord.mjs'
@@ -80,7 +80,7 @@ import { rethinkFocusOf } from './work/rethinkFocus.mjs'
 import { countsOf, sinceClock, statusOf } from './chatStatus.mjs'
 import { factsOf, offMsOf } from './work/handoverBoard.mjs'
 import { stoppedOf } from './stopped.mjs'
-import { backgroundOf, heardTimeOf, laneFromReport, laneWithoutReport, modReports } from './chatReport.mjs'
+import { agentsOf, backgroundOf, heardTimeOf, laneFromReport, laneWithoutReport, modReports } from './chatReport.mjs'
 import { MOD_GONE_WHY, modGoneOf, modUnloadedAt } from './modGone.mjs'
 /** F9's review: a board-call popup counts for the asking spell it was filed in; filed this long before the spell began it is an old one. */
 const BOARD_CALL_SLACK_MS = 2 * 60_000
@@ -904,6 +904,8 @@ function card(chat, raw, { now, aliveAt = null, config, last, lines, main, prefi
     // The wait line (T22): also the word its turn ran on (`word`, null for a turn that was no word's), that turn's own start (`turn`) and
     // the board's receipt of its last turn start (`busyAt`), each only where the report has it (chatReport.mjs `parseReport`).
     report: reported?.entry == null ? null : { state: reported.entry.state, since: reported.entry.since, background: reported.entry.background, at: reported.entry.at, mod: reported.entry.mod ?? null,
+      // B1612: whether a helper is among its background work, where its mod says so (the pause reads it).
+      ...agentsOf(reported.entry),
       // Start-up check, MUST 1: the session's start (the mod's run id), to tell that the chat ran after a failed wake (wake.mjs `ranSince`).
       ...(Number.isFinite(reported.entry.run) ? { run: reported.entry.run } : {}),
       ...(reported.entry.word === undefined ? {} : { word: reported.entry.word }), ...(Number.isFinite(reported.entry.turn) ? { turn: reported.entry.turn } : {}), ...(Number.isFinite(reported.entry.busyAt) ? { busyAt: reported.entry.busyAt } : {}),
@@ -2048,7 +2050,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     && String(one.head.get('Owner') ?? '').replace(prefix, '').trim().toLowerCase() === name.toLowerCase() && sinceMs(one.head.get('Since')) >= busyAt)
   // B736 (X73, X87): while the board itself hears no chat (hearing.mjs) though chats write their conversations, a lane
   // is read as it was when the board last heard any chat, for up to DEAF_KEEP_MS: a stall or a restart of the board is
-  // no chat's fault. A chat silent on its own before then stays as silent as it was.
+  // no chat's fault. A chat silent on its own before then stays as silent as it was. B1617: this keep is WALL time on
+  // purpose (a sleep inside the stretch counts, so after a sleep the lanes read as now); board-deaf counts running time.
   const ranSince = at => Object.values(raw.tails ?? {}).some(tail => Number.isFinite(tail?.modifiedAt) && tail.modifiedAt > at)
   const deaf = !(reports instanceof Map) ? [] : deafSpans(hearing, { now, appStartedAt: raw.appStartedAt ?? null, ranSince })
   const deafNow = deaf.find(span => span.to === now && Number.isFinite(hearing?.open?.from) && span.from === hearing.open.from) ?? null
@@ -2659,15 +2662,14 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
       // starts a turn, but once the chat says its turn ended after the take, that turn is over: no typing any more.
       pending: sent.filter(message => message.state === 'taken' && now - (message.takenAt ?? message.at) < TAKEN_SHOWN_MS && !endedSince(message)),
       held: sent.filter(message => message.isHeld === true),
+      goLive: raw.goLive ?? null, unknownAfterMs,
     }),
     // `hasActed`: the main chat ran a turn since the pause's last change, or runs one now (the review of Pause 2: once its
     // process runs while resuming and it has not, the board types "resume" into it).
     main: main === undefined ? null : {
       name: main.name, title: context.main.mainTitle ?? main.name, session: main.appSessionId ?? null, isRunning: runningOf(main.name),
-      hasActed: (() => {
-        const lane = chats.find(one => one.isMain)
-        return lane !== undefined && ((lane.state === 'working' && (lane.between ?? null) === null) || (Number.isFinite(lane.turnAt) && Number.isFinite(pauseRecord.since) && lane.turnAt >= pauseRecord.since))
-      })(),
+      // B1611: pause.mjs `hasActedSince`: not by a busy report kept from before the board's start.
+      hasActed: hasActedSince(chats.find(one => one.isMain), pauseRecord.since),
     },
     typedAt: main === undefined || !Number.isFinite(pauseRecord.since) ? null
       : sent.findLast(message => message.to === main.name && message.command === 'resume' && Number.isFinite(message.at) && message.at >= pauseRecord.since)?.at ?? null,
@@ -2748,12 +2750,14 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // The moved card keeps `cleared.at` after a clear (register.tsx): a new conversation that has not reported reads Restarting.
     const cleared = lane.compaction?.lastCleared?.at ?? (lane.compaction?.kind === 'cleared' ? lane.compaction.at : null)
     const isUnsaved = isPersonPause && (pause.unsaved ?? []).some(one => one?.chat === lane.name && ((lane.task?.stepId ?? null) === null || one.id === lane.task.stepId))
+    // B1612: what the pause's card says of its background work (pause.mjs `backgroundKindOf`), or null.
+    const pausedBackground = (isPersonPause ? pause.chats ?? [] : []).find(one => one.name === lane.name)?.background ?? null
     // The lazy clear (R3, D6): the clear stage of its envelope in flight, for the Handing pill's why.
     const clearing = handover?.state === 'handing' ? clearingOf(envelopesOf(sent, lane.name, prefix)) : null
     // Rule 15: a worker whose step (the one the holder timers go by, handover.mjs `holdingOf`) has an ask of its own held for the person's
     // words waits for its own re-check: quiet, never "Stopped".
     const heldAsk = heldAskOfLane(lane)
-    return statusOf({ lane: heldAsk === null ? lane : { ...lane, heldAsk }, handover, modRun, clearedAt: Number.isFinite(cleared) ? cleared : null, isPersonPause, isUnsaved, clearing, now, unknownAfterMs })
+    return statusOf({ lane: heldAsk === null ? lane : { ...lane, heldAsk }, handover, modRun, clearedAt: Number.isFinite(cleared) ? cleared : null, isPersonPause, isUnsaved, pausedBackground, clearing, now, unknownAfterMs })
   }
   const oldAsks = new Set((reconciled?.flags ?? []).filter(flag => flag.kind === 'old ask').map(flag => `work:${flag.id}`))
   const flagsOf = name => (reconciled?.flags ?? []).filter(flag => flag.chat === name && LANE_FLAGS.includes(flag.kind)).map(({ kind, id, text, button }) => ({ kind, id, text, button }))

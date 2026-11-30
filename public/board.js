@@ -2588,8 +2588,16 @@ function drawStability(state) {
 // A restart of the app
 
 // pause:start
-/** B364: the ring's states, in the order the names beside it are listed, with what is said after a group's names. */
-const PAUSE_STATES = [['working', ''], ['asking', ' (waiting for you)'], ['typing', ''], ['still', ''], ['off', ' (not running)']]
+/**
+ * B364: the ring's states, in the order the names beside it are listed, each with what its chats run in the background
+ * (`background`, null for nothing; B1612) and what is said after the group's names (after one name, and after more). A helper, or work that may be one, holds
+ * Safe; a command alone does not.
+ */
+const PAUSE_STATES = [
+  ['working', null, ''], ['asking', null, ' (waiting for you)'], ['typing', null, ''],
+  ['background', 'agent', ' (background helper runs)', ' (background helpers run)'], ['background', 'unknown', ' (background work)'],
+  ['still', null, ''], ['still', 'command', ' (background command runs)', ' (background commands run)'], ['off', null, ' (not running)'],
+]
 
 /**
  * B364 (the user's pick B of 2026-10-19): while pausing, the panel is one ring with a slice per chat (`pause.chats`,
@@ -2608,13 +2616,19 @@ function pauseRing(pause) {
   const running = chats.filter(chat => chat.state !== 'off')
   const still = running.filter(chat => chat.state === 'still').length
   const groups = PAUSE_STATES
-    .map(([state, after]) => ({ state, names: chats.filter(chat => chat.state === state).map(chat => chat.name), after }))
+    .map(([state, background, one, more = one]) => ({ state, names: chats.filter(chat => chat.state === state && (chat.background ?? null) === background).map(chat => chat.name), one, more }))
     .filter(group => group.names.length > 0)
-    .map(({ state, names, after }) => ({ state, text: `${names.join(', ')}${after}` }))
+    .map(({ state, names, one, more }) => ({ state, text: `${names.join(', ')}${names.length === 1 ? one : more}` }))
+  const commands = chats.filter(chat => chat.background === 'command').map(chat => chat.name)
+  // B1612: a go-live that runs holds Safe too. It is no chat, so it has no slice.
+  const goLive = pause.goLive ?? null
+  if (goLive !== null) groups.unshift({ state: 'background', text: goLive.branch === null ? 'A go-live runs' : `A go-live of ${goLive.branch} runs` })
   const notes = [
     `Paused since ${clock(pause.since)}.`,
     // B386: which chat a line is being typed into is a detail, not said on the panel.
     ...chats.filter(chat => chat.state === 'typing').map(chat => `A line is being typed into ${chat.name}.`),
+    // B1612: a background command holds nothing, but its end starts a turn (then the card says Pausing… again), and an app restart ends it.
+    ...(commands.length === 0 ? [] : [commands.length === 1 ? `A background command still runs (${commands[0]}): its end starts a turn; an app restart ends it.` : `Background commands still run (${commands.join(', ')}): the end of each starts a turn; an app restart ends them.`]),
     // B442: lines the pause holds back wait for the resume; they keep nothing from being safe.
     ...((pause.held ?? []).length === 0 ? [] : [`${pause.held.length === 1 ? '1 line waits' : `${pause.held.length} lines wait`} for the resume (${pause.held.map(one => `${one.chat}${one.step === null ? '' : `: ${one.step}`}`).join(', ')}).`]),
     // Pause truth item 7 and review 4, 8: a step in review has no chat to resume; what it waits on is said only where the board knows it.
@@ -8118,9 +8132,11 @@ const sentToast = sent => `${sent.length === 1 ? 'Answer' : `${sent.length} answ
 
 /**
  * B402: whether the calm window that shows the ask `calmAt` closes on this refresh: the ask was answered elsewhere
- * (another tab, its chat, the partner) or is gone. A window opened on an answered ask (no `calmAt`) stays.
+ * (another tab, its chat, the partner). One that is gone has no subject, and `drawDetails` closes its window. A window opened
+ * on an answered ask (no `calmAt`) stays. 2026-11-30 (Q961: its link to B1607 only closed the popup): `need` is what the window
+ * is about now, and a link in the ask may have opened a step (no need): that is not this ask.
  */
-const isAnsweredElsewhere = (calmAt, need) => calmAt !== undefined && (need === undefined || need === null || (need.id === calmAt && !isCalm(need)))
+const isAnsweredElsewhere = (calmAt, need) => calmAt !== undefined && need?.id === calmAt && !isCalm(need)
 // calm:end
 
 // question:start
@@ -8728,7 +8744,7 @@ const NOT_COMPACTED = [
   [/not reported yet/, 'not compacted: its task is not reported yet', false],
   [/more of the same work/, 'not compacted: more of the same work follows', false],
   [/compacting with \/compact once/, 'compaction on its way', false],
-  // Mod 0.9.0 could not compact in the app's chats; a chat gets the newer one only when the app starts anew.
+  // Mod 0.9.0 could not compact in the app's chats; a chat gets the newer one when it loads it by itself or the app starts anew.
   [/headless|\$\.session\.compact/, 'not compacted: needs a restart of the app for the new Workers mod', true],
   [/size is not known/, 'not compacted: its size could not be read', true],
   [/could not be read/, 'not compacted: its card could not be read', true],

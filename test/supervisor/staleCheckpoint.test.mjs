@@ -331,6 +331,20 @@ test('B1601: the limit is the board\'s waitOnMinutes when set', () => {
   assert.equal(check(standing(30 + 130)).length, 1)
 })
 
+// B1636 (B1576's check): a wait is a record with its time; a `Waits on` without one (hand-written, cut) is no wait, so it excuses nothing
+// and the step reads as one with no wait at all: in progress 170 min, no checkpoint, a case. The same words with a time are quiet.
+test('B1636: a Waits on without a time is no wait: no excuse, the case and the summary as without the field', () => {
+  const bare = view(onChat({ 'Waits on': 'chat 1 · its go to land' }))
+  const none = check(view(onChat()))
+  assert.deepEqual(none.map(one => one.subject), ['B1577'])
+  const found = check(bare)
+  assert.deepEqual(found.map(one => one.subject), ['B1577'])
+  assert.equal(found[0].evidence, none[0].evidence)
+  assert.match(lineOfStep(healthSummary(bare, NOW), 'B1577'), /^- ! B1577/)
+  assert.deepEqual(check(view(onChat({ 'Waits on': 'chat 1 · its go to land · not a time' }))).map(one => one.subject), ['B1577'])
+  assert.deepEqual(check(view(onChat({ 'Waits on': waitsOn('chat 1', 'its go to land', ago(60)) }))), [])
+})
+
 test('B1601: a cleared wait counts from its clear, or from its limit when it ran past it; a landing\'s clear reads the same', () => {
   const cleared = (line, minutes, more = {}) => items(item(Object.fromEntries(onChat(more).get('B1577').head), { History: [`- ${stamp(ago(minutes))} ${line}`] }))
   const by = (since, minutes, more = {}) => cleared(`Picker: no longer waits on chat 1 (its go to land, since ${stamp(since)})`, minutes, more)

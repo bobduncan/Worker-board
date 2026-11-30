@@ -18,7 +18,7 @@ import { isCarryWord, plainWhy } from '../../wakeCarry.mjs'
 import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
-import { askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
+import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
@@ -34,7 +34,7 @@ import { OTHER_ACCOUNT_TAIL, RESTART_WHY } from '../../ownChat.mjs'
 import { BOUNDED_RULES, COUNTS_BY_KEY } from './repair.mjs'
 import { BOARD_TRIES } from '../../refineGate.mjs'
 import { rebuildHoldOf } from '../../goalGuard.mjs'
-import { DEAF_KEEP_MS } from '../../hearing.mjs'
+import { DEAF_KEEP_MS, deafNotOffMs } from '../../hearing.mjs'
 import { isSleep, stallWords } from '../../stallWords.mjs'
 import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
@@ -107,7 +107,8 @@ const watchOf = ctx => key => {
 
 /**
  * `lasted`'s span, with `seenOf(key)` the time the key was first seen (undefined: now). B736: `heard` (the rules about a
- * chat that does not run) leaves out the stretches the board heard no chat too (`deafMs`).
+ * chat that does not run) leaves out the stretches the board heard no chat too (`deafMs`, without the off time in them:
+ * B1617, a sleep inside such a stretch is taken off once, by `boardOffMs`).
  */
 function spanOf(view, seenOf, key, since = null, { heard = false, floor = -Infinity } = {}) {
   const first = Math.min(Number.isFinite(since) ? since : Infinity, seenOf(key) ?? view.now)
@@ -119,7 +120,7 @@ function spanOf(view, seenOf, key, since = null, { heard = false, floor = -Infin
  * X80 (the PC slept 17:06 to 21:08, and a step with ten minutes of work read four hours quiet): how long the board itself
  * did not run between `from` and now, a PC sleep or a board stop. B710: read from the history's gap lines over all of it
  * (`view.gaps`, state.mjs), not guessed from holes in today's window, which a gap that began before it escaped. Without
- * gap lines it is 0, and the wall time counts.
+ * gap lines it is 0, and the wall time counts. B1617: board-deaf counts by it too, and `deafMs` leaves this time to it.
  */
 export function boardOffMs(view, from) {
   if (!Number.isFinite(from)) return 0
@@ -130,12 +131,13 @@ export function boardOffMs(view, from) {
  * B736 (X73, X87: from 21:12 to 21:21 the board heard no chat while every chat worked, and three chats were "not running"
  * for 8 minutes): how long between `from` and now the board heard no chat though chats ran (view.mjs `deaf`, the one that
  * lasts now up to now). A stall or a restart of the board is no chat's fault: the rules about a chat that does not run
- * (working-not-running, handover-held) leave it out, as they leave out `boardOffMs`.
+ * (working-not-running, handover-held) leave it out, as they leave out `boardOffMs`. B1617: without the board's off time in
+ * those stretches, which is `boardOffMs`'s (hearing.mjs `deafNotOffMs`, as waitLine.mjs `heardOf`): each minute goes once.
  */
 export function deafMs(view, from) {
   if (!Number.isFinite(from)) return 0
   const spans = (view.deaf ?? []).map(span => (view.deafNow !== null && view.deafNow !== undefined && span.from === view.deafNow.from ? { ...span, to: view.now } : span))
-  return spans.reduce((sum, span) => sum + Math.max(0, Math.min(span.to, view.now) - Math.max(span.from, from)), 0)
+  return deafNotOffMs(spans, view.gaps, from, view.now)
 }
 
 /**
@@ -1458,17 +1460,20 @@ function oldLimitReading(view) {
 /**
  * 18. B736 (the limit of X73's fix): the board heard no chat for longer than DEAF_KEEP_MS while chats wrote their
  * conversations (view.mjs `deafNow`): from then on its lanes are read as before (unknown, then off), and this one finding
- * says the board is what is stuck, so a hung board is never hidden behind lanes that keep their last state.
+ * says the board is what is stuck, so a hung board is never hidden behind lanes that keep their last state. B1617 (X258:
+ * "heard no chat for 535 min" after a night in which the PC slept 8 h 55 min of it): it counts and prints the board's
+ * RUNNING time only (`boardOffMs`, also a gap still open right after a wake, before its gap line is written).
  */
 function boardDeaf(view) {
   const open = view.deafNow ?? null
   if (open === null || isPaused(view)) return []
-  const ms = view.now - open.from
+  const off = boardOffMs(view, open.from)
+  const ms = view.now - open.from - off
   if (ms <= DEAF_KEEP_MS) return []
   return [{
     rule: 'board-deaf', key: 'board-deaf board', subject: 'board',
     text: `the board heard no chat for ${minutes(ms)} min (since ${clockOf(open.from)}) while chats wrote their conversations`,
-    evidence: `no take or report reached the board since ${clockOf(open.from)}; chats wrote their conversations since; the lanes kept their last state for ${minutes(DEAF_KEEP_MS)} min, then read as before`,
+    evidence: `no take or report reached the board since ${clockOf(open.from)}; chats wrote their conversations since; the lanes kept their last state for ${minutes(DEAF_KEEP_MS)} min, then read as before${off > 0 ? `; the ${minutes(off)} min the board itself was off are left out` : ''}`,
   }]
 }
 
@@ -1520,11 +1525,12 @@ function boardSlow(view) {
   return [{
     rule: 'board-slow', key: 'board-slow board', subject: 'board',
     text: `the board did not answer for ${Math.round(worst / 1000)} s: ${recent.length} work calls in ${minutes(SLOW_LOOK_MS)} min ${recent.some(one => typeof one.popup === 'string') ? 'stuck over a minute or answered' : 'answered'} after the chat gave up`,
+    // B1631: the cause first: the record keeps INCIDENT_EVIDENCE_CHARS and its readers less, and the stalls' words may be long.
     evidence: [
+      causeWords(view.slowCause ?? null),
       recent.slice(-6).map(one => (typeof one.popup === 'string' ? `a popup ask for a slow board call (${one.popup}) at ${clockOf(one.at)}` : `answered ${clockOf(one.at)} after ${Math.round(one.ms / 1000)} s`)).join('; '),
       stalls.length === 0 ? `the stall log names no stall in ${minutes(SLOW_LOOK_MS)} min` : `stalls: ${stalls.map(stallLine).join('; ')}`,
       slept.length === 0 ? null : `slept: ${slept.map(one => stallWords(one, secondsOf)).join('; ')}`,
-      causeWords(view.slowCause ?? null),
     ].filter(Boolean).join('. '),
   }]
 }
@@ -1543,7 +1549,7 @@ function causeWords(cause) {
   const verdict = !Number.isFinite(share) ? null : share >= 70 ? 'the board computed' : share <= 30 ? 'the board waited for the PC or the disk' : 'the board computed part of it'
   return `cause: ${cause.calls} slow call${cause.calls === 1 ? '' : 's'} since ${secondsOf(cause.from)}`
     + (cause.parts.length === 0 ? '' : ` waited in ${cause.parts.map(([part, pct]) => `${PART_WORDS[part] ?? part} ${pct}%`).join(', ')}`)
-    + slowestWords(cause)
+    + slowWords(cause)
     + (Number.isFinite(share) ? `; the board's own CPU${cause.build === 'thread' ? ' (its build thread included)' : ''} was ${share}% of their time (${verdict})` : '')
     + (Number.isFinite(cause.loopMax) ? `; the loop held up to ${(cause.loopMax / 1000).toFixed(1)} s` : '')
     + (Number.isFinite(cause.cpuMax) ? `; the PC's CPU up to ${cause.cpuMax}%` : '')
@@ -1552,17 +1558,35 @@ function causeWords(cause) {
     + holderWords(cause.holders)
 }
 
+/** B1631: the most characters of the named slow actions; the rest of what the incident keeps is for the cause's other words. */
+const SLOW_WORDS_CHARS = INCIDENT_EVIDENCE_CHARS - 700
+
 /**
- * B1598 (X93, its fifth return): the action that waited longest and its largest part ("turn-ended: the hand-over's decide 78% of its
- * 16 calls"), the most calls in flight at once, the most state rebuilds in one call, and the hand-over decisions that read the state
- * anew with why (callTrace.mjs `slowCause`), so the cause is named by code.
+ * B1598 (X93, its fifth return), B1631: every slow action by where its calls waited most, the longest waited first ("slow turn-ended:
+ * the hand-over's decide 78% of 16 calls, 6 in flight at most, up to 9 state rebuilds in one call; slow take: ..."), and the hand-over
+ * decisions that read the state anew with why (callTrace.mjs `slowCause`), so every slow call is named by code. Past SLOW_WORDS_CHARS
+ * the last ones are named by their action and part alone ("also slow: note (the loop lock), ..."), so none is left out; only when
+ * even those do not fit, the rest is counted ("and 3 more").
  */
-function slowestWords(cause) {
-  const top = cause.slowest ?? null
-  const words = []
-  if (top !== null && typeof top.action === 'string') words.push(`slowest ${top.action}: ${top.part === null || !Number.isFinite(top.pct) ? 'no part marked' : `${PART_WORDS[top.part] ?? top.part} ${top.pct}%`} of its ${top.calls} call${top.calls === 1 ? '' : 's'}`)
-  if (Number.isFinite(cause.inFlight)) words.push(`${cause.inFlight} in flight at most`)
-  if (Number.isFinite(cause.rebuilds)) words.push(`up to ${cause.rebuilds} state rebuild${cause.rebuilds === 1 ? '' : 's'} in one call`)
+function slowWords(cause) {
+  const slow = Array.isArray(cause.slow) ? cause.slow : []
+  const full = slow.map(one => [
+    `slow ${one.action}: ${one.part === null || !Number.isFinite(one.pct) ? 'no part marked' : `${PART_WORDS[one.part] ?? one.part} ${one.pct}%`} of ${one.calls} call${one.calls === 1 ? '' : 's'}`,
+    Number.isFinite(one.inFlight) ? `${one.inFlight} in flight at most` : null,
+    !Number.isFinite(one.rebuilds) ? null : one.rebuilds === 0 ? 'no state rebuild' : `up to ${one.rebuilds} state rebuild${one.rebuilds === 1 ? '' : 's'} in one call`,
+  ].filter(Boolean).join(', '))
+  const short = slow.map(one => `${one.action} (${one.part === null ? 'no part marked' : PART_WORDS[one.part] ?? one.part})`)
+  // The first `count` in full, the others up to `named` by action and part alone, the rest counted.
+  const wordsOf = (count, named) => {
+    const rest = [...short.slice(count, named), ...(named < slow.length ? [`and ${slow.length - named} more`] : [])]
+    return [...full.slice(0, count), ...(rest.length === 0 ? [] : [`also slow: ${rest.join(', ')}`])]
+  }
+  const fits = list => list.join('; ').length <= SLOW_WORDS_CHARS
+  let count = slow.length
+  while (count > 0 && !fits(wordsOf(count, slow.length))) count -= 1
+  let named = slow.length
+  while (named > count && !fits(wordsOf(count, named))) named -= 1
+  const words = wordsOf(count, named)
   if (Array.isArray(cause.decideWhys) && cause.decideWhys.length > 0) words.push(`hand-overs decided after a whole read: ${cause.decideWhys.map(([why, count]) => `${why} ${count}`).join(', ')}`)
   return words.length === 0 ? '' : `; ${words.join('; ')}`
 }
@@ -1999,7 +2023,7 @@ export const WATCH_RULES = [
   { id: 'nobody-answers-wakes', kind: 'watch', says: 'nobody answers the board\'s wake-ups: every chat with work could not be woken, and the launch when nobody ran failed', check: nobodyAnswersWakes },
   { id: 'check-unreachable', kind: 'watch', says: 'chats the start-up check could not reach, one incident per cause (the other Claude account, a restart of the app to do, no chat in the app) naming the chats; the per-chat wake rules stand down for them', check: checkUnreachable },
   { id: 'old-limit-reading', kind: 'watch', says: 'a limit near a stop (5-hour 80%, weekly 90%) still last read over 60 min ago, not counting a pause, while a worker works and the supervisor has looked it up', check: oldLimitReading, skips: SKIPS_ON_PAUSE },
-  { id: 'board-deaf', kind: 'watch', says: 'the board heard no chat for over 10 min while chats wrote their conversations', check: boardDeaf, skips: SKIPS_ON_PAUSE },
+  { id: 'board-deaf', kind: 'watch', says: 'the board heard no chat for over 10 min of its running time while chats wrote their conversations', check: boardDeaf, skips: SKIPS_ON_PAUSE },
   { id: 'board-slow', kind: 'watch', says: 'two work calls within 2 min answered after the chat gave up on them', check: boardSlow },
   { id: 'week-stop-ignored', kind: 'watch', says: 'the week at the stop line (98%), a worker told to stop still works 20 min after its word reached it', check: weekStopIgnored, skips: SKIPS_ON_PAUSE },
   { id: 'five-hour-stop-ignored', kind: 'watch', says: 'a step given or a worker started while the 5-hour limit is at its stop line (95%) with its reset over 10 min off', check: fiveHourStopIgnored, skips: SKIPS_ON_PAUSE },

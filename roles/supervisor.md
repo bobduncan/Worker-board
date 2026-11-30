@@ -36,7 +36,8 @@ summary is what the rules already watch.
 3. For each oddity, one `work incident`:
    - `title`: what looks wrong, in one plain line a person understands ("Worker 2 works with no step for 50 min").
    - `subject`: the chat or the step it is about, or `board`.
-   - `evidence`: what you saw, with times and ids, from the summary.
+   - `evidence`: what you saw, with times and ids, from the summary: one short line, at most 300 characters (the record keeps
+     more only for what a code rule must name in full, B1631).
    - `rule`: the code rule that could catch it next time, in one line ("a worker working with no step for 30 min").
    - `key`: `<what> <subject>`, short and the same each time for the same thing ("working-without-step Worker 2"); always
      your own (the board makes none for you any more). Search the rule list first (the Supervisor section's rules, the
@@ -63,7 +64,7 @@ weekly at 90% or more). For an old low reading (X47, X55, X56: readings of 2% an
 decision, and the app writes its usage file only while it is in use.
 
 When `work health` itself does not answer (it timed out), file nothing for that: the rule board-slow names a board that
-answers work calls after the chats gave up, and board-deaf one that hears no chat (B736). `work health` answers from what
+answers work calls after the chats gave up, and board-deaf one that hears no chat for over 10 min of its running time (B736; a PC sleep or a board stop is left out, B1617). `work health` answers from what
 the board has and never waits for a change in the store's queue, so a time-out is the board being stuck, which those
 rules say. Board-slow's evidence cites the board's stall log (B934, `data/stalls.json`): each stall over 2 s with the
 requests and the board's own jobs that ran during it, so its finding already says what held the board. Harm is the bar (B1011):
@@ -227,7 +228,7 @@ A note the board files for the person about an incident names it (`Incidents: X1
      itself when the rule names when its case began; it comes back only for a case newer than the fix, or when the old case
      outlives the fix by 2 h ("old case outlived its fix": then it is a structural fix).
    - **B736, a board stall counts for no chat**: a stretch in which the board heard no chat (its stall or restart) counts for
-     none of working-not-running and handover-held, and the rules board-deaf and board-slow name the board itself: such an
+     none of working-not-running and handover-held (a PC sleep inside it is taken off once, B1617), and the rules board-deaf and board-slow name the board itself: such an
      incident about a chat right after a board restart is a fault again, never closed as "a restart" (X73 was, and came back).
    - **B883, never close an incident whose step still stands** (X117: closed 13:18 as no fault, came back 13:21, fix B883 at
      13:22): a step in review below its bar is not done until the person says so; the board brings them a card "Accept B<n>

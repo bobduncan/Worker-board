@@ -763,8 +763,8 @@ board's words that wait for it; it is not restarted for a new mod by it (below).
 
 ## The main chat on a new mod
 
-A new Workers mod reaches a chat only when its process starts anew (B570). The main chat restarts the other chats; you
-restart the main chat, on the board's word `restart for mod` with "Chat:" (the main chat), "Session:", "From:", "To:"
+A chat that has not loaded a new Workers mod by itself takes it when its process starts anew (B570). The main chat
+restarts the other chats; you restart the main chat, on the board's word `restart for mod` with "Chat:" (the main chat), "Session:", "From:", "To:"
 and "Why:", which comes only while it is idle (the user's standing yes to archive and unarchive an idle chat for this).
 With the app's session tools (load them with ToolSearch when they are deferred): `archive_session` on it, then at once
 `list_sessions` with `include_archived` and `unarchive_session` for every chat of the list of chats that is archived now
