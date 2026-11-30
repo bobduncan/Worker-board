@@ -3,7 +3,7 @@
 // (the evidence picture, every agreed point pass, fail or ask, the score). It reads only the step's own points and its
 // standard; nothing of the project's work is named here.
 
-import { askFiledMs, openBlockersOf, sinceMs, valueOf } from './item.mjs'
+import { askFiledMs, madeAtMs, openBlockersOf, sinceMs, valueOf } from './item.mjs'
 import { linksOf } from './links.mjs'
 import { standardOf } from './standard.mjs'
 
@@ -21,9 +21,11 @@ export const UNCHECKED_MS = 30 * 60_000
 const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
 
 /**
- * Whether a step needs the result check: it has agreed points ("What we build", "Not in it" lines left out) or a
- * Standard line that is not "none (...)". T9.1.1: never a Quality Assurance task (its head `Checks` names the step it
- * checks): it is the result check itself, ended by the holder's `work checked` on that step, and has no check of its own.
+ * Whether a step's points and Standard ask for the result check: it has agreed points ("What we build", "Not in it" lines
+ * left out) or a Standard line that is not "none (...)". T9.1.1: never a Quality Assurance task (its head `Checks` names the
+ * step it checks): it is the result check itself, ended by the holder's `work checked` on that step, and has no check of its own.
+ * B1629: this is today's text: a report reads it (`reportOwes`), and `owesResultCheck` for a step reported before that record.
+ * Whether a step in review owes its check is `owesResultCheck`, never this.
  */
 export function needsResultCheck(item) {
   if (item?.head !== undefined && valueOf(item, 'Checks') !== null) return false
@@ -95,6 +97,51 @@ export function resultCheckOf(item) {
 export function resultCheckSummary(item) {
   const last = historyOf(item).map(wordsOf).filter(one => RESULT.test(one)).at(-1)
   return last === undefined ? null : last.replace(/^result check (?:passed|failed|waits for you|waits)\s*:?\s*/, '').split(';')[0].trim() || null
+}
+
+/** B1629: the report's record in History: "owes a result check: ..." or "owes no result check: ...". */
+const OWES = /^owes (a|no) result check\b/
+
+/** When the step was last reported (ms): its last report line's own minute; NaN when it never was. */
+function reportedAtMs(item) {
+  const line = historyOf(item).filter(one => REPORTED.test(wordsOf(one))).at(-1)
+  return line === undefined ? Number.NaN : sinceMs(line.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1])
+}
+
+/**
+ * B1629 (2026-11-30 15:29: a refine of B1582 and B1567, both in review, took their points away, their Standard was "none", and
+ * the board closed both unchecked): the board's ONE rule for whether a step in review owes a result check. Its report fixed that
+ * from the points and the Standard of that moment and wrote it in History (`reportOwes`); no edit after it, by a call or by hand,
+ * changes the answer. Whether an owed check is over is each reader's own question, as before: a passed check (`resultCheckOf`),
+ * its fix done (`fixesThrough`), the person's tick or Accept (the step is done), or a board with no partner (guards.mjs).
+ * A step reported before this record owes one when its points or Standard ask for it, or when a check task was made for it since
+ * its last report, whatever became of that task (both times are to the minute: a task of the report's own minute counts).
+ * Never a Quality Assurance task. `items` is the store's items by id. Read by guards.mjs (review → done), api.mjs (`recapOnDone`,
+ * `check`), `reviewWaitOf` and repair.mjs (`isMergedAndChecked`); nobody works it out from the points or the Standard again.
+ */
+export function owesResultCheck(item, items) {
+  if (item?.head !== undefined && valueOf(item, 'Checks') !== null) return false
+  const kept = sinceReport(item).map(one => OWES.exec(one)).filter(Boolean).at(-1)
+  if (kept !== undefined) return kept[1] === 'a'
+  if (needsResultCheck(item)) return true
+  const id = item?.head === undefined ? null : valueOf(item, 'Id')
+  const at = reportedAtMs(item)
+  return id !== null && [...(items?.values() ?? [])].some(one => valueOf(one, 'Checks') === id && !(madeAtMs(one) < at))
+}
+
+/**
+ * B1629: the record a report writes in History (`owesResultCheck` reads it). Worked out anew at every report, from the step's
+ * points as they stand (the last agreed ones while a refine round is open, `setRefine`) and its Standard. A check that the step
+ * (`before`, as it was when it was reported) owed since an earlier report, and that has not passed, nor its fix, stays owed
+ * whatever they say now.
+ */
+export function reportOwes(before, items) {
+  if (needsResultCheck(before)) {
+    const points = agreedPoints(before).filter(one => !/^Not in it\b/i.test(one)).length
+    return `owes a result check: ${points === 0 ? 'its Standard asks for it' : `${points} agreed point${points === 1 ? '' : 's'}`}`
+  }
+  const isStillOwed = Number.isFinite(reportedAtMs(before)) && owesResultCheck(before, items) && resultCheckOf(before) !== 'passed' && !fixesThrough(before, items)
+  return isStillOwed ? 'owes a result check: the one owed since its last report has not passed' : 'owes no result check: no agreed points and no Standard to check'
 }
 
 /** When the step's last result check line was written (ms), or NaN: the History line's own minute. */
@@ -315,7 +362,11 @@ export const ANOTHER_WAY = 'Two rounds, then another way: the partner refines it
 const TRIED_BEFORE = /\bTried before\b[^:\n]{0,40}:/i
 
 /** B664: whether a step's what (its What we build, or its refine block) names the ways tried before ("Tried before: ..."). */
-export const hasTriedBefore = item => ['What we build', 'Refined'].some(name => (item?.sections?.get(name) ?? []).some(one => TRIED_BEFORE.test(one)))
+export function hasTriedBefore(item) {
+  // B1629: never by the points kept from an earlier round while this one is open.
+  const sections = withoutKeptPoints(item)?.sections
+  return ['What we build', 'Refined'].some(name => (sections?.get(name) ?? []).some(one => TRIED_BEFORE.test(one)))
+}
 
 /**
  * B1236 (X202: B1155 → B1196 → B1214 → B1230, a round written with no "Tried before:" was handed out): a fix that is the
@@ -543,7 +594,7 @@ function waitOf(item, items, held, now, depth, recaps = null) {
     if (refused.back !== null) return { kind: 'report', fix: null, since: refused.at, clock: refused.clock, why: refused.why, text: `back with ${valueOf(item, 'Owner') ?? 'its worker'}: ${refused.why}` }
     return { kind: 'report', fix: null, since: refused.at, clock: refused.clock, why: refused.why, text: `waits for ${valueOf(item, 'Owner') ?? 'its worker'} to report again: its report check failed at ${refused.clock} (${refused.why})` }
   }
-  if (valueOf(item, 'State') !== 'review' || !gitCheckPassed(item) || !needsResultCheck(item)) return null
+  if (valueOf(item, 'State') !== 'review' || !gitCheckPassed(item) || !owesResultCheck(item, items)) return null
   const id = valueOf(item, 'Id')
   const result = resultCheckOf(item)
   if (result === 'passed') return null
@@ -852,6 +903,41 @@ export function agreedPoints(item) {
     else if (one.trim() !== '' && points.length > 0) points[points.length - 1] += ` ${one.trim()}`
   }
   return points.filter(Boolean)
+}
+
+/** The section of a step's agreed points. */
+const POINTS = 'What we build'
+
+/**
+ * B1629: the sections a refine round writes: its Summary, its Picture (a round without one: gone) and the block itself
+ * (`Refined`). The points ("What we build") are replaced only by a round that has its own: an open round without them leaves the
+ * last agreed ones (kept points), so a step is never without the points it was built to. Every writer of a round goes through
+ * here (api.mjs `refine`, `refineText`, `refineByAdvice`) but `refined`, whose round always has its own. `sections` (a Map) is
+ * changed in place, to those of `round` (a Map).
+ */
+export function setRefine(sections, round) {
+  for (const name of ['Summary', 'Picture', 'Refined']) {
+    if (round.has(name)) sections.set(name, round.get(name))
+    else sections.delete(name)
+  }
+  if (round.has(POINTS)) sections.set(POINTS, round.get(POINTS))
+}
+
+/**
+ * B1629: whether a step's points are kept from an earlier round (`setRefine`): its refine is not ready, and its block names no
+ * "What we build:" of its own (a round's own points always stand in its block too, also in a fix made open).
+ */
+export function hasKeptPoints(item) {
+  const block = item?.sections?.get('Refined') ?? []
+  return item?.sections?.has(POINTS) === true && item.head?.get('Refined') !== 'ready' && block.length > 0 && !block.some(one => /^\s*What we build:/.test(one))
+}
+
+/**
+ * B1629: the step as its window and the chats are shown it: an open refine round has no points until `refined`, so kept ones are
+ * left out. What was built is judged by the kept ones all the same (`agreedPoints`: a check task's points, a fix's).
+ */
+export function withoutKeptPoints(item) {
+  return hasKeptPoints(item) ? { ...item, sections: new Map([...item.sections].filter(([name]) => name !== POINTS)) } : item
 }
 
 /**

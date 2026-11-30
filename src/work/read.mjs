@@ -12,7 +12,7 @@ import { linksOf, withLinks } from './links.mjs'
 import { migrateBacklog } from './migrate.mjs'
 import { stepWaitsForPartner } from './partnerAnswers.mjs'
 import { effortOf, modelOf } from './effort.mjs'
-import { checkedOf, reviewWaitOf, triesOf } from './resultCheck.mjs'
+import { checkedOf, reviewWaitOf, triesOf, withoutKeptPoints } from './resultCheck.mjs'
 import { standardOf } from './standard.mjs'
 import { refineAsksOf } from './stepAsks.mjs'
 import { readStore } from './store.mjs'
@@ -156,7 +156,9 @@ export function itemOfStep(work, key) {
   const found = itemAt(work, key)
   if (found === null) return null
   const { id, item } = found
-  const section = name => (item.sections.get(name) ?? []).map(one => one.trim()).filter(Boolean)
+  // B1629: an open refine round has no points until it is refined: the last agreed ones the file keeps are not shown as its.
+  const shown = withoutKeptPoints(item)
+  const section = name => (shown.sections.get(name) ?? []).map(one => one.trim()).filter(Boolean)
   return {
     id, title: valueOf(item, 'Title'), summary: section('Summary'), picture: section('Picture')[0] ?? null, goal: valueOf(item, 'Goal'),
     what: section('What we build').map(one => one.replace(/^[-*]\s+/, '')), requirements: section('Requirements').map(one => one.replace(/^[-*]\s+/, '')),
