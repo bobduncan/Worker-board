@@ -490,7 +490,8 @@ test('F39, the re-check: a waiter whose queue folder is removed makes it again a
   writeFileSync(lock, lockText())
   const waiter = start(lock, 'patient', quick)
   await until(() => /waiting for/.test(waiter.err), 'the waiter waiting')
-  rmSync(`${lock}.queue`, { recursive: true, force: true })
+  // The waiter may write its ticket again while the folder is being removed (ENOTEMPTY, 2026-11-30): tried again.
+  rmSync(`${lock}.queue`, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 })
   await until(() => existsSync(`${lock}.queue`), 'the queue folder made again', 5000)
   rmSync(lock)
   const result = await waiter.done
@@ -1206,6 +1207,8 @@ test('chat 1\'s review of the settle room: an ordinary run that came after the g
   await until(() => startsOf(w.marks).length === 1, 'the yield run\'s command running')
   const gate = start(w.lock, 'test', w.gateRun, { HEAVY_RUN_FIRST: '1' })
   await until(() => /test runs now/.test(gate.err) && /gives way to a gate/.test(run.err), 'the give-way, the gate holding the slot')
+  // B1582's refused go-live (2026-11-30): S says it gives way a moment before it takes its new place, so X waits for its ticket.
+  await until(() => existsSync(settleRoomOf(w.lock)) && readdirSync(settleRoomOf(w.lock)).some((name) => name.endsWith('.json')), 'S in the settle room')
   const check = start(w.lock, 'check', w.note('X'), {})
   await until(() => /waiting for test/.test(check.err), 'the ordinary run waiting')
   writeFileSync(w.free, '')
@@ -1220,6 +1223,8 @@ test('chat 1\'s review of the settle room: an idle run that came after the give-
   await until(() => startsOf(w.marks).length === 1, 'the yield run\'s command running')
   const gate = start(w.lock, 'test', w.gateRun, { HEAVY_RUN_FIRST: '1' })
   await until(() => /test runs now/.test(gate.err) && /gives way to a gate/.test(run.err), 'the give-way, the gate holding the slot')
+  // B1582's refused go-live (2026-11-30): S says it gives way a moment before it takes its new place, so I waits for its ticket.
+  await until(() => existsSync(settleRoomOf(w.lock)) && readdirSync(settleRoomOf(w.lock)).some((name) => name.endsWith('.json')), 'S in the settle room')
   const idle = start(w.lock, 'idle:measure', w.note('I'), {})
   await until(() => /waiting for an idle PC/.test(idle.err), 'the idle run waiting')
   writeFileSync(w.free, '')

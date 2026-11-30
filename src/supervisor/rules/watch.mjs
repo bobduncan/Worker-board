@@ -16,9 +16,9 @@ import { linkGoneNames, wordLanesOf } from '../../modGone.mjs'
 import { holderWords as heldWords } from '../../rebuildMarks.mjs'
 import { isCarryWord, plainWhy } from '../../wakeCarry.mjs'
 import { SIDE_WORD } from '../../work/sideWord.mjs'
-import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord } from '../../work/holderTimers.mjs'
+import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
-import { askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
+import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
 import { isFailedForGood, stoppedChats, whyClosed } from '../../work/outboxSweep.mjs'
@@ -33,7 +33,7 @@ import { OTHER_ACCOUNT_TAIL, RESTART_WHY } from '../../ownChat.mjs'
 import { BOUNDED_RULES, COUNTS_BY_KEY } from './repair.mjs'
 import { BOARD_TRIES } from '../../refineGate.mjs'
 import { rebuildHoldOf } from '../../goalGuard.mjs'
-import { DEAF_KEEP_MS } from '../../hearing.mjs'
+import { DEAF_KEEP_MS, deafNotOffMs } from '../../hearing.mjs'
 import { isSleep, stallWords } from '../../stallWords.mjs'
 import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
@@ -106,7 +106,8 @@ const watchOf = ctx => key => {
 
 /**
  * `lasted`'s span, with `seenOf(key)` the time the key was first seen (undefined: now). B736: `heard` (the rules about a
- * chat that does not run) leaves out the stretches the board heard no chat too (`deafMs`).
+ * chat that does not run) leaves out the stretches the board heard no chat too (`deafMs`, without the off time in them:
+ * B1617, a sleep inside such a stretch is taken off once, by `boardOffMs`).
  */
 function spanOf(view, seenOf, key, since = null, { heard = false, floor = -Infinity } = {}) {
   const first = Math.min(Number.isFinite(since) ? since : Infinity, seenOf(key) ?? view.now)
@@ -118,7 +119,7 @@ function spanOf(view, seenOf, key, since = null, { heard = false, floor = -Infin
  * X80 (the PC slept 17:06 to 21:08, and a step with ten minutes of work read four hours quiet): how long the board itself
  * did not run between `from` and now, a PC sleep or a board stop. B710: read from the history's gap lines over all of it
  * (`view.gaps`, state.mjs), not guessed from holes in today's window, which a gap that began before it escaped. Without
- * gap lines it is 0, and the wall time counts.
+ * gap lines it is 0, and the wall time counts. B1617: board-deaf counts by it too, and `deafMs` leaves this time to it.
  */
 export function boardOffMs(view, from) {
   if (!Number.isFinite(from)) return 0
@@ -129,12 +130,13 @@ export function boardOffMs(view, from) {
  * B736 (X73, X87: from 21:12 to 21:21 the board heard no chat while every chat worked, and three chats were "not running"
  * for 8 minutes): how long between `from` and now the board heard no chat though chats ran (view.mjs `deaf`, the one that
  * lasts now up to now). A stall or a restart of the board is no chat's fault: the rules about a chat that does not run
- * (working-not-running, handover-held) leave it out, as they leave out `boardOffMs`.
+ * (working-not-running, handover-held) leave it out, as they leave out `boardOffMs`. B1617: without the board's off time in
+ * those stretches, which is `boardOffMs`'s (hearing.mjs `deafNotOffMs`, as waitLine.mjs `heardOf`): each minute goes once.
  */
 export function deafMs(view, from) {
   if (!Number.isFinite(from)) return 0
   const spans = (view.deaf ?? []).map(span => (view.deafNow !== null && view.deafNow !== undefined && span.from === view.deafNow.from ? { ...span, to: view.now } : span))
-  return spans.reduce((sum, span) => sum + Math.max(0, Math.min(span.to, view.now) - Math.max(span.from, from)), 0)
+  return deafNotOffMs(spans, view.gaps, from, view.now)
 }
 
 /**
@@ -181,8 +183,8 @@ function staleSuspended(view, ctx) {
   return found
 }
 
-/** The states whose Touches hold a ready task back from the hand-out: given or under way (work/handOut.mjs `match`). */
-const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you']
+/** The states whose Touches hold a ready task back from the hand-out: given, under way, or in the go-live line (work/handOut.mjs `match`). */
+const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 'in line']
 
 /**
  * 3. Redesign Part 2 (2026-10-25, its Done when: "a task waits while a worker is free"): a ready task (the view's
@@ -223,6 +225,49 @@ function readyWhileFree(view, ctx) {
     })
   }
   return found
+}
+
+/** P3: how long a step may stand "in line" with no item in the go-live line before the rule names it (a line call writes both at once). */
+export const LINE_LOST_MINUTES = 5
+
+/**
+ * P3 (chat 1's core review, 1): a step "in line" whose go-live line holds no item for it, for longer than LINE_LOST_MINUTES: nothing will
+ * ever land it, and nothing gives it back. One finding per step (key `line-lost <step>`), for the main chat: take it out (work line-out)
+ * or put it in again. Only on a board that runs the line (its view carries the line).
+ */
+function lineLost(view, ctx) {
+  const line = view.goliveLine
+  if (line === null || line === undefined) return []
+  const kept = new Set(line.items.map(one => one.step))
+  const found = []
+  for (const item of stepsOf(view).filter(one => stateOf(one) === 'in line')) {
+    const id = valueOf(item, 'Id')
+    if (kept.has(id)) continue
+    const key = `line-lost ${id}`
+    // Counted from when the rule first saw the item missing (a line call writes the step, then its item, a moment later).
+    const ms = lasted(view, ctx, key)
+    if (ms <= LINE_LOST_MINUTES * MIN) continue
+    found.push({
+      rule: 'line-lost', key, subject: id,
+      text: `${id} is in the go-live line by its state, but the line holds no item for it: nothing will land it. Main: work line-out ${id} (back to its builder first)`,
+      evidence: `${id} in line since ${valueOf(item, 'Since') ?? 'a time not known'}; the line holds ${line.items.map(one => one.step).join(', ') || 'nothing'}`,
+    })
+  }
+  return found
+}
+
+/**
+ * P3 (chat 1's third look, D): the go-live line stopped after its faults in a row (its file's `stopped`): one finding for the board (key
+ * `line-stopped board`) for as long as it stays stopped, so its incident stands until the main chat's or the person's line-go.
+ */
+function lineStopped(view) {
+  const stopped = view.goliveLine?.stopped ?? null
+  if (stopped === null || typeof stopped?.why !== 'string') return []
+  return [{
+    rule: 'line-stopped', key: 'line-stopped board', subject: 'board',
+    text: `the go-live line stopped ${stopped.reason === 'rollback-failed' ? 'after a failed rollback' : 'after its faults in a row'}: ${stopped.why}. Main: work line-go once it is fixed`,
+    evidence: `stopped since ${Number.isFinite(stopped.at) ? clockOf(stopped.at) : 'a time not known'}; ${view.goliveLine.items.length} item(s) wait in it`,
+  }]
 }
 
 /** B1160 part 2: how long free workers may idle while every waiting step is held back by a Touches overlap before the rule names it. */
@@ -778,17 +823,21 @@ function focusWordsHold(view, fixId, held) {
   return typeof goal === 'string' && focusGoalsOf(view.focus, view.goals).has(goal)
 }
 
-/** B1021: the states in which a step is with a worker that was given it or took it. */
-const MOVING = ['queued', 'taken', 'in progress']
+/**
+ * B1021: the states in which a step is with a worker that was given it or took it. P3 (chat 1's core review of the combo, 2026-11-30):
+ * a step in the go-live line moves too: the line lands it, one at a time, hours apart at times (Low, a long gate); a line that really
+ * stands still is line-stopped's or line-lost's case, never review-held's.
+ */
+const MOVING = ['queued', 'taken', 'in progress', 'in line']
 /** F5 verifier 3, 6: the states of the step a Touches overlap hold waits for in which the hold is a wait. */
 const OVERLAP_WAITS = [...MOVING, 'waiting on you']
 
 /**
  * B1021 (X148: B1018 blocked by B1014, which waited for its own ready fix B1020 while the limit held every hand-out): whether a
- * step that blocks a held fix moves: it is with a worker (queued, taken, in progress), or in review behind a chain of open fixes
- * at work (`chainWaitOf` atWork) or ending in a refined fix the ready list does not hold, or whose last fix is held only by a block
- * of steps that move or wait for the person themselves. A step in review for its check, a chain ending in a fix not refined yet
- * or held for another reason, or any other state stands still. `visited` keeps a loop of blocks from running on.
+ * step that blocks a held fix moves: it is with a worker (queued, taken, in progress, in line), or in review behind a chain of open
+ * fixes at work (`chainWaitOf` atWork) or ending in a refined fix that moves (`refinedMoves`). B1615 (X274: B1583 behind its fix B1614,
+ * blocked on purpose by B1607, a ready step waiting only for a free worker): a refined blocker moves the same way. A step in review for
+ * its check, a chain ending in a fix not refined yet, or any other state stands still. `visited` keeps a loop of blocks from running on.
  */
 function stepMoves(view, id, visited) {
   const step = view.items.get(id)
@@ -796,25 +845,57 @@ function stepMoves(view, id, visited) {
   visited.add(id)
   const state = stateOf(step)
   if (MOVING.includes(state)) return true
+  if (state === 'refined') return refinedMoves(view, id, visited)
   if (state !== 'review') return false
   const chain = chainWaitOf(id, view.items, view.held, view.now, view.recaps)
   if (chain === null) return false
   if (chain.atWork) return true
-  const why = (view.held ?? []).find(one => one.id === chain.end)?.why ?? null
-  if (why === null) return stateOf(view.items.get(chain.end)) === 'refined'
-  return holdMoves(view, why, visited)
+  return refinedMoves(view, chain.end, visited)
 }
 
-/** B1021: whether a held why is a block by steps that all move or wait for the person (`stepMoves`, B916's `personHold`). */
-export function holdMoves(view, held, visited = new Set()) {
+/**
+ * B1615 (X274) and chat 1's re-check of the combo (2026-11-30), the ONE rule for a refined step: a step the board put down (F74), a fix
+ * nobody holds, a chain's last fix: it moves when the ready list lists it (it waits only for a free worker: ready-while-free and
+ * handover-unanswered watch that wait); one the ready list holds moves only when its own hold moves: the person's open ask or rethink
+ * hold (B660, `personHold`: the person has it on their list already), or a block by steps that move or wait for the person
+ * (`holdMoves`). Held for anything else (a hold in words, a standard, an answer not folded in yet, its refine open, outside the focus),
+ * or on neither list, it stands still (B1021's chain end read "refined" as moving before; the hand-out's own answer decides now).
+ */
+function refinedMoves(view, id, visited) {
+  if (stateOf(view.items.get(id)) !== 'refined') return false
+  const why = (view.held ?? []).find(one => one.id === id)?.why ?? null
+  if (why !== null) return personHold(view, why) || holdMoves(view, why, visited, id)
+  // Not held: listed, it waits only for a free worker; neither (its refine open, a view without the hand-out's lists): it stands still.
+  return (view.ready ?? []).some(one => one.id === id)
+}
+
+/**
+ * Chat 1's re-check (finding 2a): a fix the board put down (F74) that is blocked by a step in review for its check waits as it did while
+ * its worker held it: the block moves while review-stuck finds that check not late (a check that really is stuck is review-stuck's case).
+ */
+function checkMoves(view, blocker, of) {
+  if (of === null || of === undefined || putDownOf(view.items.get(of)) === null) return false
+  const step = view.items.get(blocker)
+  if (step === undefined || stateOf(step) !== 'review') return false
+  const wait = reviewWaitOf(step, view.items, view.held, view.now)
+  return wait?.kind === 'check' && reviewLateOf(view, step, wait)?.late !== true
+}
+
+/**
+ * B1021: whether a held why is a block by steps that all move or wait for the person (`stepMoves`, B916's `personHold`). `of` is the
+ * held step itself (review-held's fix), for the case of a put-down fix behind a check (`checkMoves`).
+ */
+export function holdMoves(view, held, visited = new Set(), of = null) {
   // F5 review 7: a step held back by a Touches overlap waits for that step: a wait while it moves.
   const overlap = /^waits: same files as (B[0-9]+)\b/.exec(held ?? '')?.[1] ?? null
   // F5 verifier 3, 6: any overlap hold is a wait while its step is under way, waiting on the person included (the ready list holds
-  // it only then; the step itself is the one named).
+  // it only then; the step itself is the one named). A refined step (put down, F74) moves by the one rule (`stepMoves` → `refinedMoves`).
   if (overlap !== null) return OVERLAP_WAITS.includes(stateOf(view.items.get(overlap))) || stepMoves(view, overlap, visited)
   if (!BLOCKED_HOLD.test(held)) return false
   const ids = [...new Set(held.match(/B[0-9]+/g) ?? [])]
-  return ids.length > 0 && ids.every(id => waitsForPerson(view.items.get(id), view.items, view.held, view.now, view.recaps) || stepMoves(view, id, visited))
+  // Chat 1's last check of the combo: each blocker walks its own copy of `visited` (a step two blockers lead to, B9 behind B11 and B13, is
+  // no loop: it moves for both); a real loop (B11 ↔ B13) still ends, as the copy carries the path walked so far.
+  return ids.length > 0 && ids.every(id => waitsForPerson(view.items.get(id), view.items, view.held, view.now, view.recaps) || stepMoves(view, id, new Set(visited)) || checkMoves(view, id, of))
 }
 
 /**
@@ -829,7 +910,7 @@ export function holdMoves(view, held, visited = new Set()) {
  * from the end of the person's last pause. No ready list in the view: nothing.
  * B1021 (X148: B923 → B953 → B972 → B991 → B1018, held "blocked by B1014 (review)", B1014 behind its own ready fix B1020, while the
  * 5-hour limit held every hand-out): a block by steps that all move (`holdMoves`: with a worker, or behind a chain at work or
- * ending in a refined fix not held) is a wait, no case; nothing is said while a limit is full (the rule does not run, so the
+ * ending in a refined fix that moves; B1615, X274: a refined blocker the ready list lists, or holds for the person's open ask or a why that moves) is a wait, no case; nothing is said while a limit is full (the rule does not run, so the
  * watch forgets the key and the hold counts again from the first run after it, and from the limit's reset at the earliest,
  * `limitEndOf`). A chain that stands still after the reset fires as before.
  * B1295 (X209): nor is a hold in words ("waits for: <words>", not the rethink) on a fix of the focus goal or a goal under it, for its
@@ -922,7 +1003,7 @@ export function reviewLateOf(view, item, wait, seenOf = () => undefined) {
   }
   if (wait.kind === 'fix' && wait.held !== null) {
     // B1021 (X148): nothing is handed out while a limit is full, and a block by steps that move is a wait the board planned.
-    if (isPaused(view) || isFull(view) || personHold(view, wait.held) || holdMoves(view, wait.held)) return not
+    if (isPaused(view) || isFull(view) || personHold(view, wait.held) || holdMoves(view, wait.held, new Set(), wait.end)) return not
     // Counted per why, from when the board first saw this hold (the fix's Since is its move to refined, long before a
     // blocker or an ask may have cleared: B614 refined at 16:39, blocked by B623 until 19:56), and from the end of a full limit.
     const key = `review-held ${wait.end} ${wait.held.slice(0, 80)}`
@@ -1364,17 +1445,20 @@ function oldLimitReading(view) {
 /**
  * 18. B736 (the limit of X73's fix): the board heard no chat for longer than DEAF_KEEP_MS while chats wrote their
  * conversations (view.mjs `deafNow`): from then on its lanes are read as before (unknown, then off), and this one finding
- * says the board is what is stuck, so a hung board is never hidden behind lanes that keep their last state.
+ * says the board is what is stuck, so a hung board is never hidden behind lanes that keep their last state. B1617 (X258:
+ * "heard no chat for 535 min" after a night in which the PC slept 8 h 55 min of it): it counts and prints the board's
+ * RUNNING time only (`boardOffMs`, also a gap still open right after a wake, before its gap line is written).
  */
 function boardDeaf(view) {
   const open = view.deafNow ?? null
   if (open === null || isPaused(view)) return []
-  const ms = view.now - open.from
+  const off = boardOffMs(view, open.from)
+  const ms = view.now - open.from - off
   if (ms <= DEAF_KEEP_MS) return []
   return [{
     rule: 'board-deaf', key: 'board-deaf board', subject: 'board',
     text: `the board heard no chat for ${minutes(ms)} min (since ${clockOf(open.from)}) while chats wrote their conversations`,
-    evidence: `no take or report reached the board since ${clockOf(open.from)}; chats wrote their conversations since; the lanes kept their last state for ${minutes(DEAF_KEEP_MS)} min, then read as before`,
+    evidence: `no take or report reached the board since ${clockOf(open.from)}; chats wrote their conversations since; the lanes kept their last state for ${minutes(DEAF_KEEP_MS)} min, then read as before${off > 0 ? `; the ${minutes(off)} min the board itself was off are left out` : ''}`,
   }]
 }
 
@@ -1426,11 +1510,12 @@ function boardSlow(view) {
   return [{
     rule: 'board-slow', key: 'board-slow board', subject: 'board',
     text: `the board did not answer for ${Math.round(worst / 1000)} s: ${recent.length} work calls in ${minutes(SLOW_LOOK_MS)} min ${recent.some(one => typeof one.popup === 'string') ? 'stuck over a minute or answered' : 'answered'} after the chat gave up`,
+    // B1631: the cause first: the record keeps INCIDENT_EVIDENCE_CHARS and its readers less, and the stalls' words may be long.
     evidence: [
+      causeWords(view.slowCause ?? null),
       recent.slice(-6).map(one => (typeof one.popup === 'string' ? `a popup ask for a slow board call (${one.popup}) at ${clockOf(one.at)}` : `answered ${clockOf(one.at)} after ${Math.round(one.ms / 1000)} s`)).join('; '),
       stalls.length === 0 ? `the stall log names no stall in ${minutes(SLOW_LOOK_MS)} min` : `stalls: ${stalls.map(stallLine).join('; ')}`,
       slept.length === 0 ? null : `slept: ${slept.map(one => stallWords(one, secondsOf)).join('; ')}`,
-      causeWords(view.slowCause ?? null),
     ].filter(Boolean).join('. '),
   }]
 }
@@ -1449,7 +1534,7 @@ function causeWords(cause) {
   const verdict = !Number.isFinite(share) ? null : share >= 70 ? 'the board computed' : share <= 30 ? 'the board waited for the PC or the disk' : 'the board computed part of it'
   return `cause: ${cause.calls} slow call${cause.calls === 1 ? '' : 's'} since ${secondsOf(cause.from)}`
     + (cause.parts.length === 0 ? '' : ` waited in ${cause.parts.map(([part, pct]) => `${PART_WORDS[part] ?? part} ${pct}%`).join(', ')}`)
-    + slowestWords(cause)
+    + slowWords(cause)
     + (Number.isFinite(share) ? `; the board's own CPU${cause.build === 'thread' ? ' (its build thread included)' : ''} was ${share}% of their time (${verdict})` : '')
     + (Number.isFinite(cause.loopMax) ? `; the loop held up to ${(cause.loopMax / 1000).toFixed(1)} s` : '')
     + (Number.isFinite(cause.cpuMax) ? `; the PC's CPU up to ${cause.cpuMax}%` : '')
@@ -1458,17 +1543,35 @@ function causeWords(cause) {
     + holderWords(cause.holders)
 }
 
+/** B1631: the most characters of the named slow actions; the rest of what the incident keeps is for the cause's other words. */
+const SLOW_WORDS_CHARS = INCIDENT_EVIDENCE_CHARS - 700
+
 /**
- * B1598 (X93, its fifth return): the action that waited longest and its largest part ("turn-ended: the hand-over's decide 78% of its
- * 16 calls"), the most calls in flight at once, the most state rebuilds in one call, and the hand-over decisions that read the state
- * anew with why (callTrace.mjs `slowCause`), so the cause is named by code.
+ * B1598 (X93, its fifth return), B1631: every slow action by where its calls waited most, the longest waited first ("slow turn-ended:
+ * the hand-over's decide 78% of 16 calls, 6 in flight at most, up to 9 state rebuilds in one call; slow take: ..."), and the hand-over
+ * decisions that read the state anew with why (callTrace.mjs `slowCause`), so every slow call is named by code. Past SLOW_WORDS_CHARS
+ * the last ones are named by their action and part alone ("also slow: note (the loop lock), ..."), so none is left out; only when
+ * even those do not fit, the rest is counted ("and 3 more").
  */
-function slowestWords(cause) {
-  const top = cause.slowest ?? null
-  const words = []
-  if (top !== null && typeof top.action === 'string') words.push(`slowest ${top.action}: ${top.part === null || !Number.isFinite(top.pct) ? 'no part marked' : `${PART_WORDS[top.part] ?? top.part} ${top.pct}%`} of its ${top.calls} call${top.calls === 1 ? '' : 's'}`)
-  if (Number.isFinite(cause.inFlight)) words.push(`${cause.inFlight} in flight at most`)
-  if (Number.isFinite(cause.rebuilds)) words.push(`up to ${cause.rebuilds} state rebuild${cause.rebuilds === 1 ? '' : 's'} in one call`)
+function slowWords(cause) {
+  const slow = Array.isArray(cause.slow) ? cause.slow : []
+  const full = slow.map(one => [
+    `slow ${one.action}: ${one.part === null || !Number.isFinite(one.pct) ? 'no part marked' : `${PART_WORDS[one.part] ?? one.part} ${one.pct}%`} of ${one.calls} call${one.calls === 1 ? '' : 's'}`,
+    Number.isFinite(one.inFlight) ? `${one.inFlight} in flight at most` : null,
+    !Number.isFinite(one.rebuilds) ? null : one.rebuilds === 0 ? 'no state rebuild' : `up to ${one.rebuilds} state rebuild${one.rebuilds === 1 ? '' : 's'} in one call`,
+  ].filter(Boolean).join(', '))
+  const short = slow.map(one => `${one.action} (${one.part === null ? 'no part marked' : PART_WORDS[one.part] ?? one.part})`)
+  // The first `count` in full, the others up to `named` by action and part alone, the rest counted.
+  const wordsOf = (count, named) => {
+    const rest = [...short.slice(count, named), ...(named < slow.length ? [`and ${slow.length - named} more`] : [])]
+    return [...full.slice(0, count), ...(rest.length === 0 ? [] : [`also slow: ${rest.join(', ')}`])]
+  }
+  const fits = list => list.join('; ').length <= SLOW_WORDS_CHARS
+  let count = slow.length
+  while (count > 0 && !fits(wordsOf(count, slow.length))) count -= 1
+  let named = slow.length
+  while (named > count && !fits(wordsOf(count, named))) named -= 1
+  const words = wordsOf(count, named)
   if (Array.isArray(cause.decideWhys) && cause.decideWhys.length > 0) words.push(`hand-overs decided after a whole read: ${cause.decideWhys.map(([why, count]) => `${why} ${count}`).join(', ')}`)
   return words.length === 0 ? '' : `; ${words.join('; ')}`
 }
@@ -1878,6 +1981,8 @@ const SKIPS_HELD = view => SKIPS_ON_PAUSE_OR_LIMIT(view) ?? (Array.isArray(view.
 export const WATCH_RULES = [
   { id: 'stale-suspended', kind: 'watch', says: 'a worker "suspended" after its limit came back', check: staleSuspended, skips: SKIPS_ON_PAUSE },
   { id: 'ready-while-free', kind: 'watch', says: 'a ready task waits while a worker is free', check: readyWhileFree, skips: SKIPS_ON_PAUSE_OR_LIMIT },
+  { id: 'line-stopped', kind: 'watch', says: 'the go-live line stopped after three faults in a row, until line-go', check: lineStopped },
+  { id: 'line-lost', kind: 'watch', says: 'a step in the go-live line by its state that the line holds no item for, over 5 min', check: lineLost },
   { id: 'overlap-idle', kind: 'watch', says: 'free workers idle over 30 min while every waiting step shares its files with a step under way', check: overlapIdle, skips: SKIPS_ON_PAUSE_OR_LIMIT },
   { id: 'working-not-running', kind: 'watch', says: 'a worker whose card says it works while its chat makes no call and writes nothing', check: workingNotRunning, skips: SKIPS_ON_PAUSE_OR_LIMIT },
   { id: 'opus-wait', kind: 'watch', says: 'an Opus step waiting for Opus too long', check: opusWait, skips: SKIPS_ON_PAUSE_OR_LIMIT },
@@ -1890,7 +1995,7 @@ export const WATCH_RULES = [
   { id: 'odd-effort', kind: 'watch', says: 'a chat whose effort is not a level', check: oddEffort },
   { id: 'review-stuck', kind: 'watch', says: 'a step in review with no result check for too long', check: reviewStuck, skips: SKIPS_ON_PAUSE },
   { id: 'dropped-fix', kind: 'watch', says: 'a step in review whose fix was dropped, with no new fix, no new check and no block for over 30 min', check: fixDropped, skips: SKIPS_ON_PAUSE },
-  { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move)', check: reviewHeld, skips: SKIPS_HELD },
+  { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move or are ready, waiting only for a free worker)', check: reviewHeld, skips: SKIPS_HELD },
   { id: 'chain-long', kind: 'watch', says: 'a chain of three tries or more whose newest fix names no "Tried before:" (a patch of the same way again)', check: chainLong },
   { id: 'open-fix', kind: 'watch', says: 'a step in review behind a fix the partner has not refined for over 60 min, its last refine word unanswered for 30 (not while the person\'s pick on a rebuild of its goal is open; then 60 min from the pick)', check: openFix, skips: SKIPS_ON_PAUSE },
   { id: 'stale-checkpoint', kind: 'watch', says: 'a step in progress whose worker works on it for hours with no checkpoint', check: staleCheckpoint, skips: SKIPS_ON_PAUSE_OR_LIMIT },
@@ -1903,7 +2008,7 @@ export const WATCH_RULES = [
   { id: 'nobody-answers-wakes', kind: 'watch', says: 'nobody answers the board\'s wake-ups: every chat with work could not be woken, and the launch when nobody ran failed', check: nobodyAnswersWakes },
   { id: 'check-unreachable', kind: 'watch', says: 'chats the start-up check could not reach, one incident per cause (the other Claude account, a restart of the app to do, no chat in the app) naming the chats; the per-chat wake rules stand down for them', check: checkUnreachable },
   { id: 'old-limit-reading', kind: 'watch', says: 'a limit near a stop (5-hour 80%, weekly 90%) still last read over 60 min ago, not counting a pause, while a worker works and the supervisor has looked it up', check: oldLimitReading, skips: SKIPS_ON_PAUSE },
-  { id: 'board-deaf', kind: 'watch', says: 'the board heard no chat for over 10 min while chats wrote their conversations', check: boardDeaf, skips: SKIPS_ON_PAUSE },
+  { id: 'board-deaf', kind: 'watch', says: 'the board heard no chat for over 10 min of its running time while chats wrote their conversations', check: boardDeaf, skips: SKIPS_ON_PAUSE },
   { id: 'board-slow', kind: 'watch', says: 'two work calls within 2 min answered after the chat gave up on them', check: boardSlow },
   { id: 'week-stop-ignored', kind: 'watch', says: 'the week at the stop line (98%), a worker told to stop still works 20 min after its word reached it', check: weekStopIgnored, skips: SKIPS_ON_PAUSE },
   { id: 'five-hour-stop-ignored', kind: 'watch', says: 'a step given or a worker started while the 5-hour limit is at its stop line (95%) with its reset over 10 min off', check: fiveHourStopIgnored, skips: SKIPS_ON_PAUSE },

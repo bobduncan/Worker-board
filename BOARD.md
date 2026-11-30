@@ -69,15 +69,17 @@ Prepare restart, which is gone with restart.md and the "Safe point:" lines: afte
 checkpoint, stop or wait for its background agents and end its turn; until Resume all (2026-10-19: no longer until
 running) the board hands out nothing that starts a turn, and what the person sends waits, "held until resume", and goes
 out at Resume all, not late for the time it waited; the restart banner says "Pausing since HH:MM: still
-working: ...; waiting for you (question form): ...; a line is being typed into: ...", then "Safe to restart", with a
-muted line for each step held with no checkpoint ("B313 (Board) has no checkpoint; it resumes from its branch and
+working: ...; waiting for you (question form): ...; a line is being typed into: ...", then "Safe to restart" (B1612: a
+background helper, background work the board cannot tell apart and a running go-live, named, hold it too; a background
+command alone is named and holds nothing), with a muted line for each step held with no checkpoint ("B313 (Board) has no checkpoint; it resumes from its branch and
 History."), and **Resume all**; after Resume all it names who has not started a
 turn yet, each chat once with the steps it holds ("not started yet: Worker 1 (B188, B190)"), and when the board goes
 on without waiting ("at 12:44", 20 minutes after Resume all), and when the main chat does not run a link **Open <its
 title>** that opens it in the app (its mod then gives it the list of whom to wake by session id, and each holder's mod
 its checkpoint; once its process runs and it
 has done nothing, the board types `resume` into it, once); while resuming everything goes out as when running (the
-person's answers too); it goes once every chat holding a step has started a turn, or 20 minutes after Resume all, and
+person's answers too); it goes once every chat holding a step has started a turn (one the board cannot read has not,
+B1611), or 20 minutes after Resume all, and
 then says for an hour, in grey, who did not start ("Worker 6 did not start after the resume: B364."); see DESIGN.md,
 "Pause and resume from the store" and "Resuming holds nothing"; B315: a word to
 the main chat that was only copied, because its chat did not run yet, stays on the restart banner, "Main's chat is not

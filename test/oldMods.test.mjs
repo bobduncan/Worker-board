@@ -28,7 +28,7 @@ test('three chats on an old mod give one card naming all three, with the one way
   assert.equal(need.id, 'old-mod:0.16.0')
   assert.equal(need.kind, 'old-mod')
   assert.equal(need.title, '3 chats run an older Workers mod: restart the app to update')
-  assert.equal(need.text, 'Painter, Mason and Guide run an older Workers mod than 0.16.0, the one installed, and the board could not get them restarted while idle. A chat takes a new mod only when it starts anew.')
+  assert.equal(need.text, 'Painter, Mason and Guide run an older Workers mod than 0.16.0, the one installed, and the board could not get them restarted while idle. A chat that has not loaded the new mod by itself takes it when it starts anew.')
   assert.deepEqual(need.chats.map(one => [one.name, one.runs, one.cost]), [
     ['Painter', 'older than 0.16.0', 'it says no version and misses the newer work calls'],
     ['Mason', '0.15.2', 'it misses what came after 0.15.2'],

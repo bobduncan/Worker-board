@@ -1,4 +1,4 @@
-// The parts of the Workers mod that need no engine: paths, the order of the rows, and reading what git prints.
+// The parts of the Workers mod that need no engine: paths, the order of the rows, a checkout's own files, and reading what git prints.
 import type { FolderRow } from '../types'
 
 /** The row id of the session's own folder: no folder inside it can have this name. */
@@ -35,10 +35,32 @@ export function branchName(stdout: string): string | null {
   return name === '' ? null : name
 }
 
-/** What is shown when no branch is checked out, from what `git rev-parse --short HEAD` printed (null: nothing). */
-export function detached(stdout: string | null): string {
-  const commit = stdout?.trim() ?? ''
-  return commit === '' ? '(none)' : `(none, at commit ${commit})`
+/** How much of a commit is shown: what `git rev-parse --short` prints in this project's repositories. */
+export const SHORT_COMMIT = 8
+
+/**
+ * F99: the branch a checkout's HEAD file names; what stands there in its place when none is checked out (a commit); `UNKNOWN` for
+ * a HEAD that cannot be read or says anything else. A branch is named whether its ref is a file, packed, or not there yet (a
+ * branch with no commit), as `git branch --show-current` does. A repository that keeps its refs in a reftable writes a HEAD that
+ * names no branch (`refs/heads/.invalid`): git alone can say.
+ */
+export function headBranch(head: string | null): string {
+  const text = head?.trim() ?? ''
+  const branch = /^ref:\s*refs\/heads\/(\S+)$/.exec(text)?.[1]
+  if (branch !== undefined && branch !== '.invalid') return branch
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(text) ? `(none, at commit ${text.slice(0, SHORT_COMMIT)})` : UNKNOWN
+}
+
+/**
+ * F99: the branch checked out in a folder in git, from its own files alone (`read` rejects what is no file it can read): no
+ * program is started. In a worktree (and a submodule) `.git` is a file that says where its git folder is, absolute or from the
+ * folder; in a main checkout it is that folder. HEAD is in it.
+ */
+export async function branchAt(folder: string, read: (path: string) => Promise<string>): Promise<string> {
+  const own = inFolder(folder, '.git')
+  const link = /^gitdir:[ \t]*(\S.*?)\s*$/m.exec(await read(own).catch(() => ''))?.[1]
+  const dir = link === undefined ? own : /^(?:[A-Za-z]:)?[\\/]/.test(link) ? link : inFolder(folder, link)
+  return headBranch(await read(inFolder(dir, 'HEAD')).catch(() => null))
 }
 
 /** The local branches `git for-each-ref --format=%(refname:short) refs/heads` printed, in git's order. */

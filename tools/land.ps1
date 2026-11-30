@@ -19,8 +19,9 @@
 #  2. The gate: `npm test` (and, when the branch touches mods/workers/, the app's `claude.exe plugin test .`) on the exact head in
 #     a temporary worktree with a junction to the main checkout's node_modules, with NO_COLOR=1; the run's own summary line must
 #     say fail 0. The output goes to data/landings/<time>-<branch>.log; a refusal names the failing test files. A full run that
-#     fails gets each failing test file run again alone, one at a time, once (the live-board tests flake under load); the first that
-#     fails again refuses, all passing counts as passed and the log says so. Never a second full run. The gate runs
+#     fails gets each failing test file run again alone, one at a time, once (the live-board tests flake under load), while every one that
+#     failed again did so for the PC; the first that fails its own tests ends the reruns and refuses (own-gate), a refusal after the last
+#     rerun is pc-fault; all passing counts as passed and the log says so. Never a second full run. The gate runs
 #     under the lock (F39: taken before it, beaten every minute while it runs).
 #  3. One landing at a time: data/landing.lock, taken BEFORE the gate (F39) with phase "gate", then "land" once main is about to
 #     move; refreshed every minute during the gate and at every phase after (a heartbeat). A lock whose land.ps1 is gone, or older
@@ -106,6 +107,8 @@ function Git-Line($Result) { if ($Result.err -ne '') { return (($Result.err -spl
 $script:refused = $false
 $script:result = 'refused'
 $script:why = $null
+# P3: where a refusal came from (src/landing.mjs landingKind makes the line's `kind` of it); none: a fault of the PC or the checkout.
+$script:stage = $null
 $script:exitCode = 1
 $script:headFull = $null
 $script:beforeFull = $null
@@ -163,9 +166,10 @@ $landingsDir = $null
 
 function Say([string]$Text) { [Console]::Out.WriteLine($Text) }
 function Short([string]$Sha) { if ($null -eq $Sha -or $Sha.Length -le 7) { return $Sha } else { return $Sha.Substring(0, 7) } }
-function Refuse([string]$Why) {
+function Refuse([string]$Why, [string]$Stage = 'pc-fault') {
   $script:refused = $true
   $script:why = $Why
+  $script:stage = $Stage
   throw 'land-refused'
 }
 
@@ -500,8 +504,8 @@ function Test-Ready([bool]$AfterGate) {
   $script:beforeFull = $before.out
   $contains = Invoke-Git $mainDir @('merge-base', '--is-ancestor', 'refs/heads/main', $script:headFull)
   if ($contains.code -eq 1) {
-    if ($AfterGate) { Refuse 'main moved during the gate: merge and land again' }
-    Refuse "merge main into $Branch first"
+    if ($AfterGate) { Refuse 'main moved during the gate: merge and land again' 'own-merge' }
+    Refuse "merge main into $Branch first" 'own-merge'
   }
   if ($contains.code -ne 0) { Refuse "main could not be compared with ${Branch}: $(Git-Line $contains)" }
   if ($script:headFull -eq $script:beforeFull) { Refuse "nothing to land: $Branch is at main's head ($(Short $script:headFull)) already" }
@@ -936,6 +940,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
       try { Update-LockBeat $true } catch {
         $script:refused = $false
         $script:why = $null
+        $script:stage = $null
         Start-Sleep -Milliseconds 1000
         try { Update-LockBeat $true } catch { Stop-GateTree $process; throw }
       }
@@ -1055,7 +1060,8 @@ function Invoke-Gate {
     if ($null -eq $checked.json) { Refuse "the gate's result could not be read: $($checked.err) (see $($script:gateLog))" }
     if (-not $checked.json.ok) {
       # The live-board tests flake under load (two gates at once: EBUSY on a board folder, a board that is slow to stop). A run that
-      # names its failing files gets each of them run again ALONE, one at a time, once; the first that fails again refuses the landing.
+      # names its failing files gets each of them run again ALONE, one at a time, once. P3: the reruns go on while every one that failed
+      # again failed for the PC (cause pc: a timeout, a stall); the first that fails its own tests ends them (own-gate is then certain).
       # Never a second full run (chat 1's rule, 2026-11-07).
       $why = Get-GateWhy $checked
       # F68: which priority each run had, so a refusal says whether the file also failed alone at normal priority.
@@ -1069,6 +1075,8 @@ function Invoke-Gate {
       # F39, review 8: first what the full run left running in the worktree, so it cannot hold the reruns up.
       $left = @(Stop-FolderProcesses $temp)
       if ($left.Count -gt 0) { [System.IO.File]::AppendAllText($script:gateLog, "`r`nbefore the reruns: ended $($left.Count) process(es) the full run left in the worktree: $($left -join ', ')`r`n") }
+      $againAlone = @()
+      $ownAlone = $false
       foreach ($file in $files) {
         $aloneLog = "$($script:gateLog).alone"
         [System.IO.File]::AppendAllText($script:gateLog, "`r`n===== rerun alone: $file =====`r`n")
@@ -1079,9 +1087,14 @@ function Invoke-Gate {
         $aloneAt = Get-RunPriority $aloneLog
         $aloneSeen += $aloneAt
         Remove-Item -LiteralPath $aloneLog -ErrorAction SilentlyContinue
-        if ($null -eq $alone.json) { Refuse "the gate failed on ${failedOn}: $why; the rerun alone $aloneAt of $file could not be read: $($alone.err) (see $($script:gateLog))" }
-        if (-not $alone.json.ok) { Refuse "the gate failed on ${failedOn}: $why; rerun alone ${aloneAt}: $file failed again ($($alone.json.why)) (see $($script:gateLog))" }
+        # P3: the refusal comes after the reruns: own-gate at the first alone run that failed its tests, else pc-fault after the last.
+        if ($null -eq $alone.json) { $againAlone += "the rerun alone $aloneAt of $file could not be read: $($alone.err)"; continue }
+        if (-not $alone.json.ok) {
+          $againAlone += "rerun alone ${aloneAt}: $file failed again ($($alone.json.why))"
+          if ($alone.json.cause -eq 'tests') { $ownAlone = $true; break }
+        }
       }
+      if ($againAlone.Count -gt 0) { Refuse "the gate failed on ${failedOn}: $why; $($againAlone -join '; ') (see $($script:gateLog))" $(if ($ownAlone) { 'own-gate' } else { 'pc-fault' }) }
       $passedAlone = "$($files.Count) test file(s) failed under load (full run $fullAt), all passed alone ($((@($aloneSeen) | Select-Object -Unique) -join '; ')): the gate counts as passed"
       [System.IO.File]::AppendAllText($script:gateLog, "`r`nrerun: $passedAlone`r`n")
       Say "note: $passedAlone"
@@ -1104,7 +1117,7 @@ function Invoke-Gate {
       $modChecked = Invoke-Landing @('gate-check', '--kind', 'mod', '--file', $modLog, '--exit', "$modCode")
       Remove-Item -LiteralPath $modLog -ErrorAction SilentlyContinue
       if ($null -eq $modChecked.json) { Refuse "the mod gate's result could not be read: $($modChecked.err) (see $($script:gateLog))" }
-      if (-not $modChecked.json.ok) { Refuse "the mod gate failed on $(Short $script:headFull): $(Get-GateWhy $modChecked) (see $($script:gateLog))" }
+      if (-not $modChecked.json.ok) { Refuse "the mod gate failed on $(Short $script:headFull): $(Get-GateWhy $modChecked) (see $($script:gateLog))" $(if ($modChecked.json.cause -eq 'tests') { 'own-gate' } else { 'pc-fault' }) }
     }
   } finally {
     # A refusal or a cut gate lets go of the landing's place in the queue first.
@@ -1286,7 +1299,7 @@ function Write-LandingLine {
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     $fields = [ordered]@{
       at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'); by = $By; branch = $Branch; head = $script:headFull; before = $script:beforeFull
-      after = $script:afterFull; trial = $script:trialFull; result = $script:result; why = $script:why; boards = @($script:boardsAfter); cold = [bool]$Cold; gateLog = $script:gateLog
+      after = $script:afterFull; trial = $script:trialFull; result = $script:result; stage = $script:stage; why = $script:why; boards = @($script:boardsAfter); cold = [bool]$Cold; gateLog = $script:gateLog
       branches = [ordered]@{ swept = @($script:branches.swept); kept = @($script:branches.kept); landed = $script:branches.landed }
       check = $script:check
     }
@@ -1325,7 +1338,7 @@ function Invoke-Run {
   New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
   $took = Invoke-Landing @('lock-take', '--file', $lockFile, '--by', $By, '--branch', $Branch, '--pid', "$PID", '--stale-minutes', "$lockStaleMinutes", '--check-pid', 'yes')
   if ($null -eq $took.json) { Refuse "the landing lock could not be taken: $($took.err) $($took.out)" }
-  if (-not $took.json.ok) { Refuse $took.json.why }
+  if (-not $took.json.ok) { Refuse $took.json.why 'slot-busy' }
   $script:lockToken = @{ pid = $PID; at = $took.json.at }
   if ($took.json.broke) { Say $took.json.broke }
   # 3. The gate on the exact head, under the lock.

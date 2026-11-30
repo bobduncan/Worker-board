@@ -2,7 +2,8 @@
 // read unknown, then off, and working-not-running opened for chats that were fine; work calls were answered minutes
 // late): when the board itself heard no chat at all, and which work calls it answered after the Workers mod had given up.
 // A stretch in which no chat was heard is the board's, never a chat's: the lanes keep what they were (state.mjs) and the
-// age rules do not count it (rules/watch.mjs `deafMs`). PURE.
+// age rules do not count it (rules/watch.mjs `deafMs`). B1617: a deaf stretch is wall time and may hold a PC sleep or a board
+// stop (the gaps): a count takes the off time off once, and as deaf time only what is not off (`deafNotOffMs`). PURE.
 
 const DAY = 24 * 60 * 60_000
 
@@ -59,7 +60,8 @@ export function hearingLog({ startedAt, quietMs, keepMs = DAY, lateMs = LATE_CAL
  * The stretches the board heard no chat although chats ran (`view` of `hearingLog`, `ranSince(at)`: whether a chat's
  * conversation was written after `at`), as `[{ from, to }]` with the open one up to `now`. A stretch the Claude app
  * started in (`appStartedAt`) was the chats' own stop, not the board's; an open one in which no conversation was
- * written is every chat closed, which is no fault of the board either.
+ * written is every chat closed, which is no fault of the board either. The spans are WALL time: a PC sleep or a board stop
+ * inside one stays in it, and whoever counts them leaves it out (`deafNotOffMs`, watch.mjs `boardOffMs`; B1617).
  */
 export function deafSpans(hearing, { now, appStartedAt = null, ranSince = () => true }) {
   if (hearing === null || typeof hearing !== 'object') return []
@@ -67,4 +69,24 @@ export function deafSpans(hearing, { now, appStartedAt = null, ranSince = () => 
   const spans = (Array.isArray(hearing.deaf) ? hearing.deaf : []).filter(one => Number.isFinite(one?.from) && Number.isFinite(one?.to) && !isAppStart(one))
   const open = Number.isFinite(hearing.open?.from) ? { from: hearing.open.from, to: now } : null
   return open !== null && !isAppStart(open) && ranSince(open.from) ? [...spans, open] : spans
+}
+
+/**
+ * B1617 (X258: the PC slept 8 h 55 min inside a deaf stretch; taken off both as off time and as deaf time, such a sleep made
+ * a chat quiet since before the night read too young for hours): the deaf time between `from` and `now` that is not off
+ * time, the part of the deaf spans (`[{ from, to }]`) that no gap (`[{ from, to }]`, history.mjs `gapsOf`) covers. A count
+ * that takes off the gaps too takes each minute off once (watch.mjs `deafMs`, waitLine.mjs `heardOf`). The gaps do not
+ * overlap each other, nor do the spans.
+ */
+export function deafNotOffMs(spans, gaps, from, now) {
+  if (!Number.isFinite(from)) return 0
+  const isSpan = one => Number.isFinite(one?.from) && Number.isFinite(one?.to)
+  const offs = (gaps ?? []).filter(isSpan)
+  return (spans ?? []).filter(isSpan).reduce((sum, span) => {
+    const start = Math.max(span.from, from)
+    const end = Math.min(span.to, now)
+    if (end <= start) return sum
+    const off = offs.reduce((all, gap) => all + Math.max(0, Math.min(gap.to, end) - Math.max(gap.from, start)), 0)
+    return sum + (end - start) - off
+  }, 0)
 }

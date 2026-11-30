@@ -10,8 +10,8 @@
 //   The watcher held for such a sign already (src/boardWatcher.mjs `isSignCurrent`). The board's own start takes the sign away
 //   (src/boardSelf.mjs `takeStop`), so after a start nothing holds.
 // - Shut down on the page (`shutdown` in the page's work API): Pause all first (each chat writes its checkpoint and ends its turn;
-//   no hand-out, wake or reopen while pausing), then, once the pause is safe (src/work/pause.mjs `pauseFacts`' `isSafe`) or after
-//   SHUTDOWN_WAIT_MS at the latest, or at once with "Shut down now", the board writes that sign and ends with 0 (its keeper ends
+//   no hand-out, wake or reopen while pausing), then, once the pause is safe (src/work/pause.mjs `pauseFacts`' `isSafe`) and no chat's
+//   background command runs (B1612), or after SHUTDOWN_WAIT_MS at the latest, or at once with "Shut down now", the board writes that sign and ends with 0 (its keeper ends
 //   with it: src/keeper.mjs). A resume later finds the chats still paused: nothing respawns until the person's Resume all.
 //
 // PURE: the facts are passed in.
@@ -48,12 +48,15 @@ export function shutdownView(shutdown) {
 
 /**
  * Whether the board ends now for the shutdown `shutdown` (`{ at, isNow }`, or null): "now" was asked, the pause is safe (`pause`,
- * the state's pause facts: `{ state: 'pausing', isSafe }`), or SHUTDOWN_WAIT_MS has passed since it was asked.
+ * the state's pause facts: `{ state: 'pausing', isSafe, chats }`) and no chat's background command runs, or SHUTDOWN_WAIT_MS has
+ * passed since it was asked. B1612: such a command holds no Safe, but its end starts a turn, which hears of the pause only while
+ * the board runs.
  */
 export function isShutdownDue({ shutdown, pause, now }) {
   if (shutdown === null || shutdown === undefined || !Number.isFinite(shutdown.at)) return false
   if (shutdown.isNow === true) return true
-  if (pause?.state === 'pausing' && pause.isSafe === true) return true
+  const hasCommand = (pause?.chats ?? []).some(one => one.background === 'command')
+  if (pause?.state === 'pausing' && pause.isSafe === true && !hasCommand) return true
   return now - shutdown.at >= SHUTDOWN_WAIT_MS
 }
 

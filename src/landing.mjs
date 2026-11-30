@@ -17,20 +17,47 @@ export function pidRuns(pid) {
   }
 }
 
-/**
- * F39, review 7: whether a landing lock (`lockHolder`) is a landing that restarts the boards itself: in its 'land' phase (not while
- * its gate runs, which can take an hour), not older than `staleMs`, and its process still runs. The board watcher, the leaked-browser
- * closer, faults-gone and the carry guards leave a board alone only then.
- */
-export function landingRestarts(holder, { staleMs = STALE_LOCK_MS, runs = pidRuns } = {}) {
-  if (holder === null || holder === undefined || holder.ageMs >= staleMs || holder.phase === 'gate') return false
+/** Whether a landing lock (`lockHolder`) is a landing that runs, in any phase: not older than `staleMs`, and its process still runs. */
+function landingRuns(holder, { staleMs = STALE_LOCK_MS, runs = pidRuns } = {}) {
+  if (holder === null || holder === undefined || holder.ageMs >= staleMs) return false
   return !(Number.isInteger(holder.pid) && !runs(holder.pid))
+}
+
+/**
+ * F39, review 7: whether a landing lock (`lockHolder`) is a landing that restarts the boards itself: one that runs (`landingRuns`),
+ * in its 'land' phase (not while its gate runs, which can take an hour). The board watcher, the leaked-browser closer, faults-gone
+ * and the carry guards leave a board alone only then.
+ */
+export const landingRestarts = (holder, options = {}) => landingRuns(holder, options) && holder.phase !== 'gate'
+
+/**
+ * B1612: the go-live that runs now by the lock in the data folder `dir`, as `{ branch, phase }` (`branch` null when the lock does
+ * not say), or null. Its gate counts too: a PC restart cuts it off all the same, so it holds the pause's Safe (work/pause.mjs).
+ */
+export function goLiveNow(dir, now = Date.now()) {
+  const holder = lockHolder(join(dir, 'landing.lock'), now)
+  return landingRuns(holder) ? { branch: holder.branch === 'unknown' ? null : holder.branch, phase: holder.phase } : null
 }
 
 /** A landing lock older than this is a crashed landing's: it is broken. */
 export const STALE_LOCK_MS = 15 * 60_000
 /** What a landings line's `result` says. */
 export const RESULTS = ['landed', 'refused', 'rolled-back', 'rollback-failed']
+/**
+ * P3 (chat 1's third look at the go-live line): what a landing line's `kind` says, for a reader that must not parse `why`: landed,
+ * slot-busy (another landing holds the lock), own-gate (a test file of the change failed again alone, or the mod gate's tests failed),
+ * own-merge (the branch does not contain main), rolled-back, rollback-failed (main or a board may be broken), pc-fault (everything else).
+ */
+export const KINDS = ['landed', 'slot-busy', 'own-gate', 'own-merge', 'rolled-back', 'rollback-failed', 'pc-fault']
+/** The stages land.ps1's `Refuse` names that are no fault of the PC (any other stage, or none, is `pc-fault`). */
+const OWN_STAGES = ['slot-busy', 'own-gate', 'own-merge']
+/** A landing line's `kind` from its `result` and the `stage` land.ps1's refusal named (`Refuse <why> <stage>`). Never from `why`. */
+export function landingKind({ result, stage = null } = {}) {
+  if (result === 'landed') return 'landed'
+  if (result === 'rolled-back') return 'rolled-back'
+  if (result === 'rollback-failed') return 'rollback-failed'
+  return result === 'refused' && OWN_STAGES.includes(stage) ? stage : 'pc-fault'
+}
 
 const pad = number => String(number).padStart(2, '0')
 
@@ -61,6 +88,42 @@ export function failingFiles(output) {
   return found
 }
 
+/**
+ * The words of a failure that is the PC's load, not the change: an abort by time (TimeoutError, "timed out", the runner's "test timed
+ * out after N ms", failureType testTimeoutFailure) or a cancellation (cancelledByParent, "cancelled").
+ */
+export const LOAD_FAILURE = /\bTimeoutError\b|\btimed out\b|\bcancelledByParent\b|\btestTimeoutFailure\b|\bcancelled\b/i
+
+/**
+ * The failures a node test run lists, each as its text: the spec reporter's "✖ failing tests:" list (one "test at <file>:<line>:<col>"
+ * line, its "✖ <name>" and its error lines each), else the tap reporter's "not ok" entries with their YAML. Empty: none listed.
+ */
+export function failuresOf(output) {
+  const lines = stripAnsi(output).split(/\r?\n/)
+  const at = lines.findIndex(line => /^✖ failing tests:\s*$/.test(line))
+  if (at >= 0) {
+    const blocks = []
+    for (const line of lines.slice(at + 1)) {
+      if (/^test at /.test(line)) blocks.push([line])
+      else if (blocks.length > 0) blocks.at(-1).push(line)
+    }
+    return blocks.map(block => block.join('\n'))
+  }
+  const tap = []
+  for (const line of lines) {
+    if (/^\s*not ok \d+/.test(line)) tap.push([line])
+    else if (tap.length > 0 && /^\s*(?:ok \d+|# Subtest)/.test(line)) tap.push(null)
+    else if (tap.length > 0 && tap.at(-1) !== null) tap.at(-1).push(line)
+  }
+  return tap.filter(block => block !== null).map(block => block.join('\n'))
+}
+
+/** Whether every failure a run lists is a timeout or a cancellation (`LOAD_FAILURE`); false when it lists none. */
+export const loadOnly = output => {
+  const failures = failuresOf(output)
+  return failures.length > 0 && failures.every(one => LOAD_FAILURE.test(one))
+}
+
 /** `gatePassed`, and for a run that did not pass the failing test files it names (`files`, only when it names some). */
 export function gateVerdict(output, kind = 'board', exitCode = undefined) {
   const { stalled, ...verdict } = gatePassed(output, kind, exitCode)
@@ -79,20 +142,23 @@ export function gateVerdict(output, kind = 'board', exitCode = undefined) {
 export function gatePassed(output, kind = 'board', exitCode = undefined) {
   // F14: a gate land.ps1 stopped at its clock (or at the queue's bound) says so in its log: that line is the verdict, not "no summary".
   const stopped = /^the gate (?:command )?(?:ran|waited) longer than .+? and was stopped\s*$/m.exec(stripAnsi(output))
-  if (stopped !== null) return { ok: false, why: stopped[0].trim() }
+  if (stopped !== null) return { ok: false, why: stopped[0].trim(), cause: 'pc' }
   // F39 (chat 1's review, blocker 2): a run tools/test.mjs ended at its stall watchdog is refused, whatever else it printed: node
   // --test held back the results of the files after the open one, so a failure there would be lost.
   const stalled = /^stalled: no test output for .+$/m.exec(stripAnsi(output))
-  if (stalled !== null) return { ok: false, why: `the test run stalled (${stalled[0].trim()})`, stalled: true }
+  if (stalled !== null) return { ok: false, why: `the test run stalled (${stalled[0].trim()})`, stalled: true, cause: 'pc' }
   // F39, the re-check: the same for a run the one-at-a-time helper stopped at its cap (its results are cut off as well).
   const capped = /^one-at-a-time: .+ ran longer than \d+ minutes and was stopped\s*$/m.exec(stripAnsi(output))
-  if (capped !== null) return { ok: false, why: `the test run was stopped at its cap (${capped[0].trim()})`, stalled: true }
+  if (capped !== null) return { ok: false, why: `the test run was stopped at its cap (${capped[0].trim()})`, stalled: true, cause: 'pc' }
   const pattern = kind === 'mod' ? /^\s*(\d+) fail\s*$/ : /^(?:ℹ|#) fail (\d+)\s*$/
   const fails = stripAnsi(output).split(/\r?\n/).map(line => pattern.exec(line)?.[1]).filter(found => found !== undefined).map(Number)
-  if (fails.length === 0) return { ok: false, why: `no summary line in the output (a line "${kind === 'mod' ? 'N fail' : 'fail N'}" is missing)` }
+  if (fails.length === 0) return { ok: false, why: `no summary line in the output (a line "${kind === 'mod' ? 'N fail' : 'fail N'}" is missing)`, cause: 'pc' }
   const bad = fails.find(count => count !== 0)
-  if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}` }
-  if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}` }
+  // P3 (chat 1's third look): `cause` 'tests' only when the run's own summary counts failing tests; every other failure (stopped,
+  // stalled, capped, no summary, an exit code over a summary of fail 0) is the PC's ('pc'), never the change's. Chat 1's third check (2):
+  // a run whose every failure is a timeout or a cancellation (loadOnly) is the PC's too: about one in four of those landed unchanged later.
+  if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: kind === 'board' && loadOnly(output) ? 'pc' : 'tests' }
+  if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}`, cause: 'pc' }
   return { ok: true, why: null }
 }
 
@@ -366,10 +432,10 @@ export function inspectorDecision({ boards, processes = [], connections = [] }) 
  * ("<name> (<why>)"), and what became of the landed branch after the landing (`{ remote, local }`, each "removed" or "kept: <why>";
  * null before that point).
  */
-export function landingLine({ at, by, branch, head, before, after = null, trial = null, result, why = null, boards = [], cold = false, gateLog = null, branches = null, check = null }) {
+export function landingLine({ at, by, branch, head, before, after = null, trial = null, result, stage = null, why = null, boards = [], cold = false, gateLog = null, branches = null, check = null }) {
   if (!RESULTS.includes(result)) throw new Error(`result must be one of ${RESULTS.join(', ')}, not ${result}`)
   const cleaned = { swept: Array.isArray(branches?.swept) ? branches.swept : [], kept: Array.isArray(branches?.kept) ? branches.kept : [], landed: branches?.landed ?? null }
-  return asciiJson({ at, by, branch, head, before, after: result === 'refused' ? null : after, trial, result, why, boards, cold: cold === true, gateLog, branches: cleaned, check })
+  return asciiJson({ at, by, branch, head, before, after: result === 'refused' ? null : after, trial, result, kind: landingKind({ result, stage }), why, boards, cold: cold === true, gateLog, branches: cleaned, check })
 }
 
 /**
