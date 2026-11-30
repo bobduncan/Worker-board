@@ -720,7 +720,9 @@ function cpuView(cpu, pending = null) {
   const today = at !== null && at.toDateString() === new Date().toDateString()
   const day = at === null || today ? '' : `${at.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} `
   const set = pending === null && at !== null && typeof cpu.who === 'string' && cpu.who !== '' ? ` · set ${day}${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')} by ${cpu.who}` : ''
-  const count = pending !== null ? '' : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${set}`
+  // Test-slots: how many test runs the queue lets go at once now.
+  const slots = !Number.isInteger(cpu.testSlots) ? '' : ` · ${cpu.testSlots === 1 ? 'one test run at a time' : `up to ${cpu.testSlots} test runs at once`}`
+  const count = pending !== null ? '' : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${slots}${set}`
   const map = typeof cpu.coreMap === 'string' && cpu.coreMap !== '' ? ` ${cpu.coreMap}` : ''
   const title = `${level === 'full' ? 'Claude runs at full power.' : `Applies to everything the project started, the board included: ${processes(cpu.count)} now.`}${map}`
   return { level, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
@@ -891,7 +893,8 @@ $('settings').addEventListener('toggle', () => { if (!$('settings').open) setAut
 let settingPending = null
 
 /** B-max: the ends of "Workers at most" (the board's own range is MAX_WORKERS_RANGE in src/boardSettings.mjs). */
-const WORKERS_AT_MOST = [1, 10]
+/** The panel's steppers: the setting, its group's id (the number's is `<id>-value`) and the ends of its range. */
+const STEPPERS = [['maxWorkers', 'max-workers', [1, 10]], ['testSlots', 'test-slots', [1, 3]]]
 
 /**
  * B361: "Approve rebuilds by itself" and (B-max) "Workers at most" in the settings panel, lit as the board runs them.
@@ -904,9 +907,9 @@ function drawBoardSettings(state) {
   $('settings-note').hidden = problem === null
   if (problem !== null) $('settings-note').textContent = problem
   const autopilot = shown === null || typeof shown.autopilot !== 'boolean' ? null : settingPending !== null && settingPending.key === 'autopilot' ? settingPending.value : shown.autopilot
-  for (const id of ['autopilot', 'approve-rebuilds', 'beyond-focus', 'max-workers']) {
+  for (const id of ['autopilot', 'approve-rebuilds', 'beyond-focus', ...STEPPERS.map(one => one[1])]) {
     const group = $(id)
-    group.hidden = shown === null || (id === 'max-workers' && !Number.isInteger(shown.maxWorkers)) || (id === 'autopilot' && autopilot === null)
+    group.hidden = shown === null || STEPPERS.some(([key, group]) => group === id && !Number.isInteger(shown[key])) || (id === 'autopilot' && autopilot === null)
       || (id === 'beyond-focus' && typeof shown.handOutBeyondFocus !== 'boolean')
       || (id === 'approve-rebuilds' && autopilot === true)
     group.title = shown === null || shown.canSet ? '' : shown.whyNot ?? ''
@@ -915,13 +918,15 @@ function drawBoardSettings(state) {
   if (shown === null) return
   // B-max: the number, and the two buttons that send it one lower or one higher (the answer's number, kept in range);
   // the button at an end of the range is off, as is each of them while a change is on its way.
-  const workers = settingPending !== null && settingPending.key === 'maxWorkers' ? settingPending.value : shown.maxWorkers
-  if (Number.isInteger(workers)) $('max-workers-value').textContent = String(workers)
-  for (const button of $('settings').querySelectorAll('[data-setting="maxWorkers"]')) {
-    const step = Number(button.dataset.step)
-    button.dataset.value = String(Math.min(WORKERS_AT_MOST[1], Math.max(WORKERS_AT_MOST[0], workers + step)))
-    const atEnd = step > 0 ? workers >= WORKERS_AT_MOST[1] : workers <= WORKERS_AT_MOST[0]
-    button.disabled = shown.canSet !== true || sending.has('setting') || atEnd
+  for (const [key, id, [least, most]] of STEPPERS) {
+    const number = settingPending !== null && settingPending.key === key ? settingPending.value : shown[key]
+    if (Number.isInteger(number)) $(`${id}-value`).textContent = String(number)
+    for (const button of $('settings').querySelectorAll(`[data-setting="${key}"]`)) {
+      const step = Number(button.dataset.step)
+      button.dataset.value = String(Math.min(most, Math.max(least, number + step)))
+      const atEnd = step > 0 ? number >= most : number <= least
+      button.disabled = shown.canSet !== true || sending.has('setting') || atEnd
+    }
   }
   for (const button of $('settings').querySelectorAll('[data-setting]:not([data-step])')) {
     const key = button.dataset.setting
@@ -1049,7 +1054,7 @@ $('settings').addEventListener('click', async event => {
   if (button === null || button.disabled || board === null || sending.has('setting') || board.boardSettings?.canSet !== true) return
   const key = button.dataset.setting
   // B-max: "Workers at most" sends a number (the stepper's `data-value`), the others a word or a flag.
-  const value = key === 'approveRebuilds' || key === 'autopilot' || key === 'handOutBeyondFocus' ? button.dataset.value === 'true' : key === 'maxWorkers' ? Number(button.dataset.value) : button.dataset.value
+  const value = key === 'approveRebuilds' || key === 'autopilot' || key === 'handOutBeyondFocus' ? button.dataset.value === 'true' : STEPPERS.some(one => one[0] === key) ? Number(button.dataset.value) : button.dataset.value
   if (board.boardSettings[key] === value) return
   settingPending = { key, value }
   sending.add('setting')
