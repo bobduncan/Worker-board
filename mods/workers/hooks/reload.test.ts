@@ -53,6 +53,10 @@ type World = Left & {
   wholeFails: boolean
   /** Holds the chat's own call LONG and a Monitor's. */
   callHold: Promise<void> | null
+  /** The chat's own calls that went on to the app, by their id. */
+  began: string[]
+  /** Holds the board's answer about the pause, which a call's hook waits for. */
+  pauseHold: Promise<void> | null
   /** Every record the mod wrote, in order. */
   wrote: Record<string, unknown>[]
   /** Holds every reading of the record; a host that refuses its whole state; one that lets no mod set the environment. */
@@ -122,7 +126,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   }
   const w: World = {
     ...copyOf(from), id: 'units', reports: [], worked: [], answers: {}, typed: [], order: [], told: [], waiting: [], handover: null,
-    agents: [], agentsHold: null, sleepHold: null, rows: null, rowsHold: null, reads: [], wholeFails: false, callHold: null, wrote: [], stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], ...over,
+    agents: [], agentsHold: null, sleepHold: null, rows: null, rowsHold: null, reads: [], wholeFails: false, callHold: null, began: [], pauseHold: null, wrote: [], stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], ...over,
   }
   on('session.root', () => ({ value: ROOT }))
   on('session.id', () => ({ value: w.id }))
@@ -204,7 +208,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     const entries: FsEntry[] = names.filter(name => !name.includes('/')).map(name => ({ name, kind: 'file', size: (w.files[`${path}/${name}`] ?? '').length, mtimeMs: 1, isLink: false }))
     return path === slashed(ROOT) ? { value: [] } : names.length === 0 ? { deny: 'no such folder' } : { value: entries }
   })
-  on('http.fetch', (_$, e) => {
+  on('http.fetch', async (_$, e) => {
     const sent = e.init?.body
     const ok = (body: unknown): never => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }) as never
     const body = JSON.parse(typeof sent === 'string' ? sent : '{}') as Record<string, unknown>
@@ -217,7 +221,9 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     if (e.url.endsWith('/api/bridge/take')) return ok({ messages: w.waiting.splice(0), ...(w.handover === null ? {} : { handover: w.handover }) })
     if (e.url.endsWith('/api/bridge/work')) {
       const action = String(body.action)
-      if (action !== 'pause-state') {
+      if (action === 'pause-state') {
+        if (w.pauseHold !== null) await w.pauseHold
+      } else {
         w.worked.push(body)
         w.order.push(action)
       }
@@ -238,6 +244,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     return { text: e.text }
   })
   on('tool.call', { tool: 'Bash' }, async (_$, e) => {
+    w.began.push(e.tool_use_id)
     if (e.tool_use_id !== LONG) return { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bgate1' } } as never
     if (w.callHold !== null) await w.callHold
     return { result: MOVED } as never
@@ -1447,6 +1454,33 @@ describe('B1647: a call that runs at the load and then starts background work (n
     expect(w.wrote).toEqual([])
   })
 
+  copies('a call whose hook still waits for the board\'s pause answer is in the record already', async ($, { w }) => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    w.pauseHold = new Promise<void>(() => {})
+    void $.tool.call({ tool: 'Bash', tool_use_id: LONG, command: 'npm test' } as never).catch(() => undefined)
+    await rest()
+    expect({ began: w.began, calls: open(w) }).toEqual({ began: [], calls: [{ id: LONG, ends: null }] })
+  }, async ($, at) => {
+    const { w, clock } = at
+    await startsIn($, at)
+    w.rows = [go, moved, done]
+    await endTurn($)
+    await pass(clock, 5_000)
+    expect(taskIds(w)).toEqual(['blong1'])
+    expect(said(w)).not.toContain('idle')
+  })
+  test('a call that is refused leaves the record', async ($, on) => {
+    const { w } = stand(on, fresh(), { answers: { 'pause-state': { state: 'pausing', since: 1, forChat: { mustStop: true, holds: [] }, resumeList: [] } } })
+    await started($)
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await rest()
+    w.wrote = []
+    const out = await $.tool.call({ tool: 'Bash', tool_use_id: LONG, command: 'npm test' } as never) as { deny?: string }
+    await rest()
+    expect({ isDenied: String(out.deny).includes('did not run'), began: w.began, calls: open(w) }).toEqual({ isDenied: true, began: [], calls: [] })
+    expect(w.wrote.some(one => (one.calls as { open: unknown[] }).open.length === 1)).toBe(true)
+  })
+
   let answers = (): void => {}
   const silent = (): Partial<World> => ({ stateHold: new Promise<void>(resolve => { answers = resolve }) })
   const silentStart: Play = async ($, { clock }) => {
@@ -1460,6 +1494,87 @@ describe('B1647: a call that runs at the load and then starts background work (n
     answers()
     await rest()
   }
+  chain('a late host answer names a call that began in this copy: it is this copy\'s own', [
+    { play: async $ => { await $.turn.start({ text: 'go', turnId: 't1' }) } },
+    { between: older, play: async ($, at) => {
+      await startsIn($, at)
+      expect(open(at.w)).toEqual([{ id: LONG, ends: 1_000_000 + 360 * MIN }])
+    } },
+    { over: silent, play: async ($, at) => {
+      const { w } = at
+      await silentStart($, at)
+      w.callHold = new Promise<void>(() => {})
+      void $.tool.call({ tool: 'Bash', tool_use_id: LONG, command: 'npm test' } as never).catch(() => undefined)
+      await rest()
+      await answer(w)
+      expect(open(w)).toEqual([{ id: LONG, ends: null }])
+    } },
+  ])
+  // Finding 2 of the core review: the ten minutes of a call that then began in that copy stood in the record for a later load.
+  chain('the ten minutes go with their calls: a later load\'s call has its own', [
+    { play: async $ => { await $.turn.start({ text: 'go', turnId: 't1' }) } },
+    { between: older, play: async ($, at) => {
+      const { w, clock } = at
+      w.rows = [go, call('toolu_write', {}, 'Write'), call(LONG)]
+      await started($)
+      await pass(clock, 5_000)
+      expect((recordOf(w).calls as { until: number | null }).until).toBe(1_005_000 + 10 * MIN)
+      w.callHold = new Promise<void>(() => {})
+      void $.tool.call({ tool: 'Bash', tool_use_id: LONG, command: 'npm test' } as never).catch(() => undefined)
+      await rest()
+      expect(recordOf(w).calls).toEqual({ open: [{ id: LONG, ends: null }], until: null, ended: [] })
+    } },
+    { between: later(60 * MIN), play: async ($, { w, clock }) => {
+      await started($)
+      await endTurn($)
+      await clock.run(9 * MIN)
+      expect(last(w)).toBe('idle+background')
+      expect(said(w)).not.toContain('idle')
+      await clock.run(2 * MIN)
+      expect(last(w)).toBe('idle')
+    } },
+  ])
+  copies('... also where the record still names that time beside this copy\'s own call alone', runs(), async ($, { w, clock }) => {
+    await started($)
+    await endTurn($)
+    await clock.run(9 * MIN)
+    expect(last(w)).toBe('idle+background')
+    expect(said(w)).not.toContain('idle')
+  }, { between: damaged(record => ({ ...record, calls: { ...(record.calls as object), until: 5 } })) })
+
+  // Finding 3: calls side by side are normal.
+  const TWO = 'toolu_two'
+  const two = (answered: Part = {}): Part => call(TWO, answered, 'Monitor')
+  const twoDone = two({ result: { taskId: 'mtwo22', timeoutMs: 20 * MIN } })
+  const runsTwo: Play = async ($, at) => {
+    await runs()($, at)
+    void $.tool.call({ tool: 'Monitor', tool_use_id: TWO, command: 'npm test' } as never).catch(() => undefined)
+    await rest()
+    expect(open(at.w).map(one => one.id)).toEqual([LONG, TWO])
+  }
+  copies('two calls run at the load: the result of one is read while the other runs, and each counts by itself', runsTwo, async ($, at) => {
+    const { w, clock } = at
+    w.rows = [go, call(LONG), two()]
+    await started($)
+    w.rows = [go, moved, two()]
+    await pass(clock, 5_000)
+    expect({ tasks: taskIds(w), calls: open(w).map(one => one.id) }).toEqual({ tasks: ['blong1'], calls: [TWO] })
+    await $.prompt.submit(NOTE('blong1') as never)
+    await pass(clock, 5_000)
+    expect(taskIds(w)).toEqual([])
+    w.rows = [go, moved, twoDone, done]
+    await endTurn($)
+    await pass(clock, 5_000)
+    expect({ tasks: taskIds(w), calls: open(w), said: last(w) }).toEqual({ tasks: ['mtwo22'], calls: [], said: 'idle+background' })
+  })
+  copies('... only one of them over 60 rows back: both are found', runsTwo, async ($, { w, clock }) => {
+    w.rows = [go, call(LONG), two()]
+    await started($)
+    w.rows = [go, moved, ...many(70), twoDone, done]
+    await endTurn($)
+    await pass(clock, 5_000)
+    expect({ tasks: taskIds(w).sort(), calls: open(w), until: recordOf(w).unsureUntil }).toEqual({ tasks: ['blong1', 'mtwo22'], calls: [], until: null })
+  })
   chain('a late host answer, after the turn\'s end: never plain idle, and the task counts (over 60 rows later)', [
     { play: runs() },
     { over: silent, play: async ($, at) => {
@@ -1625,8 +1740,8 @@ describe('B1647: a call that runs at the load and then starts background work (n
     expect(turnEnds(w).length).toBe(1)
     // No ping waits for one either: the chat still reports, and what the first read said counts once it comes.
     const before = w.reports.length
-    await pass(clock, 10_000)
-    expect(w.reports.length).toBeGreaterThanOrEqual(before)
+    for (let pings = 0; pings < 3; pings += 1) await pass(clock, 5_000)
+    expect(w.reports.length).toBeGreaterThan(before + 1)
     w.rows = null
     answered()
     await rest()
@@ -1753,8 +1868,10 @@ describe('B1647: a call that runs at the load and then starts background work (n
   for (const [what, end, rows] of ends) {
     copies(`nor one that ended: ${what}`, runs(), async ($, at) => {
       const { w, clock } = at
-      await started($)
+      await startsIn($, at)
       await end($, at)
+      // A ping between: it finds the call with no result yet, and the end heard still stands.
+      await pass(clock, 5_000)
       w.rows = rows
       await endTurn($)
       await pass(clock, 5_000)

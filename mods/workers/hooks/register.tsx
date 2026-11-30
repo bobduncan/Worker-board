@@ -2656,7 +2656,8 @@ async function tick($: EngineInterface): Promise<void> {
 /**
  * T8.5 (the spec's mod change 6): while the chat is idle its background work is read anew at every 5-second ping, so a
  * report gone idle with nothing left in the background reaches the board (its event B) without waiting for a turn. Only a
- * change is told (`setReport`). It never throws.
+ * change is told (`setReport`). It never throws. B1647: the result of a call that ran at the load is read here too, also in a turn
+ * (`readGap`, waited for KEPT_READ_MS at most); the report itself is only set while idle, asked again after the read.
  */
 async function backgroundAgain($: EngineInterface): Promise<void> {
   const isIdle = (): boolean => !isInTurn && openForms === 0 && turnReport.state === 'idle'
@@ -2688,7 +2689,7 @@ async function readGap($: EngineInterface, isOver: boolean): Promise<void> {
   // The times stand before the read: one that never answers holds nothing open.
   const now = await $.clock.now()
   stayAwake(now)
-  for (const [id, ends] of [...gapCalls]) if (ends <= now) gapCalls.delete(id)
+  for (const [id, ends] of [...gapCalls]) if (ends <= now) letGapCallGo(id)
   if (isOver && gapCalls.size > 0) callsUntil ??= now + UNSURE_MS
   let rows = await seenRows($, GAP_ROWS)
   let isWhole = false
@@ -2710,12 +2711,17 @@ async function readGap($: EngineInterface, isOver: boolean): Promise<void> {
   if (rows !== null) {
     const named = callsNamed(rows)
     const running = new Set(callsOpen(rows))
+    const until = callsUntil ?? now + UNSURE_MS
     for (const id of [...gapCalls.keys()]) {
       if (running.has(id) || (!named.has(id) && !isWhole)) continue
-      gapCalls.delete(id)
-      if (!named.has(id)) unsureUntil = Math.max(unsureUntil ?? 0, callsUntil ?? now + UNSURE_MS)
+      letGapCallGo(id)
+      if (!named.has(id)) unsureUntil = Math.max(unsureUntil ?? 0, until)
     }
   }
+}
+/** A call that ran at a load is looked for no more; with the last one go the time they had and the ends heard meanwhile. */
+function letGapCallGo(id: string): void {
+  gapCalls.delete(id)
   if (gapCalls.size > 0) return
   callsUntil = null
   if (isDecided) endsHeard.clear()
@@ -3031,7 +3037,7 @@ function copyNow(): Omit<KeptCopy, 'copy'> {
     takes: { count: takeCount, steps: [...stepTakes], envelopes: [...envelopeTakes] },
     calls: {
       open: [...[...runningCalls].map(id => ({ id, ends: null })), ...[...gapCalls].map(([id, ends]) => ({ id, ends }))],
-      until: callsUntil, ended: gapCalls.size > 0 ? [...endsHeard] : [],
+      until: gapCalls.size > 0 ? callsUntil : null, ended: gapCalls.size > 0 ? [...endsHeard] : [],
     },
     isClearLate: isClearLate || (clearing !== null && (clearing.prompts !== promptCount || clearing.turn !== turnNumber)),
     me: myself, dir: chatsDir, role: lastRole,
@@ -3259,8 +3265,10 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
   }
   if (!early.clear) {
     // B1647: the calls that ran at this load, and at one before whose result is not read yet (with the end time they had).
-    for (const one of kept.calls.open) gapCalls.set(one.id, one.ends ?? takenOverAt + TAKEN_MOST_MS)
-    callsUntil = kept.calls.until
+    // One that began in this copy before the host's answer is its own. The time they had is for those of a load before alone.
+    const ran = kept.calls.open.filter(one => !runningCalls.has(one.id))
+    for (const one of ran) gapCalls.set(one.id, one.ends ?? takenOverAt + TAKEN_MOST_MS)
+    callsUntil = ran.some(one => one.ends !== null) ? kept.calls.until : null
     for (const id of kept.calls.ended) endsHeard.add(id)
   }
   unsureUntil = early.clear ? null : kept.unsureUntil
@@ -4640,36 +4648,38 @@ export const register: Register = on => {
   // end (idle, with background work or not) reads: a Stop hook's list is no source on a work login.
   on('tool.call', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
-    await begun($, next)
-    if ((takenAt !== null || isTurnDoubted) && next.origin.plugin === 'engine') ownSign($)
-    if (e.tool !== TOOL && e.tool !== WORK && isInTurn && myself !== null) {
-      // B769: the person's stop or remove for this worker comes first, once per ask.
-      if (stopAsked !== null && !stopGiven.has(`batch:${stopAsked.id}`)) {
-        stopGiven.add(`batch:${stopAsked.id}`)
-        return { deny: [stopLine(stopAsked), `(This ${e.tool} call did not run, so that you read this first: run it again only to commit your work.)`].join('\n') }
-      }
-      // 0.31.1 (F4): the pause read under the hook's deadline (its own wait); past it the call runs.
-      const given = await withinHook($, pauseLines($, 'batch'), () => NO_PAUSE_LINES, next)
-      const lines = given.commit()
-      if (lines.length > 0) {
-        return { deny: [...lines, `(This ${e.tool} call did not run, so that you read this first: run it again only to commit your work.)`].join('\n') }
-      }
-    }
-    // A popup that waits for the person shows on the board (popup.ts): the chat's own calls only.
-    // The call's arguments stand beside its tool and id (`e.command` for Bash): the call is its own input.
-    // 0.31.1 (F4): the call beneath (`next`) is free of the hook's budget while in flight; what this hook does around it is a timer
-    // and a note, no wait of its own.
-    const popup = isInTurn ? watchPopup($, { tool: e.tool, tool_use_id: e.tool_use_id, input: e }) : null
-    // B1647: a call of the model's that may start background work stands in the record while it runs: a copy that loads meanwhile
-    // never hears it end, and reads its result from the rows. Only until its task is noted: no record holds neither of the two.
+    // B1647: a call of the model's that may start background work stands in the record while its hook runs, from before any wait of
+    // it (the board's pause answer may take a second): a copy that loads meanwhile never hears it end, and reads its result from the
+    // rows. It stands there until its task is noted, so no record holds neither of the two; a call refused below leaves it too.
     const own = next.origin.plugin === 'engine' && mayStartBackground(e.tool) ? e.tool_use_id : ''
     if (own !== '') {
-      gapCalls.delete(own)
+      letGapCallGo(own)
       runningCalls.add(own)
       void keepCopy($)
     }
+    let popup: ReturnType<typeof watchPopup> | null = null
     let isNoting = false
     try {
+      await begun($, next)
+      if ((takenAt !== null || isTurnDoubted) && next.origin.plugin === 'engine') ownSign($)
+      if (e.tool !== TOOL && e.tool !== WORK && isInTurn && myself !== null) {
+        // B769: the person's stop or remove for this worker comes first, once per ask.
+        if (stopAsked !== null && !stopGiven.has(`batch:${stopAsked.id}`)) {
+          stopGiven.add(`batch:${stopAsked.id}`)
+          return { deny: [stopLine(stopAsked), `(This ${e.tool} call did not run, so that you read this first: run it again only to commit your work.)`].join('\n') }
+        }
+        // 0.31.1 (F4): the pause read under the hook's deadline (its own wait); past it the call runs.
+        const given = await withinHook($, pauseLines($, 'batch'), () => NO_PAUSE_LINES, next)
+        const lines = given.commit()
+        if (lines.length > 0) {
+          return { deny: [...lines, `(This ${e.tool} call did not run, so that you read this first: run it again only to commit your work.)`].join('\n') }
+        }
+      }
+      // A popup that waits for the person shows on the board (popup.ts): the chat's own calls only.
+      // The call's arguments stand beside its tool and id (`e.command` for Bash): the call is its own input.
+      // 0.31.1 (F4): the call beneath (`next`) is free of the hook's budget while in flight; what this hook does around it is a timer
+      // and a note, no wait of its own.
+      popup = isInTurn ? watchPopup($, { tool: e.tool, tool_use_id: e.tool_use_id, input: e }) : null
       const out = await next(e)
     // Chat 1's check of 0.31.2 (1): the question form the engine ran itself (its own hook went late on the budget): its asks are closed
     // with this real result, and the chat is busy again.
