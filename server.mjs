@@ -40,7 +40,7 @@ import { landedWaitOf } from './src/work/landedWait.mjs'
 import { chatLogKeeper, isReadOut, leftSubjects } from './src/chatLogs.mjs'
 import { backgroundOf } from './src/chatReport.mjs'
 import { findCodex, makePicture } from './src/codex.mjs'
-import { checkSetting, panelSettings, rebuildsApproved, settingChanged } from './src/boardSettings.mjs'
+import { checkSetting, panelSettings, rebuildsApproved, settingChanged, TEST_SLOTS_ELSEWHERE, testSlotsOf } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf, notesToMain } from './src/work/lists.mjs'
 import { plainName } from './src/work/names.mjs'
@@ -2975,8 +2975,10 @@ async function main(args) {
   // (`heavyModeWriter: true`, chat 1's review): at start, on every level change and as a beat on every CPU pass; removed on a
   // clean stop. Only that board reads the core map (once per PC, cached also when there is none). No map: no file, and the
   // queue keeps today's behaviour; the CPU line says so as information.
-  const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, run: fn => loops.run('cpu-mode', fn) }) : null
+  const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, slots: () => testSlotsOf(config), run: fn => loops.run('cpu-mode', fn) }) : null
   let coreMapNote = null
+  // Test-slots: how many heavy runs the queue lets go at once now, by the queue tool's own rule, for the CPU line.
+  let queueSlots = () => null
   // S8: the work cores' mask (a decimal string, as cpu.mjs sets it), for Full's pass over what the chats started; null: Full fences nothing.
   let workMask = null
   // The cores of a heavy run's own fence in Full (S5: all the work cores), for the runs that are going when Low ends.
@@ -3013,6 +3015,7 @@ async function main(args) {
     note: () => coreMapNote,
     fence: () => workMask,
     heavyFence: () => heavyMask,
+    testSlots: () => queueSlots(),
     project: config.project,
     onList: listing => lag?.hear(listing),
     seenFile: heavyMode === null ? null : join(HERE, 'data', 'cpu-seen.json'),
@@ -3023,6 +3026,8 @@ async function main(args) {
     applyCpu()
     setInterval(applyCpu, Math.max(5, config.refreshSeconds) * 1000)
     if (lagProbe !== null) {
+      const { slotsOf } = await import('./tools/one-at-a-time.mjs')
+      queueSlots = () => slotsOf()
       lag = lagRecorder({
         file: join(HERE, 'data', 'perf', 'lag.jsonl'), cores: logicalCores(), probe: lagProbe.run, gpu: nvidiaGpu(),
         cpus: osCpus, threads: () => personThreads,
@@ -3082,7 +3087,7 @@ async function main(args) {
   let sayNow = null
   // B361: the settings panel's "Approve rebuilds by itself" and the other settings, one change at a time.
   const SETTINGS_WHY_NOT = 'This board shows the history of another board: change its settings on that board.'
-  const boardSettingsNow = () => panelSettings(config, { canSet: historyFrom === undefined, whyNot: SETTINGS_WHY_NOT })
+  const boardSettingsNow = () => panelSettings(config, { canSet: historyFrom === undefined, whyNot: SETTINGS_WHY_NOT, slotsHere: heavyMode !== null })
   let settingsQueue = Promise.resolve()
   const settingsTurn = run => {
     const turn = settingsQueue.then(run, run)
@@ -3892,6 +3897,7 @@ async function main(args) {
       const checked = checkSetting(body)
       if (!checked.ok) return checked
       if (historyFrom !== undefined) return { ok: false, status: 409, why: SETTINGS_WHY_NOT }
+      if (checked.key === 'testSlots' && heavyMode === null) return { ok: false, status: 409, why: TEST_SLOTS_ELSEWHERE }
       if (!isDemo) {
         // T5.2 P4: into the project's board-settings.json when it has one (this PC's keys still into config.json).
         const file = settingFileFor(config, join(HERE, 'config.json'), checked.key)
@@ -3910,6 +3916,8 @@ async function main(args) {
       }
       if (checked.key === 'routingMode') config.routing = parseRoutingPolicy({ ...(config.routing?.policy ?? {}), mode: checked.value })
       else config[checked.key] = checked.value
+      // Test-slots: into the queue's mode file at once, so a waiting run reads it at its next look.
+      if (checked.key === 'testSlots') await heavyMode.beat()
       readState.reset()
       // Autopilot (2026-10-31): switched on, the open asks are routed at once; switched off, nothing is routed back by itself.
       // 2026-11-02 (the person: "if autopilot is turned on, the outstanding, needing for attentions get reevaluated and possible
