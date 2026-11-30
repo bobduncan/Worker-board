@@ -183,7 +183,7 @@ test('no test file, helper or fixture imports or names another test file; what t
   const files = ['test', 'fixtures'].flatMap(dir => readdirSync(join(ROOT, dir), { recursive: true }).map(one => `${dir}/${String(one).replace(/\\/g, '/')}`)).filter(one => /\.[cm]?js$/.test(one))
   assert.deepEqual(testFiles(ROOT).filter(one => !files.includes(one)), [], 'every test file is read')
   for (const one of ['test/unhidden.mjs', 'test/landWorld.mjs', 'fixtures/land/server.mjs']) assert.ok(files.includes(one), one)
-  const found = files.flatMap(file => loads(file).filter(one => one !== file && one.endsWith('.test.mjs')).map(one => `${file} uses ${one}`))
+  const found = files.flatMap(file => loads(file).filter(one => one.endsWith('.test.mjs')).map(one => `${file} uses ${one}`))
   assert.deepEqual(found, [], `move what they share to a helper (as test/unhidden.mjs):\n${found.join('\n')}`)
 })
 
