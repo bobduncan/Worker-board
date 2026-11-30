@@ -299,6 +299,13 @@ test('F56: asLandingRun reads a landing gate\'s run as the lock\'s branch, keeps
   for (const landing of [null, undefined, {}, { branch: 'unknown' }, { branch: '' }, { branch: 7 }]) assert.equal(asLandingRun(run, landing), run, `no lock to read: ${JSON.stringify(landing)}`)
   for (const cwd of [FOLDER, 'C:\\Work\\land-gate-xyz', 'C:\\Work\\land-gate-697acf36-more']) assert.equal(asLandingRun({ ...run, cwd }, { branch: 'b1442-sandbox' }).cwd, cwd, `not a gate folder: ${cwd}`)
   assert.equal(asLandingRun(null, { branch: 'b1442-sandbox' }), null)
+  // The mod check runs in the gate folder's mods\workers: the same go-live, and `gate` stays the gate folder. Nothing else below it is.
+  for (const below of ['\\mods\\workers', '/mods/workers', '\\MODS/Workers', '\\mods\\workers\\']) {
+    assert.deepEqual(asLandingRun({ ...run, cwd: `${GATE}${below}` }, { branch: 'b1442-sandbox' }), { ...run, cwd: 'b1442-sandbox', gate: GATE }, below)
+  }
+  for (const cwd of ['\\mods', '\\mods\\workers\\hooks', '\\mods\\workers-old', '\\x\\mods\\workers'].map(below => `${GATE}${below}`).concat(`${FOLDER}\\mods\\workers`)) {
+    assert.equal(asLandingRun({ ...run, cwd }, { branch: 'b1442-sandbox' }).cwd, cwd, `not the mod check of a gate: ${cwd}`)
+  }
 })
 
 test('F56: a waiting land-gate ticket while the lock names b1442-sandbox: no case for B1442 at 130 minutes of quiet, and the health line says it waits; a branch without a step id, or no lock, keeps the case', () => {
