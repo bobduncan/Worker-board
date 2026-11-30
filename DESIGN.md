@@ -507,7 +507,7 @@ gives it back, call refined then". A step that comes back from the line (`line-r
 wakes the partner ("B9 is back from the line and its round 2 is open: call refined", `roundBackWake`, the outbox word's kind
 `round-back`), as it is not ready until then; the server sends it after the line runner's call (`lineApply`) and the main
 chat's (`WAKES_AFTER`), and the word is dropped once the round is ready or the step moved on. The person's own answers are not refused. Tests:
-`test/work/owedCheck.test.mjs`.
+`test/work/owedCheck.test.mjs`, `test/work/owedLine.test.mjs` (the go-live line, by its real calls).
 
 **The question first, every option with its picture (2026-10-31).** The person, on the window of B893 (a refine question
 under "Context", "Problem", a note field and a model box, its options in one sentence, "Picture: the painting's green lava
