@@ -156,17 +156,18 @@ async function realStore(dir) {
   return {
     said, steps, text: async id => [...(await readStore(work)).items.get(id).sections.values()].flat().join('\n'),
     pass: (...lines) => {
-      writeFileSync(landings, text(...lines))
+      if (lines.length > 0) writeFileSync(landings, text(...lines))
       return dailyStepsPass({ landings, filed: join(dir, 'filed.json'), now: local(2), say: words => said.push(words), read: () => readStore(work), make: call => workApi(call, ctx) })
     },
     filed: () => readJson(join(dir, 'filed.json')),
   }
 }
 
-// Mutants: no step, two steps, a second step beside an open red one of the same case, case B covered by case A's step, one case of two
+// Mutants: a missing landings file throws, no step, two steps, a second step beside an open red one of the same case, case B covered by case A's step, one case of two
 // enough, the cases not in the text, the open step's title not found again.
 test('the real work API and store: a red files one step and no second; the same case beside its open step files none; another case, or one case more, files its own', { timeout: 30_000 }, () => inFolder(async (dir) => {
   const store = await realStore(dir)
+  assert.deepEqual(await store.pass(), [], 'no go-live yet, so no landings file')
   const red = (day, ...cases) => line(day, 'red', { cases })
   const [first] = [line('2026-11-28', 'green'), red('2026-11-29', ['group', 'case A'])]
   const one = red('2026-11-29', ['group', 'case A'])
@@ -189,7 +190,7 @@ test('the real work API and store: a red files one step and no second; the same 
   assert.deepEqual(await store.pass(one, same, other, both), [])
 }))
 
-// Mutants: a step that gave no verdict covers a red, a red one does not cover a day without one, one in review covers a red, a red
+// Mutants: a step that gave no verdict covers a red with a case or without one, a red one does not cover a day without one, one in review covers a red, a red
 // without a named case files beside an open red one, several days' results in one pass get one step.
 test('a red is never said by a step that gave no verdict, nor by one in review; a red step says a day without a verdict; a pass that finds several days files each case', { timeout: 30_000 }, () => inFolder(async (dir) => {
   const at = name => {
@@ -209,6 +210,10 @@ test('a red is never said by a step that gave no verdict, nor by one in review; 
   assert.equal((await second.pass(red('2026-11-29', ['case A']))).length, 1)
   assert.deepEqual(await second.pass(red('2026-11-29', ['case A']), ...tries('2026-11-30')), [])
   assert.deepEqual(await second.pass(red('2026-11-29', ['case A']), ...tries('2026-11-30'), red('2026-12-01')), [], 'any open red step says a red without a case')
+  // A step without a verdict says no red, also not one that names no case.
+  const bare = await at('bare')
+  assert.equal((await bare.pass(...tries('2026-11-29'))).length, 1)
+  assert.equal((await bare.pass(...tries('2026-11-29'), red('2026-11-30'))).length, 1, 'only a red step says a red')
   // Two days at once (the board was off): each has its own case.
   const third = await at('third')
   assert.equal((await third.pass(red('2026-11-29', ['case A']), red('2026-11-30', ['case B']), red('2026-12-01', ['case A']))).length, 2)

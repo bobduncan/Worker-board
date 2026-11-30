@@ -9823,6 +9823,9 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   parent brought is no progress: the reporter marks it `late`, and only `endings` leaves it out. A hanging test ends at its timeout of
   10 minutes too, and with a timer left its file stays open, so counting that end hid a real hang. The limit of the reruns is never
   `own-gate`: they share it. When the change, the open files or the quiet time cannot be read, it is `could-not-check`.
+  The verdict is read from the log's line that the run was stopped. What was just stopped can hold that log a moment longer, so land.ps1
+  tries to write the line up to 50 times, in about 10 s. If it still cannot, the go-live is refused with that error; the daily run only
+  goes without a result then, so that is no try.
   A rerun that is stopped ends the reruns at once (one that failed its own tests before it has already ended them as `own-gate`). A mod check that is stopped is always `could-not-check`. A wait for a slot that ran out is
   still `pc-fault`. The landings line of such a refusal has `kind` and `stop`: `{ run: 'main' | 'rerun' | 'mod', by: 'stall' |
   'limit', file, open, quietMin }`. `file` is the file that ran alone (null but for a rerun), `open` the files still open (a rerun's own

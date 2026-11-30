@@ -53,7 +53,7 @@ test('a file that an open step of its kind names gets no second step, and the ot
     assert.deepEqual(made[0].text[0], 'Failing files: test/b.test.mjs.')
     const closed = ['done', 'dropped'].map(state => item('Red on main: 1 file(s)', state, 'test/a.test.mjs'))
     const later = store(...closed, item('Another step', 'refined', 'test/a.test.mjs'))
-    assert.deepEqual(await filing({ read: async () => later }), [], 'the same red result had its step, so it files none once that one is closed')
+    assert.deepEqual(await filing({ read: async () => later, now: NOW + RETRY_MS }), [], 'the same red result had its step, so it files none once that one is closed')
     assert.deepEqual(await filing({ read: async () => later, owed: [owed('red later', 'test/a.test.mjs')] }), ['B902'], 'a later one does')
   } finally {
     rmSync(dir, { recursive: true, force: true })

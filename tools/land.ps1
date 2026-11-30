@@ -908,7 +908,6 @@ function Get-SleepGapMs {
 }
 # F95 (chat 1): every stretch the clocks leave out is said at once, with its length, so a look that hung (it counts as a sleep too)
 # cannot go unseen. At the command's end the gate log gets them all, with the go-live's total so far; a rerun's own log goes away.
-# (What the gate left running may still hold the log for a moment; the script's words stand all the same.)
 $script:sleptTotalMs = [double]0
 function Get-SleptMinutes([double]$Ms) { return (Span-Words ([math]::Max(1, [math]::Round($Ms / 60000)))) }
 function Get-SleptStretch([datetime]$From, [double]$Ms) {
@@ -917,13 +916,20 @@ function Get-SleptStretch([datetime]$From, [double]$Ms) {
   Say "note: the clocks of this run leave out $text (the PC slept, or a look hung)"
   return $text
 }
+# A log's words after its command. What the command left running, or what was just stopped, may hold the log a moment longer: up to 50
+# tries in about 10 s, then it throws.
+function Add-Words([string]$Path, [string]$Text) {
+  for ($try = 1; $true; $try += 1) {
+    try { [System.IO.File]::AppendAllText($Path, $Text); return } catch { if ($try -ge 50) { throw } }
+    Start-Sleep -Milliseconds 200
+  }
+}
 function Write-SleptNote([string[]]$Stretches, [double]$SleptMs) {
   if ($null -eq $Stretches -or $Stretches.Count -eq 0) { return }
   $script:sleptTotalMs += $SleptMs
   $text = "note: the clocks of this run left out $($Stretches -join ', '); in this go-live so far: $(Get-SleptMinutes $script:sleptTotalMs)"
-  for ($try = 0; $try -lt 5; $try += 1) {
-    try { [System.IO.File]::AppendAllText($script:gateLog, "`r`n$text`r`n"); return } catch { Start-Sleep -Milliseconds 200 }
-  }
+  # The script's words stand without it.
+  try { Add-Words $script:gateLog "`r`n$text`r`n" } catch { $null = $_ }
 }
 # One check (2026-11-30): $Minutes is this run's limit, awake, from its slot, and $Limit its words (the reruns share theirs, so one gets what
 # is left); $script:gateUsed is how much of it the run took. $Events is the file where tools/test.mjs keeps its reporter's lines
@@ -1006,13 +1012,13 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
     if ($script:gateUsed -gt $Minutes) {
       Stop-GateTree $process
       Write-SleptNote $stretches $sleptMs
-      [System.IO.File]::AppendAllText($Output, "`r`nthe gate ran longer than $Limit after it got its slot and was stopped`r`n")
+      Add-Words $Output "`r`nthe gate ran longer than $Limit after it got its slot and was stopped`r`n"
       return -1
     }
     if ($null -eq $clockFrom -and (($now - $launched).TotalMilliseconds - $sleptMs) / 60000 -gt $gateQueueMinutes) {
       Stop-GateTree $process
       Write-SleptNote $stretches $sleptMs
-      [System.IO.File]::AppendAllText($Output, "`r`nthe gate waited longer than $(Span-Words $gateQueueMinutes) for the one-at-a-time slot and was stopped`r`n")
+      Add-Words $Output "`r`nthe gate waited longer than $(Span-Words $gateQueueMinutes) for the one-at-a-time slot and was stopped`r`n"
       return -1
     }
   }
