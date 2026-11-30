@@ -18,7 +18,7 @@ import { askFacts, brainstormNeeds, brainstormsState } from './brainstorm.mjs'
 import { DEMO_WORDS, demoGaveUp } from './focus.mjs'
 import { DRAFTED_FOR_GO, NO_ROUND, focusStage, goWaitsForLines, goalAskList, goalAskNeeds, goalCounts, parseGoals, unlinkedSteps } from './goals.mjs'
 import { stepMadeFrom } from './goalSteps.mjs'
-import { asWeekPause, limitStop, limitsOf, newestPerWindow, parseUsageHistory, pauseLifted, pauseNote, storePause, usageReadings } from './limits.mjs'
+import { asWeekPause, limitStop, limitsOf, newestPerWindow, parseUsageHistory, pauseLifted, toldPause, usageReadings } from './limits.mjs'
 import { mentionedPaths } from './pictures.mjs'
 import { milestoneFromGoals } from './milestone.mjs'
 import { keptFor, ownChatOf, unjoinedOf } from './ownChat.mjs'
@@ -32,7 +32,6 @@ import { isFix, openBlockersOf, sinceMs, valueOf } from './work/item.mjs'
 import { planOf } from './work/stepPlan.mjs'
 import { heldOf, lastReportedOf, pickHeld, sizeOf } from './work/held.mjs'
 import { planStarting, planState, withPlanWork } from './plan.mjs'
-import { standardHold } from './work/standardHold.mjs'
 import { askIdsIn, askKey, askPartsOf, sameAsk } from './work/askWords.mjs'
 import { forYouRepeat } from './work/askRepeat.mjs'
 import { isHeld } from './work/askHold.mjs'
@@ -60,11 +59,10 @@ import { supervisorEffortWord, supervisorRun, supervisorSetting } from './work/s
 import { isJudging } from './work/judgeWord.mjs'
 import { OWNER_LABEL, OWNER_SETTING, talkPartnerOf } from './talkPartner.mjs'
 import { enforcementReadiness } from './work/routing/capabilities.mjs'
-import { routingHolds } from './work/routing/assignments.mjs'
+import { readyArgsOf } from './work/readyNow.mjs'
 import { firstLook, refineQueue, refineStop } from './refineGate.mjs'
 import { contextOfStep, flowOfStep, itemOfStep, itemsOf, reviewWaitOfStep, storeBacklog } from './work/read.mjs'
 import { withLinks } from './work/links.mjs'
-import { clearOwed, clearedStageOf, modAtLeast } from './clearOwed.mjs'
 import { cannotWakeWhy, newestSpells, noticeOf, nobodyRunsSpell, nothingWaitsFor, owedChatsOf, pathsOf, spellOf, failedAtOf, ranSince, statusOf as wakeStatusOf, wakeNeeds, wakeOf, wakeWords, wakeableOf } from './wake.mjs'
 import { ACCEPT_VIA, chainWaitOf, checkedOf, fixesOf, fixOutcomeOf, recapPartOf, reviewWaitOf } from './work/resultCheck.mjs'
 import { recapVerdictsOf, recapWaitsOf } from './recaps.mjs'
@@ -75,7 +73,7 @@ import { guardOf, rebuildHoldsOf } from './goalGuard.mjs'
 import { standardOf } from './work/standard.mjs'
 import { rolloutPlan } from './work/modRollout.mjs'
 import { chatsByRole } from './oldMods.mjs'
-import { clearingOf, decide, envelopesOf, holdingOf, lastClearWhyOf, laneWords, onSequence } from './work/handover.mjs'
+import { clearingOf, decide, envelopesOf, holdingOf, laneWords, onSequence, owedOf } from './work/handover.mjs'
 import { givenBackFrom } from './work/holderTimers.mjs'
 import { rethinkTopicsOf } from './work/rethinkTopic.mjs'
 import { rethinkFocusOf } from './work/rethinkFocus.mjs'
@@ -750,10 +748,10 @@ function card(chat, raw, { now, aliveAt = null, config, last, lines, main, prefi
   const mains = [main.mainTitle, main.mainSession].filter(Boolean)
   const canPause = stop === null && entries !== null && !chat.isMain && turn === 'ended'
   // B310: or it filed that line as a work note to the main chat; the newer of the two forms decides.
-  const sent = canPause ? pauseNote(entries, mains) : null
-  const filed = canPause ? storePause(notes.get(chat.name.toLowerCase()), scan ?? entries, mains) : null
+  // B1598: one reader of both forms (limits.mjs `toldPause`), which the hand-over decided from the kept state asks too.
+  const toldNow = canPause ? toldPause({ entries, scan, notes: notes.get(chat.name.toLowerCase()), mains }) : null
   // B995 (X140): a pause written after the board's week-stop word to this chat is the week's pause, to the word's reset.
-  const word = asWeekPause([sent, filed].filter(Boolean).reduce((a, b) => (a === null || b.at > a.at ? b : a), null), weekWordsOf(chat.name))
+  const word = asWeekPause(toldNow, weekWordsOf(chat.name))
   // B312: a pause whose limit a newer reading shows back (`pauseOver`, settled once the limits are known) is over.
   const told = word === null || word.isPaused === false ? null : word
   const note = told !== null && pauseOver({ limit: told.limit ?? 'fiveHour', since: told.at, percent: told.percent ?? null }) ? null : told
@@ -1846,10 +1844,6 @@ export function doneBulletsOf(node, steps) {
 /** Whether an option is the one advised: its text, or its letter ("B" of "B thick"). */
 const isAdvisedOption = (option, advice) => advice !== null && (option === advice || option.toLowerCase().startsWith(`${advice.toLowerCase()} `))
 
-/** B547: a clear owed, with whether the chat's Workers mod (its version, or null) can run a clear the board names. */
-const withMod = (owed, version) => (owed === null ? null : { ...owed, canClear: modAtLeast(version ?? null) })
-/** The lazy clear (Task 4, D6): an owed clear with its last why (the newest hand-over's clearWhy), when there is one. */
-const withLastWhy = (owed, lastWhy) => (owed === null || lastWhy === null ? owed : { ...owed, lastWhy })
 
 /**
  * Focus 3 (spec 2026-10-18, sections 3 to 5, the run): what the partner (the chat `partner` names, the setting
@@ -2564,7 +2558,10 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // B547 (X48, X49, X61-X64): with when its conversation began, which counts as a clear its card may have lost.
     // The lazy clear (D1): with the newest `cleared` stage its Workers mod posted on its envelopes, the card as the fallback.
     // Task 4 (D6): with the clearWhy of its newest hand-over whose clear did not run (`lastWhy`), for the page's quiet mark.
-    clearOwed: lane.isLeftover || lane.isMain || !workOk ? null : withLastWhy(withMod(clearOwed({ lane, items: raw.work.items, prefix, afterStep: list.afterStep ?? null, conversationAt: raw.conversationAt?.[lane.session] ?? null, clearedStage: clearedStageOf(envelopesOf(sent, lane.name, prefix)) }), mods?.[lane.name]), lastClearWhyOf(envelopesOf(sent, lane.name, prefix))),
+    // B1598: in one place with the hand-over decided from the kept state (handover.mjs `owedOf`), which reads it anew from a fresh store,
+    // outbox and the lane's `conversationAt` (when its conversation began, its transcript's start; null where unread).
+    clearOwed: !workOk ? null : owedOf({ lane, items: raw.work.items, sent, prefix, afterStep: list.afterStep ?? null, conversationAt: raw.conversationAt?.[lane.session] ?? null, mod: mods?.[lane.name] ?? null }),
+    conversationAt: lane.isLeftover ? null : raw.conversationAt?.[lane.session] ?? null,
     // B577: its session was stopped and words wait for it (`{ since, words }`): the app drops them until it gets input.
     stopped: stoppedOf(sent, lane),
   }))
@@ -2688,14 +2685,15 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // Redesign Part 2 (2026-10-25): the board hands out all work: the ready list in the focus goal's order, the settings,
   // what went into the outbox (for the starts on their way), the steps the routing holds and whether a limit is full.
   // T8.5 step 6: the give itself is the hand-over's (work/handover.mjs); `handover` other than "sequence" hands out nothing.
-  const routingHeld = workOk ? routingHolds(itemsOf(raw.work), config.routing) : new Set()
+  // B1598: what the ready list takes beside the store (readyNow.mjs), kept in the state (`readyInputs`) so the hand-over decided from the
+  // kept state makes the list anew from a fresh store the same way; the routing's holds are read from the items (`readyArgsOf`).
+  const readyInputs = { focus: goalMap?.focus ?? null, focusGoals: goalsUnder(goalMap, goalMap?.focus ?? null), backup: goalMap?.backup ?? null, backupGoals: goalsUnder(goalMap, goalMap?.backup ?? null), standards: plan?.standards ?? [], followUpMinutes: config.followUpMinutes, beyondFocus: config.handOutBeyondFocus === true }
+  const readyArgs = readyArgsOf(readyInputs, workOk ? itemsOf(raw.work) : [], config.routing)
   // Autopilot (2026-10-31): the partner's answers count as on while it is (the Focus page's switch reads "covered by Autopilot").
   const reconciled = !workOk ? null : reconcile({
     store: config.autopilot === true ? { ...raw.work, partnerAnswers: { on: true } } : raw.work, flow: raw.work.flow, lanes: chats, now, times: { graceMs: GRACE_MS, askMs: ASK_MS, idleMs: IDLE_HOLD_MS }, prefix, hasPartner: advisorChat !== undefined, partner,
-    standardHold: item => standardHold(item, plan?.standards ?? []),
-    focus: goalMap?.focus ?? null, focusGoals: goalsUnder(goalMap, goalMap?.focus ?? null), routingHeld, sent,
-    // The backup focus (2026-11-24): its steps go out after the focus's.
-    backup: goalMap?.backup ?? null, backupGoals: goalsUnder(goalMap, goalMap?.backup ?? null),
+    // The backup focus (2026-11-24): its steps go out after the focus's (readyArgs: the focus, the backup, the standards, the routing).
+    ...readyArgs, sent,
     settings: { maxWorkers: config.maxWorkers, followUpMinutes: config.followUpMinutes, handOutBeyondFocus: config.handOutBeyondFocus === true, offAfterMinutes: config.offAfterMinutes, handover: config.handover ?? 'sequence' },
     limitsFull: ['fiveHour', 'week'].some(limit => limits[limit]?.level === 'full'),
     // B1279 (X205): with the wake record, the hand-out starts a worker through the one wake procedure, and only one it can wake.
@@ -2953,6 +2951,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // Redesign Part 2: the ready list for a worker, in the board's order (fix, focus goal, the rest, each by id), each
     // with its title and whom it is kept for (pinned, or a follow-up), and what holds the refined ones that wait; null
     // without a store.
+    // B1598: what the ready list was made of beside the store (readyNow.mjs), for the hand-over decided from the kept state; null without a store.
+    readyInputs: reconciled === null ? null : readyInputs,
     readyList: reconciled === null ? null : {
       ready: reconciled.ready.ready.map(one => ({ ...one, title: titleOf(one.id) ?? one.id })),
       held: reconciled.ready.held.map(one => ({ ...one, title: titleOf(one.id) ?? one.id })),
