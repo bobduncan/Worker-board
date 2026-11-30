@@ -10,11 +10,12 @@
 // it to the supervisor as its port `owns`. The runner reads the view, runs the rules over it, and acts only through the
 // ports it is given.
 
+import { UNMARKED } from '../rebuildMarks.mjs'
 import { BUSY } from '../write.mjs'
 import { browserMemory, watchBrowsers } from './browsers.mjs'
 import { CHECKS, REPAIR_RULES } from './rules/repair.mjs'
 import { buildView } from './view.mjs'
-import { folderKey } from '../testQueue.mjs'
+import { seenKeysOf } from '../testQueue.mjs'
 
 const MIN = 60_000
 
@@ -64,12 +65,24 @@ export async function readLoopLock(read) {
  * Answers `{ rows, note, keys, fine }`: a row per finding (`{ check, status, text }`, status Fixed, Woke, Sent, For
  * Main, Cleaned or Left), the lines of the one note to the main chat (what it was not told before), their keys, and
  * how many checks found nothing (a check that only lists, Left, counts as one that found nothing).
+ * B1638: its own synchronous work is timed as a part of sync's (`mark`, rebuildMarks.mjs `span`): `own.off` ends the stretch before
+ * each await of a port and `own.on` begins the next after it, so a port's work and the wait for it are never counted as its own.
  */
 /** A wake through its port: `{ message, why }`, the message or null (sent before), and why it failed when it threw. */
 const wakeBy = (ports, one) => Promise.resolve().then(() => ports.wake(one))
   .then(message => ({ message: message ?? null, why: null }), error => ({ message: null, why: error instanceof Error ? error.message : String(error) }))
 
-export async function applySync(findings, ports, noted = new Set()) {
+export async function applySync(findings, ports, noted = new Set(), { mark = UNMARKED } = {}) {
+  const own = mark.span('apply')
+  try {
+    return await carryOut(findings, ports, noted, own)
+  } finally {
+    own.off()
+  }
+}
+
+/** `applySync`'s work; `own` its own synchronous time. */
+async function carryOut(findings, ports, noted, own) {
   const rows = []
   const note = []
   const keys = []
@@ -83,9 +96,9 @@ export async function applySync(findings, ports, noted = new Set()) {
     const fix = one.fix
     if (fix.do === 'unblock' || fix.do === 'unpin') {
       // Redesign Part 2: the board unpins a task pinned to a chat gone from the list (it waited for that chat only).
-      const done = await Promise.resolve()
+      const done = own.on(await own.off(Promise.resolve()
         .then(() => (fix.do === 'unblock' ? ports.unblock(fix.id, fix.on, one.text) : ports.unpin(fix.id)))
-        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))
+        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))))
       if (done?.ok === true) row(one, 'Fixed', `${one.text}: ${fix.do === 'unblock' ? 'unblocked' : 'unpinned'}`)
       else {
         const text = `${one.text}: not fixed (${done?.why ?? 'no answer'})`
@@ -95,15 +108,15 @@ export async function applySync(findings, ports, noted = new Set()) {
       }
     } else if (fix.do === 'recheck') {
       // B598: the board's check of a step run again (its base branch equals the remote's now); tried again next run.
-      const done = await Promise.resolve().then(() => ports.recheck(fix.id, fix.why, fix.again === true ? { again: true } : {}))
-        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))
+      const done = own.on(await own.off(Promise.resolve().then(() => ports.recheck(fix.id, fix.why, fix.again === true ? { again: true } : {}))
+        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))))
       if (done?.ok === true) row(one, 'Fixed', `${one.text}: checked again`)
       else row(one, 'For Main', `${one.text}: not checked again (${done?.why ?? 'no answer'})`)
     } else if (fix.do === 'give-back') {
       // Signals change 3: the step of a holder gone from the list goes back on the list, its checkpoint kept (owner-gone);
       // a file that changed while it was written is tried again next run.
-      const done = await Promise.resolve().then(() => ports.apply({ action: 'advance', id: fix.id, to: 'refined', giveBack: { chat: fix.chat, why: fix.why, gone: true } }))
-        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))
+      const done = own.on(await own.off(Promise.resolve().then(() => ports.apply({ action: 'advance', id: fix.id, to: 'refined', giveBack: { chat: fix.chat, why: fix.why, gone: true } }))
+        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))))
       if (done?.ok === true) row(one, 'Fixed', `${one.text}: given back, its checkpoint kept`)
       else {
         const text = `${one.text}: not given back (${done?.why ?? 'no answer'})`
@@ -115,8 +128,8 @@ export async function applySync(findings, ports, noted = new Set()) {
       // review or is not due (as the board: the work API lets it drop its own task), or ends the one whose check was filed but whose
       // close failed (`qa-end`); a file that changed while it was written is tried again next run.
       const body = fix.do === 'qa' ? { action: 'qa-task', id: fix.id } : fix.do === 'qa-end' ? { action: 'qa-end', id: fix.id } : { action: 'drop', id: fix.id, why: fix.why }
-      const done = await Promise.resolve().then(() => ports.apply(body))
-        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))
+      const done = own.on(await own.off(Promise.resolve().then(() => ports.apply(body))
+        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))))
       if (done?.ok === true) row(one, 'Fixed', fix.do === 'qa' ? `${fix.id}: its QA task ${done.result?.id ?? ''} made` : fix.do === 'qa-end' ? `${fix.id}: its QA task ended (its check was filed)` : `${fix.id}: its QA task dropped (${fix.why})`)
       else {
         const text = `${one.text}: not fixed (${done?.why ?? 'no answer'})`
@@ -125,7 +138,7 @@ export async function applySync(findings, ports, noted = new Set()) {
       }
     } else if (fix.do === 'wake') {
       // The review: a wake that throws is one finding not carried out, not the end of the run.
-      const sent = await wakeBy(ports, { chat: fix.chat, id: fix.id, text: fix.text, key: one.key })
+      const sent = own.on(await own.off(wakeBy(ports, { chat: fix.chat, id: fix.id, text: fix.text, key: one.key })))
       if (sent.message !== null) row(one, 'Woke', one.text)
       else {
         const text = `${one.text}: ${sent.why === null ? 'woken before, still stuck' : `not woken (${sent.why})`}`
@@ -134,8 +147,8 @@ export async function applySync(findings, ports, noted = new Set()) {
       }
     } else if (fix.do === 'person') {
       // T9.4: what the board asked again in vain goes to the person as one note (the rule looks in the store for it, so it is not filed twice).
-      const done = await Promise.resolve().then(() => ports.person({ of: fix.id, text: fix.text }))
-        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))
+      const done = own.on(await own.off(Promise.resolve().then(() => ports.person({ of: fix.id, text: fix.text }))
+        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))))
       if (done?.ok === true) row(one, 'Sent', `${one.text}: to you as a note`)
       else {
         const text = `${one.text}: the note to you was not filed (${done?.why ?? 'no answer'})`
@@ -149,15 +162,15 @@ export async function applySync(findings, ports, noted = new Set()) {
       tell(one, fix.text)
     } else if (fix.do === 'clean') {
       // Worktree clean-up: removed by the board; one that could not be is listed, and no chat is told.
-      const done = await Promise.resolve().then(() => ports.clean(fix.leftover))
-        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))
+      const done = own.on(await own.off(Promise.resolve().then(() => ports.clean(fix.leftover))
+        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))))
       // B751: a folder with files and no git is moved aside, and the row says where.
       if (done?.ok === true) row(one, 'Cleaned', typeof done.movedTo === 'string' ? `${one.text}: moved to ${String(done.movedTo).replace(/\\/g, '/')}` : one.text)
       else row(one, 'Left', `${one.text}: not removed (${done?.why ?? 'no answer'})`)
     } else if (fix.do === 'close') {
       // Leaked headless browsers (2026-11-13): closed by the board, its temp profile removed; one that could not be is listed, no chat told.
-      const done = await Promise.resolve().then(() => ports.closeBrowser(fix.browser))
-        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))
+      const done = own.on(await own.off(Promise.resolve().then(() => ports.closeBrowser(fix.browser))
+        .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))))
       // Chat 1's guard 4: one close per browser, tried once whatever its outcome (a failed kill is not tried every run); the runner
       // remembers it (`closedBrowser`), the rule lists it from then on. A close skipped before anything was tried (a landing runs, the
       // browser is in use) counts as none.
@@ -167,7 +180,7 @@ export async function applySync(findings, ports, noted = new Set()) {
     } else if (fix.do === 'list') {
       row(one, 'Left', one.text)
     } else if (fix.do === 'hand') {
-      const sent = await wakeBy(ports, { chat: fix.chat, id: fix.id, text: fix.text, key: `${one.key} hand` })
+      const sent = own.on(await own.off(wakeBy(ports, { chat: fix.chat, id: fix.id, text: fix.text, key: `${one.key} hand` })))
       const text = `${one.text}: ${sent.why === null ? `its work went to ${fix.chat}` : `${fix.chat} could not be told (${sent.why})`}`
       row(one, 'For Main', text)
       tell(one, `${text}; start it`)
@@ -199,30 +212,50 @@ const REPAIRED = ['Fixed', 'Woke', 'Sent', 'Cleaned']
  * its state says `skipped` (the reason), so its silence is never read as "not seen" by an incident's gone clock.
  */
 export function runRules(rules, view, ctx) {
-  const findings = []
-  const failed = []
-  const states = []
-  for (const rule of rules) {
-    const skipped = typeof rule.skips === 'function' ? rule.skips(view) ?? null : null
-    if (skipped !== null) {
-      states.push({ rule, found: [], failed: null, skipped })
-      continue
-    }
-    try {
-      const found = rule.check(view, ctx)
-      findings.push(...found)
-      states.push({ rule, found, failed: null, skipped: null })
-    } catch (error) {
-      const why = error instanceof Error ? error.message : String(error)
-      const one = {
-        rule: rule.id, key: `rule-failed ${rule.id}`, subject: rule.id, text: `rule ${rule.id} failed: ${why}`,
-        evidence: String(error?.stack ?? why).split('\n').slice(0, 2).map(line => line.trim()).join(' '), failed: true,
-      }
-      failed.push(one)
-      states.push({ rule, found: [], failed: one, skipped: null })
-    }
+  const run = { findings: [], failed: [], states: [] }
+  for (const rule of rules) runRule(rule, view, ctx, run)
+  return run
+}
+
+/** One rule of `runRules` over the view: its state, findings and failure added to `run`. */
+function runRule(rule, view, ctx, run) {
+  const skipped = typeof rule.skips === 'function' ? rule.skips(view) ?? null : null
+  if (skipped !== null) {
+    run.states.push({ rule, found: [], failed: null, skipped })
+    return
   }
-  return { findings, failed, states }
+  try {
+    const found = rule.check(view, ctx)
+    run.findings.push(...found)
+    run.states.push({ rule, found, failed: null, skipped: null })
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error)
+    const one = {
+      rule: rule.id, key: `rule-failed ${rule.id}`, subject: rule.id, text: `rule ${rule.id} failed: ${why}`,
+      evidence: String(error?.stack ?? why).split('\n').slice(0, 2).map(line => line.trim()).join(' '), failed: true,
+    }
+    run.failed.push(one)
+    run.states.push({ rule, found: [], failed: one, skipped: null })
+  }
+}
+
+/** B1603: the loop's turn between two rules: whatever waits (a call, a timer) runs before the next rule. */
+export const nextTurn = () => new Promise(done => setImmediate(done))
+
+/**
+ * B1603 (X93): `runRules` as the sync run makes it, one rule per turn of the loop: `pause()` before each rule (`nextTurn`), so the
+ * longest hold of the loop is one rule, never the whole list (the rules took ~240 ms in one block on the live store, stretched to
+ * seconds on a full PC), and each rule timed by `mark.sync('<kind> rule <id>', fn)` as a block of sync's (src/rebuildMarks.mjs `job`).
+ * The same rules over the same frozen view in the same order: the same `{ findings, failed, states }` as `runRules`.
+ */
+export async function runRulesApart(rules, view, ctx, { pause = nextTurn, mark = null } = {}) {
+  const run = { findings: [], failed: [], states: [] }
+  for (const rule of rules) {
+    await pause()
+    if (mark === null) runRule(rule, view, ctx, run)
+    else mark.sync(`${rule.kind ?? 'a'} rule ${rule.id}`, () => runRule(rule, view, ctx, run))
+  }
+  return run
 }
 
 /** The supervisor's own memory as its file keeps it: `{ seen, repairs, trips, runs, browsers }`, anything else left out. */
@@ -274,6 +307,10 @@ export function withRun(spans, now, status) {
  * its `cleanLeftover` (both left out: no such check); leaked browsers: `processes()` the PC's processes with their threads (cpu.mjs) and `closeBrowser(one)` browsers.mjs `closeLeaked` (both left out: no such check). `run({ asked, subject })` answers `{ at, asked, subject, rows, fine,
  * newAt, findings }` (`subject` the chat "Check now" in its menu named, or null; `newAt` when a repair finding last came
  * that the run before did not have, or null);
+ * B1603: `marks` (src/rebuildMarks.mjs `job('sync')`) times the run's synchronous parts as blocks of sync's, and `pause()` is the turn
+ * of the loop before each rule (`nextTurn`); both optional. B1638: the timed parts are here the view, each rule, the findings'
+ * carrying out, the compare of what was seen, and the memory's read, texts and copy; in syncPorts.mjs the store's read and the JSON
+ * of the two files. `run({ begun })`: `begun()` is called when the run begins (not while it waits for one before it).
  * `shown(now)` is what the page shows: the newest run that was asked or found something (more than what it only lists,
  * Left), for an hour, else null. `rules` are the repair rules it runs over the view and carries out, in their order.
  *
@@ -298,6 +335,9 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
   // Leaked headless browsers: the CPU samples per browser and the ones closed, between runs (browsers.mjs `watchBrowsers`).
   const browsers = browserMemory()
   let status = { at: null, rules: [...rules, ...watch].map(rule => ({ id: rule.id, kind: rule.kind, says: rule.says, state: null, why: null, trips: 0 })) }
+  // B1603: the run's synchronous parts timed as blocks of sync's (src/rebuildMarks.mjs `job('sync')`), and its turn between rules.
+  const mark = ports.marks ?? UNMARKED
+  const pause = ports.pause ?? nextTurn
   async function once(asked, subject) {
     const now = ports.now()
     const state = await ports.state()
@@ -309,25 +349,37 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
       seen = new Map(Object.entries(kept.seen).filter(([, at]) => Number.isFinite(at)))
     }
     // The supervisor's own memory, read at every run as sync.json is.
-    if (typeof ports.memory?.load === 'function') memory = memoryOf(await ports.memory.load())
+    if (typeof ports.memory?.load === 'function') {
+      const read = await ports.memory.load({ mark })
+      memory = mark.sync('memoryRead', () => memoryOf(read))
+    }
     // Chat 1's verifier of F8 (7): the closes tried before this process (the memory's) stand in the runner's map, so none is tried again.
     for (const [key, tried] of memory.browsers) if (!browsers.closed.has(key)) browsers.closed.set(key, tried)
-    const memoryBefore = memoryText(memory)
+    const memoryBefore = mark.sync('memoryBefore', () => memoryText(memory))
     const observed = []
-    const items = await ports.items()
+    const items = await ports.items({ mark })
     const assets = typeof ports.assets === 'function' ? await ports.assets() : null
     // B1302 (X211): the PC's test queue now, and the last time each folder was seen in it (kept in the memory, so a restart keeps it).
     const queue = await lookTestQueue(ports)
     memory.queueSeen = queueSeenAfter(memory.queueSeen, queue, now)
-    const view = buildView({
-      state, items, assets, testQueue: { runs: queue, seen: memory.queueSeen }, outbox: ports.outbox(), keep: ports.keep, refused: ports.refused(), leftovers: await lookLeftovers(ports, items, now), browsers: await lookBrowsers(ports, browsers, now), bases: await lookBases(ports), branches: await lookBranches(ports), live: lookLive(ports),
-      repairs: memory.repairs, mods: typeof ports.mods === 'function' ? await ports.mods() : null, settings: ports.settings ?? {}, now,
-    })
-    const repairs = runRules(rules, view, { seen, observed })
+    // The git and PowerShell looks first (seconds, in the children's thread), then what the rules judge against: chat 1's review, the
+    // outbox read just before the rules, so a word the reconciler sent during the looks is seen as sent and never sent twice.
+    const looks = { leftovers: await lookLeftovers(ports, items, now), browsers: await lookBrowsers(ports, browsers, now), bases: await lookBases(ports), branches: await lookBranches(ports) }
+    const mods = typeof ports.mods === 'function' ? await ports.mods() : null
+    const live = lookLive(ports)
+    const refused = ports.refused()
+    // Review lens 2: a copy of each word, as the outbox stands now: with a turn of the loop between rules, the outbox's own records
+    // (changed in place by say, take and update) would let two rules of one run judge the same word in two states.
+    const outbox = ports.outbox().map(one => (one !== null && typeof one === 'object' ? { ...one } : one))
+    const view = mark.sync('view', () => buildView({
+      state, items, assets, testQueue: { runs: queue, seen: memory.queueSeen }, outbox, keep: ports.keep, refused, ...looks, live,
+      repairs: memory.repairs, mods, settings: ports.settings ?? {}, now,
+    }))
+    const repairs = await runRulesApart(rules, view, { seen, observed }, { pause, mark })
     const findings = repairs.findings
-    const seenBefore = JSON.stringify([...seen])
+    const seenWas = seen
     seen = new Map(observed.map(key => [key, seen.get(key) ?? now]))
-    let changed = JSON.stringify([...seen]) !== seenBefore
+    let changed = mark.sync('seen', () => JSON.stringify([...seen]) !== JSON.stringify([...seenWas]))
     const done = await applySync(findings, {
       unblock: (id, on, why) => ports.apply({ action: 'unblock', id, on, why }),
       unpin: id => ports.apply({ action: 'pin', id, for: '' }),
@@ -340,7 +392,7 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
       clean: ports.clean,
       closeBrowser: ports.closeBrowser,
       closedBrowser: (one, ok) => browsers.closed.set(one.key, { at: now, ok }),
-    }, noted)
+    }, noted, { mark })
     // The keys the main chat was told of in this run's note (for the repairs of the day, below).
     const told = new Set()
     if (done.note.length > 0) {
@@ -371,7 +423,7 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     let watched = { findings: [], failed: [], states: [] }
     if (watch.length > 0) {
       const looked = []
-      watched = runRules(watch, Object.freeze({ ...view, repairs: Object.freeze([...memory.repairs]) }), { seen: memory.seen, observed: looked })
+      watched = await runRulesApart(watch, Object.freeze({ ...view, repairs: Object.freeze([...memory.repairs]) }), { seen: memory.seen, observed: looked }, { pause, mark })
       memory.seen = new Map(looked.map(key => [key, memory.seen.get(key) ?? now]))
     }
     // Each rule as it stood in this run, and how often it tripped in the last day.
@@ -395,7 +447,11 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     }
     // Chat 1's verifier of F8 (7): the closes tried, as the look pruned them to the browsers still listed.
     memory.browsers = new Map(browsers.closed)
-    if (typeof ports.memory?.save === 'function' && memoryText(memory) !== memoryBefore) await ports.memory.save(JSON.parse(memoryText(memory)))
+    const memoryNow = mark.sync('memory', () => memoryText(memory))
+    if (typeof ports.memory?.save === 'function' && memoryNow !== memoryBefore) {
+      const copy = mark.sync('memoryCopy', () => JSON.parse(memoryNow))
+      await ports.memory.save(copy)
+    }
     // Signals change 6: the rules' runs and the board's off time go with the answer, for the incidents' gone clock (index.mjs).
     const answer = {
       at: now, asked, subject, rows: done.rows, fine: done.fine, newAt, findings: [...repairs.failed, ...watched.failed, ...watched.findings],
@@ -407,8 +463,11 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     return answer
   }
   return {
-    run: ({ asked = false, subject = null } = {}) => {
-      const run = turn.then(() => once(asked, subject))
+    run: ({ asked = false, subject = null, begun = null } = {}) => {
+      const run = turn.then(() => {
+        begun?.()
+        return once(asked, subject)
+      })
       turn = run.catch(error => ports.failed?.(error))
       return run
     },
@@ -626,9 +685,10 @@ export async function lookTestQueue(ports) {
   }
 }
 
-/** B1302: the memory of when each folder was last seen in the test queue, this pass's runs added (their folder key → `now`), the old ones past TEST_QUEUE_KEPT_MS gone. PURE. */
+/** B1302: the memory of when each folder (B1593: and each label) was last seen in the test queue, this pass's runs added (their keys → `now`), the old ones past TEST_QUEUE_KEPT_MS gone. PURE. */
 export function queueSeenAfter(before, runs, now) {
   const next = new Map([...(before ?? new Map())].filter(([, at]) => now - at < TEST_QUEUE_KEPT_MS))
-  for (const run of runs) next.set(folderKey(run.cwd), now)
+  // B1593 (X268): per label too, so a run started from the project folder is still remembered as its step's.
+  for (const run of runs) for (const key of seenKeysOf(run)) next.set(key, now)
   return next
 }

@@ -6,9 +6,10 @@ import { valueOf } from './item.mjs'
 import { isHeld } from './askHold.mjs'
 import { isKeptLook } from './keptLook.mjs'
 import { REST_GUARD, workingOnOther } from './parked.mjs'
-import { fixesThrough, gitCheckPassed, needsResultCheck, resultCheckOf } from './resultCheck.mjs'
+import { fixesThrough, gitCheckPassed, owesResultCheck, resultCheckOf } from './resultCheck.mjs'
 import { refineAsksOf } from './stepAsks.mjs'
 import { rethinkWords } from './rethink.mjs'
+import { putDownOf } from './holderTimers.mjs'
 
 const idsIn = value => (value ?? '').match(/\b[A-Z]\d+\b/g) ?? []
 const asksOf = (item, ctx) => [...(ctx.store?.items?.values() ?? [])]
@@ -26,7 +27,9 @@ export const waitIds = item => (valueOf(item, 'Waits for') ?? '').match(/\b[BQ]\
 export const waitWords = item => (waitIds(item).length === 0 ? valueOf(item, 'Waits for') : rethinkWords(item))
 /**
  * The ids the step's `Blocked by` and (B306) `Waits for` name that still hold it (one the store does not hold counts
- * as open).
+ * as open). B1571: on purpose not `openBlockersOf` (item.mjs): this is the hand-out gate, which also reads asks (Q<n>,
+ * answered or withdrawn) and errs on holding: a step blocked by an id it cannot find is not handed out until someone
+ * clears it. The watch rules and the summary read an unknown id as gone, since nothing they say depends on it.
  */
 export const blockersOpen = (item, ctx) => [...new Set([...idsIn(valueOf(item, 'Blocked by')), ...waitIds(item)])].filter(id => {
   const other = ctx.store?.items?.get(id)
@@ -94,11 +97,12 @@ export const GUARDS = {
   // B567: and its worker is not on another step now: it stays parked until that one is reported.
   // Rule 15: a blocking ask held for the person's words keeps the step where it is: its chat re-checks the ask, and the step goes on or waits with it.
   'its asks are answered': (item, ctx) => !asksOf(item, ctx).some(isHolding) && !asksOf(item, ctx).some(isHeldBlocking) && workingOnOther(ctx.store?.items ?? new Map(), item, ctx.prefix ?? '') === null,
+  // B1629: whether a step owes the result check was fixed at its report (`owesResultCheck`), never read from its text now.
   // B356: "the check" is the board's own, and for a step with agreed points or a Standard line also the result check
   // by a helper that did not build it (resultCheck.mjs), on a board with a partner to make it. T9.1.1: a Quality Assurance task
   // (its head `Checks`) has no board check and no result check of its own: its worker's `work checked` ends it.
   'the check passed and no ask of kind look is open': (item, ctx) => (valueOf(item, 'Checks') !== null || (gitCheckPassed(item)
-    && (!needsResultCheck(item) || ctx.hasPartner === false || resultCheckOf(item) === 'passed' || fixesThrough(item, ctx.store?.items))))
+    && (!owesResultCheck(item, ctx.store?.items) || ctx.hasPartner === false || resultCheckOf(item) === 'passed' || fixesThrough(item, ctx.store?.items))))
     && !asksOf(item, ctx).some(ask => isOpen(ask) && valueOf(ask, 'Asks') === 'look'),
 }
 
@@ -155,14 +159,29 @@ export const UNDER_WAY = ['taken', 'in progress', 'waiting on you']
 export function overlapIn(items, item, states = UNDER_WAY) {
   const mine = touchesOf(item)
   if (mine.length === 0) return null
+  // F74 (chat 1's re-check 2): between two READY put-down steps only the older put-down (its stamp, then the lower id) holds the other, never both
+  // ways, or neither would be handed out and nothing would say so.
+  const ownPutDown = valueOf(item, 'State') === 'refined' ? putDownOf(item) : null
+  const ownReady = ownPutDown !== null && blockersOpen(item, { store: { items } }).length === 0
   for (const other of items.values()) {
-    if (other === item || valueOf(other, 'Id') === valueOf(item, 'Id') || !states.includes(valueOf(other, 'State'))) continue
+    // F74: a step the board put down (refined, its builder named) holds its files again once its blocker is done (it is ready, nearly finished):
+    // new work on them waits for it, not the other way round. While it is still blocked it holds nothing (chat 1's re-check: two put-down
+    // steps never hold each other).
+    const isPutDown = valueOf(other, 'State') === 'refined' && putDownOf(other) !== null && blockersOpen(other, { store: { items } }).length === 0
+    if (other === item || valueOf(other, 'Id') === valueOf(item, 'Id') || (!states.includes(valueOf(other, 'State')) && !isPutDown)) continue
+    if (isPutDown && ownReady && isNewerPutDown(putDownOf(other), other, ownPutDown, item)) continue
     for (const theirs of touchesOf(other)) {
       const own = mine.find(one => covers(one, theirs))
-      if (own !== undefined) return { id: valueOf(other, 'Id'), state: valueOf(other, 'State'), mine: named(own), theirs: named(theirs) }
+      if (own !== undefined) return { id: valueOf(other, 'Id'), state: isPutDown ? 'put down' : valueOf(other, 'State'), mine: named(own), theirs: named(theirs) }
     }
   }
   return null
+}
+
+/** Whether the put-down `theirs` (of `other`) is the newer of two: a later stamp, or the same stamp and the higher id; a stamp not known counts oldest. */
+const isNewerPutDown = (theirs, other, own, item) => {
+  const at = value => (Number.isFinite(value?.at) ? value.at : -Infinity)
+  return at(theirs) > at(own) || (at(theirs) === at(own) && String(valueOf(other, 'Id')).localeCompare(String(valueOf(item, 'Id')), 'en', { numeric: true }) > 0)
 }
 
 /**

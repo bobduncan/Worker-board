@@ -177,8 +177,10 @@ const BLOCK_HELD = [{ id: 'B1018', why: BLOCKED }]
 const OVER_LONG = { fiveHour: { used: 0, at: ago(150), resetsAt: null, resetAt: ago(150), level: 'ok', stopAt: 95 } }
 const FULL = { fiveHour: { used: 100, at: ago(100), resetsAt: ago(-50), resetAt: null, level: 'full', stopAt: 95 } }
 const LIMIT_OVER = { fiveHour: { used: 0, at: ago(30), resetsAt: null, resetAt: ago(30), level: 'ok', stopAt: 95 } }
-const watchWith = (store, held, limits, seen) => WATCH_RULES.find(one => one.id === 'review-held').check(
-  buildView({ state: { chats: [LEAD, PAINTER], today: [], limits, pause: null, chatPrefix: '', readyList: { ready: [], held } }, items: store, outbox: [], settings: {}, seen: null, now: NOW }),
+/** B1615: B1020 ready and not held stands in the ready list, as handOut.mjs `readyList` puts every refined step on one of its lists. */
+const B1020_READY = [{ id: 'B1020', rank: 0 }]
+const watchWith = (store, held, limits, seen, ready = []) => WATCH_RULES.find(one => one.id === 'review-held').check(
+  buildView({ state: { chats: [LEAD, PAINTER], today: [], limits, pause: null, chatPrefix: '', readyList: { ready, held } }, items: store, outbox: [], settings: {}, seen: null, now: NOW }),
   { seen, observed: [] })
 
 test('review-held (B1021, X148): a blocker whose own chain moves is a wait; a full limit is no time', () => {
@@ -186,7 +188,7 @@ test('review-held (B1021, X148): a blocker whose own chain moves is a wait; a fu
   // X148's shape with the limit full: no case, however long the board has seen the block.
   assert.deepEqual(watchWith(chainStore('refined'), BLOCK_HELD, FULL, seen), [])
   // The same after the reset, B1020 ready and not held: a moving chain, no case.
-  assert.deepEqual(watchWith(chainStore('refined'), BLOCK_HELD, OVER_LONG, seen), [])
+  assert.deepEqual(watchWith(chainStore('refined'), BLOCK_HELD, OVER_LONG, seen, B1020_READY), [])
   // B1020 itself held by the ready list for over the review minutes: the chain stands still, B923 fires (the limit's time left out).
   const stillHeld = [...BLOCK_HELD, { id: 'B1020', why: CHOICE_WHY }]
   assert.deepEqual(watchWith(chainStore('refined'), stillHeld, LIMIT_OVER, seen), []) // only 30 min since the reset
@@ -218,12 +220,93 @@ test('review-held (B1021): a hold counts from the end of a full limit; the rule 
 })
 
 test('the health summary reads X148 as waiting, not odd, while the limit is full or the chain moves; odd once it stands still', () => {
-  const board = (store, held, limits) => buildView({ state: { chats: [LEAD, PAINTER], today: [], limits, pause: null, chatPrefix: '', readyList: { ready: [], held } }, items: store, outbox: [], settings: {}, seen: new Map([[BLOCKED_KEY, ago(240)]]), now: NOW })
+  const board = (store, held, limits, ready = []) => buildView({ state: { chats: [LEAD, PAINTER], today: [], limits, pause: null, chatPrefix: '', readyList: { ready, held } }, items: store, outbox: [], settings: {}, seen: new Map([[BLOCKED_KEY, ago(240)]]), now: NOW })
   const OVER_LONG = { fiveHour: { used: 0, at: ago(150), resetsAt: null, resetAt: ago(150), level: 'ok', stopAt: 95 } }
   const STILL = [...BLOCK_HELD, { id: 'B1020', why: CHOICE_WHY }]
   const full = healthSummary(board(chainStore('refined'), STILL, FULL), NOW)
   assert.match(full, /in review: \d+ steps? in \d+ chains? of fixes/)
   assert.doesNotMatch(full, /- ! in review/)
-  assert.doesNotMatch(healthSummary(board(chainStore('refined'), BLOCK_HELD, OVER_LONG), NOW), /- ! in review/)
+  assert.doesNotMatch(healthSummary(board(chainStore('refined'), BLOCK_HELD, OVER_LONG, B1020_READY), NOW), /- ! in review/)
   assert.match(healthSummary(board(chainStore('refined'), [...BLOCK_HELD, { id: 'B1020', why: CHOICE_WHY }], OVER_LONG), NOW), /- ! in review/)
+})
+
+// B1615 (X274, 2026-11-29 22:16-22:28, 5 times): B1583 in review behind its fix B1614, held "blocked by B1607 (refined)" on purpose
+// (one repaint of a level at a time); B1607 is ready and waits only for a free worker while every worker holds a step. A refined
+// blocker the ready list lists moves; one it holds moves only if its own why moves; one not ready stands still.
+const X274_WHY = 'blocked by B1607 (refined)'
+const X274_KEY = new Map([[`review-held B1614 ${X274_WHY}`, ago(120)]])
+const x274Store = (head = {}) => items(
+  reviewed('B1583', 300, 'B1614'),
+  fixStep('B1614', 'B1583', 'refined', 200, { Refined: 'ready', 'Blocked by': 'B1607' }),
+  item({ Id: 'B1607', Kind: 'step', Title: 'Repaint the mesas', State: 'refined', Since: stamp(ago(180)), Refined: 'ready', ...head }),
+)
+const watchReady = (store, ready, held, seen) => WATCH_RULES.find(one => one.id === 'review-held').check(
+  buildView({ state: { chats: [LEAD, PAINTER], today: [], limits: {}, pause: null, chatPrefix: '', readyList: { ready, held } }, items: store, outbox: [], settings: {}, seen: null, now: NOW }),
+  { seen, observed: [] })
+const X274_HELD = [{ id: 'B1614', why: X274_WHY }]
+const B1607_READY = [{ id: 'B1607', rank: 2, keptFor: null, keptUntil: null, pinned: null, prefers: null }]
+
+test('review-held (B1615, X274): a fix blocked on purpose by a step the ready list lists is a wait, no case', () => {
+  assert.deepEqual(watchReady(x274Store(), B1607_READY, X274_HELD, X274_KEY), [])
+  // The health summary reads reviewLateOf too: waiting, not odd.
+  const board = buildView({ state: { chats: [LEAD, PAINTER], today: [], limits: {}, pause: null, chatPrefix: '', readyList: { ready: B1607_READY, held: X274_HELD } }, items: x274Store(), outbox: [], settings: {}, seen: X274_KEY, now: NOW })
+  assert.doesNotMatch(healthSummary(board, NOW), /- ! in review/)
+})
+
+test('review-held (B1615): a refined blocker the ready list holds moves only if its own why moves (the person\'s open ask does)', () => {
+  // Held for the person's answer to an ask: the person's own hold (B660; the Advisor's note N2706 on B1615), already on their list: no case.
+  assert.deepEqual(watchReady(x274Store(), [], [...X274_HELD, { id: 'B1607', why: 'waits for the answer to Q900' }], X274_KEY), [])
+  // Held for a standard: the blocker stands still, B1583 is a case.
+  const standard = 'B1607 is a painting step, and the painting standard (B1 Paint) is not confirmed yet: it goes into a queue once it is confirmed on the Vision tab, step Standards.'
+  assert.equal(watchReady(x274Store(), [], [...X274_HELD, { id: 'B1607', why: standard }], X274_KEY).length, 1)
+  // Held by its own block on a step in progress: that moves, so the whole wait moves.
+  const moving = items(...x274Store({ 'Blocked by': 'B1600' }).values(), item({ Id: 'B1600', Kind: 'step', Title: 'Paint the first mesa', State: 'in progress', Owner: 'Painter', Since: stamp(ago(30)) }))
+  assert.deepEqual(watchReady(moving, [], [...X274_HELD, { id: 'B1607', why: 'blocked by B1600 (in progress)' }], X274_KEY), [])
+  // A refined blocker whose refine is open stands still, listed or not by a stale list.
+  const open = x274Store({ Refined: 'open' })
+  assert.equal(watchReady(open, [], [...X274_HELD, { id: 'B1607', why: 'its refine is not ready' }], X274_KEY).length, 1)
+  // Neither listed nor held (no ready list for it): stands still.
+  assert.equal(watchReady(x274Store(), [], X274_HELD, X274_KEY).length, 1)
+})
+
+// Chat 1's last check of the combo (2026-11-30): `visited` is each blocker's own copy, so a step two blockers lead to (B9, behind B11 and
+// B13, or beside B11) moves for both; a loop of blocks (B11 ↔ B13, B12 ↔ B11) still ends, with a finding.
+const lastStore = (...more) => items(
+  reviewed('B10', 300, 'B12'),
+  fixStep('B12', 'B10', 'refined', 200, { Refined: 'ready', 'Blocked by': 'B9 B11' }),
+  item({ Id: 'B9', Kind: 'step', Title: 'The posts', State: 'in progress', Owner: 'Painter', Since: stamp(ago(60)) }),
+  item({ Id: 'B11', Kind: 'step', Title: 'The lamps, put down', State: 'refined', Since: stamp(ago(180)), Refined: 'ready', 'Put down': `Painter · ${stamp(ago(90))}`, 'Blocked by': 'B9' }),
+  ...more,
+)
+const LAST_KEY = new Map([['review-held B12 blocked by B9 (in progress), B11 (refined)', ago(180)]])
+const lastHeld = [{ id: 'B12', why: 'blocked by B9 (in progress), B11 (refined)' }, { id: 'B11', why: 'blocked by B9 (in progress)' }]
+
+test('review-held (last check): a fix blocked by B9 and by B11, B11 put down behind B9: a wait, no case; both blockers behind B9 too', () => {
+  assert.deepEqual(watchReady(lastStore(), [], lastHeld, LAST_KEY), [])
+  const two = lastStore(item({ Id: 'B13', Kind: 'step', Title: 'More lamps', State: 'refined', Since: stamp(ago(170)), Refined: 'ready', 'Blocked by': 'B9' }))
+  two.get('B12').head.set('Blocked by', 'B11 B13')
+  const held = [{ id: 'B12', why: 'blocked by B11 (refined), B13 (refined)' }, { id: 'B11', why: 'blocked by B9 (in progress)' }, { id: 'B13', why: 'blocked by B9 (in progress)' }]
+  assert.deepEqual(watchReady(two, [], held, new Map([['review-held B12 blocked by B11 (refined), B13 (refined)', ago(180)]])), [])
+  // Loops still end, with the finding: B11 ↔ B13, and B12 ↔ B11.
+  const loop = lastStore(item({ Id: 'B13', Kind: 'step', Title: 'More lamps', State: 'refined', Since: stamp(ago(170)), Refined: 'ready', 'Blocked by': 'B11' }))
+  loop.get('B11').head.set('Blocked by', 'B13'); loop.get('B12').head.set('Blocked by', 'B11 B13')
+  const loopHeld = [{ id: 'B12', why: 'blocked by B11 (refined), B13 (refined)' }, { id: 'B11', why: 'blocked by B13 (refined)' }, { id: 'B13', why: 'blocked by B11 (refined)' }]
+  assert.equal(watchReady(loop, [], loopHeld, new Map([['review-held B12 blocked by B11 (refined), B13 (refined)', ago(180)]])).length, 1)
+  const back = lastStore(); back.get('B11').head.set('Blocked by', 'B12'); back.get('B12').head.set('Blocked by', 'B11')
+  assert.equal(watchReady(back, [], [{ id: 'B12', why: 'blocked by B11 (refined)' }, { id: 'B11', why: 'blocked by B12 (refined)' }], new Map([['review-held B12 blocked by B11 (refined)', ago(180)]])).length, 1)
+})
+
+test('review-held (re-check 2a, through the rule): a put-down fix blocked by a step in review for its check is a wait while the check is not late', () => {
+  const store = items(
+    reviewed('B10', 300, 'B12'),
+    fixStep('B12', 'B10', 'refined', 200, { Refined: 'ready', 'Put down': `Painter · ${stamp(ago(90))}`, 'Blocked by': 'B9' }),
+    reviewed('B9', 20, null),
+  )
+  const held = [{ id: 'B12', why: 'blocked by B9 (review)' }]
+  const key = new Map([['review-held B12 blocked by B9 (review)', ago(180)]])
+  assert.deepEqual(watchReady(store, [], held, key), [], 'the check of B9 is 20 min old: not late, a planned wait')
+  const late = items(...store.values()); late.set('B9', reviewed('B9', 300, null))
+  assert.equal(watchReady(late, [], held, key).length, 1, 'the check is late: review-stuck\'s case, and the fix stands still')
+  const nobody = items(...store.values()); nobody.get('B12').head.delete('Put down')
+  assert.equal(watchReady(nobody, [], held, key).length, 1, 'a fix nobody put down: as before')
 })

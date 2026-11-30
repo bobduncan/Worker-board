@@ -9,7 +9,8 @@
 
 /**
  * The actions whose answer reads nothing of the state that a write changes: the frequent ones. `step` (a checkpoint), `report`,
- * `block`/`unblock` (the store), `turn-ended` without a For you block (its hand-over decision reads the state anew itself; with a
+ * `block`/`unblock` (the store), `turn-ended` without a For you block (its hand-over decision reads the store and the outbox anew itself, from the kept state
+ * since B1598: work/keptDecide.mjs; with a
  * block it files asks, which read the goal map, the recaps and the card's step: `readsStoreFacts`), `pull` (its line is written after
  * the answer), `health` (B736's own path), `asset`, `incident`, `incident-fix`, `save-log`, `whoami`, `list` (a read whose wait
  * words lag as the page's do), and `note` unless it is of a goal. Not `take` nor `next` (the verifier of 2026-11-11): their answer

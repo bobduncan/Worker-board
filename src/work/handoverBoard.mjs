@@ -237,9 +237,13 @@ export async function closeClearOnly(outbox, now) {
  * One worker's decision carried out: `{ decision, envelope }` (the message written, or null). `apply(body)` is the work
  * API as the server. A give the API refuses moves to the next candidate in the same call (at most three).
  */
-export async function handOver({ lane, state, dir, outbox, apply, config, installed = null, now, newId, event, fs, isPushed = null, log, wakes = null, landingNow = null, landingsOf = null }) {
+export async function handOver({ lane, state, dir, outbox, apply, config, installed = null, now, newId, event, fs, isPushed = null, log, wakes = null, landingNow = null, landingsOf = null, freshen = null }) {
   const read = await readStore(dir, fs)
   const sent = outbox.outbox()
+  // B1598 (X93): a decision from the KEPT state (server.mjs `decideFor`): `freshen({ state, lane, items, sent })` makes what a write since
+  // its read changes anew from this very read of the store and the outbox (keptDecide.mjs `keptFacts`: the ready list, the owed clear,
+  // the reports). Without it the state is the fresh whole read the caller made.
+  if (typeof freshen === 'function') ({ state, lane } = freshen({ state, lane, items: read.items, sent }))
   const localOnly = await localOnlyOf(state.readyList?.ready, read.items, isPushed)
   // P1: `landingNow()` the branch a landing runs for now (the server reads the landing lock), or null.
   // Each read on its own: a throw in one leaves the other's fact standing.

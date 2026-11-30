@@ -126,6 +126,12 @@ export function workLineWhy(message, items, { prefix = '', now = Date.now(), ass
     if (item === undefined) return gone
     return state === 'refined' ? null : `${id} is ${state} now, not on the list`
   }
+  if (message.kind === 'round-back') {
+    // B1629: the partner's word that a step is back from the go-live line with its round open holds until that round is ready.
+    if (item === undefined) return gone
+    if (state !== 'refined') return `${id} is ${state} now, not back on the list`
+    return value(item, 'Refined') === 'open' ? null : `${id}'s round is ready`
+  }
   if (message.kind === 'fix-held') {
     // The review: the word that a fix's standard holds it holds while the fix is still refined, not queued.
     if (item === undefined) return gone

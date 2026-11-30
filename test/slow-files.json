@@ -10,11 +10,12 @@
     "fixtures/lines.mjs"
   ],
   "files": {
-    "test/landScript.test.mjs": [
+    "test/landScriptFull.test.mjs": [
       "tools/land.ps1",
       "tools/landing.mjs",
       "src/landing.mjs",
       "fixtures/land/**",
+      "test/landWorld.mjs",
       "tools/test.mjs",
       "tools/one-at-a-time.mjs",
       "tools/remove-task-folder.mjs",

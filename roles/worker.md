@@ -82,7 +82,7 @@ into your chat, are in `protocol.md` beside this file: keep to them, or the boar
   in the store: your checkpoint (`work step` with `commit` and `next`), the report itself (what the user gets now,
   where the work is), and every question for the user as an ask (`work ask`). A question left only in your answer's
   words keeps you from being cleared, and so does a subagent or background command still running when your turn ends
-  (one you stopped with TaskStop no longer counts, B930; B739: after your report, while you hold no step, the board types you one line about it, once: `B<n> is reported; your background work still runs:
+  (one you stopped with TaskStop no longer counts, B930; B739: after your report, while you hold no step and your background work has run on for 11 minutes, the board types you one line about it, once: `B<n> is reported; your background work still runs:
   stop it or wait for it, then end your turn`; do that, and your next task's hand-over can clear you).
 - Write to the user as the project's `CLAUDE.md` says, when it has one, else as the board's `examples/CLAUDE.md` says (a
   new project gets it as its own, B320). The board reads your answer's closing block
@@ -164,11 +164,30 @@ step therefore says what it touches ("Touches: ...").
   Never ask to land (2026-11-09): a `work ask` that asks the person or Autopilot to land, merge to main, go live or put a step's work
   live is refused. Tell chat 1 (board dev) through a note to main (`For chat 1: <step> ready to land, <branch> <hash>, gate <line>`),
   record the wait (below), and land only on its go.
+- The go-live line (P3, chat 1's go, 2026-11-28): ONLY once chat 1 has said the line is on (until then the board answers "This board
+  keeps no go-live line": land with land.ps1 and report as before, and keep your worktree until the branch is live, so a refused
+  gate can be looked at). With the line on, after chat 1's go on a board branch you no longer run land.ps1 and report
+  yourself. Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
+  then call `work line id=B<n> branch=<branch> head=<the pushed hash> go="<chat 1's go words> · HH:MM" result="<what the person
+  gets now>"` with the self-check (`points`, `score`, `evidence`) exactly as for a report. The board runs the report's checks at
+  once (owner, result, self-check, branch on origin at that head, no worktree left); the step shows "in the go-live line, place N"
+  and you are free for your next step at once: no wait to record, no report to make. The line lands branches one at a time
+  (merging main itself first); when it lands yours the step goes to review with the merged hash, checked as after a report. When
+  it is refused, it comes back to you as nearly finished work (`Returned: <why> · <gate log> · failing: <files>`, its branch
+  kept), first in the hand-out: fix it, then put it in the line again (after chat 1's go on the fix). A game step reports as before.
+  If `line` is refused as unknown (an older board or Workers mod, or "This board keeps no go-live line"), land with land.ps1 and
+  report as before.
 - A word "the person's words at HH:MM on G<n>: re-ask or withdraw Q<n>, or say it still stands" (rule 15, 2026-11-09): the person said something in some chat that may change your open ask Q<n>; the board
   holds it (Route asker: it asks nobody and blocks nothing) until you answer the word, within an hour of the board's running time.
   Read the person's words (`work next`, or the step's "Your words"), then do ONE of three: re-ask what is still open (`work ask`, the
   held ask is withdrawn "re-asked as Q<new>"), `work withdraw Q<n> why="<what the words settled>"`, or, when the words change nothing,
   `work note to=main of=Q<n> text="still stands: <why>"`. Left alone, the ask comes back to the person by itself after an hour of the board's running time (never held again). You do not call `words` (the person, the main chat and a side chat of the app do).
+- A step blocked by another step (F74, 2026-11-27): record it with `work block id=B<n> on=B<m>`, push your branch and write your checkpoint
+  (`work step id=B<n> commit=<hash> next=<words>`), and the board PUTS THE STEP DOWN: it goes back to the list held by its blocker, with
+  your branch, checkpoint and name, and you get new work at once (remove your task folder for it: the next worker makes its own from the
+  branch). When the blocker is done the step comes back first in line, to you when you are free, else to the first free worker, who goes on
+  from your checkpoint. Only your own record puts down, and only a checkpoint written after it: the answer says what is still missing. A wait
+  on a chat (below) keeps the step with you.
 - Record every wait on a chat (P1 of the one wait system, 2026-11-09): while you wait for another chat's answer (chat 1's go
   to land, a review), write `work block id=B<n> on="chat 1" why="its go to land"` — never only in a checkpoint. The
   board then shows you as waiting on purpose, sends no "go on" line and gives the step to nobody for 90 minutes of its running
@@ -190,8 +209,10 @@ step therefore says what it touches ("Touches: ...").
 - A change to the Workers mod (B570): raise its version (plugin.json and `MOD_VERSION`), and after your merge bring it
   onto the PC once: `claude plugin marketplace update <marketplace>` and `claude plugin update <mod>@<marketplace>`
   (the CLI by its path; when the app asks the person to allow them, that is their word). Then ask the person for
-  nothing more: the board has every chat restarted on it between its steps (an idle chat at once, a busy one after its
-  report), and asks the person only for a chat it could not restart. Never write "restart the chats" in a report.
+  nothing more: a running chat may load it by itself (an idle one within seconds, one in a turn at that turn's end;
+  its background work, turn and questions go on since 0.38.1), the board has every chat that still runs the older one
+  restarted between its steps (an idle chat at once, a busy one after its report), and asks the person only for a chat
+  it could not restart. Never write "restart the chats" in a report.
 
 ## A task on the worker board itself
 
@@ -237,7 +258,8 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   one line) and `minutes` (the minutes still expected for the whole step: your row counts down from it, "about 1 h 06 left ·
   re-estimated 19:46"; without it the answer asks, and past your estimate the answer of your next `work step` asks once for a
   fresh one, eta-remaining 2026-11-11; on a step in review that the check handed back to you, minutes are left out); after a restart you go on from it (below, "A pause of all chats"). When the work is
-  merged and its worktree removed: `work report B<id>` with what the user gets and the commit; the board checks the
+  merged and its worktree removed: `work report B<id>` with what the user gets and the commit, and on a step with agreed points or a
+  Standard line your self-check (below, "Before you report: the self-check"); the board checks the
   merge itself, and that no worktree of the step is left. The board checks the work, not the wording (the user,
   2026-10-25): it sends a report back only for a fact (a base branch that differs from its remote, a branch or worktree
   left, no result, no file that is there for an outside-git step, work that sits in a repository reported as outside git).
@@ -262,18 +284,35 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   file says who moves a step and when; the board refuses a move it does not allow and says why.
 - `npm test` (2026-11-11) runs at low priority on half the PC's cores and waits its turn: one heavy run at a time on the
   PC, across every chat and landing. A "waiting for ..." line is that queue: let it wait, never start a second run.
+- Before you report: the self-check (P1, the delivery review's proposal 1, 2026-11-28: a third of the steps failed their first result
+  check, mostly near misses; those took seven times as long). On a step with agreed points ("What we build") or a Standard line that is
+  not "none", check your own result the way the checker will ("A Quality Assurance task", step 2): look at the result as the user
+  would (the game at that place, the Play link you give, the page, the merged change), tick every agreed point, and score it against
+  the kind's definition of done where that has a rubric (the judges' middle score); a look point against its reference picture,
+  never on substance. A near miss is fixed in this step first, then you report. `work report` carries it: `points` (every agreed
+  point but the Not in it lines, each `pass: <point>`, `fail: <point>` or `ask: <point>` for a point only the person can judge; a
+  fix: every fail text and every `Makes pass` line), `score` ("70 of 75") and, at will, `evidence` (your after picture's path). The
+  board refuses a report without `points` on such a step (or with fewer than its agreed points) and lists the points to tick; it
+  keeps your self-check on the step (`## Self-check`, one History line). A self-check that fails a point or scores under the
+  target is refused the first time: fix it in this step now, then report. Only when it cannot pass in this step, report again
+  with the same points and say why in the result: that report goes through, and the result check decides. The independent
+  result check still decides every point; your self-check is no evidence for the checker, who ticks every point itself.
 - Long background runs of your own (mutant runs, measures) go through the queue with the `yield:` prefix
   (`node tools/one-at-a-time.mjs yield:<name> -- <command>`): such a run is stopped when a go-live needs the slot and starts over
   later, so its command must be safe to kill and rerun (mutants in a scratch copy, or put back at its start). Never an
-  ordinary label for them: an ordinary run keeps the slot while a go-live waits (P4, 2026-11-27).
+  ordinary label for them: an ordinary run keeps the slot while a go-live waits (P4, 2026-11-27). A run started from the
+  project folder names its step in the label (`yield:b<id>-mutant1`, `check-b<id>`): the stale-checkpoint rule knows your
+  queued run by its folder or its label, so without the step in either it counts you as quiet (B1593, X268).
 - Tests bite (B527): when your change touches a test file, make the mutant before you report: in a scratch copy
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that
   failed>`. Without that line a report of a change with test files still passes, with a warning, and the
   worker that checks it makes the mutant itself and demands it of the checker. A test that still passes without the fix tests
   nothing: make it bite first.
-- A step with agreed points ("What we build") or a Standard line is done only after the result check (B356): once the
-  board's check of your report passed, the board makes a task for it, "B<n> Quality Assurance: B<id> <title>", and gives
+- A step with agreed points ("What we build") or a Standard line is done only after the result check (B356). Your report fixes
+  whether it owes one (B1629: its History says "owes a result check: ..."); no edit of the points or the Standard after it
+  changes that, and nobody refines a step in review. When its record shows "Agreed points from the last round", a new refine
+  round is open: build to those points, as your report and its check go by them until the new ones are there. Once the board's check of your report passed, the board makes a task for it, "B<n> Quality Assurance: B<id> <title>", and gives
   it to a worker that did not build the step (never to you for your own; below, "A Quality Assurance task"), which ticks
   every agreed point against the standard. A failed point comes back as a fix step, "Fix: <the failed points>", on the
   board's list: the board gives it to you when you are free at that moment, else to any worker; do it as any step; the
@@ -348,7 +387,8 @@ person what they answered there. The board gives the task Sonnet at medium effor
 on Opus (the task's Model and Effort lines); it switches your model and effort for it as for any step.
 
 1. Read the step's record (`work list`, its file in the work store): its agreed points, its `Standard:` line (the kind, its
-   reference picture, the target; the kind's definition of done stands in the project's briefing) and its report. A step on the
+   reference picture, the target; the kind's definition of done stands in the project's briefing) and its report. Skip its
+   `## Self-check` section and the builder's score (P1): you tick every point yourself, from the result, never from them. A step on the
    worker board itself is also checked against the board's design principles (`PRINCIPLES.md` in the board's folder): one point
    per principle it touches, a break a fail unless the step says why. A change to what the page shows is checked against
    principle 16 (a clean page) on its before/after picture: no picture, or anything on it nobody asked for or without a label,
@@ -359,7 +399,8 @@ on Opus (the task's Model and Effort lines); it switches your model and effort f
    fails, delete the copy), and keep what you found in the check's evidence. A test that still passes without the fix is a
    `fail:` point ("tests do not bite: <what was undone>"), which makes the fix step as any failed point. A report that names its
    `Tests bite:` mutant needs no demand: you may repeat it.
-2. Check it yourself (start no helper chat for it): look at the result as the user would (the game at that place, the page, the
+2. Check it yourself (start no helper chat for it; the builder's self-check on the step, `## Self-check`, is no evidence: tick every
+   point yourself): look at the result as the user would (the game at that place, the page, the
    merged change), tick every agreed point `pass`, `fail` or `ask` (ask: a look only the user can judge), and score it against
    the kind's definition of done where that has a rubric (the judges' middle score). A look point (what the player sees) is
    ticked against its reference picture, never "on substance" (B451): when the result differs from the reference, the point is a

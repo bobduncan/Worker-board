@@ -252,7 +252,7 @@ and the briefings for the main chat and the workers.
 - Before you quit the app: "Pause all" on the board (each chat writes its checkpoint and stops; the board says when
   it is safe), and "Resume all" after it is open again (open the main chat when the board says so).
 - **Shut down** (2026-11-21), to close the app and the board for good: "Shut down" in the board's header pauses every chat
-  first (as Pause all), then stops the board once each chat ended its turn (5 minutes at the latest; "Shut down now" does
+  first (as Pause all), then stops the board once each chat ended its turn and its background work (5 minutes at the latest; "Shut down now" does
   not wait). The board stays down: while its stop sign is there, no chat's Workers mod, chat-open hook or watcher starts it
   again. `npm run stop` (or `node start-board.mjs --stop`, /stop-app) stops it at once, and holds the same way. Start it
   again with the board's desktop icon or `npm run resume` (`node start-board.mjs --resume`); the chats are still paused
@@ -473,7 +473,7 @@ starts with an empty history (re-reading long histories was most of the chats' u
 no token cost: `<project>\.claude\chat-logs\<chat>\<YYYY-MM-DD HHmm> <step>.txt`, each message with its time and
 speaker and every tool call and result in full, with an exact copy of the transcript beside it (`.jsonl`); a log not
 finished when the board stops is finished at its next start (`data\chat-logs.json`). A moment the board itself stalls
-(its event loop held, or a work call answered after over 2 s) is written to `data\stalls.json` with what the board ran
+(its event loop held, or a work call answered after over 2 s) is written to `data\stalls.json` with the part that held the loop and what the board ran
 then (B934), and the supervisor's rule board-slow cites it; harm is the bar (B1011): a call answered after 2 to 10 s stays in that
 log and opens no finding, board-slow sounds only for calls answered after the chat gave up (10 s) or stuck over a minute (a popup ask about the board's own tools that no late answer stands for). A sleep of the PC (a stall of the loop over 10 min, across a clock jump or a start of the board; a work call that waited long while the loop kept ticking is a hang, not a sleep; a call spanning a logged sleep is that sleep) is kept in the log as a sleep, in plain words, and is never a slow board. The chat's card moves to its new
 session id and the board follows it, so its lane, steps, asks and instructions stay the same chat's; the lane says

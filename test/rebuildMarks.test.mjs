@@ -50,6 +50,11 @@ test('the block that held the loop in a stall: the longest of 100 ms or more tha
   assert.deepEqual(heldBy({ at: 20_000, ms: 4300 }, blocks), { part: 'json', ms: 4100 })
   // Review lens 2: a block that ran before the stall holds nothing, however close (the copy in of the same rebuild).
   assert.equal(heldBy({ at: 15_000, ms: 2000 }, blocks), null)
+  // B1638: one that ended as the timer last ran (here 15.2 s), also a millisecond later by its rounding, ran before the stall; one that
+  // began then, or a millisecond earlier by its rounding, ran in it.
+  for (const [block, held] of [[{ at: 12_200, ms: 3000 }, false], [{ at: 12_201, ms: 3000 }, false], [{ at: 15_200, ms: 3000 }, true], [{ at: 15_199, ms: 3000 }, true]]) {
+    assert.deepEqual(heldBy({ at: 20_000, ms: 4300 }, [{ part: 'json', ...block }]), held ? { part: 'json', ms: 3000 } : null, JSON.stringify(block))
+  }
   // A stall after every block: none held it; a block under HOLD_MIN_MS holds nothing.
   assert.equal(heldBy({ at: 30_000, ms: 2500 }, blocks), null)
   assert.equal(heldBy({ at: 43_000, ms: 2000 }, blocks), null)
@@ -60,6 +65,57 @@ test('the block that held the loop in a stall: the longest of 100 ms or more tha
   assert.equal('held' in call, false)
   assert.deepEqual(stallOf(loop).held, { part: 'json', ms: 4100 })
   assert.match(stallWords(stallOf(loop), () => '11:40:31'), /^11:40:31 4\.3 s the loop blocked \(jobs: state rebuild, sync; held by the state rebuild's JSON 4\.1 s\)$/)
+})
+
+test('B1638: many small pieces are one block per stretch of them; of the stretches too short to hold a stall only the longest is kept', () => {
+  let wall = 10_000
+  let clock = 0
+  const turns = []
+  const marks = rebuildMarks({ now: () => wall, clock: () => clock, later: fn => turns.push(fn) })
+  const took = ms => () => { clock += ms; wall += ms; return ms }
+  const piece = marks.job('sync').pieces('storeParse')
+  const nextTurn = () => {
+    for (const fn of turns.splice(0)) fn()
+    wall += 10
+  }
+  // 5,800 files in one turn of the loop: one block, which grows with each, so a timer sees it whole before the turn ended.
+  assert.equal(piece(took(50)), 50)
+  assert.deepEqual(marks.blocks(), [{ part: 'storeParse', at: 10_000, ms: 50, job: 'sync' }])
+  for (let n = 1; n < 5800; n += 1) piece(took(n < 30 ? 50 : 0))
+  assert.deepEqual(marks.blocks(), [{ part: 'storeParse', at: 10_000, ms: 1500, job: 'sync' }])
+  assert.deepEqual(heldBy({ at: wall + 10, ms: 1500 }, marks.blocks()), { part: 'storeParse', ms: 1500, job: 'sync' })
+  assert.equal(turns.length, 1, 'one look at the end of the turn')
+  // A slow disk: each of the next 5,800 files in a turn of its own, all too short to hold a stall: the longest alone is kept.
+  for (let n = 0; n < 5800; n += 1) {
+    nextTurn()
+    piece(took(n === 4000 ? 40 : 1 + n % 3))
+  }
+  assert.deepEqual(marks.blocks().map(one => one.ms), [1500, 40])
+  // A stretch that grows past HOLD_MIN_MS is a block of its own, beside the longest short one after it.
+  nextTurn()
+  for (let n = 0; n < 4; n += 1) piece(took(30))
+  nextTurn()
+  piece(took(5))
+  assert.deepEqual(marks.blocks().map(one => one.ms), [1500, 120, 5])
+  // One that throws is counted all the same; another job's pieces are its own.
+  nextTurn()
+  assert.throws(() => piece(() => { clock += 300; throw new Error('no') }))
+  assert.deepEqual(marks.blocks().map(one => one.ms), [1500, 120, 5, 300])
+})
+
+test('B1638: work with awaits in it is timed without them: each stretch between two awaits is a block', async () => {
+  let wall = 10_000
+  let clock = 0
+  const marks = rebuildMarks({ now: () => wall, clock: () => clock })
+  const pass = ms => { clock += ms; wall += ms }
+  const own = marks.job('sync').span('apply')
+  pass(120)
+  // The port's work, and the wait for it.
+  assert.equal(own.on(await own.off(Promise.resolve().then(() => { pass(5000); return 'done' }))), 'done')
+  pass(130)
+  own.off()
+  own.off()
+  assert.deepEqual(marks.blocks().map(one => [one.part, one.ms, one.job]), [['apply', 120, 'sync'], ['apply', 130, 'sync']])
 })
 
 test('the thread\'s read of the store: kept between builds, read anew (its shared listing dropped too) once the loop\'s store read was reset', async () => {
