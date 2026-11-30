@@ -5,7 +5,9 @@
 // `work block id=<step> on="chat 1" why="its go to land"`, cleared with `work unblock` (the holder, the main chat or the
 // person), by a report, a take and a give-back. Its lane is parked (state.mjs: `suspended { by: 'parked', kind: 'chat' }`), so
 // no "go on" line and no give-back for `waitOnMinutes` (90) of the board's running time; past it one Late on the person's list,
-// and still no give-back. Separate from `Waits for` (B306: rethink holds, main/person-only) and from `Blocked by` (steps).
+// and still no give-back. The Supervisor's stale-checkpoint rule spares it too (B1601, checkpointLate in supervisor/rules/watch.mjs):
+// no case while it stands, at most 3 x checkpointMinutes after the last checkpoint; once it ends (cleared, or past its limit) the
+// quiet time counts from then. A field without its time is no wait (waitsOnOf: null) and spares nothing. Separate from `Waits for` (B306: rethink holds, main/person-only) and from `Blocked by` (steps).
 // B1307 (F40): a late wait on a side chat ("chat 1".."chat 4") first gets one word to that chat by a hand's send; the person's Late
 // comes only 30 min of running time after it went, or at once with the why when it could not go (work/sideWord.mjs, state.mjs).
 
