@@ -315,7 +315,7 @@ function callOf(arrivals) {
 
 /**
  * The calls of `lines` taking over `overMs` from their send, answered at `from` or later, the first arrived first. One per request id
- * (`callOf`); B1631: one per id and action, as a chat's two processes may make the same id in one ms (2026-11-29 and 30: a `next` and a
+ * (`callOf`); B1631: one per id and action, as two calls a chat's mod starts together could get the same id before mod 0.38.1 (2026-11-29 and 30: a `next` and a
  * `pause-state`, 10 times, and 3 slow ones stood behind the other). An arrival with no action (refused before it was read) is the first's. PURE.
  */
 export function slowCalls(lines, { overMs = SLOW_CALL_MS, from = -Infinity } = {}) {
