@@ -54,7 +54,6 @@
     "claude: // `.claude/settings.local.json`, on the person's click (a chat may not change its own permissions: the app refuses it).",
     "claude: const file = join(project, '.claude', 'settings.local.json')",
     "claude: const texts = await Promise.all([join(home, '.claude', 'settings.json'), join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.jso",
-    "claude: const there = await Promise.all(ids.map(id => fs.stat(join(home, '.claude', 'scheduled-tasks', id, 'SKILL.md')).then(found => found.isFile(), () => false)))",
     "project: const file = join(project, '.claude', 'settings.local.json')",
     "project: const texts = await Promise.all([join(home, '.claude', 'settings.json'), join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.jso"
   ],
