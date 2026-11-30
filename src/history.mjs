@@ -12,7 +12,7 @@
 // P5 (2026-11-09, src/stillTrue.mjs): a came-down line, { at, kind: 'came down', id, why }, records that an item the board showed (an ask, a note,
 // a wake line) came down by itself and why. It is about no chat and no gap: every reader below leaves it out (`isCameDown`).
 
-import { STATUSES } from './chatStatus.mjs'
+import { STATUSES } from './statusNames.mjs'
 
 /** P5: whether a line is a came-down line (an item that came down by itself), which no reader of the chats' states or the gaps counts. */
 export const isCameDown = line => line?.kind === 'came down'

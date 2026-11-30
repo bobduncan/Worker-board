@@ -9198,9 +9198,16 @@ things that were not so. Tests: `test/pauseTruth.test.mjs`, with the real state 
        of these; `startGap` reads the last line's time only where alive.json has none, and the board did run then). `parseHistory`
        keeps them; `tools/stability-backfill.mjs` reads through `stability.mjs`.
      A board from before B1646 reads them too, the same but for the two that skip them: it may ask for workers once more, or count
-     one more start by hand for a day.
+     one more start by hand for a day. After a rollback during a pause a mark can stay past the resume, until the chat's next line,
+     a gap or the new board's first look: the older board does not take it off, and draws no mark; the new one then draws that part.
+   - *The status names* stand in `src/statusNames.mjs`, without imports (`chatStatus.mjs` passes them on): `history.mjs` is loaded by
+     the watcher that starts boards (`tools/watch-boards.mjs`), which must start also while another module does not load (a test).
    - *A part without the mark* keeps the review's rule below (`free` and `interrupted` by the status now, every chat's once the pause
-     is over; `working` stays working): older lines, and an unexpected stop, which stays Stopped while the pause stands.
+     is over; `working` stays working): older lines, the time up to the first look, and an unexpected stop. It follows the chat's
+     status now, so it can change during the pause: an unexpected stop is Stopped, is drawn Paused once the chat's status is, and
+     is Stopped again in a later turn; once the pause is over it is Paused.
+   - *One bar:* Paused parts that follow on each other with one task are drawn as one, marked or not (a limit's or a parked
+     step's bar that runs across a pause too).
    - *Once a minute:* a change shows at the board's next look, like every other change of the bar: a pause's first minute can still
      show working, and the mark of a chat whose state does not change ends at the first look after the resume (that look's one line
      without the mark). With no pause there is no mark and no extra line.

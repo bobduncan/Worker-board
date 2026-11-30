@@ -4,10 +4,11 @@
 // store's `tick` keeps what it shows; the page then draws the bars. The reports say what runs in the background (`agents`), as the mod will.
 
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { answer, step, typed } from '../fixtures/lines.mjs'
 import { parseConfig } from '../src/config.mjs'
@@ -15,6 +16,8 @@ import { changes, gapsOf, lastByChat, notWorkedBetween, parseHistory, startGap, 
 import { spawnWhenAlone } from '../src/say.mjs'
 import { interventionsOf } from '../src/stability.mjs'
 import { fileStore, memoryStore, tick } from '../src/store.mjs'
+import { healthSummary } from '../src/supervisor/health.mjs'
+import { checkpointLate } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { storeFromText } from '../src/work/read.mjs'
@@ -291,4 +294,69 @@ test('a line only for the mark gives a chat no state before in the stability rec
   const found = history => interventionsOf({ history, day: '2026-11-29' })
   assert.deepEqual(found([copy, back]), found([back]))
   assert.notDeepEqual(found([{ ...off, at: at(18, 12) }, back]), found([back]), 'a real line does give one')
+})
+
+// Chat 1's review, finding 4: a status can read Paused outside the person's pause (a full limit, a parked step), and the look keeps it out.
+test('the look keeps the mark only while the person pauses: a chat Paused for a limit or a parked step has none before or after', async () => {
+  const chats = [
+    { name: 'Limit', state: 'free', status: 'Paused', task: null },
+    { name: 'Parked', state: 'suspended', status: 'Paused', held: { id: 'B1' }, task: chatNow('suspended', 'Paused').task },
+  ]
+  const store = memoryStore()
+  const look = async (minute, pause) => {
+    const before = store.lines().length
+    await tick(store, { chats, pause }, minute * MIN)
+    return store.lines().slice(before).map(one => [one.chat, one.paused ?? null, one.markOnly ?? null])
+  }
+  assert.deepEqual(await look(1, null), [['Limit', null, null], ['Parked', null, null]])
+  for (const [i, state] of ['running', 'resuming', 'away'].entries()) assert.deepEqual(await look(2 + i, { state, since: 0 }), [], state)
+  assert.deepEqual(await look(5, undefined), [])
+  assert.deepEqual(await look(6, { state: 'pausing', since: 0 }), [['Limit', true, true], ['Parked', true, true]])
+  assert.deepEqual(await look(7, { state: 'pausing', since: 0 }), [])
+  assert.deepEqual(await look(8, { state: 'resuming', since: 0 }), [['Limit', null, true], ['Parked', null, true]])
+  assert.deepEqual(await look(9, { state: 'running', since: 0 }), [])
+})
+
+// Finding 6: such a chat's bar is Paused before, in and after the person's pause: one bar, not three.
+test('a bar that is Paused for a limit or a parked step and runs across the pause stays one bar', async () => {
+  const { state } = await play([[at(18, 10)], [at(18, 12), {}, pausing(at(18, 11))], [at(19, 0), {}, resumed(at(18, 11), at(18, 59))], [at(19, 10)]])
+  const parts = [[at(17, 0), at(18, 12), false], [at(18, 12), at(19, 0), true], [at(19, 0), at(19, 10), false]]
+  const spans = parts.map(([from, to, isMarked]) => ({ from, to, state: 'suspended', task: 'B200 Step B200', ...(isMarked ? { paused: true } : {}) }))
+  const other = { from: at(19, 10), to: at(19, 11), state: 'suspended', task: 'B900 Another' }
+  const shown = { ...state, today: state.today.map(lane => (lane.chat === 'Worker 1' ? { ...lane, spans: [...spans, other] } : lane)) }
+  assert.deepEqual(await barsOf(shown, 'Worker 1'), [['suspended', '17:00', '19:10'], ['suspended', '19:10', '19:11']])
+})
+
+// Finding 3: the stale checkpoint's time (the one place that adds up the parts) and the health summary that shows it.
+test('the stale checkpoint and the health summary are the same with and without the marks, over a stopped part a mark splits', () => {
+  const now = at(22, 0)
+  const line = (time, state, more = {}) => ({ ...row(0, state), at: time, chat: 'Worker 1', task: 'B200 Step B200', ...more })
+  const bare = [line(at(15, 0), 'working'), line(at(18, 5), 'interrupted'), line(at(19, 0), 'working')]
+  const marked = [...bare.slice(0, 2), { ...bare[1], at: at(18, 12), paused: true, markOnly: true }, { ...bare[1], at: at(18, 40), markOnly: true }, bare[2]]
+  const item = parseItem(`Id: B200\nKind: step\nTitle: Step B200\nState: in progress\nOwner: Worker 1\nSince: ${stampOf(at(15, 0))}\n`)
+  const viewOf = lines => buildView({ state: { chats: [{ name: 'Worker 1', state: 'working' }], gaps: [], today: today(lines, { from: at(14, 0), to: now, names: ['Worker 1'] }) }, items: new Map([['B200', item]]), now })
+  const [a, b] = [viewOf(marked), viewOf(bare)]
+  assert.deepEqual([a.timeline[0].spans.length, b.timeline[0].spans.length], [5, 3])
+  // 7 h since 15:00, less the 55 min it stood still.
+  const late = checkpointLate(item, a)
+  assert.equal(late.quiet, (7 * 60 - 55) * MIN)
+  assert.deepEqual(late, checkpointLate(item, b))
+  assert.equal(healthSummary(a, now), healthSummary(b, now))
+  assert.match(healthSummary(a, now), /- ! B200 /)
+})
+
+// Finding 1: the watcher starts a board that is down, also while a module of the hand-over or the providers does not load.
+test('the watcher that starts boards does not load chatStatus.mjs; the status names have no imports', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const seen = new Set()
+  const load = async file => {
+    if (seen.has(file)) return
+    seen.add(file)
+    const text = await readFile(file, 'utf8')
+    for (const [, path] of text.matchAll(/(?:^(?:import|export)\b[^'"]*?|\bimport\()['"](\.{1,2}\/[^'"]+)['"]/gm)) await load(resolve(dirname(file), path))
+  }
+  await load(join(root, 'tools', 'watch-boards.mjs'))
+  const has = name => seen.has(join(root, 'src', name))
+  assert.deepEqual([has('history.mjs'), has('statusNames.mjs'), has('chatStatus.mjs')], [true, true, false])
+  assert.doesNotMatch(await readFile(join(root, 'src', 'statusNames.mjs'), 'utf8'), /^import /m)
 })

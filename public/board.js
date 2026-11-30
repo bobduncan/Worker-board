@@ -2400,8 +2400,9 @@ function pausedLanes(chats, pause) {
  * `suspended` (the quiet purple of a pause) whatever its state, the chat's status now or the pause on record, so it stays so in a later
  * turn, over a reload or a restart, after the resume and in a later pause. A part without it keeps the rule before: in the pause's
  * window, `free` and `interrupted` of a chat whose status now is Paused (of every chat once the pause is over) are drawn `suspended`,
- * `working` stays working; that covers older lines, the time up to the board's first look after the press, and an unexpected stop
- * (Stopped). Parts drawn so that follow on each other with one task are one bar. Plain data in, a copy out.
+ * `working` stays working; that covers older lines, the time up to the board's first look after the press, and an unexpected stop.
+ * Such a part follows the chat's status now, so it can change during the pause (Stopped, Paused once the chat is, Stopped again in a
+ * later turn). `suspended` parts that follow on each other with one task, marked or not, are one bar. Plain data in, a copy out.
  */
 function pausedToday(today, chats, pause) {
   if (!Array.isArray(today) || !Array.isArray(chats)) return today
@@ -2420,7 +2421,7 @@ function pausedToday(today, chats, pause) {
       spans.push(drawn)
     }
     for (const piece of lane.spans) {
-      if (piece.paused === true) { drawPaused(piece); continue }
+      if (piece.paused === true || piece.state === 'suspended') { drawPaused(piece); continue }
       if (!isDrawn(lane.chat, piece)) { spans.push(piece); continue }
       const from = Math.max(piece.from, window.from)
       const to = Math.min(piece.to, window.to)
