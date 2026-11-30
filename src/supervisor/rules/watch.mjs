@@ -891,7 +891,9 @@ export function holdMoves(view, held, visited = new Set(), of = null) {
   if (overlap !== null) return OVERLAP_WAITS.includes(stateOf(view.items.get(overlap))) || stepMoves(view, overlap, visited)
   if (!BLOCKED_HOLD.test(held)) return false
   const ids = [...new Set(held.match(/B[0-9]+/g) ?? [])]
-  return ids.length > 0 && ids.every(id => waitsForPerson(view.items.get(id), view.items, view.held, view.now, view.recaps) || stepMoves(view, id, visited) || checkMoves(view, id, of))
+  // Chat 1's last check of the combo: each blocker walks its own copy of `visited` (a step two blockers lead to, B9 behind B11 and B13, is
+  // no loop: it moves for both); a real loop (B11 ↔ B13) still ends, as the copy carries the path walked so far.
+  return ids.length > 0 && ids.every(id => waitsForPerson(view.items.get(id), view.items, view.held, view.now, view.recaps) || stepMoves(view, id, new Set(visited)) || checkMoves(view, id, of))
 }
 
 /**

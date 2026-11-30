@@ -228,15 +228,14 @@ test('through the work API: the push must be known (no git, no answer: the step 
       assert.match(kept.result.text, /It stays yours until your checkpoint commit abc1234 is on the remote \(push b1442-sandbox, then write the checkpoint again\); then the board puts it down/, JSON.stringify(Object.keys(more)))
       assert.equal(valueOf((await read()).get('B1442'), 'Owner'), 'Worker 1')
     }
-    // Chat 1's re-check of the combo: the checkpoint commit already on origin/main (the branch landed and was removed): the step stays its
-    // worker's, no push asked for, no put-down; the answer says to report it.
-    for (const more of [{ isPushed: async () => false, onMain: async () => true }, { isPushed: async () => true, onMain: async () => true }]) {
-      const live = await call({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'report' }, more)
-      assert.equal(live.ok, true, live.why)
-      assert.match(live.result.text, /B1442's branch is live \(abc1234 is on main\): report it \(work unblock B1442 on=B1440 first\)/)
-      assert.doesNotMatch(live.result.text, /put .* down|stays yours|push b1442/)
-      assert.equal(valueOf((await read()).get('B1442'), 'Owner'), 'Worker 1')
-    }
+    // Chat 1's re-check and last check of the combo: a checkpoint commit NOT on the step's branch but on main already (the branch landed and
+    // was removed; or a new branch whose start is main's): the step stays its worker's, no push asked for, no put-down, neutral words.
+    const live = await call({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'report' }, { isPushed: async () => false, onMain: async () => true })
+    assert.equal(live.ok, true, live.why)
+    assert.match(live.result.text, /abc1234 is already on main: if the whole step is live, report it \(work unblock B1442 on=B1440 first\); otherwise commit, push b1442-sandbox and checkpoint again\./)
+    assert.doesNotMatch(live.result.text, /put .* down|stays yours/)
+    assert.equal(valueOf((await read()).get('B1442'), 'Owner'), 'Worker 1')
+
     // The branch holds the landing lock: stays, quietly; a landingNow that throws is no put-down either.
     for (const landingNow of [() => 'b1442-sandbox', () => { throw new Error('lock unreadable') }, async () => 'b1442-sandbox']) {
       const landing = await call({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'landing' }, { isPushed: async () => true, landingNow })
@@ -245,7 +244,8 @@ test('through the work API: the push must be known (no git, no answer: the step 
       assert.equal(valueOf((await read()).get('B1442'), 'Owner'), 'Worker 1')
     }
     // Pushed, no landing: put down, the pin kept (the person's pick: the step waits for its pinned worker, not for the pick).
-    const down = await call({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'wait' }, { isPushed: async () => true, landingNow: () => null })
+    // Pushed on its branch (and on main too: one part merged, more to do): pushed decides, the step is put down as any other.
+    const down = await call({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'wait' }, { isPushed: async () => true, onMain: async () => true, landingNow: () => null })
     assert.match(down.result.text, /The board put B1442 down/)
     const items = await read()
     assert.deepEqual([valueOf(items.get('B1442'), 'Owner'), valueOf(items.get('B1442'), 'Pinned')], [null, 'Worker 1'])

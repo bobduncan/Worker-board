@@ -136,7 +136,7 @@ import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPa
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
 import { landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
 import { gitCall, goliveRunner, LINE_EVERY_MS, lineReads, modeLevel } from './src/goliveRunner.mjs'
-import { lineFileOf, readLine } from './src/work/goliveLine.mjs'
+import { lineFileOf } from './src/work/goliveLine.mjs'
 import { basesNow, faultsNow, patientReportCheck } from './src/work/check.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
@@ -2149,9 +2149,15 @@ async function main(args) {
     if (item === null || commit === null || !/^[0-9a-f]{4,40}$/i.test(commit)) return null
     const branch = item.head.get('Branch') ?? null
     const named = typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null
-    // Chat 1's re-check of the combo (2026-11-30): a checkpoint commit already on origin/main (the branch landed and was removed) is live:
-    // the API keeps the step and asks for no push.
-    return { commit, pushed: (await isPushed({ commit, branch: named })) === true, onMain: (await isPushed({ commit, branch: 'main' })) === true }
+    // Chat 1's re-check of the combo (2026-11-30): one git lookup answers both: on the step's branch of a remote (`pushed`), and on the
+    // repository's base already (`onMain`: the branch landed and was removed, or a branch not pushed yet whose start is the base's).
+    for (const repo of knownRepos()) {
+      const out = await gitRunner()(['-C', repo.dir, 'branch', '-r', '--contains', commit])
+      if (out === null) continue
+      const ends = tail => out.split(/\r?\n/).some(one => one.trim().replace(/^\*\s*/, '').endsWith(`/${tail}`))
+      return { commit, pushed: named === null ? out.trim() !== '' : ends(named), onMain: ends(repo.base) }
+    }
+    return { commit, pushed: false, onMain: false }
   }
   const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }

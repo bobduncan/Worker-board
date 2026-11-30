@@ -829,12 +829,13 @@ async function putDownWaiting(item, w) {
   if (!check.ok) return { done: false, words: check.why === 'checkpoint' ? ` It stays yours until your checkpoint is in: push the branch and write work step ${id} commit <hash> next <words> (a checkpoint written after this record); then the board puts it down and you get new work.` : '' }
   // Chat 1's re-check: the commit must be KNOWN to be on the remote (the next worker fetches the branch): the server answers from git before the
   // call enters the store's queue (`isPushed`, server.mjs `pushedAheadOf`); no answer, or none to ask, counts as not pushed: the step stays.
-  // Chat 1's re-check of the combo (2026-11-30): a checkpoint commit already on origin/main is live (the branch landed and was removed):
-  // the step stays its worker's, who reports it; never a push to ask for, never a put-down.
-  const live = typeof w.onMain === 'function' ? await Promise.resolve().then(() => w.onMain({ commit: check.commit })).catch(() => null) : null
-  if (live === true) return { done: false, words: ` ${id}'s branch is live (${check.commit} is on main): report it (work unblock ${id} on=${check.wait.on.join(' ')} first).` }
   const pushed = typeof w.isPushed === 'function' ? await Promise.resolve().then(() => w.isPushed({ branch: check.branch, commit: check.commit })).catch(() => null) : null
   if (pushed !== true) {
+    // Chat 1's re-check and last check of the combo (2026-11-30): a checkpoint commit that is not on the step's branch but IS on the
+    // repository's base already (the branch landed and was removed; or a branch not yet pushed, whose start is main's) keeps the step
+    // with its worker and asks for no push: the worker says whether the whole step is live.
+    const onMain = typeof w.onMain === 'function' ? await Promise.resolve().then(() => w.onMain({ commit: check.commit })).catch(() => null) : null
+    if (onMain === true) return { done: false, words: ` ${check.commit} is already on main: if the whole step is live, report it (work unblock ${id} on=${check.wait.on.join(' ')} first); otherwise commit, push ${check.branch} and checkpoint again.` }
     return { done: false, words: ` It stays yours until your checkpoint commit ${check.commit} is on the remote (push ${check.branch}, then write the checkpoint again); then the board puts it down and you get new work.` }
   }
   const again = await load(id, w, { kind: ['step'] })

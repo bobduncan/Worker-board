@@ -268,3 +268,45 @@ test('review-held (B1615): a refined blocker the ready list holds moves only if 
   // Neither listed nor held (no ready list for it): stands still.
   assert.equal(watchReady(x274Store(), [], X274_HELD, X274_KEY).length, 1)
 })
+
+// Chat 1's last check of the combo (2026-11-30): `visited` is each blocker's own copy, so a step two blockers lead to (B9, behind B11 and
+// B13, or beside B11) moves for both; a loop of blocks (B11 ↔ B13, B12 ↔ B11) still ends, with a finding.
+const lastStore = (...more) => items(
+  reviewed('B10', 300, 'B12'),
+  fixStep('B12', 'B10', 'refined', 200, { Refined: 'ready', 'Blocked by': 'B9 B11' }),
+  item({ Id: 'B9', Kind: 'step', Title: 'The posts', State: 'in progress', Owner: 'Painter', Since: stamp(ago(60)) }),
+  item({ Id: 'B11', Kind: 'step', Title: 'The lamps, put down', State: 'refined', Since: stamp(ago(180)), Refined: 'ready', 'Put down': `Painter · ${stamp(ago(90))}`, 'Blocked by': 'B9' }),
+  ...more,
+)
+const LAST_KEY = new Map([['review-held B12 blocked by B9 (in progress), B11 (refined)', ago(180)]])
+const lastHeld = [{ id: 'B12', why: 'blocked by B9 (in progress), B11 (refined)' }, { id: 'B11', why: 'blocked by B9 (in progress)' }]
+
+test('review-held (last check): a fix blocked by B9 and by B11, B11 put down behind B9: a wait, no case; both blockers behind B9 too', () => {
+  assert.deepEqual(watchReady(lastStore(), [], lastHeld, LAST_KEY), [])
+  const two = lastStore(item({ Id: 'B13', Kind: 'step', Title: 'More lamps', State: 'refined', Since: stamp(ago(170)), Refined: 'ready', 'Blocked by': 'B9' }))
+  two.get('B12').head.set('Blocked by', 'B11 B13')
+  const held = [{ id: 'B12', why: 'blocked by B11 (refined), B13 (refined)' }, { id: 'B11', why: 'blocked by B9 (in progress)' }, { id: 'B13', why: 'blocked by B9 (in progress)' }]
+  assert.deepEqual(watchReady(two, [], held, new Map([['review-held B12 blocked by B11 (refined), B13 (refined)', ago(180)]])), [])
+  // Loops still end, with the finding: B11 ↔ B13, and B12 ↔ B11.
+  const loop = lastStore(item({ Id: 'B13', Kind: 'step', Title: 'More lamps', State: 'refined', Since: stamp(ago(170)), Refined: 'ready', 'Blocked by': 'B11' }))
+  loop.get('B11').head.set('Blocked by', 'B13'); loop.get('B12').head.set('Blocked by', 'B11 B13')
+  const loopHeld = [{ id: 'B12', why: 'blocked by B11 (refined), B13 (refined)' }, { id: 'B11', why: 'blocked by B13 (refined)' }, { id: 'B13', why: 'blocked by B11 (refined)' }]
+  assert.equal(watchReady(loop, [], loopHeld, new Map([['review-held B12 blocked by B11 (refined), B13 (refined)', ago(180)]])).length, 1)
+  const back = lastStore(); back.get('B11').head.set('Blocked by', 'B12'); back.get('B12').head.set('Blocked by', 'B11')
+  assert.equal(watchReady(back, [], [{ id: 'B12', why: 'blocked by B11 (refined)' }, { id: 'B11', why: 'blocked by B12 (refined)' }], new Map([['review-held B12 blocked by B11 (refined)', ago(180)]])).length, 1)
+})
+
+test('review-held (re-check 2a, through the rule): a put-down fix blocked by a step in review for its check is a wait while the check is not late', () => {
+  const store = items(
+    reviewed('B10', 300, 'B12'),
+    fixStep('B12', 'B10', 'refined', 200, { Refined: 'ready', 'Put down': `Painter · ${stamp(ago(90))}`, 'Blocked by': 'B9' }),
+    reviewed('B9', 20, null),
+  )
+  const held = [{ id: 'B12', why: 'blocked by B9 (review)' }]
+  const key = new Map([['review-held B12 blocked by B9 (review)', ago(180)]])
+  assert.deepEqual(watchReady(store, [], held, key), [], 'the check of B9 is 20 min old: not late, a planned wait')
+  const late = items(...store.values()); late.set('B9', reviewed('B9', 300, null))
+  assert.equal(watchReady(late, [], held, key).length, 1, 'the check is late: review-stuck\'s case, and the fix stands still')
+  const nobody = items(...store.values()); nobody.get('B12').head.delete('Put down')
+  assert.equal(watchReady(nobody, [], held, key).length, 1, 'a fix nobody put down: as before')
+})

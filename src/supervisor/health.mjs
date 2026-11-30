@@ -71,7 +71,6 @@ const byId = (a, b) => String(a).localeCompare(String(b), 'en', { numeric: true 
 
 const kindOf = item => valueOf(item, 'Kind') ?? 'step'
 const stepsOf = view => [...view.items.values()].filter(item => kindOf(item) === 'step' && typeof valueOf(item, 'Id') === 'string')
-/** When a History line was written: "- 2026-10-24 09:00 who: what". */
 
 /**
  * Signals change 3: the board's "go on" line to a stopped holder of this step since `since` (its History line), in the

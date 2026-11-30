@@ -634,7 +634,7 @@ export const WORK_FIELDS = ['action', 'id', 'branch', 'step', 'steps', 'names', 
   'fix',
   // 0.29.0: an asset request's earlier iteration (A<n>) and a library pick (a path in the library folder).
   'follows', 'picked',
-  // 0.38.0, P3 (the go-live line): the head a worker pushed and chat 1's go on `line`; the item to put another in front of on `line-move`.
+  // 0.39.0, P3 (the go-live line): the head a worker pushed and chat 1's go on `line`; the item to put another in front of on `line-move`.
   'head', 'go', 'before']
 
 /** B421: what the mod sets on a call itself, never the chat (the board's MOD_FIELDS, src/work/actions.mjs), and the two keys the engine adds to a tool's input (the tool's name and the call's id). */

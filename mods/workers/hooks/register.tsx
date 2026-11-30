@@ -3070,7 +3070,7 @@ async function afterWorkAnswer($: EngineInterface, action: string, input: Record
   // B298: a close (or next) tells which of the person's instructions stay open.
   const open = openFrom(read)
   if (open !== null) openInstructions = open
-  // 0.38.0 (P3): a step put in the go-live line ends the worker's step as a report does (the line lands it, the worker is free).
+  // 0.39.0 (P3): a step put in the go-live line ends the worker's step as a report does (the line lands it, the worker is free).
   if (action === 'report' || (action === 'line' && answer.ok)) {
     if (turn === turnNumber) {
       hasReported = true
