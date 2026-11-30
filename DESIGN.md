@@ -8286,7 +8286,9 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   stopped within 10 s of a wake). A gap between two looks over the queue's own threshold (`sleepGapOf`, below) is a sleep, and a
   sleep before the slot gives no extra time after it. PowerShell cannot import the threshold, so the script asks for it once
   (`tools/landing.mjs awake-gap`; tools/one-at-a-time.mjs is copied aside with the helper for it). Without an answer it says so,
-  and both bounds count every minute, as before. Tests: test/awakeClock.test.mjs.
+  and both bounds count every minute, as before. The script and the gate's log say how much time each run left out. A busy PC whose
+  looks come just under the threshold is no sleep, so a hung gate is still stopped. A test follows the script's own copy lines and
+  every import of what they copy. Tests: test/awakeClock.test.mjs.
   Past either bound the whole tree is killed (taskkill /T, then the leftover descendants by their parent chain) BEFORE the log line
   "the gate ran longer than N minutes after it got its slot and was stopped" (or "waited longer than ... for the one-at-a-time
   slot"), which `gatePassed` reads as the verdict, so the refusal names the timeout. The word HEAVY_RUN_FIRST stays with the helper:
@@ -9282,7 +9284,7 @@ gate's whole hour. At 12:05 the 45-minute age rule removed a live gate's lock, a
 - **A hung test costs minutes, not the hour** (tools/test.mjs). node --test runs with `--test-timeout` (10 minutes,
   TEST_TIMEOUT_MS), never `--test-force-exit` (the first F39 gate: it ended files while their tests still waited). A test that hangs and leaves a timer keeps its file open until the watchdog.
   A stall watchdog ends the run with its whole tree when there has been no output for 15 minutes awake (TEST_STALL_MS; F95: time
-  asleep does not count, src/awakeClock.mjs, read at every look and every output): a file
+  asleep does not count, src/awakeClock.mjs, read at every look and every output, and the run says how much it left out): a file
   that hangs at its top level. It ends with "stalled: ...; files still open: ..." (a second reporter, tools/openFilesReporter.mjs,
   writes which files are taken up and ended). Since the review a stall is a refusal with no rerun (see below).
   B1575: the reporter also writes a line per failed test, and a stall's second line, "failed before the stall: ...", names the
@@ -9398,10 +9400,12 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
   - or is on probation.
   A change to the light check itself (test/slow-files.json, src/lightCheck.mjs, tools/test.mjs, and src/bigSuite.mjs,
   src/awakeClock.mjs and tools/one-at-a-time.mjs, which it loads) runs every slow file, so a branch is never judged by a list it changed.
-  F90 (2026-11-30): such a tool counts as unchanged, also for the areas, when its code is the same as where the branch left main:
-  only comments or the space around the code changed. B1593's three-line header comment made its gate run every slow file, and it
-  passed the 60-minute clock. `codeOf` compares both versions as Node's own parser prints them, without comments
-  (`module.stripTypeScriptTypes`, transform mode). When that is not sure, every slow file runs: a syntax error, a Node without it,
+  F90 (2026-11-30): such a tool counts as unchanged, also for the areas, when only whole-line `//` comments changed since the branch
+  left main (chat 1: no other change). B1593's three-line header comment made its gate run every slow file, and it passed the
+  60-minute clock. Both versions must have the same other lines and the same code (`codeOf`), which proves that each such line is
+  a comment (in a template it is text). `codeOf` prints a text as Node's own parser does, without comments
+  (`module.stripTypeScriptTypes`, transform mode; an experimental API). No slow test file reads one of these tools as text
+  (checked 2026-11-30); one that does must still run on any change to it. When it is not sure, every slow file runs: a syntax error, a Node without it,
   anything it reads as a type (strip mode then changes the text: `f(a < b, c > (d))` reads as one call), a new or deleted tool. The
   log says which tool counts as unchanged.
   Its first lines say how many files run, and which slow files and why ("light check: runs test/x.test.mjs (area: src/y.mjs)").
@@ -9418,7 +9422,8 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
     is stopped and started again as an ordinary one. A run counts from when it took its slot, so an idle run that waited from 23:00
     and ran at 01:10 is the night run.
   - Its state lies beside the PC's test lock (`<lock>.board-big-suite.json`), so every gate worktree reads the same probation.
-  - A run the queue stopped at its hold cap (124) is "could not run", never red. A stall is red, with the files it left open.
+  - A run stopped at its own limit (F95, below) or at the queue's hold cap (124) is "could not run", never red. A stall is red, with
+    the files it left open.
     B1575: a stall also reruns alone the files that failed before it (the big run of 2093e58, 2026-11-27, stalled on landScript
     after the carry, F24b and sweep files had failed, and reran nothing). The open files stay red and are never rerun; the record
     keeps them apart (`stalled`), and a stall stays red even when every rerun passes. A rerun alone that could not run after a
@@ -9442,24 +9447,64 @@ fix step itself, and that slow test runs in the light check for a while. Plan: .
   - The failing files are repository paths: on Windows node prints `test at test\a.test.mjs`, and a `location:` line gives the whole
     path in the run's worktree. With the backslash the probation key never matched the light check's.
   - A runner killed by a sleep or a reboot leaves its worktree with a live junction. The next runner sweeps every `board-big-suite-*`
-    folder first, each the safe way: junction first. No runner starts, and none sweeps, while a big run is in the queue (the idle room,
+    folder first, each the safe way: junction first. No runner starts, and none sweeps, while a big run is in the queue (the idle room, the settle room (F95),
     the queue or a slot, its rerun alone too), also one whose runner died while its one-at-a-time child still runs. A ticket whose beat
     is older than 5 minutes is no live run (a killed run's, its pid maybe reused). A leftover folder git no longer knows as a worktree
     goes as a plain folder once its junction is gone, so it never fails every run of its commit.
+- **The full run can finish** (F95, 2026-11-30; chat 1 chose this over running it in parts that keep their results: look at that again
+  if full runs still do not finish after a week):
+  - **The settle room counts as queued** (`bigRunQueued`), also for a waiting run whose queue code main changed (`stillWaits`). A run
+    that gave way settles there. From 2026-11-29 10:09 on, such a run was not seen: past the runner's 3 hours the board started a
+    new runner, whose sweep ended the old run, and its count of give-ways began again. Runners started at 10:33, 13:42, 16:53 and
+    20:05Z, the first three gave way twice each, and no run reached the turn it keeps after three.
+  - **The first look after a sleep starts nothing** (src/bigSuitePass.mjs `looks`, kept by server.mjs). Right after a wake, every
+    beat is more than 5 minutes old, so a live run looks gone (a new runner started 16 s after the wake of 11-30 07:57:24Z). A look
+    over 5 s late comes after a sleep (`LATE_LOOK_MS`; a timer that is due fires at the wake). Never two looks in a row, so a slow
+    board still starts it. Filing goes on.
+  - **A run and a rerun alone hold their slot at most 60 minutes awake** (`BIG_RUN_MAX_MS`). Past it, the tests end with what they
+    started, the log says "big suite: stopped after 60 minutes awake, its limit", and the run "could not run": no red, no reset. Three
+    such runs in a row get the board's fix step (`NOT_RUN_STEP_AFTER`, below). A `slept` run neither adds to that count nor resets it.
+    The limit is kept inside the slot (`runLimited`, in the `--slot` mode and in `--alone` for a rerun), never as HEAVY_RUN_MAX_MS. A
+    waiting run also judges other holders by that one (`whyStale`): with 60 minutes, the waiting big run would free the slot of a
+    live run after 70 minutes, while any other run may hold its slot for 120, so two heavy runs could run side by side.
+    The stalled run of 11-27 15:42Z took 94 minutes; with the limit it is "could not run" instead of red.
+  - **The longest wait a kept turn can give a go-live.** A run that gave way three times keeps its next turn, which starts only with
+    no gate in the line. A gate that comes right after it waits:
+    1. The kept turn: up to 60 minutes awake, read every 30 s. The last three full runs that ended by themselves before 11-29 took
+       36, 43 and 45 minutes, and one on 11-27 took 47.
+    2. The stop: ending the tests and the sweep of the folder (its PowerShell gets at most a minute), then the slot goes back. Together
+       about 62 minutes of the gate's 120 (`gateQueueMinutes`, both awake), so about 58 are left.
+    3. What goes ahead of the gate then: other gates that came before it, and every ordinary run that came at least 30 minutes
+       before it (FIRST_LEAD_MS). That can be runs that queued behind the kept turn in its first 30 minutes, if the gate came in its
+       second half; the gate then waits at most half the turn. A settling run never goes ahead of a gate.
+    From 11-23 to 11-30 (the run log, 508 ordinary runs), an ordinary run took 2 minutes in the middle, 11 at the 95th percentile and
+    25 at the 99th. The two longest (535 and 581 minutes by the wall clock) count any sleep; the next longest took 46. The gates and
+    reruns of that week waited 0 minutes in the middle, 30 at the 95th percentile and at most 48. So there is room for the older
+    runs of a normal day. It is no guarantee: one ordinary run may hold its slot for 120 minutes, and a gate behind that one can
+    run out of its own wait without any kept turn. The kept turn only adds to that. A rerun alone that gave way three times keeps
+    its own next turn too, with the same limit; its count starts at 0, so it does not follow right behind the run's kept turn.
 - **When it runs** (`dueNow`, the person's words: idle, at least every 4 hours, each night):
   - no run yet;
   - the night run (from 01:00, none started since midnight: a run that took its slot at 00:55 is that night's run);
-  - an hour after the last start, while main moved past the last run, that run was not green, or (F95) a file is on probation, so
-    the same commit can give it its second green. Such a run waits for an idle PC until 4 hours after the last start, then it goes
+  - an hour after the last start, while main moved past the last run, or (F95, chat 1) the same commit can give a probation file with
+    exactly one green its second, at most twice extra per commit (`SAME_COMMIT_EXTRA`; every run of it counts but a `slept` one, also
+    one that could not run, and the night run). A file that always fails gives no extra run. Before, a red commit ran again every
+    hour. Such a run waits for an idle PC until 4 hours after the last start, then it goes
     as an ordinary run.
   Core review: an earlier "main moved" made a big run follow almost every landing, more full-suite load than the gates it saved,
   and a gate that came in its 15-45 minutes waited behind it. A second review: without the idle wait in the daytime, every run went
   ordinary at the 4-hour mark, ahead of the workers' later runs.
   - With no local main, nothing starts.
 - **Red** (`recordRun`, `goLivesIn`, `fixStepOf`):
-  - A red run puts the files that failed again on probation, and each leaves after two green big runs in a row (chat 1). F95
-    (2026-11-30): a red run starts only the counts of the files that failed anew; the other files keep theirs. Before, one failing
-    file set every count back to 0, and with no green run on record no file ever left probation.
+  - A red run puts the files that failed again on probation, and each leaves after two greens in a row (chat 1). F95 (2026-11-30):
+    before, one failing file set every count back to 0, and with no green run on record no file ever left probation. Now a red run:
+    - starts only the counts of the files that failed anew;
+    - gives a green to each other probation file that its own results show as run and passed, or that is flaky. The results are its
+      last list of file times, less its "test files that failed" line (`passedFiles`; tools/test.mjs writes both from its reporter);
+    - leaves the count of a file that never started, was still open, or failed and was not run again alone (past the 10 reruns, or a
+      rerun that could not run after a stall); such a file that is new still goes on probation;
+    - moves no count when it names no failed file, because nobody can tell which one failed.
+    Each green run counts one for every probation file, as before.
   - The board's pass (src/bigSuitePass.mjs, every 10 minutes, only on the PC's first board; config `bigSuite`) files one fix step
     for each red streak and file (`owedOf`):
     - a red that lasts across landings files once, and a set that shrinks files nothing;

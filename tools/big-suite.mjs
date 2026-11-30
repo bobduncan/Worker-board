@@ -25,6 +25,8 @@
 // when a failing file was never rerun (past RERUNS_MAX), or when a rerun alone that slept itself did not pass. A file that fails
 // again in a rerun without a sleep is red as before. The real case: the run of 2026-11-30 08:41Z (asleep 08:57-13:02Z) stalled
 // on landScript, and the PC's restart cut off carryTwoPc's rerun alone; both went on probation.
+// Chat 1 (2026-11-30): the full run (`--slot`) and each rerun alone (`--alone`) end after 60 minutes awake in their slot
+// (BIG_RUN_MAX_MS, runLimited): then the run "could not run". A run that settles after a give-way counts as queued (src/bigSuite.mjs).
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
@@ -208,7 +210,7 @@ export function passedFiles(output, folder = null) {
 
 /**
  * The verdict of a big run from its whole output and exit code: `{ outcome, failed, why }`, the files as repository paths. Stopped at
- * the queue's hold cap (124, or one-at-a-time's line): could not run, never red. A stall is red with the files left open (`stalled`)
+ * the queue's hold cap or its own limit (F95, LIMIT_LINE; 124, or one-at-a-time's line): could not run, never red. A stall is red with the files left open (`stalled`)
  * and the ones that failed before it (`before`, B1575), both in `failed`. PURE.
  */
 export function verdictOf(output, code, folder = null) {
