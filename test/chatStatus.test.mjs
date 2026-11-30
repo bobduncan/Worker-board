@@ -34,6 +34,18 @@ test('row 1: a fresh busy report beats the person\'s pause and a hand-over SUSPE
   assert.equal(status(running, { handover: handover('suspended', 'the person pauses the chats'), isPersonPause: true }).status, STATUSES.WORKING)
 })
 
+test('row 1 (B1612): while the person pauses, a lane held only by a background command is Paused; a turn, another hold and an ask are not', () => {
+  const held = lane('working', { heldBy: 'background', report: report('idle') })
+  const paused = { isPersonPause: true, pausedBackground: 'command' }
+  assert.deepEqual([status(held, paused).status, status(held, paused).why], [STATUSES.PAUSED, 'background command runs'])
+  // Also where its pictures ended a while ago ("no news"): the pause is the reason it rests.
+  assert.equal(status({ ...held, backgroundNoNews: { words: 'background task since 13:50, no news', since: 1, attention: true } }, paused).status, STATUSES.PAUSED)
+  for (const pausedBackground of ['agent', 'unknown', null]) assert.equal(status(held, { isPersonPause: true, pausedBackground }).status, STATUSES.WORKING, String(pausedBackground))
+  assert.equal(status(held, { pausedBackground: 'command' }).status, STATUSES.WORKING, 'no pause')
+  assert.equal(status(lane('working', { report: report('busy') }), paused).status, STATUSES.WORKING)
+  assert.equal(status(lane('waiting', { report: report('idle') }), paused).status, STATUSES.WAITING)
+})
+
 test('row 2: asking, or a blocking ask open, is Waiting for you (also when asleep)', () => {
   assert.equal(status(lane('waiting', { report: report('asking') })).status, STATUSES.WAITING)
   assert.equal(status(lane('waiting', { asleep: true, isRunning: false, report: report('idle', 10 * MIN) })).status, STATUSES.WAITING)

@@ -2574,13 +2574,13 @@ function drawStability(state) {
 // pause:start
 /**
  * B364: the ring's states, in the order the names beside it are listed, each with what its chats run in the background
- * (`background`, null for nothing; B1612) and what is said after the group's names. A helper, or work that may be one, holds
+ * (`background`, null for nothing; B1612) and what is said after the group's names (after one name, and after more). A helper, or work that may be one, holds
  * Safe; a command alone does not.
  */
 const PAUSE_STATES = [
   ['working', null, ''], ['asking', null, ' (waiting for you)'], ['typing', null, ''],
-  ['background', 'agent', ' (background helper runs)'], ['background', 'unknown', ' (background work)'],
-  ['still', null, ''], ['still', 'command', ' (background command runs)'], ['off', null, ' (not running)'],
+  ['background', 'agent', ' (background helper runs)', ' (background helpers run)'], ['background', 'unknown', ' (background work)'],
+  ['still', null, ''], ['still', 'command', ' (background command runs)', ' (background commands run)'], ['off', null, ' (not running)'],
 ]
 
 /**
@@ -2600,9 +2600,10 @@ function pauseRing(pause) {
   const running = chats.filter(chat => chat.state !== 'off')
   const still = running.filter(chat => chat.state === 'still').length
   const groups = PAUSE_STATES
-    .map(([state, background, after]) => ({ state, names: chats.filter(chat => chat.state === state && (chat.background ?? null) === background).map(chat => chat.name), after }))
+    .map(([state, background, one, more = one]) => ({ state, names: chats.filter(chat => chat.state === state && (chat.background ?? null) === background).map(chat => chat.name), one, more }))
     .filter(group => group.names.length > 0)
-    .map(({ state, names, after }) => ({ state, text: `${names.join(', ')}${after}` }))
+    .map(({ state, names, one, more }) => ({ state, text: `${names.join(', ')}${names.length === 1 ? one : more}` }))
+  const commands = chats.filter(chat => chat.background === 'command').map(chat => chat.name)
   // B1612: a go-live that runs holds Safe too. It is no chat, so it has no slice.
   const goLive = pause.goLive ?? null
   if (goLive !== null) groups.unshift({ state: 'background', text: goLive.branch === null ? 'A go-live runs' : `A go-live of ${goLive.branch} runs` })
@@ -2610,8 +2611,8 @@ function pauseRing(pause) {
     `Paused since ${clock(pause.since)}.`,
     // B386: which chat a line is being typed into is a detail, not said on the panel.
     ...chats.filter(chat => chat.state === 'typing').map(chat => `A line is being typed into ${chat.name}.`),
-    // B1612: a background command holds nothing, but an app restart ends it.
-    ...chats.filter(chat => chat.background === 'command').map(chat => `A background command of ${chat.name} still runs: an app restart ends it.`),
+    // B1612: a background command holds nothing, but its end starts a turn (then the card says Pausing… again), and an app restart ends it.
+    ...(commands.length === 0 ? [] : [commands.length === 1 ? `A background command still runs (${commands[0]}): its end starts a turn; an app restart ends it.` : `Background commands still run (${commands.join(', ')}): the end of each starts a turn; an app restart ends them.`]),
     // B442: lines the pause holds back wait for the resume; they keep nothing from being safe.
     ...((pause.held ?? []).length === 0 ? [] : [`${pause.held.length === 1 ? '1 line waits' : `${pause.held.length} lines wait`} for the resume (${pause.held.map(one => `${one.chat}${one.step === null ? '' : `: ${one.step}`}`).join(', ')}).`]),
     // Pause truth item 7 and review 4, 8: a step in review has no chat to resume; what it waits on is said only where the board knows it.

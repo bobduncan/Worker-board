@@ -1505,15 +1505,26 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   **helper** (the report's `agents` true) still changes files, so it holds Safe, and the card says "Worker 2 (background
   helper runs)"; a **command** alone (`agents` false) leaves its chat still and holds nothing: "Worker 1 (background
   command runs)", and the details say that an app restart ends it; where the board is not told which (`unknown`: a Workers
-  mod that sends no `agents` (every mod until the one that does is live), or a chat read from its transcript) it may be a helper, so it holds Safe as "background
+  mod that sends no `agents` (every mod until the one that does is live), or a chat read from its transcript), or not by the
+  chat's word now, it may be a helper, so it holds Safe as "background
   work", never as working (principle 3). An asleep chat's background work ended with its process. A lane the board
   cannot read still counts as working (B1611), and Resume all's reading of background work is unchanged (`showsWork`).
-  Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
+  *Only the chat's word now counts* (chat 1's review): a command's end starts a turn by itself, which the board does not
+  hear from a lane it cannot read (its link gone, or silent for 30 seconds to 5 minutes), from a report kept from before
+  the board's start (`heardAt`, until the chat's first report), or where the lane stands as it was over an old report
+  (the board hears no chat, B736; a limit's pause). So `agents` is read only from a lane that is not unknown, from a
+  report of this board process (`isHeardNow`) whose own age is at most `unknownAfterSeconds`; else it is `unknown` and
+  holds. *Shut down* (`isShutdownDue`) still waits for a command, within its 5 minutes, as before: the turn its end
+  starts hears of the pause only while the board runs. *The chat's row* says the same as the card: under the pause a
+  lane held by background work that the card counts as still with a command reads Paused, "background command runs"
+  (`statusOf`'s `pausedBackground`, from `pause.chats`); a lane that works for its pictures or waits for the partner
+  keeps its row, as before. Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
   is a background command of the chat that runs it, and a PC restart cuts it off halfway, so it holds Safe on its own
   (chat 1's point): by its lock (`landing.mjs` `goLiveNow`, read by the server for every state as `goLive`), not by the
   chat's background work, so it depends on no mod. Its check counts as its landing does; a stale lock, or one whose
   process ended, does not (`landingRuns`, the same rule as `landingRestarts`, which asks for the land phase too). The
-  card says "A go-live of <branch> runs"; it is no chat, so it has no slice. Two limits (chat 1 agreed): the lock is read in the board's own data
+  card says "A go-live of <branch> runs"; it is no chat, so it has no slice. It and a background chat are drawn in a
+  quiet blue that does not blink: amber is for what needs the person. Two limits (chat 1 agreed): the lock is read in the board's own data
   folder, so a board in another folder (the trial copy) does not see it; and Safe is as old as the last state, so a
   go-live that starts right after one shows at the next. The transcript does not tell the
   kinds apart: the board reads only its last part, and a helper started before that would be let go. Failing would show as
