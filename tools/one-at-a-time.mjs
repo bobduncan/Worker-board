@@ -622,17 +622,32 @@ export function queueOrder(tickets) {
 }
 
 /**
+ * The orders to count an unread ticket in (`unknown`), which may be a gate's, an ordinary run's or a settling run's: with n of them
+ * n + 1, not a count for each mix. In each the ones that came first are gates and the rest are ordinary: none a gate, the first one,
+ * the first two, and so on. That is enough for a run whose own ticket is read. An ordinary run goes before at least as many runs as
+ * a settling one or one of an old copy. A gate does too, as it counts 30 minutes earlier, but the latest gate of the line also moves
+ * the settling runs back. Once one is the latest gate, those that came before it move nothing as gates. PURE.
+ */
+function ordersOf(tickets) {
+  // A name starts with the moment its ticket came.
+  const unread = tickets.filter((one) => one.unknown).map((one) => one.name).sort()
+  return Array.from({ length: unread.length + 1 }, (_, gates) => {
+    const ordinary = new Set(unread.slice(gates))
+    return tickets.map((one) => (ordinary.has(one.name) ? { ...one, first: false } : one))
+  })
+}
+
+/**
  * How many tickets go before `ticketName` in the queue's order (`first` is kept for the callers of before F39: the ticket says it).
- * Ticket order (chat 1's review): an unknown ticket only ever makes this run wait longer. As a gate it may also move a settling run
- * back, behind it, so the larger count of two orders holds: with every unknown ticket a gate, and with every one ordinary. It never
- * tries a mix. With one slot that was never too low, but with two or more it was in 211 of 127,928 random lines (chat 1's
- * reviewer), so a run could start too early. Before more than one slot (Away, part 3) this must count right for every mix.
+ * Ticket order (chat 1's review): an unread ticket only ever makes this run wait longer, so this is the largest count over every mix
+ * of what the unread ones can be (ordersOf). Until test-slots it was the larger one of all as gates and all as ordinary, never a mix.
+ * With one slot that was never too low; with two or more it was in 211 of 127,928 random lines, so a run could start too early.
+ * test/aheadOfMixes.test.mjs compares it with every mix on random lines.
  */
 export function aheadOf(order, ticketName, first) {
   const mine = order.find((one) => one.name === ticketName) ?? { name: ticketName, first: first === true, fair: true }
   const all = order.some((one) => one.name === ticketName) ? order : [...order, mine]
-  const count = (tickets) => queueOrder(tickets).findIndex((one) => one.name === ticketName)
-  return Math.max(count(all), count(all.map((one) => (one.unknown ? { ...one, first: false } : one))))
+  return Math.max(...ordersOf(all).map((tickets) => queueOrder(tickets).findIndex((one) => one.name === ticketName)))
 }
 
 /** Ticket order: how many files this process wrote beside the folders: each try has a name of its own, so a held one is never in the way. */
