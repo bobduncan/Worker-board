@@ -63,7 +63,7 @@ test('the owner\'s report from review runs the check again (the flow\'s move rev
     // No merged commit named this time: the one reported before still counts.
     assert.deepEqual(again.result.check, { id: 'B1', branch: 'b1-lamps', result: 'The lamps glow, all of them.', merged: 'c0ffee1', touches: [] })
     assert.equal(valueOf(await item(dir, 'B1'), 'State'), 'review')
-    assert.deepEqual((await history(dir, 'B1')).slice(-2), ['- 2026-10-17 11:06 Lamplighter: reported again', '- 2026-10-17 11:06 server: check pending'])
+    assert.deepEqual((await history(dir, 'B1')).slice(-3), ['- 2026-10-17 11:06 Lamplighter: reported again', '- 2026-10-17 11:06 server: owes no result check: no agreed points and no Standard to check', '- 2026-10-17 11:06 server: check pending'])
     assert.equal((await item(dir, 'B1')).sections.get('Context').at(-1), '  Reported again by Lamplighter on 2026-10-17 at 11:06: The lamps glow, all of them.')
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

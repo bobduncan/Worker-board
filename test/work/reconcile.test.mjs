@@ -6,7 +6,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { ASK_MS, GRACE_MS, IDLE_HOLD_MS } from '../../src/config.mjs'
-import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { DEFAULT_FLOW, parseFlow } from '../../src/work/flow.mjs'
 import { parseItem } from '../../src/work/item.mjs'
 import { reconcile } from '../../src/work/reconcile.mjs'
 
@@ -157,4 +161,19 @@ test('B305: a step blocked by an ask that is answered or withdrawn is delivered,
   assert.deepEqual(run([ask('B279', 'answered'), after('B279')], [main('Units')]).deliveries.map(one => one.id), ['B286'])
   assert.deepEqual(run([ask('B279', 'withdrawn'), after('B279')], [main('Units')]).deliveries.map(one => one.id), ['B286'])
   assert.deepEqual(run([ask('B279', 'open'), after('B279')], [main('Units')]).deliveries, [])
+})
+
+// P3 (chat 1's review of B1629, 2026-11-30): a step in the go-live line is the line's runner's alone: the refresh names no move for it
+// (the flow's "in line → review" by the server has no guard), with the default flow and with the flow setup writes (examples/work/flow.json).
+test('a step in the go-live line is never moved by the refresh, whichever flow holds the line', () => {
+  const examples = parseFlow(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'examples', 'work', 'flow.json'), 'utf8'))
+  assert.equal(examples.problem, null)
+  for (const flow of [DEFAULT_FLOW, examples.flow]) {
+    assert.ok(flow.step.moves.some(one => one.from === 'in line' && one.to === 'review'), 'the line is in this flow')
+    const done = run([step('B7', 'in line', { Owner: 'Lamplighter', Branch: 'b7-lamps' })], [lane('Lamplighter')], { flow })
+    assert.deepEqual(done.moves, [])
+  }
+  // The same step in review with its check passed and its look answered still moves, as before (the skip is the line's alone).
+  const review = step('B8', 'review', { Owner: 'Lamplighter' }, { History: ['- 2026-10-17 11:30 Lamplighter: in progress → review', '- 2026-10-17 11:31 server: check passed'] })
+  assert.ok(run([review], [lane('Lamplighter')]).moves.length <= 1)
 })

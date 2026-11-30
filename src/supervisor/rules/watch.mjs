@@ -16,7 +16,7 @@ import { linkGoneNames, wordLanesOf } from '../../modGone.mjs'
 import { holderWords as heldWords } from '../../rebuildMarks.mjs'
 import { isCarryWord, plainWhy } from '../../wakeCarry.mjs'
 import { SIDE_WORD } from '../../work/sideWord.mjs'
-import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord } from '../../work/holderTimers.mjs'
+import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
 import { overlapIn } from '../../work/guards.mjs'
@@ -183,8 +183,8 @@ function staleSuspended(view, ctx) {
   return found
 }
 
-/** The states whose Touches hold a ready task back from the hand-out: given or under way (work/handOut.mjs `match`). */
-const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you']
+/** The states whose Touches hold a ready task back from the hand-out: given, under way, or in the go-live line (work/handOut.mjs `match`). */
+const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 'in line']
 
 /**
  * 3. Redesign Part 2 (2026-10-25, its Done when: "a task waits while a worker is free"): a ready task (the view's
@@ -225,6 +225,49 @@ function readyWhileFree(view, ctx) {
     })
   }
   return found
+}
+
+/** P3: how long a step may stand "in line" with no item in the go-live line before the rule names it (a line call writes both at once). */
+export const LINE_LOST_MINUTES = 5
+
+/**
+ * P3 (chat 1's core review, 1): a step "in line" whose go-live line holds no item for it, for longer than LINE_LOST_MINUTES: nothing will
+ * ever land it, and nothing gives it back. One finding per step (key `line-lost <step>`), for the main chat: take it out (work line-out)
+ * or put it in again. Only on a board that runs the line (its view carries the line).
+ */
+function lineLost(view, ctx) {
+  const line = view.goliveLine
+  if (line === null || line === undefined) return []
+  const kept = new Set(line.items.map(one => one.step))
+  const found = []
+  for (const item of stepsOf(view).filter(one => stateOf(one) === 'in line')) {
+    const id = valueOf(item, 'Id')
+    if (kept.has(id)) continue
+    const key = `line-lost ${id}`
+    // Counted from when the rule first saw the item missing (a line call writes the step, then its item, a moment later).
+    const ms = lasted(view, ctx, key)
+    if (ms <= LINE_LOST_MINUTES * MIN) continue
+    found.push({
+      rule: 'line-lost', key, subject: id,
+      text: `${id} is in the go-live line by its state, but the line holds no item for it: nothing will land it. Main: work line-out ${id} (back to its builder first)`,
+      evidence: `${id} in line since ${valueOf(item, 'Since') ?? 'a time not known'}; the line holds ${line.items.map(one => one.step).join(', ') || 'nothing'}`,
+    })
+  }
+  return found
+}
+
+/**
+ * P3 (chat 1's third look, D): the go-live line stopped after its faults in a row (its file's `stopped`): one finding for the board (key
+ * `line-stopped board`) for as long as it stays stopped, so its incident stands until the main chat's or the person's line-go.
+ */
+function lineStopped(view) {
+  const stopped = view.goliveLine?.stopped ?? null
+  if (stopped === null || typeof stopped?.why !== 'string') return []
+  return [{
+    rule: 'line-stopped', key: 'line-stopped board', subject: 'board',
+    text: `the go-live line stopped ${stopped.reason === 'rollback-failed' ? 'after a failed rollback' : 'after its faults in a row'}: ${stopped.why}. Main: work line-go once it is fixed`,
+    evidence: `stopped since ${Number.isFinite(stopped.at) ? clockOf(stopped.at) : 'a time not known'}; ${view.goliveLine.items.length} item(s) wait in it`,
+  }]
 }
 
 /** B1160 part 2: how long free workers may idle while every waiting step is held back by a Touches overlap before the rule names it. */
@@ -780,17 +823,21 @@ function focusWordsHold(view, fixId, held) {
   return typeof goal === 'string' && focusGoalsOf(view.focus, view.goals).has(goal)
 }
 
-/** B1021: the states in which a step is with a worker that was given it or took it. */
-const MOVING = ['queued', 'taken', 'in progress']
+/**
+ * B1021: the states in which a step is with a worker that was given it or took it. P3 (chat 1's core review of the combo, 2026-11-30):
+ * a step in the go-live line moves too: the line lands it, one at a time, hours apart at times (Low, a long gate); a line that really
+ * stands still is line-stopped's or line-lost's case, never review-held's.
+ */
+const MOVING = ['queued', 'taken', 'in progress', 'in line']
 /** F5 verifier 3, 6: the states of the step a Touches overlap hold waits for in which the hold is a wait. */
 const OVERLAP_WAITS = [...MOVING, 'waiting on you']
 
 /**
  * B1021 (X148: B1018 blocked by B1014, which waited for its own ready fix B1020 while the limit held every hand-out): whether a
- * step that blocks a held fix moves: it is with a worker (queued, taken, in progress), or in review behind a chain of open fixes
- * at work (`chainWaitOf` atWork) or ending in a refined fix the ready list does not hold, or whose last fix is held only by a block
- * of steps that move or wait for the person themselves. A step in review for its check, a chain ending in a fix not refined yet
- * or held for another reason, or any other state stands still. `visited` keeps a loop of blocks from running on.
+ * step that blocks a held fix moves: it is with a worker (queued, taken, in progress, in line), or in review behind a chain of open
+ * fixes at work (`chainWaitOf` atWork) or ending in a refined fix that moves (`refinedMoves`). B1615 (X274: B1583 behind its fix B1614,
+ * blocked on purpose by B1607, a ready step waiting only for a free worker): a refined blocker moves the same way. A step in review for
+ * its check, a chain ending in a fix not refined yet, or any other state stands still. `visited` keeps a loop of blocks from running on.
  */
 function stepMoves(view, id, visited) {
   const step = view.items.get(id)
@@ -798,25 +845,57 @@ function stepMoves(view, id, visited) {
   visited.add(id)
   const state = stateOf(step)
   if (MOVING.includes(state)) return true
+  if (state === 'refined') return refinedMoves(view, id, visited)
   if (state !== 'review') return false
   const chain = chainWaitOf(id, view.items, view.held, view.now, view.recaps)
   if (chain === null) return false
   if (chain.atWork) return true
-  const why = (view.held ?? []).find(one => one.id === chain.end)?.why ?? null
-  if (why === null) return stateOf(view.items.get(chain.end)) === 'refined'
-  return holdMoves(view, why, visited)
+  return refinedMoves(view, chain.end, visited)
 }
 
-/** B1021: whether a held why is a block by steps that all move or wait for the person (`stepMoves`, B916's `personHold`). */
-export function holdMoves(view, held, visited = new Set()) {
+/**
+ * B1615 (X274) and chat 1's re-check of the combo (2026-11-30), the ONE rule for a refined step: a step the board put down (F74), a fix
+ * nobody holds, a chain's last fix: it moves when the ready list lists it (it waits only for a free worker: ready-while-free and
+ * handover-unanswered watch that wait); one the ready list holds moves only when its own hold moves: the person's open ask or rethink
+ * hold (B660, `personHold`: the person has it on their list already), or a block by steps that move or wait for the person
+ * (`holdMoves`). Held for anything else (a hold in words, a standard, an answer not folded in yet, its refine open, outside the focus),
+ * or on neither list, it stands still (B1021's chain end read "refined" as moving before; the hand-out's own answer decides now).
+ */
+function refinedMoves(view, id, visited) {
+  if (stateOf(view.items.get(id)) !== 'refined') return false
+  const why = (view.held ?? []).find(one => one.id === id)?.why ?? null
+  if (why !== null) return personHold(view, why) || holdMoves(view, why, visited, id)
+  // Not held: listed, it waits only for a free worker; neither (its refine open, a view without the hand-out's lists): it stands still.
+  return (view.ready ?? []).some(one => one.id === id)
+}
+
+/**
+ * Chat 1's re-check (finding 2a): a fix the board put down (F74) that is blocked by a step in review for its check waits as it did while
+ * its worker held it: the block moves while review-stuck finds that check not late (a check that really is stuck is review-stuck's case).
+ */
+function checkMoves(view, blocker, of) {
+  if (of === null || of === undefined || putDownOf(view.items.get(of)) === null) return false
+  const step = view.items.get(blocker)
+  if (step === undefined || stateOf(step) !== 'review') return false
+  const wait = reviewWaitOf(step, view.items, view.held, view.now)
+  return wait?.kind === 'check' && reviewLateOf(view, step, wait)?.late !== true
+}
+
+/**
+ * B1021: whether a held why is a block by steps that all move or wait for the person (`stepMoves`, B916's `personHold`). `of` is the
+ * held step itself (review-held's fix), for the case of a put-down fix behind a check (`checkMoves`).
+ */
+export function holdMoves(view, held, visited = new Set(), of = null) {
   // F5 review 7: a step held back by a Touches overlap waits for that step: a wait while it moves.
   const overlap = /^waits: same files as (B[0-9]+)\b/.exec(held ?? '')?.[1] ?? null
   // F5 verifier 3, 6: any overlap hold is a wait while its step is under way, waiting on the person included (the ready list holds
-  // it only then; the step itself is the one named).
+  // it only then; the step itself is the one named). A refined step (put down, F74) moves by the one rule (`stepMoves` → `refinedMoves`).
   if (overlap !== null) return OVERLAP_WAITS.includes(stateOf(view.items.get(overlap))) || stepMoves(view, overlap, visited)
   if (!BLOCKED_HOLD.test(held)) return false
   const ids = [...new Set(held.match(/B[0-9]+/g) ?? [])]
-  return ids.length > 0 && ids.every(id => waitsForPerson(view.items.get(id), view.items, view.held, view.now, view.recaps) || stepMoves(view, id, visited))
+  // Chat 1's last check of the combo: each blocker walks its own copy of `visited` (a step two blockers lead to, B9 behind B11 and B13, is
+  // no loop: it moves for both); a real loop (B11 ↔ B13) still ends, as the copy carries the path walked so far.
+  return ids.length > 0 && ids.every(id => waitsForPerson(view.items.get(id), view.items, view.held, view.now, view.recaps) || stepMoves(view, id, new Set(visited)) || checkMoves(view, id, of))
 }
 
 /**
@@ -831,7 +910,7 @@ export function holdMoves(view, held, visited = new Set()) {
  * from the end of the person's last pause. No ready list in the view: nothing.
  * B1021 (X148: B923 → B953 → B972 → B991 → B1018, held "blocked by B1014 (review)", B1014 behind its own ready fix B1020, while the
  * 5-hour limit held every hand-out): a block by steps that all move (`holdMoves`: with a worker, or behind a chain at work or
- * ending in a refined fix not held) is a wait, no case; nothing is said while a limit is full (the rule does not run, so the
+ * ending in a refined fix that moves; B1615, X274: a refined blocker the ready list lists, or holds for the person's open ask or a why that moves) is a wait, no case; nothing is said while a limit is full (the rule does not run, so the
  * watch forgets the key and the hold counts again from the first run after it, and from the limit's reset at the earliest,
  * `limitEndOf`). A chain that stands still after the reset fires as before.
  * B1295 (X209): nor is a hold in words ("waits for: <words>", not the rethink) on a fix of the focus goal or a goal under it, for its
@@ -924,7 +1003,7 @@ export function reviewLateOf(view, item, wait, seenOf = () => undefined) {
   }
   if (wait.kind === 'fix' && wait.held !== null) {
     // B1021 (X148): nothing is handed out while a limit is full, and a block by steps that move is a wait the board planned.
-    if (isPaused(view) || isFull(view) || personHold(view, wait.held) || holdMoves(view, wait.held)) return not
+    if (isPaused(view) || isFull(view) || personHold(view, wait.held) || holdMoves(view, wait.held, new Set(), wait.end)) return not
     // Counted per why, from when the board first saw this hold (the fix's Since is its move to refined, long before a
     // blocker or an ask may have cleared: B614 refined at 16:39, blocked by B623 until 19:56), and from the end of a full limit.
     const key = `review-held ${wait.end} ${wait.held.slice(0, 80)}`
@@ -1902,6 +1981,8 @@ const SKIPS_HELD = view => SKIPS_ON_PAUSE_OR_LIMIT(view) ?? (Array.isArray(view.
 export const WATCH_RULES = [
   { id: 'stale-suspended', kind: 'watch', says: 'a worker "suspended" after its limit came back', check: staleSuspended, skips: SKIPS_ON_PAUSE },
   { id: 'ready-while-free', kind: 'watch', says: 'a ready task waits while a worker is free', check: readyWhileFree, skips: SKIPS_ON_PAUSE_OR_LIMIT },
+  { id: 'line-stopped', kind: 'watch', says: 'the go-live line stopped after three faults in a row, until line-go', check: lineStopped },
+  { id: 'line-lost', kind: 'watch', says: 'a step in the go-live line by its state that the line holds no item for, over 5 min', check: lineLost },
   { id: 'overlap-idle', kind: 'watch', says: 'free workers idle over 30 min while every waiting step shares its files with a step under way', check: overlapIdle, skips: SKIPS_ON_PAUSE_OR_LIMIT },
   { id: 'working-not-running', kind: 'watch', says: 'a worker whose card says it works while its chat makes no call and writes nothing', check: workingNotRunning, skips: SKIPS_ON_PAUSE_OR_LIMIT },
   { id: 'opus-wait', kind: 'watch', says: 'an Opus step waiting for Opus too long', check: opusWait, skips: SKIPS_ON_PAUSE_OR_LIMIT },
@@ -1914,7 +1995,7 @@ export const WATCH_RULES = [
   { id: 'odd-effort', kind: 'watch', says: 'a chat whose effort is not a level', check: oddEffort },
   { id: 'review-stuck', kind: 'watch', says: 'a step in review with no result check for too long', check: reviewStuck, skips: SKIPS_ON_PAUSE },
   { id: 'dropped-fix', kind: 'watch', says: 'a step in review whose fix was dropped, with no new fix, no new check and no block for over 30 min', check: fixDropped, skips: SKIPS_ON_PAUSE },
-  { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move)', check: reviewHeld, skips: SKIPS_HELD },
+  { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move or are ready, waiting only for a free worker)', check: reviewHeld, skips: SKIPS_HELD },
   { id: 'chain-long', kind: 'watch', says: 'a chain of three tries or more whose newest fix names no "Tried before:" (a patch of the same way again)', check: chainLong },
   { id: 'open-fix', kind: 'watch', says: 'a step in review behind a fix the partner has not refined for over 60 min, its last refine word unanswered for 30 (not while the person\'s pick on a rebuild of its goal is open; then 60 min from the pick)', check: openFix, skips: SKIPS_ON_PAUSE },
   { id: 'stale-checkpoint', kind: 'watch', says: 'a step in progress whose worker works on it for hours with no checkpoint', check: staleCheckpoint, skips: SKIPS_ON_PAUSE_OR_LIMIT },

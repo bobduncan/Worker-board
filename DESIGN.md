@@ -487,6 +487,28 @@ under it holds only the questions; the goal shows once, as the head's chip. A re
 your attention is written into the block too (`withRefineAnswer`), and the lines the store adds under a step go above
 the block, never into it; lines added after a block before this, and a lone bracketed line at its end, end it.
 
+**A refine never takes the agreed points away (B1629).** `refine` used to delete the step's What we build until `refined`
+wrote the new one, and so did the person's answers, their "accepted" and Autopilot's advice when the block held no points.
+One helper, `setRefine` (src/work/resultCheck.mjs), now writes a round's sections for all three (`refine`, `refineText`,
+`refineByAdvice`): the points are replaced only by a round that has its own, so the last agreed ones stay in the file until
+`refined`. An open round has no points of its own (`hasKeptPoints`: its block names no "What we build:"), so the kept ones
+are never shown or used as its: not as What we build in the step's window (`itemOfStep`) or in the record a chat reads
+(`work next`, `take` and every answer, `recordOf`), not as its "Tried before:" (`hasTriedBefore`). What was built is judged
+by them all the same: a check task's points, a fix's points and the report's record (below, "Done only after a check",
+item 11). So whoever is judged by them sees them (chat 1's review; `keptPointsOf`): while nobody holds the step (new,
+refined, queued) they are left out; from its take on, reported and done too, the record and the window show them under
+their own label, "Agreed points from the last round (round 2 is open; the report and its check go by these until refined)"
+(without "until refined" in review and after). So the self-check's "work next shows them all" is true in an open round.
+`refine` and `refined` refuse (409, `refineRefused`) a step that is in review, or in the go-live line of a flow that has
+one, before anything is written, so no question is made or withdrawn; the refusal names the way to say a change: a work
+note of the step, to main, and whom to tell (`checkerWords`): the worker that holds its check task, or, when it waits for
+its fix and so gets no check task, the one at its last open fix (its checker, else its builder); in the line also "If the line
+gives it back, call refined then". A step that comes back from the line (`line-returned`, `line-out`) with its round open
+wakes the partner ("B9 is back from the line and its round 2 is open: call refined", `roundBackWake`, the outbox word's kind
+`round-back`), as it is not ready until then; the server sends it after the line runner's call (`lineApply`) and the main
+chat's (`WAKES_AFTER`), and the word is dropped once the round is ready or the step moved on. The person's own answers are not refused. Tests:
+`test/work/owedCheck.test.mjs`, `test/work/owedLine.test.mjs` (the go-live line, by its real calls).
+
 **The question first, every option with its picture (2026-10-31).** The person, on the window of B893 (a refine question
 under "Context", "Problem", a note field and a model box, its options in one sentence, "Picture: the painting's green lava
 beside the game" and no picture): "i have no clue what this is about the UI sucks. too cluttered"; on the agreed mock:
@@ -1429,7 +1451,7 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   `roles/partner.md`, `roles/protocol.md` "What the Workers mod puts beside a chat's turn").
 - *The review of Pause 2 (fix first, 2026-10-18).* A rule changed with it (the coordinator's, from the design's intent):
   an app restart loses only a turn in flight; files on disk survive. So **Safe to restart** is no chat running a turn
-  (working, a lane the board cannot read, as part 1 built), no helper in the background (B1612, *Who holds a pause*,
+  (working, a lane the board cannot read, as part 1 built; the Supervisor's chat counts too since B1639, below), no helper in the background (B1612, *Who holds a pause*,
   below; until then any background work), none in the app's question form ("waiting
   for you (question form): <chat>", no longer "still working") and no line handed to a chat and not typed yet ("a line
   is being typed into: <chat>", `pending` from the outbox's taken lines). A step held with no checkpoint since the pause
@@ -1531,6 +1553,16 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   the card naming an idle chat under a pause, or Safe while a helper writes or a go-live runs. Tests: `test/work/pause.test.mjs` (both
   pauses) and `test/pauseBanner.test.mjs` (from the report to the card), and
   `test/landing.test.mjs` (the lock).
+- *The Supervisor's chat holds a pause too (B1639, 2026-11-30; found by chat 1's review of B1612).* The chats a pause reads
+  were the list's chats, the Advisor, its helper and the Product owner (state.mjs, the lanes it gives `pauseFacts`), never the
+  Supervisor's chat, for no reason anyone wrote down. So a Supervisor in a turn (a busy report 4 seconds old) left the card on
+  "All still: safe to restart" without its name, and Shut down could stop the board in its turn. Now, while pausing, its lane
+  is one of them, read by the same rules as every chat's (`pauseFacts`: a turn is working, its question form asking, a line
+  handed to it typing, a helper or unknown background work holds Safe, a command alone does not), and named once. Only while
+  pausing: Resume all and the hour after it wait for the chats that hold steps, and the Supervisor's lane there would change
+  `waiting` and `notStarted` for a chat nobody's resume wakes, so they read as before. Failing would show as the card saying
+  Safe while the Supervisor's chat runs a turn, or a Supervisor named in the resume's wait. Tests: `test/pauseBanner.test.mjs`
+  (B1639, from its reports through the whole state) and the 20:20 pause in `test/work/pause.test.mjs`.
 
 **The Design tab** (the person, 2026-10-12: "i want to be able to prompt an initial idea. let it build a visual in
 codex about what i want, present it to me, if i agree can add information to it what i want and put it either on
@@ -3319,8 +3351,9 @@ ticked every agreed point against the standard and the reference. The person, 21
 and otherwise automatically create follow up steps to fix them"; Q128 (21:27): art below its target goes back to the
 worker for another try, until the attempts stall; only then the person's call, with the gap named.
 
-1. A step needs the result check when it has agreed points ("What we build") or a Standard line
-   (`needsResultCheck`, src/work/resultCheck.mjs); one without keeps the board's own check alone.
+1. A step needs the result check when it has agreed points ("What we build") or a Standard line that is not "none"
+   (`needsResultCheck`, src/work/resultCheck.mjs); one without keeps the board's own check alone. B1629: its report fixes
+   that (item 11).
 2. The flow's guard "the check passed and no ask of kind look is open" means both checks for such a step: the board's
    own (its last "check passed", not pending) and the result check (its last "result check passed"). The flow file
    names the same guard, so the project's own flow.json needs no change. A board that names no partner chat makes no
@@ -3356,6 +3389,29 @@ worker for another try, until the attempts stall; only then the person's call, w
     The second review: a History line counts by the words right after who wrote it, so free words cannot fake a check;
     a fix that is done while its step is not through (a point for the person, or reported since) has the partner
     asked for that step again (`closeFixed` answers it, the server's `askResultCheck` types it).
+11. **An owed check stays owed (B1629).** On 2026-11-30 at 15:29 a refine of B1582 and B1567, both in review with a
+    Standard of none, took their points away, and the board's next refresh closed both unchecked (a fix closed that way
+    closes the step it fixes too). `owesResultCheck` is the one rule for whether a step in review owes a result check. The
+    report fixes it from the points and the Standard as they stand then and writes it in History, right before "check
+    pending": "owes a result check: 2 agreed points" (or "its Standard asks for it"), or "owes no result check: ..."
+    (`reportOwes`; a line, not a key of the head, so an older board still reads the file). The newest such line since the step
+    was last handed in decides: by its report, or by its move to "in line" in a flow with a go-live line (`lineUp`). There is
+    one record per hand-in: the landing (in line → review) is no hand-in, so it writes none (`isOwesRecorded`), but for a step
+    that went in the line before the record; a step that comes back from the line is handed in anew, with a record of its own.
+    Only the line `move` writes counts (`handIn`: a state's name, the arrow, the new state,
+    then the end or " ("), or "reported again", for the last report (`REPORTED`) too: a checkpoint with "→ review" in its
+    words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
+    nor do points written into a step that owed none.
+    An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
+    with no partner. A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
+    owed; a report while a refine round is open counts the last agreed points, which are still there.
+    Every reader asks it: the guard of review → done (guards.mjs), the recap of a step that went done (`recapOnDone`), the
+    check task made after the board's check (`check`), what a step in review waits for (`reviewWaitOf`, and with it the
+    repair that makes a missed check task) and what a step in review frees (`isMergedAndChecked`, repair.mjs). Only the
+    report and the rule itself read `needsResultCheck`. A step reported before this has no such line: it owes a check when
+    its points or Standard ask for one, when a check task of it is still open (whenever it was made: it serves the new
+    report too), or when one was made for it since its last report (whatever became of that task); no file is rewritten for it. Incidents that would show it failing: none of its own; a step closed with neither a
+    "result check passed" line nor the person's own word while its report says it owes one.
 
 ## The goal re-check before its tick (B358)
 
@@ -3694,7 +3750,7 @@ someone deleted it.
    file is written plainly. B934 (X93, 2026-11-02): `writeUnflushed(file, data)` writes beside and renames the same way
    but without the flush, for the bookkeeping files the board writes often and can make again: the loop lock's
    heartbeat (`.claude/sync-loop.json`), `data/reports.json`, `data/alive.json`, `data/work-requests.json`,
-   `data/task-times.json` and the task list, `data/wakes.json`, `data/stalls.json` and the chat logs' journal. On the
+   `data/task-times.json` and the task list, `data/wakes.json`, `data/stalls.json`, `data/sync-runs.jsonl` and the chat logs' journal. On the
    live board a flush took 0.7 to 6 s on the busy disk at the workers' hand-overs, the loop lock alone flushed 119 times
    in 4.7 min, and the flushes held node's four file threads, so every work call queued behind them. A board cut off
    mid-write still leaves each file whole (the rename); a power cut may lose its last seconds. The work store, the goal
@@ -3969,7 +4025,7 @@ stuck that day was found by the person. They are now one list in the board, each
 
 | Check | Found when | Fix (status) |
 | --- | --- | --- |
-| `blocked` | a step's `Blocked by` names one in review whose board check passed (merged, its result check open), or (B542) one done or dropped, queued or in progress; or its `Waits for` names only steps done or dropped | unblocked by the board, the `Waits for` cleared, a History line naming the blocker (Fixed) |
+| `blocked` | a step's `Blocked by` names one in review whose board check passed (merged, its result check open), or (B542) one done or dropped, queued or in progress; or its `Waits for` names only steps done or dropped | unblocked by the board, the `Waits for` cleared, a History line naming the blocker (Fixed); a blocker in review that still owes its result check (B1629, `owesResultCheck`) holds it |
 | | ... names one the store lacks, or its `Waits for` names one in review | the main chat (For Main) |
 | `not-taken` | a queued step whose free owner, holding nothing, got its line 10 min ago and did not take it | the line again (Woke); still queued 10 min on: For Main |
 | `queued-behind` | a step queued over 20 min (`QUEUED_BEHIND_MS`) for a busy worker, nothing holding it (Blocked by, Waits for), while another worker is free: holds nothing, has nothing queued, not suspended (B550, X15, X16) | a note to the main chat, "Requeue B<n> to <free worker>: queued <age> behind <busy worker>" (Sent): the oldest step to the first free worker (running first, then free longest), the next to the next; a result check's fix (`Fix of`) is named as staying with the worker that built it, not moved; once an hour per step, by the runner's watch while the step stays queued for the same worker. The board never requeues it itself: queueing is the main chat's; but an incident fix the board queued itself it moves to that free worker itself (Fixed; "Incident fixes the board queues itself") |
@@ -3997,7 +4053,8 @@ stuck that day was found by the person. They are now one list in the board, each
   into the main chat, which gets the list's answer as `Board's own check (HH:MM): ...` and checks what the list does not
   know (roles/main.md, "Check sync"). One run at a time (`syncRunner`). Nothing that wakes a chat while the person
   pauses. B1603: its git and PowerShell children start from a thread of their own, its rules run one per turn of the loop, and
-  its parts are timed in the rebuild marks ("The Supervisor's sync off the loop", below).
+  its parts are timed in the rebuild marks ("The Supervisor's sync off the loop", below). B1638: each run writes a line with its
+  parts and the loop's delays then to `data/sync-runs.jsonl`.
 - **How it fixes**: unblock and requeue through the work API as the board (`server` may now do both; the History line
   ends "(the board's sync check: <why>)"); a wake is a `work` line of kind `sync` sent once per finding
   (`sendOnce`, key `sync <finding>`), which the board does not withdraw as stale and which carries `syncKey`, so the
@@ -4423,7 +4480,7 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   "blocked by B<n>, ..." when every blocker waits for the person alone, `waitsForPerson`: their answer, verdict in a recap or Accept, also at
   the end of the blocker's chain of fixes with no link at work; one blocker that waits for a check or a worker keeps it a case; once their wait
   ends the hold counts from then, as nothing was watched meanwhile; B1021, X148: nor is a block by steps that all move, `holdMoves`: each
-  with a worker, or behind a chain at work or ending in a refined fix not held; B1295, X209: nor is a hold in words, "waits for: <words>"
+  with a worker, or behind a chain at work or ending in a refined fix that moves, or a refined step the ready list lists or holds for the person's open ask or a why that moves (B1615, X274: a fix blocked on purpose by a ready step waiting for a free worker); B1295, X209: nor is a hold in words, "waits for: <words>"
   (work block, not the rethink), on a fix whose Goal is the focus goal or under it, a wait on purpose for 12 h (`FOCUS_WORDS_HOLD_MS`;
   none-ready takes it to the partner and Main, but only when nothing is ready and a worker is free, so past the cap it is a case
   again); on any other goal it is a case at 60 min as before; and nothing is said while a limit is full, the rule does not run,
@@ -4509,7 +4566,13 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   call (it waited on something while the loop ran). Each is written with the requests (every HTTP request, a work call by
   its action and chat) and the board's own jobs (every loop run through `loops.run`, a state rebuild, a hand-over, a chat
   log being written, the read of a cleared chat's left session) that ran during it, to `data/stalls.json` (the newest 50,
-  read again at a start); the state carries them (`stalls`) and board-slow cites them.
+  read again at a start); the state carries them (`stalls`) and board-slow cites them. **The holder is saved** (B1638): a loop
+  stall is written with `held`, the timed part that held the loop (`{ part, ms, job }`, by the marks, `heldBy`, the one rule), or
+  null when none did. It is found once, when the stall is noted, and stays as it was saved, also after 10 minutes and a restart (until
+  then it was made at each read from the marks, which are kept 10 minutes and gone at a restart, so the file never held one, and a
+  proof that read "held=null" there showed nothing). A stall of before B1638 has no `held`: its holder is not known, and its words
+  say nothing of it; null reads "held by no timed part". A delay over 1 s (`DELAY_MS`) is kept in memory for 30 minutes
+  (`delaysDuring`), for the sync runs' lines; what is a stall stays 2 s (`STALL_MS`).
   **Harm is the bar** (B1011, the person's pick C on Q645, 2026-11-04 18:43, after B934 and B978 each cut real waste and the
   tail stayed: the board rebuilds its whole picture after almost any change, and a turn's end brings its own rebuild, the
   hand-over's and 5 to 8 jobs at once, so no single blocker is left): the 5 s the board aims at is measured, not an alarm. A
@@ -7636,7 +7699,7 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    (`qaModelEffort`: Opus, high when its Standard names a reference picture or a target, or its Model is Opus; else Sonnet,
    medium) and a Context with `Built by:`, `Why:` (`checkWhy`), `Board warnings:`, `Demand:` and, for an ask point the board
    could not read, `The person said:`. One open task per step: making one when it exists answers the open one (`made: false`,
-   the store read fresh). It has no board check and no result check of its own (`needsResultCheck` is false for it).
+   the store read fresh). It has no board check and no result check of its own (`owesResultCheck` is false for it).
 2. **When it is made**: where the board used to type `check step` to the Advisor: the board's own check of a report passed and
    the step needs a result check (`check`), a fix's check left the step it fixes in review (`closeFixed`), a person's answer to an
    ask point the board cannot read (`refileCheck`), and the supervisor's repair `unchecked` for any step that waits for its check
@@ -8349,8 +8412,10 @@ copy back 33-66 ms (logs/b1579-parts-before.jsonl).
 - **The rebuild marks** (src/rebuildMarks.mjs): each rebuild's parts on the loop (`app`, `sources`, `assets`, `store`, `copyIn`,
   `build` in the loop, `copyBack`, `after`, and the page's `light` and `json`). A part in one block (`copyIn`, `copyBack`, `light`,
   `json`) is timed by its own clock and kept with when it ran (10 minutes); an awaited part by the loop's busy time then, for the
-  measure only: it counts whatever else blocked the loop, so it never holds a stall (review lens 2). Each loop stall in the state
-  carries `held`, the longest block of 100 ms or more that ran within it (from the timer's last run), and board-slow's evidence names it ("held by the state rebuild's copy back 4.2 s"); `slowCause.holders` counts
+  measure only: it counts whatever else blocked the loop, so it never holds a stall (review lens 2). Each loop stall
+  carries `held`, the longest block of 100 ms or more that ran within it (from the timer's last run; B1638: saved with the stall when
+  it is noted, "The holder is saved" above; by the block's middle, `ranIn`, as no block spans a run of the timer: by its end, a rule of
+  sync's that ended in the millisecond the timer ran was blamed for the hold after it), and board-slow's evidence names it ("held by the state rebuild's copy back 4.2 s"); `slowCause.holders` counts
   the holders of the stalls since the first slow call, a part or the first other job (sync, self-update, accept-cards, check:<step>).
   WORKER_BOARD_PARTS_LOG writes each rebuild as a line (the measure).
 - Pinned by `test/stateThreadBoard.test.mjs` (B1579: what goes in holds no store item, chat file or transcript; a write shows within a
@@ -8451,13 +8516,38 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
 - **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory
   JSON are blocks of the job `sync` in the one blocks list; `heldBy` keeps the job, the stall log and board-slow name it by
-  `HOLD_WORDS` ("held by sync's watch rule stale-checkpoint 1.4 s"; `slowCause.holders` counts `sync:<part>`).
+  `HOLD_WORDS` ("held by sync's watch rule stale-checkpoint 1.4 s"; `slowCause.holders` counts `sync:<part>`). B1638: the parts that
+  were missing are blocks too, synchronous work only, never an await: the store's listing, parse and copy when sync reads it
+  (`readStore`'s `mark`, handed in by the run and by what follows it, never by the health summary's reads), the findings' carrying
+  out (`applySync`, its own work between the awaits of its ports: `span`), the compare of what was seen, and the JSON of sync.json and
+  supervisor.json: read, the first memory text, the memory's text, its copy before a save, write. The store's files are parsed as
+  each is read, so their parses are one block per stretch (the parses of one turn of the loop: `pieces`), which grows with each: a
+  stretch of 100 ms or more is a block of its own, and of the shorter ones, which can hold no stall, only the longest is kept. So one
+  read adds a few blocks, never one per file (a list of 5,000 blocks for all jobs against over 5,700 files; on a slow disk each file
+  is a turn of its own). Not timed: the parse of the process listing, the look through the leftover worktrees, the other jobs.
+- **A line per run** (B1638, src/supervisor/syncRuns.mjs, `data/sync-runs.jsonl`, the newest 100, 5 hours, and at most 512 KB): `{ from, to, parts, delays }`:
+  each of its parts with its longest block in ms, and each delay of the loop over 1 s that fell in the run with `held` (null: no timed
+  part held it) and the board's jobs in flight (`delaysDuring`). A run goes from its begin (not while it waits for one before it) to
+  the end of what follows it (its incidents filed). The line is made 1 s after it, once the loop's timer ran again, beside the run,
+  from the marks and the delays in memory: no read of the store, no state rebuild (pinned by a test). One write at a time, which takes
+  every line made meanwhile, so a write that is slow or never ends holds no run and nothing piles up behind it; a line that cannot
+  be written goes with the next. Measured with the marks' list and the file both full: 0.6 ms of the loop per line, 1.4 ms the first. An hour of these lines is the live reading by part; the stall log alone, over
+  2 s, showed no part and no delay of 1 to 2 s.
+- **The wiring in one place** (B1638, src/supervisor/syncPorts.mjs): the run's reads as the board wires them (its git and process
+  listing through the children's thread, the kept store, the marks, the two files), one function server.mjs calls. Until then it
+  stood in server.mjs, and a copy with all of it undone passed every test.
 - **The store as the board keeps it** (src/work/read.mjs `keptItemsOf`): sync reads the keeper's store (read anew after every write's
   reset, and at least every 30 s), never its `last()` from before a write; a keeper that cannot read falls back to a whole read.
 - Pinned by `test/syncOffLoop.test.mjs` (the 20:18:43 case; the thread's answers as the loop's; the fallback and a thread that ends; one
   rule per turn with the same findings; sync's blocks; a write's reset shows). Mutants: the kept `last()` after a write, no turn between
   rules, a rule's block not kept, the rebuild's words for a sync part, `heldBy` without the job, the findings in another order, the
-  children on the loop. Not in it: turn-ended's decide and slowCause (B1598), the state rebuild, self-update and the other jobs (the
+  children on the loop. B1638: each part made slow in a whole run as the board wires it, named in its stall; the wiring (git, the
+  listing, the kept store, the marks); few blocks for a store of 600 files; the run's line, its caps, a failing disk and a write
+  that never ends; the same reads with and without the marks and the line;
+  `test/stalls.test.mjs` (a saved holder, a saved none and an old stall after 10 minutes and a restart; the delays),
+  `test/rebuildMarks.test.mjs` (`pieces`, `span`) and `test/stallLogBoard.test.mjs` (a real board saves the answer and writes the
+  line with a hold in it). Mutants: a block by its end, blamed for the next hold; git, then the listing, back on the loop; the whole store read anew; no marks for sync; each new part untimed; a block
+  per file; a saved holder made anew at a read; the holder not saved; no delays in the line; no cap. Not in it: turn-ended's decide and slowCause (B1598), the state rebuild, self-update and the other jobs (the
   CPU keeper's own listing every refresh still starts PowerShell on the loop), sync's 3-minute timer, what the rules check.
 
 ## The boards survive a Claude app update (F10, 2026-11-14)
@@ -8610,8 +8700,10 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   run's output goes to `data/landings/<time>-<branch>.log`, which a refusal names, with the failing test files. **A run that
   fails under load** (2026-11-07: row-words was refused twice by live-board tests that pass alone, different sets each time; two
   gates at once give EBUSY on a board folder): each failing test file is run again ALONE, one at a time, once (`node --test <file>`
-  in the gate worktree, setting `gateFile`), its output appended to the log under `===== rerun alone: <file> =====`; the first that
-  fails again refuses ("rerun alone: <file> failed again (<why>)"); all passing counts as passed, with the log line "N test
+  in the gate worktree, setting `gateFile`), its output appended to the log under `===== rerun alone: <file> =====`. P3: the reruns go on
+  while every file that failed again failed for the PC (its verdict's `cause` pc: a timeout, a cancellation, a stall, no summary); the
+  first that fails its own tests (cause tests) ends them, and the refusal names every rerun that failed ("rerun alone: <file> failed again
+  (<why>)"), its stage own-gate, else pc-fault; all passing counts as passed, with the log line "N test
   file(s) failed under load, all passed alone". Never a second full run, and no rerun for a run that names no files (no summary,
   a crash). F68 (chat 1, 2026-11-25): the rerun alone goes through the queue first-class, so it never runs beside another heavy run
   (`node tools/one-at-a-time.mjs rerun -- node tools/test.mjs --priority=below-normal <file>`), and a refusal names each run's
@@ -9957,6 +10049,157 @@ lock's `branch` (its `cwd` becomes the branch, `gate` keeps the folder), so b144
 that is unknown, leaves the run as it was, and a branch without a step id stays unmatched. The memory of the last pass keys the branch as
 it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
+
+## P1: the builder checks its own result first (2026-11-28, chat 3, the delivery review's proposal 1)
+
+The review (`.claude/plans/2026-11-26-delivery-review.md`): 35% of steps failed their first result check, mostly near misses (median
+score 66 against 75; 71% of points pass), and those took about seven times as long. Now the builder runs the check's own points on its
+work before it reports, in `work report` itself (api.mjs `selfCheckOfReport`): on a step that needs the result check (resultCheck.mjs
+`needsResultCheck`) the report carries `points` (every agreed point but the Not in it lines, `owedPoints`; a fix every fail text and
+"Makes pass" line, the count `checked` demands, one rule), `score` and at will `evidence`: the fields of `work checked`, read by the same
+`parsePoints`, so there is no copy of the points and no second parser. The step keeps them under "## Self-check" in the shape of
+"## Checked" (`selfCheckLines`, read back by `selfCheckOf`) and in one History line by the reporter, `self-check: 5 of 6 points pass,
+score 70 of 75`, right after the report's own line; a report again replaces the section and adds a line. A report without `points` on
+such a step, or with fewer points than its agreed points (every step, not only a fix: chat 1's review, 3; `fewPointsWhy`, the one
+owed-count rule of the report and of `checked`, the points listed; the check itself binds a fix alone, as B526 had it: on any other
+step a checker may add, split or fold points, so the independent check stays as it was), is refused at once (400)
+with the exact points and the Standard line to tick (`selfCheckWanted`, the list cut by `selfCheckPointLines` at 160 characters a point
+and 1200 the list, "… and n more"; a Standard line with a target wants the score too, `scoreWanted`; a step without agreed points or
+standard reports as before): a warning after the report is in would change nothing, and a missing field is refused as `result` is. The
+self-check is read after B1081's open-fix refusal, so nobody self-checks a report that is refused anyway. A self-check that fails a point
+or scores under the target (`selfCheckMissOf`: `targetOf` the Standard line, `scoreOf` the score; an ask point is no miss) is refused
+the first time (409, `selfCheckRefused`: fix it in this step now, then report), and the refusal keeps that self-check on the step (the
+section and a History line `self-check refused: …: fix it in this step first`; the state and the holder unchanged, nothing moves). A
+second report with the same miss (`sameMiss`: the same fail texts, under the target alike) goes through: the builder says it cannot pass
+in this step, its result says why, and the answer says the check will fail it (`selfCheckStands`, also in the answer's `selfCheck`).
+No race with the checker, whose task starts once the board's own check passes, and no "report again" advice (chat 1's review, 1). The
+History line carries the counts, `self-check: 5 of 7 points pass, 1 fail, 1 ask, score 70 of 75`. The independent check (the Quality
+Assurance task) stays exactly as it is and decides; its `work next` shows the agreed points, never the self-check; roles/worker.md tells
+the checker to skip the step's `## Self-check` section and the builder's score and tick every point itself. No page change: the record
+carries the lines. The retrospective reads both History lines per step (`.claude/overview/delivery-review/scripts/selfcheck/a.mjs`:
+first-try pass rate with and without a self-check, the score gap, reports over a known miss, a fail or a low score, never an ask).
+Replay: B1352's Play link opened the map on World 1's lava; ticking its own point "ember pits and cool light" against that link fails
+in the self-check, and the fix round B1451 is saved. Tests: test/work/selfCheck.test.mjs; the old report fixtures carry their points
+(test/qaKit.mjs `ticks`: one pass per agreed point).
+
+Known and left (chat 1's review, 6): the Workers mod's tool text still says a report takes id, result and merged, so a first report is
+often refused once, and the refusal says what to send; the text follows in the mod's next release (after B1586's 0.37.1, not in P1).
+taskTimes.mjs ends a task's time at a report call, a refused one too (a refused self-check then counts as the task's end a few minutes
+early). `parsePoints` keeps the first 80 point lines (the plain tried/why/conclusion lines are read apart and never count); the most
+agreed points a step ever had is 31. A self-check refused on a step in review (a report again) does not stop the repair faultsGone's
+re-run of the board's own check (repair.mjs), so the Quality Assurance task can start on the old report; rare, left.
+
+## F74: a waiting step is put down, the worker takes new work (2026-11-27, chat 3; the person's wish of 2026-11-26 and "Yes, simplify" of 2026-11-27)
+
+The person (2026-11-26): "after it's finished it should give priority to work that's almost completed vs completely new items, so it
+doesn't stall"; the live case: three ready World 2-4 maps waited from 09:08 with no worker while Worker 1 held a step blocked by two others for
+14 hours. Two core reviews of a two-step design (a worker holding a waiting step beside an active one) kept finding a worker switched mid-step:
+about fifteen board parts assume one step per worker. The person chose the simpler way: a worker holds ONE step, and a step that only waits is
+PUT DOWN. Design note: `.claude/plans/2026-11-27-f74-simple-design.md`; brief `.claude/overview/briefs/f74-simple.md`.
+
+- The put-down is the give-back the board already has (api.mjs `giveBackHeld`: the flow's server move taken or in progress to refined, Owner
+  cleared), with three differences (`putDown`): the step keeps its wait record, it gets the head line `Put down: <builder> · <stamp>`
+  (holderTimers.mjs `putDownLine`, `putDownOf`), and its History line says `given back by the board: Worker 1 put it down (waits for B1440)`
+  (`putDownWords`; GIVEN_BACK reads it as a give-back, so the next worker gets the continuation line from the branch and the checkpoint).
+- When: api.mjs `putDownWaiting`, after the holder's own `work block` (a step into Blocked by, or a chat into Waits on: parked.mjs `waitOf`,
+  the one reading of "only waits": a blocker not done, a chat's answer; no landing kind) and after its `work step` (the checkpoint), only with
+  a checkpoint that has a commit and a branch that is not none. Not put down: a step without its checkpoint (the answer says what to write and
+  that the board then puts it down), a record the main chat or the person wrote, and the go-live itself (no record: the landing keeps its
+  worker; a refused go-live is review). The answer tells the worker to remove its task folder with the board's one command
+  (tools/remove-task-folder.mjs): the next worker makes its own from the branch.
+- Held: the ready list holds the put-down step by its record (guards.mjs `readyHold`: an open Blocked by as today; new: a Waits on on an
+  ownerless step, "waits on chat 1 (its go to land)"). The wait ends by the blocker's done (api.mjs `unblockDependants`) or by the main chat,
+  the person or the step's builder clearing the Waits on (`unblock` admits the builder of a put-down step).
+- Then: handOut.mjs ranks it NEARLY_RANK (-0.5: after the checks of finished work, before the board's repairs and the focus goal), preferring
+  its builder when that one is idle at the give, else the first idle worker; never kept (also not for the blocker's owner, a follow-up today):
+  nothing stalls while the builder is busy. Nearly finished covers the real fix rounds too (`isNearlyFinished`: Fix of a root in review or done
+  whose History names the failed check or the send-back; a next try of an unbuilt or dropped root ranks as its chain); the person's pick rule
+  stands as the comment above `readyList` says, judged before the band. `givenBackRefusal` is not raised for a put-down: the builder is the one we
+  want back on it. The take removes the Put down line.
+- Unchanged: everything that reads "the worker's step" (the hand-over, the holder timers, pickHeld, Resume all, the limit words, the wake's
+  resume line, work next, the row, the mod's card): one step per worker.
+
+Tests: test/work/putDown.test.mjs (the record then the checkpoint puts it down and the worker is given the next ready step at once; the wait
+ends: ready first at NEARLY_RANK, the builder preferred when idle, else the first idle worker, never kept, another worker takes it and goes on
+from the checkpoint; a wait on a chat: put down at once, held by the record, the builder may clear it; not put down without a checkpoint, on
+the main chat's record, with a branch of none, nor for the go-live; the fix rounds and the pick rule; the words and their reading); the existing
+hand-over, holder-timer, Resume all, row and status tests unchanged. 13 mutants red (a 14th, the owner check in `putDownWaiting`, is also made
+by the give-back itself).
+
+### Chat 1's core review of the put-down (d7f9599e, 2026-11-27): three blockers, eight should-fixes
+
+The one judgement is parked.mjs `putDownCheck`: the record (`waitOf`), its writer (`recordWriterOf`: the newest "blocked by B<n>" or "waits on"
+History line; only the holder's own record puts down, never the main chat's or another chat's), the go-live words (`isGoLiveWait`:
+landedWait.mjs LANDING_WHAT, "its go to land": the go-live keeps its worker, chat 1's landing ends that wait), the landing lock (its branch
+under land.ps1: no put-down), and a fresh checkpoint (a commit, written since this holder's take: `lastTakenAt`, on a branch). The push is
+the caller's check: the work context's `isPushed` (the server's git) and the hand-over's; a commit not on the remote keeps the step and the
+answer says what to push. api.mjs `putDownWaiting` answers `{ done, words }`: a hint ("it stays yours until ...") is no put-down, and the
+answer after a put-down says the record once and the put-down once (`putDownAnswer`, the step as it stands now). The retried record that
+changes nothing still puts down once the checkpoint came, and the hand-over's pass puts down an idle holder's waiting step too
+(handoverBoard.mjs `putDownDue`: steps already waiting when this went live, the live B1442). A put-down keeps the person's pin; it bars
+nobody (handover.mjs `notOfferedAgain` skips the put-down line, as `givenBackRefusal` does) and shows no amber "did not resume" (`givenBackFrom`
+skips it); a put-down step keeps counting its Touches (guards.mjs `overlapIn`: "same files as B1442, put down (nearly finished: it comes
+first)"); its worktree is left for the sweep once unused since (worktrees.mjs `isLeftBack`, whatever the builder's process does); a put-down
+step that waits on a chat keeps its Late card and its side word in its builder's name (state.mjs `isWaitingHeld`). The send-back's fix round
+is read from the fix's own History ("made by your Send back in Q<n>"). Tests: test/work/putDown.test.mjs, 14 cases including a real lane
+state for the Late; 15 more mutants red.
+
+### Chat 1's re-check (67c914b7, 2026-11-27): the scope narrowed to blocked-by waits
+
+Most findings came from guessing what a chat wait means from its words, so: ONLY a "Blocked by <step>" wait is put down. A wait on a chat
+(a review, the go-live, any words) keeps its step as before F74, and the Late card and the side word handle a long one; a blocker recorded
+beside a chat wait keeps the step too. The put-down happens only on the holder's own block of a step, or at its first checkpoint after that
+record (the checkpoint newer than the record and than this holder's take); the hand-over's pass puts nothing down, and the steps already
+blocked when this went live are put down at their holder's next checkpoint. The push is checked before the call enters the store's queue
+(server.mjs `pushedAheadOf`: git once, for the one commit the call is about) and the API takes no answer as not pushed: the step stays and
+the answer says to push and write the checkpoint again; an unreadable landing lock is no put-down either. The overlap guard counts a put-down
+step's Touches only once its blocker is done (it is ready again, nearly finished), so two blocked put-down steps never hold each other. The
+person's pin stays on a put-down: a pinned step waits for its pinned worker (the person's choice), never for the pick. The worktree sweep
+removes a put-down folder only while the step still has no owner and the folder is unused since. The worker role says it in its own words
+(roles/worker.md). Tests: test/work/putDown.test.mjs (12); 25 mutants red.
+
+Chat 1's re-check of fd6b6720 (2026-11-27): between two READY put-down steps on the same files only the older put-down (its stamp, then the
+lower id) holds the other, never both ways (guards.mjs `isNewerPutDown`), so one of them goes out; a blocked put-down step is still held by a
+ready one. The push check names the step's own branch: the commit must be on origin's branch of that name (server.mjs `isPushed` with
+`branch`), not on any remote branch.
+
+## P3: the go-live line (2026-11-28, chat 1's go; the delivery review's proposal 3)
+
+A reviewed board branch no longer waits on its worker for the one landing slot. After chat 1's go the worker calls `work line` (api.mjs
+`lineUp`: the report's own checks, `reportPrecheck`, shared with `report`; then the branch on origin at the named head and no worktree of it
+left): the step moves in progress → in line (a state in no hold set, no Waits on) and its item goes last in `data/golive-line.json`
+(src/work/goliveLine.mjs, the file is the line's truth). The worker is free at once; its move into the line counts as its report for the
+clear and for a check that fails later (clearOwed.mjs, handover.mjs `REPORTED`). The runner (src/goliveRunner.mjs, the mode-writer board
+only, every 30 s) lands one at a time: never while the line is stopped, Pause all is on, the CPU mode is not full or a landing holds the
+lock. It looks at the branch on origin first (`ls-remote`), merges origin/main itself in a temp worktree (the head recorded as `pushing`
+before the push), re-reads the item just before land.ps1 (a hold or take-out during the merge stops the start), starts land.ps1 detached
+and hidden, and reads the result from landings.jsonl by branch and head in the landing's window (a refusal without a head by branch).
+Landed: `line-landed`, the report's done-path for the builder, "Went live ... (waited N min in the line)". Only the change's own refusal
+(a test file that failed again alone, the mod gate) or a merge conflict, a branch gone or moved, returns the step (`line-returned`:
+refined, `Returned: <why> · <gate log> · failing: <files>`, Branch kept, rank -2 in the hand-out, its builder preferred). Any other result
+is a fault: the item stays first and waits 2, 5 then 10 min; three in a row stop the line and Main gets a note (`line-go` lets it go on).
+A landing gone 20 min without a line whose head origin/main holds counts as landed. Main and the person hold, move or take out an item
+(`line-hold`, `line-move`, `line-out`: back to refined as returned). The page shows "In the go-live line, place N" under In progress, with a
+plain window; the watch rule line-lost names a step in line the line holds no item for. A step in the line still holds its Touches.
+Tests: test/work/goliveLine.test.mjs (the replay of three branches, one refused for its own reason; faults, stop and go; stale reads; gone
+branches; holds during the merge; restart; the hand-out; the page and the rules), test/backlogBlocks.test.mjs, test/refine.test.mjs.
+
+### Chat 1's third look at P3 (3af4681a, 2026-11-28)
+
+The runner reads a landing only by the landings line's `kind` (src/landing.mjs `landingKind`, made by tools/landing.mjs log-line from the
+line's result and the `stage` land.ps1's `Refuse <why> <stage>` names; land.ps1 only passes the stage on): landed, slot-busy (the lock is
+another's: tried again at once), own-merge (main moved after the runner's merge, or local main is ahead of origin: a fault), own-gate (a
+test file failed again alone, or the mod gate's tests failed: the gate verdict's `cause` "tests", never a stop, a stall, a cap, no
+summary, an exit code, or a run whose every failure is a timeout or a cancellation), rolled-back, rollback-failed, pc-fault (every
+other refusal; a line without a kind: a fault). own-gate returns the step; rolled-back returns it ("rolled back: <why>", never merged
+with main again, no failing files named) AND counts one fault toward the stop, once per landing, with a note to Main; rollback-failed
+returns it and stops the line at once ("the rollback failed: main or a board may be broken"). Main holding a landing revert of the
+branch that no newer revert undid is never merged: the step is returned to revert that revert. test/landingKind.test.mjs holds the table
+of all 38 Refuse paths of land.ps1 and the shape of its rerun loop (rerun while every failure was the PC's). A merge that no
+longer holds the item's head, or whose tree is main's (main reverted the change), is never pushed: the step is returned. A head origin/main
+already holds with no "Revert the landing of <branch> (" after it (land.ps1's own revert subject) is landed at once, before any merge or
+return. A stopped line is the Supervisor rule line-stopped until line-go and an amber note on top of the board; line-out also takes a
+step in line whose item is gone, the action line-lost names.
 
 ## The settle room (2026-11-28, chat 2, chat 1's deadlock of 18:33-18:55)
 

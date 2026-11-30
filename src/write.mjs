@@ -167,9 +167,10 @@ export const stampOf = ms => {
  * A JSON file the board keeps and reads at its start: `{ value, setAside, unread }`. Not there: value null, nothing
  * else. One that does not parse (torn by a restart or a power cut) is kept aside as `<file>.broken-<time>` and the
  * board starts without it: `setAside` names that file. One that is there but could not be read, or not kept aside, is
- * `unread` (why, in a few words): the board starts without it too, and its next write replaces it.
+ * `unread` (why, in a few words): the board starts without it too, and its next write replaces it. `parse(text)` parses the text
+ * (B1638: timed, for a file the Supervisor's sync reads).
  */
-export async function readKept(file, now, fs = files) {
+export async function readKept(file, now, fs = files, { parse = JSON.parse } = {}) {
   let text
   try {
     text = await again(() => fs.readFile(file, 'utf8'))
@@ -178,7 +179,7 @@ export async function readKept(file, now, fs = files) {
     return { value: null, setAside: null, unread: `not readable: ${error?.code ?? error?.message}` }
   }
   try {
-    return { value: JSON.parse(text.replace(/^\uFEFF/, '')), setAside: null, unread: null }
+    return { value: parse(text.replace(/^\uFEFF/, '')), setAside: null, unread: null }
   } catch {
     const aside = `${file}.broken-${stampOf(now)}`
     try {

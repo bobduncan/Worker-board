@@ -6,7 +6,7 @@
 // own fields; nothing of the project's work is named here.
 
 import { modelOf } from './effort.mjs'
-import { sinceMs, valueOf } from './item.mjs'
+import { madeAtMs, sinceMs, valueOf } from './item.mjs'
 import { fixesOf, reviewWaitOf } from './resultCheck.mjs'
 import { standardOf } from './standard.mjs'
 
@@ -92,13 +92,8 @@ export function qaModelEffort(checked) {
     : { model: `opus: ${why}`, effort: `high: ${why}` }
 }
 
-const MINUTE_STAMP = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s/
-
-/** When the task was made (ms): its first History line, else its Since; NaN when neither says. */
-export function madeAtMs(item) {
-  const first = (item?.sections?.get('History') ?? []).map(one => MINUTE_STAMP.exec(String(one))?.[1]).find(Boolean)
-  return sinceMs(first ?? valueOf(item, 'Since'))
-}
+/** When the task was made (item.mjs): for the callers that ask it of a QA task. */
+export { madeAtMs }
 
 /**
  * Where a QA task stands, for the step in review it checks (the page's state cell, the board's health lines): `{ kind, since,

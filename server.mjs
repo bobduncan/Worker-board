@@ -68,14 +68,13 @@ import { makeProject } from './src/newProject.mjs'
 import { readHead } from './src/files.mjs'
 import { chatsByRole, oldModNeed } from './src/oldMods.mjs'
 import { cached, gitRunner, readBranches } from './src/folders.mjs'
-import { spawnThread } from './src/spawnThread.mjs'
 import { checkGame, createGames, folderPlace, gameLauncher } from './src/games.mjs'
 import { gapsNow, keptSinceJump, readAfterSleep } from './src/afterSleep.mjs'
 import { parseHistory } from './src/history.mjs'
 import { hearingLog, sentAtOf } from './src/hearing.mjs'
 import { callTracer, pcTop, slowCause } from './src/callTrace.mjs'
 import { stallLog, watchLoop } from './src/stalls.mjs'
-import { rebuildMarks, withHolds } from './src/rebuildMarks.mjs'
+import { rebuildMarks } from './src/rebuildMarks.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
 import { KEPT_STATE_MS, keptStateWhy } from './src/keptState.mjs'
 import { keptDecideWhy, keptFacts, pausedTold } from './src/work/keptDecide.mjs'
@@ -123,9 +122,9 @@ import { buildFrom } from './src/stateBuild.mjs'
 import { minuteKeeper, stabilityKeeper } from './src/stability.mjs'
 import { handedWithStatuses } from './src/chatStatus.mjs'
 import { withRefineQueue } from './src/work/advisorWork.mjs'
-import { isReadAction, keepPersonAction, workApi } from './src/work/api.mjs'
+import { WAKES_AFTER, isReadAction, keepPersonAction, workApi } from './src/work/api.mjs'
 import { effortOf, setsRefusedOf } from './src/work/effort.mjs'
-import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
+import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, checkpointOf, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
 import { OWNER_JOB, OWNER_ROLE, ownerFirst, ownerStartWords, talkPartnerOf } from './src/talkPartner.mjs'
 import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
@@ -135,8 +134,10 @@ import { wakeIdsOf } from './src/ownChat.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
-import { goLiveNow, landingRestarts, lockHolder, STALE_LOCK_MS } from './src/landing.mjs'
-import { basesNow, faultsNow, patientReportCheck } from './src/work/check.mjs'
+import { goLiveNow, landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
+import { gitCall, goliveRunner, LINE_EVERY_MS, lineApply, lineReads, modeLevel } from './src/goliveRunner.mjs'
+import { lineFileOf } from './src/work/goliveLine.mjs'
+import { patientReportCheck } from './src/work/check.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
 import { listedWhere, parseList, readAccountFolders } from './src/appChats.mjs'
@@ -148,13 +149,13 @@ import { stillTruePass } from './src/stillTrue.mjs'
 import { HANDOVER_COMMAND, envelopesOf, onSequence, outcomeOf, stagesOf } from './src/work/handover.mjs'
 import { addStages, closeClearOnly, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
 import { coalesce } from './src/work/again.mjs'
-import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, createSupervisor, incidentCards, loopGate, loopOwner, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
-import { FILES as WORKTREE_FILES, cleanLeftover, findLeftovers, stepLeftovers } from './src/work/worktrees.mjs'
+import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, createSupervisor, incidentCards, loopGate, loopOwner, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
+import { FILES as WORKTREE_FILES, cleanLeftover, stepLeftovers } from './src/work/worktrees.mjs'
 import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
-import { itemsOf, keptItemsOf, storeKeeper } from './src/work/read.mjs'
+import { itemsOf, storeKeeper } from './src/work/read.mjs'
 import { requestKeeper } from './src/work/requests.mjs'
-import { readAutopilotClearedFile, readObsoleteFile, readStore } from './src/work/store.mjs'
+import { readAutopilotClearedFile, readItemFile, readObsoleteFile, readStore } from './src/work/store.mjs'
 import { obsoleteView, openItemsOf } from './src/work/obsolete.mjs'
 import { evidenceLanes, obsoleteEvidence } from './src/work/obsoleteEvidence.mjs'
 import { giveBackHeld, stoppedChats, takeFor } from './src/work/outboxSweep.mjs'
@@ -917,11 +918,12 @@ async function main(args) {
   // in the project's .claude folder (none for the demo).
   // B934 (X93): the board's stall log (src/stalls.mjs): every delay of the event loop over 2 s, and every work call answered
   // after 2 s, with the requests and the board's own jobs that ran then, in data/stalls.json; the rule board-slow cites it.
-  const stalls = stallLog({ now: clock, file: isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'stalls.json') })
-  const trackJob = (words, fn) => stalls.track('job', words, fn)
-  // B1579 (X93): each state rebuild's parts on the loop (src/rebuildMarks.mjs), so a loop stall reads which part held it; with
-  // WORKER_BOARD_PARTS_LOG each rebuild is a line of that file too (the measure).
+  // B1579 (X93): each state rebuild's parts on the loop (src/rebuildMarks.mjs; B1603: and the Supervisor's sync's), so a loop stall
+  // reads which part held it; with WORKER_BOARD_PARTS_LOG each rebuild is a line of that file too (the measure). B1638: the stall log
+  // saves each loop stall with its holder by these marks, so it stays after 10 minutes and a restart.
   const marks = rebuildMarks({ now: clock, logFile: process.env.WORKER_BOARD_PARTS_LOG || null })
+  const stalls = stallLog({ now: clock, blocks: marks.blocks, file: isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'stalls.json') })
+  const trackJob = (words, fn) => stalls.track('job', words, fn)
   // board-fast-answer (B1030 way A, 2026-11-11): every work call's time by day and action (src/workCalls.mjs), with the whole state
   // rebuilds that started during it (`rebuilds`, counted below where the state is rebuilt): the proof that a call no longer waits for one.
   const workCalls = workCallRecord({ now: clock, file: isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'work-calls.json') })
@@ -1092,15 +1094,28 @@ async function main(args) {
   // B304: the repositories the board knows, each with the branch work is merged into: the game's, and the board's own.
   const knownRepos = () => [...(hasGame ? [{ dir: config.gameRepo, base: config.baseBranch }] : []), { dir: HERE, base: 'main' }]
   /**
+   * Chat 1's last check of the combo (2026-11-30): the ONE git lookup of a commit's remote branches, for `isPushed` and `pushedAheadOf`
+   * alike, so the branch match cannot drift apart: the first repository the board knows that answers, `{ repo, onBranch(name) }`
+   * (`onBranch`: whether a remote branch of that name, origin/<name>, holds the commit; `onBranch(null)`: any remote branch), or null
+   * when no repository knows the commit.
+   */
+  const remoteBranchesOf = async commit => {
+    for (const repo of knownRepos()) {
+      const out = await gitRunner()(['-C', repo.dir, 'branch', '-r', '--contains', commit])
+      if (out === null) continue
+      const lines = out.split(/\r?\n/).map(line => line.trim().replace(/^\*\s*/, '')).filter(Boolean)
+      // F74 (chat 1's nit): with a branch named, the commit must be on THAT branch of a remote (origin/<branch>), not on any remote branch.
+      return { repo, onBranch: name => (typeof name === 'string' && name !== '' ? lines.some(line => line.endsWith(`/${name}`)) : lines.length > 0) }
+    }
+    return null
+  }
+  /**
    * Signals change 3: whether a commit is on a remote branch of a repository the board knows (true, false), or null when
    * no repository knows it: the continuation line to a given-back step's next worker names a local-only commit.
    */
-  const isPushed = async ({ commit }) => {
-    for (const repo of knownRepos()) {
-      const out = await gitRunner()(['-C', repo.dir, 'branch', '-r', '--contains', commit])
-      if (out !== null) return out.trim() !== ''
-    }
-    return null
+  const isPushed = async ({ commit, branch = null }) => {
+    const found = await remoteBranchesOf(commit)
+    return found === null ? null : found.onBranch(branch)
   }
   /** Signals change 3: whether a chat's process runs, by the board's last state (true, false, or null: not a lane, not known). */
   const runsNow = name => {
@@ -1189,6 +1204,19 @@ async function main(args) {
   // T5.2 A1: the generated view is a runtime file (`backlogViewOf`: `<data>/local/backlog.md` once the data moves), never written into the game checkout.
   const viewFile = workDir === null ? null : !isShowOnly ? backlogViewOf(config) : isOwnWork(config) ? join(workDir, 'backlog.md') : null
   const workWriters = viewFile === null ? null : { dir: workDir, viewFile }
+  // P3, the go-live line (src/goliveRunner.mjs): run by the board that writes the CPU mode file (the person's board) alone.
+  const lineRuns = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) && workDir !== null
+  /** P3: the board's git for `line`: the branch's head on origin (null when origin has none) and the worktrees that have it checked out. */
+  const lineGitOf = async ({ branch }) => {
+    if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return { remoteHead: null, worktrees: [] }
+    const remote = await gitCall(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: HERE })
+    if (remote.code !== 0) return { error: `git ls-remote: ${remote.err || remote.code}` }
+    const listed = await gitCall(['worktree', 'list', '--porcelain'], { cwd: HERE })
+    if (listed.code !== 0) return { error: `git worktree list: ${listed.err || listed.code}` }
+    const worktrees = listed.out.split(/\r?\n\r?\n/).filter(block => block.split(/\r?\n/).includes(`branch refs/heads/${branch}`))
+      .map(block => block.split(/\r?\n/).find(one => one.startsWith('worktree '))?.slice('worktree '.length)).filter(Boolean)
+    return { remoteHead: remote.out.split(/\s+/)[0] || null, worktrees }
+  }
   /**
    * Focus 2 (spec 2026-10-18, sections 3 and 6): a move of the Focus page, or a draft of the partner's (the page's route,
    * or the work tool's definition-draft and how-draft through the work API), written into the
@@ -1982,6 +2010,8 @@ async function main(args) {
         return done
       },
       dir: workDir, now: clock(), prefix: state.chatPrefix ?? '', roleOf: chat => roles.get(chat) ?? null,
+      // F74: the put-down's checks (api.mjs `putDownWaiting`): the branch a landing runs for now, and whether a commit is on the remote.
+      landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }),
       // One question per task (2026-10-31): the step a chat's card names at that moment (the lane's task), for an ask that names none.
       cardStepOf: chat => [...lanes, ...(state.advisor ? [state.advisor] : []), ...(state.advisorHelper ? [state.advisorHelper] : [])].find(lane => lane.name === chat)?.task?.stepId ?? null,
       routingPolicy: config.routing,
@@ -2025,6 +2055,9 @@ async function main(args) {
       hasPartner: (state.advisor ?? null) !== null,
       // Worktree clean-up (2026-10-24): a result check is filed only once its own check-<id> worktrees are gone.
       checkWorktrees: id => stepLeftovers({ id, which: 'check', repos: knownRepos(), project: chatHomeOf(config), run: gitRunner(), fs: WORKTREE_FILES }),
+      // P3, the go-live line: only the board that runs it (the mode writer) takes a step in; the board's git says whether the branch
+      // is on origin at the named head and whether a worktree of it is left.
+      ...(lineRuns ? { lineFile: lineFileOf(join(HERE, 'data')), lineGit: lineGitOf } : {}),
       // Partner answers (2026-10-19): the focus goal, whose daily note lists the partner's answers of the day.
       focusGoal: state.focus?.id ?? null,
       // Autopilot (2026-10-31): whether it is on; an ask a chat files is routed at once (src/work/autopilot.mjs). A recap wait
@@ -2115,6 +2148,26 @@ async function main(args) {
   const keepStability = isDemo || isShowOnly || workDir === null ? null : stabilityKeeper({ dir: join(HERE, 'data'), clock })
   const workReads = new Set(['next', 'list', 'pause-state', 'route-state', 'health'])
   /** One action on the store; after a change the board reads it anew, and after a report (or a recheck) it runs its own check. */
+  /**
+   * F74: the commit a `step` or `block` call may put a step down on (the body's, else the step's checkpoint), and whether git finds it
+   * on a remote branch. A store or git that fails is no silent null (B467): the loop 'put-down-push' records it, and the API counts
+   * no answer as not pushed.
+   */
+  const pushedAheadOf = async body => {
+    if (workDir === null || !['step', 'block'].includes(body?.action) || typeof body?.id !== 'string') return null
+    if (body.action === 'block' && !/^b\d+$/i.test(String(body.on ?? ''))) return null
+    const item = (await readStore(workDir)).items.get(body.id) ?? null
+    const commit = /^[0-9a-f]{4,40}$/i.test(String(body.commit ?? '')) ? String(body.commit) : checkpointOf(item)?.commit ?? null
+    if (item === null || commit === null || !/^[0-9a-f]{4,40}$/i.test(commit)) return null
+    const branch = item.head.get('Branch') ?? null
+    const named = typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null
+    // Chat 1's re-check of the combo (2026-11-30): one git lookup (`remoteBranchesOf`) answers both: on the step's branch of a remote
+    // (`pushed`), and on the repository's base already (`onMain`: the branch landed and was removed, or a branch not pushed yet whose
+    // start is the base's). No repository knows the commit: not pushed, not on main.
+    const found = await remoteBranchesOf(commit)
+    if (found === null) return { commit, pushed: false, onMain: false }
+    return { commit, pushed: found.onBranch(named), onMain: found.onBranch(found.repo.base) }
+  }
   const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
     if (workWriters === null && !workReads.has(body?.action)) return { ok: false, status: 409, why: `This board only shows. Change the work on the board that delivers: http://${HOST}:${recordingPort}/` }
@@ -2124,7 +2177,10 @@ async function main(args) {
     const ctx = await workCtx({ kept: kept || body?.action === 'health', chat: as === undefined && typeof body?.chat === 'string' ? body.chat : null, action: body?.action ?? null, of: typeof body?.of === 'string' ? body.of : null, forYou: (Array.isArray(body?.forYou) && body.forYou.length > 0) || (typeof body?.forYouText === 'string' && body.forYouText !== ''), trace })
     // B1139: the call's context is there (a kept state, or the rebuild it waited for).
     trace?.mark('ctx')
-    const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }) })
+    // F74 (chat 1's re-check): the put-down's push check asks git here, before the call enters the store's queue, for the one commit the
+    // call is about (the checkpoint's); the API reads the answer, and none counts as not pushed.
+    const pushedAhead = (await loops.run('put-down-push', () => pushedAheadOf(body))) ?? null
+    const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null), onMain: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.onMain : null) }) })
     trace?.mark('action')
     // T9.1.1: a result check is a Quality Assurance task the work API makes itself (api.mjs `qaStep`): no word to the Advisor.
     // B359: a failed check counts an attempt of its goal: the guard looks whether it fires.
@@ -2189,7 +2245,11 @@ async function main(args) {
   const assetsRead = workDir === null ? null : assetReader(resolve(HERE, assetsOf(config)))
   // B467: a folder of requests that cannot be read is shown as a failed loop, and the state goes on without the requests.
   // B1612: and the go-live that runs now (its lock), which holds the pause's Safe.
-  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow() })
+  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
+    // P3: the go-live line, for the place a step in it shows ("in the go-live line, place 2").
+    // Chat 1's re-check of the combo: the line read as the runner's other reads are (goliveRunner.mjs lineReads): a busy file tried again, a
+    // failure shown until the next good read clears it.
+    goliveLine: lineRuns ? await lineReads({ lineFile: lineFileOf(join(HERE, 'data')), loops }).line() : null })
   let readLines = raw => raw.historyLines ?? store.lines()
   // B155: when the board first saw each step ticked, kept in its data folder from now on; null before its first look.
   const FINISHED_FILE = join(HERE, 'data', 'finished.json')
@@ -2207,8 +2267,8 @@ async function main(args) {
    */
   const setAside = []
   /** B406: a kept data file as the board reads it at its start (src/write.mjs, readKept); what it starts without is noted. */
-  const kept = async file => {
-    const read = await readKept(file, clock())
+  const kept = async (file, parse = JSON.parse) => {
+    const read = await readKept(file, clock(), undefined, { parse })
     if (read.setAside !== null) setAside.push({ file: basename(file), aside: basename(read.setAside), why: null })
     else if (read.unread !== null) setAside.push({ file: basename(file), aside: null, why: read.unread })
     return read.value
@@ -2801,8 +2861,8 @@ async function main(args) {
       wakes: wakeFacts(),
       hearing: hearing?.view(clock()) ?? null,
       // B934: the newest stalls of the board's own loop and calls (src/stalls.mjs), for the rule board-slow.
-      // B1579: each loop stall with the rebuild part that held the loop then, by the rebuild marks (src/rebuildMarks.mjs `withHolds`).
-      stalls: withHolds(stalls.recent(), marks.blocks()),
+      // B1579, B1638: each loop stall with the part that held the loop then, as it was saved with it.
+      stalls: stalls.recent(),
       // board-fast-answer: the day's work-call figures for the Supervisor's health line (src/workCalls.mjs).
       workCalls: workCalls.today(clock()),
       finishedSeen: finishedSeen ?? {},
@@ -2845,7 +2905,7 @@ async function main(args) {
     for (const one of setAside) if (one.aside === null || await stat(join(HERE, 'data', one.aside)).then(() => true, () => false)) shownAside.push(one)
     // B1535: what the slow work calls of the last 10 min waited on, the build's way and the PC's busiest programs (the rule board-slow).
     // B1579: and who held the loop in its stalls then (the rebuild part by its marks, or another job).
-    const cause = tracer === null ? null : slowCause(tracer.lines(), { from: clock() - 10 * 60_000, pc: pcBusy.latest(), stalls: withHolds(stalls.recent(), marks.blocks()) })
+    const cause = tracer === null ? null : slowCause(tracer.lines(), { from: clock() - 10 * 60_000, pc: pcBusy.latest(), stalls: stalls.recent() })
     const whole = { ...state, slowCause: cause === null ? null : { ...cause, build: builder.lastWay() ?? 'thread' }, spending: { periods: { ...Object.fromEntries([1, 7, 30, null].map(days => [days ?? 'all', spending.summary(days)])), today: spending.summary((Date.now() - new Date().setHours(0, 0, 0, 0)) / 86400000) } }, isDemo, project, rounds, name: config.name, hasGame: isDemo || hasGame, appMoved: isDemo ? null : config.appMoved ?? null, setAside: shownAside,
       // T5.2 A7: the project keys config.json still holds while the project's settings file is in use (ignored: the amber line).
       settingsIgnored: isDemo || typeof config.settingsFile !== 'string' ? null : { file: basename(config.settingsFile), keys: config.settingsIgnored ?? [] }, check: checker?.view() ?? null, clicksUnsent: (await clicks.settle(one => movedOn(one, state, store.outbox()), clock()), await clicks.unsent()) }
@@ -3041,6 +3101,42 @@ async function main(args) {
       process.on('exit', () => lagProbe.stop())
       setInterval(() => { lag.minute().catch(error => console.log(`Lag recorder: the minute's line was not written (${error.message}).`)) }, LAG_EVERY_MS).unref()
     }
+  }
+  // P3, the go-live line's runner: every ~30 s on the person's board; never while Pause all is on, the CPU mode is not full or a landing
+  // holds the lock. land.ps1 runs detached, so its own restart of this board cuts nothing: the line's file keeps the landing.
+  if (lineRuns && workWriters !== null) {
+    const lockFile = join(HERE, 'data', 'landing.lock')
+    // Chat 1's core review of the combo: both reads tried again on a busy file, cleared on the page by a good read; an unreadable pause
+    // file counts as paused (src/goliveRunner.mjs `lineReads`).
+    const reads = lineReads({ pauseFile: join(workDir, PAUSE_FILE), readItem: id => readItemFile(workDir, id), loops })
+    const runner = goliveRunner({
+      dataDir: join(HERE, 'data'), boardDir: HERE, now: clock,
+      paused: reads.paused,
+      level: () => modeLevel({ modeFile: modeFileOf(), fallback: () => cpu?.view().level ?? 'full' }),
+      lockBusy: () => {
+        const holder = lockHolder(lockFile, clock())
+        if (holder === null || holder.ageMs >= STALE_LOCK_MS || (Number.isInteger(holder.pid) && !pidRuns(holder.pid))) return null
+        return `${holder.by} lands ${holder.branch}`
+      },
+      // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
+      stepState: reads.stepState,
+      apply: lineApply({
+        workAction,
+        reset: () => {
+          work.reset?.()
+          readState.reset()
+        },
+        wake: done => loops.run('golive-wake', () => sendWakes(done)),
+      }),
+    })
+    const lookAtLine = () => {
+      if (isClosing) return
+      void loops.run('golive-line', async () => {
+        const done = await runner.pass()
+        if (done.did === 'error') throw new Error(`${done.step}: ${done.why}`)
+      })
+    }
+    setInterval(lookAtLine, LINE_EVERY_MS)
   }
 
   /**
@@ -3651,7 +3747,8 @@ async function main(args) {
     // Partner answers (2026-10-19): the partner's answer wakes the chat that asked, as the person's answer on the page does.
     // And the partner's hand-over of a look that Autopilot keeps for the recap: the worker its blocking ask held goes on (`wake`).
     // board-fast-answer: the wake of the chat the answer frees goes after the answer (the wake path itself is unchanged).
-    if (body?.action === 'partner-answer' || body?.action === 'escalate' || body?.action === 'words') afterAnswer(() => loops.run('wake-after-answer', () => sendWakes(done)))
+    // B1629: and the partner when the main chat takes a step out of the go-live line with its round open (api.mjs `WAKES_AFTER`).
+    if (WAKES_AFTER.has(body?.action)) afterAnswer(() => loops.run('wake-after-answer', () => sendWakes(done)))
     // T8.5: a worker on the sequence: its turn end is the trigger. The board decides once and answers the envelope (or, while
     // its set is on its way, that it comes with a take); the mod clears only when an envelope says so. No pull line.
     if (body?.action === 'turn-ended' && done.ok && await sequenceLane(checked.chat, mod) !== null) {
@@ -5454,20 +5551,26 @@ async function main(args) {
       const SYNC_FILE = localFile(config, 'sync.json')
       // The supervisor's own memory (its watch, the day's repairs, the rules' trips), beside sync.json and apart from it
       const SUPERVISOR_FILE = localFile(config, 'supervisor.json')
-      // B1603 (X93): sync's marks (its parts as blocks of the job 'sync', named in the stall log), and its children (git, the process
-      // listing) started from a thread of their own: on Windows each start held the loop 0.4-1.7 s, about 15 of them every 3 minutes.
-      const syncMarks = marks.job('sync')
-      const syncChildren = spawnThread({ block: syncMarks.block })
-      const syncGit = gitRunner(syncChildren.run)
       supervisor = createSupervisor({
+        // B1603 (X93): sync's reads off the loop (its git and process listing from a thread, the store as the board keeps it), and its
+        // parts in the marks. B1638: in one function (src/supervisor/syncPorts.mjs), where a test sees them; a line per run
+        // (src/supervisor/syncRuns.mjs). Not on a board that shows another's history: it logs no stalls.
+        ...syncPorts({
+          marks, keeper: storeWork, readFresh: ({ mark }) => readStore(workDir, undefined, { mark }), before: async () => slowRead(),
+          repos: knownRepos,
+          // Worktree clean-up (2026-10-24): and the empty folders the worktrees left in the project folder; the safe ones removed,
+          // never a main checkout nor the board's folder.
+          leftoverRules: () => ({
+            project: config.project, keep: [HERE, config.project, ...(hasGame ? [config.gameRepo] : [])],
+            // Signals change 3: a given-back step's old worktree is finished once its old worker's process is gone.
+            runs: runsNow,
+          }),
+          listsProcesses: closesBrowsers,
+          files: { sync: SYNC_FILE, syncBefore: join(HERE, 'data', 'sync.json'), supervisor: SUPERVISOR_FILE },
+          kept, write: (file, text) => writeAtomic(file, text),
+        }),
+        runs: historyFrom === undefined ? syncRuns({ file: join(HERE, 'data', 'sync-runs.jsonl'), blocks: marks.blocks, delays: stalls.delaysDuring, now: clock }) : null,
         state: () => readState(),
-        // B1603: the store as the board keeps it (read anew after each write's reset, and at least every 30 s), not a whole read of
-        // its own at every run; a keeper that cannot read falls back to a read that fails as before.
-        items: async () => {
-          await slowRead()
-          return keptItemsOf(storeWork, () => readStore(workDir))
-        },
-        marks: syncMarks,
         // B736 (X89: work health timed out twice while the board was busy): the health summary reads what the board has.
         assets: () => assetRequests(),
         keptState: () => keptSinceJump(readState, clock()),
@@ -5487,50 +5590,23 @@ async function main(args) {
           dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
           now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
         }),
-        // Worktree clean-up (2026-10-24): the leftover worktrees of the repositories the board knows, and the empty
-        // folders they left in the project folder; the safe ones removed, never a main checkout nor the board's folder.
-        leftovers: ({ items, now }) => findLeftovers({
-          repos: knownRepos(), project: config.project, items, run: syncGit, now,
-          keep: [HERE, config.project, ...(hasGame ? [config.gameRepo] : [])],
-          // Signals change 3: a given-back step's old worktree is finished once its old worker's process is gone.
-          runs: runsNow,
-        }),
         clean: one => cleanLeftover(one),
-        // Leaked headless browsers (2026-11-13): the PC's processes with their threads and CPU (cpu.mjs's listing) for the rule browsers,
-        // and the close of one (its tree, each process while its creation time holds; the tool's own folder); Windows only, and only on
+        // Leaked headless browsers (2026-11-13): the close of one (its tree, each process while its creation time holds; the tool's own folder); Windows only, and only on
         // the PC's first board (chat 1's review: three boards on this PC would each close the same browser and split the leak count), the
         // landing read right before the kill.
-        ...(closesBrowsers ? { processes: () => windowsProcesses.list(syncChildren.run), closeBrowser: one => closeLeaked(one, { landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }) }) } : {}),
-        // B598: the base branches against their remotes', and a step's check run again once they are equal (the rule
-        // base-equal); workAction runs the check that the action answers
-        bases: () => basesNow({ repos: knownRepos(), run: syncGit }),
+        ...(closesBrowsers ? { closeBrowser: one => closeLeaked(one, { landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }) }) } : {}),
         // B1302 (X211): the PC's one-at-a-time test queue, read only (src/testQueue.mjs), so a worker that waits its turn for a test run is no stale checkpoint.
         // F56: a run of a landing gate's folder (land-gate-xxxxxxxx) is read as the landing lock's branch, so a worker that waits for its own gate is excused too.
         testQueue: async () => readTestQueue({ tool: await import('./tools/one-at-a-time.mjs'), now: clock(), landing: lockHolder(join(HERE, 'data', 'landing.lock'), clock()) }),
+        // B598: a step's check run again once the base branches are equal (the rule base-equal); workAction runs the check that the
+        // action answers
         recheck: (id, why, more = {}) => workAction({ action: 'recheck-base', id, why, ...more }, 'server'),
-        // P2 (T2.11), the rule faults-gone: what stands in each repository now, whether a landing runs (data/landing.lock, a lock not
-        // stale), when this board started, and the steps whose check runs now.
-        branches: () => faultsNow({ repos: knownRepos(), run: syncGit }),
+        // P2 (T2.11), the rule faults-gone: whether a landing runs (data/landing.lock, a lock not stale), when this board started, and
+        // the steps whose check runs now.
         // F39, review 7: only a landing in its 'land' phase whose process runs (a gate can take an hour).
         landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }),
         startedAt: () => startedAt,
         checking: () => [...runningChecks.keys()],
-        // B482: what the main chat was told and since when a wait was seen, kept over a restart
-        noted: {
-          load: async () => {
-            // (the board's own data/sync.json, from before B482's review, until the project's is written)
-            const value = (await kept(SYNC_FILE)) ?? (await kept(join(HERE, 'data', 'sync.json')))
-            return {
-              noted: Array.isArray(value?.noted) ? value.noted.filter(key => typeof key === 'string') : [],
-              seen: value?.seen !== null && typeof value?.seen === 'object' ? value.seen : {},
-            }
-          },
-          save: state => writeAtomic(SYNC_FILE, JSON.stringify(state)),
-        },
-        memory: {
-          load: () => kept(SUPERVISOR_FILE),
-          save: value => writeAtomic(SUPERVISOR_FILE, JSON.stringify(value)),
-        },
         // The Workers mod installed, and the version each chat's mod said lately (modsNow, above).
         mods: modsNow,
         // The supervisor's Part 2: a board word into the outbox, as every board word goes (the sweep's word to the
