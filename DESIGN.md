@@ -1480,7 +1480,9 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   (2026-11-30 14:19, after a PC restart: Workers 4 and 7, parked and asleep, counted as started by it and were not woken).
   Loading the kept reports first is no fix: they are on the lanes in the first state already, and a kept busy one counted as
   started itself (B1568's "kept, not on the lanes yet" was its seed's `mod: null`, a mod that reports nothing). The
-  main chat's `hasActed` is the same rule (`hasTurnSince`; background work has not acted on the resume). And a board that
+  main chat's `hasActed` (`hasActedSince`) is a rule of its own, as it asks whether the main chat got the resume: a typed
+  turn (`turnAt`) since the resume, or a turn the board hears running now, never a turn nobody typed that ended (a task's
+  notice in a main chat opened after Resume all would keep "resume" from ever being typed). And a board that
   wakes chats takes "every chat has started" only once a first wake pass that counts ran to its end (`wakeLooked` in
   server.mjs, `resumeEnds`): with nothing paused, on a state read once the board ran for `unknownAfterSeconds` (`isWakeLook`;
   in practice the pass of its first minute). Until then a chat with no report of its session is read from its transcript,

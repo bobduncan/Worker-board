@@ -31,7 +31,7 @@ import { stamp } from '../src/work/migrate.mjs'
 import { storeFromText } from '../src/work/read.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
 import { claim, emptyWakes, nextPath, wakeJobId, wakeNeeds } from '../src/wake.mjs'
-import { isWakeLook, pauseAnswer, pauseFacts, resumeEnds } from '../src/work/pause.mjs'
+import { isWakeLook, pauseAnswer, pauseFacts, resumeEnds, resumeRetypeTo } from '../src/work/pause.mjs'
 import { buildState } from './withStore.mjs'
 
 const MIN = 60_000
@@ -315,9 +315,26 @@ test('B1611: the main chat has not acted on the resume by a busy report kept fro
   // It reads as running (T13), yet that says only how it was: the board types "resume" into it (pause.mjs resumeRetypeTo).
   const kept = main(report('Lead', 'busy', at(18, 1)))
   assert.deepEqual([kept.isRunning, kept.hasActed], [true, false])
-  // Heard by this board, or a turn that began since the resume (kept or not): it acted.
+  // Heard by this board, it runs a turn: it acted.
   assert.equal(main(report('Lead', 'busy', START + 500)).hasActed, true)
-  assert.equal(main(report('Lead', 'idle', at(18, 21, 30), { turn: at(18, 21) })).hasActed, true)
+})
+
+// Chat 1's re-check: the main chat was closed at Resume all, so nothing was typed; once open, a task's notice opened a turn in it.
+// That turn says nothing of the resume: "resume" is typed into it once the turn ended.
+test('B1611: a turn nobody typed is no sign that the main chat got the resume; a typed one is', () => {
+  const RESUME = at(18, 20)
+  const work = storeWith({ items: [held('B12', 'Digger')], pause: { state: 'resuming', since: RESUME, pausedSince: at(18, 5), by: 'person' } })
+  const retype = (lead, tails = {}) => {
+    const state = build({ reports: [lead, report('Digger', 'ended', at(18, 1))], work, appStartedAt: at(18, 21), startedAt: at(17, 0), now: at(18, 25), tails })
+    assert.deepEqual([state.pause.waiting, state.pause.main.isRunning], [[{ chat: 'Digger', ids: ['B12'] }], true])
+    return [state.pause.main.hasActed, resumeRetypeTo(state)]
+  }
+  const untyped = { turn: at(18, 23), busyAt: at(18, 23) }
+  const idle = report('Lead', 'idle', at(18, 24, 58), untyped)
+  assert.deepEqual(retype(report('Lead', 'busy', at(18, 24, 58), untyped)), [true, null])
+  assert.deepEqual(retype(idle), [false, 'Lead'])
+  const typedTail = { text: [typed(at(18, 23), 'Go on.'), answer(at(18, 24), 'On it.')].join('\n'), isCut: false, modifiedAt: at(18, 24) }
+  assert.deepEqual(retype(idle, { Lead: typedTail }), [true, null])
 })
 
 // The second real case (2026-11-30 14:19, after a PC restart): Workers 4 and 7, parked on a step that had to land first, slept; their

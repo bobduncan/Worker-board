@@ -190,20 +190,23 @@ const beganSince = (lane, since) => {
 }
 
 /**
- * Whether the lane's chat ran a turn since `since` (the pause's last change): its last turn began after then, or the board
- * hears that it runs one now. The main chat's `hasActed` (state.mjs; `resumeRetypeTo` goes by it) is this one: background
- * work it left running has not acted on the resume.
+ * The main chat's `hasActed` (state.mjs; `resumeRetypeTo` goes by it), since `since` (the pause's last change): a typed turn
+ * began since then (`turnAt`), or the board hears that it runs a turn now. Apart from `hasStarted`: it asks whether the main
+ * chat got the resume, and a turn nobody typed (a task's notice) says nothing about that, nor does background work.
  */
-export const hasTurnSince = (lane, since) => lane !== undefined && (beganSince(lane, since) || (isHeardNow(lane) && isInTurn(lane)))
+export const hasActedSince = (lane, since) => lane !== undefined
+  && ((Number.isFinite(lane.turnAt) && Number.isFinite(since) && lane.turnAt >= since) || (isHeardNow(lane) && isInTurn(lane)))
 
 /**
- * Resume all's question: a holder's lane has started since `since`, by a real sign alone: `hasTurnSince`, or the board hears
- * that work of its own runs now (background work, a turn open behind a "suspended" or, of a chat whose link is gone, behind
- * an unknown). B1611: a lane the board cannot read (any other unknown) has not started, and neither has one that shows only what was before the board's start: a board started during a
- * resume counted them as started, ended the resume in its first seconds and woke nobody.
+ * Resume all's question: a holder's lane has started since `since`, by a real sign alone: its last turn, whoever began it,
+ * began since then, or the board hears that work of its own runs now (a turn, background work, a turn open behind a
+ * "suspended" or, of a chat whose link is gone, behind an unknown). B1611: a lane the board cannot read (any other unknown)
+ * has not started, and neither has one that shows only what was before the board's start: a board started during a resume
+ * counted them as started, ended the resume in its first seconds and woke nobody.
  */
 const hasStarted = (lane, since) => {
-  if (hasTurnSince(lane, since)) return true
+  if (lane === undefined) return false
+  if (beganSince(lane, since)) return true
   if (isStill(lane) || !isHeardNow(lane)) return false
   return lane.isTurnOpen === true || (lane.state !== 'unknown' && showsWork(lane))
 }
