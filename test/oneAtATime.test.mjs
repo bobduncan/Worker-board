@@ -490,7 +490,8 @@ test('F39, the re-check: a waiter whose queue folder is removed makes it again a
   writeFileSync(lock, lockText())
   const waiter = start(lock, 'patient', quick)
   await until(() => /waiting for/.test(waiter.err), 'the waiter waiting')
-  rmSync(`${lock}.queue`, { recursive: true, force: true })
+  // The waiter may write its ticket again while the folder is being removed (ENOTEMPTY, 2026-11-30): tried again.
+  rmSync(`${lock}.queue`, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 })
   await until(() => existsSync(`${lock}.queue`), 'the queue folder made again', 5000)
   rmSync(lock)
   const result = await waiter.done
