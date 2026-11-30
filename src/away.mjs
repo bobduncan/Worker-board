@@ -12,6 +12,8 @@ import { existsSync } from 'node:fs'
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { again } from './write.mjs'
+
 /** A start is not repeated within this long (ms). */
 export const RESTART_AFTER_MS = 2 * 60 * 1000
 /** With Away on, the page says that the PC may sleep once no listing has shown the board's pair for this long (ms). */
@@ -105,6 +107,8 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
   let stopPending = false
   let stopSince = null
   let stopFailed = false
+  // The last write of the stop file was refused, with all its tries (the next listing that shows the pair writes it again).
+  let stopRefused = false
   // No fresh listing has been read yet: after a restart one is wanted once, to find a pair that ran on while the board was down.
   let seen = false
   let others = ''
@@ -132,6 +136,7 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
         stopPending = false
         stopSince = null
         stopFailed = false
+        stopRefused = false
         return
       }
       if (pair === null && !stopPending) return
@@ -142,7 +147,12 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
         return
       }
       if (stopSince === null) stopSince = now()
-      try { await writeStop(stopFile) } catch {}
+      try {
+        await again(() => writeStop(stopFile))
+        stopRefused = false
+      } catch {
+        stopRefused = true
+      }
       return
     }
     // Away on (again): a stop in progress ends and its stop file is taken back.
@@ -152,6 +162,7 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
     }
     stopSince = null
     stopFailed = false
+    stopRefused = false
     if (listing === null) return
     if (listing.list.some(isBoardPair)) {
       startFailed = false
@@ -175,6 +186,8 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
       if (isOn) return startFailed || now() - shownAt >= NOT_SHOWN_MS ? START_FAILED_NOTE : null
       return null
     },
+    /** Whether the stop file could not be written, also after its tries. */
+    stopRefused: () => stopRefused,
     /** Plain information, never the problem note: a chat's keeper pair, in the minutes after the person switched Away off. */
     info: () => (!isOn && offAt !== null && now() - offAt < STILL_AWAKE_MS && others !== '' ? others : null),
     sync(away, listing = null) {
@@ -198,12 +211,13 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
 /**
  * The person's Shut down ends Away (the core review): the keepers run outside the board, and nothing could end them once it is closed for
  * good. Never at a restart, a go-live or a crash, where Away goes on. It waits for the stop file, at most `ms` in all, and says when it
- * was not written in that time. `settle(promises, ms)` is loops.mjs's settleWithin.
+ * was not written in that time, or could not be written at all. `settle(promises, ms)` is loops.mjs's settleWithin.
  */
 export async function endAwayAtShutdown({ cpu, keepers: pair, settle, ms, log = () => {} }) {
   if (cpu === null || pair === null || cpu.view().away === null) return
   // The switch tells the keepers once its save ended or failed, well before the end of its pass (a listing may take 20 s). The second
   // call is done once every call before it is, the one that writes the stop file among them.
   await settle([cpu.away({ on: false }, 'Shut down').catch(() => {})], ms / 2)
-  if (!(await settle([pair.sync(null, null)], ms / 2))) log('Shut down: Away was switched off, but the end of its keepers was not confirmed in time; they may keep the PC awake until their own end.')
+  if (!(await settle([pair.sync(null, null)], ms / 2))) log('Shut down: Away was switched off, but the end of its keepers was not confirmed in time; they may keep the PC awake until their own time.')
+  else if (pair.stopRefused()) log('Shut down: Away was switched off, but its keepers\' stop file could not be written: they keep the PC awake until their own time.')
 }

@@ -10479,10 +10479,11 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
   refused start, or once no listing has shown the pair for 2 minutes (`NOT_SHOWN_MS`: a start WMI took that ended at once, or listings that
   keep failing). It goes only with a listing that shows the pair. While any note of the keepers is up, the line does not say that the PC
   stays awake.
-- **Shut down** (the person's button, `endAwayAtShutdown`) switches Away off and waits for the stop file, for up to 10 s; it writes a line
-  in the board's log when that took longer. Nothing else in the board could end the keepers once it is closed for good (with no end they
-  run for up to 24 hours). A restart, a go-live and a crash never end Away. **Left:** a stop file that Windows refuses at that moment is
-  not written again.
+- **Shut down** (the person's button, `endAwayAtShutdown`) switches Away off and waits for the stop file, for up to 10 s. That file is
+  written with the usual tries (`again`). The board's log says it when they all failed, or when the wait was too short. Nothing else in the board could end the keepers once it is closed for good (with no end they
+  run for up to 24 hours). A restart, a go-live and a crash never end Away. **Left:** after either line in the log the keepers can stay
+  until their own time. The wait can be too short when a start of the keepers (WMI, up to 30 s) is still on its way: the stop file is
+  only written after it, and the board may have ended by then.
 
 Tests: test/away.test.mjs, test/awayKeepers.test.mjs, test/awayLimiter.test.mjs, test/awayRound2.test.mjs, test/awayReview.test.mjs (the core
 review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (with the number of test runs). No test starts a keeper.

@@ -33,7 +33,7 @@ async function folder(t) {
 }
 
 /** A board on a made-up PC: the limiter and the keepers wired as the server wires them, with no core map. */
-function boardOn(dir, { clock = { now: T0 }, listing = () => [], spare = [], more = {} } = {}) {
+function boardOn(dir, { clock = { now: T0 }, listing = () => [], spare = [], more = {}, refuseStop = () => false } = {}) {
   const heard = []
   const stops = []
   const starts = []
@@ -43,7 +43,7 @@ function boardOn(dir, { clock = { now: T0 }, listing = () => [], spare = [], mor
   const pair = keepers({
     dir: 'K:\\keep', now: () => clock.now, exists: () => true,
     run: async script => { starts.push(script); return '0 4321' },
-    writeStop: async path => { stops.push(path) }, removeStop: async () => {},
+    writeStop: async path => { if (refuseStop()) throw busy('EPERM'); stops.push(path) }, removeStop: async () => {},
   })
   const limiter = cpuLimiter({
     file: join(dir, 'cpu.json'), platform: 'win32', cores: 8, sessions: async () => [], now: () => clock.now, awayHere: true, spare,
@@ -263,10 +263,44 @@ test('the person\'s Shut down ends Away and waits for the stop file, also when t
     await end()
     assert.deepEqual([board.stops[0], board.limiter.view().away, logs], [STOP, null, []], how)
   }
+  // The stop file itself is refused: once, and it is written at once; always, and the log says what that means.
+  for (const [times, written, said] of [[1, [STOP], 0], [Infinity, [], 1]]) {
+    let tries = 0
+    const board = boardOn(await folder(t), { listing: () => [GUARD], refuseStop: () => { tries += 1; return tries <= times } })
+    await board.limiter.away({ on: true }, 'x')
+    const logs = []
+    await endAwayAtShutdown({ cpu: board.limiter, keepers: board.pair, settle: settleWithin, ms: 3000, log: line => logs.push(line) })
+    assert.deepEqual([board.stops, logs.length, tries > 1], [written, said, true], `refused ${times} times`)
+    if (said === 1) assert.match(logs[0], /stop file could not be written: they keep the PC awake until their own time/)
+  }
   const logs = []
   await endAwayAtShutdown({ cpu: { view: () => ({ away: AWAY }), away: async () => ({ ok: true }) }, keepers: { sync: () => new Promise(() => {}) }, settle: settleWithin, ms: 40, log: line => logs.push(line) })
   assert.equal(logs.length, 1)
   for (const [cpu, pair] of [[null, {}], [{ view: () => ({ away: AWAY }) }, null]]) await endAwayAtShutdown({ cpu, keepers: pair, settle: settleWithin, ms: 40 })
+})
+
+test('a stop file that was refused and is written at a later listing is no failure any more, and neither is one that Away on takes back', async () => {
+  let refused = true
+  const clock = { now: T0 }
+  const pair = keepers({ dir: 'K:\\keep', now: () => clock.now, exists: () => true, run: async () => '0 4321', writeStop: async () => { if (refused) throw busy('EPERM') }, removeStop: async () => {} })
+  await pair.sync(AWAY, { list: [GUARD] })
+  assert.equal(pair.stopRefused(), false)
+  await pair.sync(null, null)
+  assert.equal(pair.stopRefused(), true)
+  refused = false
+  clock.now += 30_000
+  await pair.sync(null, { list: [GUARD] })
+  assert.equal(pair.stopRefused(), false)
+  refused = true
+  clock.now += 30_000
+  await pair.sync(null, { list: [GUARD] })
+  assert.equal(pair.stopRefused(), true)
+  await pair.sync(AWAY, null)
+  assert.equal(pair.stopRefused(), false)
+  await pair.sync(null, null)
+  assert.equal(pair.stopRefused(), true)
+  await pair.sync(null, { list: [] })
+  assert.equal(pair.stopRefused(), false, 'the pair ended by itself')
 })
 
 test('only the Shut down ends Away: once in the server, in its own function, before the board ends; never at a restart, a signal or an exit', async () => {
