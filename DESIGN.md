@@ -487,6 +487,19 @@ under it holds only the questions; the goal shows once, as the head's chip. A re
 your attention is written into the block too (`withRefineAnswer`), and the lines the store adds under a step go above
 the block, never into it; lines added after a block before this, and a lone bracketed line at its end, end it.
 
+**A refine never takes the agreed points away (B1629).** `refine` used to delete the step's What we build until `refined`
+wrote the new one, and so did the person's answers, their "accepted" and Autopilot's advice when the block held no points.
+One helper, `setRefine` (src/work/resultCheck.mjs), now writes a round's sections for all three (`refine`, `refineText`,
+`refineByAdvice`): the points are replaced only by a round that has its own, so the last agreed ones stay in the file until
+`refined`. An open round has no points of its own (`hasKeptPoints`: its block names no "What we build:"), so the kept ones
+are never shown or used as its: not in the step's window (`itemOfStep`), not in the record a chat reads (`work next`,
+`take` and every answer, `recordOf`), not as its "Tried before:" (`hasTriedBefore`). What was built is judged by them all
+the same: a check task's points, a fix's points and the report's record (below, "Done only after a check", item 11).
+`refine` and `refined` refuse (409, `refineRefused`) a step that is in review, or in the go-live line of a flow that has
+one, before anything is written, so no question is made or withdrawn; the refusal names the way to say a change: a work
+note of the step, and the worker that holds its check task. The person's own answers are not refused. Tests:
+`test/work/owedCheck.test.mjs`.
+
 **The question first, every option with its picture (2026-10-31).** The person, on the window of B893 (a refine question
 under "Context", "Problem", a note field and a model box, its options in one sentence, "Picture: the painting's green lava
 beside the game" and no picture): "i have no clue what this is about the UI sucks. too cluttered"; on the agreed mock:
@@ -3253,8 +3266,9 @@ ticked every agreed point against the standard and the reference. The person, 21
 and otherwise automatically create follow up steps to fix them"; Q128 (21:27): art below its target goes back to the
 worker for another try, until the attempts stall; only then the person's call, with the gap named.
 
-1. A step needs the result check when it has agreed points ("What we build") or a Standard line
-   (`needsResultCheck`, src/work/resultCheck.mjs); one without keeps the board's own check alone.
+1. A step needs the result check when it has agreed points ("What we build") or a Standard line that is not "none"
+   (`needsResultCheck`, src/work/resultCheck.mjs); one without keeps the board's own check alone. B1629: its report fixes
+   that (item 11).
 2. The flow's guard "the check passed and no ask of kind look is open" means both checks for such a step: the board's
    own (its last "check passed", not pending) and the result check (its last "result check passed"). The flow file
    names the same guard, so the project's own flow.json needs no change. A board that names no partner chat makes no
@@ -3290,6 +3304,24 @@ worker for another try, until the attempts stall; only then the person's call, w
     The second review: a History line counts by the words right after who wrote it, so free words cannot fake a check;
     a fix that is done while its step is not through (a point for the person, or reported since) has the partner
     asked for that step again (`closeFixed` answers it, the server's `askResultCheck` types it).
+11. **An owed check stays owed (B1629).** On 2026-11-30 at 15:29 a refine of B1582 and B1567, both in review with a
+    Standard of none, took their points away, and the board's next refresh closed both unchecked (a fix closed that way
+    closes the step it fixes too). `owesResultCheck` is the one rule for whether a step in review owes a result check. The
+    report fixes it from the points and the Standard as they stand then and writes it in History, right before "check
+    pending": "owes a result check: 2 agreed points" (or "its Standard asks for it"), or "owes no result check: ..."
+    (`reportOwes`; a line, not a key of the head, so an older board still reads the file). The newest such line since the last
+    report decides. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
+    nor do points written into a step that owed none.
+    An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
+    with no partner. A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
+    owed; a report while a refine round is open counts the last agreed points, which are still there.
+    Every reader asks it: the guard of review → done (guards.mjs), the recap of a step that went done (`recapOnDone`), the
+    check task made after the board's check (`check`), what a step in review waits for (`reviewWaitOf`, and with it the
+    repair that makes a missed check task) and what a step in review frees (`isMergedAndChecked`, repair.mjs). Only the
+    report and the rule itself read `needsResultCheck`. A step reported before this has no such line: it owes a check when
+    its points or Standard ask for one, or when a check task was made for it since its last report (whatever became of that
+    task); no file is rewritten for it. Incidents that would show it failing: none of its own; a step closed with neither a
+    "result check passed" line nor the person's own word while its report says it owes one.
 
 ## The goal re-check before its tick (B358)
 
@@ -3901,7 +3933,7 @@ stuck that day was found by the person. They are now one list in the board, each
 
 | Check | Found when | Fix (status) |
 | --- | --- | --- |
-| `blocked` | a step's `Blocked by` names one in review whose board check passed (merged, its result check open), or (B542) one done or dropped, queued or in progress; or its `Waits for` names only steps done or dropped | unblocked by the board, the `Waits for` cleared, a History line naming the blocker (Fixed) |
+| `blocked` | a step's `Blocked by` names one in review whose board check passed (merged, its result check open), or (B542) one done or dropped, queued or in progress; or its `Waits for` names only steps done or dropped | unblocked by the board, the `Waits for` cleared, a History line naming the blocker (Fixed); a blocker in review that still owes its result check (B1629, `owesResultCheck`) holds it |
 | | ... names one the store lacks, or its `Waits for` names one in review | the main chat (For Main) |
 | `not-taken` | a queued step whose free owner, holding nothing, got its line 10 min ago and did not take it | the line again (Woke); still queued 10 min on: For Main |
 | `queued-behind` | a step queued over 20 min (`QUEUED_BEHIND_MS`) for a busy worker, nothing holding it (Blocked by, Waits for), while another worker is free: holds nothing, has nothing queued, not suspended (B550, X15, X16) | a note to the main chat, "Requeue B<n> to <free worker>: queued <age> behind <busy worker>" (Sent): the oldest step to the first free worker (running first, then free longest), the next to the next; a result check's fix (`Fix of`) is named as staying with the worker that built it, not moved; once an hour per step, by the runner's watch while the step stays queued for the same worker. The board never requeues it itself: queueing is the main chat's; but an incident fix the board queued itself it moves to that free worker itself (Fixed; "Incident fixes the board queues itself") |
@@ -7427,7 +7459,7 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    (`qaModelEffort`: Opus, high when its Standard names a reference picture or a target, or its Model is Opus; else Sonnet,
    medium) and a Context with `Built by:`, `Why:` (`checkWhy`), `Board warnings:`, `Demand:` and, for an ask point the board
    could not read, `The person said:`. One open task per step: making one when it exists answers the open one (`made: false`,
-   the store read fresh). It has no board check and no result check of its own (`needsResultCheck` is false for it).
+   the store read fresh). It has no board check and no result check of its own (`owesResultCheck` is false for it).
 2. **When it is made**: where the board used to type `check step` to the Advisor: the board's own check of a report passed and
    the step needs a result check (`check`), a fix's check left the step it fixes in review (`closeFixed`), a person's answer to an
    ask point the board cannot read (`refileCheck`), and the supervisor's repair `unchecked` for any step that waits for its check

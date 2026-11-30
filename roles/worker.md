@@ -274,8 +274,9 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   failed>`. Without that line a report of a change with test files still passes, with a warning, and the
   worker that checks it makes the mutant itself and demands it of the checker. A test that still passes without the fix tests
   nothing: make it bite first.
-- A step with agreed points ("What we build") or a Standard line is done only after the result check (B356): once the
-  board's check of your report passed, the board makes a task for it, "B<n> Quality Assurance: B<id> <title>", and gives
+- A step with agreed points ("What we build") or a Standard line is done only after the result check (B356). Your report fixes
+  whether it owes one (B1629: its History says "owes a result check: ..."); no edit of the points or the Standard after it
+  changes that, and nobody refines a step in review. Once the board's check of your report passed, the board makes a task for it, "B<n> Quality Assurance: B<id> <title>", and gives
   it to a worker that did not build the step (never to you for your own; below, "A Quality Assurance task"), which ticks
   every agreed point against the standard. A failed point comes back as a fix step, "Fix: <the failed points>", on the
   board's list: the board gives it to you when you are free at that moment, else to any worker; do it as any step; the
