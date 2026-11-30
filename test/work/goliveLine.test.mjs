@@ -24,7 +24,7 @@ import { lineIsOn } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { goAt, goFileOf, goFor, readGos, withGo, withWithdrawn, writeGos } from '../../src/work/goliveGo.mjs'
 import { recordGo } from '../../tools/go.mjs'
-import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, START_GRACE_MS, landingResult, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
+import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, START_GRACE_MS, landingResult, landingsOf, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { overlapIn } from '../../src/work/guards.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
 import { idleWorkers, match, readyList, RETURNED_RANK } from '../../src/work/handOut.mjs'
@@ -1278,4 +1278,63 @@ test('go: tools/go.mjs records a go for a head that is on origin, refuses one th
   } finally {
     await rm(dataDir, { recursive: true, force: true })
   }
+})
+
+test('could-not-check (one-check): the item goes back once, first, with no fault counted; the second time it is held, Main is told once with the open files, and the others go on', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    const [first, second] = await lined(store, remote, [...heads])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    const runner = runnerOf({ store, data, heads, clock, started, calls: [] })
+    assert.equal((await runner.pass()).did, 'started')
+    const stall = async () => {
+      clock.now += 60_000
+      await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy((await readLine(lineFileOf(data))).items[0]), branch: 'b1-lamps', head: hex(1), result: 'refused', kind: 'could-not-check', why: 'the run reached its 20-minute limit', open: ['test/wakeCarryBoard.test.mjs'], gateLog: 'C:/b/data/landings/u.log' })
+    }
+    await stall()
+    const once = await runner.pass()
+    assert.deepEqual([once.did, once.why], ['unchecked', 'could not be checked: the run reached its 20-minute limit (open: test/wakeCarryBoard.test.mjs): tried once more, first in the line'])
+    let line = await readLine(lineFileOf(data))
+    assert.deepEqual([line.items.map(one => one.step), line.items[0].state, line.items[0].held, line.items[0].unchecked, line.faults], [[first, second], 'waiting', false, 1, 0], 'first again, waiting, no fault')
+    assert.equal((await runner.pass()).did, 'started')
+    assert.deepEqual(started.map(one => one.branch), ['b1-lamps', 'b1-lamps'])
+    await stall()
+    const twice = await runner.pass()
+    assert.equal(twice.did, 'unchecked-held')
+    line = await readLine(lineFileOf(data))
+    assert.deepEqual([line.items[0].step, line.items[0].state, line.items[0].held, line.items[0].unchecked, line.items[0].uncheckedTold, line.faults], [first, 'waiting', true, 2, true, 0])
+    assert.ok(history(await item(store.dir, first)).some(one => /held in the go-live line \(could not be checked: the run reached its 20-minute limit twice \(open: test\/wakeCarryBoard\.test\.mjs\): held; Main, tell chat 1\)/.test(one)))
+    const notes = await notesTo(store, 'main')
+    assert.equal(notes.filter(one => one.includes(`could not check ${first} (b1-lamps) twice`)).length, 1)
+    assert.match(notes.find(one => one.includes('could not check')), /open: test\/wakeCarryBoard\.test\.mjs \(see C:\/b\/data\/landings\/u\.log\)\. It is held; the other items go on\. Tell chat 1; line-hold off lets it try again\./)
+    // The others go on: the second item lands next.
+    assert.equal((await runner.pass()).did, 'started')
+    assert.equal(started.at(-1).branch, 'b2-lamps')
+    clock.now += 60_000
+    await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy((await readLine(lineFileOf(data))).items[1]), branch: 'b2-lamps', head: hex(2), result: 'landed', after: hex(2) })
+    assert.equal((await runner.pass()).did, 'landed')
+    assert.equal(valueOf(await item(store.dir, second), 'State'), 'review')
+    // Main lets the held one try again; a third stall holds it again, and Main is not told twice.
+    assert.equal((await store.keeper({ action: 'line-hold', id: first, on: 'off' })).ok, true)
+    assert.equal((await runner.pass()).did, 'started')
+    await stall()
+    assert.equal((await runner.pass()).did, 'unchecked-held')
+    assert.equal((await notesTo(store, 'main')).filter(one => one.includes('could not check')).length, 1, 'told once')
+    assert.equal((await readLine(lineFileOf(data))).faults, 0, 'never a fault of the line')
+  } finally {
+    await done()
+  }
+})
+
+test('could-not-check: the landings line is read by its kind alone, with the files the check left open', () => {
+  const item = { step: 'B1', branch: 'b1-x', head: hex(1), state: 'landing', pid: 9, startedAt: NOW }
+  const at = NOW + 60_000
+  const read = landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'could-not-check', why: 'stalled for 10 min', open: ['test/a.test.mjs', 'test/b.test.mjs'], gateLog: 'x.log' }], { now: at })
+  assert.deepEqual([read.kind, read.why, read.open, read.gateLog], ['unchecked', 'could not be checked: stalled for 10 min', ['test/a.test.mjs', 'test/b.test.mjs'], 'x.log'])
+  assert.deepEqual(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'could-not-check', why: '' }], { now: at }).open, [])
+  // The file's line: `open`, or `files`, as one-check writes it.
+  const lines = landingsOf([JSON.stringify({ at: new Date(at).toISOString(), branch: 'b1-x', head: hex(1), result: 'refused', kind: 'could-not-check', files: ['test/c.test.mjs'] }), JSON.stringify({ at: new Date(at).toISOString(), branch: 'b1-x', result: 'landed' })].join('\n'))
+  assert.deepEqual(lines.map(one => one.open), [['test/c.test.mjs'], []])
 })

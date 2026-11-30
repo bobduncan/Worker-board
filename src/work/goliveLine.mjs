@@ -30,6 +30,11 @@ export const RETURNS = ['own-gate', 'rolled-back', 'rollback-failed']
 // Chat 1's third check (5): own-merge (main moved after the runner's merge, or local main is ahead of origin) is a fault, tried again
 // with the backoff and counted toward the stop; only a busy slot is tried again at once.
 export const AGAIN = ['slot-busy']
+/**
+ * Chat 1 (2026-11-30, with one-check): a run that reached its 20-minute limit or stalled: the change is not to blame. The item goes back
+ * once, first in the line, with no fault counted; the second time it is held and Main is told once, with the files the check left open.
+ */
+export const UNCHECKED = ['could-not-check']
 /** The kinds of a rollback: the step is returned AND the line counts a fault (rollback-failed stops it at once). */
 export const ROLLBACKS = ['rolled-back', 'rollback-failed']
 /** The waits after a fault in a row, then the line stops. */
@@ -54,6 +59,9 @@ function itemOf(raw) {
   if (/^[0-9a-f]{7,40}$/i.test(text(raw.goHead))) one.goHead = text(raw.goHead).toLowerCase()
   if (raw.goBackTold === true) one.goBackTold = true
   if (typeof raw.goWhy === 'string' && raw.goWhy !== '') one.goWhy = raw.goWhy.slice(0, 300)
+  // could-not-check (one-check): how often this item's check could not run, and whether Main was told.
+  if (Number.isInteger(raw.unchecked) && raw.unchecked > 0) one.unchecked = raw.unchecked
+  if (raw.uncheckedTold === true) one.uncheckedTold = true
   if (one.state === 'landing') {
     one.pid = Number.isInteger(raw.pid) ? raw.pid : null
     one.startedAt = Number.isFinite(raw.startedAt) ? raw.startedAt : null
@@ -178,6 +186,7 @@ export function landingResult(item, landings, { now, runs = () => true, goneMs =
     const kind = typeof line.kind === 'string' ? line.kind : 'pc-fault'
     if (kind === 'landed') return { kind: 'landed', line }
     if (AGAIN.includes(kind)) return { kind: 'again', line }
+    if (UNCHECKED.includes(kind)) return { kind: 'unchecked', why: `could not be checked: ${text(line.why) || 'the run reached its limit or stalled'}`, gateLog: typeof line.gateLog === 'string' && line.gateLog !== '' ? line.gateLog : null, open: Array.isArray(line.open) ? line.open : [], line }
     const words = text(line.why) || 'no reason named'
     const why = kind === 'rolled-back' ? `rolled back: ${words}` : kind === 'rollback-failed' ? `the rollback failed: ${words}` : `${line.result === 'refused' ? 'refused' : line.result}: ${words}`
     const gateLog = typeof line.gateLog === 'string' && line.gateLog !== '' ? line.gateLog : null
@@ -213,7 +222,7 @@ export function landingsOf(words) {
       const read = JSON.parse(one)
       const at = Date.parse(read?.at)
       if (!Number.isFinite(at) || typeof read.branch !== 'string') continue
-      lines.push({ at, by: read.by ?? null, branch: read.branch, head: typeof read.head === 'string' ? read.head : null, result: read.result ?? 'unknown', kind: typeof read.kind === 'string' ? read.kind : null, why: read.why ?? null, after: typeof read.after === 'string' ? read.after : null, gateLog: typeof read.gateLog === 'string' ? read.gateLog : null })
+      lines.push({ at, by: read.by ?? null, branch: read.branch, head: typeof read.head === 'string' ? read.head : null, result: read.result ?? 'unknown', kind: typeof read.kind === 'string' ? read.kind : null, why: read.why ?? null, after: typeof read.after === 'string' ? read.after : null, gateLog: typeof read.gateLog === 'string' ? read.gateLog : null, open: [read.open, read.files, read.openFiles].find(Array.isArray)?.map(String) ?? [] })
     } catch {
       // a torn line: left out
     }

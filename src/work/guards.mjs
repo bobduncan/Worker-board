@@ -175,7 +175,6 @@ export function overlapIn(items, item, states = UNDER_WAY) {
     if (other === item || valueOf(other, 'Id') === valueOf(item, 'Id') || (!states.includes(valueOf(other, 'State')) && !isPutDown && !isReturnedOne)) continue
     // A ready returned step is held by no put-down step; between two ready returned steps the lower id holds (one order, never both ways).
     if (isPutDown && ownReady && ownReturned) continue
-    if (isReturnedOne && ownReady && ownReturned && byIdOrder(valueOf(other, 'Id'), valueOf(item, 'Id')) > 0) continue
     if (isPutDown && ownReady && ownPutDown !== null && isNewerPutDown(putDownOf(other), other, ownPutDown, item)) continue
     for (const theirs of touchesOf(other)) {
       const own = mine.find(one => covers(one, theirs))

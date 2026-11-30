@@ -297,6 +297,7 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
       await updateLine(file, line => withChange(line, item.step, { state: 'waiting', pid: undefined, startedAt: undefined, goneAt: undefined }))
       return { did: 'again', step: item.step, why: result.line.why }
     }
+    if (result.kind === 'unchecked') return unchecked(item, result)
     if (result.kind === 'landed') return landed(item, result.line.after ?? item.head, result.line.at)
     if (result.rollback === true) return rolledBack(item, result)
     if (result.kind === 'returned') {
@@ -309,6 +310,25 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
       if (onMain.landed === true) return landed(item, onMain.merged, now())
     }
     return fault(item, result.why)
+  }
+
+  /**
+   * could-not-check (chat 1, 2026-11-30, with one-check): the run reached its limit or stalled, so the change is not to blame. The first
+   * time the item goes back, first in the line and waiting, with no fault counted; the second time it is held, its History says why,
+   * and Main is told once with the files the check left open. The other items go on meanwhile.
+   */
+  const unchecked = async (item, result) => {
+    const times = (item.unchecked ?? 0) + 1
+    const open = result.open.length === 0 ? 'no open file named' : `open: ${result.open.join(', ')}`
+    if (times === 1) {
+      await updateLine(file, kept => withChange(kept, item.step, { state: 'waiting', pid: undefined, startedAt: undefined, goneAt: undefined, unchecked: 1 }))
+      return { did: 'unchecked', step: item.step, why: `${result.why} (${open}): tried once more, first in the line` }
+    }
+    const why = `${result.why} twice (${open}): held; Main, tell chat 1`
+    await apply({ action: 'line-hold', id: item.step, on: true, why })
+    if (item.uncheckedTold !== true) await apply({ action: 'line-stopped', why: result.why, text: `The go-live line could not check ${item.step} (${item.branch}) twice: ${result.why}; ${open}${result.gateLog ? ` (see ${result.gateLog})` : ''}. It is held; the other items go on. Tell chat 1; line-hold off lets it try again.` })
+    await updateLine(file, kept => withChange(kept, item.step, { state: 'waiting', pid: undefined, startedAt: undefined, goneAt: undefined, held: true, unchecked: times, uncheckedTold: true }))
+    return { did: 'unchecked-held', step: item.step, why }
   }
 
   /** The first item to land: waiting, not held, its step in the line by its own file; a closed step's item goes. Null for none. */
