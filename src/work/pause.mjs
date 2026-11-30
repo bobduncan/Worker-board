@@ -246,7 +246,7 @@ const hasStarted = (lane, since) => {
  * step resumes from its branch and History. `chats` (B364): every lane as `{ name, state }`, state one of working,
  * asking, typing, background, still or off (its process does not run); B1612: a background one, and a still one with a
  * command, says what runs (`background`: agent, unknown or command, `backgroundKindOf`, by `now` and `unknownAfterMs`); the
- * chat's row (chatStatus.mjs) and Shut down (shutdown.mjs) go by it too. Resuming: `waiting` (`{ chat, ids }`: a chat on the board
+ * chat's row (what its status says) and Shut down (shutdown.mjs) go by it too. Resuming: `waiting` (`{ chat, ids }`: a chat on the board
  * holding steps that has not started a turn since the resume (`hasStarted`: a lane the board cannot read has not, B1611),
  * counted once with each step it holds, 2026-10-19),
  * `isResumed` when none is left, `until` when the resume ends by itself (`RESUME_WAIT_MS` after it); a chat not on the
