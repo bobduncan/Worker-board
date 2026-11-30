@@ -1,17 +1,17 @@
 // Test-slots (2026-11-30): as many heavy runs go at once as the board's mode file says, but a gate and a measurement are alone (chat 1),
 // and Low, or no good mode file, is always one. Every test uses a lock (and so a mode file) of its own in a temporary folder. The
-// count for unread tickets is in testSlotsOrder.test.mjs, the setting in testSlots.test.mjs.
+// count for unread tickets is in aheadOfMixes.test.mjs, the setting in testSlots.test.mjs.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { modeOf } from '../src/cpuTopology.mjs'
-import { HAND_OFF_LABEL, LANES_MARK, LOCK_NAME, MODE_STALE_MS, ORDER_MARK, RUNS_BESIDE_GATE, besideOf, checkoutOf, gateWaits, isIdleRun, mayStart, orderEntry, readMode, runOneAtATime, settleRoomOf, slotPath, slotsOf } from '../tools/one-at-a-time.mjs'
+import { HAND_OFF_LABEL, LANES_MARK, LOCK_NAME, MODE_STALE_MS, ORDER_MARK, RUNS_BESIDE_GATE, besideOf, checkoutOf, workOf, gateWaits, isIdleRun, mayStart, orderEntry, readMode, runOneAtATime, settleRoomOf, slotPath, slotsOf } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-slots-test-'))
@@ -532,7 +532,7 @@ test('a run\'s lock names its ticket, so others can tell', { timeout: 30000 }, a
   assert.equal(await run.done, 0)
 })
 
-test('two runs of one checkout never go at once, also from folders in it; a run elsewhere does, and runs of a folder that is no checkout go together', { timeout: 60000 }, async () => {
+test('two runs of one checkout never go at once, also from folders in it and with other labels; a run elsewhere does', { timeout: 60000 }, async () => {
   const lock = newLock()
   setMode(lock, { slots: 3 })
   const checkout = newCheckout()
@@ -543,17 +543,40 @@ test('two runs of one checkout never go at once, also from folders in it; a run 
   await until(() => runs(one), 'the first run of the checkout')
   const same = start(lock, 'same', node(''), {}, { cwd: inside })
   await staysWaiting(same, 'its checkout has a run at work')
-  // The same is so for the project folder, where many runs start: it is no checkout.
-  const plain = newFolder()
-  const plainFlag = newFlag()
-  const other = start(lock, 'other', untilFlag(plainFlag), {}, { cwd: plain })
-  await until(() => runs(other), 'a run elsewhere, with one ticket ahead')
+  assert.equal(await start(lock, 'one', node('')).done, 0, 'a run elsewhere, with one ticket ahead')
+  assert.equal(one.child.exitCode, null, 'beside the one at work')
   raise(flag)
   assert.deepEqual(await Promise.all([one.done, same.done]), [0, 0])
-  assert.equal(await start(lock, 'other-2', node(''), {}, { cwd: plain }).done, 0)
-  assert.equal(other.child.exitCode, null, 'beside the one in the same plain folder')
-  raise(plainFlag)
-  assert.equal(await other.done, 0)
+})
+
+test('in a folder that is no checkout (the project folder) two runs of the same work, by the first part of their labels, never go at once; other work goes beside it, and so does the same label in another folder', { timeout: 60000 }, async () => {
+  const lock = newLock()
+  setMode(lock, { slots: 3 })
+  const plain = newFolder()
+  const flag = newFlag()
+  const one = start(lock, 'yield:b1629-mutants2', untilFlag(flag), {}, { cwd: plain })
+  await until(() => runs(one), 'the first run of b1629')
+  assert.equal(await start(lock, 'yield:ticket-side', node(''), {}, { cwd: plain }).done, 0, 'other work')
+  assert.equal(await start(lock, 'b1629-related', node('')).done, 0, 'the same label elsewhere')
+  const same = start(lock, 'b1629-related', node(''), {}, { cwd: plain })
+  await staysWaiting(same, 'its work has a run going')
+  assert.equal(one.child.exitCode, null)
+  raise(flag)
+  assert.deepEqual(await Promise.all([one.done, same.done]), [0, 0])
+})
+
+test('what a run works on: its checkout, whatever its label; elsewhere its folder and the first part of its label, without yield: and idle:', () => {
+  const checkout = newCheckout()
+  assert.equal(workOf({ cwd: checkout, label: 'b1-mutants' }), checkoutOf(checkout))
+  assert.equal(workOf({ cwd: join(checkout, 'in'), label: 'yield:b2' }), checkoutOf(checkout))
+  const plain = newFolder()
+  const of = label => workOf({ cwd: plain, label })
+  for (const label of ['b1629', 'yield:b1629-mutants2', 'idle:b1629-measure', 'B1629-x', 'yield:idle:b1629', 'Yield:b1629-a-b']) assert.equal(of(label), of('b1629-related'), label)
+  for (const label of ['b162-related', 'ticket-b1629', 'b16290', '', undefined]) assert.notEqual(of(label), of('b1629-related'), String(label))
+  assert.notEqual(workOf({ cwd: newFolder(), label: 'b1629' }), of('b1629'))
+  assert.equal(workOf({ cwd: `${plain}${sep}`, label: 'b1629' }), of('b1629'), 'a trailing slash')
+  if (process.platform === 'win32') assert.equal(workOf({ cwd: plain.toUpperCase().replaceAll('\\', '/'), label: 'b1629' }), of('b1629'), 'written differently')
+  for (const none of [{}, undefined, { cwd: '', label: 'x' }, { cwd: null, label: 'x' }]) assert.equal(workOf(none), null)
 })
 
 test('with two slots two runs go at once and a third waits; a gate runs alone; set back to one, nothing starts until no run holds a slot', { timeout: 60000 }, async () => {

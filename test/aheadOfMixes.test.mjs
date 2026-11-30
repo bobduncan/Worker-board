@@ -3,10 +3,11 @@
 // and took the larger count. With one slot that was never too low; with two or more it was, so a run could start too early.
 // The truth here is the largest count over every mix, each in queueOrder's own order. It must be equal to aheadOf's count: lower
 // starts a run too early, higher makes it wait for nothing. The lines are random from a fixed seed, so a red line comes back.
+// Chat 2 wrote it apart from the code it tests. The rule with runs that must be alone (mayStart) is compared in the 5,000 lines.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { FIRST_LEAD_MS, aheadOf, orderEntry, queueOrder } from '../tools/one-at-a-time.mjs'
+import { FIRST_LEAD_MS, LANES_MARK, aheadOf, besideOf, linesOf, mayStart, orderEntry, queueOrder } from '../tools/one-at-a-time.mjs'
 
 const MIN = 60_000
 const GATE = { first: true, fair: true, settles: false }
@@ -98,6 +99,43 @@ test('100,000 random lines with up to 6 unread tickets: the count is the largest
 
 test('an unread ticket can also be one of an old copy (ordinary or settling): still the largest count over every mix', () => {
   compare({ seed: 7, lines: 5000, unreadOf: (at) => Math.floor(at * 4), kinds: KINDS })
+})
+
+/** The start rule for one line of read tickets, written out once more apart from the tool's code. */
+function mayPlainly(line, mine, slots, holders) {
+  const ahead = queueOrder(line).slice(0, place(line, mine.name))
+  const limit = [1 + mine.beside, ...holders.map((one) => 1 + besideOf(one)), ...ahead.map((one) => 1 + one.beside)].reduce((least, one) => Math.min(least, one), slots)
+  return ahead.length < limit - holders.length
+}
+
+test('start or wait with runs that must be alone, in the line, holding a slot or this run itself: mayStart says what the strictest mix says, at 1, 2 and 3 slots', () => {
+  const random = randomOf(11)
+  const starts = [0, 0, 0]
+  for (let n = 0; n < 5000; n += 1) {
+    const { tickets, mine: name } = lineOf(random, Math.floor(random() * 4))
+    // An unread ticket is always one that must be alone, whatever it turns out to be; so are a gate's and an old copy's.
+    const line = tickets.map((one) => ({ ...one, beside: one.unknown || one.first || !one.fair || random() < 0.1 ? 0 : Infinity }))
+    const mine = line.find((one) => one.name === name)
+    const holders = Array.from({ length: Math.floor(random() * 3) }, () => ({ label: 'check', lanes: LANES_MARK, first: random() < 0.2 }))
+    const unread = line.filter((one) => one.unknown)
+    const mixes = Array.from({ length: KINDS.length ** unread.length }, (_, mix) => line.map((one) => (one.unknown ? { name: one.name, beside: 0, ...KINDS[Math.floor(mix / KINDS.length ** unread.indexOf(one)) % KINDS.length] } : one)))
+    for (const slots of [1, 2, 3]) {
+      const truth = mixes.every((mix) => mayPlainly(mix, mine, slots, holders))
+      const may = mayStart(line, name, mine.first, { slots, own: mine.beside, holders })
+      if (may !== truth) assert.equal(may, truth, `line ${n} at ${slots} slots: ${JSON.stringify({ line, mine: name, holders })}`)
+      if (may) starts[slots - 1] += 1
+    }
+  }
+  for (const [at, count] of starts.entries()) assert.ok(count > 100 && count < 4900, `${at + 1} slots: ${count} of the lines start, the others wait`)
+})
+
+test('n unread tickets give n + 1 lines, the same for any order of the listing, also when they came at the same moment; without one it is the line itself', () => {
+  const unread = [3, 1, 2].map((pid) => orderEntry(nameOf(1_800_000_000_000, pid), null))
+  const gates = (line) => linesOf(line).map((one) => one.filter((ticket) => ticket.first).map((ticket) => ticket.name).sort())
+  assert.equal(linesOf(unread).length, 4)
+  assert.deepEqual(gates(unread), gates([...unread].reverse()))
+  const read = [{ name: nameOf(1, 1), ...SETTLING }, { name: nameOf(2, 2), ...GATE }]
+  assert.deepEqual(linesOf(read), [read])
 })
 
 test('the smallest line of the fault: with two slots a run started although a settling run and a gate could go before it', () => {

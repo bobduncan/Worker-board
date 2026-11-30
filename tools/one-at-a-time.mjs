@@ -84,7 +84,8 @@
 //   (slotsOf; its setting `testSlots`), read again at every look; Low, or no good mode file, is one, and HEAVY_RUN_SLOTS counts only on a
 //   lock of a test's own. One rule (mayStart) decides every start. A run that must be alone (besideOf: a gate and what belongs to it, a
 //   measurement, an old copy's run without `lanes: 1`) starts only when nothing runs, nothing starts beside it, and while it waits in
-//   the queue only the runs the order puts before it start. Two runs of one checkout never go at once, and an idle run still waits
+//   the queue only the runs the order puts before it start. Two runs of one checkout, or of the same work
+//   outside one (workOf), never go at once, and an idle run still waits
 //   until nothing runs. A run makes its slot's lock with `taking`, looks again, and starts only once its lock says it decided.
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
@@ -193,17 +194,26 @@ export function besideOf(info) {
   return MEASURE_LABEL.test(String(info.label ?? '')) ? 0 : Infinity
 }
 
-/**
- * The checkout or worktree a folder lies in (the nearest folder up with a .git), as one spelling, or null. Two runs of one never go at
- * once: a stalled run's sweep (the board's tools/test.mjs) ends every process of its folder, and builds share their output. Many
- * runs start in the project folder, which is no checkout: they may go together.
- */
+/** The checkout or worktree a folder lies in (the nearest folder up with a .git), as one spelling, or null. */
 export function checkoutOf(cwd) {
   if (typeof cwd !== 'string' || cwd === '') return null
   for (let at = path.resolve(cwd); ; at = path.dirname(at)) {
     if (existsSync(path.join(at, '.git'))) return at.toLowerCase()
     if (at === path.dirname(at)) return null
   }
+}
+
+/**
+ * What a run works on, from its folder and label; null without a folder. Two runs of the same work never go at once: runs of one
+ * worktree share its node_modules link and build output, and a stalled run's sweep (the board's tools/test.mjs) ends every process of
+ * its folder. In a checkout it is the checkout alone, whatever the label. Elsewhere (many runs start in the project folder) it is the
+ * folder and the label's first part: without `yield:` or `idle:`, up to the first `-` (yield:b1629-mutants2 is b1629). It cannot see
+ * jobs with different labels that work in the same worktree from outside it.
+ */
+export function workOf({ cwd, label } = {}) {
+  if (typeof cwd !== 'string' || cwd === '') return null
+  const part = String(label ?? '').replace(/^(?:(?:yield|idle):)+/i, '').split('-')[0].toLowerCase()
+  return checkoutOf(cwd) ?? `${path.resolve(cwd).toLowerCase()}|${part}`
 }
 
 /**
@@ -687,10 +697,10 @@ export function queueOrder(tickets) {
  * may in every one of them, so an unread ticket only ever makes it wait longer.
  * Only the LATEST gate moves a settling run back, so n + 1 lines stand for every mix of n: for each number of the unread tickets,
  * oldest first, those as gates and the later ones as ordinary. (An older one as a gate too comes earlier itself and moves no other;
- * one that settles, or an old copy's, only comes later than an ordinary one.) test/testSlotsOrder.test.mjs compares with every mix.
+ * one that settles, or an old copy's, only comes later than an ordinary one.) test/aheadOfMixes.test.mjs compares with every mix.
  */
 export function linesOf(order) {
-  const unknown = order.filter((one) => one.unknown).sort((a, b) => cameOf(a.name) - cameOf(b.name))
+  const unknown = order.filter((one) => one.unknown).sort((a, b) => (a.name < b.name ? -1 : 1))
   return Array.from({ length: unknown.length + 1 }, (_, gates) => {
     const asGate = new Set(unknown.slice(0, gates))
     return order.map((one) => (one.unknown ? { ...one, first: asGate.has(one) } : one))
@@ -855,15 +865,15 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
     }
   }
   const own = besideOf({ first, label, lanes: LANES_MARK })
-  const checkout = checkoutOf(cwd)
-  const sameCheckout = (one) => checkout !== null && checkoutOf(one?.cwd) === checkout
+  const work = workOf({ cwd, label })
+  const sameWork = (one) => work !== null && workOf(one ?? {}) === work
   /** Whether this run may hold a slot beside `holders`: `most` slots at most, `mine` its own orderEntry, `more` runs that take one now. */
   const mayHold = (holders, mine, most, more = []) => {
     // A run that just took its slot still has its ticket for a moment (its lock says which): it counts once, as a holder.
     const held = new Set(holders.map((one) => one?.ticket).filter(Boolean))
     const line = lineOf(file, mine).filter((one) => !held.has(one.name))
     const order = [...line, ...more.filter((one) => !line.some((ticket) => ticket.name === one.name))]
-    return !holders.some(sameCheckout) && mayStart(order, mine.name, first, { slots: most, own, holders })
+    return !holders.some(sameWork) && mayStart(order, mine.name, first, { slots: most, own, holders })
   }
   /**
    * Test-slots: whether this run keeps `slot`, which it just made (its lock says `taking`: its ticket's name). With one slot the lock
@@ -896,7 +906,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
       // The taking runs the order puts behind this one, in any of its lines (an unread ticket may move a settling one).
       const order = [...lineOf(file, mine), ...entries]
       const before = new Set(linesOf(order).flatMap((line) => ticketsAhead(line, mine.name, first).map((one) => one.name)))
-      if (taking.some((one) => before.has(one.taking) && sameCheckout(one))) return false
+      if (taking.some((one) => before.has(one.taking) && sameWork(one))) return false
       if (!unread && mayHold([...decided, ...taking.filter((one) => !before.has(one.taking))], mine, slots, entries.filter((one) => before.has(one.name)))) return true
       if (Date.now() >= end) return false
     }

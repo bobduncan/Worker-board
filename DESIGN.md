@@ -9854,9 +9854,10 @@ each place did so 4 of 4 times on main's own tool. The gate's log does not say w
     ticket again at its next look too (250 ms), but mends a damaged one only at its beat (60 s).
   - **Without its ticket in its place** a run looks again after 50 ms instead of a whole poll. The hand-off holder tries at every look
     (250 ms) and says that it holds its place only once its ticket is there.
-- **A ticket that cannot be read** keeps its run's place (`orderEntry`'s `unknown`). It may be a gate's or not, so `aheadOf` counts the
-  line both ways (all unknown tickets as gates, then all as ordinary ones) and takes the larger number. A mix was never tried. With one
-  slot that was never too low, with two or more it was in 211 of 127,928 random lines; test-slots (below) counts right for every mix. As a gate alone it moved a settling run back behind it, and a run that came after that
+- **A ticket that cannot be read** keeps its run's place (`orderEntry`'s `unknown`). It may be a gate's or not, so since test-slots
+  (below) `aheadOf` takes the largest count of n + 1 lines for n unread tickets (`linesOf`), which is right for every mix. Before, it took
+  the larger of two (all as gates, then all as ordinary ones). With one slot that was never too low, with two or more it was in 211 of
+  127,928 random lines. As a gate alone it moved a settling run back behind it, and a run that came after that
   one went first. It stops no yield run and settles nobody (gateWaits, gateInLine), and a run never reads its own ticket for its place.
   - **How long others wait.** A damaged one: until its run's next look (5 s by default; the hand-off holder's: its beat at 60 s),
     which writes it again. One that another
@@ -9932,7 +9933,7 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   looked for the last time just before can still start, once; its own fence then reads Low's cores, and the board's Low pass sets
   what it starts.
 - **"This run must be alone"** is one check, `besideOf` (how many runs may go beside the run of a lock or a ticket): none for a gate, its
-  reruns, its mod check and the hand-off holder's ticket (all first-class: RUNS_BESIDE_GATE, 0, with its reason beside it), for a
+  reruns and the hand-off holder's ticket (all first-class: RUNS_BESIDE_GATE, 0, with its reason beside it), for a
   measurement (`perf-`, `b<n>-measure`, `measure`, `yield:measure`), for an old copy's run (no `lanes: 1` on its ticket or lock) and for
   one that cannot be read. Such a run starts only when nothing runs, and nothing starts beside it.
 - **One rule**, `mayStart`: a run starts when fewer tickets go before it than there is room under the limit, which is the slots, or less
@@ -9942,9 +9943,11 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   others gives way when a gate waits, also with a slot free.
 - **Unread tickets, for any mix.** Each may be a gate's or not, and a run starts only when it may in every line that gives. Only the LATEST
   gate moves a settling run back, so n unread tickets need n + 1 lines (`linesOf`), not 2^n: the oldest k as gates, the others as ordinary,
-  for each k. Proof by comparison (test/testSlotsOrder.test.mjs): 130,000 seeded random lines, up to four unread tickets, each a gate, an
-  ordinary one, a settling one or an old copy's, against every mix. The count, and start or wait with 1, 2 and 3 slots, were exactly
-  the strictest mix's. The test runs 20,000 lines (TEST_SLOTS_LINES gives more) and shows that the two-order count of before is red.
+  for each k. Chats 2 and 4 built the count apart from each other, and both were right. Chat 4's stays, because the start rule and the
+  look after the take need the lines themselves, not only the largest count. The test is chat 2's, made for its own code
+  (test/aheadOfMixes.test.mjs): 100,000 seeded random lines with up to six unread tickets, and 5,000 where one can also be an old copy's,
+  against every mix; it fails on the count of before. Another 5,000 compare `mayStart` with holders and runs that must be alone.
+  Chat 4's own comparison, 130,000 lines of the same kind, was right too, and is gone: one comparison is enough.
 - **Two runs that take at once.** With one slot the lock file decided who was first; with more, two runs that both saw room can each make a
   slot of their own. So a run makes its lock with `taking` (its ticket's name) and looks again (`keeps`) before it says "runs now"; of
   two new copies at least one sees the other. Chat 1's fixed rule: a run that has decided keeps its slot; of two that still decide, the
@@ -9963,9 +9966,15 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   lock says it has decided, written over that same text. Left, as with every beat before: `rewriteLock` reads and then renames.
 - **A starting run counts once.** Its lock names its ticket (`ticket`), which is still there for a moment; counted as both it made the next
   run wait a whole poll (found by the old two-slot test).
-- **One run per checkout** (`checkoutOf`: the nearest folder up with a .git). tools/test.mjs ends every process of its folder after a stall,
-  and two builds share their output. Not per folder: many runs start in the project folder, which is no checkout, and would then
-  never go together. A run from there that works in a worktree is not seen as that worktree's.
+- **One run per work** (`workOf`): two runs of the same work never go at once. Runs of one worktree share its node_modules link and build
+  output, and tools/test.mjs ends every process of its folder after a stall. In a checkout (the nearest folder up with a .git) it is the
+  checkout alone, whatever the label. Elsewhere, such as the project folder where many runs start, it is the folder and the label's first
+  part, without `yield:` or `idle:` and up to the first `-`: yield:b1629-mutants2 is b1629, yield:ticket-side is ticket. So two jobs of
+  one step wait for each other there, and different work can go together. **It cannot see** jobs with different labels that work in the
+  same worktree from outside it, or a job from outside and one started in that worktree.
+- **The mod check is not in the queue** (seen 2026-11-30; as before this change). land.ps1 sets HEAVY_RUN_FIRST for it, but its command
+  (`claude plugin test .`) does not go through tools/one-at-a-time.mjs, and the hand-off place is let go just before it. So it holds no
+  slot, and runs may go beside it: one before, up to the number now.
 - **Old copies** (28 of the board's worktrees and the game's on 2026-11-30) allow one by themselves: one waits until no slot is held, the
   runs behind it in the line wait too, so it gets its turn, and nothing new starts beside it. One from before F39 ranks last and
   could wait long. Ends with the game's pull request and main merged into the open worktrees. **Left:** a new ordinary run that takes slot 2
@@ -9983,4 +9992,4 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
 - The run log's `slots` are those when the run took its slot.
 
 Tests: test/testSlots.test.mjs (setting, writer, panel, CPU line), test/testSlotsQueue.test.mjs (real runs, the real old copy 6e18ab56, hung
-and paused processes), test/testSlotsOrder.test.mjs (any mix), test/testRun.test.mjs (files at once).
+and paused processes), test/aheadOfMixes.test.mjs (any mix), test/testRun.test.mjs (files at once).
