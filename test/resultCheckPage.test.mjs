@@ -39,6 +39,15 @@ test('the step\'s window: "Checked by a helper" after What we build, with the ti
   assert.deepEqual(plain(page.itemPartsOf({ ...item, checked: null, fixOf: null }, false)).map(part => part.key), ['summary', 'what', 'history'])
 })
 
+test('B1629: in an open refine round the window shows the points kept from the last round under their own label, never as What we build', () => {
+  const kept = { title: 'Agreed points from the last round', note: 'round 2 is open; the report and its check go by these until refined', lines: ['a lamp at every bench'] }
+  const item = { summary: ['Warm lamps.'], picture: null, goal: null, what: [], kept, requirements: [], touches: [], history: ['made'] }
+  const parts = plain(page.itemPartsOf(item, false))
+  assert.deepEqual(parts.map(part => part.key), ['summary', 'kept', 'history'])
+  assert.deepEqual([parts[1].title, parts[1].lines, parts[1].note], [kept.title, kept.lines, kept.note])
+  assert.deepEqual(plain(page.itemPartsOf({ ...item, kept: null }, false)).map(part => part.key), ['summary', 'history'])
+})
+
 const GOALS = [
   'Last id: G6',
   'Focus: G6',
