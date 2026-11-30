@@ -110,6 +110,7 @@ const jobOf = (file, args, { timeoutMs = 20_000, input = null, maxBuffer = MAX_B
  */
 export const runHere = (file, args, options) => new Promise(resolve => { runChild(jobOf(file, args, options), TOOLS, resolve) })
 
+/** The thread's code: `runChild` as text, answering each job by its id. */
 /**
  * Chat 1's review: the jobs one start per turn of a loop: `push(job)` queues one; `start(job)` runs it (a child's start blocks the
  * loop it runs in), the next one after `later` (setImmediate), so the answers, kills and time limits of the children already started
@@ -137,7 +138,6 @@ export function queueOf(start, later = setImmediate) {
   }
 }
 
-/** The thread's code: `runChild` and `queueOf` as text, answering each job by its id. */
 const SOURCE = `const { parentPort } = require('node:worker_threads')
 const { spawn } = require('node:child_process')
 const { setPriority } = require('node:os')

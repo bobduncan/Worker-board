@@ -2,8 +2,6 @@
 // through the server's own pass, a copy of the board whose every state rebuild holds its event loop 2.6 s
 // (WORKER_BOARD_READ_BLOCK_MS) writes each such stall to data/stalls.json naming the rebuild, shows it in its state, and
 // the rule board-slow cites it. A copy of the board on a made-up project in a temporary folder only.
-// B1638: the server's own wiring of the holders and the sync runs: the stall is saved with its answer (that hold is in no timed part:
-// null), and a run of the Supervisor's sync leaves its line in data/sync-runs.jsonl with every part timed and the delays in it.
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -121,8 +119,6 @@ test('a state rebuild that holds the loop 2.6 s is a stall in data/stalls.json n
   }, 'a stall of the loop naming the state rebuild in data/stalls.json')
   const stall = logged.find(one => one.kind === 'loop' && one.jobs.includes('state rebuild'))
   assert.ok(stall.ms > 2000 && stall.ms < 60_000, JSON.stringify(stall))
-  // B1638: saved with its answer: the copy's hold lies in no part that the marks time.
-  assert.equal(stall.held, null, JSON.stringify(stall))
 
   // Two work calls answered after their mods gave up: board-slow opens, and cites the stall from the board's own state.
   await work('Digger', { action: 'next' }, `digger-id-${Date.now() - 15_000}-1`)
@@ -137,21 +133,4 @@ test('a state rebuild that holds the loop 2.6 s is a stall in data/stalls.json n
   const found = rule.check(buildView({ state, items: new Map(), now: Date.now() }), { seen: new Map(), observed: [] })
   assert.deepEqual(found.map(one => one.key), ['board-slow board'])
   assert.match(found[0].evidence, /stalls: .*s the loop blocked \([^)]*jobs: [^)]*state rebuild/)
-  assert.equal(state.stalls.find(one => one.at === stall.at)?.held, null)
-
-  // B1638: "Check now" runs the sync; its line has its parts (the store's read as the board's keeper makes it, the rules, the files).
-  const checked = await fetch(`${base}/api/say`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': token, Origin: base }, body: JSON.stringify({ to: 'Lead', command: 'sync', chat: 'board' }),
-  })
-  assert.equal(checked.status, 200, await checked.text())
-  const lines = () => readFile(join(board, 'data', 'sync-runs.jsonl'), 'utf8').then(text => text.trimEnd().split('\n').map(line => JSON.parse(line)), () => [])
-  let runs = []
-  await until(async () => (runs = await lines()).length > 0, 'a sync run\'s line in data/sync-runs.jsonl')
-  const [line] = runs
-  assert.ok(line.from >= NOW && line.to >= line.from, JSON.stringify(line))
-  for (const part of ['memoryBefore', 'view', 'seen', 'apply', 'watch rule board-slow', 'watch rule stale-checkpoint', 'memory', 'memoryCopy', 'memoryWrite']) {
-    assert.ok(Number.isFinite(line.parts[part]), `${part} is timed: ${JSON.stringify(line.parts)}`)
-  }
-  // The run reads the state, which the copy holds over 2 s: a delay in the run, in no timed part.
-  assert.ok(line.delays.every(one => one.ms > 1000 && 'held' in one && Array.isArray(one.jobs)), JSON.stringify(line.delays))
 })
