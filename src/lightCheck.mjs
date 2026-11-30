@@ -2,13 +2,19 @@
 // slowest test files (test/slow-files.json: every file over 60 s in the gates of 11-25, board-starting ones too), except a slow file
 // whose area the change touches, by honest globs per file, or that a red big run put on probation. The big suite (tools/big-suite.mjs)
 // runs every file when the PC is idle, at least every 4 hours and once each night.
+// F90 (2026-11-30, part of F95): a light-check tool with the same code as before counts as unchanged. B1593's three-line header
+// comment in tools/one-at-a-time.mjs made its gate run every slow file, and it passed the 60-minute clock.
 
 import { readdirSync, readFileSync } from 'node:fs'
+import * as nodeModule from 'node:module'
 import path from 'node:path'
 
 /** The list of slow test files with their globs, beside the tests. */
 export const SLOW_FILES = 'test/slow-files.json'
-/** The light check's own files: a change to one of them runs every slow file (a branch never judges itself by a list it changed). */
+/**
+ * The light check's own files: a change to one of them runs every slow file (a branch never judges itself by a list it changed).
+ * F90: a tool with the same code as before is no change (sameCodeFiles).
+ */
 export const LIGHT_CHECK_FILES = [SLOW_FILES, 'src/lightCheck.mjs', 'tools/test.mjs', 'src/bigSuite.mjs', 'src/awakeClock.mjs', 'tools/one-at-a-time.mjs']
 /** A file on probation leaves it after this many green big runs in a row (chat 1, 2026-11-25: "until 2 green big runs in a row"). */
 export const PROBATION_GREENS = 2
@@ -40,6 +46,40 @@ export const asRepoPath = file => String(file).replace(/\\/g, '/').replace(/^\.\
 export function guardsOf(spec, file) {
   const own = spec.files?.[file] ?? []
   return [file, ...own.flatMap(glob => (glob === '@board' ? spec.board ?? [] : [glob]))]
+}
+
+/**
+ * F90: the code of an .mjs file's text without its comments and the space around it, as Node's own parser prints it, so two texts
+ * with the same code differ only in those. null when that is not sure: a syntax error, anything read as a type (`f(a < b, c > (d))`
+ * reads as one call: strip mode then changes the text), or a Node without this parser.
+ */
+export function codeOf(text, strip = nodeModule.stripTypeScriptTypes) {
+  // It says it is experimental once a process: no line for a gate's log.
+  const warn = process.emitWarning
+  process.emitWarning = () => {}
+  try {
+    return strip(text, { mode: 'strip' }) === text ? strip(text, { mode: 'transform' }) : null
+  } catch {
+    return null
+  } finally {
+    process.emitWarning = warn
+  }
+}
+
+/**
+ * F90: the light check's own tools among `changed` whose code the change left as it was (codeOf): a file of LIGHT_CHECK_FILES that
+ * is an .mjs file and stands on both sides. `before(file)` and `after(file)` give its text there (null when it is not there). When it
+ * is not sure, the file counts as changed, and every slow file runs. PURE.
+ */
+export function sameCodeFiles({ changed, before, after }) {
+  return (changed ?? []).filter((file) => {
+    const name = asRepoPath(file)
+    if (!name.endsWith('.mjs') || !LIGHT_CHECK_FILES.includes(name)) return false
+    const [old, now] = [before(name), after(name)]
+    if (old === null || now === null) return false
+    const code = codeOf(old)
+    return code !== null && code === codeOf(now)
+  })
 }
 
 /**
@@ -119,9 +159,25 @@ export function changedFiles(git, bases = ['refs/heads/main', 'origin/main']) {
   return null
 }
 
-/** The light check's lines for the log: how many files run, the slow files that run and why, how many the big suite keeps. PURE. */
-export function lightLines({ all, picked }) {
+/**
+ * F90: what the change is measured from, as changedFiles reads it: where the branch left the first base git knows; null when git
+ * cannot tell.
+ */
+export function changeBase(git, bases = ['refs/heads/main', 'origin/main']) {
+  for (const base of bases) {
+    const out = git(['merge-base', base, 'HEAD'])
+    if (out !== null && out.trim() !== '') return out.trim()
+  }
+  return null
+}
+
+/**
+ * The light check's lines for the log: how many files run, the light-check tools whose code did not change (`same`, F90), the slow
+ * files that run and why, how many the big suite keeps. PURE.
+ */
+export function lightLines({ all, picked, same = [] }) {
   const lines = [`light check: ${picked.files.length} of ${all.length} test files; ${picked.left.length} slow file(s) left to the big suite`]
+  for (const file of same) lines.push(`light check: ${file} counts as unchanged (only comments or the space around its code changed)`)
   for (const one of picked.runs) lines.push(`light check: runs ${one.file} (${one.why})`)
   return lines
 }

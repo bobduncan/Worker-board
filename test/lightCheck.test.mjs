@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { LIGHT_CHECK_FILES, changedFiles, globToRegExp, guardsOf, lightFiles, readSlowFiles, slowFilesToRun, testFiles } from '../src/lightCheck.mjs'
+import { LIGHT_CHECK_FILES, changeBase, changedFiles, codeOf, globToRegExp, guardsOf, lightFiles, readSlowFiles, sameCodeFiles, slowFilesToRun, testFiles } from '../src/lightCheck.mjs'
 import { gateFiles } from '../tools/test.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -151,6 +151,97 @@ test('S9, core review: a change to the light check itself (its list, its choice,
     assert.deepEqual(runs.map(one => one.file), ['test/slowBoard.test.mjs', 'test/slowTool.test.mjs'], own)
     assert.match(runs[0].why, /^the light check itself changed: /)
   }
+})
+
+// F90, the real case: B1593's three-line header comment in tools/one-at-a-time.mjs made its gate run every slow file (2026-11-29).
+// Mutants: every change counts (today), the strip check left out, a missing side or an unsure text counts as the same code, the globs
+// still see the file, a list file compared too.
+test('F90: two texts have the same code only when comments or the space around the code changed; anything unsure is not the same', () => {
+  const same = (one, two) => codeOf(one) !== null && codeOf(one) === codeOf(two)
+  assert.ok(same('// a\nx()\n', '// b\n// c\n\nx() // d\n'), 'line comments, also after code, and empty lines')
+  assert.ok(same('/** a */\nfunction f() {}\n', '/**\n * b\n * c\n */\nfunction f() {}\n'), 'block comments')
+  for (const [one, two, why] of [
+    ['/*\nrun()\n*/\n', 'run()\n', 'code that was a comment'],
+    ['const t = `\n// a\n`\n', 'const t = `\n// b\n`\n', 'a template that looks like a comment'],
+    ['const t = `\n\n`\n', 'const t = `\n`\n', 'an empty line in a template'],
+    ["const u = 'http://a'\n", "const u = 'http://b'\n", 'a string with //'],
+    ['const r = /a\\/\\/b/\n', 'const r = /a\\/\\/c/\n', 'a regular expression with //'],
+    ['function f() { return /*\n*/ 1 }\n', 'function f() { return /* */ 1 }\n', 'a comment whose line end ends a return'],
+    ["import { a } from './a.mjs'\nx()\n", 'x()\n', 'an import nobody uses (it still loads)'],
+    ["'use strict'\nx()\n", 'x()\n', 'a directive'],
+  ]) assert.equal(same(one, two), false, why)
+  // Read as types, one call with two arguments loses its `< b, c >`: not sure, so never the same.
+  assert.equal(codeOf('f(a < b, c > (d))\n'), null)
+  assert.equal(same('f(a < b, c > (d))\n', 'f(a < e, c > (d))\n'), false)
+  assert.equal(codeOf('x(\n'), null, 'a syntax error')
+  assert.equal(codeOf('x()\n', undefined), codeOf('x()\n'))
+  assert.equal(codeOf('x()\n', null), null, 'a Node without its parser')
+  // The tools themselves can be read, or the rule would never say anything.
+  for (const own of LIGHT_CHECK_FILES.filter(file => file.endsWith('.mjs'))) assert.notEqual(codeOf(readFileSync(join(ROOT, own), 'utf8')), null, own)
+})
+
+test('F90: a light-check tool with the same code counts as unchanged; another file, the slow list, a new or deleted tool and one that cannot be read never do', () => {
+  const queue = readFileSync(join(ROOT, 'tools', 'one-at-a-time.mjs'), 'utf8')
+  const commented = `// B1593: a run counts as a step's by its folder or by a label naming it (b1582-mutant2), so a run\n//   started from the project folder needs the step in its label.\n${queue}`
+  const sides = (old, now) => ({ changed: ['tools/one-at-a-time.mjs'], before: () => old, after: () => now })
+  assert.deepEqual(sameCodeFiles(sides(queue, commented)), ['tools/one-at-a-time.mjs'], 'B1593\'s comment')
+  assert.deepEqual(sameCodeFiles(sides(queue, commented.replace('export const FIRST_LEAD_MS = 30', 'export const FIRST_LEAD_MS = 31'))), [], 'a comment and a number')
+  assert.deepEqual(sameCodeFiles(sides(null, queue)), [], 'a new tool')
+  assert.deepEqual(sameCodeFiles(sides(queue, null)), [], 'a deleted tool')
+  assert.deepEqual(sameCodeFiles(sides('x(\n', 'x(\n')), [], 'a text that cannot be read')
+  assert.deepEqual(sameCodeFiles({ changed: ['test/slow-files.json', 'src/wake.mjs', 'test/lightCheck.test.mjs'], before: () => 'x()', after: () => 'x() // a' }), [], 'only the tools, never the list')
+  assert.deepEqual(sameCodeFiles({ changed: null, before: () => 'x()', after: () => 'x()' }), [], 'a change nobody could read')
+})
+
+test('F90, the real case: node tools/test.mjs --gate runs no slow file for a comment in its tools (by its own rule or a glob), says so, and runs them for a change of code', { timeout: 120_000 }, () => {
+  const root = mkdtempSync(join(os.tmpdir(), 'light-comment-'))
+  try {
+    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/lightCheck.mjs', 'src/bigSuite.mjs', 'src/awakeClock.mjs']) {
+      mkdirSync(join(root, dirname(file)), { recursive: true })
+      copyFileSync(join(ROOT, file), join(root, file))
+    }
+    mkdirSync(join(root, 'test'))
+    writeFileSync(join(root, 'package.json'), '{ "type": "module" }\n')
+    for (const name of ['fast', 'slow', 'queue']) writeFileSync(join(root, 'test', `${name}.test.mjs`), `import test from 'node:test'\ntest('${name}', () => {})\n`)
+    // slow runs only when a tool of the light check itself changed; queue's area holds one of them too.
+    writeFileSync(join(root, 'test', 'slow-files.json'), JSON.stringify({ board: [], files: { 'test/slow.test.mjs': [], 'test/queue.test.mjs': ['tools/one-at-a-time.mjs'] } }))
+    mkdirSync(join(root, '.no-hooks'))
+    const git = (...args) => {
+      const run = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', '-c', `core.hooksPath=${join(root, '.no-hooks')}`, ...args], { cwd: root, encoding: 'utf8', windowsHide: true })
+      assert.equal(run.status, 0, `git ${args.join(' ')}: ${run.stderr}`)
+    }
+    git('init', '-q', '-b', 'main')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'main')
+    git('checkout', '-q', '-b', 'feature')
+    const { NODE_TEST_CONTEXT: _context, HEAVY_RUN_HELD: _held, HEAVY_RUN_PID: _pid, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, ...plain } = process.env
+    const gate = () => spawnSync(process.execPath, ['tools/test.mjs', '--gate'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...plain, HEAVY_RUN_LOCK: join(root, 'heavy.lock') } })
+    const tool = join(root, 'tools', 'one-at-a-time.mjs')
+    const before = readFileSync(tool, 'utf8')
+    writeFileSync(tool, `// one\n// two\n// three\n${before}`)
+    git('commit', '-q', '-a', '-m', 'three lines of comment')
+    const comment = gate()
+    assert.equal(comment.status, 0, comment.stdout + comment.stderr)
+    assert.match(comment.stdout, /^light check: 1 of 3 test files; 2 slow file\(s\) left to the big suite$/m)
+    assert.match(comment.stdout, /^light check: tools\/one-at-a-time\.mjs counts as unchanged \(only comments or the space around its code changed\)$/m)
+    assert.doesNotMatch(comment.stdout, /^light check: runs /m)
+    assert.doesNotMatch(comment.stdout + comment.stderr, /ExperimentalWarning/)
+    writeFileSync(tool, `// one\n${before}\nexport const ADDED = 1\n`)
+    git('commit', '-q', '-a', '-m', 'and code')
+    const code = gate()
+    assert.equal(code.status, 0, code.stdout + code.stderr)
+    for (const file of ['slow', 'queue']) assert.match(code.stdout, new RegExp(`^light check: runs test/${file}\\.test\\.mjs \\(the light check itself changed: tools/one-at-a-time\\.mjs\\)$`, 'm'))
+    assert.doesNotMatch(code.stdout, /counts as unchanged/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('F90: the code before is read where the branch left main (the base the change is read from), else where it left origin/main', () => {
+  const asked = []
+  assert.equal(changeBase(args => { asked.push(args.join(' ')); return asked.length === 1 ? null : 'abc123\n' }), 'abc123')
+  assert.deepEqual(asked, ['merge-base refs/heads/main HEAD', 'merge-base origin/main HEAD'])
+  assert.equal(changeBase(() => null), null)
 })
 
 test('S9, core review: the change is read against refs/heads/main with --no-renames (a renamed file names its old path too), else origin/main', () => {

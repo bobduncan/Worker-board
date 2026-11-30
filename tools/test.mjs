@@ -38,7 +38,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
 import { readJson, stateFiles } from '../src/bigSuite.mjs'
-import { changedFiles, lightFiles, lightLines, readSlowFiles, testFiles } from '../src/lightCheck.mjs'
+import { changeBase, changedFiles, lightFiles, lightLines, readSlowFiles, sameCodeFiles, testFiles } from '../src/lightCheck.mjs'
 import { lockPath } from './one-at-a-time.mjs'
 
 /** Half the cores, at least one. */
@@ -80,15 +80,19 @@ export function cliOf(argv) {
 
 /**
  * S9: the light check's files in `root` (a gate's worktree): `{ files, lines }`, the lines first in the log. Without test/slow-files.json
- * every file runs. `git` runs git in `root` (stdout, or null when it fails); `probation` the big suite's.
+ * every file runs. `git` runs git in `root` (stdout, or null when it fails); `probation` the big suite's. F90: a light-check tool
+ * whose code did not change is left out of the change the slow files are picked by (its own rule and their globs).
  */
 export function gateFiles({ root, git, probation = {} }) {
   const all = testFiles(root)
   const spec = readSlowFiles(root)
   const changed = changedFiles(git)
   if (spec === null) return { files: all, changed, lines: ['light check: no test/slow-files.json here: every test file runs'] }
-  const picked = lightFiles({ all, spec, changed, probation })
-  return { files: picked.files, changed, lines: lightLines({ all, picked }) }
+  const base = changeBase(git)
+  const show = (commit, file) => (commit === null ? null : git(['show', `${commit}:${file}`]))
+  const same = sameCodeFiles({ changed, before: file => show(base, file), after: file => show('HEAD', file) })
+  const picked = lightFiles({ all, spec, changed: changed === null ? null : changed.filter(file => !same.includes(file)), probation })
+  return { files: picked.files, changed, lines: lightLines({ all, picked, same }) }
 }
 /** F39: a test that runs longer than this fails (node --test's own timeout). */
 export const TEST_TIMEOUT_MS = 10 * 60 * 1000

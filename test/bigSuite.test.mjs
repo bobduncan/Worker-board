@@ -50,7 +50,7 @@ test('S9: a run waits for an idle PC until 4 hours after the last start (the nig
   assert.equal(EVERY_MS, 4 * HOUR)
 })
 
-test('S9: a red run puts its files on probation and starts every count anew; two green runs in a row take a file off; a run that could not run keeps the last result', () => {
+test('S9: a red run puts its files on probation and starts their counts anew; two green runs in a row take a file off; a run that could not run keeps the last result', () => {
   const red = recordRun({ lastGreen: 'g1' }, { commit: 'r1', outcome: 'failed', at: iso(local(26, 10)), seconds: 9, failed: ['test/a.test.mjs'] })
   assert.equal(red.last.outcome, 'failed')
   assert.equal(red.redSince, 'r1')
@@ -60,9 +60,12 @@ test('S9: a red run puts its files on probation and starts every count anew; two
   assert.equal(green1.lastGreen, 'g2')
   assert.equal(green1.lastGreenAt, iso(local(26, 11)))
   assert.equal(green1.redSince, null)
-  // a red run of another file breaks "in a row": the count starts anew
+  // F95 (2026-11-30): a red run of another file keeps the count (before, it started every count anew, and no file ever left probation)
+  const greens = results => Object.fromEntries(Object.entries(results.probation).map(([file, held]) => [file, held.greens]))
   const red2 = recordRun(green1, { commit: 'r2', outcome: 'failed', at: iso(local(26, 12)), seconds: 9, failed: ['test/b.test.mjs'] })
-  assert.deepEqual(Object.fromEntries(Object.entries(red2.probation).map(([file, held]) => [file, held.greens])), { 'test/a.test.mjs': 0, 'test/b.test.mjs': 0 })
+  assert.deepEqual(greens(red2), { 'test/a.test.mjs': 1, 'test/b.test.mjs': 0 })
+  // the file's own red breaks its "in a row": its count starts anew
+  assert.deepEqual(greens(recordRun(green1, { commit: 'r3', outcome: 'failed', at: iso(local(26, 12)), seconds: 9, failed: ['test/a.test.mjs'] })), { 'test/a.test.mjs': 0 })
   const twice = recordRun(recordRun(red2, { commit: 'g3', outcome: 'passed', at: iso(local(26, 13)) }), { commit: 'g4', outcome: 'passed', at: iso(local(26, 14)) })
   assert.deepEqual(twice.probation, {})
   const notRun = recordRun(green1, { commit: 'x', outcome: 'could not run', at: iso(local(26, 12)), seconds: 1, why: 'stopped' })
@@ -1191,15 +1194,20 @@ test('F95: after a full run that slept, a file that fails again alone awake is r
 })
 
 test('F95, the real case: steps.run says how long the PC slept since it took its slot, never the sleep it waited through', { timeout: 60_000 }, async () => {
-  const { dir, folder, env } = bigWorld(["console.log('ℹ tests 1')", "console.log('ℹ fail 0')"])
+  const { dir, folder, env } = bigWorld(["import { writeFileSync } from 'node:fs'", "process.on('exit', () => writeFileSync('done.txt', ''))"])
   try {
-    // The second read is the first output's (the "runs now" line): three hours before the slot. The third: five hours after it.
+    // The second read is the first output's (the "runs now" line): three hours before the slot. The five hours after it come once the
+    // tests are done, with no output left: only the read at the run's end sees them.
     let reads = 0
     let asleep = 0
+    let woke = false
     const now = () => {
       reads += 1
       if (reads === 2) asleep += 3 * HOUR
-      if (reads === 3) asleep += 5 * HOUR
+      if (!woke && existsSync(join(folder, 'done.txt'))) {
+        woke = true
+        asleep += 5 * HOUR
+      }
       return Date.now() + asleep
     }
     const ran = await bigSuiteSteps(dir, env).run(folder, RERUN_LABEL, { upgrade: () => false, only: ['test/x.test.mjs'], now })
