@@ -1092,10 +1092,6 @@ async function main(args) {
   // B304: the repositories the board knows, each with the branch work is merged into: the game's, and the board's own.
   const knownRepos = () => [...(hasGame ? [{ dir: config.gameRepo, base: config.baseBranch }] : []), { dir: HERE, base: 'main' }]
   /**
-   * Signals change 3: whether a commit is on a remote branch of a repository the board knows (true, false), or null when
-   * no repository knows it: the continuation line to a given-back step's next worker names a local-only commit.
-   */
-  /**
    * Chat 1's last check of the combo (2026-11-30): the ONE git lookup of a commit's remote branches, for `isPushed` and `pushedAheadOf`
    * alike, so the branch match cannot drift apart: the first repository the board knows that answers, `{ repo, onBranch(name) }`
    * (`onBranch`: whether a remote branch of that name, origin/<name>, holds the commit; `onBranch(null)`: any remote branch), or null
@@ -1111,6 +1107,10 @@ async function main(args) {
     }
     return null
   }
+  /**
+   * Signals change 3: whether a commit is on a remote branch of a repository the board knows (true, false), or null when
+   * no repository knows it: the continuation line to a given-back step's next worker names a local-only commit.
+   */
   const isPushed = async ({ commit, branch = null }) => {
     const found = await remoteBranchesOf(commit)
     return found === null ? null : found.onBranch(branch)
