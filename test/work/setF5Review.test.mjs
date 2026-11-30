@@ -24,7 +24,7 @@ const REFUSAL = 'PreToolUse:mcp__ccd_session_mgmt__set_session_model hook error:
 const item = (head, sections = {}) => ({ head: new Map(Object.entries(head)), sections: new Map(Object.entries(sections)), problem: null })
 const step = (id, state, more = {}, sections = {}) => item({ Id: id, Kind: 'step', Title: `Task ${id}`, State: state, Activity: 'Garden', Since: stamp(NOW - 60 * MIN), ...more }, { History: [`- ${stamp(NOW - 60 * MIN)} Partner: made`], ...sections })
 const LEAD = { name: 'Lead', isMain: true, isLeftover: false, state: 'working', isRunning: true }
-const viewOf = ({ chats = [LEAD], outbox = [], items = new Map(), now = NOW, held = [], ready = [], goliveLine = null }) => buildView({ state: { chats, today: [], limits: {}, pause: null, chatPrefix: '', restart: { main: 'Lead' }, readyList: { ready, held }, goliveLine }, items, outbox, settings: {}, now })
+const viewOf = ({ chats = [LEAD], outbox = [], items = new Map(), now = NOW, held = [], ready = [], goliveLine = null, awakeMs = null }) => buildView({ state: { chats, today: [], limits: {}, pause: null, chatPrefix: '', restart: { main: 'Lead' }, readyList: { ready, held }, goliveLine, awakeMs }, items, outbox, settings: {}, now })
 
 test('review 1, 2: a partner switch Main carried out is never "not delivered", at 11 min nor hours later', () => {
   const word = { id: 'p1', to: 'Lead', command: 'partner-effort', about: 'Partner', mode: 'high', forModel: true, state: 'delivered', at: NOW, takenAt: NOW + 5000, deliveredAt: NOW + 6000, text: 'partner effort' }
@@ -86,6 +86,10 @@ test('P3 × F74, B1615 (chat 1\'s re-check): one rule for a refined blocker or p
   assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 90 * MIN }) }), 'blocked by B7 (in line)'), true)
   assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 121 * MIN }) }), 'blocked by B7 (in line)'), false)
   assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, at: NOW - 121 * MIN }) }), 'blocked by B7 (in line)'), false, 'the entry time when no wait time is kept')
+  // The hours are AWAKE hours: the view's clock (one-check's, once live) decides; wall time says 3 h, the awake clock 1 h: still moving.
+  const asleep = (since, now) => (now - since) / 3
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 180 * MIN }), awakeMs: asleep }), 'blocked by B7 (in line)'), true, 'the awake clock')
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 400 * MIN }), awakeMs: asleep }), 'blocked by B7 (in line)'), false)
   // Everything else in line moves: waiting free, landing, or an item the line lost (line-lost's case).
   assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: false }) }), 'blocked by B7 (in line)'), true)
   assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ state: 'landing', pid: 9, startedAt: NOW }) }), 'blocked by B7 (in line)'), true)

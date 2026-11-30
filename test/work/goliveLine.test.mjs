@@ -24,7 +24,7 @@ import { lineIsOn } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { goAt, goFileOf, goFor, readGos, withGo, withWithdrawn, writeGos } from '../../src/work/goliveGo.mjs'
 import { recordGo } from '../../tools/go.mjs'
-import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, START_GRACE_MS, landingResult, landingsOf, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
+import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, START_GRACE_MS, goWaitedMs, itemFor, landingResult, landingsOf, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { overlapIn } from '../../src/work/guards.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
 import { idleWorkers, match, readyList, RETURNED_RANK } from '../../src/work/handOut.mjs'
@@ -1146,6 +1146,18 @@ test('go: an item put in the line without a go is held and says so; the go recor
     assert.ok(history(step).some(one => one.endsWith(`waits for chat 1's go on ${hex('a').slice(0, 8)}`)), history(step).join('\n'))
     assert.match(stepStatusOf(step, { items: await items(store.dir), now: NOW + 35 * 60_000, golive: line }).words, /^in the go-live line, place 1 \(waits for chat 1's go on aaaaaaaa, 3[45] min\)$/)
     assert.ok(Number.isFinite(line.items[0].waitsGoSince), 'the wait for the go is timed from the entry')
+    // The one function for the times: wall time by default, the awake clock when given; a line-move counts as the item's last move.
+    assert.equal(goWaitedMs({ waitsGo: true, waitsGoSince: NOW }, NOW + 90 * 60_000), 90 * 60_000)
+    assert.equal(goWaitedMs({ waitsGo: true, waitsGoSince: NOW }, NOW + 90 * 60_000, (since, now) => (now - since) / 3), 30 * 60_000)
+    assert.equal(goWaitedMs({ waitsGo: true, at: NOW }, NOW + 60_000), 60_000, 'the entry when no wait time is kept')
+    assert.equal(goWaitedMs({ held: true }, NOW), null, 'no wait for a go: none')
+    const other = await taken(store, 'b-other')
+    remote.set('b-other', hex('b'))
+    assert.equal((await store.lamplighter(lineBody(other, 'b-other', hex('b'), { go: undefined }))).ok, true)
+    const moved = await store.later(50 * 60_000, 'keeper')({ action: 'line-move', id })
+    assert.equal(moved.ok, true, moved.why)
+    const after = itemFor(await readLine(lineFileOf(data)), id)
+    assert.ok(after.waitsGoSince > line.items[0].waitsGoSince, 'the move restarted the wait')
     const heads = new Map([['b-lamps', hex('a')]])
     const clock = { now: NOW + 10 * 60_000 }
     const started = []

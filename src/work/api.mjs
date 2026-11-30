@@ -53,7 +53,7 @@ import { HELD, afterPause, checkpointLine, isHolding, pauseAnswer, pauseFacts, s
 import { LANDING_ASK_WHY, landingAskOf } from './landingAsk.mjs'
 import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
 import { LANDED_KIND, landedByOwner, landedHistoryLine, landedWaitOf, landedWord } from './landedWait.mjs'
-import { IN_LINE_WORDS, inLineWords, itemFor, lineBuilderOf, stoppedWords, withGoOn, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
+import { IN_LINE_WORDS, inLineWords, itemFor, lineBuilderOf, stoppedWords, withGoOn, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withChange, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
 import { goFor, goWords, readGos, waitsGoWords } from './goliveGo.mjs'
 import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, waitReminder, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
 import { isAskedSide } from './sideWord.mjs'
@@ -3207,7 +3207,9 @@ async function lineMove(body, w) {
     if (before !== null && itemFor(kept, before) === null) return { line: kept, value: null }
     // The landing one stays first: nothing is put in front of it.
     if (before !== null && itemFor(kept, before)?.state === 'landing') return { line: kept, value: null }
-    const next = withMoved(kept, named.id, before)
+    // Chat 1 (part B): a move in the line is the item's last move: its wait for the go counts from here (goliveLine.mjs goWaitedMs).
+    const moved = withMoved(kept, named.id, before)
+    const next = itemFor(moved, named.id)?.waitsGo === true ? withChange(moved, named.id, { waitsGoSince: w.now }) : moved
     return { line: next, value: next }
   })
   if (line_ === null) return refuse(409, `${before} is not in the go-live line as a waiting item: name one that waits, or none to put ${named.id} last.`)

@@ -25,6 +25,7 @@ import { assetSuspension, assetWaitOf, assetWaitWords, assetWorkOf } from './wor
 import { afterPause, isHolding } from './work/pause.mjs'
 import { heldFrom, isHeld } from './work/askHold.mjs'
 import { waitWords } from './work/guards.mjs'
+import { goWaitedMs } from './work/goliveLine.mjs'
 
 const MIN = 60_000
 
@@ -146,7 +147,7 @@ function refineStopLineOf(id, rounds, { step, held }) {
 
 export function stepStatusOf(step, ctx = {}) {
   if (step === null || step === undefined || (valueOf(step, 'Kind') ?? 'step') !== 'step') return null
-  const { items = new Map(), held = null, ready = null, outbox = [], now = null, workerOf = () => null, openChecks = new Set(), recaps = null, prefix = '', byAbout = null, asksOf = null, assets = [], golive = null } = ctx
+  const { items = new Map(), held = null, ready = null, outbox = [], now = null, workerOf = () => null, openChecks = new Set(), recaps = null, prefix = '', byAbout = null, asksOf = null, assets = [], golive = null, awakeMs = null } = ctx
   const id = valueOf(step, 'Id')
   const state = valueOf(step, 'State')
   const link = typeof id === 'string' ? `#details=${id}` : null
@@ -203,7 +204,8 @@ export function stepStatusOf(step, ctx = {}) {
       const one = kept[place - 1]
       // Chat 1's go kept on the board (goliveGo.mjs): an item without one waits, held, until chat 1 records it.
       // Chat 1 (part B): how long it has waited for the go, so a wait past the review's two hours shows (review-held says so then too).
-      const waited = Number.isFinite(now) && Number.isFinite(one?.waitsGoSince ?? one?.at) ? `, ${Math.max(0, Math.round((now - (one.waitsGoSince ?? one.at)) / 60_000))} min` : ''
+      const waitedMs = goWaitedMs(one, now, awakeMs ?? undefined)
+      const waited = waitedMs === null ? '' : `, ${Math.round(waitedMs / 60_000)} min`
       const held = one?.held ? (one.waitsGo === true ? ` (waits for chat 1's go on ${String(one.pushing ?? one.head ?? '').slice(0, 8)}${waited})` : ' (held)') : ''
       const words = place === 0 ? 'in the go-live line' : one.state === 'landing' ? `in the go-live line, place ${place}: landing now` : `in the go-live line, place ${place}${held}`
       return status('line', 'In line', words, 'review', { ...base, who: owner })

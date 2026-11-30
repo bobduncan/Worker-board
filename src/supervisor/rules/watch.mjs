@@ -20,6 +20,7 @@ import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf }
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
 import { overlapIn } from '../../work/guards.mjs'
+import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
 import { isFailedForGood, stoppedChats, whyClosed } from '../../work/outboxSweep.mjs'
 import { FIRST_SAYING, chatsByRole, oldModFinding } from '../../oldMods.mjs'
@@ -833,13 +834,12 @@ const MOVING = ['queued', 'taken', 'in progress']
  * for the first GO_WAIT_MOVES_MS (two awake hours: the review takes that long), then stands still; the status shows how long it waits.
  * A step in line whose item the line does not hold (the file lost it: line-lost's case) moves as before.
  */
-export const GO_WAIT_MOVES_MS = 2 * 60 * 60_000
 function inLineMoves(view, id) {
   const item = (view.goliveLine?.items ?? []).find(one => one.step === id) ?? null
   if (item === null || item.held !== true) return true
   if (item.waitsGo !== true) return false
-  const since = Number.isFinite(item.waitsGoSince) ? item.waitsGoSince : Number.isFinite(item.at) ? item.at : view.now
-  return view.now - since < GO_WAIT_MOVES_MS
+  // The one function for the times (goliveLine.mjs goWaitedMs), on the view's awake clock when it has one.
+  return goWaitedMs(item, view.now, view.awakeMs ?? undefined) < GO_WAIT_MOVES_MS
 }
 /** F5 verifier 3, 6: the states of the step a Touches overlap hold waits for in which the hold is a wait. */
 const OVERLAP_WAITS = [...MOVING, 'waiting on you']

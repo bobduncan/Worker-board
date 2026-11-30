@@ -171,6 +171,21 @@ export const START_GRACE_MS = 5 * 60_000
 export const LANDING_CAP_MS = 4 * 60 * 60_000
 
 /**
+ * Chat 1 (part B, 2026-11-30): the ONE function for the times of an item that waits for chat 1's go: how long it has waited, counted
+ * from its last move in the line (`waitsGoSince`: its entry, a go taken back, a merge the go did not cover, a line-move; else its entry
+ * `at`), in AWAKE time: `awakeMs(since, now)` is the clock (one-check's awake clock once live; wall time, `wallAwakeMs`, until then).
+ * Null for an item that does not wait for a go. The wait counts as moving for GO_WAIT_MOVES_MS (two awake hours: a review takes that
+ * long), then the item stands still (watch.mjs review-held) and the status shows the wait.
+ */
+export const GO_WAIT_MOVES_MS = 2 * 60 * 60_000
+export const wallAwakeMs = (since, now) => now - since
+export function goWaitedMs(item, now, awakeMs = wallAwakeMs) {
+  if (item === null || item === undefined || item.waitsGo !== true || !Number.isFinite(now)) return null
+  const since = Number.isFinite(item.waitsGoSince) ? item.waitsGoSince : Number.isFinite(item.at) ? item.at : now
+  return Math.max(0, (typeof awakeMs === 'function' ? awakeMs : wallAwakeMs)(since, now))
+}
+
+/**
  * What became of a landing item, from the landings lines (`landings`: `{ at (ms), branch, head, result, kind, why, after, gateLog }`), by
  * the line's `kind` alone (RETURNS, AGAIN): `{ kind: 'landed', line }`, `{ kind: 'again', line }` (the slot was busy, or main moved after
  * the runner's merge: it stays first), `{ kind: 'returned', why, gateLog, line }` (own-gate, or rolled-back: "rolled back: <why>"),
