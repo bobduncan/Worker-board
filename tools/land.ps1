@@ -1191,9 +1191,9 @@ function Invoke-Gate {
       $againAlone = @()
       $ownAlone = $false
       # One check: a daily run whose file the change does not touch refuses nothing, so its rerun comes last.
-      $dailyFile = if ($null -ne $dailyRun) { [string]$dailyRun.file } else { '' }
+      $dailyTest = if ($null -ne $dailyRun) { [string]$dailyRun.file } else { '' }
       $dailyOnly = @()
-      if ($null -ne $dailyRun -and -not $dailyRun.own) { $dailyOnly = @($files | Where-Object { Test-SamePath $_ $dailyFile }) }
+      if ($null -ne $dailyRun -and -not $dailyRun.own) { $dailyOnly = @($files | Where-Object { Test-SamePath $_ $dailyTest }) }
       $counted = @($files | Where-Object { $dailyOnly -notcontains $_ })
       $aloneCount = 0
       foreach ($file in @($counted) + @($dailyOnly)) {
@@ -1206,7 +1206,7 @@ function Invoke-Gate {
         $alone = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $aloneLog, '--exit', "$aloneCode")
         $aloneAt = Get-RunPriority $aloneLog
         $aloneStopped = (Get-Said $alone.json 'stop') -in 'stall', 'limit'
-        if ($dailyFile -ne '' -and (Test-SamePath $file $dailyFile)) {
+        if ($dailyTest -ne '' -and (Test-SamePath $file $dailyTest)) {
           $ask = @('daily-rerun', '--daily', $script:dailyFile, '--file', $aloneLog, '--exit', "$aloneCode", '--events', $aloneEvents)
           if ($aloneStopped) { $ask += @('--stopped', (Save-Stopped $aloneEvents)) }
           $said = Invoke-Landing $ask
@@ -1225,7 +1225,7 @@ function Invoke-Gate {
       }
       if ($againAlone.Count -gt 0) { Refuse "the gate failed on ${failedOn}: $why; $($againAlone -join '; ') (see $($script:gateLog))" $(if ($ownAlone) { 'own-gate' } else { 'pc-fault' }) }
       $passedAlone = "$($counted.Count) test file(s) failed under load (full run $fullAt), all passed alone ($((@($aloneSeen) | Select-Object -Unique) -join '; ')): the gate counts as passed"
-      if ($counted.Count -eq 0) { $passedAlone = "only the daily run's $dailyFile failed, and the change touches nothing it tests: the gate counts as passed" }
+      if ($counted.Count -eq 0) { $passedAlone = "only the daily run's $dailyTest failed, and the change touches nothing it tests: the gate counts as passed" }
       [System.IO.File]::AppendAllText($script:gateLog, "`r`nrerun: $passedAlone`r`n")
       Say "note: $passedAlone"
     }
