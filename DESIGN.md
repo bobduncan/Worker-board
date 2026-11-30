@@ -1277,8 +1277,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   settings file and the new version are checked first, B404's 10-second settle follows), so a start the board refuses
   is not tried again for 10 minutes. The note on top says what the board waits for in a quiet cool tone
   (`version.selfUpdate`); after 10 minutes without a safe moment it turns into the yellow "Click to start it" of
-  before, the fallback, and a safe moment after that still starts the new version. Not in it: the chats (the Workers
-  mod reaches a chat only when its process starts anew).
+  before, the fallback, and a safe moment after that still starts the new version. Not in it: the chats (a running chat
+  loads a new Workers mod by itself, or takes it when its process starts anew: "A load of the mod inside a running chat").
 - *The page keeps asking.* While the board is away the page asks every 5 seconds. A board its keeper started again
   (a new version, a crash) answers with the same token (signals change 5), and the page goes on as it was; one started
   cold (the Run pane, start-board.mjs, a chat's Workers mod) has a new token, and the page loads itself anew (B519),
@@ -4712,7 +4712,9 @@ it can. The person: "It just needs to observe, periodically, not consume a lot o
   (the board hands out every task). Tests: `test/cardWays.test.mjs`.
 - **A new mod between steps** (B570, the person's I95, 2026-10-24: "i dont want to restart all the chats manually"): an
   idle chat is restarted alone by archiving and unarchiving it in the app (its process ends; its next word starts it on
-  the installed mod; nothing is spent until then). `src/work/modRollout.mjs` (pure, `rolloutPlan`) reads the version
+  the installed mod; nothing is spent until then). A running chat may load the new mod by itself first (seen 2026-11-30, "A
+  load of the mod inside a running chat"): then it reports the new version and needs no restart. No page of the app's
+  promises that load, so the rollout stands. `src/work/modRollout.mjs` (pure, `rolloutPlan`) reads the version
   each chat's mod said lately (`modsNow`, now also `buildState`'s `modsLately`) against the installed one: a chat on an
   older mod that is free, whose process runs (`isRunning` true, never on a guess) and that holds no step taken, in
   progress or waiting on you gets the word `restart for mod` (Chat, Session, From, To, Why; command `mod-restart`, a
@@ -4981,7 +4983,7 @@ a chat's mod behaves as before for that chat (the call's header says the mod).
    many of the oldest as the prompt holds copies are reported and taken off the queue (else they would stay queued for ever; `wordsIn`
    names what `turnBegan` takes, so a twin the previous process typed is reported too), the rest go with the next such prompt. Also a word the chat's previous process typed: the typed words are kept in the mod's store
    under the chat's session (`typedWordsKey`, as `pendingClearKey`: the store is one file for every chat) across a restart or a clear,
-   each stamped with the process run that typed it (`run`, `at`); at a new process's first own turn the restored words of another
+   each stamped with the process run that typed it (`run`, `at`; 0.38.1: kept over a load inside the process); at a new process's first own turn the restored words of another
    run, not entered and not in that prompt, go (`restoredDropped`: the app's queue went with the process, verifier 2 finding 8), a
    whole-prompt hit wins over a head-and-tail hit on the same stretch, and long twins are counted by head and tail as they are found
    (finding 14); and `wordsIn` reads them; an envelope's line (`isEnvelope`) is never reported typed by the turn (its outcome is its own,
@@ -5028,12 +5030,74 @@ a chat's mod behaves as before for that chat (the call's header says the mod).
   session (modRollout.mjs `restartWords`).
 - **The release**: version 0.32.0 (plugin.json, `MOD_VERSION`); land.ps1 runs the app's `claude.exe plugin test .` beside `npm test`
   when mods/workers changed; after the landing the merging chat runs `plugin marketplace update worker-board` and `plugin update
-  workers@worker-board` once (roles/worker.md B570). A chat takes the mod only when its process starts anew: the rollout restarts
-  idle non-worker chats through Main or the partner (archive + unarchive), workers through their hand-over envelope between steps; a
+  workers@worker-board` once (roles/worker.md B570). A chat takes the mod when its process starts anew (since 2026-11-30 a running
+  chat was also seen to load it by itself: "A load of the mod inside a running chat"): the rollout restarts idle
+  non-worker chats through Main or the partner (archive + unarchive), workers through their hand-over envelope between steps; a
   chat still on the old mod after 30 minutes shows in Needs your attention (B541). The person picks the moment.
 - Pinned by the mod's tests (board.test.ts: the whole-text rule, the long word, the clash, the envelope word, `contextForTake`,
   `startedAt`; chats.test.ts: the pane with `held` null and its fallback; chatlist.test.ts: the card cleared through a take with its
   three guards), `test/modRollout.test.mjs` (the restart word's session) and `test/judgeWordNamed.test.mjs`.
+
+## A load of the mod inside a running chat (Workers mod 0.38.1, 2026-11-30)
+
+**The real case.** The go-live of 0.38.0 updated the plugin at 15:31:11. No chat's process started anew, yet at 15:31:18 to
+15:31:21 every idle chat ran 0.38.0 and said "idle, nothing in the background". Workers 2, 4 and 6 only waited for test runs
+they had started in the background: at 15:31:42 they read "Stopped · task open" ("why are workers stopped?"). The Advisor,
+Worker 1 and Worker 3 were in a turn: their new copy came at its end (15:31:25, 15:31:53, 15:32:11, 0.2 s before the app's
+stop-hook row), and none of those three turns' ends ever reached the board (`data/call-trace.jsonl`: no `turn-ended`, the
+mod's request count back at 1): a "For you" block at such an end files no ask (none of the three had one).
+
+**How a load runs.** From the app's own pages (the plugin-authoring skill of Claude Code 2.1.330, its types): `register` and
+`session.start` run again ("once per fresh load"), whose fields (`cwd`, `surface`, `isInteractive`) are a start's, so
+nothing tells the two apart; a /clear raises no `session.start`; the module's variables start over; `$.state` ("held by the
+host for the session") and `$.store` stay; the old copy's `every` timers stop, its `after` and `sleep` waits end once its
+hooks in flight have settled. Seen: an idle chat loads within 10 s, one in a turn at that turn's end, its `work` calls until
+then still the old copy's. **Not proven:** what makes the app load it (the pages name `/reload-plugins`; no chat ran it) and
+whether a first install or another version of the app does the same, so the board's restarts (B570) stand; that the turn's
+`turn.complete` reaches the new copy (it comes after the load; the old copy never told one); that `$.state` is gone when a
+conversation goes on in a new process. The rule below holds either way.
+
+**The rule.** Each copy keeps what the next one needs in `$.state` (`copyNow`, `kept.ts` `KeptCopy`), written when it changed
+and looked at with every ping; a copy looks there, for 1 s at most, before its first hook does its work (`takeOver`, `beginOf`):
+- **A record, and the process has its mark** (`WORKERS_MOD_PROCESS` in its environment, which ends with it; where it may not
+  be set, the record alone): everything goes on, and the board is told at once. The same `run`, `seq` above the old copy's.
+  The turn's end tells the turn's own start, report and "For you" block, also before the new copy's `session.start`.
+- **Nothing of this mod's in `$.state`:** a new process: idle, nothing runs, a new `run`.
+- **Anything else is not sure:** a damaged record, one without its process's mark (the two disagree), a host that refuses or is
+  late, a copy from before 0.38.1. Nothing is taken over, and the chat says idle WITH background for 10 minutes
+  (`unsureUntil`): the board then neither clears, hands over nor restarts it. Chosen over "idle" because a wrong "it may run"
+  costs ten minutes, a wrong "nothing runs" a conversation or a running test. A tool call of the model's says that a turn
+  runs after all. Where an earlier copy ran in this very process, the tasks the conversation started and never saw end count
+  too, 2 hours at most (its rows may be older than the process).
+- **Nothing taken over stays for ever:** a task leaves at its end's note (also one that came between the copies, read from the
+  conversation once), its Monitor's deadline, or 6 hours after the first load; a turn or question with no sign of the chat's own
+  loop for 15 minutes is looked at (`takenQuiet`) and given up when no call of the newest answer is open and no subagent runs, 6
+  hours after the load at the latest; the next turn's start ends it too. A copy never writes over a newer copy's record.
+- **A /clear** (a new session in the same process): 0.30.0's rule F stays. The old conversation's shells may run on and their
+  notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too.
+
+**What goes on besides** the report, the background list (the one list there is), the turn and the open questions (their asks,
+and a popup's, are closed at the turn's end): the last turn's context for a clear (a chat that waits for another chat's answer
+is not cleared), a clear that a prompt came in before (let go) and the clears' ticket count, the line that waits for the turn's
+end or for the ping after a clear (the record lets go of it before it is typed: a load right then loses it, never types it
+twice), the takes that make such a line stale, the ids typed, the run stamped on words in the app's queue (else the second of
+two was never told typed), the words beside the next prompt, who the chat is.
+
+**What a load still loses, at no cost:** timers and readings (read anew: cards, statuses, the pause, the open instructions, the
+tools it may call, its own agents' names: a missing name only refuses a clear); marks of something said once (the stop and pause
+lines, the checkpoint, a typed or settled report: said once more, the board counts it once); a card write or a whoami in flight
+(the next one); `isCommandTurn` and the compaction's marks (a second look at rest); the clear on its way itself (the store and the
+card's mark, B944); a clear's decision that waits for a late answer and a work call's request id (the board's next envelope; the
+chat was told to look first); a hand's job in flight (the board takes it back after 3 minutes, in doubt, and nobody sends it
+twice); an answer to a take in flight (its words show as picked up with no result on the board's own line, its envelope comes back
+by `NET_MS`).
+
+**At this release's own load** 0.38.0 kept no record: every chat is "not sure" for 10 minutes (Working, no new task), a chat that
+waits for a run started in its conversation until that run's note, and a turn that ends with the load is told from its own
+`turn.complete` (its start from the turn's length).
+
+Tests: `mods/workers/hooks/reload.test.ts`. The kit gives each test a module of its own and no load of its own, so each case is two
+tests, two copies after each other, the second on exactly what the first left.
 
 ## Clear after each step (2026-10-23)
 
@@ -5203,7 +5267,8 @@ a clear alone, a clear that holds the worker and "the line is never typed before
 - **The 20-second net** (D2, D9; `CLEAR_NET_MS`, `register.tsx`). An envelope's /clear queued and neither run nor
   refused within 20 s is **dropped completely** before its line goes: the clear on its way (`clearing`, `handing`) is
   emptied, the card's mark taken off, the stored `PendingClear` marked `lineTyped` (written before the line is submitted:
-  at most once is the trade, a reload in that gap loses the line and the board's `NET_MS` shows UNKNOWN, never twice) and
+  at most once is the trade, a reload in that gap loses the line and the board's `NET_MS` shows UNKNOWN, never twice; 0.38.1: the
+  same for a line the record hands to the mod's next copy) and
   forgotten. Only then is the line typed. So a /clear the app runs later finds nothing to run (`hooks/clearrun.ts` refuses
   a /clear with no clear on its way or a prompt since it was decided, and the /clear hook re-reads `clearing` after its
   `await $.session.id()`), and a late clear never clears mid-task, nor is the line ever typed twice. The two-minute
@@ -5402,7 +5467,8 @@ timers. Now each chat says it (principle 3, know don't guess).
 - **The board keeps** each chat's last report in memory, and since T13 in `data/reports.json` too (`server.mjs`,
   `src/bridge.mjs` `noteReport`): by the name it shows, and only from the session it shows under that name (another session, a renamed or replaced chat, is refused
   as a take is, 409, and writes nothing); a state other than the four is refused, 400. Each report carries `run` (its
-  process: when its session started there) and `seq` (rising by one with every report and take of that process): one
+  process: when its session started there; a load of the mod inside the process keeps it since 0.38.1) and `seq` (rising
+  with every report and take of that process, and above all of them after such a load): one
   of a lower `seq` than the kept one of the same session and run changes nothing but when the chat was last heard
   (principle 5; no clock is compared, a new session or process starts fresh). The board also keeps when it heard the
   chat's last turn start (`busyAt`: busy after idle, ended or nothing). A mod that knows which word it typed also says `word`

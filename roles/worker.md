@@ -190,8 +190,10 @@ step therefore says what it touches ("Touches: ...").
 - A change to the Workers mod (B570): raise its version (plugin.json and `MOD_VERSION`), and after your merge bring it
   onto the PC once: `claude plugin marketplace update <marketplace>` and `claude plugin update <mod>@<marketplace>`
   (the CLI by its path; when the app asks the person to allow them, that is their word). Then ask the person for
-  nothing more: the board has every chat restarted on it between its steps (an idle chat at once, a busy one after its
-  report), and asks the person only for a chat it could not restart. Never write "restart the chats" in a report.
+  nothing more: a running chat may load it by itself (an idle one within seconds, one in a turn at that turn's end;
+  its background work, turn and questions go on since 0.38.1), the board has every chat that still runs the older one
+  restarted between its steps (an idle chat at once, a busy one after its report), and asks the person only for a chat
+  it could not restart. Never write "restart the chats" in a report.
 
 ## A task on the worker board itself
 

@@ -1,0 +1,171 @@
+// 0.38.1: what one copy of the mod leaves in the host's `$.state` for the next copy of the same process, and what a conversation's
+// own rows say of background work. No engine here.
+import type { BoardRole, ChatRole } from '../types'
+
+import { NO_OUTCOME, TASK_ID, backgroundStartOf, parseEnvelope } from './board'
+import type { Envelope, Outcome, TurnContext, TurnReport } from './board'
+import { roleFrom } from './chats'
+
+/** A line of an envelope that waits in the mod: for the turn's end (`heldLine`, register.tsx) or for the next ping (`lineWaiting`). */
+export type KeptLine = { envelope: Envelope; outcome: Outcome; session: string | null; isPauseSeen: boolean; isCleared: boolean }
+/** The chat's own turn as it ran when the record was written: what its end needs. */
+export type KeptTurn = { since: number | null; isTold: boolean; asked: boolean; reported: boolean; step: string | null; more: boolean; entered: string[] }
+
+/**
+ * The record. It lives in `$.state`, which the host holds for the session: it outlives a load of the mod. `isMarked`: the process's
+ * own environment holds `typedRun` too, which ends with the process (`sameProcess`). `copy` counts the copies of the process,
+ * `seq` is above every number the copy sent or may still send.
+ */
+export type KeptCopy = {
+  copy: number
+  run: number
+  seq: number
+  tickets: number
+  typedRun: string
+  isMarked: boolean
+  report: TurnReport
+  word: string | null
+  wordTurn: number | null
+  /** The one list of background work (`backgroundIds`, `backgroundEnds`), each id with its deadline. */
+  background: { id: string; ends: number | null }[]
+  turn: KeptTurn | null
+  /** The questions and popups open, the asks filed for them, and the popups' own asks. */
+  forms: number
+  asks: { id: string; text: string }[]
+  popups: string[]
+  /** The last turn's context while it still holds (no prompt or turn since). */
+  last: Omit<TurnContext, 'since'> | null
+  start: string[]
+  blockAsks: string[]
+  blockLeft: string[]
+  typed: string[]
+  held: KeptLine | null
+  waiting: KeptLine | null
+  takes: { count: number; steps: [string, number][]; envelopes: [string, number][] }
+  /** A prompt or a turn came in since the clear on its way was decided. */
+  isClearLate: boolean
+  me: { name: string; role: ChatRole } | null
+  dir: string | null
+  role: BoardRole | null
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const isTime = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
+const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null)
+const textsOf = (value: unknown): string[] => (Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : [])
+const pairsOf = (value: unknown): [string, number][] => (Array.isArray(value) ? value.filter((one): one is [string, number] => Array.isArray(one) && typeof one[0] === 'string' && isCount(one[1])) : [])
+
+function lineOf(raw: unknown): KeptLine | null {
+  const envelope = isRecord(raw) ? parseEnvelope(raw.envelope) : null
+  if (!isRecord(raw) || envelope === null) return null
+  return { envelope, outcome: { ...NO_OUTCOME, ...(isRecord(raw.outcome) ? raw.outcome : {}) } as Outcome, session: textOf(raw.session), isPauseSeen: raw.isPauseSeen === true, isCleared: raw.isCleared === true }
+}
+
+/**
+ * The record as the host gives it back, or null for anything that is none. What says whether the chat works (its order, its
+ * report, its background work, its turn, its open questions) must be whole: one damaged part there and the record is not
+ * believed at all, so nothing of it can read as "idle, nothing runs". The rest falls back part by part.
+ */
+export function parseKept(raw: unknown): KeptCopy | null {
+  if (!isRecord(raw) || !isCount(raw.copy) || !isTime(raw.run) || !isCount(raw.seq) || !isCount(raw.tickets) || typeof raw.typedRun !== 'string' || raw.typedRun === '') return null
+  const report = raw.report
+  if (!isRecord(report) || !['busy', 'idle', 'asking', 'ended'].includes(String(report.state)) || !isTime(report.since) || typeof report.background !== 'boolean') return null
+  if (!Array.isArray(raw.background) || !raw.background.every(one => isRecord(one) && typeof one.id === 'string' && TASK_ID.test(one.id) && (one.ends === null || isTime(one.ends)))) return null
+  const turn = raw.turn
+  if (turn !== null && !(isRecord(turn) && (turn.since === null || isTime(turn.since)) && typeof turn.isTold === 'boolean')) return null
+  if (!isCount(raw.forms)) return null
+  const last = raw.last
+  const takes = isRecord(raw.takes) ? raw.takes : {}
+  const me = raw.me
+  return {
+    copy: raw.copy, run: raw.run, seq: raw.seq, tickets: raw.tickets, typedRun: raw.typedRun, isMarked: raw.isMarked === true,
+    report: { state: report.state as TurnReport['state'], since: report.since, background: report.background },
+    word: textOf(raw.word), wordTurn: isTime(raw.wordTurn) ? raw.wordTurn : null,
+    background: raw.background as KeptCopy['background'],
+    turn: turn === null ? null : { since: turn.since as number | null, isTold: turn.isTold as boolean, asked: turn.asked === true, reported: turn.reported === true, step: textOf(turn.step), more: turn.more === true, entered: textsOf(turn.entered) },
+    forms: raw.forms,
+    asks: Array.isArray(raw.asks) ? raw.asks.filter((one): one is { id: string; text: string } => isRecord(one) && typeof one.id === 'string' && typeof one.text === 'string') : [],
+    popups: textsOf(raw.popups),
+    last: isRecord(last) && typeof last.answer === 'string' ? { answer: last.answer, asked: last.asked === true, ended: isRecord(last.ended) ? last.ended : null, step: textOf(last.step) } : null,
+    start: textsOf(raw.start), blockAsks: textsOf(raw.blockAsks), blockLeft: textsOf(raw.blockLeft), typed: textsOf(raw.typed),
+    held: lineOf(raw.held), waiting: lineOf(raw.waiting),
+    takes: { count: isCount(takes.count) ? takes.count : 0, steps: pairsOf(takes.steps), envelopes: pairsOf(takes.envelopes) },
+    isClearLate: raw.isClearLate === true,
+    me: isRecord(me) && typeof me.name === 'string' && (me.role === 'main' || me.role === 'worker') ? { name: me.name, role: me.role } : null,
+    dir: textOf(raw.dir),
+    role: roleFrom(raw),
+  }
+}
+
+/** What the host and the process said of the copy before: the record as given back, whether any copy ever wrote anything, the mark. */
+export type AtLoad = { raw: unknown; isWritten: boolean; mark: string | null }
+/**
+ * How a copy of the mod begins, by the two things that outlive a copy: `$.state` (its host's, which no page says is gone when the
+ * same conversation goes on in a new process) and the mark in the process's environment (which cannot outlive the process).
+ * - `goOn`: a whole record, and the process has its mark (or could never be given one: then the host's word alone);
+ * - `new`: nothing of this mod's in `$.state`: a new process;
+ * - `unsure`: anything else, a record of another process's mark too (the two disagree): nothing is taken over. `isHere`: an
+ *   earlier copy ran in this very process all the same (it left nothing to read), so the conversation may be asked.
+ */
+export type Begin = { how: 'goOn'; kept: KeptCopy } | { how: 'new' } | { how: 'unsure'; isHere: boolean }
+export function beginOf(at: AtLoad | null): Begin {
+  if (at === null) return { how: 'unsure', isHere: false }
+  const kept = parseKept(at.raw)
+  if (kept === null) return at.isWritten ? { how: 'unsure', isHere: true } : { how: 'new' }
+  if (kept.isMarked && at.mark !== kept.typedRun) return { how: 'unsure', isHere: false }
+  return { how: 'goOn', kept }
+}
+
+/** How many numbers a record keeps ahead of the reports sent, so a ping every 5 s writes no record of its own. */
+export const SEQ_BLOCK = 1000
+/** The number the record names, above every report sent so far: the kept one, moved on once half of its block is used. */
+export function seqAhead(sent: number, kept: number): number {
+  return sent + SEQ_BLOCK / 2 > kept ? sent + SEQ_BLOCK : kept
+}
+
+/** The ids of the background tasks a note of the app's says have ended, one block of it per task; a running one is none. */
+export function endedTasks(text: string): string[] {
+  const ended: string[] = []
+  for (const block of text.split('<task-notification>')) {
+    const id = /<task-id>([\w-]{3,80})<\/task-id>/.exec(block)?.[1]
+    const status = /<status>(\w+)<\/status>/.exec(block)?.[1] ?? ''
+    if (id !== undefined && status !== '' && status !== 'running') ended.push(id)
+  }
+  return ended
+}
+
+/** A row of the conversation as `$.session.messages` answers it: what this module reads of it. */
+export type SeenRow = { role?: unknown; text?: unknown; toolUses?: readonly { tool?: unknown; input?: unknown; result?: unknown; text?: unknown; isError?: unknown }[] }
+
+/**
+ * What the conversation's own rows say of background work: the tasks started and not ended (`open`), and those that ended, by
+ * the rules the mod notes a call and a note by (`backgroundStartOf`, `endedTasks`, TaskStop). The rows may reach back before
+ * this process: an open task of theirs is a guess, never more.
+ */
+export function backgroundIn(rows: readonly SeenRow[]): { open: string[]; ended: string[] } {
+  const open = new Set<string>()
+  const ended = new Set<string>()
+  const end = (id: string): void => {
+    open.delete(id)
+    ended.add(id)
+  }
+  for (const row of rows) {
+    for (const use of row.toolUses ?? []) {
+      const input = isRecord(use.input) ? use.input : {}
+      if (use.tool === 'TaskStop') end(String(input.task_id ?? input.shell_id ?? ''))
+      else {
+        const id = backgroundStartOf(String(use.tool ?? ''), input, { result: use.result, text: use.text })
+        if (id !== null && !ended.has(id)) open.add(id)
+      }
+    }
+    if (row.role === 'user' && typeof row.text === 'string') for (const id of endedTasks(row.text)) end(id)
+  }
+  return { open: [...open], ended: [...ended] }
+}
+
+/** Whether a call of the conversation's newest answer still runs (a tool, a question, a popup): it has no result yet. */
+export function isCallOpen(rows: readonly SeenRow[]): boolean {
+  const newest = [...rows].reverse().find(row => row.role === 'assistant')
+  return (newest?.toolUses ?? []).some(use => use.result === undefined && use.text === undefined && use.isError !== true)
+}

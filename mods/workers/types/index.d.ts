@@ -157,6 +157,8 @@ declare module 'claude-code' {
       /** The ids of the folders whose local branches are shown. */
       expanded: string[]
       chats: ChatsView
+      /** 0.38.1: what this copy of the mod leaves for the next one in the same process (`KeptCopy`, hooks/kept.ts `parseKept` reads it). */
+      kept: { copy: number; [part: string]: unknown }
     }
   }
 }

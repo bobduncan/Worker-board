@@ -1,5 +1,5 @@
 // B541, the fix of incidents X4-X6 (2026-10-24): chats on an older Workers mod than the one installed. A new mod reaches
-// a chat only when its process starts anew. B570: the board has each idle chat restarted between its steps
+// a chat when its process starts anew, or (seen 2026-11-30) by a load of the app's own inside it, which nothing promises. B570: the board has each idle chat restarted between its steps
 // (work/modRollout.mjs), so the person is shown only the chats it could not restart: on an older mod and idle for
 // longer than OVERDUE_MS. For those the way is the same for all of them: pause all, restart the Claude app, resume all.
 // The supervisor's rule old-mod (supervisor/rules/watch.mjs) files one incident for all of them, and Needs your
@@ -104,7 +104,7 @@ export function oldModNeed(mods, chats, now = Date.now(), sent = []) {
   return {
     id: `old-mod:${mods.installed}`, from: 'the board', kind: 'old-mod',
     title: `${old.length === 1 ? `${names[0]} runs` : `${old.length} chats run`} an older Workers mod: restart the app to update`,
-    text: `${listed(names)} ${old.length === 1 ? 'runs' : 'run'} an older Workers mod than ${mods.installed}, the one installed, and the board could not get ${old.length === 1 ? 'it' : 'them'} restarted while idle. A chat takes a new mod only when it starts anew.`,
+    text: `${listed(names)} ${old.length === 1 ? 'runs' : 'run'} an older Workers mod than ${mods.installed}, the one installed, and the board could not get ${old.length === 1 ? 'it' : 'them'} restarted while idle. A chat that has not loaded the new mod by itself takes it when it starts anew.`,
     chats: old,
     steps: ['Press Pause all and wait until every chat has stopped', 'Quit the Claude app and start it again', 'Press Resume all'],
     at: now, options: [], pictures: [], run: null, game: null, checks: [], tried: [], version: null, canAnswer: false, task: null, waits: null,

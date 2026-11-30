@@ -17,6 +17,8 @@ import {
 import type { OpenInstruction, TaskChange } from './chats'
 import { clearRun } from './clearrun'
 import { blockAsksLine, forYouTail, isForYouCut, leftOutLine } from './foryou'
+import { backgroundIn, beginOf, endedTasks, isCallOpen, seqAhead } from './kept'
+import type { AtLoad, KeptCopy, KeptLine, SeenRow } from './kept'
 import { STUCK_SHOWN_MS, isShownForTime, popupText } from './popup'
 import { ARCHIVE_TOOL, CAN_SET_MS, CAN_TOOLS, EFFORT_TOOL, HAND_CALL_MS, HANDS_DONE_PATH, HANDS_MS, HANDS_PATH, LIST_TOOL, MODEL_TOOL, NO_SESSION_MS, NO_SESSION_WHY, NOT_TRIED_WHY, SEND_TOOL, TASK_RUN_TOOL, TASK_UPDATE_TOOL, UNARCHIVE_TOOL, USAGE_TOOL, archivedOf, canFrom, mayClaim, parseJobs, plainResult, raceJob, sendResult, setResult, spawnWhy, usageResult } from './hands'
 import type { HandJob, HandResult, HandSet } from './hands'
@@ -49,7 +51,9 @@ const viewAtom = atom({ plugin: 'workers', key: 'view' } as const, EMPTY)
 const expandedAtom = atom({ plugin: 'workers', key: 'expanded' } as const, NONE)
 const chatsAtom = atom({ plugin: 'workers', key: 'chats' } as const, NO_CHATS)
 
-// Lost on a reload, with the timers they name.
+// 0.38.1: the app loads the mod anew inside a running process (at a new version; in the middle of a turn it waits for the turn's
+// end). Every value below then starts over, and the old copy's `every` timers stop. What the next copy needs is in the record of
+// `copyNow` and goes on (`takeOver`); what is not in it is lost, and costs nothing (DESIGN.md, 0.38.1, has the list).
 let watch: Timer | null = null
 let chatWatch: Timer | null = null
 /** B753: the timer of the board's hands in this process, and whether a round of them runs. */
@@ -174,8 +178,9 @@ let lineWaiting: (Handing & { isCleared: boolean }) | null = null
  * B1228 (X201): the line of an envelope whose clear a turn or a prompt refused (`isTurnOrPromptWhy`): it is not typed at once
  * (it would wait behind that turn in the app's queue and refuse the next clear too) but waits here until the chat's turn has
  * ended (`retryHeldLine`): then its clear is tried again first, with every guard, and the line follows; a line whose step the
- * chat took meanwhile is not typed at all (TAKEN_ALREADY_WHY). Kept in this process only: a new process loses it, and the
- * board's net, which holds while the chat's turn runs, takes its task back once the chat has been idle that long.
+ * chat took meanwhile is not typed at all (TAKEN_ALREADY_WHY). Kept in this process only (0.38.1: over a load of the mod inside
+ * it too): a new process loses it, and the board's net, which holds while the chat's turn runs, takes its task back once the chat
+ * has been idle that long.
  */
 type HeldLine = { envelope: Envelope; outcome: Outcome; session: string | null; isPauseSeen: boolean }
 let heldLine: HeldLine | null = null
@@ -276,8 +281,11 @@ const TAKE_MS = 15_000
 const typedIds = new Set<string>()
 /** 0.32.0, point 1: the words the running turn's prompt held (reported at its start; told again at its end when that failed). */
 let enteredThisTurn: string[] = []
-/** Chat 1's verifier 2 (finding 8): this process's run, stamped on the words it types; a restored word of another run is judged at the first own turn. */
-const PROCESS_RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+/**
+ * Chat 1's verifier 2 (finding 8): this process's run, stamped on the words it types; a restored word of another run is judged at the
+ * first own turn. 0.38.1: the process's, not the copy's: a load inside the process keeps it (the app's queue still holds those words).
+ */
+let processRun = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 let isRestoredJudged = false
 /**
  * 0.32.0, point 1: the words of ours on their way, kept in the mod's store so the next process still knows them (a restart, a clear).
@@ -759,6 +767,7 @@ async function setReport($: EngineInterface, state: TurnReport['state'], backgro
   if (turnReport.state === state && turnReport.background === isBackground) return
   turnReport = { state, since: await $.clock.now(), background: isBackground }
   void reportToBoard($)
+  void keepCopy($)
 }
 
 /** Redesign Part 1: tells the board this chat's turn state now (`REPORT_PATH`), as this chat. It never throws. */
@@ -1233,8 +1242,14 @@ async function closeOrphanForms($: EngineInterface): Promise<void> {
       const id = typeof one.id === 'string' ? one.id : await withinTime($, one.id)
       if (id !== null) await workQuietly($, { action: 'answered-in-chat', id, text: 'answered in the chat' })
     }
+    openFiled.delete(orphan.filed)
   }
+  void keepCopy($)
 }
+/** 0.38.1: the asks of every question form not closed on the board yet: a copy of the mod that loads meanwhile closes them (`copyNow`). */
+const openFiled = new Set<FiledForm[]>()
+/** 0.38.1: the ask of each popup that still stands, by the call's id, once the board gave it (`openPopups` holds the promise). */
+const popupAsks = new Map<string, string>()
 
 /** The question form opens: this chat asks (its report, its card). */
 async function askingSaid($: EngineInterface): Promise<void> {
@@ -1264,6 +1279,8 @@ async function afterForm($: EngineInterface, f: { filed: FiledForm[]; filing: Pr
     if (id !== null) await close(id)
     else void late.then(lateId => (lateId === null ? null : close(lateId))).catch(() => null)
   }
+  openFiled.delete(f.filed)
+  void keepCopy($)
 }
 
 /** B299: files the questions of the app's question form on the board as asks: `[{ id, text }]` of those it took. */
@@ -1283,7 +1300,12 @@ function watchPopup($: EngineInterface, call: { tool: string; tool_use_id?: stri
     if (isStopped || isShown) return
     isShown = true
     openForms += 1
-    openPopups.set(id, filePopup($, call))
+    const filing = filePopup($, call)
+    openPopups.set(id, filing)
+    void filing.then(ask => {
+      if (ask !== null && openPopups.has(id)) popupAsks.set(id, ask)
+      void keepCopy($)
+    }).catch(() => undefined)
     await setReport($, 'asking')
     await say($, 'asking')
   }
@@ -1306,6 +1328,7 @@ function watchPopup($: EngineInterface, call: { tool: string; tool_use_id?: stri
 function closePopup($: EngineInterface, id: string, why: string): void {
   const ask = openPopups.get(id)
   openPopups.delete(id)
+  popupAsks.delete(id)
   if (ask !== undefined) void ask.then(askId => (askId === null ? null : workQuietly($, { action: 'withdraw', id: askId, why }))).catch(() => null)
 }
 
@@ -1444,8 +1467,9 @@ async function takeFromBoard($: EngineInterface): Promise<void> {
     for (const message of taken.messages) {
       if (typedIds.has(message.id)) continue
       typedIds.add(message.id)
+      void keepCopy($)
       // 8c: noted before the submit, in the order the board handed them out (its outbox order), so the turn it starts names it.
-      turnWords = wordTyping(turnWords, message.id, message.text, false, { run: PROCESS_RUN, at: Date.now() })
+      turnWords = wordTyping(turnWords, message.id, message.text, false, { run: processRun, at: Date.now() })
       void keepTypedWords($)
       void $.prompt.submit({ text: message.text, asUser: true }).then(
         // A prompt a hook dropped did not enter the chat, though the call itself went well.
@@ -1722,10 +1746,11 @@ function markOf(chat: ChatFile, from: string, now: number, within = MARK_MS): Cl
 
 /**
  * Clear after each step: a /clear this mod queued before it was loaded anew: the card's own mark is fresh, and nothing
- * came in since this process started. The clear it stands for, or null.
+ * came in since this copy of the mod started, nor (0.38.1, `isClearLate`) in the copy before it since it decided that clear.
+ * The clear it stands for, or null.
  */
 async function pendingMark($: EngineInterface): Promise<Clearing | null> {
-  if (isInTurn || promptCount !== 0 || turnNumber !== 0) return null
+  if (isInTurn || isClearLate || promptCount !== 0 || turnNumber !== 0) return null
   const dir = await findChatsDir($)
   const id = await $.session.id()
   const chat = dir === null ? null : await readChat($, dir, id)
@@ -1919,6 +1944,7 @@ function queueClear($: EngineInterface, c: Omit<Clearing, 'ticket'>, instead: (w
     void postStage($, handover.envelope.id, { stage: 'clear-queued', ticket: key }).catch(() => null)
   }
   queuedClears.push(ticket)
+  void keepCopy($)
   const kept: PendingClear = { ticket: key, from: c.from, step: c.step, at: c.at, envelope: handover?.envelope ?? null, outcome: handover === undefined ? null : { ...handover.outcome }, lineTyped: false }
   void (async () => {
     await $.store.set(pendingClearKey(c.from), kept).catch(() => undefined)
@@ -2099,7 +2125,8 @@ function lineAfterClear($: EngineInterface): void {
   // The app hands a mod's own prompt to none of its own hooks: the start's words go into the prompt's text, before the line.
   // The lazy clear: a line whose clear did not run goes into the old conversation, with no start's words.
   const words = waiting.envelope.line === null || !waiting.isCleared ? [] : pendingStart.splice(0)
-  void typeLine($, waiting.envelope, waiting.outcome, words).catch(() => null)
+  // 0.38.1: the record lets go of it first: a load right now loses the line (the board's net takes its task back), never types it twice.
+  void keptFirst($).then(() => typeLine($, waiting.envelope, waiting.outcome, words)).catch(() => null)
 }
 
 /**
@@ -2118,7 +2145,7 @@ async function typeLine($: EngineInterface, envelope: Envelope, outcome: Outcome
       // `typedAt` just before the submit and `enteredAt` when it resolved (the line entered the chat), so the board's take-back
       // rule compares a turn with the line's own entry, not the envelope's hand-out (the 11:07 case: handed out 11:01:57, entered
       // 11:07:22 after the wake's first turn of 11:06:56-11:07:21 had ended).
-      turnWords = wordTyping(turnWords, envelope.id, text, true, { run: PROCESS_RUN, at: Date.now() })
+      turnWords = wordTyping(turnWords, envelope.id, text, true, { run: processRun, at: Date.now() })
       void keepTypedWords($)
       // The review of 0.30.0: each clock read is one that cannot throw, so neither the settle is skipped nor `typed` flipped.
       const typedAt = await Promise.resolve($.clock.now()).catch(() => null)
@@ -2228,7 +2255,7 @@ async function clearRefused($: EngineInterface, envelope: Envelope, outcome: Out
   const isPausing = o.isPaused ?? isPaused(await pauseNow($))
   // The landing order this relies on (the Task 2 review): a 0.31.0 mod settles cleared:false with its line typed, which a
   // board older than 0.31.0 reads as a failed clear (HELD, the task taken back while the worker is on it). The board lands
-  // first and the mod reaches a chat only at its process's restart; never roll the board back below 0.31.0 while 0.31.0
+  // first and the mod reaches a chat only after it (at its own load or its process's restart); never roll the board back below 0.31.0 while 0.31.0
   // mods run.
   outcome.cleared = false
   // D3 (the Task 2 review): under the person's pause the outcome's clearWhy is exactly the board's PAUSED_WHY, whatever
@@ -2242,6 +2269,7 @@ async function clearRefused($: EngineInterface, envelope: Envelope, outcome: Out
   if (envelope.line !== null && isTurnOrPromptWhy(words)) return holdLine($, envelope, outcome, words)
   if (o.atNextPing === true && envelope.line !== null) {
     lineWaiting = { envelope, outcome, ticket: 0, isCleared: false }
+    void keepCopy($)
     return
   }
   void typeLine($, envelope, outcome).catch(() => null)
@@ -2256,6 +2284,7 @@ async function holdLine($: EngineInterface, envelope: Envelope, outcome: Outcome
   const earlier = heldLine
   const session = await Promise.resolve($.session.id()).catch(() => null)
   heldLine = { envelope, outcome, session, isPauseSeen: false }
+  void keepCopy($)
   if (earlier !== null && earlier.envelope.id !== envelope.id) void letHeldGo($, earlier).catch(() => null)
   await postStage($, envelope.id, { stage: 'line-waiting', why })
 }
@@ -2309,6 +2338,8 @@ async function retryHeldLine($: EngineInterface, at: EnvelopeAt | null): Promise
   const held = heldLine
   if (held === null || clearing !== null || movingAfterClear !== null || isDecidingClear) return
   heldLine = null
+  // 0.38.1: the record lets go of it first (see `lineAfterClear`).
+  await keptFirst($)
   if (isHeldStale(held)) return settleUntyped($, held, TAKEN_ALREADY_WHY)
   // The verifier (C): the pause's words only while it still stands (the board releases them by its own pause record); one that
   // ended since gives way, as the board took the task back then and reads GAVE_WAY_WHY as no failure.
@@ -2436,6 +2467,7 @@ function moveAfterClear($: EngineInterface): Promise<void> {
     // T8.5: the /clear of an envelope has run: its line goes into the fresh conversation at the next ping, the start's
     // words beside it.
     if (handed !== null) lineWaiting = { ...handed, outcome: { ...handed.outcome, cleared: true }, isCleared: true }
+    void keepCopy($)
   }, () => {
     movingAfterClear = null
   })
@@ -2519,6 +2551,7 @@ async function tick($: EngineInterface): Promise<void> {
       isBeating = false
     }
   }
+  await takenQuiet($)
   await settleClear($)
   if (myself === null) await whoamiAgain($)
   await describeWork($)
@@ -2526,6 +2559,8 @@ async function tick($: EngineInterface): Promise<void> {
   await refreshChats($)
   await keepBoards($)
   await backgroundAgain($)
+  // 0.38.1: what no hook kept (a detached change), and a record that is gone, at the latest here.
+  void keepCopy($, true)
   await heldLineAtPing($).catch(() => null)
   lineAfterClear($)
   await takeFromBoard($)
@@ -2539,6 +2574,11 @@ async function tick($: EngineInterface): Promise<void> {
 async function backgroundAgain($: EngineInterface): Promise<void> {
   if (isInTurn || openForms > 0 || turnReport.state !== 'idle') return
   try {
+    // 0.38.1: a note that came between two copies of the mod was heard by neither: the conversation's own rows hold it.
+    if (isGapDue) {
+      isGapDue = false
+      for (const id of backgroundIn((await seenRows($, GAP_ROWS)) ?? []).ended) endBackground(id)
+    }
     await setReport($, 'idle', await backgroundNow($))
   } catch {
     // read again at the next ping
@@ -2635,7 +2675,8 @@ const WHOAMI_EAGER_MS = 2 * 60_000
  * 2026-10-28 (the person: "Yes, background work"): the background shells and monitors this chat started, by their task id,
  * kept from the chat's own tool calls: a Bash or Monitor call run in the background adds its id, a TaskStop and the app's
  * note that the task ended take it out. Subagents are asked of the engine itself (`$.agent.list`). The mod uses no classic
- * hook (the app's guard skips them on a work login), so it never relies on a Stop hook's list.
+ * hook (the app's guard skips them on a work login), so it never relies on a Stop hook's list. 0.38.1: this is the one list: the
+ * record for the mod's next copy (`copyNow`) holds it as it stands, and that copy goes on with it.
  */
 const backgroundIds = new Set<string>()
 /** The review of 0.30.0: when each Monitor of `backgroundIds` ends by its deadline (board.ts `monitorEndsAt`); a persistent one is not here. */
@@ -2646,10 +2687,7 @@ function noteBackground(e: { tool?: unknown; run_in_background?: unknown; task_i
   const tool = String(e.tool ?? '')
   if (tool === 'TaskStop') {
     const id = String(e.task_id ?? e.shell_id ?? '')
-    if (TASK_ID.test(id)) {
-      backgroundIds.delete(id)
-      backgroundEnds.delete(id)
-    }
+    if (TASK_ID.test(id)) endBackground(id)
     return
   }
   // F (0.30.0): by the result's own id (board.ts `backgroundStartOf`): a background command or a Monitor, also one the app
@@ -2664,23 +2702,349 @@ function noteBackground(e: { tool?: unknown; run_in_background?: unknown; task_i
 
 /** The app's note that a background task ended (a prompt of origin task-notification): its id leaves the list. */
 function noteTaskEnded(text: string): void {
-  const id = /<task-id>([\w-]{3,80})<\/task-id>/.exec(text)?.[1]
-  const status = /<status>(\w+)<\/status>/.exec(text)?.[1] ?? ''
-  if (id !== undefined && status !== '' && status !== 'running') backgroundIds.delete(id)
+  for (const id of endedTasks(text)) endBackground(id)
 }
 
-/** Whether background work of this chat still runs: the ids kept and the subagents. */
+/** A background task that ended: off the list, with its deadline. */
+function endBackground(id: string): void {
+  backgroundIds.delete(id)
+  backgroundEnds.delete(id)
+}
+
+/** Whether background work of this chat still runs: the ids kept, the subagents, and (0.38.1) not known after a load: it may (`unsureUntil`). */
 async function backgroundNow($: EngineInterface): Promise<boolean> {
-  if (backgroundEnds.size > 0) {
+  if (backgroundEnds.size > 0 || unsureUntil !== null) {
     const now = await $.clock.now()
-    for (const [id, ends] of backgroundEnds) {
-      if (ends > now) continue
-      backgroundEnds.delete(id)
-      backgroundIds.delete(id)
-    }
+    if (unsureUntil !== null && now >= unsureUntil) unsureUntil = null
+    for (const [id, ends] of backgroundEnds) if (ends <= now) endBackground(id)
   }
-  if (backgroundIds.size > 0) return true
+  if (backgroundIds.size > 0 || unsureUntil !== null) return true
   return (await busyWhy($)) !== null
+}
+
+/**
+ * 0.38.1 (2026-11-30, the go-live of 0.38.0: Workers 2, 4 and 6 read "Stopped · task open" while their test runs went on). The app
+ * loads the mod anew inside a running process. The engine throws the old copy's module away, so the new one knew of no background
+ * work, no turn and no question, and told the board "idle, nothing runs". Now each copy keeps what the next one needs in `$.state`
+ * (`copyNow`, kept.ts `KeptCopy`), and a copy looks there before its first hook does its work (`takeOver`, kept.ts `beginOf`):
+ * - a record, and the process still carries its mark (an environment variable of the process, gone with it): an earlier copy of
+ *   this very process wrote it, and everything in it goes on. An ended process's shells ended with it: nothing it left is taken
+ *   over, and the disk (`$.store`, the cards) is never read for it.
+ * - nothing of this mod's in `$.state` at all: a new process: idle, nothing runs.
+ * - anything else is not sure: a record without its process's mark, a damaged one, a host that refuses or does not answer within
+ *   KEPT_READ_MS, or a copy from before 0.38.1, which kept none. Then the chat says that background work may run (idle WITH
+ *   background: the board neither clears, hands over nor restarts such a chat) for UNSURE_MS, longer than one call of a tool may
+ *   take, and no more.
+ * Nothing taken over stays for ever: a task leaves at its end's note, its deadline or after TAKEN_MOST_MS; a turn or a question
+ * whose end no copy heard is given up by `takenQuiet`.
+ */
+const keptRef = { plugin: 'workers', key: 'kept' } as const
+const viewRef = { plugin: 'workers', key: 'view' } as const
+const chatsRef = { plugin: 'workers', key: 'chats' } as const
+/** How long a copy waits for the host's word of the copy before it, and a line for the record to let go of it. */
+const KEPT_READ_MS = 1_000
+/** Not sure what runs: how long the chat says that background work may (one call of a tool takes 10 minutes at most). */
+const UNSURE_MS = 10 * 60_000
+/** A task, a turn or a question taken over is let go of after this long at the latest, whatever was not heard. */
+const TAKEN_MOST_MS = 6 * 60 * 60_000
+/** Not sure, and the conversation's rows name a task with no end: it counts this long at most (it may be an ended process's). */
+const GUESS_MOST_MS = 2 * 60 * 60_000
+/** A turn or a question taken over with no sign of the chat's own loop for this long is looked at (`takenQuiet`). */
+const TAKEN_QUIET_MS = 15 * 60_000
+/** How many of the conversation's newest rows are read: for a guess, for a note that came between two copies, for a call that runs. */
+const GUESS_ROWS = 400
+const GAP_ROWS = 60
+const CALL_ROWS = 8
+/** How many of the ids of the board's messages typed here a record names. */
+const TYPED_KEEP = 100
+
+/** The one look at what the copy before left, and whether it is done: no record is written before it. */
+let takingOver: Promise<void> | null = null
+let isTakenOver = false
+/** When it was done. */
+let takenOverAt = 0
+/** Not sure what runs until then (null: sure). */
+let unsureUntil: number | null = null
+/** The last sign of the chat's own loop since a turn or a question was taken over; null when neither is. */
+let takenAt: number | null = null
+/** How many of `openForms` were opened before the load: this copy never hears them close, the next sign of the loop says they did. */
+let takenForms = 0
+/** The process's environment holds this copy's `processRun` as its mark. */
+let isMarked = false
+/** A turn may run that this copy knows nothing of (not sure at the load, or given up): the next tool call of the model's says so. */
+let isTurnDoubted = false
+/** The rows are to be read once for the end of a task taken over. */
+let isGapDue = false
+/** A prompt or a turn came in, in the copy before, since it decided the clear on its way: that clear is let go (`pendingMark`). */
+let isClearLate = false
+/** This copy's number in its process once its record is written; the record as last written; the number it names for `seq`. */
+let copyNumber = 0
+let keptText = ''
+let seqKept = 0
+/** The writes of the record, one after the other; one is due; the due one looks whether the record is still there. */
+let keeping: Promise<void> = Promise.resolve()
+let isKeepDue = false
+let isKeepLook = false
+
+/** What the next copy of the mod in this process needs of this one, as it stands now. */
+function copyNow(): Omit<KeptCopy, 'copy'> {
+  seqKept = seqAhead(reportSeq, seqKept)
+  const line = (one: { envelope: Envelope; outcome: Outcome } | null, more: Partial<KeptLine>): KeptLine | null => (
+    one === null ? null : { envelope: one.envelope, outcome: one.outcome, session: null, isPauseSeen: false, isCleared: false, ...more })
+  return {
+    run: reportRun, seq: seqKept, tickets: clearTickets, typedRun: processRun, isMarked,
+    report: turnReport, word: turnWords.word, wordTurn: turnWords.turn,
+    background: [...backgroundIds].map(id => ({ id, ends: backgroundEnds.get(id) ?? null })),
+    turn: isInTurn ? { since: turnStartedAt, isTold: isTurnEndTold, asked: hasAsked, reported: hasReported, step: reportedStep, more: moreFollows, entered: enteredThisTurn } : null,
+    forms: openForms,
+    asks: [...openFiled].flat().flatMap(one => (typeof one.id === 'string' ? [{ id: one.id, text: one.text }] : [])),
+    popups: [...popupAsks.values()],
+    last: lastTurn !== null && lastTurn.since.prompts === promptCount && lastTurn.since.turn === turnNumber
+      ? { answer: lastTurn.answer, asked: lastTurn.asked, ended: lastTurn.ended, step: lastTurn.step } : null,
+    start: pendingStart, blockAsks, blockLeft, typed: [...typedIds].slice(-TYPED_KEEP),
+    held: line(heldLine, { session: heldLine?.session ?? null, isPauseSeen: heldLine?.isPauseSeen === true }),
+    waiting: line(lineWaiting, { isCleared: lineWaiting?.isCleared === true }),
+    takes: { count: takeCount, steps: [...stepTakes], envelopes: [...envelopeTakes] },
+    isClearLate: isClearLate || (clearing !== null && (clearing.prompts !== promptCount || clearing.turn !== turnNumber)),
+    me: myself, dir: chatsDir, role: lastRole,
+  }
+}
+
+/**
+ * Keeps the record for the next copy when it changed: one write after the other, each of what stands then, never waited for by a
+ * hook. `isLook` (the ping): also when the host no longer has it. It never throws.
+ */
+function keepCopy($: EngineInterface, isLook = false): Promise<void> {
+  if (isLook) isKeepLook = true
+  if (isKeepDue) return keeping
+  isKeepDue = true
+  keeping = keeping.then(() => {
+    isKeepDue = false
+    return writeCopy($)
+  })
+  return keeping
+}
+async function writeCopy($: EngineInterface): Promise<void> {
+  const isLook = isKeepLook
+  isKeepLook = false
+  if (!isTakenOver) return
+  try {
+    const record = copyNow()
+    const text = JSON.stringify(record)
+    if (text === keptText && !isLook) return
+    const there = (await $.state.get(keptRef)).value
+    const newest = Number.isSafeInteger(there?.copy) ? Number(there?.copy) : 0
+    // A newer copy runs: what a hook of this one still does is this one's, its record is not.
+    if (copyNumber > 0 && newest > copyNumber) return
+    if (text === keptText && there !== undefined) return
+    if (copyNumber === 0) copyNumber = newest + 1
+    await $.state.set(keptRef, { ...record, copy: copyNumber })
+    keptText = text
+  } catch {
+    // written at the next change or ping
+  }
+}
+/** A line is about to be typed: the record lets go of it first, so a copy that loads now never types it again. */
+async function keptFirst($: EngineInterface): Promise<void> {
+  await withinTime($, keepCopy($), KEPT_READ_MS)
+}
+
+/** What the host holds of this mod's and the process's mark (kept.ts `AtLoad`); null when either does not say. */
+async function lookAtHost($: EngineInterface): Promise<AtLoad | null> {
+  try {
+    // A copy before 0.38.1 kept no record, but wrote what its panes draw.
+    const [kept, view, chats] = await Promise.all([$.state.get(keptRef), $.state.get(viewRef), $.state.get(chatsRef)])
+    const isWritten = kept.version > 0 || view.version > 0 || chats.version > 0
+    return { raw: kept.value, isWritten, mark: isWritten ? (await $.env.get('WORKERS_MOD_PROCESS')) ?? null : null }
+  } catch {
+    return null
+  }
+}
+
+/** Marks the process as this copy's (every later copy of it finds the mark; a new process has none); false when it may not. */
+async function markProcess($: EngineInterface): Promise<boolean> {
+  try {
+    return (await $.env.set('WORKERS_MOD_PROCESS', processRun)).deny === undefined
+  } catch {
+    return false
+  }
+}
+
+/** The newest rows of this chat's conversation; null when they cannot be read. */
+async function seenRows($: EngineInterface, newest: number): Promise<SeenRow[] | null> {
+  try {
+    const rows: unknown = await $.session.messages({ last: newest })
+    return Array.isArray(rows) ? rows as SeenRow[] : null
+  } catch {
+    return null
+  }
+}
+
+/** The typed words this session's store holds (0.32.0): an earlier process's, or an earlier copy's of this one. */
+async function typedWordsLeft($: EngineInterface): Promise<TypedWord[]> {
+  try {
+    return typedWordsKept(await $.store.get(typedWordsKey(await $.session.id())))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * A hook begins: it waits for the look at the copy before, once per copy. Its wait is on this mod's own promise, so it counts on
+ * the hook's budget: raced like any other work of a hook (`withinHook`); past the deadline the hook goes on (`isLate` below).
+ */
+async function begun($: EngineInterface, next: HookNext | null): Promise<void> {
+  if (!isTakenOver) await withinHook($, takeOver($), () => undefined, next)
+}
+
+/** Goes on from the copy before, once. Each thing it waits for is bounded by KEPT_READ_MS. */
+function takeOver($: EngineInterface): Promise<void> {
+  takingOver ??= takeOverNow($).catch(() => undefined).finally(() => {
+    isTakenOver = true
+    void keepCopy($)
+  })
+  return takingOver
+}
+async function takeOverNow($: EngineInterface): Promise<void> {
+  const now = await Promise.resolve($.clock.now()).catch(() => Date.now())
+  takenOverAt = now
+  const [at, typed] = await Promise.all([withinTime($, lookAtHost($), KEPT_READ_MS), withinTime($, typedWordsLeft($), KEPT_READ_MS)])
+  // A hook gave up waiting (a stalled app) and a turn has begun in this copy: it stands, nothing here says otherwise.
+  const isLate = isInTurn || turnNumber > 0
+  // 0.32.0, point 1: the words typed before whose turn may still come, so a merged prompt that holds one is reported for it too.
+  turnWords = { ...turnWords, typed: [...(typed ?? []), ...turnWords.typed] }
+  // Redesign Part 1: the session starts idle; its reports count from 1 in this process.
+  if (!isLate) turnReport = { state: 'idle', since: now, background: false }
+  reportRun = now
+  const begin = beginOf(at)
+  if (begin.how === 'goOn') return goOnFrom($, begin.kept, now, isLate)
+  isMarked = await withinTime($, markProcess($), KEPT_READ_MS) === true
+  if (begin.how === 'new') return
+  unsureUntil = now + UNSURE_MS
+  if (!isLate && !isInTurn) turnReport = { state: 'idle', since: now, background: true }
+  isTurnDoubted = !isInTurn
+  // It may be a new process: nothing is guessed either.
+  if (!begin.isHere) return
+  // This very process had a copy that left no record we can read: the app's queue still holds the words it typed, and a task
+  // the conversation started and never saw end may run. A guess (its rows may be older than the process), so with a bound.
+  isRestoredJudged = true
+  const rows = await withinTime($, seenRows($, GUESS_ROWS), KEPT_READ_MS)
+  for (const id of backgroundIn(rows ?? []).open) {
+    backgroundIds.add(id)
+    backgroundEnds.set(id, now + GUESS_MOST_MS)
+  }
+}
+
+/** Everything the copy before kept goes on in this one; the board is told how it stands at once. */
+async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number, isLate: boolean): Promise<void> {
+  // The same process, so the same run; the numbers go on above the old copy's, so a late report of its never counts as newer.
+  reportRun = kept.run
+  reportSeq += kept.seq
+  clearTickets = kept.tickets
+  processRun = kept.typedRun
+  isMarked = kept.isMarked
+  if (!isLate) turnWords = { ...turnWords, word: kept.word, turn: kept.wordTurn }
+  for (const one of kept.background) {
+    backgroundIds.add(one.id)
+    backgroundEnds.set(one.id, one.ends ?? now + TAKEN_MOST_MS)
+  }
+  isGapDue = kept.background.length > 0
+  if (kept.turn !== null && !isLate) {
+    isInTurn = true
+    turnStartedAt = kept.turn.since
+    isTurnEndTold = kept.turn.isTold
+    hasAsked = kept.turn.asked
+    hasReported = kept.turn.reported
+    reportedStep = kept.turn.step
+    moreFollows = kept.turn.more
+    enteredThisTurn = kept.turn.entered
+  }
+  // A turn that began since ended the one before it, with its questions.
+  takenForms = isLate ? 0 : kept.forms
+  openForms += takenForms
+  if (kept.asks.length > 0) {
+    const filed: FiledForm[] = kept.asks
+    openFiled.add(filed)
+    orphanForms.push({ filing: Promise.resolve(filed), filed })
+  }
+  for (const ask of kept.popups) {
+    openPopups.set(ask, Promise.resolve(ask))
+    popupAsks.set(ask, ask)
+  }
+  if (!isLate && (kept.turn !== null || kept.forms > 0)) takenAt = now
+  lastTurn = kept.last === null || isLate ? null : { ...kept.last, since: { prompts: promptCount, turn: turnNumber } }
+  pendingStart = kept.start
+  blockAsks = kept.blockAsks
+  blockLeft = kept.blockLeft
+  for (const id of kept.typed) typedIds.add(id)
+  if (kept.held !== null) heldLine = { envelope: kept.held.envelope, outcome: kept.held.outcome, session: kept.held.session, isPauseSeen: kept.held.isPauseSeen }
+  if (kept.waiting !== null) lineWaiting = { envelope: kept.waiting.envelope, outcome: kept.waiting.outcome, ticket: 0, isCleared: kept.waiting.isCleared }
+  takeCount = kept.takes.count
+  for (const [id, at] of kept.takes.steps) stepTakes.set(id, at)
+  for (const [id, at] of kept.takes.envelopes) envelopeTakes.set(id, at)
+  isClearLate = kept.isClearLate
+  myself = kept.me ?? myself
+  chatsDir = kept.dir ?? chatsDir
+  lastRole = kept.role ?? lastRole
+  if (isLate) return
+  const state = openForms > 0 ? 'asking' : isInTurn ? 'busy' : 'idle'
+  // Not told in time whether a subagent runs: it may, until the next ping.
+  const background = state === 'idle' && await withinTime($, backgroundNow($), KEPT_READ_MS) !== false
+  if (turnNumber === 0) turnReport = { state, since: kept.report.state === state && kept.report.background === background ? kept.report.since : now, background }
+  void reportToBoard($)
+}
+
+/**
+ * A sign of the chat's own loop after a load (a tool call of the model's): a question taken over has closed; and a turn runs when
+ * this copy doubted it (`isTurnDoubted`). No clock is read on a tool call's path.
+ */
+function ownSign($: EngineInterface): void {
+  const isBack = isTurnDoubted && !isInTurn
+  if (isBack) {
+    isInTurn = true
+    takenAt = clockSeen ?? takenOverAt
+    if (turnStartedAt === null) {
+      turnStartedAt = takenOverAt
+      isTurnEndTold = false
+    }
+  } else if (takenAt !== null) takenAt = Math.max(takenAt, clockSeen ?? 0)
+  const hadForms = takenForms > 0
+  openForms -= takenForms
+  takenForms = 0
+  if (!isBack && !hadForms) return
+  void (async () => {
+    if (openForms === 0) await setReport($, 'busy')
+    if (isInTurn) await say($, 'working')
+  })().catch(() => undefined)
+}
+
+/** The turn and the questions taken over are behind this copy: its own turn starts, or the turn's end was heard. */
+function leaveTaken(): void {
+  takenAt = null
+  isTurnDoubted = false
+  openForms -= takenForms
+  takenForms = 0
+}
+
+/**
+ * At a ping: a turn or a question taken over, with no sign of the chat's own loop for TAKEN_QUIET_MS. While the conversation's
+ * newest answer has a call with no result (a long call, a question, a popup), its rows cannot be read, or a subagent runs, it
+ * still counts, TAKEN_MOST_MS from the load at most. Else its end was heard by no copy: the chat reports what stands now. Its end
+ * is not told (its answer is not known), but a `turn.complete` that comes after all still tells it.
+ */
+async function takenQuiet($: EngineInterface): Promise<void> {
+  const now = clockSeen
+  if (takenAt === null || now === null || now - takenAt < TAKEN_QUIET_MS) return
+  const rows = now - takenOverAt < TAKEN_MOST_MS ? await seenRows($, CALL_ROWS) : []
+  if (rows === null || isCallOpen(rows) || (now - takenOverAt < TAKEN_MOST_MS && (await busyWhy($)) !== null)) {
+    takenAt = now
+    return
+  }
+  leaveTaken()
+  isTurnDoubted = true
+  isInTurn = false
+  if (openForms === 0) await setReport($, 'idle', await backgroundNow($)).catch(() => undefined)
+  await say($, 'waiting')
 }
 let eagerSince: number | null = null
 let lastWhoamiTick = -Infinity
@@ -3417,17 +3781,8 @@ type TurnEndEvent = { readonly reason: string; readonly answer: string }
 // top of the file), raced by the hooks against their deadline (`withinHook`).
 /** The session's start after its bookkeeping: the panes, the list, who this chat is, the board's hands. */
 async function sessionStarts($: EngineInterface): Promise<void> {
-  // Redesign Part 1: the session starts idle; its reports count from 1 in this process.
-  turnReport = { state: 'idle', since: await $.clock.now(), background: false }
-  reportRun = turnReport.since
-  reportSeq = 0
-  // 0.32.0, point 1: a new process knows the words the previous process typed whose turn may still come (the mod's store), so a merged
-  // prompt that holds one is reported for it too.
-  try {
-    turnWords = { ...NO_TURN_WORDS, typed: typedWordsKept(await $.store.get(typedWordsKey(await $.session.id()))) }
-  } catch {
-    turnWords = NO_TURN_WORDS
-  }
+  // 0.38.1: a load inside a running process goes on from the copy before; a new process starts idle, its reports counted from 1.
+  await takeOver($)
   // The Task 2 review (D5): whether its session was on the sequence before this process (a restart keeps the session).
   isOnSequence = await onSequenceKept($)
   // Chat 1's review (7): the tools and the list first (the git scan of every checkout under the root took the deadline's time before, and
@@ -3437,6 +3792,8 @@ async function sessionStarts($: EngineInterface): Promise<void> {
   // hook); until it does, its tick asks again (`whoamiAgain`).
   eagerSince = await $.clock.now()
   await joinBySession($)
+  // 0.38.1: not sure what runs: said as soon as the board knows the chat, before the first ping.
+  if (unsureUntil !== null) void reportToBoard($)
   // B753: the board's hands: this chat sends the start, wake and resume lines the board holds, by code.
   startHands($)
   // Review of B298: a chat started anew learns once which of the person's instructions are still open.
@@ -3526,7 +3883,7 @@ async function ownTurnStarts($: EngineInterface, e: { readonly text: string; rea
     // process typed, not entered and not in this prompt never ran (the app's queue went with the process) and go.
     if (!isRestoredJudged) {
       isRestoredJudged = true
-      turnWords = restoredDropped(turnWords, e.text, PROCESS_RUN)
+      turnWords = restoredDropped(turnWords, e.text, processRun)
     }
     // 0.31.0, Task 6: the words of ours this prompt holds have entered, merged or not: each taken word not yet reported is
     // reported typed now (its own submit may never resolve), once; the turn is named by the first of them.
@@ -3592,6 +3949,7 @@ async function afterOwnTurn($: EngineInterface, e: TurnEndEvent): Promise<void> 
       reportedStep = null
       turnStartedAt = null
       isTurnEndTold = true
+      void keepCopy($)
       // Redesign Part 1: idle the moment the turn ends, before any clear; with background work still running, so; a
       // question still open to the person (Review Focus 4) keeps it asking until the answer.
       // Chat 1's verifier (1): once the next turn has started, its busy and its working stand: this tail's idle and waiting are skipped.
@@ -3768,8 +4126,6 @@ export const register: Register = on => {
       name: 'workers',
       description: "Open the Workers pane: the project's chats, who is working on what, and whose turn it is",
     })
-    // 8c: a new process has typed no word and run no turn yet.
-    turnWords = NO_TURN_WORDS
     // 0.31.1 (F4): the rest under the hook's deadline (chat 1's verifier, 2: the clock read too): what is not done in time finishes detached.
     await withinHook($, sessionStarts($), () => undefined, next)
 
@@ -3781,8 +4137,12 @@ export const register: Register = on => {
     // holds them until then): nothing they say is lost. Beside the prompt, for the model only, its id and the person's
     // instructions still open (review: never in the system prompt, which stays the same words and stays cached).
     const context: string[] = []
+    await begun($, next)
     // 2026-10-28: the app's note that a background task ended takes it off this chat's list of background work.
-    if ((e.origin.kind as string) === 'task-notification') noteTaskEnded(e.text)
+    if ((e.origin.kind as string) === 'task-notification') {
+      noteTaskEnded(e.text)
+      void keepCopy($)
+    }
     if (e.command === undefined) {
       // Clear after each step: a prompt that comes in stops a clear that has not run yet; the first prompt after a clear
       // that no session start announced carries the start's words.
@@ -3801,6 +4161,8 @@ export const register: Register = on => {
       } catch (err) {
         if (late.value) putBackWords(taken)
         throw err
+      } finally {
+        void keepCopy($)
       }
     }
 
@@ -3811,12 +4173,21 @@ export const register: Register = on => {
     // 0.31.1 (F4): a subagent's turn (inside the chat's own, or an async one after it) is none of the list's: it starts nothing here
     // (three judges at once piled their say('working') on the card chain, and set isInTurn after the chat's turn had ended).
     if (e.agentId !== undefined) return next(e)
+    await begun($, next)
+    // 0.38.1: a turn taken over ended unheard (one turn runs at a time): this one is the chat's next, its start like any.
+    if (takenAt !== null) {
+      isInTurn = false
+      for (const id of [...openPopups.keys()]) closePopup($, id, 'its turn ended')
+      if (orphanForms.length > 0) void closeOrphanForms($).catch(() => undefined)
+    }
+    leaveTaken()
     // Clear after each step: should the engine run the mod's /clear or /compact as a turn, it is no turn of the chat's.
     if (!isInTurn && COMMAND_TURN.test(e.text)) {
       isCommandTurn = true
       return next(e)
     }
     await withinHook($, ownTurnStarts($, e), () => undefined, next)
+    void keepCopy($)
 
     return next(e)
   })
@@ -3828,12 +4199,20 @@ export const register: Register = on => {
       void noteAgents($)
       return next(e)
     }
+    await begun($, next)
+    // 0.38.1: the load waits for the turn's end and comes just before this event, so this copy hears the end of a turn it did not
+    // see start: what the copy before kept of it is used as any turn's. Not sure (that copy kept none): told from the event alone.
+    if (isTurnDoubted && !isInTurn && turnStartedAt === null && turnNumber === 0 && e.answer !== '') {
+      turnStartedAt = takenOverAt - e.durationMs
+      isTurnEndTold = false
+    }
+    leaveTaken()
     // A popup ask still standing when the turn ends is withdrawn (popup.ts): no call of the turn waits any more.
     for (const id of [...openPopups.keys()]) closePopup($, id, 'its turn ended')
     const out = await next(e)
     // 0.31.1 (F4): what follows the turn's end (the report, the board's turn-ended, the envelope or the clear, the pane) under the
     // hook's deadline: past it, it finishes detached. The board's calls are free of the budget; this mod's own waits are not.
-    await withinHook($, afterOwnTurn($, e), () => undefined, next)
+    await withinHook($, afterOwnTurn($, e).finally(() => keepCopy($)), () => undefined, next)
     return out
   })
 
@@ -3845,6 +4224,8 @@ export const register: Register = on => {
   // end (idle, with background work or not) reads: a Stop hook's list is no source on a work login.
   on('tool.call', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
+    await begun($, next)
+    if ((takenAt !== null || isTurnDoubted) && next.origin.plugin === 'engine') ownSign($)
     if (e.tool !== TOOL && e.tool !== WORK && isInTurn && myself !== null) {
       // B769: the person's stop or remove for this worker comes first, once per ask.
       if (stopAsked !== null && !stopGiven.has(`batch:${stopAsked.id}`)) {
@@ -3870,11 +4251,13 @@ export const register: Register = on => {
     if (e.tool === 'AskUserQuestion' && e.agentId === undefined && orphanForms.length > 0) closeOrphans($, out)
       // Chat 1's review (3): no clock op after `next` (a main stall counts it on every parallel call's budget); a Monitor's time is read
       // detached, the rest noted without one.
-      if (e.tool === 'Monitor') void $.clock.now().then(now => noteBackground(e as never, out, now), () => noteBackground(e as never, out, null))
+      if (e.tool === 'Monitor') void $.clock.now().then(now => noteBackground(e as never, out, now), () => noteBackground(e as never, out, null)).finally(() => keepCopy($))
       else noteBackground(e as never, out, null)
       return out
     } finally {
       if (popup !== null) void popup.stop().catch(() => undefined)
+      // 0.38.1: what the call changed (the background list, the turn's report of its step) is kept for a load right after it.
+      void keepCopy($)
     }
   })
 
@@ -3884,13 +4267,16 @@ export const register: Register = on => {
   // answered, or closed without an answer, the board is told.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
+    await begun($, next)
     // Redesign Part 1: asking until the person answers (or closes the form); then busy again, or idle when the turn ended.
     openForms += 1
     // 0.31.1 (F4): the filing under the hook's deadline (a board call is free, its own wait is not); past it the form opens while the filing
     // goes on (chat 1's review, 6: into an array the hook owns, so every ask filed, late ones too, is closed after the answer). Chat 1's
     // verifier (2): the asking report and say under the same deadline (their clock op and chain wait counted before it).
     const filed: FiledForm[] = []
+    openFiled.add(filed)
     const filing = fileForm($, e, filed)
+    void filing.then(() => keepCopy($)).catch(() => undefined)
     // Chat 1's check of 0.31.2 (1): only the engine's expiry means the engine ran the form itself; the mod's own 5 s bound and the
     // person's interrupt go through afterForm as before (withdraw when closed, busy).
     let wentLate = false
@@ -3923,6 +4309,7 @@ export const register: Register = on => {
     const sent = await next(e)
     try {
       if (sent.isDelivered && e.origin.kind === 'model' && e.agentId === undefined && !(await isOwnAgent($, e.to))) hasAsked = true
+      void keepCopy($)
     } catch {
       // the message went out
     }
@@ -3931,13 +4318,19 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    await begun($, next)
     isInTurn = false
+    leaveTaken()
     if (e.reason === 'clear') {
       // 8c: the conversation after a /clear runs none of the words still queued, and its first turn is no word's.
       turnWords = wordsCleared(turnWords)
       void keepTypedWords($)
-      // F (0.30.0): the conversation after a /clear has started no background work: the count starts at 0 again.
+      // F (0.30.0): the conversation after a /clear has started no background work: the count starts at 0 again (a shell of the old
+      // one may run on, and its note come into the new one: 2 of 723 notes did; it is no work of this conversation's). 0.38.1: for
+      // the next copy too, so a load after the clear brings nothing of the old conversation back.
       backgroundIds.clear()
+      backgroundEnds.clear()
+      unsureUntil = null
     } else {
       watch?.cancel()
       watch = null
@@ -3945,6 +4338,7 @@ export const register: Register = on => {
       chatWatch = null
     }
     // Chat 1's final check (1): the end's own work (its clock reads, its card write) under the race too.
+    void keepCopy($)
     await withinHook($, sessionEnds($, e.reason === 'clear' ? e.sessionId : null), () => undefined, next)
 
     return next(e)
@@ -3953,6 +4347,7 @@ export const register: Register = on => {
   // Clear after each step: the mod's /clear runs once the chat is idle; a prompt or turn that came in since it was
   // decided stops it, and the chat is left as it is (its new work has started).
   on('command.run', { command: 'clear' }, async ($, e, next) => {
+    await begun($, next)
     // The person's own /clear, or another plugin's, runs as it is.
     if (e.origin.kind !== 'plugin' || e.origin.name !== PLUGIN) return clearThenPrepare($, next(e), next)
     // This mod's: B944, it runs the clear still on its way, whatever the order of its queue (`clearRun`), while that
