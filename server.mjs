@@ -2734,7 +2734,8 @@ async function main(args) {
     failed: error => loops.failed('state-thread', error),
     // B1579: the tests' board with no thread (every build in the loop, its fallback).
     ...(process.env.WORKER_BOARD_STATE_THREAD === 'off' ? { start: () => { throw new Error('the state thread is off (WORKER_BOARD_STATE_THREAD)') } } : {}),
-    sent: SENT_LOG === '' ? null : input => appendFileSync(SENT_LOG, `${JSON.stringify(input)}\n`),
+    // B1605: Maps and Sets written out in full (JSON prints them {}), so a store read handed in shows its items in the log.
+    sent: SENT_LOG === '' ? null : input => appendFileSync(SENT_LOG, `${JSON.stringify(input, (key, value) => value instanceof Map ? { map: [...value] } : value instanceof Set ? { set: [...value] } : value)}\n`),
     recovered: () => loops.succeeded('state-thread'),
     // Chat 1's core review: off for good is said on a line of its own.
     offForGood: error => loops.failed('state-thread-off', error),

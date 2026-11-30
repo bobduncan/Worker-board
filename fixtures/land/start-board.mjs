@@ -1,4 +1,4 @@
-// The made-up start-board.mjs of test/landScript.test.mjs: starts this folder's made-up board in the background (the port is
+// The made-up start-board.mjs of the landing tests (test/landScript*.test.mjs, test/landWorld.mjs): starts this folder's made-up board in the background (the port is
 // in data/port.txt) and ends with 0 once it answers, as the real one does.
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
