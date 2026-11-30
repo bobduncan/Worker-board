@@ -9792,7 +9792,7 @@ each place did so 4 of 4 times on main's own tool. The gate's log does not say w
 - **Fault 1, the move.** `moveTicket` removed the old ticket before it made the new one, so for a moment neither folder had it. Now the new
   one is made first (same name, so the same place). When it is not in its place, the run stays where it is, and the new one stays in
   `oldPlaces` until it is really gone: a forgotten queue ticket brought the deadlock of 2026-11-28 back for up to 5 minutes. Every
-  ticket in `oldPlaces` is tried again at every look, used again on the way back, and removed when the run takes its turn or ends.
+  ticket in `oldPlaces` is tried again at every look while the run's own ticket is in its place (else it is all that others see), used again on the way back, and removed when the run takes its turn or ends.
 - **Making it first is not enough.** A reader can read the queue before the move and the room after it. So every reader reads the
   queue, the room and the queue again (`lineFolders`), and a ticket counts once, by its name: whatever one move does in between, one of
   the three reads finds it (the test tries every combination, both ways). The one reader is `ticketsIn`; it removes nothing. queueOf
@@ -9812,13 +9812,16 @@ each place did so 4 of 4 times on main's own tool. The gate's log does not say w
     ticket; a copy of before may still remove one made that way. The folder is not the queue's own because a reader may take
     every file there for a ticket (the big suite's `waitsInRoom` did; it reads only .json now).
   - **A run may write over its own name.** The name is the moment it came and its live process, so nobody else uses it. A damaged or
-    dropped ticket is whole again at its run's next look, and so is one a failed move left behind.
+    dropped ticket is whole again at its run's next look, and so is one a failed move left behind. The hand-off holder makes a missing
+    ticket again at its next look too (250 ms), but mends a damaged one only at its beat (60 s).
   - **Without its ticket in its place** a run looks again after 50 ms instead of a whole poll. The hand-off holder tries at every look
     (250 ms) and says that it holds its place only once its ticket is there.
 - **A ticket that cannot be read** keeps its run's place (`orderEntry`'s `unknown`). It may be a gate's or not, so `aheadOf` counts the
-  line both ways and takes the larger number. As a gate alone it moved a settling run back behind it, and a run that came after that
+  line both ways (all unknown tickets as gates, then all as ordinary ones) and takes the larger number. A mix is never tried. With one
+  slot that was never too low, with two or more it was in 211 of 127,928 random lines: part 3 needs a right count for every mix. As a gate alone it moved a settling run back behind it, and a run that came after that
   one went first. It stops no yield run and settles nobody (gateWaits, gateInLine), and a run never reads its own ticket for its place.
-  - **How long others wait.** A damaged one: until its run's next look (5 s by default), which writes it again. One that another
+  - **How long others wait.** A damaged one: until its run's next look (5 s by default; the hand-off holder's: its beat at 60 s),
+    which writes it again. One that another
     program holds so that nobody can read or replace it: until it is let go, or until its file was not written for 5 minutes. In that
     time its run and a gate, an older run or a settling run can still wait on each other, because only its run knows what it is;
     the larger count cannot undo that. It never lasts longer than those 5 minutes. A gate's queue limit in land.ps1 is 120 minutes.

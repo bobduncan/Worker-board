@@ -624,7 +624,9 @@ export function queueOrder(tickets) {
 /**
  * How many tickets go before `ticketName` in the queue's order (`first` is kept for the callers of before F39: the ticket says it).
  * Ticket order (chat 1's review): an unknown ticket only ever makes this run wait longer. As a gate it may also move a settling run
- * back, behind it, so the larger count of two orders holds: with every unknown ticket a gate, and with every one ordinary.
+ * back, behind it, so the larger count of two orders holds: with every unknown ticket a gate, and with every one ordinary. It never
+ * tries a mix. With one slot that was never too low, but with two or more it was in 211 of 127,928 random lines (chat 1's
+ * reviewer), so a run could start too early. Before more than one slot (Away, part 3) this must count right for every mix.
  */
 export function aheadOf(order, ticketName, first) {
   const mine = order.find((one) => one.name === ticketName) ?? { name: ticketName, first: first === true, fair: true }
@@ -643,7 +645,6 @@ let newTickets = 0
  * mends a damaged ticket at the next look, and makes one again that was dropped.
  */
 function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay = null, atTicket = () => {} }) {
-  mkdirSync(folder, { recursive: true })
   // Beside the folder, so also a reader that takes every file of it for a ticket never sees one half written.
   const newFolder = newTicketsOf(folder.replace(/\.(?:queue|idle|settle)$/, ''))
   const name = `${String(at).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`
@@ -661,6 +662,7 @@ function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay
     newTickets += 1
     const beside = path.join(newFolder, `${path.basename(folder)}.${name}.${process.pid}-${newTickets}.new`)
     try {
+      mkdirSync(folder, { recursive: true })
       mkdirSync(newFolder, { recursive: true })
       writeFileSync(beside, text)
       atTicket('written', folder)
@@ -742,7 +744,8 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slots = 1, first 
       }
       oldPlaces.set(place, old)
     }
-    for (const [place, old] of oldPlaces) if (performance.now() >= old.until && old.ticket.leave()) oldPlaces.delete(place)
+    // Only while its own ticket is in its place: the old one is then all that others see of it.
+    if (ticket.there()) for (const [place, old] of oldPlaces) if (performance.now() >= old.until && old.ticket.leave()) oldPlaces.delete(place)
     atTicket?.('moved', folder)
   }
   let placed = null

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmdirSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import test, { after } from 'node:test'
@@ -353,18 +353,18 @@ test('a process that ends while it writes a new ticket: what it wrote is no tick
 
 test('a beat of a slot\'s lock that Windows refuses leaves no .beat file beside it', onWindows, async () => {
   const lock = newLock()
-  const run = start(lock, 'check', [...node("const f = process.argv[1]; setInterval(() => { if (require('fs').existsSync(f)) process.exit(0) }, 20)"), join(dirname(lock), 'free')], { HEAVY_RUN_BEAT_MS: '20' })
+  // This copy, which says so when the rename of a beat is refused: a handle that shares no deletes refuses each one while it is open.
+  const helper = copyOf(readFileSync(HELPER, 'utf8'), [['    // A reader may hold the lock: nothing stays beside it', "    if (file === lockPath()) writeFileSync(process.env.TICKET_TEST_DIR + '/refused', '')\n    // A reader may hold the lock: nothing stays beside it"]])
+  const run = start(lock, 'check', [...node("const f = process.argv[1]; setInterval(() => { if (require('fs').existsSync(f)) process.exit(0) }, 20)"), join(dirname(lock), 'free')], { HEAVY_RUN_BEAT_MS: '20' }, helper)
   await until(() => runs(run) && existsSync(lock), 'the run holding its slot')
-  // An open reader refuses the rename over the lock: its text no longer changes.
-  const handle = openSync(lock, 'r')
-  const text = readFileSync(lock, 'utf8')
-  for (let n = 0; n < 10; n += 1) await new Promise(resolve => setTimeout(resolve, 30))
-  const refused = readFileSync(lock, 'utf8') === text
-  const beside = () => readdirSync(dirname(lock)).filter(name => name.endsWith('.beat'))
+  const close = await holdOpen(lock, 'ReadWrite')
+  // A refusal before the handle was open (a reader of the moment) does not count.
+  rmSync(join(dirname(lock), 'refused'), { force: true })
+  await until(() => existsSync(join(dirname(lock), 'refused')), 'a refused beat')
   flag(dirname(lock), 'free')
   assert.equal(await run.done, 0)
-  closeSync(handle)
-  assert.deepEqual(beside(), [], refused ? 'the beats were refused' : 'the beats went through')
+  assert.deepEqual(readdirSync(dirname(lock)).filter(name => name.endsWith('.beat')), [])
+  await close()
 })
 
 test('waitsInRoom takes only a .json file for a ticket', () => {
@@ -406,11 +406,21 @@ test('whatever is refused beside the queue, a run has its ticket at once: the wr
   assert.equal(await run.done, 0)
 })
 
+test('when a run ends it removes its ticket by its name, whatever the ticket holds', { timeout: 30000 }, async () => {
+  const lock = newLock()
+  const run = waiting(lock, { env: { HEAVY_RUN_POLL_MS: '600000' } })
+  await until(() => run.said.some(line => /waiting for holder/.test(line)), 'the run waiting, its next look ten minutes away')
+  const ticket = join(`${lock}.queue`, jsonIn(`${lock}.queue`)[0])
+  writeFileSync(ticket, '{damaged')
+  await run.stop()
+  assert.equal(existsSync(ticket), false)
+})
+
 /** Holds `file` open as another program does, sharing only `share` (.NET's FileShare), until `close`. */
 async function holdOpen(file, share) {
   const stop = join(scratch, `close-${++counter}`)
   const quoted = text => `'${text.replaceAll("'", "''")}'`
-  const child = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', `$f = [System.IO.File]::Open(${quoted(file)}, 'Open', 'Read', '${share}'); [Console]::Out.WriteLine('open'); while (-not (Test-Path ${quoted(stop)})) { Start-Sleep -Milliseconds 50 }; $f.Close()`], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+  const child = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', `$f = $null; while ($null -eq $f) { try { $f = [System.IO.File]::Open(${quoted(file)}, 'Open', 'Read', '${share}') } catch { Start-Sleep -Milliseconds 10 } }; [Console]::Out.WriteLine('open'); while (-not (Test-Path ${quoted(stop)})) { Start-Sleep -Milliseconds 50 }; $f.Close()`], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
   running.add(child)
   const closed = new Promise(resolve => child.on('close', () => { running.delete(child); resolve() }))
   await new Promise(resolve => child.stdout.once('data', resolve))
@@ -431,7 +441,11 @@ test('another program holds the new file open, sharing reads only or reads and w
     flag(dirname(lock), 'go-0')
     await until(() => waitLines(gate) > 0, `${share}: the gate waiting`)
     assert.equal(jsonIn(`${lock}.queue`).length, 1, `${share}: its ticket is in the queue`)
-    await staysWaiting(gate, 'the slot is held')
+    // The held file is still there under its name: each beat goes through under a name of its own.
+    const beatOf = () => { try { return JSON.parse(readFileSync(join(`${lock}.queue`, jsonIn(`${lock}.queue`)[0]), 'utf8')).beat } catch { return null } }
+    let seen = null
+    await until(() => (seen = beatOf()) !== null, 'its ticket read')
+    await until(() => ![null, seen].includes(beatOf()), `${share}: a later beat while the first file is still held`)
     rmSync(lock)
     assert.equal(await gate.done, 0, `${share}: ${gate.err}`)
     await close()
@@ -494,12 +508,13 @@ test('a move whose new ticket seems not there and cannot be removed: the run kee
   assert.equal(await world.ends(), 'SGS')
 })
 
-/** S in the queue with a held slot after its give-way (`env`: its linger); `both` gives its tickets as '<queue>,<room>'. */
-async function backInQueue(env) {
+/** S in the queue with a held slot after its give-way (`env`: its linger; `stops`: where it stands still); `both` gives its tickets as '<queue>,<room>'. */
+async function backInQueue(env, stops = []) {
   const lock = newLock()
   const order = join(dirname(lock), 'order.txt')
   const left = join(dirname(lock), 'left.txt')
-  const run = start(lock, 'yield:s', node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(order)}, 'S'); const again = fs.readFileSync(${JSON.stringify(order)}, 'utf8') !== 'S'; if (again) fs.writeFileSync(${JSON.stringify(left)}, String(fs.readdirSync(${JSON.stringify(settleRoomOf(lock))}).filter(name => name.endsWith('.json')).length)); setTimeout(() => process.exit(0), again ? 50 : 60000)`), { HEAVY_RUN_SETTLE_MS: '300', ...env })
+  const launch = stops.length === 0 ? start : (at, ...more) => stands(at, stops, ...more)
+  const run = launch(lock, 'yield:s', node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(order)}, 'S'); const again = fs.readFileSync(${JSON.stringify(order)}, 'utf8') !== 'S'; if (again) fs.writeFileSync(${JSON.stringify(left)}, String(fs.readdirSync(${JSON.stringify(settleRoomOf(lock))}).filter(name => name.endsWith('.json')).length)); setTimeout(() => process.exit(0), again ? 50 : 60000)`), { HEAVY_RUN_SETTLE_MS: '300', ...env })
   await until(() => existsSync(order), 'S at work')
   const mine = folder => jsonIn(folder).filter(name => name.endsWith(`-${String(run.child.pid).padStart(8, '0')}.json`))
   const both = () => `${mine(`${lock}.queue`).length},${mine(settleRoomOf(lock)).length}`
@@ -535,6 +550,43 @@ test('after its move to the queue a run keeps its room ticket for the linger (1 
 test('when the linger is over the room ticket goes', { timeout: 60000 }, async () => {
   const s = await backInQueue({ HEAVY_RUN_LINGER_MS: '1' })
   await until(() => s.both() === '1,0', 'the room ticket gone')
+  rmSync(s.lock)
+  assert.equal(await s.run.done, 0, s.run.err)
+})
+
+test('a run whose queue ticket cannot be put back keeps its room ticket, also after the linger: others always see one of the two', { timeout: 60000 }, async () => {
+  const s = await backInQueue({ HEAVY_RUN_LINGER_MS: '1' }, ['moved queue'])
+  await until(() => existsSync(join(dirname(s.lock), 'still-0')), 'S at the end of the look that moved it')
+  assert.equal(s.both(), '1,1')
+  // Its queue ticket is gone, and a folder under its name keeps every new one out.
+  const name = s.mine(`${s.lock}.queue`)[0]
+  const inQueue = join(`${s.lock}.queue`, name)
+  const inRoom = join(settleRoomOf(s.lock), name)
+  rmSync(inQueue)
+  mkdirSync(inQueue)
+  flag(dirname(s.lock), 'go-0')
+  await staysWaiting(s.run, 'the slot is held', 1)
+  assert.equal(JSON.parse(readFileSync(inRoom, 'utf8')).label, 'yield:s', 'its room ticket is still there')
+  rmdirSync(inQueue)
+  await until(() => s.both() === '1,0', 'its queue ticket back, and then the room ticket gone')
+  rmSync(s.lock)
+  assert.equal(await s.run.done, 0, s.run.err)
+})
+
+test('a failed move from the queue to the room: the run keeps its queue ticket, and moves once it can', { timeout: 60000 }, async () => {
+  const s = await backInQueue({ HEAVY_RUN_LINGER_MS: '1' })
+  await until(() => s.both() === '1,0', 'S in the queue alone')
+  const name = s.mine(`${s.lock}.queue`)[0]
+  const inRoom = join(settleRoomOf(s.lock), name)
+  mkdirSync(inRoom)
+  const gate = s.newGate()
+  await staysWaiting(s.run, 'the slot is held, and a gate waits', 1)
+  assert.equal(JSON.parse(readFileSync(join(`${s.lock}.queue`, name), 'utf8')).label, 'yield:s', 'its queue ticket is still there')
+  rmdirSync(inRoom)
+  await until(() => s.both() === '0,1', 'S in the room alone')
+  assert.equal(JSON.parse(readFileSync(inRoom, 'utf8')).label, 'yield:s')
+  rmSync(gate)
+  await until(() => s.both() === '1,0', 'back in the queue')
   rmSync(s.lock)
   assert.equal(await s.run.done, 0, s.run.err)
 })
