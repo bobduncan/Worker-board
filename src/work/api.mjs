@@ -3158,7 +3158,7 @@ async function lineUp(body, w) {
   const done = await save(item, found.text, w)
   if (!done.ok) return done
   try {
-    await updateLine(w.lineFile, kept => withItem(kept, { step: id, branch, head: remote, given: head, by: w.who, at: w.now, go, result, whole, merged: pre.merged, held: !covered, ...(covered ? { goHead: recorded.head } : { waitsGo: true }) }))
+    await updateLine(w.lineFile, kept => withItem(kept, { step: id, branch, head: remote, given: head, by: w.who, at: w.now, go, result, whole, merged: pre.merged, held: !covered, ...(covered ? { goHead: recorded.head } : { waitsGo: true, waitsGoSince: w.now }) }))
   } catch (error) {
     // The line could not be written: the step goes back as it was, so nothing waits in a line that does not hold it.
     await save(found.item, serializeItem(item), w)

@@ -823,10 +823,24 @@ function focusWordsHold(view, fixId, held) {
 
 /**
  * B1021: the states in which a step is with a worker that was given it or took it. P3 (chat 1's core review of the combo, 2026-11-30):
- * a step in the go-live line moves too: the line lands it, one at a time, hours apart at times (Low, a long gate); a line that really
- * stands still is line-stopped's or line-lost's case, never review-held's.
+ * a step in the go-live line moves too while the line can land it (`inLineMoves` below: the line lands one at a time, hours apart at
+ * times); a line that really stands still is line-stopped's or line-lost's case, never review-held's.
  */
-const MOVING = ['queued', 'taken', 'in progress', 'in line']
+const MOVING = ['queued', 'taken', 'in progress']
+/**
+ * Chat 1 (part B, 2026-11-30): a step in the go-live line moves while the line can land it; its item HELD stands still, so review-held
+ * applies as for any hold in words: Main's line-hold, or the hold after a second could-not-check. An item held for chat 1's go moves
+ * for the first GO_WAIT_MOVES_MS (two awake hours: the review takes that long), then stands still; the status shows how long it waits.
+ * A step in line whose item the line does not hold (the file lost it: line-lost's case) moves as before.
+ */
+export const GO_WAIT_MOVES_MS = 2 * 60 * 60_000
+function inLineMoves(view, id) {
+  const item = (view.goliveLine?.items ?? []).find(one => one.step === id) ?? null
+  if (item === null || item.held !== true) return true
+  if (item.waitsGo !== true) return false
+  const since = Number.isFinite(item.waitsGoSince) ? item.waitsGoSince : Number.isFinite(item.at) ? item.at : view.now
+  return view.now - since < GO_WAIT_MOVES_MS
+}
 /** F5 verifier 3, 6: the states of the step a Touches overlap hold waits for in which the hold is a wait. */
 const OVERLAP_WAITS = [...MOVING, 'waiting on you']
 
@@ -843,6 +857,7 @@ function stepMoves(view, id, visited) {
   visited.add(id)
   const state = stateOf(step)
   if (MOVING.includes(state)) return true
+  if (state === 'in line') return inLineMoves(view, id)
   if (state === 'refined') return refinedMoves(view, id, visited)
   if (state !== 'review') return false
   const chain = chainWaitOf(id, view.items, view.held, view.now, view.recaps)
@@ -1971,7 +1986,7 @@ export const WATCH_RULES = [
   { id: 'odd-effort', kind: 'watch', says: 'a chat whose effort is not a level', check: oddEffort },
   { id: 'review-stuck', kind: 'watch', says: 'a step in review with no result check for too long', check: reviewStuck, skips: SKIPS_ON_PAUSE },
   { id: 'dropped-fix', kind: 'watch', says: 'a step in review whose fix was dropped, with no new fix, no new check and no block for over 30 min', check: fixDropped, skips: SKIPS_ON_PAUSE },
-  { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move or are ready for a worker)', check: reviewHeld, skips: SKIPS_HELD },
+  { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move or are ready, waiting only for a free worker)', check: reviewHeld, skips: SKIPS_HELD },
   { id: 'chain-long', kind: 'watch', says: 'a chain of three tries or more whose newest fix names no "Tried before:" (a patch of the same way again)', check: chainLong },
   { id: 'open-fix', kind: 'watch', says: 'a step in review behind a fix the partner has not refined for over 60 min, its last refine word unanswered for 30 (not while the person\'s pick on a rebuild of its goal is open; then 60 min from the pick)', check: openFix, skips: SKIPS_ON_PAUSE },
   { id: 'stale-checkpoint', kind: 'watch', says: 'a step in progress whose worker works on it for hours with no checkpoint', check: staleCheckpoint, skips: SKIPS_ON_PAUSE_OR_LIMIT },

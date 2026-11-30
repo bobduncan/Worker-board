@@ -383,7 +383,7 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
         if (one.state === 'waiting' && !one.held) {
           const done = await apply({ action: 'line-hold', id: one.step, on: true, why: `${goBackWords(go)}: ${waitsGoWords(one.pushing ?? one.head)}` })
           if (done?.ok !== true) continue
-          await updateLine(file, kept => withChange(kept, one.step, { held: true, waitsGo: true, goHead: undefined }))
+          await updateLine(file, kept => withChange(kept, one.step, { held: true, waitsGo: true, waitsGoSince: now(), goHead: undefined }))
         } else if (one.state === 'landing' && one.goBackTold !== true) {
           const done = await apply({ action: 'line-hold', id: one.step, on: true, why: `${goBackWords(go)} while it lands: the landing goes on; Main, tell chat 1` })
           if (done?.ok === true) await updateLine(file, kept => withChange(kept, one.step, { goBackTold: true }))
@@ -427,7 +427,7 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
       const cover = go === null || go.withdrawn !== null ? { covered: false, why: go === null ? waitsGoWords(merged.head) : goBackWords(go) } : await goCoverage({ branch: next.branch, head: merged.head }, go, { git, boardDir })
       if (!cover.covered) {
         await apply({ action: 'line-hold', id: next.step, on: true, why: cover.why })
-        await updateLine(file, kept => withChange(kept, next.step, { held: true, waitsGo: true, goHead: undefined, goWhy: cover.why }))
+        await updateLine(file, kept => withChange(kept, next.step, { held: true, waitsGo: true, waitsGoSince: now(), goHead: undefined, goWhy: cover.why }))
         return { did: 'none', step: next.step, why: `${next.step} is held: ${cover.why}` }
       }
     }

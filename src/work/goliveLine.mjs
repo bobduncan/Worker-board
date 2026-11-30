@@ -56,6 +56,7 @@ function itemOf(raw) {
   const one = { step: text(raw.step), branch: text(raw.branch), head: text(raw.head).toLowerCase(), by: text(raw.by), at: Number.isFinite(raw.at) ? raw.at : null, go: text(raw.go), result: text(raw.result), held: raw.held === true, state: STATES.includes(raw.state) ? raw.state : 'waiting' }
   // Chat 1's go kept on the board (goliveGo.mjs): `waitsGo` while the item is held for a go; `goHead` the head of the go that covers it.
   if (raw.waitsGo === true) one.waitsGo = true
+  if (Number.isFinite(raw.waitsGoSince)) one.waitsGoSince = raw.waitsGoSince
   if (/^[0-9a-f]{7,40}$/i.test(text(raw.goHead))) one.goHead = text(raw.goHead).toLowerCase()
   if (raw.goBackTold === true) one.goBackTold = true
   if (typeof raw.goWhy === 'string' && raw.goWhy !== '') one.goWhy = raw.goWhy.slice(0, 300)

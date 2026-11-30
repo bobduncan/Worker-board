@@ -1144,7 +1144,8 @@ test('go: an item put in the line without a go is held and says so; the go recor
     assert.deepEqual([line.items[0].held, line.items[0].waitsGo, line.items[0].goHead], [true, true, undefined])
     const step = await item(store.dir, id)
     assert.ok(history(step).some(one => one.endsWith(`waits for chat 1's go on ${hex('a').slice(0, 8)}`)), history(step).join('\n'))
-    assert.equal(stepStatusOf(step, { items: await items(store.dir), now: NOW, golive: line }).words, `in the go-live line, place 1 (waits for chat 1's go on ${hex('a').slice(0, 8)})`)
+    assert.match(stepStatusOf(step, { items: await items(store.dir), now: NOW + 35 * 60_000, golive: line }).words, /^in the go-live line, place 1 \(waits for chat 1's go on aaaaaaaa, 3[45] min\)$/)
+    assert.ok(Number.isFinite(line.items[0].waitsGoSince), 'the wait for the go is timed from the entry')
     const heads = new Map([['b-lamps', hex('a')]])
     const clock = { now: NOW + 10 * 60_000 }
     const started = []

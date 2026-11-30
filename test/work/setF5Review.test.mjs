@@ -24,7 +24,7 @@ const REFUSAL = 'PreToolUse:mcp__ccd_session_mgmt__set_session_model hook error:
 const item = (head, sections = {}) => ({ head: new Map(Object.entries(head)), sections: new Map(Object.entries(sections)), problem: null })
 const step = (id, state, more = {}, sections = {}) => item({ Id: id, Kind: 'step', Title: `Task ${id}`, State: state, Activity: 'Garden', Since: stamp(NOW - 60 * MIN), ...more }, { History: [`- ${stamp(NOW - 60 * MIN)} Partner: made`], ...sections })
 const LEAD = { name: 'Lead', isMain: true, isLeftover: false, state: 'working', isRunning: true }
-const viewOf = ({ chats = [LEAD], outbox = [], items = new Map(), now = NOW, held = [], ready = [] }) => buildView({ state: { chats, today: [], limits: {}, pause: null, chatPrefix: '', restart: { main: 'Lead' }, readyList: { ready, held } }, items, outbox, settings: {}, now })
+const viewOf = ({ chats = [LEAD], outbox = [], items = new Map(), now = NOW, held = [], ready = [], goliveLine = null }) => buildView({ state: { chats, today: [], limits: {}, pause: null, chatPrefix: '', restart: { main: 'Lead' }, readyList: { ready, held }, goliveLine }, items, outbox, settings: {}, now })
 
 test('review 1, 2: a partner switch Main carried out is never "not delivered", at 11 min nor hours later', () => {
   const word = { id: 'p1', to: 'Lead', command: 'partner-effort', about: 'Partner', mode: 'high', forModel: true, state: 'delivered', at: NOW, takenAt: NOW + 5000, deliveredAt: NOW + 6000, text: 'partner effort' }
@@ -76,6 +76,20 @@ test('P3 × F74, B1615 (chat 1\'s re-check): one rule for a refined blocker or p
   const inLine = new Map([['B7', step('B7', 'in line')]])
   assert.equal(holdMoves(viewOf({ items: inLine }), 'waits: same files as B7, in the go-live line'), true, 'line 3')
   assert.equal(holdMoves(viewOf({ items: inLine }), 'blocked by B7 (in line)'), true, 'line 4')
+  // Chat 1 (part B): its item held by Main's line-hold, or after a second could-not-check: it stands still (review-held applies).
+  const lineOf = item => ({ items: [{ step: 'B7', branch: 'b7', head: 'a'.repeat(40), state: 'waiting', ...item }], stopped: null })
+  for (const [name, item] of [['line-hold', { held: true }], ['second could-not-check', { held: true, unchecked: 2, uncheckedTold: true }]]) {
+    assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf(item) }), 'blocked by B7 (in line)'), false, name)
+    assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf(item) }), 'waits: same files as B7, in the go-live line'), false, name)
+  }
+  // Waiting for chat 1's go: moving for the first two hours, then standing still.
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 90 * MIN }) }), 'blocked by B7 (in line)'), true)
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 121 * MIN }) }), 'blocked by B7 (in line)'), false)
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, at: NOW - 121 * MIN }) }), 'blocked by B7 (in line)'), false, 'the entry time when no wait time is kept')
+  // Everything else in line moves: waiting free, landing, or an item the line lost (line-lost's case).
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: false }) }), 'blocked by B7 (in line)'), true)
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ state: 'landing', pid: 9, startedAt: NOW }) }), 'blocked by B7 (in line)'), true)
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: { items: [], stopped: null } }), 'blocked by B7 (in line)'), true)
   // Put down while it waited for B9 (F74), B9 done, and on the ready list: it waits only for a free worker, so a fix behind its files or
   // blocked by it waits as for a step in progress.
   const putDown = (more = {}) => step('B11', 'refined', { 'Put down': `Worker 2 · ${stamp(NOW - 30 * MIN)}`, Branch: 'b11-lamps', ...more })
