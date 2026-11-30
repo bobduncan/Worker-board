@@ -262,5 +262,5 @@ test('the server: running once resumeEnds says so (every holder back, or 20 minu
   assert.match(server, /if \(resumeEnds\(state\.pause, clock\(\), \{ wakeLooked: wakeLooked \|\| !wakesChats \}\)\) \{/)
   // B1611: the mark is set by the first wake pass that ran to its end while nothing was paused, and by nothing else.
   assert.deepEqual(server.match(/wakeLooked = .*/g), ['wakeLooked = false', 'wakeLooked = true'])
-  assert.match(server, /const looked = await wakeLook\(given\)\r?\n\s*if \(!isHolding\(looked\.pause\)\) wakeLooked = true\r?\n/)
+  assert.match(server, /const looked = await wakeLook\(given\)\r?\n\s*if \(isWakeLook\(looked, \{ startedAt, unknownAfterMs: unknownAfterMs\(\) \}\)\) wakeLooked = true\r?\n/)
 })

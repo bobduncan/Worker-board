@@ -1470,20 +1470,27 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   Resume all (a go-live restarts it) ended the resume in its first seconds, so nobody was woken. Pause all and Resume all
   asked one question of a lane, and in doubt they need opposite answers. *Pause all* (`runsTurn` in `work/pause.mjs`,
   unchanged): a chat the board cannot read (unknown, no report) may run a turn, so it is not safe to restart. *Resume all*
-  (`hasStarted`): only a real sign counts, that is a turn begun since the resume (`turnAt`), or, by the chat's own word
-  to this board process (`isHeardNow`), a turn or background work that runs now. So none of these has started: an unknown
-  lane (unless its transcript shows a turn open); a lane whose report is one kept from before the board's start
+  (`hasStarted`): only a real sign counts, that is a turn begun since the resume, whoever began it (chatReport.mjs
+  `latestTurnStart`: the newest of the transcript's typed turn and the report's `turn` and `busyAt`, so a turn opened by a
+  background task's notice counts after it ended too), or, by the chat's own word to this board process (`isHeardNow`), a
+  turn or background work that runs now. So none of these has started: an unknown lane (but for a chat whose link is gone,
+  whose transcript can show a turn open); a lane whose report is one kept from before the board's start
   (`heardAt`: T13 reads it as heard at the start, so a chat cut in a turn before the pause reads Working for 30 seconds;
-  one that still runs reports again within seconds); an asleep lane, whatever its last report said of background work.
+  one that still runs reports again within seconds); an asleep lane, whatever its last report said of background work
+  (2026-11-30 14:19, after a PC restart: Workers 4 and 7, parked and asleep, counted as started by it and were not woken).
   Loading the kept reports first is no fix: they are on the lanes in the first state already, and a kept busy one counted as
   started itself (B1568's "kept, not on the lanes yet" was its seed's `mod: null`, a mod that reports nothing). The
   main chat's `hasActed` is the same rule (`hasTurnSince`; background work has not acted on the resume). And a board that
-  wakes chats takes "every chat has started" only once its own first wake pass ran to its end, not while paused
-  (`wakeLooked` in server.mjs, `resumeEnds`), so nothing its first seconds read wrong, such as a chat not on the board
-  yet, ends the resume; the 20 minutes end it all the same. The other readers of a resume keep no "started" of their own:
+  wakes chats takes "every chat has started" only once a first wake pass that counts ran to its end (`wakeLooked` in
+  server.mjs, `resumeEnds`): with nothing paused, on a state read once the board ran for `unknownAfterSeconds` (`isWakeLook`;
+  in practice the pass of its first minute). Until then a chat with no report of its session is read from its transcript,
+  where work it left before the pause reads as running, and the start-up check makes a pass within seconds (chat 1's
+  review); B736's keep, while the board hears no chat, can stretch that reading past it. The 20 minutes end the resume all
+  the same. The other readers of a resume keep no "started" of their own:
   the holder timers, the wait line, the statuses and the watch rules only ask whether it runs, and the wakes' grace
-  (`mainCoversResume`) counts from its start; `ranSince` (wake.mjs) and the timers' own turn start are about another
-  moment (a failed wake, the last progress).
+  (`mainCoversResume`) counts from its start; `ranSince` (wake.mjs) is about another moment (a failed wake), and the
+  holder timers read the same turn start (`latestTurnStart`) against theirs (the last progress). Not changed: a step whose
+  holder waits on a chat is not resumed (P1, *Waits on*).
 
 **The Design tab** (the person, 2026-10-12: "i want to be able to prompt an initial idea. let it build a visual in
 codex about what i want, present it to me, if i agree can add information to it what i want and put it either on

@@ -14,7 +14,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
-import { answer, step, typed } from '../fixtures/lines.mjs'
+import { answer, step, typed, user } from '../fixtures/lines.mjs'
 import { shownChats } from '../src/bridge.mjs'
 import { laneFromReport } from '../src/chatReport.mjs'
 import { parseConfig } from '../src/config.mjs'
@@ -31,7 +31,7 @@ import { stamp } from '../src/work/migrate.mjs'
 import { storeFromText } from '../src/work/read.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
 import { claim, emptyWakes, nextPath, wakeJobId, wakeNeeds } from '../src/wake.mjs'
-import { pauseAnswer, resumeEnds } from '../src/work/pause.mjs'
+import { isWakeLook, pauseAnswer, pauseFacts, resumeEnds } from '../src/work/pause.mjs'
 import { buildState } from './withStore.mjs'
 
 const MIN = 60_000
@@ -97,12 +97,12 @@ const wakesOf = sent => (sent === null ? null : {
   record: { wakes: new Map([...sent].map(([chat, one]) => [chat, [{ spell: one.since, attempts: [{ path: 'message', at: one.at, by: 'Lead', jobId: `wake:${one.since}:${chat}`, sentAt: one.at, runBefore: null, verdict: null, verdictAt: null, why: null }], turnEndedAt: null, told: { failed: false, nobody: false } }]])) },
   senderClaims: true, canLaunch: false,
 })
-function build({ reports = REPORTS, work = storeWith(), appStartedAt = APP, now = NOW, startedAt = STARTED, outbox = [], asleepWakes = null } = {}) {
+function build({ reports = REPORTS, work = storeWith(), appStartedAt = APP, now = NOW, startedAt = STARTED, outbox = [], asleepWakes = null, tails = {}, cards = {} } = {}) {
   const raw = {
     listText: '{"prefix":"Garden · ","main":"Lead","supervisor":"Watcher"}',
     appChatTexts: NAMES.map(app),
-    tails: Object.fromEntries(NAMES.map(name => [`cli-${name}`, tail])),
-    planLineTexts: { 'cli-Quiet': JSON.stringify({ name: 'Quiet', role: 'worker', state: 'free', mod: '0.19.0' }) },
+    tails: Object.fromEntries(NAMES.map(name => [`cli-${name}`, tails[name] ?? tail])),
+    planLineTexts: { 'cli-Quiet': JSON.stringify({ name: 'Quiet', role: 'worker', state: 'free', mod: '0.19.0' }), ...cards },
     work, adviceText: null, folders: null, askTexts: [], pictureLists: {}, appStartedAt,
   }
   return buildState(raw, {
@@ -272,6 +272,86 @@ test('B1611: a board restarted during Resume all wakes every asleep holder once,
   // Once each reports a turn to this board, nobody is waited for.
   const back = build({ reports: ['Lead', 'Digger', 'Weeder', 'Quiet'].map(name => report(name, 'busy', at(18, 30) - 3_000)), work, appStartedAt: at(17, 0), startedAt: START, now: at(18, 30) })
   assert.deepEqual([back.pause.waiting, back.pause.isResumed], [[], true])
+})
+
+// Chat 1's review of B1611: in a board's first 30 seconds a chat with no report of its session is read from its transcript, so one
+// that ended in the pause can read as at work; the start-up check makes a wake pass within seconds, long before that reading is over.
+for (const [what, text] of [
+  ['background work its ended turn left', [typed(at(17, 50), 'Go on.'), step(at(17, 55), 'Build'),
+    user(at(17, 56), [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'Command running in background with ID: b1.' }]), answer(at(17, 59), 'On it.')]],
+  ['a turn left open', [typed(at(17, 50), 'Go on.'), step(at(17, 55), 'Build')]],
+]) {
+  test(`B1611: a holder with no report, whose transcript shows ${what}, ends no resume in a restarted board's first 30 seconds`, () => {
+    const [RESUME, START] = [at(18, 20), at(18, 22)]
+    const work = storeWith({ items: [held('B14', 'Quiet')], pause: { state: 'resuming', since: RESUME, pausedSince: at(18, 5), by: 'person' } })
+    const stateAt = now => build({ reports: [report('Lead', 'idle', now - 2_000)], work, appStartedAt: at(17, 0), startedAt: START, now, tails: { Quiet: { text: text.join('\n'), isCut: false, modifiedAt: at(17, 59) } } })
+    // As the server does it: a wake pass (the start-up check's, then the timers'), then the delivery pass's look at the resume's end.
+    let wakeLooked = false
+    const seen = []
+    for (const after of [1, 5, 10, 25, 31, 60, 120]) {
+      const now = START + after * 1000
+      const state = stateAt(now)
+      if (isWakeLook(state, { startedAt: START, unknownAfterMs: 30_000 })) wakeLooked = true
+      seen.push([after, state.pause.isResumed, wakeLooked])
+      assert.equal(resumeEnds(state.pause, now, { wakeLooked }), false, `${after} s after the start`)
+    }
+    // The case is real: its transcript reads as at work for those 30 seconds, and no pass before they are over counts.
+    assert.deepEqual(seen, [[1, true, false], [5, true, false], [10, true, false], [25, true, false], [31, false, true], [60, false, true], [120, false, true]])
+  })
+}
+
+test('B1611: a wake pass on a paused state is no look at whom to wake, however long the board runs', () => {
+  const facts = { startedAt: STARTED, unknownAfterMs: 30_000 }
+  assert.equal(isWakeLook({ readAt: STARTED + MIN, pause: { state: 'pausing' } }, facts), false)
+  assert.equal(isWakeLook({ readAt: STARTED + MIN, pause: { state: 'away' } }, facts), false)
+  assert.equal(isWakeLook({ readAt: STARTED + MIN, pause: null }, facts), true)
+  assert.equal(isWakeLook({ readAt: STARTED + 29_999, pause: null }, facts), false)
+})
+
+test('B1611: the main chat has not acted on the resume by a busy report kept from before the board started', () => {
+  const [RESUME, START] = [at(18, 20), at(18, 22)]
+  const work = storeWith({ items: [held('B12', 'Digger')], pause: { state: 'resuming', since: RESUME, pausedSince: at(18, 5), by: 'person' } })
+  const main = lead => build({ reports: [lead, report('Digger', 'busy', at(18, 1))], work, appStartedAt: at(17, 0), startedAt: START, now: START + 1_000 }).pause.main
+  // It reads as running (T13), yet that says only how it was: the board types "resume" into it (pause.mjs resumeRetypeTo).
+  const kept = main(report('Lead', 'busy', at(18, 1)))
+  assert.deepEqual([kept.isRunning, kept.hasActed], [true, false])
+  // Heard by this board, or a turn that began since the resume (kept or not): it acted.
+  assert.equal(main(report('Lead', 'busy', START + 500)).hasActed, true)
+  assert.equal(main(report('Lead', 'idle', at(18, 21, 30), { turn: at(18, 21) })).hasActed, true)
+})
+
+// The second real case (2026-11-30 14:19, after a PC restart): Workers 4 and 7, parked on a step that had to land first, slept; their
+// last reports still said background work, so the resume counted them as started and nobody woke them.
+test('B1611: after a PC restart, parked asleep holders whose old reports say background work are waited for and woken once each', () => {
+  const RESUME = at(18, 20)
+  const blocked = (id, owner) => stepItem(`Id: ${id}\nKind: step\nTitle: Step ${id}\nState: in progress\nOwner: ${owner}\nSince: ${stamp(at(17, 30))}\nBlocked by: B20\n`)
+  const pause = { state: 'resuming', since: RESUME, pausedSince: at(18, 5), by: 'person' }
+  const work = storeWith({ items: [blocked('B12', 'Digger'), blocked('B13', 'Weeder'), ready('B20')], pause })
+  // The app (18:07) and the board (18:08) started after the reports of 18:01 and 18:02.
+  const kept = [report('Digger', 'idle', at(18, 1), { background: true }), report('Weeder', 'idle', at(18, 2), { background: true })]
+  const record = emptyWakes()
+  const woken = []
+  for (let now = RESUME + 5_000; now < RESUME + 10 * MIN; now += 30_000) {
+    const state = build({ reports: [report('Lead', 'idle', now - 2_000), ...kept], work, appStartedAt: APP, startedAt: at(18, 8), now })
+    assert.deepEqual(['Digger', 'Weeder'].map(name => [lane(state, name).state, lane(state, name).asleep]), [['suspended', true], ['suspended', true]])
+    assert.deepEqual([state.pause.waiting, state.pause.isResumed], [[{ chat: 'Digger', ids: ['B12'] }, { chat: 'Weeder', ids: ['B13'] }], false])
+    const { resumeList } = pauseAnswer({ pause, items: work.items, lanes: shownChats(state), prefix: 'Garden · ', chat: 'Lead', role: 'main' })
+    woken.push(...wakeJobs(record, state, 'Lead', now, resumeList).map(job => [job.chat, job.text]))
+  }
+  assert.deepEqual(woken.sort(), [['Digger', 'resume your step B12 from your checkpoint'], ['Weeder', 'resume your step B13 from your checkpoint']])
+})
+
+// Chat 1's review: a turn that the chat's own work opened (a task's notice) moves no typed turn's start (`turnAt`), only the report's.
+test('B1611: a turn since the resume counts also when nobody typed it, after it ended and after a board start', () => {
+  const RESUME = at(18, 20)
+  const items = storeWith({ items: [held('B12', 'Digger')] }).items
+  const waits = more => pauseFacts({ pause: { state: 'resuming', since: RESUME, by: 'person' }, items, lanes: [{ name: 'Digger', state: 'interrupted', between: null, turnAt: at(17, 50), ...more }] }).waiting.length === 1
+  const idle = { state: 'idle', background: false, at: at(18, 25) }
+  assert.equal(waits({ report: idle }), true)
+  assert.equal(waits({ report: { ...idle, turn: at(18, 23) } }), false)
+  assert.equal(waits({ report: { ...idle, busyAt: at(18, 23) } }), false)
+  assert.equal(waits({ asleep: true, report: { ...idle, heardAt: at(18, 24), turn: at(18, 23) } }), false)
+  assert.equal(waits({ report: { ...idle, turn: at(18, 19), busyAt: at(18, 19) } }), true)
 })
 
 test('while the person pauses no resume word goes, and the page shows the asleep chat Suspended as any paused one', async () => {

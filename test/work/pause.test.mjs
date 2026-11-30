@@ -246,7 +246,8 @@ test('B1611: a lane the board cannot read has not started: the resume waits for 
   // After the resume ended by the time, a restarted board goes on naming who did not start.
   const ended = { state: 'running', since: NOW + 20 * MIN, resumedSince: NOW, notStarted: [{ chat: 'Board', ids: ['B1'] }] }
   assert.deepEqual(pauseFacts({ pause: ended, items, lanes: unknown, now: NOW + 25 * MIN }).notStarted, [{ chat: 'Board', ids: ['B1'] }])
-  // A real sign counts, whatever the lane's state: a turn since the resume, or one its transcript shows open now.
+  // A real sign counts, whatever the lane's state: a turn since the resume, or one its transcript shows open now (unknown so: only a
+  // chat whose link is gone, read from its transcript).
   const sign = more => facts(unknown.map(lane => (lane.name === 'Board' ? { ...lane, ...more } : lane))).waiting.map(one => one.chat)
   assert.deepEqual(sign({ turnAt: NOW + MIN }), ['Support'])
   assert.deepEqual(sign({ isTurnOpen: true }), ['Support'])

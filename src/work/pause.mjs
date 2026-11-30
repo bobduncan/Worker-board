@@ -6,6 +6,7 @@
 // holding a step (HELD, review left out). (B764's task given and not taken is gone with T8.5 step 6: a pause takes the one
 // task in flight back, and the resume decides each worker's hand-over anew.) Nothing here reads a chat's words.
 
+import { latestTurnStart } from '../chatReport.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { keptRecapWaitOf, waitsOnOf } from './waitsOn.mjs'
 import { assetWaitOf } from './assetWait.mjs'
@@ -182,8 +183,11 @@ const runsTurn = lane => {
  */
 const isHeardNow = lane => lane.asleep !== true && !Number.isFinite(lane.report?.heardAt)
 
-/** The lane's last turn began since `since`. */
-const beganSince = (lane, since) => Number.isFinite(lane.turnAt) && Number.isFinite(since) && lane.turnAt >= since
+/** The lane's last turn, whoever began it, began since `since` (chatReport.mjs `latestTurnStart`). */
+const beganSince = (lane, since) => {
+  const began = latestTurnStart(lane)
+  return began !== null && Number.isFinite(since) && began >= since
+}
 
 /**
  * Whether the lane's chat ran a turn since `since` (the pause's last change): its last turn began after then, or the board
@@ -194,8 +198,8 @@ export const hasTurnSince = (lane, since) => lane !== undefined && (beganSince(l
 
 /**
  * Resume all's question: a holder's lane has started since `since`, by a real sign alone: `hasTurnSince`, or the board hears
- * that work of its own runs now (background work, a turn open behind a "suspended"). B1611: a lane the board cannot read
- * (unknown) has not started, and neither has one that shows only what was before the board's start: a board started during a
+ * that work of its own runs now (background work, a turn open behind a "suspended" or, of a chat whose link is gone, behind
+ * an unknown). B1611: a lane the board cannot read (any other unknown) has not started, and neither has one that shows only what was before the board's start: a board started during a
  * resume counted them as started, ended the resume in its first seconds and woke nobody.
  */
 const hasStarted = (lane, since) => {
@@ -280,15 +284,23 @@ function byChat(holders, prefix = '') {
 /**
  * 2026-10-19: whether the board sets running now (`pause` the state's facts): while resuming, once every chat holding a
  * step has started a turn since the resume, or `RESUME_WAIT_MS` after the resume, whichever is first.
- * B1611: `wakeLooked`, whether this board process made a wake pass yet (server.mjs; true for one that wakes no chats): a
- * board started during a resume ends it for "every chat has started" only after its first one, so nothing its first seconds
- * read wrong ends the resume before anybody was woken. The 20 minutes end it all the same.
+ * B1611: `wakeLooked`, whether this board process made a wake pass that counts yet (`isWakeLook`; server.mjs, true for one
+ * that wakes no chats): a board started during a resume ends it for "every chat has started" only after that pass. The 20
+ * minutes end it all the same.
  */
 export function resumeEnds(pause, now, { wakeLooked = true } = {}) {
   if (pause?.state !== 'resuming') return false
   if (pause.isResumed === true && wakeLooked) return true
   return Number.isFinite(pause.since) && Number.isFinite(now) && now - pause.since >= RESUME_WAIT_MS
 }
+
+/**
+ * B1611: whether a wake pass on this state counts as the board's first look at whom a resume has to wake: nothing holds the
+ * wakes, and the state was read once the board (started at `startedAt`) ran for `unknownAfterMs`. Until then a chat with no
+ * report of its session is read from its transcript (chatReport.mjs `laneWithoutReport`), where work it left before the pause
+ * still reads as running, and the start-up check makes a pass within seconds (chat 1's review).
+ */
+export const isWakeLook = (state, { startedAt, unknownAfterMs }) => !isHolding(state?.pause) && Number.isFinite(state?.readAt) && state.readAt - startedAt >= unknownAfterMs
 
 /**
  * The answer of the bridge's `pause-state` (and of turn-ended's `pause`) for `chat` in `role`: `{ state, since,
