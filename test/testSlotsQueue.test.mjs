@@ -11,15 +11,19 @@ import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { modeOf } from '../src/cpuTopology.mjs'
-import { HAND_OFF_LABEL, LANES_MARK, LOCK_NAME, MODE_STALE_MS, ORDER_MARK, RUNS_BESIDE_GATE, besideOf, checkoutOf, workOf, gateWaits, isIdleRun, mayStart, orderEntry, readMode, runOneAtATime, settleRoomOf, slotPath, slotsOf } from '../tools/one-at-a-time.mjs'
+import { namesStep } from '../src/work/stepNames.mjs'
+import { HAND_OFF_LABEL, LANES_MARK, LOCK_NAME, MODE_STALE_MS, ORDER_MARK, RUNS_BESIDE_GATE, besideOf, checkoutOf, stepInLabel, workOf, gateWaits, isIdleRun, mayStart, orderEntry, readMode, runOneAtATime, settleRoomOf, slotPath, slotsOf } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-slots-test-'))
 const running = new Set()
 let counter = 0
 
-after(() => {
+after(async () => {
+  // A test that failed may leave a command that still waits for its flag: it ends at this file (untilFlag), or this one never would.
+  writeFileSync(join(scratch, 'all-end'), '')
   for (const child of running) child.kill()
+  await new Promise(resolve => setTimeout(resolve, running.size > 0 ? 500 : 0))
   rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
 
@@ -88,8 +92,8 @@ async function until(check, what, ms = 30000) {
 }
 
 const node = code => ['node', '-e', code]
-/** A command that runs until `flag` is there. */
-const untilFlag = flag => [...node("const f = process.argv[1]; (function look() { if (require('fs').existsSync(f)) return; setTimeout(look, 20) })()"), flag]
+/** A command that runs until `flag` is there, or until this file ends. */
+const untilFlag = flag => [...node("const f = process.argv[1]; (function look() { if ([f, process.argv[2]].some(one => require('fs').existsSync(one))) return; setTimeout(look, 20) })()"), flag, join(scratch, 'all-end')]
 const raise = flag => writeFileSync(flag, '')
 const runs = one => / runs now /.test(one.err)
 const waitLines = one => one.err.split('waiting for').length - 1
@@ -175,8 +179,11 @@ test('the one check "this run must be alone": a gate, a measurement, an old copy
     assert.equal(beside(label), 0, label)
     assert.equal(isIdleRun(label, {}), false, `${label} waits in the queue`)
   }
-  for (const label of ['idle:big-suite', 'slow-tier', 'b12-draw', 'b12-trial2', 'test', 'check', 'yield:mutants', 'b12-measured', 'remeasure', 'yield:my-measure']) assert.equal(beside(label), Infinity, label)
+  // The core review (2026-11-30): also under the prefixes roles/worker.md gives a worker's measures.
+  for (const label of ['yield:b1629-measure1', 'yield:b1629-measure', 'YIELD:B1629-measure2', 'yield:perf-x', 'idle:perf-x', 'idle:measure-light', 'idle:b12-measure', 'yield:idle:measure']) assert.equal(beside(label), 0, label)
+  for (const label of ['idle:big-suite', 'yield:big-suite', 'yield:b1629-mutant1', 'yield:b12-measured', 'idle:my-perf-x', 'slow-tier', 'b12-draw', 'b12-trial2', 'test', 'check', 'yield:mutants', 'b12-measured', 'remeasure', 'yield:my-measure']) assert.equal(beside(label), Infinity, label)
   assert.equal(besideOf({ label: 'check', order: ORDER_MARK }), 0, 'an old copy\'s')
+  assert.equal(besideOf({ label: 'check', order: ORDER_MARK, lanes: 1 }), 0, 'the first version of these rules (away-slots) counts as an old copy')
   assert.equal(besideOf(null), 0, 'a lock that cannot be read')
 })
 
@@ -558,25 +565,37 @@ test('in a folder that is no checkout (the project folder) two runs of the same 
   await until(() => runs(one), 'the first run of b1629')
   assert.equal(await start(lock, 'yield:ticket-side', node(''), {}, { cwd: plain }).done, 0, 'other work')
   assert.equal(await start(lock, 'b1629-related', node('')).done, 0, 'the same label elsewhere')
-  const same = start(lock, 'b1629-related', node(''), {}, { cwd: plain })
+  assert.equal(await start(lock, 'check-b1700', node(''), {}, { cwd: plain }).done, 0, 'the check of another step')
+  const same = start(lock, 'check-b1629', node(''), {}, { cwd: plain })
   await staysWaiting(same, 'its work has a run going')
   assert.equal(one.child.exitCode, null)
   raise(flag)
   assert.deepEqual(await Promise.all([one.done, same.done]), [0, 0])
 })
 
-test('what a run works on: its checkout, whatever its label; elsewhere its folder and the first part of its label, without yield: and idle:', () => {
+test('what a run works on: its checkout, whatever its label; elsewhere its folder and the step its label names, or else the first part of its label, without yield: and idle:', () => {
   const checkout = newCheckout()
   assert.equal(workOf({ cwd: checkout, label: 'b1-mutants' }), checkoutOf(checkout))
   assert.equal(workOf({ cwd: join(checkout, 'in'), label: 'yield:b2' }), checkoutOf(checkout))
   const plain = newFolder()
   const of = label => workOf({ cwd: plain, label })
-  for (const label of ['b1629', 'yield:b1629-mutants2', 'idle:b1629-measure', 'B1629-x', 'yield:idle:b1629', 'Yield:b1629-a-b']) assert.equal(of(label), of('b1629-related'), label)
-  for (const label of ['b162-related', 'ticket-b1629', 'b16290', '', undefined]) assert.notEqual(of(label), of('b1629-related'), String(label))
+  for (const label of ['b1629', 'yield:b1629-mutants2', 'idle:b1629-measure', 'B1629-x', 'yield:idle:b1629', 'Yield:b1629-a-b', 'check-b1629', 'CHECK-B1629', 'b1629-r2', 'yield:ticket-b1629-x', 'check b1629', 'b1629b']) assert.equal(of(label), of('b1629-related'), label)
+  for (const label of ['b162-related', 'b16290', 'check-b1700', 'check-b16290', 'check-xb1629', 'check', '', undefined]) assert.notEqual(of(label), of('b1629-related'), String(label))
+  assert.notEqual(of('check-b1700'), of('check-b1701'), 'the checks of two steps')
+  assert.equal(of('yield:ticket-side'), of('idle:Ticket-mutants'), 'no step: the first part')
+  assert.notEqual(of('yield:ticket-side'), of('yield:testslots-side'))
   assert.notEqual(workOf({ cwd: newFolder(), label: 'b1629' }), of('b1629'))
   assert.equal(workOf({ cwd: `${plain}${sep}`, label: 'b1629' }), of('b1629'), 'a trailing slash')
   if (process.platform === 'win32') assert.equal(workOf({ cwd: plain.toUpperCase().replaceAll('\\', '/'), label: 'b1629' }), of('b1629'), 'written differently')
   for (const none of [{}, undefined, { cwd: '', label: 'x' }, { cwd: null, label: 'x' }]) assert.equal(workOf(none), null)
+})
+
+test('the step in a label: this tool (one file, copied alone) and the board\'s own rule (namesStep) agree', () => {
+  const ids = ['b1', 'b16', 'b162', 'b1629', 'b16290', 'b1700', 'b1701']
+  const labels = ['b1629', 'check-b1629', 'yield:b1629-mutant1', 'b1629-r2', 'B1629', 'b1629b', 'xb1629', 'check-xb1629', '1b1629', 'b16290-x', 'b1-x', 'yield:b16', 'a_b162', 'a.b1700.c', 'b-1629', 'check', 'b', 'yield:ticket-side', 'idle:big-suite', '', 'check b1701']
+  for (const label of labels) assert.deepEqual(stepInLabel(label), ids.find(id => namesStep(label, id)) ?? null, label)
+  assert.equal(stepInLabel('b1700-against-b1629'), 'b1700', 'two steps: the first')
+  assert.equal(stepInLabel(undefined), null)
 })
 
 test('with two slots two runs go at once and a third waits; a gate runs alone; set back to one, nothing starts until no run holds a slot', { timeout: 60000 }, async () => {

@@ -83,7 +83,7 @@
 // - Test-slots (2026-11-30, the person's wish; chat 1's plan): as many runs go at once as the mode file of the PC's first board says
 //   (slotsOf; its setting `testSlots`), read again at every look; Low, or no good mode file, is one, and HEAVY_RUN_SLOTS counts only on a
 //   lock of a test's own. One rule (mayStart) decides every start. A run that must be alone (besideOf: a gate and what belongs to it, a
-//   measurement, an old copy's run without `lanes: 1`) starts only when nothing runs, nothing starts beside it, and while it waits in
+//   measurement, an old copy's run without `lanes: 2`) starts only when nothing runs, nothing starts beside it, and while it waits in
 //   the queue only the runs the order puts before it start. Two runs of one checkout, or of the same work
 //   outside one (workOf), never go at once, and an idle run still waits
 //   until nothing runs. A run makes its slot's lock with `taking`, looks again, and starts only once its lock says it decided.
@@ -172,8 +172,10 @@ function isRealLock(env) {
   return plain(lockPath(env)) === plain(path.join(os.tmpdir(), LOCK_NAME))
 }
 
-/** The mark of a ticket and a lock of a copy that knows the rules below; one without it is an old copy's. */
-export const LANES_MARK = 1
+/** The mark of a ticket and a lock of a copy that knows the rules below; one without it is an old copy's (1: away-slots, never live). */
+export const LANES_MARK = 2
+/** A label without its leading `yield:` and `idle:`. */
+const plainLabel = (label) => String(label ?? '').replace(/^(?:(?:yield|idle):)+/i, '')
 /**
  * Chat 1, 2026-11-30: how many runs may go beside a landing's gate (and its reruns alone, its mod check and the hand-off holder's
  * place). 0: refused go-lives are the person's first question, and load from other runs is suspected, not proven; so a gate is as
@@ -181,8 +183,8 @@ export const LANES_MARK = 1
  * which counts the hand-off holder's ticket as a waiting gate).
  */
 export const RUNS_BESIDE_GATE = 0
-/** Labels of runs that measure: their numbers prove nothing beside another run. (The big suite, slow tier, draw and trial jobs are none.) */
-export const MEASURE_LABEL = /^(?:perf-|b\d+-measure\d*$|(?:yield:)?measure)/i
+/** Labels (plainLabel) of runs that measure: their numbers prove nothing beside another run. (The big suite, slow tier, draw and trial jobs are none.) */
+export const MEASURE_LABEL = /^(?:perf-|b\d+-measure\d*$|measure)/i
 /**
  * The one check "this run must be alone": how many runs may go beside the run of a lock or a ticket. A gate and a measurement: none.
  * So for an old copy's: its ticket starts only when nothing runs (slots that always refill would keep it waiting for good), and its
@@ -191,7 +193,7 @@ export const MEASURE_LABEL = /^(?:perf-|b\d+-measure\d*$|(?:yield:)?measure)/i
 export function besideOf(info) {
   if (info?.lanes !== LANES_MARK) return 0 // ends with the game's copy of this change, and main merged into the open worktrees
   if (info.first === true) return RUNS_BESIDE_GATE
-  return MEASURE_LABEL.test(String(info.label ?? '')) ? 0 : Infinity
+  return MEASURE_LABEL.test(plainLabel(info.label)) ? 0 : Infinity
 }
 
 /** The checkout or worktree a folder lies in (the nearest folder up with a .git), as one spelling, or null. */
@@ -204,15 +206,23 @@ export function checkoutOf(cwd) {
 }
 
 /**
+ * The step a label names (the first one), as `b1629`, or null: check-b1629, yield:b1629-mutant1 and b1629-r2, not b16290. The board's
+ * rule is namesStep (src/work/stepNames.mjs); this file is also copied alone, so it has its own: a test says that both agree.
+ */
+export function stepInLabel(label) {
+  return /(?:^|[^a-z0-9])(b\d+)/i.exec(String(label ?? ''))?.[1].toLowerCase() ?? null
+}
+
+/**
  * What a run works on, from its folder and label; null without a folder. Two runs of the same work never go at once: runs of one
  * worktree share its node_modules link and build output, and a stalled run's sweep (the board's tools/test.mjs) ends every process of
  * its folder. In a checkout it is the checkout alone, whatever the label. Elsewhere (many runs start in the project folder) it is the
- * folder and the label's first part: without `yield:` or `idle:`, up to the first `-` (yield:b1629-mutants2 is b1629). It cannot see
- * jobs with different labels that work in the same worktree from outside it.
+ * folder and the step its label names (stepInLabel), or else the label's first part, up to the first `-` (yield:ticket-side is
+ * ticket). It cannot see jobs for other work, by their labels, that work in the same worktree from outside it.
  */
 export function workOf({ cwd, label } = {}) {
   if (typeof cwd !== 'string' || cwd === '') return null
-  const part = String(label ?? '').replace(/^(?:(?:yield|idle):)+/i, '').split('-')[0].toLowerCase()
+  const part = stepInLabel(label) ?? plainLabel(label).split('-')[0].toLowerCase()
   return checkoutOf(cwd) ?? `${path.resolve(cwd).toLowerCase()}|${part}`
 }
 

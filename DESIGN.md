@@ -9934,7 +9934,7 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   what it starts.
 - **"This run must be alone"** is one check, `besideOf` (how many runs may go beside the run of a lock or a ticket): none for a gate, its
   reruns and the hand-off holder's ticket (all first-class: RUNS_BESIDE_GATE, 0, with its reason beside it), for a
-  measurement (`perf-`, `b<n>-measure`, `measure`, `yield:measure`), for an old copy's run (no `lanes: 1` on its ticket or lock) and for
+  measurement (`perf-`, `b<n>-measure`, `measure`, each also after `yield:` or `idle:`), for an old copy's run (no `lanes: 2` on its ticket or lock) and for
   one that cannot be read. Such a run starts only when nothing runs, and nothing starts beside it.
 - **One rule**, `mayStart`: a run starts when fewer tickets go before it than there is room under the limit, which is the slots, or less
   when the run itself, a holder or a ticket before it must be alone. So while a gate waits only the runs the order puts before it (the
@@ -9968,10 +9968,13 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   run wait a whole poll (found by the old two-slot test).
 - **One run per work** (`workOf`): two runs of the same work never go at once. Runs of one worktree share its node_modules link and build
   output, and tools/test.mjs ends every process of its folder after a stall. In a checkout (the nearest folder up with a .git) it is the
-  checkout alone, whatever the label. Elsewhere, such as the project folder where many runs start, it is the folder and the label's first
-  part, without `yield:` or `idle:` and up to the first `-`: yield:b1629-mutants2 is b1629, yield:ticket-side is ticket. So two jobs of
-  one step wait for each other there, and different work can go together. **It cannot see** jobs with different labels that work in the
-  same worktree from outside it, or a job from outside and one started in that worktree.
+  checkout alone, whatever the label. Elsewhere, such as the project folder where many runs start, it is the folder and the step the label
+  names (`stepInLabel`: check-b1629, yield:b1629-mutant1 and b1629-r2 are one work; a test says that it agrees with the board's
+  `namesStep`), or else the label's first part, without `yield:` or `idle:` and up to the first `-` (yield:ticket-side is ticket). So
+  two jobs of one step wait for each other there, and different work can go together. **It cannot see** jobs for other work, by their
+  labels, that work in the same worktree from outside it, or a job from outside and one started in that worktree.
+  **The order in one work:** with 2 or 3 slots a later run can start before an older one of the same work, when it looks first after
+  their run ended (they never overlap, and it passes no gate).
 - **The mod check is not in the queue** (seen 2026-11-30; as before this change). land.ps1 sets HEAVY_RUN_FIRST for it, but its command
   (`claude plugin test .`) does not go through tools/one-at-a-time.mjs, and the hand-off place is let go just before it. So it holds no
   slot, and runs may go beside it: one before, up to the number now.
