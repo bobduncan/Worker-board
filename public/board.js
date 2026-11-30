@@ -8102,9 +8102,11 @@ const sentToast = sent => `${sent.length === 1 ? 'Answer' : `${sent.length} answ
 
 /**
  * B402: whether the calm window that shows the ask `calmAt` closes on this refresh: the ask was answered elsewhere
- * (another tab, its chat, the partner) or is gone. A window opened on an answered ask (no `calmAt`) stays.
+ * (another tab, its chat, the partner). One that is gone has no subject, and `drawDetails` closes its window. A window opened
+ * on an answered ask (no `calmAt`) stays. 2026-11-30 (Q961: its link to B1607 only closed the popup): `need` is what the window
+ * is about now, and a link in the ask may have opened a step (no need): that is not this ask.
  */
-const isAnsweredElsewhere = (calmAt, need) => calmAt !== undefined && (need === undefined || need === null || (need.id === calmAt && !isCalm(need)))
+const isAnsweredElsewhere = (calmAt, need) => calmAt !== undefined && need?.id === calmAt && !isCalm(need)
 // calm:end
 
 // question:start

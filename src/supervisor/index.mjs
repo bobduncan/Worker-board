@@ -150,7 +150,9 @@ export function createSupervisor(ports) {
   const { owns = async () => true, loops, closing = () => false, settings = {}, timers = globalThis, sweep: sweepPorts = null, tell = null, keep = KEEP, markWord = null, ...runnerPorts } = ports
   // Signals change 6 (B915): the job the judge word names is the Supervisor's (roles/supervisor.md), as its sweep word's.
   const supervisorJob = sweepPorts?.job ?? 'roles/supervisor.md'
-  const runner = syncRunner({ ...runnerPorts, settings: settings.supervisor ?? {} }, REPAIR_RULES, WATCH_RULES)
+  // B1601 (X271): the rules read the supervisor's thresholds and the limit of a wait on a chat (`waitOnMinutes`, the person's Late), the same for the loop and the health summary.
+  const rulesSettings = { ...(settings.supervisor ?? {}), ...(Number.isInteger(settings.waitOnMinutes) ? { waitOnMinutes: settings.waitOnMinutes } : {}) }
+  const runner = syncRunner({ ...runnerPorts, settings: rulesSettings }, REPAIR_RULES, WATCH_RULES)
   let timer = null
   let sweepTimer = null
   /** Task 5: the board's view for the health summary (health.mjs), built now: the board, the store, the outbox, the day's repairs. */
@@ -166,7 +168,7 @@ export function createSupervisor(ports) {
     const view = buildView({
       state, items, outbox: runnerPorts.outbox(), repairs: memoryOf(kept).repairs, seen: memoryOf(kept).seen,
       testQueue: { runs: queue, seen: queueSeenAfter(memoryOf(kept).queueSeen, queue, now) },
-      settings: settings.supervisor ?? {}, assets, now,
+      settings: rulesSettings, assets, now,
     })
     return { view, now }
   }

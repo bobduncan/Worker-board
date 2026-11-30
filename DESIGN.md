@@ -1392,7 +1392,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   chat that was cut off); when the main chat runs the board types `resume` into it, as before; when it does not, the
   banner says so with a link **Open <its title>**, `claude://claude.ai/epitaxy/<the app's id for it>` (title from the
   list of chats, the id from its app card), and its Workers mod reads the resume from the flag. The banner names each
-  chat holding a step that has not started a turn since the resume (its last turn began after it, or it runs one now),
+  chat holding a step that has not started a turn since the resume (its last turn began after it, or the board hears that
+  it runs one now; never a lane it cannot read, B1611: *A board started during a resume*, below),
   once, with the steps it holds (B764 had a step the board gave it and it had not taken counted too, X101; since T8.5
   step 6 the pause takes that one task in flight back and the resume decides the hand-over anew, so a given step is no
   holder); once none is left, or 20 minutes after Resume all (*Resuming holds nothing*, below),
@@ -1455,8 +1456,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   named a chat holding two steps twice, a stale hold (a step a chat holds but is not on) as one more. Now: *only pausing
   holds* (`HOLDS` in `work/pause.mjs`): while resuming every line is handed out as when running (answers, the board's
   wakes, deliveries, pulls, note-wakes, the resume words), since resuming is there to get chats started. *Running comes
-  by itself* once every chat holding a step has started a turn since Resume all, or 20 minutes after it, whichever is
-  first (`resumeEnds`, `RESUME_WAIT_MS`); the banner says when ("The board goes on without waiting at 12:44"). A chat
+  by itself* once every chat holding a step has started a turn since Resume all (on a board started since then: not before
+  its first wake pass, B1611), or 20 minutes after it, whichever is first (`resumeEnds`, `RESUME_WAIT_MS`); the banner says when ("The board goes on without waiting at 12:44"). A chat
   counts once, whatever steps it holds (`waiting: [{ chat, ids }]`), so any turn of it counts for all of them. The
   board's `running` keeps in pause.json who had not started (`notStarted`), and for an hour (`NOT_STARTED_SHOWN_MS`)
   the banner says it as information, one muted line per chat: "Worker 6 did not start after the resume: B364."; a chat
@@ -1465,6 +1466,33 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   ends at the resume (`heldMs`: pausing until now, resuming until its since, running until `resumedSince`; a record
   from before it until its since). The Workers mod still sends no pull of its own while resuming (`isPaused`); the
   board's own delivery hands a free chat its queued step all the same.
+- *A board started during a resume (B1611, 2026-11-30; found by B1568 in the board's own log).* A board started during
+  Resume all (a go-live restarts it) ended the resume in its first seconds, so nobody was woken. Pause all and Resume all
+  asked one question of a lane, and in doubt they need opposite answers. *Pause all* (`runsTurn` in `work/pause.mjs`,
+  unchanged): a chat the board cannot read (unknown, no report) may run a turn, so it is not safe to restart. *Resume all*
+  (`hasStarted`): only a real sign counts, that is a turn begun since the resume, whoever began it (chatReport.mjs
+  `latestTurnStart`: the newest of the transcript's typed turn and the report's `turn` and `busyAt`, so a turn opened by a
+  background task's notice counts after it ended too), or, by the chat's own word to this board process (`isHeardNow`), a
+  turn or background work that runs now. So none of these has started: an unknown lane (but for a chat whose link is gone,
+  whose transcript can show a turn open); a lane whose report is one kept from before the board's start
+  (`heardAt`: T13 reads it as heard at the start, so a chat cut in a turn before the pause reads Working for 30 seconds;
+  one that still runs reports again within seconds); an asleep lane, whatever its last report said of background work
+  (2026-11-30 14:19, after a PC restart: Workers 4 and 7, parked and asleep, counted as started by it and were not woken).
+  Loading the kept reports first is no fix: they are on the lanes in the first state already, and a kept busy one counted as
+  started itself (B1568's "kept, not on the lanes yet" was its seed's `mod: null`, a mod that reports nothing). The
+  main chat's `hasActed` (`hasActedSince`) is a rule of its own, as it asks whether the main chat got the resume: a typed
+  turn (`turnAt`) since the resume, or a turn the board hears running now, never a turn nobody typed that ended (a task's
+  notice in a main chat opened after Resume all would keep "resume" from ever being typed). And a board that
+  wakes chats takes "every chat has started" only once a first wake pass that counts ran to its end (`wakeLooked` in
+  server.mjs, `resumeEnds`): with nothing paused, on a state read once the board ran for `unknownAfterSeconds` (`isWakeLook`;
+  in practice the pass of its first minute). Until then a chat with no report of its session is read from its transcript,
+  where work it left before the pause reads as running, and the start-up check makes a pass within seconds (chat 1's
+  review); B736's keep, while the board hears no chat, can stretch that reading past it. The 20 minutes end the resume all
+  the same. The other readers of a resume keep no "started" of their own:
+  the holder timers, the wait line, the statuses and the watch rules only ask whether it runs, and the wakes' grace
+  (`mainCoversResume`) counts from its start; `ranSince` (wake.mjs) is about another moment (a failed wake), and the
+  holder timers read the same turn start (`latestTurnStart`) against theirs (the last progress). Not changed: a step whose
+  holder waits on a chat is not resumed (P1, *Waits on*).
 
 **The Design tab** (the person, 2026-10-12: "i want to be able to prompt an initial idea. let it build a visual in
 codex about what i want, present it to me, if i agree can add information to it what i want and put it either on
@@ -3560,7 +3588,9 @@ can i find Q202, i need a link in the future".
 
 1. In an ask's card (Needs your attention, the daily note), its calm window and its details, a Q id of an open ask
    or a B id of a step of the backlog is a link that opens that ask's or step's window; an id the board does not
-   know stays words (`askLinkPieces`, between the marks `asklinks`).
+   know stays words (`askLinkPieces`, between the marks `asklinks`). 2026-11-30 (the person, on Q961: "in the popup i
+   cant link links like B1607"): a step's link in the calm window only closed it. The step's window has no ask, and B402's
+   check (`isAnsweredElsewhere`) read that as answered elsewhere; it now closes the window only for the ask it shows.
 2. A page of the project the words name (a path with `/` and a text or picture ending, standing on its own) is a
    link: a picture opens in the picture popup, a text page read-only in the file window (`/api/game-file`, the game's
    folder first, then the project's, as the game plan's links). A path inside a web address stays words.
@@ -4376,7 +4406,7 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   the person pauses, a limit is full or its worker is suspended for the limit, and its suspended time does not count; B1302, the fix of X211: not while a run of the step's
   folder (`-b<id>` of the step, or of the step its Quality Assurance task checks), or (B1593, the fix of X268: runs started from the project folder) whose label names the step (`isRunOf`: b1582-mutant2 is B1582's, b15820 not), waits in the PC's test queue or runs there, read only from tools/one-at-a-time.mjs's lock, slot files and `.queue`
   tickets (src/testQueue.mjs `readTestQueue`, live pids only; the view's `testQueue`), and its quiet time counts from the last pass that saw such a run, kept per folder and per label (`label:<label>`, B1593) in the supervisor's memory
-  (`queueSeen`, 3 days); B1593: its finding's `since` is the checkpoint it stands on (or the stretch's start without one), so a close holds while that checkpoint stands (the incident API's old case, 2 h) and a newer checkpoint gone quiet comes back; the exemption is capped (`queueExcuseOf`): once 3 x 120 min of running time passed since the last checkpoint (or the stretch's start) the queue excuses nothing and is not shown, so a chat that loops on test runs is reported (the review of c055ddd2); the folder is named by the board's one rule `namesStep` (src/work/stepNames.mjs, also worktrees.mjs); the health summary says "waits in the test queue since HH:MM, N ahead" (or "its test run goes since HH:MM") beside the checkpoint; B1571, the fix of X263: not while the step's `Blocked by` names a step in the store not yet done or dropped (one in review still holds; `openBlockersOf` in src/work/item.mjs, the one rule the health summary's planned wait and a lane's `blockedBy` read too), with no cap (a Blocked by wait has no Late of its own; the blocker's own rules cover a stuck wait), and once its last blocker ended the quiet time counts from then (the blocker's done or dropped Since, or the step's "no longer blocked by B<n>" History line); the health summary reads such a step in progress as "waits as planned", no "!" for its age; the health summary shows each step in progress with its
+  (`queueSeen`, 3 days); B1593: its finding's `since` is the checkpoint it stands on (or the stretch's start without one), so a close holds while that checkpoint stands (the incident API's old case, 2 h) and a newer checkpoint gone quiet comes back; the exemption is capped (`queueExcuseOf`): once 3 x 120 min of running time passed since the last checkpoint (or the stretch's start) the queue excuses nothing and is not shown, so a chat that loops on test runs is reported (the review of c055ddd2); the folder is named by the board's one rule `namesStep` (src/work/stepNames.mjs, also worktrees.mjs); the health summary says "waits in the test queue since HH:MM, N ahead" (or "its test run goes since HH:MM") beside the checkpoint; B1571, the fix of X263: not while the step's `Blocked by` names a step in the store not yet done or dropped (one in review still holds; `openBlockersOf` in src/work/item.mjs, the one rule the health summary's planned wait and a lane's `blockedBy` read too), with no cap (a Blocked by wait has no Late of its own; the blocker's own rules cover a stuck wait), and once its last blocker ended the quiet time counts from then (the blocker's done or dropped Since, or the step's "no longer blocked by B<n>" History line); the health summary reads such a step in progress as "waits as planned", no "!" for its age; B1601, the fix of X271 (a worker that recorded its wait on chat 1 with work block, its lane working all along as a background poll keeps a chat working, named 4 times): not while the step's `Waits on` (a wait on a chat, src/work/waitsOn.mjs `waitsOnOf`) stands within `waitOnMinutes` of the board's running time (the person's pauses and the board's off spells left out, as the person's Late counts it; the supervisor's settings carry the board's `waitOnMinutes`), and once the wait ended (its "no longer waits on" History line, also a landing's, or the limit, whichever came first) the quiet time counts from then; capped like the queue (chat 1's review: a renewed wait would restart its excuse each time): past 3 x checkpointMinutes of running time from the last checkpoint (or the stretch's start) a wait on a chat excuses nothing, neither standing nor ended; a finding names the wait it had ("blocked by B1582 until 18:10", "waited on chat 1 (its go to land) until 19:16", one still standing "waits on chat 1 (its go to land) since 19:29, past its limit at 20:59", a capped one "... (a wait excuses at most 6 h after the last checkpoint)"); the health summary shows each step in progress with its
   last checkpoint's age, commit and next action, "!" when stale), `effort-mismatch` (B576, the fix of X26: a worker
   whose effort, or model where the settings name model ids, differs from its step's over 10 min after the take, with no
   switch read back; one finding per chat and step; not while the person pauses or a limit is full, and the pause's time
@@ -4423,9 +4453,14 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   still names the figure's real age. B727 (X56 reopened 3 min after a 20 h sleep, X84 filed from a wall-clock step age): the board's off time
   (`boardOffMs`, the history's gap lines) does not count in the rule's age either, so after a wake the supervisor's next lookup comes first.
   B736: `holder-not-running`, `working-not-running` and `not-cleared` also leave out the stretches the board heard no chat
-  (`deafMs`, the view's `deaf`: a stall or a restart of the board is no chat's fault). `board-deaf` (B736: the board heard no
-  chat for over 10 min while chats wrote their conversations; the lanes read as before from then on, so a hung board is not
-  hidden) and `board-slow` (B736, the rule X89's sweep wanted: two work calls within 2 min that the board answered after the
+  (`deafMs`, the view's `deaf`: a stall or a restart of the board is no chat's fault), without the off time inside them, which
+  `boardOffMs` takes off already (B1617: hearing.mjs `deafNotOffMs`, shared with `heardOf`; a night's sleep taken off twice
+  hid a quiet chat for hours). `board-deaf` (B736: the board heard no chat for over 10 min of its running time while chats
+  wrote their conversations (B1617, X258: a sleep of 8 h 55 min read as 535 min of hearing nobody; a gap still open right
+  after a wake is off time too, and the evidence names the off time left out; its limit: a minute look, or the read before
+  its tick, that takes over 3 min counts as off time, so board-deaf can stay quiet then; the page's amber "has not done its
+  work since" line shows it from 3 min, the look's failing line only after 10 min); the lanes read as before from then on,
+  so a hung board is not hidden) and `board-slow` (B736, the rule X89's sweep wanted: two work calls within 2 min that the board answered after the
   chat's Workers mod had given up, 10 s, read from each call's request id; one finding naming the longest wait; B934: its
   evidence cites the newest three stalls of the board's stall log in those 10 min, or says the log names none).
   **The stall log** (B934, X93: after B917 the board stalled 6 to 13 s around the workers' hand-overs and nothing named
@@ -4474,7 +4509,7 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   sweep checks leave a kept state from before such a jump (`keptSinceJump`). Other readers of `readState.last()` can still see one until
   the next read.
   The clock of every age the supervisor measures: RUNNING TIME (board-off time left out by `boardOffMs`) in `stale-checkpoint`, `open-fix`,
-  `effort-mismatch`, `review-stuck`, `dropped-fix`, `old-limit-reading` (B727) and the health summary's step and checkpoint ages (B727: a
+  `effort-mismatch`, `review-stuck`, `dropped-fix`, `board-deaf` (B1617), `old-limit-reading` (B727) and the health summary's step and checkpoint ages (B727: a
   gap inside adds "(PC off <h>)"); WALL TIME on purpose in the health summary's chat-state age, the age of a step behind a blocker, a
   limit reading's "(old: N min)" and the clock times in the findings' texts (they say what the clock showed), and in the rules whose
   words wait on a chat (`undelivered`, `unknown-lane`), which the chat's own clock decides. How long a thing
@@ -5432,7 +5467,9 @@ timers. Now each chat says it (principle 3, know don't guess).
   longer than `unknownAfterSeconds`: from its start to the first report, or between two. While one lasts and chats
   still write their conversations, each lane is read as it was when the board last heard any chat, for up to 10 min
   (`DEAF_KEEP_MS`); a chat already silent on its own stays as silent as it was. A stretch the Claude app started in, or
-  one in which no conversation was written (every chat closed), is no fault of the board and counts as before.
+  one in which no conversation was written (every chat closed), is no fault of the board and counts as before. The
+  stretches are wall time, and so is the lanes' 10 min keep (after a sleep the lanes read as now); whoever counts them
+  leaves the board's off time inside them out, each minute once (`deafNotOffMs`, B1617).
   Work health reads the state and the store the board has, and so does the bridge's check of who called it (B760: it
   still waited for a whole read after its answer). Checked end to end on a copy of the board (B760): the evening
   replayed through its own pass, with the settings' least unknown and off times (`test/boardDeafLive.test.mjs`), and a
@@ -6871,7 +6908,8 @@ visibly). The states and the words stay; what they say is now only what the boar
   Idle and not picking the word up for rule 8's limit (`undeliveredMinutes`, `wordJudge`'s `limitMs`) in running time: Late.
 - **On it** is Late ("No answer since HH:MM") only when the chat stopped (an `ended` report, the lane not running) or its report went
   stale: older than `REPORT_STALE_MS` (2 min, the Unknown pill's `UNKNOWN_ATTENTION_MS`) of the board's HEARD running time (`heardOf`:
-  from the later of the report and the board's start, the deaf spans `state.deaf` left out, as watch.mjs `deafMs`), so a board stall or
+  from the later of the report and the board's start, the deaf spans `state.deaf` left out, as watch.mjs `deafMs`,
+  each minute once: a sleep or a pause inside a deaf span is not taken off again, B1617), so a board stall or
   a landing restart turns no line amber. Past `unknownAfterSeconds` and before that it says quietly "· no news from <Chat> since HH:MM".
   A fresh turn that runs long is quiet ("<Chat> is on it · since HH:MM · for 95 min", from `JUDGE_LONGEST_MS`, the one constant). No
   limit per kind. The judge line (`needsPill` false) needs the same fresh report. While the person pauses, a stopped or quiet chat
@@ -9852,3 +9890,27 @@ each place did so 4 of 4 times on main's own tool. The gate's log does not say w
 
 Tests: test/ticketOrder.test.mjs. Runs stand still or end at each place, held by files and never by a length of time; the refusals are a
 real Windows handle, a file or folder in the way, and the review's two refused calls; the old copies are the real 8b01e129 and 6e18ab56.
+
+## Low's end: a test run that is going keeps its Full fence (2026-11-30, chat 4's find, chat 1's word)
+
+A heavy run fences itself at its start (S5), so the board's Full passes leave its tree alone (S8, `fenceableKeys`). The restore passes
+after Low did not: they gave all they found, a heavy run's tree too, Normal priority on ALL cores, the person's four threads too,
+until that run ended (also a run that had just started in Full and fenced itself). Seen in the limiter's own code on a fake Windows
+(test/cpuLowEnd.test.mjs, red on main with one, two and three runs); not measured on the PC.
+
+- **What a run gets back** (src/cpu.mjs `heavyTrees`, `heavyRestore`): the cores of its own Full fence (all work cores, `heavyFence`; a helper's
+  leave out Low's), efficiency mode off, below normal for all the launcher started, and Normal for the launcher itself, as its fence
+  leaves it. A launcher under another run is part of that run. A run that started in Low gets the same.
+- **Only what is still at Idle.** Everything Low took is at Idle. A process that is not was given back already, or set itself in Full (a
+  run that just started, a gate's test that pins its own cores), and is left alone, as S8 does. One Windows refused, or one born at
+  Low's level during a pass, is still at Idle, so one of the next restore passes takes it (three in all, as before).
+- **No memory.** What a process had before Low is not kept, so a board that restarts during Low gives the same back. It cannot know a
+  run that was unfenced in Full (its fence call had failed), or cores a test pinned before Low (Low had replaced them): those get
+  the run's Full fence. A board that stops after the switch to Full and before its first pass that works restores nothing, as before.
+- **Which processes:** by the parents in the whole listing, so also a run whose chat is gone, where the restore takes it (what Low left
+  behind). A parent younger than its child has got its number anew and is none. A process whose launcher has ended is no longer a
+  run's: as before.
+- **All else as before:** a chat and the board all cores, helpers the helper cores, at Normal. Without a core map, or on a board that does
+  not write the mode file, there is no fence, and a run gets Normal on all cores as before.
+- The switch into Low is unchanged: the whole tree of one, two or three runs is on Low's cores at Idle (tested).
+- The line in the log says that what Low left behind "is given back", no longer at what.

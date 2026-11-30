@@ -25,6 +25,17 @@ export const REPORT_MOD = '0.19.0'
 export const heardTimeOf = report => (Number.isFinite(report?.heardAt) ? report.heardAt : Number.isFinite(report?.at) ? report.at : null)
 
 /**
+ * When a lane's latest turn of any kind began, or null: the newest of its transcript's typed turn (`turnAt`), its report's own
+ * `turn` and the board's receipt of its last turn start (`busyAt`); a turn its own background work began moves only those two.
+ * A time, not a state: it holds also from a kept report or for a chat asleep since. The holder timers (holderTimers.mjs) and
+ * the resume (pause.mjs) both read this one (B1611).
+ */
+export function latestTurnStart(lane) {
+  const starts = [lane?.turnAt, lane?.report?.turn, lane?.report?.busyAt].filter(Number.isFinite)
+  return starts.length === 0 ? null : Math.max(...starts)
+}
+
+/**
  * The mod's `report` object as the board keeps it: `{ state, since, background, run, seq }`; `since` a finite time not
  * after `now` (else `now`), `background` true only when the mod says so (background work runs after the turn). The
  * review of chat-reports: `seq` the count that rises with every report of the mod's process, `run` that process (each
