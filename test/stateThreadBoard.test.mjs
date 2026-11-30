@@ -1,7 +1,8 @@
 // B1535 (X93, chat 1's way A): the live cases of 2026-11-25 through the server's own pass. At 19:50 Worker 2's turn-ended took
 // 28 s, 26 s of it in its hand-over's decide (a whole rebuild); at 19:55 the main chat's next took 49 s, 39 s of it before the
-// board's handler even began, as the loop was held by a build. A copy of the board whose every build holds its thread 6 s
-// (WORKER_BOARD_BUILD_BLOCK_MS): while one runs, other chats' calls are taken and answered within 1 s from the kept state, a
+// board's handler even began, as the loop was held by a build. A copy of the board whose every build holds its thread 10 s
+// (WORKER_BOARD_BUILD_BLOCK_MS): while one runs, other chats' calls are taken and answered from the kept state sooner than a call
+// held behind the build could be (F88: the bound is the build's rest less a second, so a go-live's load fails nothing), a
 // call that needs a fresh state (the decide, a next after a write) awaits the build without holding anyone, and the call trace
 // shows the loop free. A copy of the board on a made-up project in a temporary folder only.
 
@@ -24,9 +25,17 @@ const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json',
 const NOW = Date.now()
 const MIN = 60_000
 /** Every build of the copy holds its thread this long (the 19:50 decide waited 26 s on a full PC). */
-const BUILD_MS = 6_000
-/** What must not wait for a build is answered within this. */
-const QUICK_MS = 1_000
+const BUILD_MS = 10_000
+/** The call that must not wait is sent this far into the build (or the hang). */
+const INTO_MS = 1_500
+/**
+ * F88 (2026-11-28): a bound is what the fault would cost at least, less a second. A call held behind the build (or the hung thread)
+ * waits its rest; under a go-live's load a call answered from the kept state took up to 3.3 s and the loop was held 1.9 s, past the
+ * old bound of 1 s, on no fault. So the build is 10 s (was 6 s) and the hang limit 8 s (was 3 s): a held call waits 8.5 s or 6.5 s.
+ */
+const heldBound = rest => rest - 1_000
+/** What must not wait for a build is answered within this (7.5 s: a call held behind the build waits 8.5 s at least). */
+const QUICK_MS = heldBound(BUILD_MS - INTO_MS)
 const MOD = '0.33.0'
 const pause = ms => new Promise(done => setTimeout(done, ms))
 
@@ -192,14 +201,14 @@ for (const way of ['thread', 'loop']) {
   })
 }
 
-test('the 19:50 and 19:55 cases: while a build of 6 s runs in its thread, other calls are answered within 1 s and the loop stays free', { timeout: 400_000 }, async t => {
+test('the 19:50 and 19:55 cases: while a build of 10 s runs in its thread, other calls are answered from the kept state before a held call could be, and the loop stays free', { timeout: 400_000 }, async t => {
   const { board, work } = await boardWith(t, { WORKER_BOARD_BUILD_BLOCK_MS: String(BUILD_MS) })
 
-  // 19:50: Digger's turn ends; its hand-over's decide reads the state anew, a build of 6 s.
+  // 19:50: Digger's turn ends; its hand-over's decide reads the state anew, a build of 10 s.
   const turnFrom = Date.now()
   const turn = work('Digger', { action: 'turn-ended', since: Date.now() - MIN })
-  await pause(1_500)
-  // Meanwhile: Delver's note and the Lead's pause-state are answered from the kept state, each within 1 s.
+  await pause(INTO_MS)
+  // Meanwhile: Delver's note and the Lead's pause-state are answered from the kept state, each within QUICK_MS.
   const note = work('Delver', { action: 'note', to: 'main', text: 'a note while the board builds' })
   const noted = await timed(() => note.done)
   assert.equal(noted.answered.status, 200, JSON.stringify(noted.answered.body))
@@ -215,14 +224,14 @@ test('the 19:50 and 19:55 cases: while a build of 6 s runs in its thread, other 
 
   // 19:55: a next sent while a build runs is taken at once (before, 39 s passed before the handler began); it may await the build.
   const busyTurn = work('Delver', { action: 'turn-ended', since: Date.now() - MIN })
-  await pause(1_500)
+  await pause(INTO_MS)
   const next = work('Lead', { action: 'next' })
   const nexted = await next.done
   assert.equal(nexted.status, 200, JSON.stringify(nexted.body))
   await busyTurn.done
 
-  // The trace (data/call-trace.jsonl): the note and the next were taken within 1 s of their send, the loop never held over 1 s
-  // while they ran, and the build ran in its thread.
+  // The trace (data/call-trace.jsonl): the note and the next were taken within QUICK_MS of their send, the loop never held that
+  // long while they ran, and the build ran in its thread.
   let traced = []
   await until(async () => {
     traced = (await readFile(join(board, 'data', 'call-trace.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
@@ -237,17 +246,20 @@ test('the 19:50 and 19:55 cases: while a build of 6 s runs in its thread, other 
   assert.equal(traced.find(one => one.request === note.request).stateWhy, 'kept')
 })
 
-test('chat 1\'s check: a hung thread (10 s, its hang limit 3 s) holds nobody: calls answer from the kept state, the hung read fails, the next is built in the loop', { timeout: 400_000 }, async t => {
-  const STUCK_MS = 10_000
-  const { work } = await boardWith(t, { WORKER_BOARD_BUILD_LIMIT_MS: '3000', WORKER_BOARD_THREAD_BLOCK_MS: String(STUCK_MS) })
-  // Digger's turn ends: its decide reads anew; the thread's build hangs and is ended at 3 s (that read fails, never answered with
+test('chat 1\'s check: a hung thread (16 s, its hang limit 8 s) holds nobody: calls answer from the kept state, the hung read fails, the next is built in the loop', { timeout: 400_000 }, async t => {
+  // F88: the hang limit 8 s (was 3 s) and the hang 16 s (was 10 s): a note held until the limit ends the hang waits 6.5 s at least.
+  const LIMIT_MS = 8_000
+  const STUCK_MS = 16_000
+  const HUNG_QUICK_MS = heldBound(LIMIT_MS - INTO_MS)
+  const { work } = await boardWith(t, { WORKER_BOARD_BUILD_LIMIT_MS: String(LIMIT_MS), WORKER_BOARD_THREAD_BLOCK_MS: String(STUCK_MS) })
+  // Digger's turn ends: its decide reads anew; the thread's build hangs and is ended at 8 s (that read fails, never answered with
   // the kept state), and the turn end's own repeat or the next call reads anew, in the loop.
   const turnFrom = Date.now()
   const turn = work('Digger', { action: 'turn-ended', since: Date.now() - MIN })
-  await pause(1_500)
+  await pause(INTO_MS)
   const noted = await timed(() => work('Delver', { action: 'note', to: 'main', text: 'a note while the thread hangs' }).done)
   assert.equal(noted.answered.status, 200, JSON.stringify(noted.answered.body))
-  assert.ok(noted.ms < QUICK_MS, `a work note waited ${noted.ms} ms while the thread hung`)
+  assert.ok(noted.ms < HUNG_QUICK_MS, `a work note waited ${noted.ms} ms while the thread hung`)
   await turn.done
   const turnMs = Date.now() - turnFrom
   assert.ok(turnMs < STUCK_MS - 2_000, `the turn end waited ${turnMs} ms for a hung thread`)

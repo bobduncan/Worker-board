@@ -364,7 +364,7 @@ export function decideWhysOf(calls) {
 
 /**
  * B1579 (X93): who held the loop in the loop stalls from `from` on (`stalls` with `held`, rebuildMarks.mjs `withHolds`):
- * `[[holder, count]]`, most first, the holder a rebuild part ('sources', 'copyIn', ...) or, for a stall no part held, the stall's first
+ * `[[holder, count]]`, most first, the holder a rebuild part ('sources', 'copyIn', ...), B1603: another job's part ('sync:watch rules'), or, for a stall no part held, the stall's first
  * other job ('job:<words>', a state job only when it names no other; 'job:' when it names none). PURE.
  */
 export function holdersOf(stalls, from = -Infinity) {
@@ -375,7 +375,8 @@ export function holdersOf(stalls, from = -Infinity) {
     // A state job beside others is named last: its blocks were marked, so another job held the loop; alone, it is the rebuild's own
     // unmarked part (review lens 2).
     const jobs = [...all.filter(job => !job.startsWith('state ')), ...all.filter(job => job.startsWith('state '))]
-    const holder = typeof one.held?.part === 'string' ? one.held.part : `job:${jobs[0] ?? ''}`
+    // B1603: a part of another job's marks (sync's) is '<job>:<part>' ('sync:watch rules'); a rebuild part stays its own key.
+    const holder = typeof one.held?.part === 'string' ? (typeof one.held.job === 'string' ? `${one.held.job}:${one.held.part}` : one.held.part) : `job:${jobs[0] ?? ''}`
     counts.set(holder, (counts.get(holder) ?? 0) + 1)
   }
   return [...counts].sort((a, b) => b[1] - a[1])

@@ -1,6 +1,6 @@
 // The go-live script (tools/land.ps1, 2026-11-04): the parts that are plain logic live in src/landing.mjs and are tested
 // here: whether a gate run passed, the one-landing-at-a-time lock, whether a debugger holds a board, and the landings line.
-// The script itself runs in test/landScript.test.mjs, with temporary repositories and fake boards only.
+// The script itself runs in test/landScript.test.mjs and test/landScriptFull.test.mjs (B1595), with temporary repositories and fake boards only.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
