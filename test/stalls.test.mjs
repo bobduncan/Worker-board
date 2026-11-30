@@ -176,6 +176,32 @@ test('B1638, the 15:26:06 case: a stall is saved with its holder, or with none; 
   ])
 })
 
+test('B1638, chat 1\'s review: a part that ended in the millisecond the timer last ran is never blamed for the hold after it', () => {
+  const clock = fakeClock(at(16, 0))
+  let mono = 0
+  const marks = rebuildMarks({ now: clock.now, clock: () => mono })
+  const log = stallLog({ now: clock.now, blocks: marks.blocks })
+  // Sync's rules run right before the timers: the rule's block ends, and the timer runs in the same millisecond.
+  const from = clock.now()
+  marks.job('sync').sync('watch rule stale-checkpoint', () => { clock.move(3000); mono += 3000 })
+  const ran = clock.now()
+  assert.deepEqual(log.tick(from, ran, 500).held, { part: 'watch rule stale-checkpoint', ms: 3000, job: 'sync' })
+  // What queued up meanwhile holds the loop 2.9 s, in no timed part.
+  clock.move(2900)
+  assert.equal(log.tick(ran, clock.now(), 500).held, null)
+  // The same for a delay of 1.2 s; and with a short part of its own in it, that part holds it, not the longer one before it.
+  for (const part of [null, 'json']) {
+    const again = clock.now()
+    marks.job('sync').sync('view', () => { clock.move(1900); mono += 1900 })
+    const then = clock.now()
+    log.tick(again, then, 500)
+    clock.move(1700)
+    if (part !== null) marks.after(part, 200)
+    log.tick(then, clock.now(), 500)
+    assert.deepEqual(log.delaysDuring(then, clock.now()).map(one => [one.ms, one.held]), [[1200, part === null ? null : { part, ms: 200 }]])
+  }
+})
+
 test('B1638: a delay of 1 to 2 s is kept with its holder and the jobs then, for the sync run\'s line, and is no stall; a sleep is neither', () => {
   const clock = fakeClock(at(16, 0))
   let mono = 0
@@ -200,8 +226,11 @@ test('B1638: a delay of 1 to 2 s is kept with its holder and the jobs then, for 
   assert.deepEqual(log.delaysDuring(begun, at1), [late], 'only those of that time')
   assert.deepEqual(log.delaysDuring(begun, clock.now()), [late, { at: clock.now(), ms: 2500, held: null, jobs: [] }], 'a stall is a delay too')
   assert.deepEqual(log.recent().map(one => one.ms), [2500])
+  // A delay that ended in the millisecond a time begins, or that could begin only as it ends, is not of that time: a hold makes the
+  // timer and sync's own due together, so sync begins as the delay before it ends.
+  assert.deepEqual(log.delaysDuring(clock.now(), clock.now() + 1000), [])
+  assert.deepEqual(log.delaysDuring(other - 1000, other), [])
   // A clock jump of 6 s in a delay of 1.5 s, and a night: no delay, and only the night is written.
-  clock.move(1000)
   const jump = clock.now()
   clock.move(2000)
   assert.equal(log.tick(jump, clock.now(), 500, 8000), null)

@@ -15,8 +15,8 @@ import { findLeftovers } from '../work/worktrees.mjs'
 
 /**
  * The ports of the sync run that read (loop.mjs `syncRunner`): `{ marks, items, leftovers, processes, bases, branches, noted, memory }`.
- * `marks` the board's marks (`rebuildMarks()`); `keeper` its store keeper (`storeKeeper`) and `readFresh({ mark })` a whole read for
- * when that cannot read, `before()` awaited before each; `repos()` the repositories the board knows, `leftoverRules()` what
+ * `marks` the board's marks (`rebuildMarks()`); `keeper` its store keeper (`storeKeeper`; it throws without one: each run would read
+ * the whole store anew) and `readFresh({ mark })` a whole read for when that cannot read, `before()` awaited before each; `repos()` the repositories the board knows, `leftoverRules()` what
  * worktrees.mjs `findLeftovers` takes beside them; `listsProcesses` whether the PC's processes are listed (else no `processes`).
  * `noted` is sync.json and `memory` supervisor.json: `files` `{ sync, syncBefore, supervisor }` (`syncBefore` the sync.json of before
  * B482's review, read while the first is not there), `kept(file, parse)` reads one (its JSON, or null) and `write(file, text)` writes it.
@@ -24,6 +24,7 @@ import { findLeftovers } from '../work/worktrees.mjs'
  * a read is timed as sync's only when its caller hands in the marks (`{ mark }`, as the run does).
  */
 export function syncPorts({ marks, keeper, readFresh, before = async () => {}, repos, leftoverRules, listsProcesses, files, kept, write, thread = spawnThread }) {
+  if (typeof keeper !== 'function') throw new Error("sync needs the board's store keeper: without it each run reads the whole store anew")
   const mark = marks.job('sync')
   const children = thread({ block: mark.block })
   const run = gitRunner(children.run)

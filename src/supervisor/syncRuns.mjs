@@ -13,6 +13,7 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
+import { ranIn } from '../rebuildMarks.mjs'
 import { TICK_MS } from '../stalls.mjs'
 import { writeUnflushed } from '../write.mjs'
 
@@ -23,11 +24,11 @@ export const MOST_SIZE = 512 * 1024
 /** A delay is known once the loop's timer ran again (stalls.mjs TICK_MS): the line is made this long after the run. */
 export const SETTLE_MS = 2 * TICK_MS
 
-/** The parts of sync's of which a block ended in `from` to `to`, each with its longest block in ms. PURE. */
+/** The parts of sync's of which a block ran in `from` to `to` (rebuildMarks.mjs `ranIn`), each with its longest block in ms. PURE. */
 export function partsOf(blocks, from, to) {
   const parts = {}
   for (const one of blocks) {
-    if (one.job !== 'sync' || one.at + one.ms < from || one.at > to) continue
+    if (one.job !== 'sync' || !ranIn(one, from, to)) continue
     parts[one.part] = Math.max(parts[one.part] ?? 0, one.ms)
   }
   return parts

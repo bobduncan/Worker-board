@@ -8187,7 +8187,8 @@ copy back 33-66 ms (logs/b1579-parts-before.jsonl).
   `json`) is timed by its own clock and kept with when it ran (10 minutes); an awaited part by the loop's busy time then, for the
   measure only: it counts whatever else blocked the loop, so it never holds a stall (review lens 2). Each loop stall
   carries `held`, the longest block of 100 ms or more that ran within it (from the timer's last run; B1638: saved with the stall when
-  it is noted, "The holder is saved" above), and board-slow's evidence names it ("held by the state rebuild's copy back 4.2 s"); `slowCause.holders` counts
+  it is noted, "The holder is saved" above; by the block's middle, `ranIn`, as no block spans a run of the timer: by its end, a rule of
+  sync's that ended in the millisecond the timer ran was blamed for the hold after it), and board-slow's evidence names it ("held by the state rebuild's copy back 4.2 s"); `slowCause.holders` counts
   the holders of the stalls since the first slow call, a part or the first other job (sync, self-update, accept-cards, check:<step>).
   WORKER_BOARD_PARTS_LOG writes each rebuild as a line (the measure).
 - Pinned by `test/stateThreadBoard.test.mjs` (B1579: what goes in holds no store item, chat file or transcript; a write shows within a
@@ -8302,7 +8303,7 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   that never ends; the same reads with and without the marks and the line;
   `test/stalls.test.mjs` (a saved holder, a saved none and an old stall after 10 minutes and a restart; the delays),
   `test/rebuildMarks.test.mjs` (`pieces`, `span`) and `test/stallLogBoard.test.mjs` (a real board saves the answer and writes the
-  line). Mutants: git, then the listing, back on the loop; the whole store read anew; no marks for sync; each new part untimed; a block
+  line with a hold in it). Mutants: a block by its end, blamed for the next hold; git, then the listing, back on the loop; the whole store read anew; no marks for sync; each new part untimed; a block
   per file; a saved holder made anew at a read; the holder not saved; no delays in the line; no cap. Not in it: turn-ended's decide and slowCause (B1598), the state rebuild, self-update and the other jobs (the
   CPU keeper's own listing every refresh still starts PowerShell on the loop), sync's 3-minute timer, what the rules check.
 

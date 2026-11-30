@@ -366,7 +366,7 @@ test('B1638, the board\'s wiring: sync\'s git and its process listing start in t
   // Its starts on the loop (the fallback) are told to sync's marks.
   const marks = rebuildMarks()
   let told = null
-  syncPorts({ marks, thread: ({ block }) => { told = block; return { run: async () => null } } })
+  syncPorts({ marks, keeper: async () => null, thread: ({ block }) => { told = block; return { run: async () => null } } })
   told('process start', 900)
   assert.deepEqual(marks.blocks().map(one => [one.part, one.ms, one.job]), [['process start', 900, 'sync']])
 })
@@ -387,6 +387,9 @@ test('B1638, the board\'s wiring: sync reads the store the board keeps, timed as
   await ports.items()
   given[1].sync('storeCopy', () => {})
   assert.deepEqual(marks.blocks(), [])
+  // Without the board's keeper every run would read the whole store anew: the board does not start so (the real board of
+  // stallLogBoard.test.mjs shows that server.mjs hands it in).
+  assert.throws(() => wired({ keeper: null }), /store keeper/)
   // A keeper that cannot read: a whole read, with the same marks.
   const asked = []
   const unread = wired({ keeper: async () => ({ ok: false }), readFresh: async read => { asked.push(read.mark); return { items: new Map() } } })
@@ -491,26 +494,34 @@ test('B1638: a port that works 1.4 s while a finding is carried out is never syn
   assert.equal(words, '20:18 1.4 s the loop blocked (jobs: sync; held by no timed part)')
 })
 
-test('B1638: a read of a store of 600 files adds a few blocks to the marks, never one per file; one that nobody times adds none', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'b1638-store-'))
-  try {
-    await writeStore(dir, { items: new Map(Array.from({ length: 600 }, (one, n) => [`B${n + 1}`, item(`B${n + 1}`)])), activities: [] })
-    // Each clock read is a millisecond later, so every piece of a block counts (a block of 0 ms would still be one).
-    let clock = 0
-    const marks = rebuildMarks({ clock: () => (clock += 1) })
-    const keeper = storeKeeper({ dir })
-    assert.equal((await keptItemsOf(keeper, null, marks.job('sync'))).size, 600)
-    const blocks = marks.blocks()
-    assert.deepEqual([...new Set(blocks.map(one => `${one.job} ${one.part}`))].sort(), ['sync storeCopy', 'sync storeList', 'sync storeParse'])
-    // 600 parses: at most 6 stretches of 100 or more, and one shorter.
-    assert.ok(blocks.length <= 9, `${blocks.length} blocks`)
-    keeper.reset()
-    const before = marks.blocks().length
-    await keeper()
-    assert.equal(marks.blocks().length, before)
-  } finally {
-    await rm(dir, { recursive: true, force: true })
+test('B1638: a read of a store of 5,800 files adds a few blocks to the marks, never one per file; one that nobody times adds none', async () => {
+  const FILES = 5800
+  const names = Array.from({ length: FILES }, (one, n) => `B${n + 1}.md`)
+  const gone = async () => { throw Object.assign(new Error('none'), { code: 'ENOENT' }) }
+  let parsed = 0
+  const fs = {
+    readdir: async () => names,
+    stat: async () => ({ mtimeMs: 1, ctimeMs: 1, size: 1, ino: 1 }),
+    readFile: async file => {
+      const id = /(B\d+)\.md$/.exec(file)?.[1]
+      if (id === undefined) return gone()
+      parsed += 1
+      return `Id: ${id}\nKind: step\nTitle: One\nState: new\n`
+    },
   }
+  // Each clock read is 0.1 ms later, so every parse takes 0.1 ms: 580 ms in all.
+  let clock = 0
+  const marks = rebuildMarks({ clock: () => (clock += 0.1) })
+  const keeper = storeKeeper({ dir: 'b1638-5800', fs })
+  assert.equal((await keptItemsOf(keeper, null, marks.job('sync'))).size, FILES)
+  assert.equal(parsed, FILES)
+  const blocks = marks.blocks()
+  assert.deepEqual([...new Set(blocks.map(one => `${one.job} ${one.part}`))].sort(), ['sync storeCopy', 'sync storeList', 'sync storeParse'])
+  // At most 5 stretches of 100 ms or more and one shorter, with the listing and the copy.
+  assert.ok(blocks.length <= 8, `${blocks.length} blocks`)
+  keeper.reset()
+  await keeper()
+  assert.equal(marks.blocks().length, blocks.length)
 })
 
 test('B1638: a run writes a line with its parts\' longest blocks and its delays over 1 s; the file stays capped, also after a restart', async () => {
@@ -531,7 +542,6 @@ test('B1638: a run writes a line with its parts\' longest blocks and its delays 
     // Before the run: not its part, nor its delay.
     sync.sync('view', () => hold(1700))
     tick()
-    hold(10)
     const end = runs.begin()
     const job = stalls.begin('job', 'sync')
     const from = wall
@@ -582,7 +592,7 @@ test('B1638: a part of a run is one of sync\'s whose block ended in it', () => {
   assert.deepEqual(partsOf(blocks, 200, 400), { view: 20, memory: 0 })
 })
 
-test('B1638: a line that cannot be made or written never stops sync; each run of the Supervisor has its line, to the end of what follows it', async () => {
+test('B1638: a line that cannot be made or written never stops sync; each run of the Supervisor has its line, to the end of what follows it', async t => {
   const told = []
   const loops = { run: async (name, fn) => { try { return await fn() } catch (error) { told.push(['failed', name, error.message]); return null } }, failed: (name, error) => told.push(['failed', name, error.message]) }
   const ports = {
@@ -607,8 +617,10 @@ test('B1638: a line that cannot be made or written never stops sync; each run of
   // A disk that fails, a file that cannot be read, marks that fail: the run goes on, and the next line is written once it can be.
   let fails = 'write'
   const wrote = []
+  const dir = await mkdtemp(join(tmpdir(), 'b1638-disk-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
   const runs = syncRuns({
-    file: join(tmpdir(), 'b1638-none', 'sync-runs.jsonl'), settle: async () => {}, now: () => AT, delays: () => [],
+    file: join(dir, 'sync-runs.jsonl'), settle: async () => {}, now: () => AT, delays: () => [],
     blocks: () => { if (fails === 'blocks') throw new Error('no marks'); return [] },
     read: async () => { if (fails === 'read') throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return '' },
     write: async (file, text) => { if (fails === 'write') throw Object.assign(new Error('full'), { code: 'ENOSPC' }); wrote.push(text) },
@@ -620,7 +632,6 @@ test('B1638: a line that cannot be made or written never stops sync; each run of
   }
   assert.equal(wrote.length, 1)
   assert.equal(wrote[0].trimEnd().split('\n').length, 3, 'the lines the failed read and write left go with the next')
-  await rm(join(tmpdir(), 'b1638-none'), { recursive: true, force: true })
 })
 
 test('B1638, chat 1\'s review: the runs\' file is capped by number and by size, the oldest lines go first', async () => {

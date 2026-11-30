@@ -50,6 +50,11 @@ test('the block that held the loop in a stall: the longest of 100 ms or more tha
   assert.deepEqual(heldBy({ at: 20_000, ms: 4300 }, blocks), { part: 'json', ms: 4100 })
   // Review lens 2: a block that ran before the stall holds nothing, however close (the copy in of the same rebuild).
   assert.equal(heldBy({ at: 15_000, ms: 2000 }, blocks), null)
+  // B1638: one that ended as the timer last ran (here 15.2 s), also a millisecond later by its rounding, ran before the stall; one that
+  // began then, or a millisecond earlier by its rounding, ran in it.
+  for (const [block, held] of [[{ at: 12_200, ms: 3000 }, false], [{ at: 12_201, ms: 3000 }, false], [{ at: 15_200, ms: 3000 }, true], [{ at: 15_199, ms: 3000 }, true]]) {
+    assert.deepEqual(heldBy({ at: 20_000, ms: 4300 }, [{ part: 'json', ...block }]), held ? { part: 'json', ms: 3000 } : null, JSON.stringify(block))
+  }
   // A stall after every block: none held it; a block under HOLD_MIN_MS holds nothing.
   assert.equal(heldBy({ at: 30_000, ms: 2500 }, blocks), null)
   assert.equal(heldBy({ at: 43_000, ms: 2000 }, blocks), null)

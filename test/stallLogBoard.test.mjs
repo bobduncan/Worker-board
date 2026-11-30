@@ -3,7 +3,9 @@
 // (WORKER_BOARD_READ_BLOCK_MS) writes each such stall to data/stalls.json naming the rebuild, shows it in its state, and
 // the rule board-slow cites it. A copy of the board on a made-up project in a temporary folder only.
 // B1638: the server's own wiring of the holders and the sync runs: the stall is saved with its answer (that hold is in no timed part:
-// null), and a run of the Supervisor's sync leaves its line in data/sync-runs.jsonl with every part timed and the delays in it.
+// null), and a run of the Supervisor's sync leaves its line in data/sync-runs.jsonl with its parts timed and the delays in it: the
+// incident the run files (board-slow, of the two late calls) resets the state, so what follows the rules in the same run reads it
+// anew and the copy's hold of 2.6 s falls in the run. The board starts at all only with its store keeper handed in (syncPorts.mjs).
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -18,7 +20,7 @@ import { answer, typed } from '../fixtures/lines.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
-import { writeStore } from '../src/work/store.mjs'
+import { readStore, writeStore } from '../src/work/store.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -152,6 +154,8 @@ test('a state rebuild that holds the loop 2.6 s is a stall in data/stalls.json n
   for (const part of ['memoryBefore', 'view', 'seen', 'apply', 'watch rule board-slow', 'watch rule stale-checkpoint', 'memory', 'memoryCopy', 'memoryWrite']) {
     assert.ok(Number.isFinite(line.parts[part]), `${part} is timed: ${JSON.stringify(line.parts)}`)
   }
-  // The run reads the state, which the copy holds over 2 s: a delay in the run, in no timed part.
-  assert.ok(line.delays.every(one => one.ms > 1000 && 'held' in one && Array.isArray(one.jobs)), JSON.stringify(line.delays))
+  // The run filed its incident, so the state was read anew in it: that hold is in its line, in no timed part, with the rebuild named.
+  const store = await readStore(join(project, '.claude', 'work'))
+  assert.ok([...store.items.values()].some(one => one.head.get('Kind') === 'incident' && one.head.get('Key') === 'board-slow board'), 'board-slow is filed')
+  assert.ok(line.delays.some(one => one.ms > 1000 && one.at > line.from && one.held === null && one.jobs.includes('state rebuild')), JSON.stringify(line))
 })

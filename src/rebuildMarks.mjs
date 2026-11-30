@@ -234,9 +234,17 @@ export function rebuildMarks({ now = Date.now, clock = () => performance.now(), 
 }
 
 /**
+ * Whether a block ran in the time `from` to `to`, where `from` is a moment no block spans (the loop's timer ran, a run began): a
+ * synchronous block lies wholly before such a moment or wholly after it, so its middle says which. Its end cannot (B1638, chat 1's
+ * review): a block often ends in the very millisecond the timer runs after it (sync's rules run right before the timers), and its `at`
+ * and `ms` are rounded, each to a millisecond; its begin cannot either, for a block that began as the timer ran. PURE.
+ */
+export const ranIn = (block, from, to) => block.at + block.ms / 2 >= from && block.at <= to
+
+/**
  * Which block held the loop during a loop stall `{ at, ms }` (`blocks`: `blocks()`): the longest block of at least HOLD_MIN_MS that
- * ran within the stall (it began after the timer's last run, `at - ms - TICK_SLACK_MS`, and before `at`); null when none did: another
- * job held the loop. PURE.
+ * ran within the stall (`ranIn`: after the timer's last run, `at - ms - TICK_SLACK_MS`, and begun by `at`); null when none did:
+ * another job held the loop. PURE.
  */
 export function heldBy(stall, blocks, slackMs = TICK_SLACK_MS) {
   if (!Number.isFinite(stall?.at) || !Number.isFinite(stall?.ms)) return null
@@ -244,7 +252,7 @@ export function heldBy(stall, blocks, slackMs = TICK_SLACK_MS) {
   let best = null
   for (const one of Array.isArray(blocks) ? blocks : []) {
     if (!Number.isFinite(one?.at) || !Number.isFinite(one?.ms) || one.ms < HOLD_MIN_MS) continue
-    if (one.at + one.ms < from || one.at > stall.at) continue
+    if (!ranIn(one, from, stall.at)) continue
     if (best === null || one.ms > best.ms) best = { part: one.part, ms: one.ms, ...(typeof one.job === 'string' ? { job: one.job } : {}) }
   }
   return best

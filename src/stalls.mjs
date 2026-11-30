@@ -164,8 +164,11 @@ export function stallLog({ now = Date.now, overMs = STALL_MS, most = MOST_STALLS
     slowCall,
     /** B1139: the board's jobs that ran between `from` and `to` (a work call's trace names them). */
     jobsDuring: (from, to) => during(from, to, 'job'),
-    /** B1638: see above; a delay belongs to the time when it began before `to` (the timer's last run before it) and ended at `from` or later. */
-    delaysDuring: (from, to) => delays.filter(one => one.from <= to && one.at >= from)
+    /**
+     * B1638: see above; a delay is of the time when the timer's last run before it came before `to` and it ended after `from`. Not in the
+     * same millisecond: after a hold the timer and sync's own are due together, so sync begins as a delay that was not its own ends.
+     */
+    delaysDuring: (from, to) => delays.filter(one => one.from < to && one.at > from)
       .map(({ at, ms, held, jobs }) => ({ at, ms, ...(held === undefined ? {} : { held }), jobs: [...jobs] })),
     load,
     recent: () => stalls.map(one => ({ ...one, requests: [...one.requests], jobs: [...one.jobs] })),
