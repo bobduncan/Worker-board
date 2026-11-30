@@ -123,7 +123,7 @@ import { buildFrom } from './src/stateBuild.mjs'
 import { minuteKeeper, stabilityKeeper } from './src/stability.mjs'
 import { handedWithStatuses } from './src/chatStatus.mjs'
 import { withRefineQueue } from './src/work/advisorWork.mjs'
-import { isReadAction, keepPersonAction, workApi } from './src/work/api.mjs'
+import { WAKES_AFTER, isReadAction, keepPersonAction, workApi } from './src/work/api.mjs'
 import { effortOf, setsRefusedOf } from './src/work/effort.mjs'
 import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, checkpointOf, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
@@ -136,7 +136,7 @@ import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
 import { goLiveNow, landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
-import { gitCall, goliveRunner, LINE_EVERY_MS, lineReads, modeLevel } from './src/goliveRunner.mjs'
+import { gitCall, goliveRunner, LINE_EVERY_MS, lineApply, lineReads, modeLevel } from './src/goliveRunner.mjs'
 import { lineFileOf } from './src/work/goliveLine.mjs'
 import { basesNow, faultsNow, patientReportCheck } from './src/work/check.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
@@ -3115,14 +3115,14 @@ async function main(args) {
       },
       // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
       stepState: reads.stepState,
-      apply: async body => {
-        const done = await workAction(body, 'server')
-        if (done.ok) {
+      apply: lineApply({
+        workAction,
+        reset: () => {
           work.reset?.()
           readState.reset()
-        }
-        return done
-      },
+        },
+        wake: done => loops.run('golive-wake', () => sendWakes(done)),
+      }),
     })
     const lookAtLine = () => {
       if (isClosing) return
@@ -3742,7 +3742,8 @@ async function main(args) {
     // Partner answers (2026-10-19): the partner's answer wakes the chat that asked, as the person's answer on the page does.
     // And the partner's hand-over of a look that Autopilot keeps for the recap: the worker its blocking ask held goes on (`wake`).
     // board-fast-answer: the wake of the chat the answer frees goes after the answer (the wake path itself is unchanged).
-    if (body?.action === 'partner-answer' || body?.action === 'escalate' || body?.action === 'words') afterAnswer(() => loops.run('wake-after-answer', () => sendWakes(done)))
+    // B1629: and the partner when the main chat takes a step out of the go-live line with its round open (api.mjs `WAKES_AFTER`).
+    if (WAKES_AFTER.has(body?.action)) afterAnswer(() => loops.run('wake-after-answer', () => sendWakes(done)))
     // T8.5: a worker on the sequence: its turn end is the trigger. The board decides once and answers the envelope (or, while
     // its set is on its way, that it comes with a take); the mod clears only when an envelope says so. No pull line.
     if (body?.action === 'turn-ended' && done.ok && await sequenceLane(checked.chat, mod) !== null) {

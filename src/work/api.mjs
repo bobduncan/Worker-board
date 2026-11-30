@@ -34,7 +34,7 @@ import { acceptRefine, answerRefine } from './refineText.mjs'
 import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from '../places.mjs'
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
-import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, needsResultCheck, noTriedBefore, openFixesOf, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
+import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
 import { barredFrom, buildersWithFixes, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
@@ -3056,8 +3056,10 @@ async function reportDone(found, movedItem, { id, result, whole, merged, isAgain
   if (self.points !== null) reported.sections.set(SELF_CHECK, selfCheckLines(self.points, self.score, self.evidence))
   const selfSaid = self.points === null ? reported : appendHistory(reported, who, selfCheckWords(self.points, self.score), w.now)
   const cut = whole > RESULT_CHARS ? appendHistory(selfSaid, 'server', `result cut: ${whole} characters, the first ${RESULT_CHARS} kept`, w.now) : selfSaid
-  // B1629: whether the step owes a result check is fixed now, from its points and Standard as they stand (`owesResultCheck`).
-  const item = appendHistory(appendHistory(cut, 'server', reportOwes(found.item, w.store.items), w.now), 'server', 'check pending', w.now)
+  // B1629: whether the step owes a result check is fixed now, from its points and Standard as they stand (`owesResultCheck`); a
+  // landing finds the record its step got as it went in the line (`isOwesRecorded`).
+  const recorded = isOwesRecorded(cut) ? cut : appendHistory(cut, 'server', reportOwes(found.item, w.store.items), w.now)
+  const item = appendHistory(recorded, 'server', 'check pending', w.now)
   const done = await save(item, found.text, w)
   if (!done.ok) return done
   const resumed = isAgain || !resume ? [] : await resumeParked(item, w)
@@ -3138,7 +3140,7 @@ async function lineUp(body, w) {
     next.sections.set(SELF_CHECK, selfCheckLines(self.points, self.score, self.evidence))
     next = said(next, w, selfCheckWords(self.points, self.score))
   }
-  // B1629: its builder hands the step in here, so whether it owes a result check is fixed now (the landing writes it again).
+  // B1629: its builder hands the step in here, so whether it owes a result check is fixed now (the landing writes no second record).
   next = appendHistory(next, 'server', reportOwes(found.item, w.store.items), w.now)
   const item = ordered(next)
   const done = await save(item, found.text, w)
@@ -3215,7 +3217,7 @@ async function lineOut(body, w) {
   if (!done.ok) return done
   await updateLine(w.lineFile, kept => withoutItem(kept, named.id))
   if (builder !== null) await makeNote(w, builder, [returnedWord(named.id, why)], named.id)
-  return changed(item, `${named.id} is out of the go-live line (${why}): first in the hand-out, to ${builder ?? 'a free worker'} when free.`, { returned: { id: named.id, builder, why } })
+  return changed(item, `${named.id} is out of the go-live line (${why}): first in the hand-out, to ${builder ?? 'a free worker'} when free.`, { returned: { id: named.id, builder, why }, wake: roundBackWake(item, w) })
 }
 
 /** P3: the main chat or the person lets a line go on that stopped after its faults (its faults counted from none). */
@@ -3278,7 +3280,7 @@ async function lineReturned(body, w) {
   const done = await save(item, found.text, w)
   if (!done.ok) return done
   if (builder !== null) await makeNote(w, builder, [returnedWord(id, why)], id)
-  return changed(item, `${id}: returned by the go-live line (${why}).`, { returned: { id, builder, why } })
+  return changed(item, `${id}: returned by the go-live line (${why}).`, { returned: { id, builder, why }, wake: roundBackWake(item, w) })
 }
 
 /**
@@ -3333,6 +3335,9 @@ function lastReport(item) {
   const reports = (item.sections.get('Context') ?? []).map(one => one.trim().match(REPORTED)).filter(Boolean)
   return { result: reports.at(-1)?.[1] ?? '', merged: reports.findLast(one => one[2] !== undefined)?.[2] ?? '', ...cutField(item) }
 }
+
+/** The actions of a chat's work call whose `wake`s the server sends after its answer (server.mjs `bridgeWorkOnce`). */
+export const WAKES_AFTER = new Set(['partner-answer', 'escalate', 'words', 'line-out'])
 
 const CUT_LINE = / server: result cut: (\d+) characters\b/
 /** 2026-10-25: `{ cut }`, how many characters the step's last report had before the board cut it at its limit; `{}` when it was not cut. */
@@ -4870,6 +4875,17 @@ function howBlock(body, goal, w, standard = null, effort = null, model = null) {
   return { ok: true, sections: [['Summary', [summary]], ...(picture === '' ? [] : [['Picture', [picture]]]), ['What we build', what], ['Refined', block]] }
 }
 
+/**
+ * B1629 (chat 1's review): a step the go-live line gives back with its refine round still open is not ready, so nobody is handed
+ * it, and `refined` was refused while it was in the line: the partner is woken to call it now. Null without an open round or partner.
+ */
+function roundBackWake(item, w) {
+  const partner = (w.chats ?? []).find(chat => w.roleOf?.(chat) === 'advisor') ?? null
+  if (partner === null || valueOf(item, 'Refined') !== 'open') return null
+  const id = valueOf(item, 'Id')
+  return { to: partner, id, kind: 'round-back', line: `${id} is back from the line and its round ${roundOf(item)} is open: call refined` }
+}
+
 /** B1629: the states of a step its worker reported, until it is done: in review, and in the go-live line (a flow may have none). */
 const REPORTED_STATES = ['review', 'in line']
 
@@ -4882,7 +4898,7 @@ const REPORTED_STATES = ['review', 'in line']
 function refineRefused(item, w) {
   if (!REPORTED_STATES.includes(stateOf(item))) return null
   const id = valueOf(item, 'Id')
-  return refuse(409, `${id} is ${stateOf(item) === 'review' ? 'in review' : stateOf(item)}: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}) and tell ${checkerWords(item, w)}.`)
+  return refuse(409, `${id} is ${stateOf(item) === 'review' ? 'in review' : stateOf(item)}: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}) and tell ${checkerWords(item, w)}.${stateOf(item) === 'in line' ? ' If the line gives it back, call refined then.' : ''}`)
 }
 
 /**

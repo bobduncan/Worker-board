@@ -26,6 +26,20 @@ import { ROLLBACK_FAILED_WORDS, itemFor, landingOf, landingResult, landingsOf, l
 export const LINE_EVERY_MS = 30_000
 
 /**
+ * The runner's `apply`: the work API as the board (`workAction`); after a change the board's kept reads are dropped (`reset`), and
+ * (B1629) the chats its answer wakes are told (`wake`, server.mjs `sendWakes` as a loop of its own): a step that comes back from the
+ * line with its refine round open wakes the partner. A refused call resets and wakes nothing.
+ */
+export const lineApply = ({ workAction, reset, wake }) => async body => {
+  const done = await workAction(body, 'server')
+  if (done.ok) {
+    reset()
+    await wake(done)
+  }
+  return done
+}
+
+/**
  * Chat 1's core review of the combo (2026-11-30): the runner's two reads between its looks, the pause file (`pauseFile`, pause.mjs
  * PAUSE_FILE) and a step's own file (`readItem(id)`, store `readItemFile`): tried again while Windows holds the file (write.mjs
  * `again`), a missing file as none, and each read a loop of its own ('golive-pause', 'golive-step'): a failure is on the page until

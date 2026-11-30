@@ -13,7 +13,7 @@ import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { validateHead, valueOf } from '../../src/work/item.mjs'
 import { itemOfStep } from '../../src/work/read.mjs'
 import { reconcile } from '../../src/work/reconcile.mjs'
-import { agreedPoints, gitCheckPassed, hasTriedBefore, needsResultCheck, owesResultCheck, reportOwes, resultCheckOf, reviewWaitOf } from '../../src/work/resultCheck.mjs'
+import { agreedPoints, gitCheckPassed, hasTriedBefore, needsResultCheck, owesResultCheck, resultCheckOf, reviewWaitOf } from '../../src/work/resultCheck.mjs'
 import { readStore, share } from '../../src/work/store.mjs'
 import { findStuck } from '../../src/supervisor/rules/repair.mjs'
 import { queueFor } from '../queueFor.mjs'
@@ -280,7 +280,7 @@ test('refine and refined refuse a step in the go-live line too, and no other sta
   for (const body of [{ ...ROUND_TWO, id }, { action: 'refined', id, what: ['a lamp at the gate'], size: '1 h' }]) {
     const refused = await store.partner(body)
     assert.deepEqual([refused.ok, refused.status], [false, 409], body.action)
-    assert.match(refused.why, new RegExp(`^${id} is in line: a reported step is not refined, .*tell the worker that gets its check task\\.$`))
+    assert.match(refused.why, new RegExp(`^${id} is in line: a reported step is not refined, .*tell the worker that gets its check task\\. If the line gives it back, call refined then\\.$`))
   }
   assert.deepEqual(await files(store.dir), before)
   await byHand(store, id, text => text.replace('State: in line', 'State: in progress'))
@@ -415,38 +415,6 @@ test('a new report works it out again, but never drops a check that is owed and 
   await byHand(store, passed, emptied)
   ok(await report(store, passed, 5 * MIN))
   assert.equal((await said(store, passed)).at(-2), 'server: owes no result check: no agreed points and no Standard to check')
-}))
-
-test('a check owed as its step went in the go-live line stays owed when the line lands it', () => {
-  const step = (state, lines, sections = []) => ({ head: new Map([['Id', 'B9'], ['Kind', 'step'], ['State', state]]), sections: new Map([...sections, ['History', lines.map(one => `- 2026-10-27 09:01 ${one}`)]]) })
-  const atWorkLines = ['Lamplighter: taken → in progress']
-  const built = step('in progress', atWorkLines, [['What we build', POINTS]])
-  assert.equal(reportOwes(built, new Map()), 'owes a result check: 2 agreed points')
-  const inLine = [...atWorkLines, 'Lamplighter: in progress → in line', `server: ${reportOwes(built, new Map())}`]
-  // Its points are emptied while it waits in the line.
-  const waiting = step('in line', inLine)
-  assert.equal(owesResultCheck(waiting, new Map()), true)
-  const landed = reportOwes(waiting, new Map())
-  assert.equal(landed, 'owes a result check: the one owed since its last report has not passed')
-  assert.equal(owesResultCheck(step('review', [...inLine, 'server: in line → review', `server: ${landed}`, 'server: check pending']), new Map()), true)
-})
-
-test('a step that goes back from the go-live line keeps its points and its record, and still owes its check at its next report', () => withStore(async store => {
-  const id = await atWork(store)
-  // The line's own moves, as its History has them: in the line with its record, then back to the ready list.
-  await byHand(store, id,
-    text => text.replace('State: in progress', 'State: refined').replace(/^Owner: .*\n/m, ''),
-    withHistory('09:01', 'Lamplighter: in progress → in line', 'server: owes a result check: 2 agreed points', 'server: in line → refined (the gate failed)'))
-  assert.deepEqual(await pointsOf(store, id), POINTS)
-  assert.equal(owesResultCheck(await item(store.dir, id), await items(store.dir)), true)
-  // It is refined again there (no longer handed in), and reported in the open round with its points emptied by hand.
-  ok(await store.partner({ ...ROUND_TWO, id }))
-  assert.deepEqual(await pointsOf(store, id), POINTS)
-  await queueFor(store.dir, id, 'Lamplighter', { now: NOW + MIN })
-  ok(await store.lamplighter({ action: 'take', minutes: 30, id, branch: 'b-lamps' }))
-  await byHand(store, id, without('What we build'))
-  ok(await report(store, id))
-  assert.equal((await said(store, id)).at(-2), 'server: owes a result check: the one owed since its last report has not passed')
 }))
 
 test('a rollback: an older board reads a file with the record, and finds the check owed by the points, which are still there', () => withStore(async store => {

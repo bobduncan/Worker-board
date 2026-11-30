@@ -813,7 +813,8 @@ summary. that doesnt read like it was in progress text"), in two stages (below).
 
 **Never refine a step in review** (B1629; B1582 and B1567, 2026-11-30: a refine for one changed point closed both unchecked).
 Its result check reads the points it was built and reported to, so `refine` and `refined` refuse (409) a step in review, or in
-the go-live line, and nothing is written. To change what the check should look at, write the change in a work note of the
+the go-live line, and nothing is written. A step that the line gives back with its round open is typed to you ("B9 is back
+from the line and its round 2 is open: call refined"): call `refined`, or nobody is handed it. To change what the check should look at, write the change in a work note of the
 step (`work note`, `to` main, `of` B<id>) and tell the worker that holds its check task, or, while the step waits for its
 fix, the one at that fix; the refusal names the call and the chat. Work that the agreed
 points do not ask for is a new step. An answer of the user's to a question of such a step stays on it ("Your words"); say

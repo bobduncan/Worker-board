@@ -498,11 +498,15 @@ by them all the same: a check task's points, a fix's points and the report's rec
 item 11). So whoever is judged by them sees them (chat 1's review; `keptPointsOf`): while nobody holds the step (new,
 refined, queued) they are left out; from its take on, reported and done too, the record and the window show them under
 their own label, "Agreed points from the last round (round 2 is open; the report and its check go by these until refined)"
-(without "until refined" in review and after).
+(without "until refined" in review and after). So the self-check's "work next shows them all" is true in an open round.
 `refine` and `refined` refuse (409, `refineRefused`) a step that is in review, or in the go-live line of a flow that has
 one, before anything is written, so no question is made or withdrawn; the refusal names the way to say a change: a work
 note of the step, to main, and whom to tell (`checkerWords`): the worker that holds its check task, or, when it waits for
-its fix and so gets no check task, the one at its last open fix (its checker, else its builder). The person's own answers are not refused. Tests:
+its fix and so gets no check task, the one at its last open fix (its checker, else its builder); in the line also "If the line
+gives it back, call refined then". A step that comes back from the line (`line-returned`, `line-out`) with its round open
+wakes the partner ("B9 is back from the line and its round 2 is open: call refined", `roundBackWake`, the outbox word's kind
+`round-back`), as it is not ready until then; the server sends it after the line runner's call (`lineApply`) and the main
+chat's (`WAKES_AFTER`), and the word is dropped once the round is ready or the step moved on. The person's own answers are not refused. Tests:
 `test/work/owedCheck.test.mjs`.
 
 **The question first, every option with its picture (2026-10-31).** The person, on the window of B893 (a refine question
@@ -3381,8 +3385,10 @@ worker for another try, until the attempts stall; only then the person's call, w
     report fixes it from the points and the Standard as they stand then and writes it in History, right before "check
     pending": "owes a result check: 2 agreed points" (or "its Standard asks for it"), or "owes no result check: ..."
     (`reportOwes`; a line, not a key of the head, so an older board still reads the file). The newest such line since the step
-    was last handed in decides: by its report, or by its move to "in line" in a flow with a go-live line, which writes the
-    line then and again as it lands. Only the line `move` writes counts (`handIn`: a state's name, the arrow, the new state,
+    was last handed in decides: by its report, or by its move to "in line" in a flow with a go-live line (`lineUp`). There is
+    one record per hand-in: the landing (in line → review) is no hand-in, so it writes none (`isOwesRecorded`), but for a step
+    that went in the line before the record; a step that comes back from the line is handed in anew, with a record of its own.
+    Only the line `move` writes counts (`handIn`: a state's name, the arrow, the new state,
     then the end or " ("), or "reported again", for the last report (`REPORTED`) too: a checkpoint with "→ review" in its
     words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
     nor do points written into a step that owed none.

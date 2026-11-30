@@ -77,7 +77,7 @@ const RESULT = /^result check (?:passed|failed|waits)\b/
  * name (words only) at the start, the arrow, the new state, then the end or " (" (its why). A chat's own words never count: a
  * checkpoint ("checkpoint <commit> · ... → review") or a step of its plan has more than words before its arrow.
  */
-const handIn = states => new RegExp(`^(?:[\\p{L}-]+(?: [\\p{L}-]+){0,3} → (?:${states})(?:$| \\()|reported again\\b)`, 'u')
+const handIn = (states, notFrom = '') => new RegExp(`^(?:${notFrom === '' ? '' : `(?!${notFrom} → )`}[\\p{L}-]+(?: [\\p{L}-]+){0,3} → (?:${states})(?:$| \\()|reported again\\b)`, 'u')
 /** A report's History line: a move to review, or "reported again". */
 const REPORTED = handIn('review')
 
@@ -113,9 +113,21 @@ const OWES = /^owes (a|no) result check\b/
 
 /**
  * B1629: a History line with which a step was handed in: a report, or (in a flow with a go-live line) the move to "in line", which
- * its builder makes with all that a report needs; the line's landing then moves it to review.
+ * its builder makes with all that a report needs. The line's landing (in line → review) is no hand-in of its own.
  */
-const HANDED_IN = handIn('review|in line')
+const HANDED_IN = handIn('review|in line', 'in line')
+
+/** B1629: the record written since the step was last handed in: 'a' (it owes a result check), 'no', or null for none. */
+function owesRecordOf(item) {
+  const words = historyOf(item).map(wordsOf)
+  return words.slice(Math.max(0, words.findLastIndex(one => HANDED_IN.test(one)))).map(one => OWES.exec(one)?.[1]).filter(Boolean).at(-1) ?? null
+}
+
+/**
+ * B1629: whether the record of the step's last hand-in is written: one record per hand-in. A report always writes its own; a landing
+ * finds the one its step got as it went in the line, and writes one only for a step that was in the line before the record.
+ */
+export const isOwesRecorded = item => owesRecordOf(item) !== null
 
 /** When the step was last handed in (ms): that History line's own minute; NaN when it never was. */
 function handedInAtMs(item) {
@@ -137,9 +149,8 @@ function handedInAtMs(item) {
  */
 export function owesResultCheck(item, items) {
   if (item?.head !== undefined && valueOf(item, 'Checks') !== null) return false
-  const words = historyOf(item).map(wordsOf)
-  const kept = words.slice(Math.max(0, words.findLastIndex(one => HANDED_IN.test(one)))).map(one => OWES.exec(one)).filter(Boolean).at(-1)
-  if (kept !== undefined) return kept[1] === 'a'
+  const kept = owesRecordOf(item)
+  if (kept !== null) return kept === 'a'
   if (needsResultCheck(item)) return true
   const id = item?.head === undefined ? null : valueOf(item, 'Id')
   const at = handedInAtMs(item)
@@ -150,7 +161,7 @@ export function owesResultCheck(item, items) {
  * B1629: the record a report writes in History (`owesResultCheck` reads it). Worked out anew at every report, from the step's
  * points as they stand (the last agreed ones while a refine round is open, `setRefine`) and its Standard. A check that the step
  * (`before`, as it was when it was reported) owed since it was handed in before, and that has not passed, nor its fix, stays owed
- * whatever they say now. (A flow with a go-live line writes it as the step goes in the line, and again as the line lands it.)
+ * whatever they say now. (In a flow with a go-live line it is written as the step goes in the line: `isOwesRecorded`.)
  */
 export function reportOwes(before, items) {
   if (needsResultCheck(before)) {
