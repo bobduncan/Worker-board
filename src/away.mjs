@@ -10,7 +10,6 @@
 
 import { existsSync } from 'node:fs'
 import { rm, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 /** A start is not repeated within this long (ms). */
@@ -28,9 +27,6 @@ export const STILL_AWAKE_MS = 10 * 60_000
 
 /** The name that makes the board's pair its own (the scripts' `-Name`). */
 export const PAIR_NAME = 'away'
-
-/** Where the keepers live: config `keepAwakeDir`, else ~/.claude/keep-awake. */
-export const keepAwakeDirOf = config => (typeof config?.keepAwakeDir === 'string' && config.keepAwakeDir.trim() !== '' ? config.keepAwakeDir.trim() : join(homedir(), '.claude', 'keep-awake'))
 
 /** Local time as the guard reads it: yyyy-MM-dd HH:mm. */
 export function untilText(ms) {

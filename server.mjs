@@ -45,12 +45,12 @@ import { askCardOf } from './src/work/lists.mjs'
 import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild } from './src/lag.mjs'
-import { keepAwakeDirOf, keepers, leftoverFile } from './src/away.mjs'
+import { keepers, leftoverFile } from './src/away.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
 import { fixHomeFile, homeFilesNow } from './src/homeFiles.mjs'
-import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, localFile, picturesOf, resolveStored, retroFolderOf, retroSkillOf, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
+import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, keepAwakeDirOf, localFile, picturesOf, resolveStored, retroFolderOf, retroSkillOf, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
 import { REFERENCE_BYTES, ideasFolder, referencesFolder, checkDesign, designActivity, designState, picturesActivity, inTurn, parseDesignSettings, promptFor } from './src/design.mjs'
 import { bugsState, fileBug, waitingFolder } from './src/bugs.mjs'
 import { stateFiles as bigSuiteFiles } from './src/bigSuite.mjs'
@@ -2936,12 +2936,17 @@ async function main(args) {
     for (const session of transcriptNames.sessions) {
       if (transcriptBirth.has(session)) continue
       const path = join(config.transcripts, `${session}.jsonl`)
-      const info = await stat(path).catch(() => null)
-      // Chat 1's third check: only a fresh start is a new CLI's birth; a /clear continuation or a named launch is not. Only a
-      // transcript born in the last day is opened (its first 4 KB), so the board's first pass reads no old ones.
-      const recent = info !== null && Date.now() - info.birthtimeMs < 24 * 60 * 60 * 1000
-      const first = recent ? await firstLineOf(path).catch(() => '') : ''
-      transcriptBirth.set(session, recent && isFreshStart(first) ? info.birthtimeMs : NaN)
+      try {
+        const info = await stat(path)
+        // Chat 1's third check: only a fresh start is a new CLI's birth; a /clear continuation or a named launch is not. Only a
+        // transcript born in the last day is opened (its first 4 KB), so the board's first pass reads no old ones.
+        const recent = Date.now() - info.birthtimeMs < 24 * 60 * 60 * 1000
+        const first = recent ? await firstLineOf(path) : ''
+        transcriptBirth.set(session, recent && isFreshStart(first) ? info.birthtimeMs : NaN)
+      } catch (error) {
+        // Gone: it has no birth. Unreadable just now (another program holds it): asked again in a minute, and the CPU pass goes on.
+        if (error?.code === 'ENOENT') transcriptBirth.set(session, NaN)
+      }
     }
     return transcriptNames.sessions
   }
