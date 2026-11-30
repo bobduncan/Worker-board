@@ -1254,6 +1254,9 @@ test('F95: the same commit runs again only for a file with one green that needs 
   assert.equal(due(twice, 1, 'b'), 'main moved')
   const next = run(twice, { commit: 'b', passed: [] })
   assert.equal(due(next, 1, 'b'), 'a second green')
+  // A run that slept waits an hour from its end, not its start: this one ended half an hour ago.
+  const slept = { ...alone, lastStart: iso(day - 9 * HOUR), lastTry: { outcome: 'slept', at: iso(day - 1.5 * HOUR), seconds: 3600 } }
+  assert.deepEqual([dueNow({ results: slept, mainHead: 'b', now: day }), dueNow({ results: slept, mainHead: 'b', now: day + HOUR / 2 })], [null, 'every 4 hours'])
   // The night run goes on as before.
   assert.equal(dueNow({ results: alone, mainHead: 'a', now: local(27, 1, 30) }), 'the night run')
 })
