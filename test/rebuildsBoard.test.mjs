@@ -155,6 +155,9 @@ describe('B978: what forces a rebuild of the state', { concurrency: true }, () =
     // and when it ends (src/startupCheckRun.mjs); the trace of 2026-11-27 had the second 35 ms into the rebuild the first began, so
     // that build is not kept and one more is owed to the next reader. Without a read here the first named whoami below paid it.
     // So each round reads the state (a kept state costs none) and counts: no rebuild for 1.5 s.
+    // F88 (2026-11-28): under a go-live's load the start-up check ran past those 1.5 s windows, and its closing reset came inside the
+    // five whoamis below (four refusals in a week). Its end is the event to wait for: the state's check is there and no longer runs.
+    await until(async () => { const check = (await board.state()).check; return Boolean(check) && check.running !== true }, 'the start-up check\'s end')
     for (let last = -1, end = Date.now() + 60_000; Date.now() < end;) {
       await board.state()
       const now = await count()

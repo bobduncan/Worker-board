@@ -6,7 +6,8 @@
 //   arrived   the board's HTTP handler began on it (the event loop took the request)
 //   marks     ms after `arrived` at each named point: lock (the loop lock's check), body (read), known (a repeat looked up),
 //             begin (the handler's clock starts here: callStall), fresh (checkFresh), ctx (the call's context), action (the
-//             store's answer), decide and handout (turn-ended's hand-over), answered (the answer sent)
+//             store's answer), decide and handout (turn-ended's hand-over), answered (the answer sent); B1598: `decideWhy`, how
+//             the hand-over's decision read the state (kept, or why it read anew: keptDecide.mjs `keptDecideWhy`)
 //   with the action, the chat, the status, whether it was a repeat, the rebuilds that started during it, the calls in flight at
 //   its arrival, and from its send to its answer the jobs that ran and two probes: the event loop's delay and the file system's (a tiny `stat` timed
 //   every PROBE_MS, which waits in libuv's threadpool behind every other file read: a full threadpool keeps a call waiting while
@@ -303,7 +304,9 @@ export function sharesOf(calls) {
  * B1535 (X93): what the slow work calls of `lines` since `from` waited on, for the rule board-slow, so a full PC and a busy board
  * read apart: `{ calls, from, parts: [[part, percent]] (the largest four), boardShare (the board's own CPU over the calls' time, in
  * percent: near 100 the board computed, low it waited on the PC or the disk), cpuMax (the PC's CPU share, the most then), loopMax (ms,
- * the loop's longest hold then), pc (`pcTop`'s reading of then, or null) }`; null with no slow call. PURE.
+ * the loop's longest hold then), pc (`pcTop`'s reading of then, or null), and since B1598 slowest (`slowestOf`: the action that waited
+ * longest and its largest part), inFlight (the most calls in flight at one's arrival), rebuilds (the most state rebuilds during one call),
+ * decideWhys (`decideWhysOf`: hand-over decisions that read the state anew, and why) }`; null with no slow call. PURE.
  */
 export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc = null, stalls = [] } = {}) {
   const calls = slowCalls(Array.isArray(lines) ? lines : [], { overMs, from })
@@ -319,12 +322,49 @@ export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc =
   }
   const first = calls[0].arrived
   const reading = pc !== null && typeof pc === 'object' && Number.isFinite(pc.at) && pc.at >= first - PC_TOP_EVERY_MS && Array.isArray(pc.top) ? pc : null
-  return { calls: calls.length, from: first, parts, boardShare, cpuMax: most('cpuMax'), loopMax: most('loopMax'), pc: reading, holders: holdersOf(stalls, first) }
+  return { calls: calls.length, from: first, parts, boardShare, cpuMax: most('cpuMax'), loopMax: most('loopMax'), pc: reading, holders: holdersOf(stalls, first),
+    slowest: slowestOf(calls), inFlight: most('inFlight'), rebuilds: most('rebuilds'), decideWhys: decideWhysOf(calls) }
+}
+
+/**
+ * B1598 (X93, its fifth return): the action whose slow calls waited longest in all, so the rule names it by code: `{ action, calls, part,
+ * pct }`, its calls' count and its own largest part with that part's share of those calls' time; null without a timed call. PURE.
+ */
+export function slowestOf(calls) {
+  const byAction = new Map()
+  for (const call of Array.isArray(calls) ? calls : []) {
+    const ms = Number.isFinite(call?.total) ? call.total : call?.marks?.answered
+    if (!Number.isFinite(ms)) continue
+    const action = typeof call.action === 'string' && call.action !== '' ? call.action : '?'
+    const one = byAction.get(action) ?? { action, ms: 0, list: [] }
+    one.ms += ms
+    one.list.push(call)
+    byAction.set(action, one)
+  }
+  const top = [...byAction.values()].sort((a, b) => b.ms - a.ms)[0]
+  if (top === undefined) return null
+  const shares = sharesOf(top.list)
+  const whole = Object.values(shares).reduce((a, b) => a + b, 0)
+  const [part, ms] = Object.entries(shares).sort((a, b) => b[1] - a[1])[0] ?? [null, 0]
+  return { action: top.action, calls: top.list.length, part, pct: whole > 0 ? Math.round((ms / whole) * 100) : null }
+}
+
+/**
+ * B1598: how the slow calls' hand-over decisions read the state (`decideWhy` of their trace, server.mjs `decideFor`), every reason other
+ * than 'kept' counted: `[[why, count]]`, most first (a decision that waited for a whole rebuild names why). PURE.
+ */
+export function decideWhysOf(calls) {
+  const counts = new Map()
+  for (const call of Array.isArray(calls) ? calls : []) {
+    if (typeof call?.decideWhy !== 'string' || call.decideWhy === 'kept') continue
+    counts.set(call.decideWhy, (counts.get(call.decideWhy) ?? 0) + 1)
+  }
+  return [...counts].sort((a, b) => b[1] - a[1])
 }
 
 /**
  * B1579 (X93): who held the loop in the loop stalls from `from` on (`stalls` with `held`, rebuildMarks.mjs `withHolds`):
- * `[[holder, count]]`, most first, the holder a rebuild part ('sources', 'copyIn', ...) or, for a stall no part held, the stall's first
+ * `[[holder, count]]`, most first, the holder a rebuild part ('sources', 'copyIn', ...), B1603: another job's part ('sync:watch rules'), or, for a stall no part held, the stall's first
  * other job ('job:<words>', a state job only when it names no other; 'job:' when it names none). PURE.
  */
 export function holdersOf(stalls, from = -Infinity) {
@@ -335,7 +375,8 @@ export function holdersOf(stalls, from = -Infinity) {
     // A state job beside others is named last: its blocks were marked, so another job held the loop; alone, it is the rebuild's own
     // unmarked part (review lens 2).
     const jobs = [...all.filter(job => !job.startsWith('state ')), ...all.filter(job => job.startsWith('state '))]
-    const holder = typeof one.held?.part === 'string' ? one.held.part : `job:${jobs[0] ?? ''}`
+    // B1603: a part of another job's marks (sync's) is '<job>:<part>' ('sync:watch rules'); a rebuild part stays its own key.
+    const holder = typeof one.held?.part === 'string' ? (typeof one.held.job === 'string' ? `${one.held.job}:${one.held.part}` : one.held.part) : `job:${jobs[0] ?? ''}`
     counts.set(holder, (counts.get(holder) ?? 0) + 1)
   }
   return [...counts].sort((a, b) => b[1] - a[1])
