@@ -125,8 +125,8 @@ $remote = 'origin'
 $trialRemote = 'local'
 $mainDir = $null
 $boards = @()
-# S9 (the PC plan, 2026-11-25): the gate is the light check (tools/test.mjs --gate): every test file but the slowest ones, except a slow
-# file whose area the branch changed or that a red big run put on probation; the big suite (tools/big-suite.mjs) runs them all.
+# One check (2026-11-30): the gate runs every test file (tools/test.mjs --gate); it leaves out only test/landScriptFull.test.mjs, when
+# the go-live code did not change, but for its daily run (src/goliveFiles.mjs).
 $gateBoardCommand = 'npm test -- --gate'
 $gateModCommand = ''
 # F39, review 8: the rerun alone goes through tools/test.mjs too (its per-test timeout and stall watchdog).
@@ -1030,26 +1030,15 @@ function Invoke-Gate {
       Refuse "the gate cannot start: the node_modules junction failed: $(Git-Line $link) (see $($script:gateLog))"
     }
     $linked = $true
-    # S9: the big suite's word at the gate's start (a red run, the files on probation), from the main checkout's tools.
-    $bigTool = Join-Path $mainDir 'tools\big-suite.mjs'
-    if (Test-Path -LiteralPath $bigTool) {
-      $big = Invoke-Native $node @($bigTool, '--status', '--quiet') '' 60
-      foreach ($bigLine in ($big.out -split "`r?`n")) {
-        if ($bigLine.Trim() -ne '') {
-          Say $bigLine
-          [System.IO.File]::AppendAllText($script:gateLog, "$bigLine`r`n")
-        }
-      }
-    }
     # F89 (2026-11-28, chat 1): the repo-wide guard tests first, before the gate queues for the test slot (Invoke-GuardStage).
     Invoke-GuardStage $temp $script:gateLog $gateGuardsCommand $guardSeconds (Short $script:headFull)
     # The board's own tests.
     [System.IO.File]::AppendAllText($script:gateLog, "gate: $gateBoardCommand`r`n")
     $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $code = Invoke-GateCommand $gateBoardCommand $temp $script:gateLog -HoldPlace
-    # P4 (keep the tests fast): the branch's new or changed test files over 5 s, from the light check's line. A report, not a gate:
+    # P4 (keep the tests fast): the branch's new or changed test files over 5 s, from the gate's line. A report, not a gate:
     # the landing goes on; the step's report gives one line of reason for each.
-    # P4 (nit of the core review): the threshold as the light check says it (tools/test.mjs SLOW_NEW_S), not a second copy here.
+    # P4 (nit of the core review): the threshold as the gate says it (tools/test.mjs SLOW_NEW_S), not a second copy here.
     $slowNew = Select-String -LiteralPath $script:gateLog -Pattern '^slow new or changed test files \(over ([\d.]+) s\): (.+)$' -Encoding UTF8 | Select-Object -Last 1
     if ($null -ne $slowNew -and $slowNew.Matches[0].Groups[2].Value.Trim() -ne 'none') {
       Say "note: slow new or changed test files (over $($slowNew.Matches[0].Groups[1].Value) s): $($slowNew.Matches[0].Groups[2].Value.Trim()); give one line of reason for each in the step's report"

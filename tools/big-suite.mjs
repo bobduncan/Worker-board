@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url'
 import {
   IDLE_LABEL, ORDINARY_LABEL, RERUN_LABEL, RUN_FOLDER, bigRunQueued, giveBackRunner, labelFor, readJson, recordRun, stateFiles, statusLines, takeRunner, touchRunner, writeJson,
 } from '../src/bigSuite.mjs'
-import { asRepoPath } from '../src/lightCheck.mjs'
+import { asRepoPath } from '../src/goliveFiles.mjs'
 import { failingFiles, gatePassed } from '../src/landing.mjs'
 import { startEnv } from '../src/keeper.mjs'
 import * as tool from './one-at-a-time.mjs'

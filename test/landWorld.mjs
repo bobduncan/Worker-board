@@ -6,8 +6,8 @@
 //
 // B1595 (2026-11-28): the made-up world of the two landing test files. test/landScript.test.mjs runs in every go-live (the happy
 // landing, one refusal before anything changes, the rollback with one revert, and the checks of the script's text);
-// test/landScriptFull.test.mjs holds every other real run, a slow file (test/slow-files.json) that the big suite runs and any
-// go-live that touches the script or this world.
+// test/landScriptFull.test.mjs holds every other real run, for a go-live that changes the go-live code, and once a day
+// (src/goliveFiles.mjs).
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'

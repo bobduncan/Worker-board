@@ -12,7 +12,7 @@
 import { readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
-import { PROBATION_GREENS } from './lightCheck.mjs'
+const PROBATION_GREENS = 2
 
 /** How often the big suite must run at the least, and from when its night run is due and when it stops waiting for an idle PC. */
 export const EVERY_MS = 4 * 60 * 60 * 1000

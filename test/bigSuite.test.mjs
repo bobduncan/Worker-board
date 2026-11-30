@@ -505,7 +505,6 @@ test('S9: the board starts the big suite only on the PC\'s first board, never a 
   assert.match(server, /setInterval\(lookAtBigSuite, BIG_SUITE_LOOK_MS\)/)
   const land = readFileSync(new URL('../tools/land.ps1', import.meta.url), 'utf8')
   assert.match(land, /\$bigTool = Join-Path \$mainDir 'tools\\big-suite\.mjs'/)
-  assert.match(land, /Invoke-Native \$node @\(\$bigTool, '--status', '--quiet'\)/)
 })
 
 // The second core review (2026-11-26).

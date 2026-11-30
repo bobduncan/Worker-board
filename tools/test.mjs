@@ -27,9 +27,9 @@
 // another from its parent gets the asked one) and writes the priority node --test has as its first line,
 // "test run: priority <word>", which land.ps1 names in its refusal.
 //
-// S9 (the PC plan, 2026-11-25): `--gate` is the light check of land.ps1's gate: every test file but the slowest ones (test/slow-files.json),
-// except a slow file whose area the branch changed or that a red big run put on probation (src/lightCheck.mjs). Its first lines say
-// which slow files run and why; the big suite (tools/big-suite.mjs) runs every file when the PC is idle.
+// One check (2026-11-30, the person's yes): `--gate` is land.ps1's gate and runs every test file, the long ones first. It leaves out
+// only landScriptFull.test.mjs when the go-live code did not change, unless land.ps1 asks for its daily run (GOLIVE_DAILY=1;
+// src/goliveFiles.mjs). Its first lines say so. It replaced S9's light check, which chose the slow files to run.
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
@@ -37,9 +37,7 @@ import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
-import { readJson, stateFiles } from '../src/bigSuite.mjs'
-import { changedFiles, lightFiles, lightLines, readSlowFiles, testFiles } from '../src/lightCheck.mjs'
-import { lockPath } from './one-at-a-time.mjs'
+import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 
 /** Half the cores, at least one. */
 export function halfTheCores(cores) {
@@ -58,7 +56,7 @@ export const priorityWord = value => PRIORITY_WORDS.get(value) ?? `nice ${value}
 
 /**
  * F68: the command line's words: `--priority=below-normal` (the default; land.ps1's rerun alone names it) or `--priority=normal`, and the
- * test files (all of them when none is named). An unknown priority throws. S9: `--gate` asks for the light check (`gate` true). PURE.
+ * test files (all of them when none is named). An unknown priority throws. `--gate` asks for a go-live's files (`gate` true). PURE.
  * F89: `--guards` asks for the repo-wide guard tests of test/guard-files.json (`guards` true; src/guardFiles.mjs).
  */
 export function cliOf(argv) {
@@ -78,18 +76,6 @@ export function cliOf(argv) {
   return { priority, gate, guards, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
 }
 
-/**
- * S9: the light check's files in `root` (a gate's worktree): `{ files, lines }`, the lines first in the log. Without test/slow-files.json
- * every file runs. `git` runs git in `root` (stdout, or null when it fails); `probation` the big suite's.
- */
-export function gateFiles({ root, git, probation = {} }) {
-  const all = testFiles(root)
-  const spec = readSlowFiles(root)
-  const changed = changedFiles(git)
-  if (spec === null) return { files: all, changed, lines: ['light check: no test/slow-files.json here: every test file runs'] }
-  const picked = lightFiles({ all, spec, changed, probation })
-  return { files: picked.files, changed, lines: lightLines({ all, picked }) }
-}
 /** F39: a test that runs longer than this fails (node --test's own timeout). */
 export const TEST_TIMEOUT_MS = 10 * 60 * 1000
 /** F39: no output of the run for this long ends it (F95: time awake). */
@@ -153,7 +139,7 @@ export function fileTimes(text, cwd = process.cwd()) {
 }
 
 /**
- * P4: the lines at a run's end: every test file with its seconds (the longest first), and with `changed` (a go-live's light check: the
+ * P4: the lines at a run's end: every test file with its seconds (the longest first), and with `changed` (a go-live: the
  * branch's files) the new or changed test files over SLOW_NEW_S seconds, which need one line of reason in the step's report (a report,
  * not a gate: land.ps1 says it, the go-live goes on). PURE.
  */
@@ -275,7 +261,7 @@ export function runTests({
   files, priority = LOW, cores = os.cpus().length, start = spawn, setPriority = os.setPriority, getPriority = os.getPriority, node = process.execPath,
   timeoutMs = positive(process.env.TEST_TIMEOUT_MS, TEST_TIMEOUT_MS), stallMs = positive(process.env.TEST_STALL_MS, STALL_MS),
   watchMs = positive(process.env.TEST_WATCH_MS, WATCH_MS), out = process.stdout, err = process.stderr, cwd = process.cwd(), env = process.env,
-  // P4: the branch's files on a go-live's light check (the slow new or changed test files are named), undefined elsewhere.
+  // P4: the branch's files on a go-live (the slow new or changed test files are named), undefined elsewhere.
   changed = undefined,
   // F95: the wall clock the stall watchdog reads (the tests' seam for a sleep of the PC).
   now = Date.now,
@@ -370,7 +356,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { priority, gate, guards, files } = cliOf(process.argv.slice(2))
   if (guards) {
     // F89: the guard set alone, outside the test slot (about 10 s): land.ps1's first stage, and a builder's look before land.ps1.
-    // Loaded here, not at the top: the copies of this tool that the light check's tests make need no more files.
+    // Loaded here, not at the top: the copies of this tool that goliveFiles.test.mjs makes need no more files.
     const { GUARD_LIST, guardFiles } = await import('../src/guardFiles.mjs')
     let listed = null
     try {
@@ -390,8 +376,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const run = spawnSync('git', args, { cwd: process.cwd(), encoding: 'utf8', windowsHide: true })
       return run.status === 0 ? run.stdout : null
     }
-    const picked = gateFiles({ root: process.cwd(), git, probation: readJson(stateFiles(lockPath()).results).probation ?? {} })
+    const daily = process.env.GOLIVE_DAILY === '1'
+    // Out of the environment: a go-live that a test starts asks for itself.
+    delete process.env.GOLIVE_DAILY
+    const changed = changedFiles(git)
+    const picked = goliveFiles({ all: testFiles(process.cwd()), changed, daily })
     for (const line of picked.lines) process.stdout.write(`${line}\n`)
-    runTests({ files: picked.files, priority, changed: picked.changed ?? null }).then((code) => process.exit(code))
+    runTests({ files: picked.files, priority, changed }).then((code) => process.exit(code))
   } else runTests({ files, priority }).then((code) => process.exit(code))
 }

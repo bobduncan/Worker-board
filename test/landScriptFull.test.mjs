@@ -1,8 +1,8 @@
 // The go-live script, tools/land.ps1, run for real in Windows PowerShell against made-up things only (the world: test/landWorld.mjs).
 // B1595 (2026-11-28): every real run but the core of test/landScript.test.mjs (that one runs in every go-live): the branch clean-up,
 // the gate's refusals and clock, the landing lock, the debugger checks, the board starts and restarts, the junction, the settings, the
-// rollback's corners, the sweep. A slow file (test/slow-files.json): the big suite runs it, and any go-live that touches the script,
-// its fixtures or the world.
+// rollback's corners, the sweep. The one file that not every go-live runs: only one that changes the go-live code (the script, its
+// fixtures, this world, the test tools), and the daily run (src/goliveFiles.mjs).
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'

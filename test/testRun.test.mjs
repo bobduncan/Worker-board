@@ -315,7 +315,7 @@ test('F68: the command line takes --priority=normal or below-normal beside the f
   assert.deepEqual(cliOf(['--priority=normal', 'test\\carryGit.test.mjs']), { priority: NORMAL, gate: false, guards: false, files: ['test\\carryGit.test.mjs'] })
   assert.deepEqual(cliOf(['test/a.test.mjs', '--priority=below-normal']), { priority: LOW, gate: false, guards: false, files: ['test/a.test.mjs'] })
   assert.deepEqual(cliOf([]), { priority: LOW, gate: false, guards: false, files: ['test/**/*.test.mjs'] })
-  // S9: --gate asks for the light check (land.ps1's gate: npm test -- --gate)
+  // --gate asks for a go-live's files (land.ps1's gate: npm test -- --gate)
   assert.deepEqual(cliOf(['--gate']), { priority: LOW, gate: true, guards: false, files: ['test/**/*.test.mjs'] })
   assert.throws(() => cliOf(['--priority=high', 'x']), /unknown priority "high"/)
 })

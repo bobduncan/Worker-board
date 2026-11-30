@@ -24,11 +24,11 @@ const board = fails => {
   console.log('ℹ cancelled 0')
 }
 if (mode === 'board-pass') board(0)
-// P4: the light check's last line, with slow new or changed test files (board-pass-slow-new) or with none (board-pass-slow-none).
+// P4: the gate's last line, with slow new or changed test files (board-pass-slow-new) or with none (board-pass-slow-none).
 else if (mode === 'board-pass-slow-new' || mode === 'board-pass-slow-none') {
   board(0)
   console.log('test files by time (seconds), 2 files:\n    7.2  test/alpha.test.mjs\n    0.3  test/beta.test.mjs')
-  // The threshold is not 5 here, so a landing that says it says the light check's own number (P4, core review nit).
+  // The threshold is not 5 here, so a landing that says it says the gate's own number (P4, core review nit).
   console.log(`slow new or changed test files (over 6 s): ${mode === 'board-pass-slow-new' ? 'test/alpha.test.mjs (7.2 s)' : 'none'}`)
 }
 // F39: a gate that takes a while, so a second landing can start beside it.
