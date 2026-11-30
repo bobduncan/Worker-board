@@ -77,7 +77,8 @@ on without waiting ("at 12:44", 20 minutes after Resume all), and when the main 
 title>** that opens it in the app (its mod then gives it the list of whom to wake by session id, and each holder's mod
 its checkpoint; once its process runs and it
 has done nothing, the board types `resume` into it, once); while resuming everything goes out as when running (the
-person's answers too); it goes once every chat holding a step has started a turn, or 20 minutes after Resume all, and
+person's answers too); it goes once every chat holding a step has started a turn (one the board cannot read has not,
+B1611), or 20 minutes after Resume all, and
 then says for an hour, in grey, who did not start ("Worker 6 did not start after the resume: B364."); see DESIGN.md,
 "Pause and resume from the store" and "Resuming holds nothing"; B315: a word to
 the main chat that was only copied, because its chat did not run yet, stays on the restart banner, "Main's chat is not

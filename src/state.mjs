@@ -48,7 +48,7 @@ import { holdsRefine } from './work/refineWait.mjs'
 import { newestRefines, refineAsk, removalAsk } from './work/askOpen.mjs'
 export { refineAsk } from './work/askOpen.mjs'
 import { recapsOf } from './work/recap.mjs'
-import { afterPause, checkpointOf, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
+import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
 import { AWAY_LINE } from './appAccount.mjs'
 import { lateWaitOf, recapSuspension, waitSuspension, waitsOnOf } from './work/waitsOn.mjs'
 import { isAskedSide, isLimitFull, sideClosesOf, sideFullMarkOf, sideKeepOf, sideKeptOf, sideKeyOf, sideStateOf, sideWordOf } from './work/sideWord.mjs'
@@ -2665,10 +2665,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // process runs while resuming and it has not, the board types "resume" into it).
     main: main === undefined ? null : {
       name: main.name, title: context.main.mainTitle ?? main.name, session: main.appSessionId ?? null, isRunning: runningOf(main.name),
-      hasActed: (() => {
-        const lane = chats.find(one => one.isMain)
-        return lane !== undefined && ((lane.state === 'working' && (lane.between ?? null) === null) || (Number.isFinite(lane.turnAt) && Number.isFinite(pauseRecord.since) && lane.turnAt >= pauseRecord.since))
-      })(),
+      // B1611: pause.mjs `hasActedSince`: not by a busy report kept from before the board's start.
+      hasActed: hasActedSince(chats.find(one => one.isMain), pauseRecord.since),
     },
     typedAt: main === undefined || !Number.isFinite(pauseRecord.since) ? null
       : sent.findLast(message => message.to === main.name && message.command === 'resume' && Number.isFinite(message.at) && message.at >= pauseRecord.since)?.at ?? null,

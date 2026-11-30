@@ -124,7 +124,7 @@ import { handedWithStatuses } from './src/chatStatus.mjs'
 import { withRefineQueue } from './src/work/advisorWork.mjs'
 import { isReadAction, keepPersonAction, workApi } from './src/work/api.mjs'
 import { effortOf, setsRefusedOf } from './src/work/effort.mjs'
-import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, isHolding, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
+import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
 import { OWNER_JOB, OWNER_ROLE, ownerFirst, ownerStartWords, talkPartnerOf } from './src/talkPartner.mjs'
 import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
@@ -2409,8 +2409,10 @@ async function main(args) {
     const hands = handsNow(now)
     return carryingOf({ refused: sendsRefusedOf(wakes, store.outbox()), allRefused: hands.allRefused, gone: hands.quiet, courierAt: lastCourierAt, now })
   }
+  /** The setting `unknownAfterSeconds` in milliseconds: how old a chat's report may be before its lane is unknown. */
+  const unknownAfterMs = () => (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000
   // B736 (X73, X87, X89): when the board heard no chat at all, and the work calls it answered after the chat's mod gave up.
-  const hearing = bridgeKey === null ? null : hearingLog({ startedAt, quietMs: (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000 })
+  const hearing = bridgeKey === null ? null : hearingLog({ startedAt, quietMs: unknownAfterMs() })
   /**
    * Redesign Part 2 (2026-10-25): the reconciler at once, for a chat whose report just turned idle: the board gives it a
    * ready task the moment it is free (principle 1). Set below on a board that writes the store; nothing elsewhere.
@@ -3048,7 +3050,7 @@ async function main(args) {
    * (0 when unread).
    */
   const backgroundNow = (chat, session) => backgroundOf(reports?.get(chat) ?? null, {
-    session, now: clock(), freshMs: (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000,
+    session, now: clock(), freshMs: unknownAfterMs(),
     transcript: async () => {
       const tail = /^[A-Za-z0-9_-]{1,120}$/.test(session) ? await readTail(join(config.transcripts, `${session}.jsonl`)) : null
       return tail === null ? 0 : backgroundRunning(parseTail(tail.text, tail.isCut))
@@ -3340,9 +3342,21 @@ async function main(args) {
     if (changed) wakesChanged()
     return carrying
   }
+  /**
+   * B1611: whether this board process wakes chats at all, and whether it made its first wake pass that counts: a board
+   * started during Resume all ends the resume for "every chat has started" only after it (pause.mjs `resumeEnds`). A pass
+   * counts once it ran to its end, with nothing paused, on a state read past the transcripts' reading (`isWakeLook`).
+   */
+  const wakesChats = !isDemo && bridgeKey !== null && !isShowOnly
+  let wakeLooked = false
   const wakePass = async (given = null) => {
     if (isClosing || isOpening || bridgeKey === null || isShowOnly) return
     if (!(await ownsLoops())) return
+    const looked = await wakeLook(given)
+    if (isWakeLook(looked, { startedAt, unknownAfterMs: unknownAfterMs() })) wakeLooked = true
+  }
+  /** One wake pass, on the state it answers. */
+  const wakeLook = async given => {
     const now = clock()
     let changed = false
     for (const { chat, attempt } of wakeVerdicts(wakes, now)) {
@@ -3364,11 +3378,11 @@ async function main(args) {
     if (changed) wakesChanged()
     // F17: while the app refuses the hands' sends, a wake's message goes as one word for an awake chat's model (or the courier's).
     const refused = await carryPass(state, now)
-    if (!canOpen || isHolding(state.pause)) return
+    if (!canOpen || isHolding(state.pause)) return state
     // The review of 2026-11-02 (4a): a launch the board could not make waits until its program and folder pass again.
     if (openBlocked !== null) {
       if (isProgram(await findClaude()) && isFolder(resolve(HERE, chatHomeOf(config)))) openBlocked = null
-      else return
+      else return state
     }
     const outbox = store.outbox().filter(message => !isLate(message, now, keep))
     const gone = handsGone({ claims: codeClaims, now, startedAt, calls: seen?.shown ?? {} })
@@ -3384,6 +3398,7 @@ async function main(args) {
     const senders = refused === null ? sendersNow(now) : courierAlive(lastCourierAt, now) || (CARRY_BY_MODEL && carriersOf(state).some(lane => canCarry(lane, null, now, store.outbox())))
     const plan = launchPlan(wakes, { needs, nobody: senders ? null : nobodyRunsSpell(state, outbox), senderClaims: senders, target: chatToOpen(state, outbox) })
     if (plan !== null) await launchFor({ target: { chat: plan.chat, session: plan.session }, key: plan.key, spell: plan.spell, now })
+    return state
   }
   // The start-up check (2026-11-05, src/startupCheck.mjs and startupCheckRun.mjs): one moment where the board re-reads reality
   // (the app's chat folders of every account, the lanes' processes, the wake record, the outbox's bans, the open wake incidents),
@@ -5208,8 +5223,9 @@ async function main(args) {
         }
         // Pause and resume (spec 2026-10-18): once every chat holding a step has started a turn since Resume all, the
         // board sets running, and the banner goes. 2026-10-19: or 20 minutes after Resume all, whichever is first; the
-        // banner then names for an hour who did not start, as information.
-        if (resumeEnds(state.pause, clock())) {
+        // banner then names for an hour who did not start, as information. B1611: a board that wakes chats waits for its
+        // own first wake pass that counts (about a minute after its start) before it takes "every chat has started".
+        if (resumeEnds(state.pause, clock(), { wakeLooked: wakeLooked || !wakesChats })) {
           const set = await workAction({ action: 'resumed' }, 'server')
           if (set.ok && set.result.changed !== false) readState.reset()
         }
