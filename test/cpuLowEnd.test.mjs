@@ -178,6 +178,24 @@ test('a test run whose starter is gone (outside every chat\'s tree) that Low lim
   assert.deepEqual(view(left.pid), [ALL, 'Normal', false])
 })
 
+test('F87 beside it: a test run the board adopted (its shell and its chat\'s tree are gone) is left to its own fence in Full, is in Low\'s limits, and gets its own fence back, never all cores, not for one pass; another adopted helper gets the helper cores', async t => {
+  const [, ...run] = runTree(1, 9999)
+  const adopted = { pid: 710, parent: 9999, name: 'node.exe', commandLine: 'node D:/Projects/game/tools/watch.mjs', priority: CLASS.Normal, created: 710 }
+  const { windows, boardStarts, passes, view } = await world(t, [chat, board, game, adopted, ...run])
+  const tree = () => [2, 3, 4, 5, 6].map(offset => view(1000 + offset))
+  const cpu = boardStarts()
+  await passes(cpu)
+  assert.deepEqual([tree(), view(adopted.pid)], [FULL_TREE.slice(1), [HELPERS, 'Normal', false]])
+  await cpu.set('low')
+  assert.deepEqual([tree(), view(adopted.pid)], [LOW_TREE.slice(1), [LOW, 'Idle', true]])
+  const before = windows.sets.length
+  await cpu.set('full')
+  await passes(cpu)
+  assert.deepEqual([tree(), view(adopted.pid), view(game.pid)], [FULL_TREE.slice(1), [HELPERS, 'Normal', false], [ALL, 'Normal', false]])
+  const pids = new Set([2, 3, 4, 5, 6].map(offset => 1000 + offset))
+  assert.deepEqual([...new Set(windows.sets.slice(before).flat().filter(one => pids.has(one.pid)).map(one => one.affinity))], [WORK])
+})
+
 test('without a core map there is no fence to give back: a run gets what it got before, Normal on all cores', async t => {
   const { boardStarts, passes, view } = await world(t, [chat, board, ...runTree(1)], { heavy: null, fence: null })
   const cpu = boardStarts()
