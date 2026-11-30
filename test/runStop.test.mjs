@@ -167,6 +167,40 @@ test('the real case: GOLIVE_EVENTS names the file of the reporter\'s lines, whic
   assert.deepEqual(stoppedRun(file, dir).open, [])
 }))
 
+// Mutants: never lowered, always lowered, raised from idle, the script's own priority left lower.
+test('the real script: -BelowNormal starts a command below normal when the script runs at normal, never raises an idle one, and leaves the script as it was', { timeout: 60_000, skip: process.platform !== 'win32' }, () => inFolder((dir) => {
+  const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
+  const from = land.indexOf('\nfunction Invoke-GateCommand(')
+  assert.ok(from > 0)
+  const harness = join(dir, 'priority.ps1')
+  const path = name => `'${join(dir, name).replace(/'/g, "''")}'`
+  writeFileSync(join(dir, 'say.mjs'), "import { getPriority } from 'node:os'\nconsole.log(getPriority())\n")
+  writeFileSync(harness, [
+    "$ErrorActionPreference = 'Stop'",
+    'Set-StrictMode -Version 2.0',
+    land.slice(from + 1, land.indexOf('\n}\n', from) + 3),
+    'function Get-SleepGapMs { return [double]1e12 }',
+    'function Restore-HandOffPlace([string]$Dir) {}',
+    'function Write-SleptNote($Stretches, $Ms) {}',
+    "function Read-NewText($Path, $From) { return '' }",
+    "$pollMs = 50; $lockBeatSeconds = 1e9; $gateMinutes = [double]20; $gateQueueMinutes = [double]120",
+    '$self = [System.Diagnostics.Process]::GetCurrentProcess()',
+    "foreach ($class in 'Normal', 'Idle') {",
+    '  $self.PriorityClass = $class',
+    '  foreach ($low in $true, $false) {',
+    `    $log = Join-Path ${path('.')} "$class-$low.log"`,
+    `    $code = Invoke-GateCommand "\`"${process.execPath}\`" say.mjs" ${path('.')} $log -Limit 'x' -BelowNormal:$low`,
+    '    "$class $low code=$code said=$([System.IO.File]::ReadAllText($log).Trim()) self=$([System.Diagnostics.Process]::GetCurrentProcess().PriorityClass)"',
+    '  }',
+    '}',
+  ].join('\r\n'))
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+  const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
+  assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
+    'Normal True code=0 said=10 self=Normal', 'Normal False code=0 said=0 self=Normal', 'Idle True code=0 said=19 self=Idle', 'Idle False code=0 said=19 self=Idle',
+  ], ran.stdout + ran.stderr)
+}))
+
 // Mutants: each rerun gets the whole limit, the time used not added or only the last one's, a rerun with nothing left started, the words
 // of the limit, no look at the held place before a rerun.
 test('the real script: the reruns alone share one limit: each gets what the ones before it left, and with nothing left the next does not start', { timeout: 60_000, skip: process.platform !== 'win32' }, () => inFolder((dir) => {
