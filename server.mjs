@@ -1190,12 +1190,16 @@ async function main(args) {
   const workWriters = viewFile === null ? null : { dir: workDir, viewFile }
   // P3, the go-live line (src/goliveRunner.mjs): run by the board that writes the CPU mode file (the person's board) alone.
   const lineRuns = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) && workDir !== null
+  /** The go-live line's git check's limit, per git call: short, since every work call of that moment waits for the answer. */
+  const LINE_GIT_MS = 15_000
   /** P3: the board's git for `line`: the branch's head on origin (null when origin has none) and the worktrees that have it checked out. */
-  const lineGitOf = async ({ branch }) => {
+  // Chat 1's core review of the combo (2026-11-30): asked in `workAction` BEFORE the call enters the store's queue, within LINE_GIT_MS, so a
+  // slow GitHub never holds every other work call (F74's push check does the same).
+  const lineGitOf = async ({ branch }, { timeout = LINE_GIT_MS } = {}) => {
     if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return { remoteHead: null, worktrees: [] }
-    const remote = await gitCall(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: HERE })
+    const remote = await gitCall(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: HERE, timeout })
     if (remote.code !== 0) return { error: `git ls-remote: ${remote.err || remote.code}` }
-    const listed = await gitCall(['worktree', 'list', '--porcelain'], { cwd: HERE })
+    const listed = await gitCall(['worktree', 'list', '--porcelain'], { cwd: HERE, timeout })
     if (listed.code !== 0) return { error: `git worktree list: ${listed.err || listed.code}` }
     const worktrees = listed.out.split(/\r?\n\r?\n/).filter(block => block.split(/\r?\n/).includes(`branch refs/heads/${branch}`))
       .map(block => block.split(/\r?\n/).find(one => one.startsWith('worktree '))?.slice('worktree '.length)).filter(Boolean)
@@ -2041,7 +2045,7 @@ async function main(args) {
       checkWorktrees: id => stepLeftovers({ id, which: 'check', repos: knownRepos(), project: chatHomeOf(config), run: gitRunner(), fs: WORKTREE_FILES }),
       // P3, the go-live line: only the board that runs it (the mode writer) takes a step in; the board's git says whether the branch
       // is on origin at the named head and whether a worktree of it is left.
-      ...(lineRuns ? { lineFile: lineFileOf(join(HERE, 'data')), lineGit: lineGitOf } : {}),
+      ...(lineRuns ? { lineFile: lineFileOf(join(HERE, 'data')) } : {}),
       // Partner answers (2026-10-19): the focus goal, whose daily note lists the partner's answers of the day.
       focusGoal: state.focus?.id ?? null,
       // Autopilot (2026-10-31): whether it is on; an ask a chat files is routed at once (src/work/autopilot.mjs). A recap wait
@@ -2156,7 +2160,11 @@ async function main(args) {
     // F74 (chat 1's re-check): the put-down's push check asks git here, before the call enters the store's queue, for the one commit the
     // call is about (the checkpoint's); the API reads the answer, and none counts as not pushed.
     const pushedAhead = (await loops.run('put-down-push', () => pushedAheadOf(body))) ?? null
-    const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null) }) })
+    // Chat 1's core review of the combo (2026-11-30): the go-live line's git check (the branch on origin at its head, no worktree left) runs
+    // here too, before the queue and within LINE_GIT_MS; the API compares the answer for that branch, and none answers 503.
+    const lineGit = lineRuns && body?.action === 'line' && typeof body?.branch === 'string' && body.branch !== ''
+      ? { branch: body.branch, ...((await loops.run('line-git', () => lineGitOf({ branch: body.branch }))) ?? { error: "the board's git did not answer in time" }) } : null
+    const done = await workApi(body, { ...ctx, ...(lineGit === null ? {} : { lineGit }), ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null) }) })
     trace?.mark('action')
     // T9.1.1: a result check is a Quality Assurance task the work API makes itself (api.mjs `qaStep`): no word to the Advisor.
     // B359: a failed check counts an attempt of its goal: the guard looks whether it fires.
@@ -3017,6 +3025,9 @@ async function main(args) {
         if (holder === null || holder.ageMs >= STALE_LOCK_MS || (Number.isInteger(holder.pid) && !pidRuns(holder.pid))) return null
         return `${holder.by} lands ${holder.branch}`
       },
+      // Chat 1's core review of the combo: the pid that holds the landing lock now (null for none): a landing counts as running only while
+      // its own process also holds the lock, so a pid another program got after a restart never leaves the line on 'landing'.
+      lockPid: () => lockHolder(lockFile, clock())?.pid ?? null,
       // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
       stepState: reads.stepState,
       apply: async body => {

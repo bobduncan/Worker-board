@@ -50,6 +50,7 @@ import { LANDING_ROUTE_WHY, landingAskOfItem } from './landingAsk.mjs'
 import { DROP_ROUTE_WHY, dropAskOfItem } from './dropAsk.mjs'
 import { standardOf } from './standard.mjs'
 import { RECAP_AT_WORK } from './waitsOn.mjs'
+import { UNDER_WAY_STATES } from '../recapRound.mjs'
 
 // A look the partner handed over, or a worker's look with pictures or a Play link, that Autopilot keeps for the recap (src/work/keptLook.mjs): its
 // Route lines and its test.
@@ -937,7 +938,8 @@ export function recapWaitIds(step, items) {
   })
 }
 /** The states of a fix still to be built (the re-review of 2026-10-31): while one is, the step does not wait for the recap only. */
-const FIX_UNDER_WAY = ['new', 'refined', 'queued', 'taken', 'in progress', 'waiting on you']
+// P3 (chat 1's core review of the combo): one list with the recap's (recapRound.mjs UNDER_WAY_STATES, 'in line' among them).
+const FIX_UNDER_WAY = UNDER_WAY_STATES
 
 /**
  * What a step in review waits for the goal's recap for, when that is all it waits for: `[{ step, asks }]`, the steps whose own

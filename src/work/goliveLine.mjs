@@ -145,6 +145,16 @@ export const withGoOn = line => ({ ...line, faults: 0, lastFault: null, stopped:
  * (head null) is the item's by its branch alone: the window (at or after the start) keeps an older one out.
  */
 const isItems = (item, landing) => lower(landing?.branch) === lower(item.branch) && (landing?.head === null || landing?.head === undefined || lower(landing.head) === lower(item.head))
+  // Chat 1's core review of the combo (2026-11-30): and the line's own land.ps1 (its -By, `lineBy`): a chat's retry loop that logs
+  // slot-busy for the same branch and head while the line's landing runs is not the item's, so it never detaches that landing.
+  && (landing?.by === null || landing?.by === undefined || lower(landing.by) === lower(lineBy(item)))
+
+/** The -By the line's land.ps1 runs under, which its landings line carries: "go-live line - B7 - <builder>". */
+export const lineBy = item => `go-live line - ${item.step} - ${item.by || 'its builder'}`
+/** A landing counts as running this long after its start before its process must also hold data/landing.lock (land.ps1 takes it first). */
+export const START_GRACE_MS = 5 * 60_000
+/** No landing runs longer than this (the queue, the gate, the reruns alone and the clock are all below it): after it, the pid is another's. */
+export const LANDING_CAP_MS = 4 * 60 * 60_000
 
 /**
  * What became of a landing item, from the landings lines (`landings`: `{ at (ms), branch, head, result, kind, why, after, gateLog }`), by
@@ -154,7 +164,7 @@ const isItems = (item, landing) => lower(landing?.branch) === lower(item.branch)
  * land.ps1 runs no more: `goneAt` to record), or null (it still lands). Only a line for the item's branch AND head at or after its start counts, so an
  * older landing of the same branch never decides it; the newest such line decides. `runs(pid)` whether its land.ps1 still runs.
  */
-export function landingResult(item, landings, { now, runs = () => true, goneMs = GONE_MS } = {}) {
+export function landingResult(item, landings, { now, runs = () => true, goneMs = GONE_MS, lockPid = undefined, startGraceMs = START_GRACE_MS, capMs = LANDING_CAP_MS } = {}) {
   if (item === null || item?.state !== 'landing') return null
   const started = Number.isFinite(item.startedAt) ? item.startedAt : -Infinity
   const mine = (Array.isArray(landings) ? landings : []).filter(one => Number.isFinite(one?.at) && one.at >= started && isItems(item, one)).sort((a, b) => b.at - a.at)
@@ -168,7 +178,10 @@ export function landingResult(item, landings, { now, runs = () => true, goneMs =
     const gateLog = typeof line.gateLog === 'string' && line.gateLog !== '' ? line.gateLog : null
     return { kind: RETURNS.includes(kind) ? 'returned' : 'fault', why, gateLog, line, ...(ROLLBACKS.includes(kind) ? { rollback: true, stop: kind === 'rollback-failed' } : {}) }
   }
-  const isRunning = Number.isInteger(item.pid) && runs(item.pid)
+  // Chat 1's core review of the combo (2026-11-30): a pid alone is no proof after a PC restart (another program may have the number): the
+  // landing runs while its process runs AND holds data/landing.lock (`lockPid`), after a short start-up grace, and never past the cap.
+  const age = now - started
+  const isRunning = Number.isInteger(item.pid) && runs(item.pid) && age < capMs && (lockPid === undefined || lockPid === item.pid || age < startGraceMs)
   if (isRunning) return null
   if (!Number.isFinite(item.goneAt)) return { kind: 'gone' }
   return now - item.goneAt >= goneMs ? { kind: 'fault', why: ENDED_WITHOUT_LINE, gateLog: null, line: null } : null

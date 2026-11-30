@@ -3172,8 +3172,17 @@ async function lineUp(body, w) {
   if (!/^[0-9a-f]{7,40}$/.test(head)) return refuse(400, `Name the head of ${branch} you pushed in "head" (its commit hash, 7 to 40 characters).`)
   const go = line(body.go ?? body.text, 300)
   if (go === '' || !GO_TIME.test(go)) return refuse(400, `Quote chat 1's go in "go": its words and its time ("go for ${id} · 15:24").`)
-  if (typeof w.lineGit !== 'function') return refuse(503, "This board cannot read its git now: try again in a minute.")
-  const git = await w.lineGit({ branch, head })
+  // Chat 1's core review of the combo (2026-11-30): a step still blocked, or waiting for something, lands after that, never ahead of it (a
+  // go given ahead of a blocker names the order); the board checks it here, the worker's own words are not enough.
+  const open = blockersOpen(found.item, { store: w.store })
+  if (open.length > 0) return refuse(409, `${id} is still blocked by ${open.join(', ')}: the line lands a step only after its blockers are done. Call line again when they are.`)
+  const waits = waitWords(found.item)
+  if (typeof waits === 'string' && waits.trim() !== '') return refuse(409, `${id} still waits for ${waits.trim()}: the line lands a step only once it waits for nothing.`)
+  // The board's git answer, asked BEFORE this call entered the store's queue (server.mjs `workAction`, as F74's push check): a value for this
+  // branch; the tests' seam is a function. Nothing here waits for GitHub while every other work call waits behind it.
+  const git = typeof w.lineGit === 'function' ? await w.lineGit({ branch, head })
+    : w.lineGit !== null && typeof w.lineGit === 'object' && String(w.lineGit.branch ?? '').toLowerCase() === branch.toLowerCase() ? w.lineGit : null
+  if (git === null) return refuse(503, w.lineGit === undefined || w.lineGit === null ? "This board cannot read its git now: try again in a minute." : `The board asked git about ${w.lineGit.branch}, not ${branch}: name the branch in "branch" and call line again.`)
   if (git === null || typeof git !== 'object' || typeof git.error === 'string') return refuse(503, `The board's git did not answer${typeof git?.error === 'string' ? ` (${git.error})` : ''}: try again in a minute.`)
   const remote = typeof git.remoteHead === 'string' ? git.remoteHead.toLowerCase() : null
   if (remote === null) return refuse(409, `${branch} is not on the board's origin: push it first (git push -u origin ${branch}). The go-live line lands board branches only; a game step reports as before.`)
@@ -3219,7 +3228,9 @@ async function lineStep(body, w, { notLanding = true, orLost = false } = {}) {
   // Chat 1's third look (E): a step "in line" whose line lost its item (the rule line-lost) may still be taken out.
   if (kept === null && orLost && stateOf(found.item) === 'in line') return { ok: true, found, id, kept: null }
   if (kept === null) return refuse(409, `${id} is not in the go-live line.`)
-  if (notLanding && kept.state === 'landing') return refuse(409, `${id} lands now (${kept.branch}): wait for its landing's end.`)
+  // Chat 1's core review of the combo (2026-11-30): a landing whose land.ps1 the runner found gone (`goneAt`: its pid runs no more, or holds
+  // no lock after a restart) is no landing any more: Main may take the step out instead of waiting for the 20 minutes' fault.
+  if (notLanding && kept.state === 'landing' && !Number.isFinite(kept.goneAt)) return refuse(409, `${id} lands now (${kept.branch}): wait for its landing's end.`)
   return { ok: true, found, id, kept }
 }
 

@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { failingFiles, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
-import { ROLLBACK_FAILED_WORDS, itemFor, landingOf, landingResult, landingsOf, lineFileOf, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
+import { ROLLBACK_FAILED_WORDS, itemFor, lineBy, landingOf, landingResult, landingsOf, lineFileOf, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
 export const LINE_EVERY_MS = 30_000
@@ -80,7 +80,8 @@ export function startLand({ boardDir, branch, by, start = spawn }) {
 }
 
 /** The `-By` of a landing the line starts, ASCII only (it goes through a command line): "go-live line - <step> - <worker>". */
-export const lineBy = item => `go-live line - ${item.step} - ${item.by || 'its builder'}`
+// The -By of the line's land.ps1 lives with the line's reading of the landings lines (goliveLine.mjs): the same words on both sides.
+export { lineBy } from './work/goliveLine.mjs'
 
 /**
  * Merges origin/main into the item's head in a temporary worktree and pushes the result to the branch: `{ ok: true, head }` (the head
@@ -187,14 +188,22 @@ export function revertOf(log, branch) {
  * board), `readLog(path)` (a gate log's text, or null).
  */
 export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ branch, by }) => startLand({ boardDir, branch, by }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
-  now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, runs = pidRuns, stepState = async () => null, apply, readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir() }) {
+  now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockPid = () => undefined, runs = pidRuns, stepState = async () => null, apply, readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir() }) {
   const file = lineFileOf(dataDir)
   let running = null
 
+  /**
+   * The failing test files a refusal names, and the log to open: the gate log's; when it names none and the guard stage (F89) wrote its
+   * one "guards: N file(s) red" line, the guard output beside it (`<gate log>.guards.log`) and that file's path (chat 1's core review).
+   */
   const failingOf = async gateLog => {
-    if (typeof gateLog !== 'string' || gateLog === '') return []
+    if (typeof gateLog !== 'string' || gateLog === '') return { failing: [], gateLog: null }
     const text = await readLog(gateLog)
-    return typeof text === 'string' ? failingFiles(text) : []
+    const named = typeof text === 'string' ? failingFiles(text) : []
+    if (named.length > 0 || typeof text !== 'string' || !/^guards: \d+ file\(s\) red\b/m.test(text)) return { failing: named, gateLog }
+    const guards = await readLog(`${gateLog}.guards.log`)
+    const fromGuards = typeof guards === 'string' ? failingFiles(guards) : []
+    return fromGuards.length > 0 ? { failing: fromGuards, gateLog: `${gateLog}.guards.log` } : { failing: [], gateLog }
   }
   /** The work API's answer means the step is no longer in the line (refused as not in line, or gone): its item may go. */
   const isLeft = done => done?.ok === true || ((done?.status === 409 || done?.status === 404) && /not in the go-live line|no such item/.test(String(done?.why ?? '')))
@@ -243,7 +252,7 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
   }
 
   const settle = async item => {
-    const result = landingResult(item, await readLandings(), { now: now(), runs })
+    const result = landingResult(item, await readLandings(), { now: now(), runs, lockPid: lockPid() })
     if (result === null) return { did: 'landing', step: item.step }
     if (result.kind === 'gone') {
       await updateLine(file, line => withChange(line, item.step, { goneAt: now() }))
@@ -256,7 +265,10 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
     }
     if (result.kind === 'landed') return landed(item, result.line.after ?? item.head, result.line.at)
     if (result.rollback === true) return rolledBack(item, result)
-    if (result.kind === 'returned') return giveBack(item, { why: result.why, gateLog: result.gateLog, failing: await failingOf(result.gateLog) })
+    if (result.kind === 'returned') {
+      const named = await failingOf(result.gateLog)
+      return giveBack(item, { why: result.why, gateLog: named.gateLog, failing: named.failing })
+    }
     // A landing that ended with no line may have landed all the same: origin/main holds its head, kept.
     if (result.line === null) {
       const onMain = await landedOnMain(item, { git, boardDir })
@@ -303,6 +315,10 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
     const still = itemFor(now_, next.step)
     if (still === null || still.held || still.state !== 'waiting' || now_.stopped !== null) return { did: 'none', step: next.step, why: still === null ? `${next.step} left the line while it merged` : `${next.step} was held while it merged` }
     if (await stepState(next.step) !== 'in line') return { did: 'none', step: next.step, why: `${next.step} left the line while it merged` }
+    // Chat 1's core review of the combo (2026-11-30): Pause all, the CPU mode and the lock, read again just before land.ps1 starts: the merge
+    // took minutes, and a pause or Low that came meanwhile starts no landing. The merged head is kept on the item (`pushing`) for the next look.
+    const holdNow = startHold({ stopped: now_.stopped, paused: await paused(), level: await level(), lockBusy: lockBusy() })
+    if (holdNow !== null) return { did: 'none', step: next.step, why: `${holdNow} (after the merge: ${next.step} waits with its merged head ${String(merged.head).slice(0, 8)})` }
     const startedAt = now()
     const pid = await runLand({ branch: next.branch, by: lineBy(next) })
     await updateLine(file, kept => withChange(kept, next.step, { state: 'landing', head: merged.head, pid: Number.isInteger(pid) ? pid : null, startedAt, lastError: undefined, retryAt: undefined }))

@@ -10,6 +10,7 @@ import { fixesThrough, gitCheckPassed, needsResultCheck, resultCheckOf } from '.
 import { refineAsksOf } from './stepAsks.mjs'
 import { rethinkWords } from './rethink.mjs'
 import { putDownOf } from './holderTimers.mjs'
+import { isReturned } from './goliveLine.mjs'
 
 const idsIn = value => (value ?? '').match(/\b[A-Z]\d+\b/g) ?? []
 const asksOf = (item, ctx) => [...(ctx.store?.items?.values() ?? [])]
@@ -159,21 +160,32 @@ export function overlapIn(items, item, states = UNDER_WAY) {
   // F74 (chat 1's re-check 2): between two READY put-down steps only the older put-down (its stamp, then the lower id) holds the other, never both
   // ways, or neither would be handed out and nothing would say so.
   const ownPutDown = valueOf(item, 'State') === 'refined' ? putDownOf(item) : null
-  const ownReady = ownPutDown !== null && blockersOpen(item, { store: { items } }).length === 0
+  // P3 × F74 (chat 1's core review of the combo, 2026-11-30): a step the go-live line returned (refined, `Returned`) is first of all in the
+  // hand-out (handOut.mjs RETURNED_RANK): a ready put-down step never holds it, and it holds the put-down and new steps on its files.
+  const ownReturned = valueOf(item, 'State') === 'refined' && isReturned(item)
+  const ownReady = (ownPutDown !== null || ownReturned) && blockersOpen(item, { store: { items } }).length === 0
   for (const other of items.values()) {
     // F74: a step the board put down (refined, its builder named) holds its files again once its blocker is done (it is ready, nearly finished):
     // new work on them waits for it, not the other way round. While it is still blocked it holds nothing (chat 1's re-check: two put-down
     // steps never hold each other).
-    const isPutDown = valueOf(other, 'State') === 'refined' && putDownOf(other) !== null && blockersOpen(other, { store: { items } }).length === 0
-    if (other === item || valueOf(other, 'Id') === valueOf(item, 'Id') || (!states.includes(valueOf(other, 'State')) && !isPutDown)) continue
-    if (isPutDown && ownReady && isNewerPutDown(putDownOf(other), other, ownPutDown, item)) continue
+    const otherRefined = valueOf(other, 'State') === 'refined'
+    const otherReady = otherRefined && blockersOpen(other, { store: { items } }).length === 0
+    const isReturnedOne = otherReady && isReturned(other)
+    const isPutDown = otherReady && !isReturnedOne && putDownOf(other) !== null
+    if (other === item || valueOf(other, 'Id') === valueOf(item, 'Id') || (!states.includes(valueOf(other, 'State')) && !isPutDown && !isReturnedOne)) continue
+    // A ready returned step is held by no put-down step; between two ready returned steps the lower id holds (one order, never both ways).
+    if (isPutDown && ownReady && ownReturned) continue
+    if (isReturnedOne && ownReady && ownReturned && byIdOrder(valueOf(other, 'Id'), valueOf(item, 'Id')) > 0) continue
+    if (isPutDown && ownReady && ownPutDown !== null && isNewerPutDown(putDownOf(other), other, ownPutDown, item)) continue
     for (const theirs of touchesOf(other)) {
       const own = mine.find(one => covers(one, theirs))
-      if (own !== undefined) return { id: valueOf(other, 'Id'), state: isPutDown ? 'put down' : valueOf(other, 'State'), mine: named(own), theirs: named(theirs) }
+      if (own !== undefined) return { id: valueOf(other, 'Id'), state: isReturnedOne ? 'returned' : isPutDown ? 'put down' : valueOf(other, 'State'), mine: named(own), theirs: named(theirs) }
     }
   }
   return null
 }
+
+const byIdOrder = (a, b) => String(a).localeCompare(String(b), 'en', { numeric: true })
 
 /** Whether the put-down `theirs` (of `other`) is the newer of two: a later stamp, or the same stamp and the higher id; a stamp not known counts oldest. */
 const isNewerPutDown = (theirs, other, own, item) => {

@@ -157,7 +157,7 @@ export function readyList(items, { now, focus = null, focusGoals = [], backup = 
     const overlap = overlapIn(items, item, COUNTS_FOR_TOUCHES)
     if (overlap !== null) {
       // F5 review 12: the words say where that step stands: given, waiting on the person, or under way.
-      held.push({ id, why: `waits: same files as ${overlap.id}, ${overlap.state === 'queued' ? 'given' : overlap.state === 'waiting on you' ? 'which waits for you' : overlap.state === 'put down' ? 'put down (nearly finished: it comes first)' : overlap.state === 'in line' ? 'in the go-live line' : 'under way'}`, overlap: overlap.id })
+      held.push({ id, why: `waits: same files as ${overlap.id}, ${overlap.state === 'queued' ? 'given' : overlap.state === 'waiting on you' ? 'which waits for you' : overlap.state === 'put down' ? 'put down (nearly finished: it comes first)' : overlap.state === 'returned' ? 'returned by the go-live line (nearly finished: it comes first)' : overlap.state === 'in line' ? 'in the go-live line' : 'under way'}`, overlap: overlap.id })
       continue
     }
     const pinned = valueOf(item, 'Pinned') === null ? null : bare(valueOf(item, 'Pinned'), prefix)
