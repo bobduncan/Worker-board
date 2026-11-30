@@ -720,14 +720,23 @@ describe('0.38.1: a load while a turn is starting (the review: the record said b
     expect(turnEnds(w).length).toBe(1)
   })
 
-  // What ends the doubt: the chat's own turn starting or ending, a /clear, or ten minutes with no call of the model's.
-  copies('the doubt ends after ten minutes: a stray call then says nothing of a turn', idle, async ($, { w, clock }) => {
-    await started($)
-    await clock.run(11 * MIN)
-    await $.tool.call({ tool: 'Read', file_path: 'x' } as never)
-    await rest()
-    expect([...new Set(said(w))]).toEqual(['idle'])
-  })
+  // What ends the doubt: the chat's own turn starting or ending, a /clear, or ten minutes with no call of the model's and, by then,
+  // nothing open any more.
+  const doneRows = [{ role: 'user', text: 'go' }, { role: 'assistant', text: 'Done.', toolUses: [] }]
+  for (const [what, between] of [['a record', undefined], ['a copy before 0.38.1', older]] as const) {
+    copies(`the doubt ends after ten minutes where nothing is open (${what}): a stray call then says nothing of a turn`, idle, async ($, { w, clock }) => {
+      await started($)
+      await clock.run(9 * MIN)
+      expect(recordOf(w).isTurnDoubted).toBe(true)
+      await clock.run(2 * MIN)
+      expect(recordOf(w).isTurnDoubted).toBe(false)
+      await $.tool.call({ tool: 'Read', file_path: 'x' } as never)
+      await rest()
+      expect(last(w)).toBe('idle')
+      expect(said(w)).not.toContain('busy')
+    }, { between, after: { rows: doneRows } })
+  }
+
   copies('a stray call within them (no turn runs) reads busy for ten minutes at most', idle, async ($, { w, clock }) => {
     w.rows = [{ role: 'assistant', text: 'Done.', toolUses: [] }]
     await started($)
@@ -762,6 +771,48 @@ describe('0.38.1: a load while a turn is starting (the review: the record said b
     await rest()
     expect(said(w)).not.toContain('busy')
   })
+
+  // The check of the repairs: a load in the middle of a turn that took none over. What is still open then keeps the doubt, so the
+  // turn's next call says busy and its end is told, with the question it closes with.
+  const askedRows = [{ role: 'user', text: 'go' }, { role: 'assistant', text: 'One thing first.', toolUses: [{ tool: 'AskUserQuestion', input: {} }] }]
+  const answeredRows = [{ role: 'user', text: 'go' }, { role: 'assistant', text: 'One thing first.', toolUses: [{ tool: 'AskUserQuestion', input: {}, result: {} }] }]
+  const inTurn: Play = async $ => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+  }
+  const spoilt = damaged(() => 'x')
+  const unmarked = (from: Left): Left => ({ ...from, env: {} })
+  const open: [string, (from: Left) => Left, Partial<World>][] = [
+    ['a question is open (a copy before 0.38.1)', older, { rows: askedRows }],
+    ['a question is open (a damaged record)', spoilt, { rows: askedRows }],
+    ['a question is open (no mark)', unmarked, { rows: askedRows }],
+    ['the rows cannot be read', older, { rows: null }],
+    ['a subagent runs', spoilt, { rows: doneRows, agents: ['a1'] }],
+  ]
+  for (const [what, between, after] of open) {
+    copies(`past the ten minutes the turn is still doubted while ${what}: the next call says busy, its end is told`, inTurn, async ($, { w, clock }) => {
+      await started($)
+      await clock.run(25 * MIN)
+      expect(said(w)).not.toContain('busy')
+      // It has just ended, and the model thinks: one look finds nothing open, which is not enough (no call is open then either).
+      w.rows = answeredRows
+      w.agents = []
+      await clock.run(3.5 * MIN)
+      await $.tool.call({ tool: 'Read', file_path: 'x' } as never)
+      await rest()
+      expect(last(w)).toBe('busy')
+      await $.turn.complete({ ...ENDED, answer: 'Done.\n\n> **For you**\n> 1. **Answer:** A or B?', durationMs: 30 * MIN, turnId: 't1' })
+      await rest()
+      expect(last(w)).toBe('idle')
+      expect(turnEnds(w).map(one => String(one.forYouText).includes('A or B?'))).toEqual([true])
+    }, { between, after })
+  }
+  copies('... and six hours from the load at most', inTurn, async ($, { w, clock }) => {
+    await started($)
+    await clock.run(359 * MIN)
+    expect(recordOf(w).isTurnDoubted).toBe(true)
+    await clock.run(9 * MIN)
+    expect(recordOf(w).isTurnDoubted).toBe(false)
+  }, { between: older, after: { rows: askedRows } })
 
   copies('a record that says busy with no turn is not sure: idle WITH background for ten minutes, and a call says busy', idle, async ($, { w, clock }) => {
     await started($)

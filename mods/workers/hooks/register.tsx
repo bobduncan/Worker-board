@@ -2822,8 +2822,9 @@ async function backgroundNow($: EngineInterface): Promise<boolean> {
  *   the chat says idle with background (GUESS_MOST_MS at most), and the host is asked again at every ping (`askHostAgain`). Its
  *   first answer decides, however late; what this copy saw meanwhile (`early`) is newer than the record and stands.
  * Where no turn was taken over, one may still run that no copy heard start: it is doubted (`doubtTurn`) until a turn of the chat's
- * own starts or ends, a /clear, or UNSURE_MS with no call of the model's. A call says busy; with nothing more heard, and no call
- * open, that is given up after BACK_QUIET_MS and two quiet looks (about 8 minutes), so a stray call never reads as busy for long.
+ * own starts or ends, a /clear, or UNSURE_MS with no call of the model's and nothing open by then (`endDoubt`). A call says busy;
+ * with nothing more heard, and no call open, that is given up after BACK_QUIET_MS and two quiet looks (about 8 minutes), so a
+ * stray call never reads as busy for long.
  * Nothing taken over stays for ever: a task leaves at its end's note, its deadline or after TAKEN_MOST_MS; a turn or a question
  * whose end no copy heard is given up by `takenQuiet`. These times do not count while the PC sleeps (`stayAwake`).
  */
@@ -2888,9 +2889,13 @@ let quietLooks = 0
 let takenForms = 0
 /** The process's environment holds this copy's `processRun` as its mark. */
 let isMarked = false
-/** A turn may run that this copy knows nothing of (none was taken over, or it was given up): the next call of the model's says so; until then at most. */
+/**
+ * A turn may run that this copy knows nothing of (none was taken over, or it was given up): the next call of the model's says so.
+ * When it is looked at next whether that may still be, and how many looks in a row found nothing open (`endDoubt`).
+ */
 let isTurnDoubted = false
-let doubtUntil = Infinity
+let doubtLookAt = Infinity
+let doubtQuietLooks = 0
 /** The rows are to be read once for the end of a task taken over. */
 let isGapDue = false
 /** A prompt or a turn came in, in the copy before, since it decided the clear on its way: that clear is let go (`pendingMark`). */
@@ -3017,7 +3022,8 @@ async function typedWordsLeft($: EngineInterface): Promise<TypedWord[]> {
 
 /**
  * A hook begins: it waits for the look at the copy before, once per copy. Its wait is on this mod's own promise, so it counts on
- * the hook's budget: raced like any other work of a hook (`withinHook`); past the deadline the hook goes on (`isLate` below).
+ * the hook's budget: raced like any other work of a hook (`withinHook`); past the deadline the hook goes on, and what this copy
+ * sees until the host has answered stands (`early`).
  */
 async function begun($: EngineInterface, next: HookNext | null): Promise<void> {
   if (!isTakenOver) await withinHook($, takeOver($), () => undefined, next)
@@ -3030,7 +3036,7 @@ function stayAwake(now: number): void {
   if (slept <= ASLEEP_MS) return
   takenOverAt += slept
   lookedAt += slept
-  doubtUntil += slept
+  doubtLookAt += slept
   if (unsureUntil !== null) unsureUntil += slept
   if (takenAt !== null) takenAt += slept
   for (const id of limitedIds) {
@@ -3039,10 +3045,11 @@ function stayAwake(now: number): void {
   }
 }
 
-/** A turn may run that this copy knows nothing of, until `until` at the latest. */
+/** A turn may run that this copy knows nothing of: until `until`, and for as long as something is still open then (`endDoubt`). */
 function doubtTurn(until: number): void {
   isTurnDoubted = true
-  doubtUntil = until
+  doubtLookAt = until - LOOK_AGAIN_MS
+  doubtQuietLooks = 0
 }
 
 /** Goes on from the copy before, once. Each thing it waits for is bounded by KEPT_READ_MS. */
@@ -3267,23 +3274,46 @@ function leaveTaken(): void {
 }
 
 /**
- * At a ping: a doubt that has had its time ends. A turn or a question taken over, with no sign of the chat's own loop for
- * TAKEN_QUIET_MS (BACK_QUIET_MS for a turn known by a call alone), is looked at every LOOK_AGAIN_MS: while a call made since the last
- * prompt has no result (a long call, a question, a popup), the rows cannot be read, or a subagent runs, it still counts,
- * TAKEN_MOST_MS from the load at most. Two looks in a row that find nothing (a call that has just ended has none open either, and
- * the model writes): its end was heard by no copy, and the chat reports what stands now. Its end is not told (its answer is not
- * known), but a `turn.complete` that comes after all still tells it, and a call says busy again.
+ * One look: whether a turn may still run. A call made since the last prompt has no result (a long call, a question, a popup), the
+ * rows cannot be read, or a subagent runs; TAKEN_MOST_MS from the load at most.
+ */
+async function mayRun($: EngineInterface, now: number): Promise<boolean> {
+  if (now - takenOverAt >= TAKEN_MOST_MS) return false
+  const rows = await seenRows($, CALL_ROWS)
+  return rows === null || isCallOpen(rows) || (await busyWhy($)) !== null
+}
+
+/**
+ * At a ping: the doubt ends when it has had its time and two looks in a row, LOOK_AGAIN_MS apart, find nothing open (one is not
+ * enough: see `takenQuiet`); the first look is that long before its time is over. Never by the clock alone: a question may stay
+ * open for hours, and the turn's next call must still say busy, or its end is not told.
+ */
+async function endDoubt($: EngineInterface, now: number): Promise<void> {
+  const next = now + LOOK_AGAIN_MS
+  doubtLookAt = next
+  const isOpen = await mayRun($, now)
+  // A sign came while this looked.
+  if (!isTurnDoubted || isInTurn || doubtLookAt !== next) return
+  doubtQuietLooks = isOpen ? 0 : doubtQuietLooks + 1
+  if (doubtQuietLooks >= 2) isTurnDoubted = false
+}
+
+/**
+ * At a ping: a doubt may end (`endDoubt`). A turn or a question taken over, with no sign of the chat's own loop for
+ * TAKEN_QUIET_MS (BACK_QUIET_MS for a turn known by a call alone), is looked at every LOOK_AGAIN_MS: while it may run (`mayRun`),
+ * it still counts. Two looks in a row that find nothing (a call that has just ended has none open either, and the model writes):
+ * its end was heard by no copy, and the chat reports what stands now. Its end is not told (its answer is not known), but a
+ * `turn.complete` that comes after all still tells it, and a call says busy again.
  */
 async function takenQuiet($: EngineInterface): Promise<void> {
   const now = clockSeen
   if (now === null) return
-  if (isTurnDoubted && !isInTurn && now >= doubtUntil) isTurnDoubted = false
+  if (isTurnDoubted && !isInTurn && now >= doubtLookAt) await endDoubt($, now)
   const seen = takenAt
   if (seen === null || now - seen < (isTurnByCall ? BACK_QUIET_MS : TAKEN_QUIET_MS) || now - lookedAt < LOOK_AGAIN_MS) return
   lookedAt = now
   const isOver = now - takenOverAt >= TAKEN_MOST_MS
-  const rows = isOver ? [] : await seenRows($, CALL_ROWS)
-  const isRunning = rows === null || isCallOpen(rows) || (!isOver && (await busyWhy($)) !== null)
+  const isRunning = await mayRun($, now)
   // A sign came while this looked.
   if (takenAt !== seen) return
   quietLooks = isRunning ? 0 : quietLooks + 1

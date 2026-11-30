@@ -5126,8 +5126,11 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
 - **A turn no copy heard start** (a load while one starts). The turn is in the record before its report goes out, and where none
   was taken over it is doubted (`isTurnDoubted`): the first call of the model's says busy, and its end is told, from its own
   event when no call came. A record that says busy with no turn is not sure. What ends the doubt: a turn of the chat's own that
-  starts or ends, a /clear, or 10 minutes with no call. A stray call with no turn running reads busy for about 8 minutes: 5
-  with nothing more heard and no call open, then two quiet looks.
+  starts or ends, a /clear, or 10 minutes with no call and nothing open by then (`endDoubt`: two looks in a row, 3 minutes
+  apart, find no call open and no subagent, and could read the rows). It never ends by the clock alone: a question open for
+  longer keeps it, 6 hours from the load at most, so the turn's next call still says busy and its end, with its "For you"
+  block, is told. A stray call with no turn running reads busy for about 8 minutes: 5 with nothing more heard and no call
+  open, then two quiet looks.
 - **Nothing taken over stays for ever:** a task leaves at its end's note (also one that came between the copies, read from the
   conversation once), its Monitor's deadline, or 6 hours after the first load. A turn or question with no call that began or
   ended for 15 minutes is looked at every 3 minutes (`takenQuiet`) and given up after two looks in a row that find no call open
