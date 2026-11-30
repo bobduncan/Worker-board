@@ -52,20 +52,23 @@ const NAMES = ['Main', 'Board', 'Support']
 const ALL_RUN = { shown: { Main: NOW - 5_000, Board: NOW - 5_000, Support: NOW - 5_000 }, other: {} }
 const BOARD = { startedAt: NOW - 60 * MIN, offSince: null }
 
-function build({ pause = null, steps = [held('B269', 'Board'), held('B280', 'Support')], tails = {}, outbox = [], seen = ALL_RUN, board = BOARD, restartNote = null, reports = null, goLive = null, hearing = null, mods = {} } = {}) {
+/** B1639: `supervisor` names a Supervisor's chat in the list (its mod asked a moment ago, its turn ended 20 minutes ago). */
+function build({ pause = null, steps = [held('B269', 'Board'), held('B280', 'Support')], tails = {}, outbox = [], seen = ALL_RUN, board = BOARD, restartNote = null, reports = null, goLive = null, hearing = null, mods = {}, supervisor = null } = {}) {
   const work = storeFromText('## Board\n', { now: NOW - 120 * MIN })
   for (const item of steps) work.items.set(item.head.get('Id'), item)
   work.pause = pause
-  const turns = { Main: ended(30), Board: ended(20), Support: ended(20), ...tails }
+  const names = supervisor === null ? NAMES : [...NAMES, supervisor]
+  const turns = { Main: ended(30), Board: ended(20), Support: ended(20), ...(supervisor === null ? {} : { [supervisor]: ended(20) }), ...tails }
+  const heard = supervisor === null || seen !== ALL_RUN ? seen : { ...ALL_RUN, shown: { ...ALL_RUN.shown, [supervisor]: NOW - 5_000 } }
   const raw = {
-    listText: '{"prefix":"Game - ","main":"Main"}',
-    appChatTexts: NAMES.map(app),
-    tails: Object.fromEntries(NAMES.map(name => [`cli-${name}`, { text: turns[name].lines.join('\n'), isCut: false, modifiedAt: turns[name].at, ...(mods[name] === undefined ? {} : { mods: mods[name] }) }])),
+    listText: supervisor === null ? '{"prefix":"Game - ","main":"Main"}' : `{"prefix":"Game - ","main":"Main","supervisor":"${supervisor}"}`,
+    appChatTexts: names.map(app),
+    tails: Object.fromEntries(names.map(name => [`cli-${name}`, { text: turns[name].lines.join('\n'), isCut: false, modifiedAt: turns[name].at, ...(mods[name] === undefined ? {} : { mods: mods[name] }) }])),
     planLineTexts: {},
     work, adviceText: null, folders: null, askTexts: [], pictureLists: {},
     appStartedAt: NOW - 3 * 60 * MIN, restartNote, goLive,
   }
-  return buildState(raw, { lines: [], outbox, runs: [], now: NOW, config, seen, board, reports, hearing })
+  return buildState(raw, { lines: [], outbox, runs: [], now: NOW, config, seen: heard, board, reports, hearing })
 }
 const MAIN = { name: 'Main', title: 'Game - Main', session: 'local_Main', isRunning: true, hasActed: false }
 
@@ -239,6 +242,51 @@ test('B1612: under the pause the row of a chat with only a command reads Paused 
   assert.deepEqual(rowOf({ agents: true }), ['Working', 'background'])
   assert.deepEqual(rowOf({}), ['Working', 'background'])
   assert.deepEqual(rowOf({ agents: false }, {}), ['Working', 'background'])
+})
+
+// B1639 (chat 1's review of B1612, built on 0f5c425a and fcfda01d): the Supervisor's chat was not among the chats a pause reads, so a
+// Supervisor with a busy report 4 s old and an open turn gave working [] and Safe, and Shut down could stop the board in its turn.
+const PAUSING = { state: 'pausing', since: PAUSED, by: 'person' }
+const watchSays = (state, more = {}) => new Map([['Watch', { state, since: NOW - 2 * MIN, background: false, at: NOW - 4_000, session: 'cli-Watch', mod: '0.40.0', ...more }]])
+const watchOf = state => state.pause.chats.filter(chat => chat.name === 'Watch')
+
+test('B1639, the real case: a Supervisor in a turn holds Safe, is named working and counted once; Shut down waits for it', () => {
+  const state = build({ pause: PAUSING, supervisor: 'Watch', tails: { Watch: running(2) }, reports: watchSays('busy'), steps: [] })
+  assert.deepEqual([state.pause.working, state.pause.isSafe], [['Watch'], false])
+  assert.deepEqual(watchOf(state), [{ name: 'Watch', state: 'working' }])
+  assert.equal(isShutdownDue({ shutdown: { at: NOW - MIN }, pause: state.pause, now: NOW }), false, 'Shut down goes by isSafe')
+  // A line handed to it and not typed yet: typing, still once in the chats.
+  const typed = build({ pause: PAUSING, supervisor: 'Watch', reports: watchSays('idle'), steps: [], outbox: [{ id: 'w9', to: 'Watch', state: 'taken', at: NOW - 3_000, takenAt: NOW - 3_000, command: 'work', text: 'work: B300 is yours' }] })
+  assert.deepEqual([typed.pause.typing, watchOf(typed), typed.pause.isSafe], [['Watch'], [{ name: 'Watch', state: 'typing' }], false])
+})
+
+test('B1639: the Supervisor in its question form is asking; a helper holds Safe and is named; a command alone, idle, asleep and off are safe', () => {
+  const of = (reports, more = {}) => build({ pause: PAUSING, supervisor: 'Watch', reports, steps: [], ...more })
+  const asking = of(watchSays('asking'))
+  assert.deepEqual([asking.pause.asking, asking.pause.isSafe], [['Watch'], false])
+  const helper = of(watchSays('idle', { background: true, agents: true }))
+  assert.deepEqual([watchOf(helper), helper.pause.isSafe], [[{ name: 'Watch', state: 'background', background: 'agent' }], false])
+  const command = of(watchSays('idle', { background: true, agents: false }))
+  assert.deepEqual([watchOf(command), command.pause.isSafe], [[{ name: 'Watch', state: 'still', background: 'command' }], true])
+  const idle = of(watchSays('idle'))
+  assert.deepEqual([watchOf(idle), idle.pause.isSafe], [[{ name: 'Watch', state: 'still' }], true])
+  // Asleep: its busy report is from before the app's start, so its process (and its turn) ended with the app.
+  const asleep = build({ pause: PAUSING, supervisor: 'Watch', reports: watchSays('busy', { at: NOW - 4 * 60 * MIN }), steps: [] })
+  assert.deepEqual([watchOf(asleep), asleep.supervisorChat.asleep, asleep.pause.isSafe], [[{ name: 'Watch', state: 'still' }], true, true])
+  // Off: a turn left open by a quit app (its last line hours ago), the app does not run it and nothing heard it.
+  const off = of(null, { seen: { shown: { Main: NOW - 5_000, Board: NOW - 5_000, Support: NOW - 5_000 }, other: {} }, tails: { Watch: { lines: [typed(NOW - 240 * MIN, 'Go on.'), step(NOW - 230 * MIN, 'Build')], at: NOW - 230 * MIN } } })
+  assert.deepEqual([watchOf(off), off.pause.isSafe], [[{ name: 'Watch', state: 'off' }], true])
+})
+
+test('B1639: the Supervisor is read only while pausing: resuming and running give the same facts as without it, also when it owns a step', () => {
+  const steps = [held('B269', 'Board'), held('B300', 'Watch')]
+  const busy = { tails: { Watch: running(2) }, reports: watchSays('busy') }
+  for (const pause of [{ state: 'resuming', since: PAUSED, by: 'person' }, { state: 'running', since: PAUSED, by: 'server', pausedSince: PAUSED - 30 * MIN, resumedSince: PAUSED - 10 * MIN, notStarted: [{ chat: 'Watch', ids: ['B300'] }] }]) {
+    const facts = state => (({ main, typedAt, ...rest }) => rest)(state.pause)
+    assert.deepEqual(facts(build({ pause, steps, supervisor: 'Watch', ...busy })), facts(build({ pause, steps })), pause.state)
+  }
+  // No Supervisor in the list: pausing reads as before.
+  assert.deepEqual(build({ pause: PAUSING }).pause.chats.map(chat => chat.name), ['Main', 'Board', 'Support'])
 })
 
 test('B1612: with a turn the board does not hear, an old report of a command is not believed: link gone, silent, kept over a start, no chat heard', () => {
