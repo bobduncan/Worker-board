@@ -2,7 +2,7 @@
 // own rows say of background work. No engine here.
 import type { BoardRole, ChatRole } from '../types'
 
-import { NO_OUTCOME, TASK_ID, backgroundStartOf, parseEnvelope } from './board'
+import { MONITOR_MOST_MS, NO_OUTCOME, TASK_ID, backgroundStartOf, monitorEndsAt, parseEnvelope } from './board'
 import type { Envelope, Outcome, TurnContext, TurnReport } from './board'
 import { roleFrom } from './chats'
 
@@ -12,8 +12,8 @@ export type KeptLine = { envelope: Envelope; outcome: Outcome; session: string |
 export type KeptTurn = { since: number | null; isTold: boolean; asked: boolean; reported: boolean; step: string | null; more: boolean; entered: string[] }
 
 /**
- * The record. It lives in `$.state`, which the host holds for the session: it outlives a load of the mod. `isMarked`: the process's
- * own environment holds `typedRun` too, which ends with the process (`sameProcess`). `copy` counts the copies of the process,
+ * The record. It lives in `$.state`, which the host holds in its memory until the session's end (a /clear included): it outlives a
+ * load of the mod, never the process. `isMarked`: the process's own environment holds `typedRun` too (`beginOf`). `copy` counts the copies of the process,
  * `seq` is above every number the copy sent or may still send.
  */
 export type KeptCopy = {
@@ -26,8 +26,14 @@ export type KeptCopy = {
   report: TurnReport
   word: string | null
   wordTurn: number | null
-  /** The one list of background work (`backgroundIds`, `backgroundEnds`), each id with its deadline. */
-  background: { id: string; ends: number | null }[]
+  /**
+   * The one list of background work (`backgroundIds`, `backgroundEnds`), each id with its end time; `isLimit`: that time is a
+   * limit of ours on a task taken over or guessed (a PC that sleeps moves it), not a Monitor's own deadline.
+   */
+  background: { id: string; ends: number | null; isLimit: boolean }[]
+  /** Not sure what runs until then (null: sure), and whether a turn may run that this copy knows nothing of. */
+  unsureUntil: number | null
+  isTurnDoubted: boolean
   turn: KeptTurn | null
   /** The questions and popups open, the asks filed for them, and the popups' own asks. */
   forms: number
@@ -71,7 +77,8 @@ export function parseKept(raw: unknown): KeptCopy | null {
   if (!isRecord(raw) || !isCount(raw.copy) || !isTime(raw.run) || !isCount(raw.seq) || !isCount(raw.tickets) || typeof raw.typedRun !== 'string' || raw.typedRun === '') return null
   const report = raw.report
   if (!isRecord(report) || !['busy', 'idle', 'asking', 'ended'].includes(String(report.state)) || !isTime(report.since) || typeof report.background !== 'boolean') return null
-  if (!Array.isArray(raw.background) || !raw.background.every(one => isRecord(one) && typeof one.id === 'string' && TASK_ID.test(one.id) && (one.ends === null || isTime(one.ends)))) return null
+  if (!Array.isArray(raw.background) || !raw.background.every(one => isRecord(one) && typeof one.id === 'string' && TASK_ID.test(one.id) && (one.ends === null || isTime(one.ends)) && typeof one.isLimit === 'boolean')) return null
+  if (!(raw.unsureUntil === null || isTime(raw.unsureUntil)) || typeof raw.isTurnDoubted !== 'boolean') return null
   const turn = raw.turn
   if (turn !== null && !(isRecord(turn) && (turn.since === null || isTime(turn.since)) && typeof turn.isTold === 'boolean')) return null
   if (!isCount(raw.forms)) return null
@@ -82,7 +89,7 @@ export function parseKept(raw: unknown): KeptCopy | null {
     copy: raw.copy, run: raw.run, seq: raw.seq, tickets: raw.tickets, typedRun: raw.typedRun, isMarked: raw.isMarked === true,
     report: { state: report.state as TurnReport['state'], since: report.since, background: report.background },
     word: textOf(raw.word), wordTurn: isTime(raw.wordTurn) ? raw.wordTurn : null,
-    background: raw.background as KeptCopy['background'],
+    background: raw.background as KeptCopy['background'], unsureUntil: raw.unsureUntil, isTurnDoubted: raw.isTurnDoubted,
     turn: turn === null ? null : { since: turn.since as number | null, isTold: turn.isTold as boolean, asked: turn.asked === true, reported: turn.reported === true, step: textOf(turn.step), more: turn.more === true, entered: textsOf(turn.entered) },
     forms: raw.forms,
     asks: Array.isArray(raw.asks) ? raw.asks.filter((one): one is { id: string; text: string } => isRecord(one) && typeof one.id === 'string' && typeof one.text === 'string') : [],
@@ -101,16 +108,15 @@ export function parseKept(raw: unknown): KeptCopy | null {
 /** What the host and the process said of the copy before: the record as given back, whether any copy ever wrote anything, the mark. */
 export type AtLoad = { raw: unknown; isWritten: boolean; mark: string | null }
 /**
- * How a copy of the mod begins, by the two things that outlive a copy: `$.state` (its host's, which no page says is gone when the
- * same conversation goes on in a new process) and the mark in the process's environment (which cannot outlive the process).
+ * How a copy of the mod begins, by the two things that outlive a copy: `$.state` (its host's memory) and the mark in the process's
+ * environment; neither can outlive the process. Null: the host has not answered yet, and nothing is decided.
  * - `goOn`: a whole record, and the process has its mark (or could never be given one: then the host's word alone);
  * - `new`: nothing of this mod's in `$.state`: a new process;
  * - `unsure`: anything else, a record of another process's mark too (the two disagree): nothing is taken over. `isHere`: an
  *   earlier copy ran in this very process all the same (it left nothing to read), so the conversation may be asked.
  */
 export type Begin = { how: 'goOn'; kept: KeptCopy } | { how: 'new' } | { how: 'unsure'; isHere: boolean }
-export function beginOf(at: AtLoad | null): Begin {
-  if (at === null) return { how: 'unsure', isHere: false }
+export function beginOf(at: AtLoad): Begin {
   const kept = parseKept(at.raw)
   if (kept === null) return at.isWritten ? { how: 'unsure', isHere: true } : { how: 'new' }
   if (kept.isMarked && at.mark !== kept.typedRun) return { how: 'unsure', isHere: false }
@@ -136,15 +142,19 @@ export function endedTasks(text: string): string[] {
 }
 
 /** A row of the conversation as `$.session.messages` answers it: what this module reads of it. */
-export type SeenRow = { role?: unknown; text?: unknown; toolUses?: readonly { tool?: unknown; input?: unknown; result?: unknown; text?: unknown; isError?: unknown }[] }
+export type SeenRow = { role?: unknown; text?: unknown; toolResults?: readonly unknown[]; toolUses?: readonly { tool?: unknown; input?: unknown; result?: unknown; text?: unknown; isError?: unknown }[] }
+/** A task the rows say was started and not ended, and the longest it can run by its own start: a Monitor's deadline; null: no such time. */
+export type OpenTask = { id: string; mostMs: number | null }
 
 /**
  * What the conversation's own rows say of background work: the tasks started and not ended (`open`), and those that ended, by
- * the rules the mod notes a call and a note by (`backgroundStartOf`, `endedTasks`, TaskStop). The rows may reach back before
- * this process: an open task of theirs is a guess, never more.
+ * the rules the mod notes a call and a note by (`backgroundStartOf`, `endedTasks`, TaskStop). An open task of theirs is a guess,
+ * never more: the rows may reach back before this process, and they are the conversation's user and assistant rows alone. A note
+ * that came into a running turn is kept by the app as an attachment, in no row here (about one note in four), and a Monitor's may
+ * carry no status: both tasks read as open.
  */
-export function backgroundIn(rows: readonly SeenRow[]): { open: string[]; ended: string[] } {
-  const open = new Set<string>()
+export function backgroundIn(rows: readonly SeenRow[]): { open: OpenTask[]; ended: string[] } {
+  const open = new Map<string, OpenTask>()
   const ended = new Set<string>()
   const end = (id: string): void => {
     open.delete(id)
@@ -156,16 +166,24 @@ export function backgroundIn(rows: readonly SeenRow[]): { open: string[]; ended:
       if (use.tool === 'TaskStop') end(String(input.task_id ?? input.shell_id ?? ''))
       else {
         const id = backgroundStartOf(String(use.tool ?? ''), input, { result: use.result, text: use.text })
-        if (id !== null && !ended.has(id)) open.add(id)
+        // The longest a Monitor runs: its own time, or the app's most when it gives none (a persistent one).
+        if (id !== null && !ended.has(id)) open.set(id, { id, mostMs: use.tool === 'Monitor' ? monitorEndsAt({ result: use.result }, 0) ?? MONITOR_MOST_MS : null })
       }
     }
     if (row.role === 'user' && typeof row.text === 'string') for (const id of endedTasks(row.text)) end(id)
   }
-  return { open: [...open], ended: [...ended] }
+  return { open: [...open.values()], ended: [...ended] }
 }
 
-/** Whether a call of the conversation's newest answer still runs (a tool, a question, a popup): it has no result yet. */
+/**
+ * Whether a call made since the last prompt still runs (a tool, a question, a popup): it has no result yet. Every call is a row of
+ * its own, also of those made side by side, so a newer one may be done before it. A prompt is a user row with a text and no
+ * result: what stood open before it runs no more.
+ */
 export function isCallOpen(rows: readonly SeenRow[]): boolean {
-  const newest = [...rows].reverse().find(row => row.role === 'assistant')
-  return (newest?.toolUses ?? []).some(use => use.result === undefined && use.text === undefined && use.isError !== true)
+  for (const row of [...rows].reverse()) {
+    if (row.role === 'user' && typeof row.text === 'string' && row.text.trim() !== '' && (row.toolResults?.length ?? 0) === 0) return false
+    if ((row.toolUses ?? []).some(use => use.result === undefined && use.text === undefined && use.isError !== true)) return true
+  }
+  return false
 }

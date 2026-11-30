@@ -5051,28 +5051,52 @@ mod's request count back at 1): a "For you" block at such an end files no ask (n
 `session.start` run again ("once per fresh load"), whose fields (`cwd`, `surface`, `isInteractive`) are a start's, so
 nothing tells the two apart; a /clear raises no `session.start`; the module's variables start over; `$.state` ("held by the
 host for the session") and `$.store` stay; the old copy's `every` timers stop, its `after` and `sleep` waits end once its
-hooks in flight have settled. Seen: an idle chat loads within 10 s, one in a turn at that turn's end, its `work` calls until
-then still the old copy's. **Not proven:** what makes the app load it (the pages name `/reload-plugins`; no chat ran it) and
-whether a first install or another version of the app does the same, so the board's restarts (B570) stand; that the turn's
-`turn.complete` reaches the new copy (it comes after the load; the old copy never told one); that `$.state` is gone when a
-conversation goes on in a new process. The rule below holds either way.
+hooks in flight have settled, and each of those hooks still reads the host as it stood when the hook began. From the app's own
+code (the core review, read only): when `installed_plugins.json` changes the app sends every chat `reload_plugins`, an idle chat
+at once (seen: within 10 s), a busy one when the app's own Stop hook says it is idle. That is after the model's last words and
+before the CLI ends the turn, so `turn.complete` goes to the new copy. The CLI also serves the request in a turn, so a load in
+the middle of one, or while one starts, is rare but cannot be ruled out. `$.state` is in the process's memory and is emptied
+after every `session.end`, a /clear included. **Not proven:** no load was tried on purpose; a first install, or another version
+of the app, may do otherwise, so the board's restarts (B570) stand.
 
 **The rule.** Each copy keeps what the next one needs in `$.state` (`copyNow`, `kept.ts` `KeptCopy`), written when it changed
-and looked at with every ping; a copy looks there, for 1 s at most, before its first hook does its work (`takeOver`, `beginOf`):
+on the version that was read (`ifVersion`: a hook of the old copy never writes over a newer record) and looked at with every
+ping; a copy looks there, for 1 s at most, before its first hook does its work (`takeOver`, `beginOf`):
 - **A record, and the process has its mark** (`WORKERS_MOD_PROCESS` in its environment, which ends with it; where it may not
   be set, the record alone): everything goes on, and the board is told at once. The same `run`, `seq` above the old copy's.
   The turn's end tells the turn's own start, report and "For you" block, also before the new copy's `session.start`.
 - **Nothing of this mod's in `$.state`:** a new process: idle, nothing runs, a new `run`.
-- **Anything else is not sure:** a damaged record, one without its process's mark (the two disagree), a host that refuses or is
-  late, a copy from before 0.38.1. Nothing is taken over, and the chat says idle WITH background for 10 minutes
-  (`unsureUntil`): the board then neither clears, hands over nor restarts it. Chosen over "idle" because a wrong "it may run"
-  costs ten minutes, a wrong "nothing runs" a conversation or a running test. A tool call of the model's says that a turn
-  runs after all. Where an earlier copy ran in this very process, the tasks the conversation started and never saw end count
-  too, 2 hours at most (its rows may be older than the process).
+- **Anything else is not sure:** a damaged record, one without its process's mark (the two disagree), a copy from before 0.38.1.
+  Nothing is taken over, and the chat says idle WITH background for 10 minutes (`unsureUntil`, in the record with its end time:
+  a load in between goes on with it and never begins it anew). The board then refuses the chat's clear and its restart and
+  sends it no go-on line and takes no step back. **It does not hold a hand-out:** a free worker still gets its next step, only
+  without the clear it owes (the log is refused, its line is typed into the conversation as it is). Chosen over "idle" because
+  a wrong "it may run" costs ten minutes, a wrong "nothing runs" a conversation or a running test. The board's line "your
+  background work still runs: stop it" waits until such a report has stood for 11 minutes (`REPORTED_BACKGROUND_MS` in say.mjs, a
+  minute more than `UNSURE_MS`; `test/reportedBackground.test.mjs` holds the two beside each other).
+- **A guess:** where an earlier copy ran in this very process, the tasks the conversation's newest 400 rows start and do not end
+  count too: a command 45 minutes at most (many runs wait longer than ten in the test queue), a Monitor to its own deadline, 30
+  minutes at most. **It cannot see** a note that came into a running turn (the app keeps it as an attachment, and the rows are
+  user and assistant messages alone: about one note in four), a Monitor's note with no status, and a start before the last
+  compaction or those rows. The rows may also be older than the process. The look for a note that came between two copies has
+  the same blind spot, so a task taken over counts 45 minutes from the load once its turn is seen to go on over the load (a
+  call of the model's); a chat that waits idle, or whose turn ended with the load, has none: a note there starts a turn.
+- **A host that refuses or is late decides nothing.** No record is written over the one it may hold; the chat says idle with
+  background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
+  late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a prompt,
+  a task's end, a /clear, a step taken, a newer envelope, a word typed) is newer than the record and stands; until then the
+  mod's own /clear is let go.
+- **A turn no copy heard start** (a load while one starts). The turn is in the record before its report goes out, and where none
+  was taken over it is doubted (`isTurnDoubted`): the first call of the model's says busy, and its end is told, from its own
+  event when no call came. A record that says busy with no turn is not sure. What ends the doubt: a turn of the chat's own that
+  starts or ends, a /clear, or 10 minutes with no call. A stray call with no turn running reads busy for about 8 minutes: 5
+  with nothing more heard and no call open, then two quiet looks.
 - **Nothing taken over stays for ever:** a task leaves at its end's note (also one that came between the copies, read from the
-  conversation once), its Monitor's deadline, or 6 hours after the first load; a turn or question with no sign of the chat's own
-  loop for 15 minutes is looked at (`takenQuiet`) and given up when no call of the newest answer is open and no subagent runs, 6
-  hours after the load at the latest; the next turn's start ends it too. A copy never writes over a newer copy's record.
+  conversation once), its Monitor's deadline, or 6 hours after the first load. A turn or question with no call that began or
+  ended for 15 minutes is looked at every 3 minutes (`takenQuiet`) and given up after two looks in a row that find no call open
+  since the last prompt (each call is a row of its own, also of those made side by side) and no subagent, 6 hours after the
+  load at the latest; the next turn's start ends it too. These times do not count while the PC sleeps: a ping over 2 minutes
+  late moves them on by that long (`stayAwake`); a Monitor's own deadline stays. A copy never writes over a newer one's record.
 - **A /clear** (a new session in the same process): 0.30.0's rule F stays. The old conversation's shells may run on and their
   notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too.
 
@@ -5092,9 +5116,10 @@ chat was told to look first); a hand's job in flight (the board takes it back af
 twice); an answer to a take in flight (its words show as picked up with no result on the board's own line, its envelope comes back
 by `NET_MS`).
 
-**At this release's own load** 0.38.0 kept no record: every chat is "not sure" for 10 minutes (Working, no new task), a chat that
-waits for a run started in its conversation until that run's note, and a turn that ends with the load is told from its own
-`turn.complete` (its start from the turn's length).
+**At this release's own load** 0.38.0 kept no record: every chat is "not sure" for 10 minutes (Working), and a chat whose rows
+name a task with no end until that task's note, 45 minutes at most, also when the note came into an earlier turn and the task is
+long over. A free worker still gets its next step in that time, without the clear it owes. A turn that ends with the load is told
+from its own `turn.complete` (its start from the turn's length).
 
 Tests: `mods/workers/hooks/reload.test.ts`. The kit gives each test a module of its own and no load of its own, so each case is two
 tests, two copies after each other, the second on exactly what the first left.
@@ -5380,7 +5405,8 @@ B739 (X91, 2026-10-27: Worker 1 reported B720 at 21:39 and ended its turn with b
 refused and its next step held, and nothing told it): the board types such a worker one line, once for each report (`reportedBackgroundDue`
 in `src/say.mjs`, the server's pass beside the resume words; command `report-background`, typed as the board's own word): `B720 is
 reported; your background work still runs: stop it or wait for it, then end your turn`. It is given while the worker's turn has ended,
-the lane's `background` count (what the clear is refused for: B930, one source, below) is above 0, its clear is owed with a mod that can clear,
+the lane's `background` count (what the clear is refused for: B930, one source, below) is above 0 (F98: and the chat's own report
+of it has stood for more than 11 minutes, `REPORTED_BACKGROUND_MS`), its clear is owed with a mod that can clear,
 its step is not dropped and the person does not pause; never again for the same report (chat, step and report time), a report again is
 another. The held step and the clear after it stay as they were; a worker that ignores the line stays held, and `not-cleared` opens its
 incident after `notClearedMinutes`. Test: `test/reportedBackground.test.mjs`, and `test/reportedBackgroundBoard.test.mjs` through a
