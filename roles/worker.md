@@ -82,7 +82,7 @@ into your chat, are in `protocol.md` beside this file: keep to them, or the boar
   in the store: your checkpoint (`work step` with `commit` and `next`), the report itself (what the user gets now,
   where the work is), and every question for the user as an ask (`work ask`). A question left only in your answer's
   words keeps you from being cleared, and so does a subagent or background command still running when your turn ends
-  (one you stopped with TaskStop no longer counts, B930; B739: after your report, while you hold no step, the board types you one line about it, once: `B<n> is reported; your background work still runs:
+  (one you stopped with TaskStop no longer counts, B930; B739: after your report, while you hold no step and your background work has run on for 11 minutes, the board types you one line about it, once: `B<n> is reported; your background work still runs:
   stop it or wait for it, then end your turn`; do that, and your next task's hand-over can clear you).
 - Write to the user as the project's `CLAUDE.md` says, when it has one, else as the board's `examples/CLAUDE.md` says (a
   new project gets it as its own, B320). The board reads your answer's closing block
@@ -209,8 +209,10 @@ step therefore says what it touches ("Touches: ...").
 - A change to the Workers mod (B570): raise its version (plugin.json and `MOD_VERSION`), and after your merge bring it
   onto the PC once: `claude plugin marketplace update <marketplace>` and `claude plugin update <mod>@<marketplace>`
   (the CLI by its path; when the app asks the person to allow them, that is their word). Then ask the person for
-  nothing more: the board has every chat restarted on it between its steps (an idle chat at once, a busy one after its
-  report), and asks the person only for a chat it could not restart. Never write "restart the chats" in a report.
+  nothing more: a running chat may load it by itself (an idle one within seconds, one in a turn at that turn's end;
+  its background work, turn and questions go on since 0.38.1), the board has every chat that still runs the older one
+  restarted between its steps (an idle chat at once, a busy one after its report), and asks the person only for a chat
+  it could not restart. Never write "restart the chats" in a report.
 
 ## A task on the worker board itself
 

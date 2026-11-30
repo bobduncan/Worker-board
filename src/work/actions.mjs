@@ -111,7 +111,7 @@ export const OWN_FIELDS = {
  * B421: the fields of a call over the bridge that the table does not know: for an action of the tool, the fields of the table; for a
  * call of the mod's own, its fields (OWN_FIELDS); for any other action none (a chat's call outside the tool's actions carries nothing
  * but the mod's own fields, so a forged turn-ended's text never reaches its handler). A field the table lacks comes from a mod of
- * another version (a chat keeps its mod until its process restarts): the board leaves it out and says so once. PURE.
+ * another version (a chat keeps its mod until it loads the new one or its process restarts): the board leaves it out and says so once. PURE.
  */
 export function unknownFields(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return []

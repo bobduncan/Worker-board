@@ -124,7 +124,7 @@ import { handedWithStatuses } from './src/chatStatus.mjs'
 import { withRefineQueue } from './src/work/advisorWork.mjs'
 import { isReadAction, keepPersonAction, workApi } from './src/work/api.mjs'
 import { effortOf, setsRefusedOf } from './src/work/effort.mjs'
-import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, checkpointOf, isHolding, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
+import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, checkpointOf, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
 import { OWNER_JOB, OWNER_ROLE, ownerFirst, ownerStartWords, talkPartnerOf } from './src/talkPartner.mjs'
 import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
@@ -134,7 +134,7 @@ import { wakeIdsOf } from './src/ownChat.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
-import { landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
+import { goLiveNow, landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
 import { gitCall, goliveRunner, LINE_EVERY_MS, lineReads, modeLevel } from './src/goliveRunner.mjs'
 import { lineFileOf } from './src/work/goliveLine.mjs'
 import { basesNow, faultsNow, patientReportCheck } from './src/work/check.mjs'
@@ -1095,15 +1095,25 @@ async function main(args) {
    * Signals change 3: whether a commit is on a remote branch of a repository the board knows (true, false), or null when
    * no repository knows it: the continuation line to a given-back step's next worker names a local-only commit.
    */
-  const isPushed = async ({ commit, branch = null }) => {
+  /**
+   * Chat 1's last check of the combo (2026-11-30): the ONE git lookup of a commit's remote branches, for `isPushed` and `pushedAheadOf`
+   * alike, so the branch match cannot drift apart: the first repository the board knows that answers, `{ repo, onBranch(name) }`
+   * (`onBranch`: whether a remote branch of that name, origin/<name>, holds the commit; `onBranch(null)`: any remote branch), or null
+   * when no repository knows the commit.
+   */
+  const remoteBranchesOf = async commit => {
     for (const repo of knownRepos()) {
       const out = await gitRunner()(['-C', repo.dir, 'branch', '-r', '--contains', commit])
       if (out === null) continue
-      // F74 (chat 1's nit): with the step's branch named, the commit must be on THAT branch of a remote (origin/<branch>), not on any remote branch.
-      if (typeof branch === 'string' && branch !== '') return out.split(/\r?\n/).some(line => line.trim().replace(/^\*\s*/, '').endsWith(`/${branch}`))
-      return out.trim() !== ''
+      const lines = out.split(/\r?\n/).map(line => line.trim().replace(/^\*\s*/, '')).filter(Boolean)
+      // F74 (chat 1's nit): with a branch named, the commit must be on THAT branch of a remote (origin/<branch>), not on any remote branch.
+      return { repo, onBranch: name => (typeof name === 'string' && name !== '' ? lines.some(line => line.endsWith(`/${name}`)) : lines.length > 0) }
     }
     return null
+  }
+  const isPushed = async ({ commit, branch = null }) => {
+    const found = await remoteBranchesOf(commit)
+    return found === null ? null : found.onBranch(branch)
   }
   /** Signals change 3: whether a chat's process runs, by the board's last state (true, false, or null: not a lane, not known). */
   const runsNow = name => {
@@ -2149,15 +2159,12 @@ async function main(args) {
     if (item === null || commit === null || !/^[0-9a-f]{4,40}$/i.test(commit)) return null
     const branch = item.head.get('Branch') ?? null
     const named = typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null
-    // Chat 1's re-check of the combo (2026-11-30): one git lookup answers both: on the step's branch of a remote (`pushed`), and on the
-    // repository's base already (`onMain`: the branch landed and was removed, or a branch not pushed yet whose start is the base's).
-    for (const repo of knownRepos()) {
-      const out = await gitRunner()(['-C', repo.dir, 'branch', '-r', '--contains', commit])
-      if (out === null) continue
-      const ends = tail => out.split(/\r?\n/).some(one => one.trim().replace(/^\*\s*/, '').endsWith(`/${tail}`))
-      return { commit, pushed: named === null ? out.trim() !== '' : ends(named), onMain: ends(repo.base) }
-    }
-    return { commit, pushed: false, onMain: false }
+    // Chat 1's re-check of the combo (2026-11-30): one git lookup (`remoteBranchesOf`) answers both: on the step's branch of a remote
+    // (`pushed`), and on the repository's base already (`onMain`: the branch landed and was removed, or a branch not pushed yet whose
+    // start is the base's). No repository knows the commit: not pushed, not on main.
+    const found = await remoteBranchesOf(commit)
+    if (found === null) return { commit, pushed: false, onMain: false }
+    return { commit, pushed: found.onBranch(named), onMain: found.onBranch(found.repo.base) }
   }
   const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
@@ -2235,7 +2242,8 @@ async function main(args) {
   // moves), never `assets` beside the store by itself.
   const assetsRead = workDir === null ? null : assetReader(resolve(HERE, assetsOf(config)))
   // B467: a folder of requests that cannot be read is shown as a failed loop, and the state goes on without the requests.
-  const withAssets = async sources => ({ ...sources, assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
+  // B1612: and the go-live that runs now (its lock), which holds the pause's Safe.
+  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
     // P3: the go-live line, for the place a step in it shows ("in the go-live line, place 2").
     // Chat 1's re-check of the combo: the line read as the runner's other reads are (goliveRunner.mjs lineReads): a busy file tried again, a
     // failure shown until the next good read clears it.
@@ -2462,8 +2470,10 @@ async function main(args) {
     const hands = handsNow(now)
     return carryingOf({ refused: sendsRefusedOf(wakes, store.outbox()), allRefused: hands.allRefused, gone: hands.quiet, courierAt: lastCourierAt, now })
   }
+  /** The setting `unknownAfterSeconds` in milliseconds: how old a chat's report may be before its lane is unknown. */
+  const unknownAfterMs = () => (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000
   // B736 (X73, X87, X89): when the board heard no chat at all, and the work calls it answered after the chat's mod gave up.
-  const hearing = bridgeKey === null ? null : hearingLog({ startedAt, quietMs: (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000 })
+  const hearing = bridgeKey === null ? null : hearingLog({ startedAt, quietMs: unknownAfterMs() })
   /**
    * Redesign Part 2 (2026-10-25): the reconciler at once, for a chat whose report just turned idle: the board gives it a
    * ready task the moment it is free (principle 1). Set below on a board that writes the store; nothing elsewhere.
@@ -2989,6 +2999,8 @@ async function main(args) {
   let coreMapNote = null
   // S8: the work cores' mask (a decimal string, as cpu.mjs sets it), for Full's pass over what the chats started; null: Full fences nothing.
   let workMask = null
+  // The cores of a heavy run's own fence in Full (S5: all the work cores), for the runs that are going when Low ends.
+  let heavyMask = null
   if (heavyMode !== null) {
     process.on('exit', () => heavyMode.stop())
     loops.run('cpu-topology', async () => {
@@ -2996,6 +3008,7 @@ async function main(args) {
       const masks = found.topology ? masksOf(found.topology) : null
       if (masks === null) coreMapNote = `No core map (${found.none ?? 'no room beside your cores'}): heavy runs are not fenced.`
       workMask = masks === null ? null : helperMask(masks.work, masks.low)
+      heavyMask = masks === null ? null : BigInt.asIntN(64, masks.work).toString()
       await heavyMode.masks(masks)
     })
   }
@@ -3012,6 +3025,7 @@ async function main(args) {
     onLevel: state => heavyMode?.level(state),
     note: () => coreMapNote,
     fence: () => workMask,
+    heavyFence: () => heavyMask,
     project: config.project,
   })
   if (cpu !== null && cpu.available) {
@@ -3137,7 +3151,7 @@ async function main(args) {
    * (0 when unread).
    */
   const backgroundNow = (chat, session) => backgroundOf(reports?.get(chat) ?? null, {
-    session, now: clock(), freshMs: (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000,
+    session, now: clock(), freshMs: unknownAfterMs(),
     transcript: async () => {
       const tail = /^[A-Za-z0-9_-]{1,120}$/.test(session) ? await readTail(join(config.transcripts, `${session}.jsonl`)) : null
       return tail === null ? 0 : backgroundRunning(parseTail(tail.text, tail.isCut))
@@ -3429,9 +3443,21 @@ async function main(args) {
     if (changed) wakesChanged()
     return carrying
   }
+  /**
+   * B1611: whether this board process wakes chats at all, and whether it made its first wake pass that counts: a board
+   * started during Resume all ends the resume for "every chat has started" only after it (pause.mjs `resumeEnds`). A pass
+   * counts once it ran to its end, with nothing paused, on a state read past the transcripts' reading (`isWakeLook`).
+   */
+  const wakesChats = !isDemo && bridgeKey !== null && !isShowOnly
+  let wakeLooked = false
   const wakePass = async (given = null) => {
     if (isClosing || isOpening || bridgeKey === null || isShowOnly) return
     if (!(await ownsLoops())) return
+    const looked = await wakeLook(given)
+    if (isWakeLook(looked, { startedAt, unknownAfterMs: unknownAfterMs() })) wakeLooked = true
+  }
+  /** One wake pass, on the state it answers. */
+  const wakeLook = async given => {
     const now = clock()
     let changed = false
     for (const { chat, attempt } of wakeVerdicts(wakes, now)) {
@@ -3453,11 +3479,11 @@ async function main(args) {
     if (changed) wakesChanged()
     // F17: while the app refuses the hands' sends, a wake's message goes as one word for an awake chat's model (or the courier's).
     const refused = await carryPass(state, now)
-    if (!canOpen || isHolding(state.pause)) return
+    if (!canOpen || isHolding(state.pause)) return state
     // The review of 2026-11-02 (4a): a launch the board could not make waits until its program and folder pass again.
     if (openBlocked !== null) {
       if (isProgram(await findClaude()) && isFolder(resolve(HERE, chatHomeOf(config)))) openBlocked = null
-      else return
+      else return state
     }
     const outbox = store.outbox().filter(message => !isLate(message, now, keep))
     const gone = handsGone({ claims: codeClaims, now, startedAt, calls: seen?.shown ?? {} })
@@ -3473,6 +3499,7 @@ async function main(args) {
     const senders = refused === null ? sendersNow(now) : courierAlive(lastCourierAt, now) || (CARRY_BY_MODEL && carriersOf(state).some(lane => canCarry(lane, null, now, store.outbox())))
     const plan = launchPlan(wakes, { needs, nobody: senders ? null : nobodyRunsSpell(state, outbox), senderClaims: senders, target: chatToOpen(state, outbox) })
     if (plan !== null) await launchFor({ target: { chat: plan.chat, session: plan.session }, key: plan.key, spell: plan.spell, now })
+    return state
   }
   // The start-up check (2026-11-05, src/startupCheck.mjs and startupCheckRun.mjs): one moment where the board re-reads reality
   // (the app's chat folders of every account, the lanes' processes, the wake record, the outbox's bans, the open wake incidents),
@@ -5179,7 +5206,7 @@ async function main(args) {
         for (const resume of resumes) await store.say({ id: randomBytes(8).toString('hex'), at: now, ...resume, state: 'waiting' })
         if (resumes.length > 0) readState.reset()
         // B739 (X91): a worker that reported its step and ended its turn with background work still running is told once.
-        const running = reportedBackgroundDue(state, sentNow())
+        const running = reportedBackgroundDue(state, sentNow(), now)
         for (const words of running) await store.say({ id: randomBytes(8).toString('hex'), at: now, ...words, state: 'waiting' })
         if (running.length > 0) readState.reset()
         // B742 (X95, X96): the week reached the person's stop line: each working worker is told once to bring its work to a safe point.
@@ -5297,8 +5324,9 @@ async function main(args) {
         }
         // Pause and resume (spec 2026-10-18): once every chat holding a step has started a turn since Resume all, the
         // board sets running, and the banner goes. 2026-10-19: or 20 minutes after Resume all, whichever is first; the
-        // banner then names for an hour who did not start, as information.
-        if (resumeEnds(state.pause, clock())) {
+        // banner then names for an hour who did not start, as information. B1611: a board that wakes chats waits for its
+        // own first wake pass that counts (about a minute after its start) before it takes "every chat has started".
+        if (resumeEnds(state.pause, clock(), { wakeLooked: wakeLooked || !wakesChats })) {
           const set = await workAction({ action: 'resumed' }, 'server')
           if (set.ok && set.result.changed !== false) readState.reset()
         }
