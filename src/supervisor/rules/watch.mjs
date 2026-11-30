@@ -14,7 +14,7 @@
 
 import { linkGoneNames, wordLanesOf } from '../../modGone.mjs'
 import { PART_WORDS as REBUILD_PART_WORDS, holderWords as heldWords } from '../../rebuildMarks.mjs'
-import { COURIER_ALIVE_MS, courierAlive, isCarryWord, isHandSend, plainWhy } from '../../wakeCarry.mjs'
+import { COURIER_ALIVE_MS, isCarryWord, isHandSend, plainWhy } from '../../wakeCarry.mjs'
 import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
@@ -1909,7 +1909,8 @@ export const NOTHING_RUNS_DO = 'open the Claude app; if it is open, turn on the 
  */
 export const NOTHING_RUNS_GRACE_MS = COURIER_ALIVE_MS + 10 * MIN
 function wakeNothingRuns(view) {
-  if (view.wakeNoHands !== true || courierAlive(view.wakeCourierAt, view.now)) return []
+  // A courier alive by its last call is inside the grace below (the grace is its window and more), so the quiet alone decides.
+  if (view.wakeNoHands !== true) return []
   // Review b: a courier call from before the board went down says nothing about now: the quiet counts from the later of its call and the board's start.
   const marks = [view.wakeCourierAt, view.live?.startedAt].filter(Number.isFinite)
   const quietSince = marks.length === 0 ? null : Math.max(...marks)
