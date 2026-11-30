@@ -48,7 +48,7 @@ import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
-import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, ownMapNow, projectFile, workFolder } from './src/config.mjs'
+import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, namesPartner, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
 import { fixHomeFile, homeFilesNow } from './src/homeFiles.mjs'
 import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, localFile, picturesOf, resolveStored, retroFolderOf, retroSkillOf, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
@@ -2051,8 +2051,9 @@ async function main(args) {
       testPort: who => workerPort(config.gamePort, who),
       // The guard (2026-10-21): a step of a kind waits for its standard's confirm and its foundation (the product plan).
       standardHold: item => standardHold(item, state.plan?.standards ?? []),
-      // B356: a board without a partner chat makes no result check: its own check closes a step.
-      hasPartner: (state.advisor ?? null) !== null,
+      // B356: a board whose settings name no partner makes no result check: its own check closes a step. B1634: by the settings,
+      // never by whether its chat is in the list now.
+      hasPartner: namesPartner(config),
       // Worktree clean-up (2026-10-24): a result check is filed only once its own check-<id> worktrees are gone.
       checkWorktrees: id => stepLeftovers({ id, which: 'check', repos: knownRepos(), project: chatHomeOf(config), run: gitRunner(), fs: WORKTREE_FILES }),
       // P3, the go-live line: only the board that runs it (the mode writer) takes a step in; the board's git says whether the branch
@@ -3930,7 +3931,7 @@ async function main(args) {
         homeFiles: (await homeFilesShown()).filter(one => one.state === 'differs'),
         // B322: what the page needs to open a new project's first chats in the Claude app: the board's folder (their
         // job texts), the project's name and the Advisor's; only the board that delivers opens chats.
-        openChats: isDemo || isShowOnly ? null : { board: HERE, name: config.name, advisor: typeof config.advisor === 'string' && config.advisor !== '' ? config.advisor : null } })
+        openChats: isDemo || isShowOnly ? null : { board: HERE, name: config.name, advisor: namesPartner(config) ? config.advisor : null } })
     },
     // Light state (2026-10-31): a finished step's full row, from the same state the page's light row came from.
     step: async key => fullStepOf(await readState(), key),

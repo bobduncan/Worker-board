@@ -144,7 +144,7 @@ export const DEFAULTS = {
    * hold, whose mod never files its asks). An older one is not shown at all, no card and no count. Any number above 0.
    */
   unfiledAskHours: 2,
-  /** The chat that advises and is talked with on its own tab. It has no lane. */
+  /** The chat that advises and is talked with on its own tab. It has no lane. B1634: "" names none (`namesPartner`). */
   advisor: 'Advisor',
   /**
    * The folders of the project whose pictures the board may show. B193: the first is the project's own picture
@@ -453,6 +453,13 @@ export function transcriptsOf(project, env) {
   return home === '' ? '' : join(home, '.claude', 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'))
 }
 
+/**
+ * B1634: whether the board has a partner, the one rule: its settings name one (`advisor`; left out, "Advisor"), whether or not that
+ * chat is in the app's list now. An empty name names none: only such a board closes a step by its own check (work/guards.mjs) and
+ * makes no Quality Assurance task. Whether the partner can be told or woken now is another question: the state's `advisor` card.
+ */
+export const namesPartner = config => typeof config?.advisor !== 'string' || config.advisor.trim() !== ''
+
 /** Fills `%NAME%` from the environment. Windows names have no fixed case, so the look-up ignores it. */
 export function expandEnv(text, env) {
   const byUpper = new Map(Object.entries(env).map(([name, value]) => [name.toUpperCase(), value]))
@@ -494,7 +501,8 @@ export function parseConfig(text, env) {
   if (typeof raw.handOutBeyondFocus === 'boolean') config.handOutBeyondFocus = raw.handOutBeyondFocus
   // The Workers mod types at most 3000 characters, and an answer also carries the name of its request.
   config.maxMessageChars = Math.min(config.maxMessageChars, 2500)
-  if (typeof raw.advisor === 'string' && raw.advisor.trim() !== '') config.advisor = raw.advisor.trim()
+  // B1634: an empty name is kept: it names no partner (`namesPartner`).
+  if (typeof raw.advisor === 'string') config.advisor = raw.advisor.trim()
   // B1273: the board's Claude account, an id as the app names its account folders (src/appAccount.mjs).
   if (typeof raw.appAccount === 'string' && ACCOUNT.test(raw.appAccount.trim())) config.appAccount = raw.appAccount.trim().toLowerCase()
   if (typeof raw.baseBranch === 'string' && BRANCH.test(raw.baseBranch.trim())) config.baseBranch = raw.baseBranch.trim()

@@ -3356,8 +3356,15 @@ worker for another try, until the attempts stall; only then the person's call, w
    that (item 11).
 2. The flow's guard "the check passed and no ask of kind look is open" means both checks for such a step: the board's
    own (its last "check passed", not pending) and the result check (its last "result check passed"). The flow file
-   names the same guard, so the project's own flow.json needs no change. A board that names no partner chat makes no
-   result check (`hasPartner`): its own check closes a step, as before.
+   names the same guard, so the project's own flow.json needs no change. A board whose settings name no partner
+   makes no result check (`hasPartner`): its own check closes a step, as before. B1634: the settings alone say so
+   (config.mjs `namesPartner`, the one rule: `advisor` left out is "Advisor", `"advisor": ""` names none), never whether the
+   chat is in the app's list now. Until then one refresh with the partner's chat missing (archived for a restart, renamed, its
+   app file unreadable) closed every step in review whose own check had passed. The reconcile call (state.mjs), the work API
+   (server.mjs, so also `qaAsk`) and the repair `unchecked` (the state's `hasPartner`, in the view) all take it from there.
+   `state.advisor` is the chat's card, null while it is missing: only who can be told or woken now goes by that, so an ask
+   routed to a missing partner still goes to the person at once. Failing would look like a step that owes a result check going
+   review → done with no "result check passed", fix done, tick or Accept, on a board whose settings name a partner.
 3. Once the board's own check passed and no result check stands yet, the server types `check step` (Step, Built by,
    the job) to the partner (`checkStepWords`), and wakes it through the main chat when its chat does not run. A
    "Check again" that passes asks again while none stands.
@@ -3403,7 +3410,7 @@ worker for another try, until the attempts stall; only then the person's call, w
     words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
     nor do points written into a step that owed none.
     An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
-    with no partner. A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
+    whose settings name no partner (B1634: never one whose chat is only missing from the list). A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
     owed; a report while a refine round is open counts the last agreed points, which are still there.
     Every reader asks it: the guard of review → done (guards.mjs), the recap of a step that went done (`recapOnDone`), the
     check task made after the board's check (`check`), what a step in review waits for (`reviewWaitOf`, and with it the
@@ -7703,7 +7710,8 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
 2. **When it is made**: where the board used to type `check step` to the Advisor: the board's own check of a report passed and
    the step needs a result check (`check`), a fix's check left the step it fixes in review (`closeFixed`), a person's answer to an
    ask point the board cannot read (`refileCheck`), and the supervisor's repair `unchecked` for any step that waits for its check
-   with no task (the work action `qa-task`, the board's own; no 30-minute wait). A board with no partner chat makes none. A step
+   with no task (the work action `qa-task`, the board's own; no 30-minute wait). A board whose settings name no partner makes none; a named partner whose chat is
+   missing from the app's list now changes nothing (B1634). A step
    whose check waits for the person (`ask:` points) waits for the person, not for a check, from the check line until the worker
    that checked has filed its ask (`reviewWaitOf`, UNCHECKED_MS = 30 minutes; after that, with still no ask of the step filed
    since the line, it waits for a check again, so nothing wedges): the repair makes no second task in between.
@@ -7742,7 +7750,8 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    checked. The worker that checks may ask the person under the step (`isCheckerOf`): its ask goes to the person, never to the partner first
    (`routesToPartner`, `byChecker`). A failed point still makes the fix step, which later gets its own task. A task whose check
    was filed but whose close failed is ended by the board (`qa-end`, the repair `unchecked`: a result check line newer than the take).
-5. **The supervisor**: `unchecked` makes the missing task (only with a partner chat) and drops an open task whose step left review
+5. **The supervisor**: `unchecked` makes the missing task (only when the settings name a partner; B1634: also while its chat is
+   missing, when its one word `unasked` waits until the chat is back and then goes once) and drops an open task whose step left review
    or is not due (the board drops its own task: the flow lets the person and the main chat drop a step, so the work API drops a QA
    task for the board as the person would, its History naming `server`; with or without a partner), and ends one a worker holds
    whose check was filed (`qa-end`); it does nothing while the person pauses. `review-stuck` counts from the task and clears a task

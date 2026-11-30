@@ -10,7 +10,7 @@ const DEFAULT_KEEP = Object.freeze({ messageMs: 10 * 60_000, answerMs: 48 * 60 *
 
 /**
  * The view: `items` (the store's items, a Map), `lanes` (the board's chats, state.mjs; the main chat first), `partner`
- * and `helper` (their cards, or null), `supervisor` (the supervisor's chat's card, or null), `prefix` (the chats' titles' start), `appStartedAt` (the app's last start, or null), `now`, `outbox` (the board's messages as the
+ * and `helper` (their cards, or null), `hasPartner` (B1634: whether the settings name a partner, its chat in the list or not), `supervisor` (the supervisor's chat's card, or null), `prefix` (the chats' titles' start), `appStartedAt` (the app's last start, or null), `now`, `outbox` (the board's messages as the
  * board sees them now), `limits`, `pause` (the store's), `refused` (the names a chat's mod was refused under lately),
  * `leftovers` (the loop's look at leftover worktrees: `{ found }` or `{ error }`; undefined without one), `browsers` (the
  * loop's look at leaked headless browsers, the same shape), `bases` (B598:
@@ -35,6 +35,8 @@ export function buildView({ state = {}, items = new Map(), outbox = [], keep = n
     assets,
     lanes,
     partner: state.advisor ?? null,
+    // B1634: whether the settings name a partner (state.mjs), also while its chat is missing and `partner` is null.
+    hasPartner: state.hasPartner !== false,
     helper: state.advisorHelper ?? null,
     // B541: the supervisor's own chat, which runs a Workers mod too (the rule old-mod).
     supervisor: state.supervisorChat ?? null,

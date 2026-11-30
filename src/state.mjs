@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import { boardChats, parseAppChat, parseList } from './appChats.mjs'
 import { parseAsk } from './asks.mjs'
-import { ASK_MS, GRACE_MS, IDLE_HOLD_MS } from './config.mjs'
+import { ASK_MS, GRACE_MS, IDLE_HOLD_MS, namesPartner } from './config.mjs'
 import { backlogViewOf, chatFile, chatHomeOf, resolveStored } from './projectPaths.mjs'
 import { allWords, closedForYou, minutesOf, sizeMinutes, forYou, noteSections, overview, queue, refineStateOf, withoutNotes } from './backlog.mjs'
 import { pathKey } from './games.mjs'
@@ -1963,7 +1963,9 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     main: { mainTitle: list.main === null ? null : `${prefix}${list.main}`, mainSession: main?.appSessionId ?? null },
   }
   // The advisor is talked with on its own tab. Every other chat is a lane, however many there are.
-  const isAdvisor = chat => !chat.isLeftover && !chat.isMain && chat.name === config.advisor
+  // B1634: settings that name none have no such chat, not even one titled with the prefix alone (its name is empty too).
+  const hasPartner = namesPartner(config)
+  const isAdvisor = chat => hasPartner && !chat.isLeftover && !chat.isMain && chat.name === config.advisor
   const advisorChat = found.find(isAdvisor)
   // B424: the partner's helper (the list's "helper"), shown under the Advisor: no lane, no queue, no worker.
   const isHelper = chat => !chat.isLeftover && !chat.isMain && !isAdvisor(chat) && typeof list.helper === 'string' && chat.name.toLowerCase() === list.helper.toLowerCase()
@@ -2680,7 +2682,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // lines (work/deliver.mjs), the page shows its flags. Null while the store cannot be read.
   // B301: when each step of the store went done, for the finished list and the board's own notes (finished.mjs).
   const doneAtOf = doneTimes(raw.work, prefix)
-  // B356, the review: a board without a partner chat makes no result check, here too.
+  // B356, the review: a board whose settings name no partner makes no result check, here too (B1634: `hasPartner`, by the settings,
+  // never by whether its chat is in the list now; `partner` below is that chat's card, null while it is missing).
   // Partner answers (2026-10-19): the partner's card, for the asks routed to it (woken while free, handed on after 30 min).
   // F9's review: with whether its Workers mod was unloaded (no partner ask is typed to it then).
   const partner = advisorChat === undefined || advisorCard === null ? null : { name: advisorChat.name, state: advisorCard.state, isRunning: runningOf(advisorChat.name), idle: advisorCard.idle ?? null, modGone: advisorCard.modGone ?? null }
@@ -2695,7 +2698,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   const readyArgs = readyArgsOf(readyInputs, workOk ? itemsOf(raw.work) : [], config.routing)
   // Autopilot (2026-10-31): the partner's answers count as on while it is (the Focus page's switch reads "covered by Autopilot").
   const reconciled = !workOk ? null : reconcile({
-    store: config.autopilot === true ? { ...raw.work, partnerAnswers: { on: true } } : raw.work, flow: raw.work.flow, lanes: chats, now, times: { graceMs: GRACE_MS, askMs: ASK_MS, idleMs: IDLE_HOLD_MS }, prefix, hasPartner: advisorChat !== undefined, partner,
+    store: config.autopilot === true ? { ...raw.work, partnerAnswers: { on: true } } : raw.work, flow: raw.work.flow, lanes: chats, now, times: { graceMs: GRACE_MS, askMs: ASK_MS, idleMs: IDLE_HOLD_MS }, prefix, hasPartner, partner,
     // The backup focus (2026-11-24): its steps go out after the focus's (readyArgs: the focus, the backup, the standards, the routing).
     ...readyArgs, sent,
     settings: { maxWorkers: config.maxWorkers, followUpMinutes: config.followUpMinutes, handOutBeyondFocus: config.handOutBeyondFocus === true, offAfterMinutes: config.offAfterMinutes, handover: config.handover ?? 'sequence' },
@@ -3118,6 +3121,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
       }
     })(),
     // Signals change 2: each side chat carries its one status too (`statusFor`), from its card, its running and its mod rollout.
+    // B1634: whether the settings name a partner; `advisor` is its chat's card, null also while the chat is missing.
+    hasPartner,
     advisor: advisor === null ? null : { ...advisor, ...sideUnjoined(advisor), ownReport: spellReportOf(advisorCard, keptOf({ isLeftover: false, name: advisor.name })), offSince: advisorCard.offSince ?? null, ...statusFor({ ...advisorCard, isRunning: runningOf(advisor.name) }, { modRun: rollout?.runs.get(advisor.name) ?? null }), isRunning: runningOf(advisor.name), waiting: leaveOut(advisorWork.waiting, advisorOn), next: advisorNext, on: advisorOn },
     // B424: the partner's helper, on its own card under the Advisor's: how it stands, its task and its time.
     advisorHelper: helperLane === null ? null : {
