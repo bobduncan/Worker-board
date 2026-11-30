@@ -74,7 +74,7 @@ test('a raw with the chat files\' texts (an older read, the tests\') builds the 
 const TICKS = 10
 /** ... or after this long (only a loop that waits for the build, or is held this long, gets here). */
 const TICKS_LIMIT_MS = 30_000
-/** B1644: the most CPU time the loop's thread may use during a build in the thread. */
+/** B1644: the most CPU time the loop's thread may use during a build in the thread (beside 11 test files: 0 to 31 ms; a loop that works: 1500). */
 const LOOP_CPU_MS = 700
 
 // B1644: this case failed three go-live checks on 2026-11-30 (the loop "held" 2397, 1045 and 586 ms) and passed alone each time. It
