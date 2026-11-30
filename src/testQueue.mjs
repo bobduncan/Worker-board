@@ -123,3 +123,25 @@ export function isFolderOf(cwd, ids) {
   const base = baseOf(cwd)
   return ids.some(id => namesStep(base, id))
 }
+
+/** B1593 (X268): the seen memory's key of a run's label, beside its folder's: `label:` and the label, lower case. */
+const LABEL_KEY = 'label:'
+const labelKey = label => `${LABEL_KEY}${String(label ?? '').trim().toLowerCase()}`
+
+/**
+ * B1593 (X268: Worker 8's runs for B1582 were started from the project folder, labelled b1582-mutant2): whether a run of the queue
+ * is a step's, by its folder (`isFolderOf`) OR its label (`namesStep`: b1582-mutant2 is B1582's, b15820 is not). PURE.
+ */
+export function isRunOf(run, ids) {
+  const label = String(run?.label ?? '').trim()
+  return isFolderOf(run?.cwd, ids) || (label !== '' && ids.some(id => namesStep(label, id)))
+}
+
+/** B1593: the seen memory's keys of a run: its folder's (`folderKey`) and, with a label, its label's. */
+export const seenKeysOf = run => [folderKey(run?.cwd), ...(String(run?.label ?? '').trim() === '' ? [] : [labelKey(run.label)])]
+
+/** B1593: whether a key of the seen memory (a folder's, or a label's) is a step's, as `isRunOf` reads a run. PURE. */
+export function isSeenKeyOf(key, ids) {
+  const text = String(key ?? '')
+  return text.startsWith(LABEL_KEY) ? ids.some(id => namesStep(text.slice(LABEL_KEY.length), id)) : isFolderOf(text, ids)
+}

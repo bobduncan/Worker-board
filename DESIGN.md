@@ -3928,7 +3928,8 @@ stuck that day was found by the person. They are now one list in the board, each
   head), before the board types `check sync`
   into the main chat, which gets the list's answer as `Board's own check (HH:MM): ...` and checks what the list does not
   know (roles/main.md, "Check sync"). One run at a time (`syncRunner`). Nothing that wakes a chat while the person
-  pauses.
+  pauses. B1603: its git and PowerShell children start from a thread of their own, its rules run one per turn of the loop, and
+  its parts are timed in the rebuild marks ("The Supervisor's sync off the loop", below).
 - **How it fixes**: unblock and requeue through the work API as the board (`server` may now do both; the History line
   ends "(the board's sync check: <why>)"); a wake is a `work` line of kind `sync` sent once per finding
   (`sendOnce`, key `sync <finding>`), which the board does not withdraw as stale and which carries `syncKey`, so the
@@ -4373,9 +4374,9 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   `stale-checkpoint` (B572, the fix of X24: a step in progress over 120 min with no checkpoint within them, or whose
   last checkpoint's next action is to report, written over 30 min ago; one finding per step and checkpoint; not while
   the person pauses, a limit is full or its worker is suspended for the limit, and its suspended time does not count; B1302, the fix of X211: not while a run of the step's
-  folder (`-b<id>` of the step, or of the step its Quality Assurance task checks) waits in the PC's test queue or runs there, read only from tools/one-at-a-time.mjs's lock, slot files and `.queue`
-  tickets (src/testQueue.mjs `readTestQueue`, live pids only; the view's `testQueue`), and its quiet time counts from the last pass that saw such a run, kept per folder in the supervisor's memory
-  (`queueSeen`, 3 days); the exemption is capped (`queueExcuseOf`): once 3 x 120 min of running time passed since the last checkpoint (or the stretch's start) the queue excuses nothing and is not shown, so a chat that loops on test runs is reported (the review of c055ddd2); the folder is named by the board's one rule `namesStep` (src/work/stepNames.mjs, also worktrees.mjs); the health summary says "waits in the test queue since HH:MM, N ahead" (or "its test run goes since HH:MM") beside the checkpoint; the health summary shows each step in progress with its
+  folder (`-b<id>` of the step, or of the step its Quality Assurance task checks), or (B1593, the fix of X268: runs started from the project folder) whose label names the step (`isRunOf`: b1582-mutant2 is B1582's, b15820 not), waits in the PC's test queue or runs there, read only from tools/one-at-a-time.mjs's lock, slot files and `.queue`
+  tickets (src/testQueue.mjs `readTestQueue`, live pids only; the view's `testQueue`), and its quiet time counts from the last pass that saw such a run, kept per folder and per label (`label:<label>`, B1593) in the supervisor's memory
+  (`queueSeen`, 3 days); B1593: its finding's `since` is the checkpoint it stands on (or the stretch's start without one), so a close holds while that checkpoint stands (the incident API's old case, 2 h) and a newer checkpoint gone quiet comes back; the exemption is capped (`queueExcuseOf`): once 3 x 120 min of running time passed since the last checkpoint (or the stretch's start) the queue excuses nothing and is not shown, so a chat that loops on test runs is reported (the review of c055ddd2); the folder is named by the board's one rule `namesStep` (src/work/stepNames.mjs, also worktrees.mjs); the health summary says "waits in the test queue since HH:MM, N ahead" (or "its test run goes since HH:MM") beside the checkpoint; B1571, the fix of X263: not while the step's `Blocked by` names a step in the store not yet done or dropped (one in review still holds; `openBlockersOf` in src/work/item.mjs, the one rule the health summary's planned wait and a lane's `blockedBy` read too), with no cap (a Blocked by wait has no Late of its own; the blocker's own rules cover a stuck wait), and once its last blocker ended the quiet time counts from then (the blocker's done or dropped Since, or the step's "no longer blocked by B<n>" History line); the health summary reads such a step in progress as "waits as planned", no "!" for its age; the health summary shows each step in progress with its
   last checkpoint's age, commit and next action, "!" when stale), `effort-mismatch` (B576, the fix of X26: a worker
   whose effort, or model where the settings name model ids, differs from its step's over 10 min after the take, with no
   switch read back; one finding per chat and step; not while the person pauses or a limit is full, and the pause's time
@@ -7999,7 +8000,8 @@ heard were awaited inside the answer. The person (2026-11-11): the held items on
   00:15 to 00:22): 70 pause-state calls, the slowest 1.9 s, its context at most 0.3 s (before: 7 of 429 over 5 s).
 - **turn-ended keeps its decision in the answer** (chat 1's review of the design note, 2026-11-11): the Workers mod reads the
   answer's `handover` (register.tsx: `setOnSequence(parseHandover(ended) !== null)`; the turn's context for the clear), so the hand-over
-  turn with its own rebuild stays inside the call (`decideFor`). Moving it waits for the mod's release.
+  turn stays inside the call (`decideFor`). Moving it waits for the mod's release. Since B1598 that decision reads no whole rebuild of
+  its own (below, "B1598").
 - **The main chat's pull line goes to the outbox after the answer** (`pull-after-answer`, `pullFor` with the state read anew then);
   the answer carries `pull: { text: '' }` as for a worker, and the main chat takes the line at its next take: after the queue and
   `pullFor`'s own rebuild (2 to 4.5 s) and the mod's 5 s tick, so 5 to 10 s later, where the mod used to take at once on a non-empty
@@ -8107,7 +8109,8 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
 - Pinned by `test/stateThread.test.mjs` (the same state as the loop's; the loop free while a build holds its thread 1.5 s, held by
   the same build in the loop; the fallback for a thread that throws, ends, cannot copy or hangs, said once), `test/stateThreadBoard
   .test.mjs` (the 19:50 and 19:55 cases through a copy of the board: while a build of 6 s runs, a note and a pause-state answer within
-  1 s, the turn end awaits its build, the trace shows the calls taken at once and the loop never held over 1 s),
+  1 s, the turn end awaits its build (since B1598 it is decided from the kept state and does not), the trace shows the calls taken
+  at once and the loop never held over 1 s),
   `test/appChatsCache.test.mjs` and `test/boardSlowCause.test.mjs` (the live calls of 19:50 to 19:55). Left for later steps (chat 1):
   fewer rebuilds, the decide without a whole rebuild (B1496), the O(n²) fix scans of a build.
 
@@ -8147,6 +8150,90 @@ copy back 33-66 ms (logs/b1579-parts-before.jsonl).
   Mutants: the raw copied in again, the light rows back on the loop, a lost reset. Not in it: fewer rebuilds (chat 1's C), the other
   jobs' own stalls. Known costs: the fallback's first build in the loop starts cold (its caches of the chat files and transcripts were
   the thread's), once per failure spell; the loop still reads the store itself for its own calls (and the pause), as before.
+
+**B1598 (X93, its fifth return; B1496's way, 2026-11-28): the hand-over is decided from the kept state.** At 17:23 on 11-28 eight
+workers ended their turns within 17 s and waited 5.7 to 20.7 s each, one after another, nearly all of it in the hand-over's decide
+(the loop's longest hold 0.5 s: B1535's thread kept it free); each decision reset the state and waited for 2 to 9 whole rebuilds, and
+each give it made (the work API's `advance`, which read anew after the decision's own write) waited for one more. Since 14:24 that day
+turn-ended was 16 of the 20 work calls over 5 s, the decide 78% of their time. The earlier fixes took the store reads (B741), the CPU
+(B917), pause-state and the clock (B1139), the build off the loop (B1535) and its loop part (B1579); none took the whole rebuild out of
+the decision.
+- **The decision** (server.mjs `decideFor`, src/work/keptDecide.mjs): from the kept state (`readState.last()`: the chats, their
+  roles and sessions, the prefix, the limits, the gaps), with what a write since changes read anew for the decision itself: the store
+  and the outbox (handoverBoard.mjs `handOver`, as before), the ready list made from those items (src/work/readyNow.mjs, the one place
+  the state's build makes it too: the inputs it keeps beside the store are `state.readyInputs`, the focus and backup goals, the product
+  plan's standards, the follow-up minutes, beyond-focus), the clear the worker owes (handover.mjs `owedOf`, one place with the state's
+  lane, from the fresh items and envelopes and the lane's `conversationAt`), the chats' reports as the board holds them now (its
+  in-memory record, only a report of the lane's own session and newer than the kept one, made from that entry alone: `reportNow`), the mod's version from the call
+  itself, and a worker whose turn just ended running. The pause stays the store's (`heldPause` of the fresh read).
+- **Only a turn end, and a whole read only where `keptDecideWhy` says so**: a pass (the wake-heard and typed-outcome decisions) reads
+  anew as before, as it goes by the lane's running, asleep and stopped facts that a turn end tells itself; and so does a turn end with
+  no kept state, one older than `KEPT_STATE_MS`, a chat unknown to it (just added) or calling from another session than the kept
+  lane's (cleared since: its report, compaction and conversation start are the new session's), a chat that told the main chat it
+  paused for the limit (that pause is read with the rest of the lane by the whole read), or a kept state without
+  the ready list's inputs (the core review of 2026-11-28, findings 1, 3 and 5); a write since the kept read is no reason. The call's trace says which (`decideWhy`). The hand-over's own moves of a kept decision (the give, the take-back,
+  the give-back, the go-on line) take the kept context too (`workAction`'s `kept`): their answer reads the store (the give's guard is
+  the store's ready check and its overlaps) and the chats' roles, as the decision did. One decision at a time per store stays
+  (`handoverTurn`, principle 5); the reset after a give stays, its rebuild outside the answer.
+- **Known and accepted** (the core review's minor findings): the focus, the backup and the product plan's standards, the limits, the
+  account-away hold, the lane's model and effort, its background count and the asset requests are as the kept read had them (at most
+  60 s old), as are a peer's held, hand-over and running state: a step queued to a peer since is barred by the fresh store
+  (`holdsForGive`, and the give re-checks it), so no step goes twice; a stale peer can at worst take a step from the deciding worker
+  until the next pass, or leave it to the deciding worker. A peer whose hand-over the fresh outbox shows on its way, or written or
+  settled since the kept read, is no free peer (lens 2: a restart envelope just written must not keep a step for it). A throw while
+  the kept facts are made fresh comes before any write: that decision is made again after a whole read (`kept failed`). A chat that
+  told the main chat it paused for the limit is decided after a whole read: limits.mjs `toldPause`, the state's own reader of both
+  forms (its message to the main chat in its transcript tail, its note to it in the store), asked by `pausedTold` (chat 1's review: no
+  second copy of the rule); a tail that cannot be read reads anew too (`tail unread`).
+- **board-slow names it by code** (callTrace.mjs `slowCause`): the slowest action and its largest part (`slowestOf`), the most calls
+  in flight at once, the most rebuilds in one call, and the decisions that read the state anew with why (`decideWhysOf`), so the evidence
+  reads "slowest turn-ended: the hand-over's decide 96% of its 8 calls; 6 in flight at most; up to 9 state rebuilds in one call".
+- Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from
+  `buildState`: a step made ready since is given, one given to another chat since is not given twice, a report since owes its clear,
+  a peer whose turn began since is no free peer, a pause started since holds, the four reasons for a whole read),
+  `test/stateThreadBoard.test.mjs` (the 17:23 case through a copy of the board whose every build takes 6 s: eight turn ends within a
+  second each answered within 2 s, three ready steps given to three workers once each, every decision `kept`; the 19:50 turn end no
+  longer waits for a build; a worker that told the main chat it paused is decided after a whole read and given nothing; kept facts
+  that fail are decided again after a whole read) and `test/boardSlowCause.test.mjs` (the 17:23 lines). Mutants: the ready list, the owed clear, the
+  reports or the pause from the kept state; no whole read for an unknown chat; the gives reading anew; a whole read per decision;
+  slowCause without in flight.
+
+**B1603 (X93, its sixth return, 2026-11-29): the Supervisor's sync off the loop.** B1579's proof hour (11-28 20:03-21:03) still had four
+loop stalls over 1 s (2.3, 2.3, 3.4, 3.7 s), all with sync in flight on its 3-minute grid (one with sync alone), none held by a rebuild
+part. Measured on this PC: one git start blocks the loop that makes it 0.4-1.7 s (10 starts from the loop: its longest gap 1012 ms; the
+same from a worker thread: 17 ms), and a sync run made about 15 git starts (base-equal's 3 per repository, faults-gone's 4, the
+leftover worktrees' listing and their last-used looks) and one PowerShell listing (browsers), several in one `Promise.all`; its rules ran
+~240 ms in one block, the store read's blocks stayed under 20 ms (logs/b1603-bench.mjs, logs/b1603/thread-probe.mjs).
+
+- **The children's thread** (src/spawnThread.mjs `spawnThread`): one worker thread starts sync's children (git through `gitRunner(run)`,
+  PowerShell through `powershell(..., run)` and `windowsProcesses.list(run)`) and hands back `{ code, stdout, stderr, error }`; the loop pays
+  a message each way. Its code is `runChild` as text (`eval`), so a landing's newer code never loads into a running board. A thread that
+  ends answers its children as failed (git or PowerShell not answering: the rules wait); after MOST_FAILURES ends in a row, or when no
+  thread starts, the children start on the loop as before and each start is a block of the marks ("sync's process start on the loop").
+  **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner` and `powershell` start git and
+  PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
+  `powershell`) for the state thread's git reads (already off the loop in the state thread) and the board's other looks. Each stream's
+  output is counted in bytes on its own (execFile's maxBuffer; PowerShell's answer is never cut, 256 MB); a child killed for its time or
+  output answers at its exit or 2 s after the kill (a launcher's grandchild may hold its pipes); a pipe's EPIPE never throws.
+  The thread starts one child per turn of its loop (`queueOf`, chat 1's review: a batch of 16 git reads answered 14 within their 5 s
+  limit, against 4 when all started at once), and sync reads the outbox just before its rules, after the looks. Still starting on
+  the loop: the CPU keeper's listing every refresh (through `powershell`, in-process). Git and PowerShell starters with code of their
+  own (not through `runChild`): server.mjs `gitOf` (the board's own git), src/codex.mjs (its PowerShell look-up), src/work/worktrees.mjs
+  `gitWrite` (a leftover's clean-up, a sync repair), src/supervisor/browsers.mjs (a leaked browser's close, a sync repair),
+  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat), src/carry/git.mjs (the carry's git),
+  src/providers/elevenlabs-key.mjs (reg).
+- **One rule per turn** (src/supervisor/loop.mjs `runRulesApart`): the repair and watch rules run one per turn of the loop (`setImmediate`
+  between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
+- **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory
+  JSON are blocks of the job `sync` in the one blocks list; `heldBy` keeps the job, the stall log and board-slow name it by
+  `HOLD_WORDS` ("held by sync's watch rule stale-checkpoint 1.4 s"; `slowCause.holders` counts `sync:<part>`).
+- **The store as the board keeps it** (src/work/read.mjs `keptItemsOf`): sync reads the keeper's store (read anew after every write's
+  reset, and at least every 30 s), never its `last()` from before a write; a keeper that cannot read falls back to a whole read.
+- Pinned by `test/syncOffLoop.test.mjs` (the 20:18:43 case; the thread's answers as the loop's; the fallback and a thread that ends; one
+  rule per turn with the same findings; sync's blocks; a write's reset shows). Mutants: the kept `last()` after a write, no turn between
+  rules, a rule's block not kept, the rebuild's words for a sync part, `heldBy` without the job, the findings in another order, the
+  children on the loop. Not in it: turn-ended's decide and slowCause (B1598), the state rebuild, self-update and the other jobs (the
+  CPU keeper's own listing every refresh still starts PowerShell on the loop), sync's 3-minute timer, what the rules check.
 
 ## The boards survive a Claude app update (F10, 2026-11-14)
 

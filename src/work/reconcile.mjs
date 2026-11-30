@@ -5,7 +5,8 @@
 
 import { GIVE_BACK_GUARD, GIVE_GUARD, flowHandsOut, mayMove, statesOf } from './flow.mjs'
 import { blockersOpen, overlapsIn, waitWords } from './guards.mjs'
-import { HAND_OUT_DEFAULTS, idleWorkers, oldQueued, readyList, strandedGives, workerStart } from './handOut.mjs'
+import { idleWorkers, oldQueued, readyList, strandedGives, workerStart } from './handOut.mjs'
+import { followUpMsOf } from './readyNow.mjs'
 import { NET_MS } from './handover.mjs'
 import { handedBackOf } from '../clearOwed.mjs'
 import { earlierOfCard, shortAnswer } from './autopilot.mjs'
@@ -311,7 +312,8 @@ export function reconcile({ store, flow = store.flow, lanes = [], now, times, pr
   // Redesign Part 2 (2026-10-25): the hand-out. One ready list, in the board's order; the give itself is the hand-over's one
   // decision at a worker's turn end (T8.5, handover.mjs), which hands each worker the list's first task it may take. Here
   // only one more worker is asked of the main chat, when ready tasks wait and no worker is free for them.
-  const followUpMs = Math.max(0, Number.isFinite(settings.followUpMinutes) ? settings.followUpMinutes : HAND_OUT_DEFAULTS.followUpMinutes) * MIN
+  // B1598: the one rule of the follow-up time (readyNow.mjs), shared with the hand-over decided from the kept state.
+  const followUpMs = followUpMsOf(settings.followUpMinutes)
   const ready = readyList(items, { now, focus, focusGoals, backup, backupGoals, followUpMs, standardHold, routingHeld, prefix, beyondFocus: settings.handOutBeyondFocus === true })
   // B1273: and while the Claude app is on another account (pause.mjs `awayOver`: an `isHolding` state of its own).
   const handOutHeld = isHolding(store.pause) || store.pause?.state === 'resuming' || limitsFull === true

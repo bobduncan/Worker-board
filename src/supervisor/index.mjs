@@ -247,8 +247,9 @@ export function createSupervisor(ports) {
    */
   let telling = Promise.resolve()
   // The review of 2026-11-02 (6): after a run of the rules (`answer`), the gone pass reads the store once with tellOwed, in the
-  // same turn of the chain (one whole read every 3 minutes, as before change 6; a second only when something went), never
-  // the board's kept copy, which may not hold the Last seen just written.
+  // same turn of the chain (one read every 3 minutes, as before change 6; a second only when something went), never the
+  // board's `keptItems` (`last()`), which may not hold the Last seen just written. B1603: `items()` is the board's store keeper,
+  // read anew after every write's reset, and a read that began before a reset is never kept (work/read.mjs `storeKeeper`).
   const tellOwedNow = (answer = null) => {
     const run = telling.then(async () => {
       const items = await readIncidents()

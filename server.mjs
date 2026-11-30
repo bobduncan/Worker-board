@@ -41,7 +41,8 @@ import { backgroundOf } from './src/chatReport.mjs'
 import { findCodex, makePicture } from './src/codex.mjs'
 import { checkSetting, panelSettings, rebuildsApproved, settingChanged } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
-import { askCardOf } from './src/work/lists.mjs'
+import { askCardOf, notesToMain } from './src/work/lists.mjs'
+import { plainName } from './src/work/names.mjs'
 import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, logicalCores, powershell, sessionsOfCards, windowsProcesses } from './src/cpu.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
@@ -65,6 +66,7 @@ import { makeProject } from './src/newProject.mjs'
 import { readHead } from './src/files.mjs'
 import { chatsByRole, oldModNeed } from './src/oldMods.mjs'
 import { cached, gitRunner, readBranches } from './src/folders.mjs'
+import { spawnThread } from './src/spawnThread.mjs'
 import { checkGame, createGames, folderPlace, gameLauncher } from './src/games.mjs'
 import { gapsNow, keptSinceJump, readAfterSleep } from './src/afterSleep.mjs'
 import { parseHistory } from './src/history.mjs'
@@ -74,6 +76,7 @@ import { stallLog, watchLoop } from './src/stalls.mjs'
 import { rebuildMarks, withHolds } from './src/rebuildMarks.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
 import { KEPT_STATE_MS, keptStateWhy } from './src/keptState.mjs'
+import { keptDecideWhy, keptFacts, pausedTold } from './src/work/keptDecide.mjs'
 import { readReports, reportsSaver } from './src/reportsKept.mjs'
 import { seenFromState } from './src/finished.mjs'
 import { areaOf, freshScan, keptTasks, listText, readOn, withStepSizes } from './src/taskTimes.mjs'
@@ -147,7 +150,7 @@ import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimP
 import { FILES as WORKTREE_FILES, cleanLeftover, findLeftovers, stepLeftovers } from './src/work/worktrees.mjs'
 import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
-import { itemsOf, storeKeeper } from './src/work/read.mjs'
+import { itemsOf, keptItemsOf, storeKeeper } from './src/work/read.mjs'
 import { requestKeeper } from './src/work/requests.mjs'
 import { readAutopilotClearedFile, readObsoleteFile, readStore } from './src/work/store.mjs'
 import { obsoleteView, openItemsOf } from './src/work/obsolete.mjs'
@@ -2109,11 +2112,13 @@ async function main(args) {
   const keepStability = isDemo || isShowOnly || workDir === null ? null : stabilityKeeper({ dir: join(HERE, 'data'), clock })
   const workReads = new Set(['next', 'list', 'pause-state', 'route-state', 'health'])
   /** One action on the store; after a change the board reads it anew, and after a report (or a recheck) it runs its own check. */
-  const workAction = async (body, as, trace = null) => {
+  const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
     if (workWriters === null && !workReads.has(body?.action)) return { ok: false, status: 409, why: `This board only shows. Change the work on the board that delivers: http://${HOST}:${recordingPort}/` }
     // Focus 4: a board that only shows reads the main chat's notes without marking them read.
-    const ctx = await workCtx({ kept: body?.action === 'health', chat: as === undefined && typeof body?.chat === 'string' ? body.chat : null, action: body?.action ?? null, of: typeof body?.of === 'string' ? body.of : null, forYou: (Array.isArray(body?.forYou) && body.forYou.length > 0) || (typeof body?.forYouText === 'string' && body.forYouText !== ''), trace })
+    // B1598: `kept`, the hand-over's own moves of a decision made from the kept state (decideFor): their answer reads the store (the
+    // give's guard, its holds), the chats' roles and the standards, as that decision did; never a whole read of their own.
+    const ctx = await workCtx({ kept: kept || body?.action === 'health', chat: as === undefined && typeof body?.chat === 'string' ? body.chat : null, action: body?.action ?? null, of: typeof body?.of === 'string' ? body.of : null, forYou: (Array.isArray(body?.forYou) && body.forYou.length > 0) || (typeof body?.forYouText === 'string' && body.forYouText !== ''), trace })
     // B1139: the call's context is there (a kept state, or the rebuild it waited for).
     trace?.mark('ctx')
     const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }) })
@@ -2734,7 +2739,8 @@ async function main(args) {
     failed: error => loops.failed('state-thread', error),
     // B1579: the tests' board with no thread (every build in the loop, its fallback).
     ...(process.env.WORKER_BOARD_STATE_THREAD === 'off' ? { start: () => { throw new Error('the state thread is off (WORKER_BOARD_STATE_THREAD)') } } : {}),
-    sent: SENT_LOG === '' ? null : input => appendFileSync(SENT_LOG, `${JSON.stringify(input)}\n`),
+    // B1605: Maps and Sets written out in full (JSON prints them {}), so a store read handed in shows its items in the log.
+    sent: SENT_LOG === '' ? null : input => appendFileSync(SENT_LOG, `${JSON.stringify(input, (key, value) => value instanceof Map ? { map: [...value] } : value instanceof Set ? { set: [...value] } : value)}\n`),
     recovered: () => loops.succeeded('state-thread'),
     // Chat 1's core review: off for good is said on a line of its own.
     offForGood: error => loops.failed('state-thread-off', error),
@@ -3057,16 +3063,65 @@ async function main(args) {
   }
   /**
    * T8.5: one decision for a worker on the sequence, carried out (src/work/handoverBoard.mjs), one at a time per store
-   * with the refresh's. The state is read anew first, so what just changed counts. `{ decision, envelope }`.
+   * with the refresh's. `{ decision, envelope }`. B1598 (X93, B1496's way): from the KEPT state (the last whole read), with what a write
+   * since changes read anew for the decision itself: the store and the outbox (handOver), the ready list and the owed clear made from
+   * them, the chats' reports as the board holds them now (src/work/keptDecide.mjs). Before, each decision reset the state and waited
+   * for a whole rebuild (2 to 9 of them in one call at 17:23 on 11-28, when 8 turn ends waited 6 to 21 s for their answers one after
+   * another). Only a turn end, and a whole rebuild where `keptDecideWhy` says so (no kept state, older than KEPT_STATE_MS, the chat
+   * unknown to it or calling from another session, its "paused for the limit" line in its transcript tail, no ready inputs); the
+   * call's trace names which (`decideWhy`).
    */
-  const decideFor = async (chat, mod, event) => {
+  const decideFor = async (chat, mod, event, trace = null, session = null) => {
     if (workDir === null || isShowOnly || workWriters === null) return null
     return handoverTurn(workDir, () => trackJob(`hand-over ${chat} (${String(event?.kind ?? 'turn').slice(0, 30)})`, async () => {
-      readState.reset()
-      const state = await readState()
-      const lane = (state.chats ?? []).find(one => one.name === chat && !one.isLeftover) ?? null
-      if (lane === null || !onSequence({ ...lane, mod: typeof mod === 'string' ? mod : lane.mod ?? null }, config)) return null
-      const done = await handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply: body => workAction(body, 'server'), config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }) })
+      const last = readState.last() ?? null
+      const ask = { last, now: clock(), chat, roleOf: laneRole, maxMs: KEPT_STATE_MS, event, session }
+      // The core review (finding 1, chat 1's fix): a chat that told the main chat it paused for the limit (limits.mjs `toldPause`, the
+      // state's own reader, on its transcript tail and its notes in the store) is decided after a whole read. A tail that cannot be read
+      // (none for a known session) is no "not paused": that decision reads anew too (`tail unread`).
+      const first = keptDecideWhy(ask)
+      const lanes = first !== 'kept' ? [] : last.chats ?? []
+      const own = lanes.find(one => one.name === chat && !one.isLeftover)?.session ?? null
+      const canRead = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own)
+      const tail = canRead ? await readTail(join(config.transcripts, `${own}.jsonl`)) : null
+      let why = first
+      if (first === 'kept' && canRead && tail === null) why = 'tail unread'
+      else if (first === 'kept' && tail !== null) {
+        const mainLane = lanes.find(one => one.isMain && !one.isLeftover) ?? null
+        const mains = [last.workers?.mainTitle ?? null, mainLane?.appSession ?? null].filter(Boolean)
+        const notes = notesToMain(await readStore(workDir), { prefix: last.chatPrefix ?? '', main: last.workers?.main ?? 'main' }).get(plainName(chat, last.chatPrefix ?? '')) ?? null
+        why = keptDecideWhy({ ...ask, paused: pausedTold({ entries: parseTail(tail.text, tail.isCut), notes, mains }) })
+      }
+      if (why === 'tail unread') console.log(`Hand-over: ${chat}'s transcript tail could not be read; decided after a whole read.`)
+      const decideBy = async how => {
+        trace?.set({ decideWhy: how })
+        if (how !== 'kept') readState.reset()
+        const state = how === 'kept' ? last : await readState()
+        const lane = (state.chats ?? []).find(one => one.name === chat && !one.isLeftover) ?? null
+        if (lane === null || !onSequence({ ...lane, mod: typeof mod === 'string' ? mod : lane.mod ?? null }, config)) return null
+        // The core review (lens 2, 4): a throw while the kept facts are made fresh comes before any write; that decision is made again
+        // after a whole read (`kept failed`), never lost.
+        const freshen = how !== 'kept' ? null : ({ state: kept, lane: own, items, sent }) => {
+          try {
+            // Its test (stateThreadBoard.test.mjs) makes the kept facts fail on a copy of the board: WORKER_BOARD_KEPT_FACTS_FAIL.
+            if (process.env.WORKER_BOARD_KEPT_FACTS_FAIL === '1') throw new Error('the kept facts failed (test)')
+            return keptFacts({ state: kept, lane: own, items, sent, event, mod, reports, now: clock(), routing: config.routing })
+          } catch (error) {
+            throw Object.assign(new Error(String(error?.message ?? error)), { isKeptFacts: true })
+          }
+        }
+        const apply = how === 'kept' ? body => workAction(body, 'server', null, { kept: true }) : body => workAction(body, 'server')
+        return handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply, config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }), freshen })
+      }
+      let done
+      try {
+        done = await decideBy(why)
+      } catch (error) {
+        if (error?.isKeptFacts !== true) throw error
+        console.log(`Hand-over: ${chat}'s decision from the kept state failed (${error.message}); decided after a whole read.`)
+        done = await decideBy('kept failed')
+      }
+      if (done === null) return null
       if (done.envelope !== null || done.decision.takeBack !== null || done.decision.give !== null || done.decision.net !== null) {
         work.reset?.()
         readState.reset()
@@ -3499,7 +3554,7 @@ async function main(args) {
     // its set is on its way, that it comes with a take); the mod clears only when an envelope says so. No pull line.
     if (body?.action === 'turn-ended' && done.ok && await sequenceLane(checked.chat, mod) !== null) {
       const since = Number(body.since)
-      const decided = await decideFor(checked.chat, mod, { kind: 'turn-ended', since })
+      const decided = await decideFor(checked.chat, mod, { kind: 'turn-ended', since }, trace, typeof body?.session === 'string' ? body.session : null)
       trace?.mark('decide')
       // Change 4 (B.2): the woken chat's first turn end was seen, right after the decision that read it.
       if (wakeTurnEnded(wakes, checked.chat, clock())) wakesChanged()
@@ -5291,12 +5346,20 @@ async function main(args) {
       const SYNC_FILE = localFile(config, 'sync.json')
       // The supervisor's own memory (its watch, the day's repairs, the rules' trips), beside sync.json and apart from it
       const SUPERVISOR_FILE = localFile(config, 'supervisor.json')
+      // B1603 (X93): sync's marks (its parts as blocks of the job 'sync', named in the stall log), and its children (git, the process
+      // listing) started from a thread of their own: on Windows each start held the loop 0.4-1.7 s, about 15 of them every 3 minutes.
+      const syncMarks = marks.job('sync')
+      const syncChildren = spawnThread({ block: syncMarks.block })
+      const syncGit = gitRunner(syncChildren.run)
       supervisor = createSupervisor({
         state: () => readState(),
+        // B1603: the store as the board keeps it (read anew after each write's reset, and at least every 30 s), not a whole read of
+        // its own at every run; a keeper that cannot read falls back to a read that fails as before.
         items: async () => {
           await slowRead()
-          return (await readStore(workDir)).items
+          return keptItemsOf(storeWork, () => readStore(workDir))
         },
+        marks: syncMarks,
         // B736 (X89: work health timed out twice while the board was busy): the health summary reads what the board has.
         assets: () => assetRequests(),
         keptState: () => keptSinceJump(readState, clock()),
@@ -5319,7 +5382,7 @@ async function main(args) {
         // Worktree clean-up (2026-10-24): the leftover worktrees of the repositories the board knows, and the empty
         // folders they left in the project folder; the safe ones removed, never a main checkout nor the board's folder.
         leftovers: ({ items, now }) => findLeftovers({
-          repos: knownRepos(), project: config.project, items, run: gitRunner(), now,
+          repos: knownRepos(), project: config.project, items, run: syncGit, now,
           keep: [HERE, config.project, ...(hasGame ? [config.gameRepo] : [])],
           // Signals change 3: a given-back step's old worktree is finished once its old worker's process is gone.
           runs: runsNow,
@@ -5329,17 +5392,17 @@ async function main(args) {
         // and the close of one (its tree, each process while its creation time holds; the tool's own folder); Windows only, and only on
         // the PC's first board (chat 1's review: three boards on this PC would each close the same browser and split the leak count), the
         // landing read right before the kill.
-        ...(closesBrowsers ? { processes: () => windowsProcesses.list(), closeBrowser: one => closeLeaked(one, { landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }) }) } : {}),
+        ...(closesBrowsers ? { processes: () => windowsProcesses.list(syncChildren.run), closeBrowser: one => closeLeaked(one, { landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }) }) } : {}),
         // B598: the base branches against their remotes', and a step's check run again once they are equal (the rule
         // base-equal); workAction runs the check that the action answers
-        bases: () => basesNow({ repos: knownRepos(), run: gitRunner() }),
+        bases: () => basesNow({ repos: knownRepos(), run: syncGit }),
         // B1302 (X211): the PC's one-at-a-time test queue, read only (src/testQueue.mjs), so a worker that waits its turn for a test run is no stale checkpoint.
         // F56: a run of a landing gate's folder (land-gate-xxxxxxxx) is read as the landing lock's branch, so a worker that waits for its own gate is excused too.
         testQueue: async () => readTestQueue({ tool: await import('./tools/one-at-a-time.mjs'), now: clock(), landing: lockHolder(join(HERE, 'data', 'landing.lock'), clock()) }),
         recheck: (id, why, more = {}) => workAction({ action: 'recheck-base', id, why, ...more }, 'server'),
         // P2 (T2.11), the rule faults-gone: what stands in each repository now, whether a landing runs (data/landing.lock, a lock not
         // stale), when this board started, and the steps whose check runs now.
-        branches: () => faultsNow({ repos: knownRepos(), run: gitRunner() }),
+        branches: () => faultsNow({ repos: knownRepos(), run: syncGit }),
         // F39, review 7: only a landing in its 'land' phase whose process runs (a gate can take an hour).
         landing: () => landingRestarts(lockHolder(join(HERE, 'data', 'landing.lock'), clock()), { staleMs: STALE_LOCK_MS }),
         startedAt: () => startedAt,

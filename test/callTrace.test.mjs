@@ -172,7 +172,7 @@ test('the server traces each part in order and changes no order of the call', as
   const order = ["requests.known(session, request)", "trace?.mark('known')", 'callStall(asked.action, session, request)', "trace?.mark('begin')", 'await checkFresh(body)', "trace?.mark('fresh')"]
   const at = order.map(one => bridge.indexOf(one))
   assert.ok(at.every((one, i) => one > -1 && (i === 0 || one > at[i - 1])), JSON.stringify(at))
-  const action = part('  const workAction = async (body, as, trace = null) => {', 'if (done.ok && done.result.changed !== false)')
+  const action = part('  const workAction = async (body, as, trace = null, { kept = false } = {}) => {', 'if (done.ok && done.result.changed !== false)')
   assert.ok(action.indexOf("trace?.mark('ctx')") > action.indexOf('await workCtx(') && action.indexOf("trace?.mark('ctx')") < action.indexOf('await workApi('))
   assert.ok(action.indexOf("trace?.mark('action')") > action.indexOf('await workApi('))
   const once = part('  const bridgeWorkOnce = async (body, checked, trace = null) => {', '  const restartNow')
