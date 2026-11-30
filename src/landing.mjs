@@ -17,14 +17,26 @@ export function pidRuns(pid) {
   }
 }
 
-/**
- * F39, review 7: whether a landing lock (`lockHolder`) is a landing that restarts the boards itself: in its 'land' phase (not while
- * its gate runs, which can take an hour), not older than `staleMs`, and its process still runs. The board watcher, the leaked-browser
- * closer, faults-gone and the carry guards leave a board alone only then.
- */
-export function landingRestarts(holder, { staleMs = STALE_LOCK_MS, runs = pidRuns } = {}) {
-  if (holder === null || holder === undefined || holder.ageMs >= staleMs || holder.phase === 'gate') return false
+/** Whether a landing lock (`lockHolder`) is a landing that runs, in any phase: not older than `staleMs`, and its process still runs. */
+function landingRuns(holder, { staleMs = STALE_LOCK_MS, runs = pidRuns } = {}) {
+  if (holder === null || holder === undefined || holder.ageMs >= staleMs) return false
   return !(Number.isInteger(holder.pid) && !runs(holder.pid))
+}
+
+/**
+ * F39, review 7: whether a landing lock (`lockHolder`) is a landing that restarts the boards itself: one that runs (`landingRuns`),
+ * in its 'land' phase (not while its gate runs, which can take an hour). The board watcher, the leaked-browser closer, faults-gone
+ * and the carry guards leave a board alone only then.
+ */
+export const landingRestarts = (holder, options = {}) => landingRuns(holder, options) && holder.phase !== 'gate'
+
+/**
+ * B1612: the go-live that runs now by the lock in the data folder `dir`, as `{ branch, phase }` (`branch` null when the lock does
+ * not say), or null. Its gate counts too: a PC restart cuts it off all the same, so it holds the pause's Safe (work/pause.mjs).
+ */
+export function goLiveNow(dir, now = Date.now()) {
+  const holder = lockHolder(join(dir, 'landing.lock'), now)
+  return landingRuns(holder) ? { branch: holder.branch === 'unknown' ? null : holder.branch, phase: holder.phase } : null
 }
 
 /** A landing lock older than this is a crashed landing's: it is broken. */

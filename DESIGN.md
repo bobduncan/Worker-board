@@ -1385,8 +1385,9 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   "Pausing since HH:MM: still working: <chats running a turn now>; holding a step with no checkpoint since the pause:
   <chat (B<id>)>", then "Safe to restart" once no chat runs a turn (a lane working, not only between two turns) and
   every step held (taken, in progress, waiting on you or in review, as the work API holds it) has a checkpoint at or
-  after the pause, to the millisecond. Working also counts background work a chat started, a lane the board cannot
-  read, and a turn open behind a "suspended" that may be stale; a step held with no checkpoint by a chat the board
+  after the pause, to the millisecond. Working also counts a lane the board cannot
+  read, and a turn open behind a "suspended" that may be stale (background work counted too until B1612, *Who holds a
+  pause*, below); a step held with no checkpoint by a chat the board
   does not show is named apart ("held by a chat not on the board: B<id> (<title>)") and blocks Safe too (the review of
   part 1). *Resume:* **Resume all** writes `resuming` (`resume-all`; also with no pause.json, for a
   chat that was cut off); when the main chat runs the board types `resume` into it, as before; when it does not, the
@@ -1428,7 +1429,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   `roles/partner.md`, `roles/protocol.md` "What the Workers mod puts beside a chat's turn").
 - *The review of Pause 2 (fix first, 2026-10-18).* A rule changed with it (the coordinator's, from the design's intent):
   an app restart loses only a turn in flight; files on disk survive. So **Safe to restart** is no chat running a turn
-  (working, background work, a lane the board cannot read, as part 1 built), none in the app's question form ("waiting
+  (working, a lane the board cannot read, as part 1 built), no helper in the background (B1612, *Who holds a pause*,
+  below; until then any background work), none in the app's question form ("waiting
   for you (question form): <chat>", no longer "still working") and no line handed to a chat and not typed yet ("a line
   is being typed into: <chat>", `pending` from the outbox's taken lines). A step held with no checkpoint since the pause
   blocks nothing: the banner says it beside ("B313 (Board) has no checkpoint; it resumes from its branch and
@@ -1468,8 +1470,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   board's own delivery hands a free chat its queued step all the same.
 - *A board started during a resume (B1611, 2026-11-30; found by B1568 in the board's own log).* A board started during
   Resume all (a go-live restarts it) ended the resume in its first seconds, so nobody was woken. Pause all and Resume all
-  asked one question of a lane, and in doubt they need opposite answers. *Pause all* (`runsTurn` in `work/pause.mjs`,
-  unchanged): a chat the board cannot read (unknown, no report) may run a turn, so it is not safe to restart. *Resume all*
+  asked one question of a lane, and in doubt they need opposite answers. *Pause all* (`runsTurn` in `work/pause.mjs`):
+  a chat the board cannot read (unknown, no report) may run a turn, so it is not safe to restart. *Resume all*
   (`hasStarted`): only a real sign counts, that is a turn begun since the resume, whoever began it (chatReport.mjs
   `latestTurnStart`: the newest of the transcript's typed turn and the report's `turn` and `busyAt`, so a turn opened by a
   background task's notice counts after it ended too), or, by the chat's own word to this board process (`isHeardNow`), a
@@ -1493,6 +1495,42 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   (`mainCoversResume`) counts from its start; `ranSince` (wake.mjs) is about another moment (a failed wake), and the
   holder timers read the same turn start (`latestTurnStart`) against theirs (the last progress). Not changed: a step whose
   holder waits on a chat is not resumed (P1, *Waits on*).
+- *Who holds a pause (B1612, 2026-11-30; the person, 2026-11-29: "it says workers still working but it was over 30
+  min").* In two pauses (Pause all at 18:11 and at 20:20) the card kept naming workers that had been idle for hours. Their
+  transcripts show what held them: each worker it named had ended its turn and had a command running in the background (a
+  test run in the queue, a wait for a go-live, of up to four hours); none had a helper, and the workers it did not name
+  had no background work. No kept id alone held any of them, and nothing in the board waited for a turn to end: the card
+  showed the board's state, and that counted background work as a running turn. Now `runsTurn` is a turn alone, as the
+  lane is now, so a chat idle at the press is still at once. Background work is read apart (`backgroundKindOf`): a
+  **helper** (the report's `agents` true) still changes files, so it holds Safe, and the card says "Worker 2 (background
+  helper runs)"; a **command** alone (`agents` false) leaves its chat still and holds nothing: "Worker 1 (background
+  command runs)", and the details say that an app restart ends it; where the board is not told which (`unknown`: a Workers
+  mod that sends no `agents` (every mod until the one that does is live), or a chat read from its transcript), or not by the
+  chat's word now, it may be a helper, so it holds Safe as "background
+  work", never as working (principle 3). An asleep chat's background work ended with its process. A lane the board
+  cannot read still counts as working (B1611), and Resume all's reading of background work is unchanged (`showsWork`).
+  *Only the chat's word now counts* (chat 1's review): a command's end starts a turn by itself, which the board does not
+  hear from a lane it cannot read (its link gone, or silent for 30 seconds to 5 minutes), from a report kept from before
+  the board's start (`heardAt`, until the chat's first report), or where the lane stands as it was over an old report
+  (the board hears no chat, B736; a limit's pause). So `agents` is read only from a lane that is not unknown, from a
+  report of this board process (`isHeardNow`) whose own age is at most `unknownAfterSeconds`; else it is `unknown` and
+  holds. *Shut down* (`isShutdownDue`) still waits for a command, within its 5 minutes, as before: the turn its end
+  starts hears of the pause only while the board runs. *The chat's row* says the same as the card: under the pause a
+  lane held by background work that the card counts as still with a command reads Paused, "background command runs"
+  (`statusOf`'s `pausedBackground`, from `pause.chats`); a lane that works for its pictures or waits for the partner
+  keeps its row, as before. Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
+  is a background command of the chat that runs it, and a PC restart cuts it off halfway, so it holds Safe on its own
+  (chat 1's point): by its lock (`landing.mjs` `goLiveNow`, read by the server for every state as `goLive`), not by the
+  chat's background work, so it depends on no mod. Its check counts as its landing does; a stale lock, or one whose
+  process ended, does not (`landingRuns`, the same rule as `landingRestarts`, which asks for the land phase too). The
+  card says "A go-live of <branch> runs"; it is no chat, so it has no slice. It and a background chat are drawn in a
+  quiet blue that does not blink: amber is for what needs the person. Two limits (chat 1 agreed): the lock is read in the board's own data
+  folder, so a board in another folder (the trial copy) does not see it; and Safe is as old as the last state, so a
+  go-live that starts right after one shows at the next. The transcript does not tell the
+  kinds apart: the board reads only its last part, and a helper started before that would be let go. Failing would show as
+  the card naming an idle chat under a pause, or Safe while a helper writes or a go-live runs. Tests: `test/work/pause.test.mjs` (both
+  pauses) and `test/pauseBanner.test.mjs` (from the report to the card), and
+  `test/landing.test.mjs` (the lock).
 
 **The Design tab** (the person, 2026-10-12: "i want to be able to prompt an initial idea. let it build a visual in
 codex about what i want, present it to me, if i agree can add information to it what i want and put it either on
@@ -5556,7 +5594,8 @@ timers. Now each chat says it (principle 3, know don't guess).
   question to the person (the app's form, AskUserQuestion) is open, each with since when. Idle carries `background:
   true` while background work of the chat still runs: the shells and monitors it started (the mod keeps their task ids
   from its own tool calls; a TaskStop and the app's note that a task ended take one out) and the subagents it started
-  (`$.agent.list`); since 0.25.1 no Stop hook is behind it (the app's guard skips the classic hooks on a work login). Its
+  (`$.agent.list`; B1612: with `agents`, whether one of these runs, left out when the app does not answer; the board
+  keeps it over a restart, and only Pause all reads it); since 0.25.1 no Stop hook is behind it (the app's guard skips the classic hooks on a work login). Its
   end wakes the chat with a turn of its own, whose end says it again. A turn that ends while the form is open stays
   asking until the answer: then busy, or idle when no turn runs. A turn cut short (Esc, an API error) changes no id:
   what the chat started and the app has not said ended stands. When its session ends (not a /clear) it reports
@@ -8058,7 +8097,7 @@ Codex" or Working, the person chose Working: the task's work goes on, done by Co
   `attention`, the page's `is-late` on a Working pill); nothing for an ordinary background task without requests, nothing when the
   last request ended before the turn ended (the chat has its pictures: a later test gate or watch is its own), and while a request is
   open the lane says what Codex does (the asset work now comes before the background hold in `laneFromReport`; the pause's safe point
-  still counts real background work as a running turn by the report, pause.mjs `runsTurn`).
+  still reads real background work by the report, pause.mjs `backgroundKindOf`: a helper, or what may be one, holds it, B1612).
   Pinned by `test/assetStopRerun.test.mjs` (the three points on the live case, each with its mutant).
 - **The person's own file** (a `manual` provider, mode person): the wait is the person's, not work: a stopped holder is parked, P1's
   shape with kind asset (`assetSuspension`: "Paused · waits for your file (A230) since 10:43"), the timers off, Resume all skips it,

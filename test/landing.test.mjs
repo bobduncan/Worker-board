@@ -2,12 +2,13 @@
 // here: whether a gate run passed, the one-landing-at-a-time lock, whether a debugger holds a board, and the landings line.
 // The script itself runs in test/landScript.test.mjs and test/landScriptFull.test.mjs (B1595), with temporary repositories and fake boards only.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test, { after } from 'node:test'
 
-import { RESULTS, STALE_LOCK_MS, landingRestarts, asciiJson, boardProcesses, failingFiles, gatePassed, gateVerdict, hhmm, inspectorDecision, landingLine, lockHolder, refreshLock, releaseLock, stripAnsi, takeLock } from '../src/landing.mjs'
+import { RESULTS, STALE_LOCK_MS, landingRestarts, asciiJson, boardProcesses, failingFiles, gatePassed, gateVerdict, goLiveNow, hhmm, inspectorDecision, landingLine, lockHolder, refreshLock, releaseLock, stripAnsi, takeLock } from '../src/landing.mjs'
 
 const scratch = mkdtempSync(join(tmpdir(), 'landing-test-'))
 after(() => rmSync(scratch, { recursive: true, force: true }))
@@ -356,6 +357,28 @@ test('F39 review 7: the lock says its phase: "gate" when taken, "land" once refr
   const old = lockFile()
   writeFileSync(old, JSON.stringify({ by: 'chat 1', branch: 'x', at: new Date(NOW - MIN).toISOString(), pid: process.pid }))
   assert.equal(lockHolder(old, NOW).phase, 'land')
+})
+
+// B1612 (chat 1): a go-live that a PC restart would cut off halfway holds the pause's Safe, in its check as in its landing.
+test('B1612: goLiveNow names a go-live that runs, in its check and in its landing; a stale lock, or one whose process ended, is none', () => {
+  const file = lockFile()
+  const dir = dirname(file)
+  assert.equal(goLiveNow(dir, NOW), null, 'no lock')
+  const took = takeLock(file, { by: 'chat 1', branch: 'b1612-pause', pid: process.pid, now: NOW - MIN })
+  assert.deepEqual(goLiveNow(dir, NOW), { branch: 'b1612-pause', phase: 'gate' })
+  refreshLock(file, took.token, NOW, 'land')
+  assert.deepEqual(goLiveNow(dir, NOW), { branch: 'b1612-pause', phase: 'land' })
+  assert.equal(goLiveNow(dir, NOW + STALE_LOCK_MS), null, 'no beat for its stale time')
+  // A lock left by a process that really ended, its beat still fresh.
+  const ended = lockFile()
+  const gone = spawnSync(process.execPath, ['-e', '0'], { windowsHide: true }).pid
+  takeLock(ended, { by: 'chat 1', branch: 'b1612-pause', pid: gone, now: NOW - MIN })
+  assert.equal(goLiveNow(dirname(ended), NOW), null)
+  // A lock that cannot be read is a go-live of no known branch until it is stale.
+  const torn = lockFile()
+  writeFileSync(torn, '{ "by"')
+  utimesSync(torn, NOW / 1000, NOW / 1000)
+  assert.deepEqual(goLiveNow(dirname(torn), NOW), { branch: null, phase: 'land' })
 })
 
 test('F39, the re-check: a run the one-at-a-time helper stopped at its cap is refused like a stall, with no file to rerun', () => {

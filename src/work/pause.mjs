@@ -157,22 +157,25 @@ const isStill = lane => lane === undefined || lane.state === 'off' || lane.state
 /** The lane runs a turn: working, and not between two turns. */
 const isInTurn = lane => lane.state === 'working' && (lane.between ?? null) === null
 /**
- * The lane shows work of its own that runs: a turn, or background work it started.
- * The asset-stop rerun (2026-11-11): a chat whose lane works for its pictures (`heldBy` asset) with real background work still running
- * (its report says so) runs a turn as before: the lane's hold is no longer the one sign of it.
+ * Whether the lane shows background work it started (Pause all's `backgroundKindOf` and Resume all's `showsWork`). The asset-stop
+ * rerun (2026-11-11): by its report too, also where the lane works for its pictures (`heldBy` asset): the lane's hold is no
+ * longer the one sign of it.
  */
-const showsWork = lane => isInTurn(lane) || lane.heldBy === 'background' || lane.report?.background === true
+const hasBackground = lane => lane.heldBy === 'background' || lane.report?.background === true
+/** The lane shows work of its own that runs: a turn, or background work it started (Resume all's sign, `hasStarted`). */
+const showsWork = lane => isInTurn(lane) || hasBackground(lane)
 
 /**
- * Pause all's question: a lane may still change its work (the review of part 1): it runs a turn; background work it
- * started still runs (`heldBy` background); the board cannot read it (unknown); or its transcript shows a turn open behind
- * a "suspended" that may be stale (`isTurnOpen`). A lane whose process is not running, or that was cut off, changes nothing.
- * In doubt it may run. Resume all asks the opposite (`hasStarted`): in doubt it has not started.
+ * Pause all's question: a turn of the lane may run (the review of part 1): it runs one; the board cannot read it (unknown); or
+ * its transcript shows a turn open behind a "suspended" that may be stale (`isTurnOpen`). A lane whose process is not running,
+ * or that was cut off, runs none. In doubt it may run. Resume all asks the opposite (`hasStarted`): in doubt it has not
+ * started. B1612: it goes by how the lane is now, never by a turn that ended since the pause (a chat idle at the press ends
+ * none); background work is no turn (`backgroundKindOf`).
  */
 const runsTurn = lane => {
   if (isStill(lane)) return false
   // The review of chat-reports: a chat whose reports stopped is not known to run a turn; one the board cannot read is.
-  return showsWork(lane) || (lane.state === 'unknown' && (lane.report ?? null) === null) || lane.isTurnOpen === true
+  return isInTurn(lane) || (lane.state === 'unknown' && (lane.report ?? null) === null) || lane.isTurnOpen === true
 }
 
 /**
@@ -182,6 +185,25 @@ const runsTurn = lane => {
  * while it sleeps (its process ended, so what its last report said of it ended too).
  */
 const isHeardNow = lane => lane.asleep !== true && !Number.isFinite(lane.report?.heardAt)
+
+/**
+ * B1612: what a chat still runs in the background: `agent` (a helper, which still changes its work, perhaps beside commands),
+ * `command` (shell commands and monitors alone: a test run in the queue, a wait for a go-live), `unknown` (the board is not told
+ * which: a Workers mod that sends no `agents`, a chat read from its transcript, or a report that is not the chat's word now), or
+ * null for nothing. An asleep chat's ended with its process. On 2026-11-29 workers idle for hours stood as working for the whole
+ * of two pauses (from 18:11 and from 20:20): each had a command waiting in the background, none a helper.
+ *
+ * Chat 1's review (the blocker): `agents` counts only as the chat's word now. A command's end starts a turn by itself, and the
+ * board does not hear that turn from a lane it cannot read (its link gone, or silent), from a report kept from before its start
+ * (`isHeardNow`), or where the lane stands as it was over an old report (no chat is heard, B736; a limit's pause): that one is
+ * told by the report's own age, `unknownAfterMs` at most. Without `now` or `unknownAfterMs` the age is not known.
+ */
+const backgroundKindOf = (lane, { now, unknownAfterMs }) => {
+  if (isStill(lane) || lane.asleep === true || !hasBackground(lane)) return null
+  const isCurrent = lane.state !== 'unknown' && isHeardNow(lane) && Number.isFinite(now) && now - lane.report?.at <= unknownAfterMs
+  if (!isCurrent || typeof lane.report.agents !== 'boolean') return 'unknown'
+  return lane.report.agents ? 'agent' : 'command'
+}
 
 /** The lane's last turn, whoever began it, began since `since` (chatReport.mjs `latestTurnStart`). */
 const beganSince = (lane, since) => {
@@ -216,11 +238,15 @@ const hasStarted = (lane, since) => {
  * between, turnAt, session, appSession, isAsking }`), `pending` the outbox lines handed to a chat and not typed yet
  * (`{ to }`). Null without pause.json. Pausing: `working` (chats running a turn now), `asking` (chats in the app's
  * question form: a turn in flight that waits for the person), `typing` (chats a line was handed to, which starts a
- * turn), and `isSafe` when all three are empty: an app restart loses only a turn in flight, files on disk survive (the
- * review of Pause 2). `unsaved` (`{ chat, id }`: a step held with no checkpoint since the pause) and `offBoard` (`{ chat,
+ * turn), and `isSafe` when all three are empty and no chat runs a helper, or what may be one, in the background (its state
+ * `background`, B1612; a background command alone leaves its chat still) and no go-live runs (`goLive`, `{ branch, phase }`
+ * by its lock, landing.mjs `goLiveNow`, never by a chat's background work; in the facts only while it runs): an app restart
+ * loses only a turn in flight, files on disk survive (the review of Pause 2), but it cuts a go-live off halfway. `unsaved` (`{ chat, id }`: a step held with no checkpoint since the pause) and `offBoard` (`{ chat,
  * id, title }`: one held so by a chat the board does not show, named by its title) are said, and block nothing: such a
  * step resumes from its branch and History. `chats` (B364): every lane as `{ name, state }`, state one of working,
- * asking, typing, still or off (its process does not run). Resuming: `waiting` (`{ chat, ids }`: a chat on the board
+ * asking, typing, background, still or off (its process does not run); B1612: a background one, and a still one with a
+ * command, says what runs (`background`: agent, unknown or command, `backgroundKindOf`, by `now` and `unknownAfterMs`); the
+ * chat's row (what its status says) and Shut down (shutdown.mjs) go by it too. Resuming: `waiting` (`{ chat, ids }`: a chat on the board
  * holding steps that has not started a turn since the resume (`hasStarted`: a lane the board cannot read has not, B1611),
  * counted once with each step it holds, 2026-10-19),
  * `isResumed` when none is left, `until` when the resume ends by itself (`RESUME_WAIT_MS` after it); a chat not on the
@@ -229,7 +255,7 @@ const hasStarted = (lane, since) => {
  * a chat that has started a turn since the resume is no longer named. `held` (B442): the lines the pause holds back, waiting
  * in the outbox until the resume, `{ to, step }`.
  */
-export function pauseFacts({ pause, items, lanes = [], prefix = '', pending = [], held = [], now = null, assets = [] }) {
+export function pauseFacts({ pause, items, lanes = [], prefix = '', pending = [], held = [], now = null, assets = [], goLive = null, unknownAfterMs = undefined }) {
   if (pause === null || pause === undefined) return null
   const laneOf = chat => lanes.find(lane => plain(lane.name, prefix) === plain(chat, prefix))
   const holders = holdersOf(items, prefix).filter(holder => laneOf(holder.chat) !== undefined)
@@ -245,18 +271,27 @@ export function pauseFacts({ pause, items, lanes = [], prefix = '', pending = []
     const isTyped = lane => typing.some(to => plain(to, prefix) === plain(lane.name, prefix))
     // A line handed to a chat starts a turn, also in one that does not run yet or is no lane: said as typing, as isSafe
     // waits for it (the review of B364).
+    const chatOf = lane => {
+      const { name } = lane
+      if (asking.includes(name)) return { name, state: 'asking' }
+      if (working.includes(name)) return { name, state: 'working' }
+      if (isTyped(lane)) return { name, state: 'typing' }
+      const kind = backgroundKindOf(lane, { now, unknownAfterMs })
+      // B1612: a helper, or what may be one, holds Safe; a background command alone does not.
+      if (kind !== null) return { name, state: kind === 'command' ? 'still' : 'background', background: kind }
+      return { name, state: lane.state === 'off' ? 'off' : 'still' }
+    }
     const chats = [
-      ...lanes.map(lane => ({
-        name: lane.name,
-        state: asking.includes(lane.name) ? 'asking' : working.includes(lane.name) ? 'working' : isTyped(lane) ? 'typing' : lane.state === 'off' ? 'off' : 'still',
-      })),
+      ...lanes.map(chatOf),
       ...typing.filter(to => !lanes.some(lane => plain(lane.name, prefix) === plain(to, prefix))).map(to => ({ name: withoutPrefix(to, prefix), state: 'typing' })),
     ]
     // B442: a line the pause holds back (waiting in the outbox) is typed at the resume, not now: it is no typing, and it
     // blocks nothing; it is named (`held`, `{ chat, step }`, in the order they were handed) beside Safe.
     const holding = (held ?? []).filter(one => typeof one?.to === 'string' && one.to !== '').map(one => ({ chat: withoutPrefix(one.to, prefix), step: typeof one.step === 'string' && one.step !== '' ? one.step : null }))
     return {
-      state: 'pausing', since: pause.since, working, asking, typing, unsaved, offBoard, isSafe: working.length === 0 && asking.length === 0 && typing.length === 0, chats,
+      state: 'pausing', since: pause.since, working, asking, typing, unsaved, offBoard,
+      isSafe: working.length === 0 && asking.length === 0 && typing.length === 0 && !chats.some(one => one.state === 'background') && goLive === null, chats,
+      ...(goLive === null ? {} : { goLive }),
       ...(holding.length === 0 ? {} : { held: holding }),
     }
   }
