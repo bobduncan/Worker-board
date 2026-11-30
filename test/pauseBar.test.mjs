@@ -13,6 +13,7 @@ import { answer, step, typed } from '../fixtures/lines.mjs'
 import { parseConfig } from '../src/config.mjs'
 import { changes, gapsOf, lastByChat, notWorkedBetween, parseHistory, startGap, taskFacts, today } from '../src/history.mjs'
 import { fileStore, memoryStore, tick } from '../src/store.mjs'
+import { buildView } from '../src/supervisor/view.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { storeFromText } from '../src/work/read.mjs'
 import { openPage } from './pageHarness.mjs'
@@ -30,7 +31,7 @@ const stampOf = ms => {
 const workers = count => Array.from({ length: count }, (_, i) => `Worker ${i + 1}`)
 
 /** The whole state at `now`: `reports` by chat (each heard 2 s before), `saved` when each worker's checkpoint was written. */
-function stateAt(now, { names, reports, pause, lines, saved = {} }) {
+function stateAt(now, { names, reports, pause, lines, saved = {}, cards = {} }) {
   const all = ['Main', ...names]
   const work = storeFromText('## Board\n', { now: at(12, 0) })
   names.forEach((name, i) => {
@@ -43,7 +44,8 @@ function stateAt(now, { names, reports, pause, lines, saved = {} }) {
     listText: '{"prefix":"Game - ","main":"Main"}',
     appChatTexts: all.map((name, i) => JSON.stringify({ title: `Game - ${name}`, sessionId: `local_${name}`, cliSessionId: `cli-${name}`, cwd: PROJECT, isArchived: false, createdAt: i + 1, lastActivityAt: at(16, 20), lastAssistantUuid: 'u-1' })),
     tails: Object.fromEntries(all.map(name => [`cli-${name}`, { text: turn, isCut: false, modifiedAt: at(16, 20) }])),
-    planLineTexts: {}, work, adviceText: null, folders: null, askTexts: [], pictureLists: {}, appStartedAt: at(12, 0), restartNote: null,
+    planLineTexts: Object.fromEntries(Object.entries(cards).map(([name, card]) => [`cli-${name}`, JSON.stringify({ name, role: 'worker', ...card })])),
+    planLineAt: Object.fromEntries(Object.entries(cards).map(([name, card]) => [`cli-${name}`, card.at])), work, adviceText: null, folders: null, askTexts: [], pictureLists: {}, appStartedAt: at(12, 0), restartNote: null,
   }
   const kept = new Map(Object.entries(reports).map(([name, report]) => [name, { session: `cli-${name}`, mod: '0.40.0', at: now - 2_000, ...report }]))
   const seen = { shown: Object.fromEntries(all.map(name => [name, now - 2_000])), other: {} }
@@ -62,14 +64,14 @@ const resumed = (pausedSince, resumedSince) => ({ state: 'running', since: resum
  * The evening: `looks` is `[[time, { <chat>: report }, pause]]`, one look at each time given (what a look leaves out stays as it was).
  * `statuses` gets every look's statuses by chat. Answers the store and the state of the last look (its bars hold what was kept by then).
  */
-async function play(looks, { names = ['Worker 1'], saved = {}, store = memoryStore(), statuses = [] } = {}) {
+async function play(looks, { names = ['Worker 1'], saved = {}, cards = {}, store = memoryStore(), statuses = [] } = {}) {
   let reports = { Main: idle, ...Object.fromEntries(names.map(name => [name, command])) }
   let pause = { state: 'running' }
   let state = null
   for (const [now, said = {}, held = pause] of looks) {
     reports = { ...reports, ...said }
     pause = held
-    const ctx = { names, reports, pause, saved }
+    const ctx = { names, reports, pause, saved, cards }
     const shown = stateAt(now, { ...ctx, lines: store.lines() })
     statuses.push(Object.fromEntries(shown.chats.map(chat => [chat.name, chat.status])))
     // The board's looks are one a minute: between two looks given here it ran (no gap), unless the store is read from its files.
@@ -89,6 +91,8 @@ async function barsOf(state, name) {
       .map(one => [one.className.replace(/^span is-/, ''), ...one.title.match(/(\d\d:\d\d) to (\d\d:\d\d)/).slice(1, 3)])
   } finally { await page.close() }
 }
+
+const SAVED = { 'Worker 1': at(18, 12) }
 
 test('the 18:11 pause: eight workers with only a command in the background are Paused on the row and on the bar, not working', async () => {
   const names = workers(8)
@@ -230,4 +234,39 @@ test('the worked time, the time left, the gaps and the last gap are the same wit
   assert.deepEqual(spans.filter(span => span.paused === true).map(span => [span.from / MIN, span.to / MIN]), [[10, 20], [35, 40], [45, 60], [75, 80]])
   const worked = all => all.filter(span => span.state === 'working').reduce((sum, span) => sum + span.to - span.from, 0)
   assert.equal(worked(spans), worked(today(plainLines, { from: 0, to: now, names: ['Units'] })[0].spans))
+})
+
+test('the whole state (worked time, time left, when an estimate was said) and the Supervisor\'s view are the same with and without the marks', async () => {
+  // A card with a time left that the mod rewrote at 18:13 with the plan it held (`estimateSaidAt` reads the history for when it was said).
+  const card = minutes => ({ 'Worker 1': { state: 'working', task: { text: 'B200 Step B200', step: 1, steps: 4, left: minutes * MIN, isReported: false }, at: at(17, 0) } })
+  const looks = [
+    [at(17, 1), { 'Worker 1': busy }], [at(18, 10), { 'Worker 1': command }], [at(18, 12), {}, pausing(at(18, 11))], [at(18, 20), { 'Worker 1': busy }],
+    [at(18, 30), { 'Worker 1': command }], [at(18, 40), { 'Worker 1': idle }], [at(18, 50), { 'Worker 1': command }],
+  ]
+  const { store } = await play(looks, { cards: card(90), saved: SAVED })
+  const marked = store.lines()
+  const bare = marked.filter(one => one.markOnly !== true).map(({ paused, ...kept }) => kept)
+  assert.ok(marked.filter(one => one.markOnly === true).length >= 2 && marked.some(one => one.paused === true && one.markOnly !== true))
+  for (const [now, pause] of [[at(18, 55), pausing(at(18, 11))], [at(19, 30), resumed(at(18, 11), at(18, 59))]]) {
+    for (const minutes of [90, 40]) {
+      const moved = card(minutes)
+      moved['Worker 1'].at = at(18, 13)
+      const of = lines => stateAt(now, { names: ['Worker 1'], reports: { Main: idle, 'Worker 1': command }, pause, saved: SAVED, cards: moved, lines })
+      const [a, b] = [of(marked), of(bare)]
+      assert.notDeepEqual(a.today, b.today)
+      assert.equal(a.chats.find(one => one.name === 'Worker 1').task.leftMs, minutes * MIN)
+      assert.deepEqual({ ...a, today: null }, { ...b, today: null }, `${minutes} min left`)
+      const since = state => [...buildView({ state, limits: null, pause, now }).since]
+      assert.ok(since(a).length > 0)
+      assert.deepEqual(since(a), since(b))
+      // The bars differ in the mark alone: joined without it, they are the bars of the lines without marks.
+      const joined = a.today.map(lane => ({ ...lane, spans: lane.spans.reduce((all, { paused, ...span }) => {
+        const before = all.at(-1)
+        if (before !== undefined && before.to === span.from && before.state === span.state && before.task === span.task) before.to = span.to
+        else all.push(span)
+        return all
+      }, []) }))
+      assert.deepEqual(joined, b.today)
+    }
+  }
 })

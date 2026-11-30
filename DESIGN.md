@@ -1540,7 +1540,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   starts hears of the pause only while the board runs. *The chat's row* says the same as the card: under the pause a
   lane held by background work that the card counts as still with a command reads Paused, "background command runs"
   (`statusOf`'s `pausedBackground`, from `pause.chats`); a lane that works for its pictures or waits for the partner
-  keeps its row, as before. Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
+  keeps its row, as before. *The day bar* follows that status too, as it was at the time (B1646, *Pause truth*, item 1): the
+  history keeps it as a mark, and the bar has no rule of its own for helpers or commands. Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
   is a background command of the chat that runs it, and a PC restart cuts it off halfway, so it holds Safe on its own
   (chat 1's point): by its lock (`landing.mjs` `goLiveNow`, read by the server for every state as `goLive`), not by the
   chat's background work, so it depends on no mod. Its check counts as its landing does; a stale lock, or one whose
@@ -1661,7 +1662,7 @@ Decided on 2026-10-12:
 |---|---|---|
 | Readers | Turn each source into plain data: the app's chats, the workers' plan lines, the transcripts' tails, the backlog, the working folders. The formats are in `BRIEF.md` under "Sources" | the files only |
 | State | Decides per chat: working, waiting for you, free, unknown (the table in `BRIEF.md`). The transcript decides whether a chat is busy; a worker's own line never does | readers |
-| History | Once a minute, records what changed per chat in `data/history.jsonl`. Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
+| History | Once a minute, records what changed per chat in `data/history.jsonl` (in the person's pause also whether its status was Paused, B1646). Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
 | Server | `127.0.0.1:4310`, serves the page, `GET /api/state`, and the chat box's endpoints. Node, no dependencies | all above |
 | Page | Workers, For you, Queue, Working folders, Today, Advice, and the chat dock. Asks for the state every 30 seconds | server |
 | Bridge | Delivers what is typed on the board into the main chat. Lives in the existing `workers` mod (called `folder-branches` until 0.26.0) | server, the mod |
@@ -5926,7 +5927,8 @@ decides on, **status** is what the pill shows.
   helper's, the supervisor's and the Product owner's cards, and `counts` is one number per status (`countsOf`: the keys
   working, waiting, checking, handing, offered, held, noanswer, paused, restarting, stopped, free, asleep, off, unknown).
   Nothing in `reportedOf`, `runningOf`, `decide`, `idleWorkers`, `reconcile`, the rules or `say.mjs` reads the status (a test
-  holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map).
+  holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map). In the
+  person's pause it keeps beside it that the status was Paused (`paused: true`, B1646, *Pause truth*, item 1); only the day bar reads it.
 - **The statuses, the first that holds wins.** 1 **Working**: a fresh report says busy (also background work after a reported
   step, and a wait for the partner; the why says which). A fresh busy report beats a pause note read from a lagging
   transcript; only the app's own stop line and the person's pause keep `Paused` over it. 2 **Waiting for you**: a fresh report
@@ -9159,10 +9161,29 @@ The person's real pause (Pause all since 2026-11-04 23:36, the PC slept until 08
 things that were not so. Tests: `test/pauseTruth.test.mjs`, with the real state of that day as its fixture
 (`test/fixtures/pause-2026-11-05/state-4310-trimmed.json`).
 
-1. **The day bars follow the cards** (`public/board.js` `pausedToday`, next to `pausedLanes`). While pausing, the chats `pausedLanes`
-   shows as Paused have the `interrupted` part of their day bar from the pause's start on drawn `suspended` (the quiet purple of a
-   pause, never the orange of attention); a stop before the pause stays a stop. One decision (`pausedLanes`), read by both. Mutant:
-   the call left out kills `item 1: the day bars ...`.
+1. **The day bars follow the cards** (`public/board.js` `pausedToday`). A part of a day bar in the person's pause is drawn `suspended`
+   (the quiet purple of a pause, never the orange of attention) where the row and the card said Paused; a stop before the pause stays
+   a stop. Mutant: the call left out kills `item 1: the day bars ...`. **B1646 (2026-11-30):** which part that is, the board keeps as
+   it happens, as a chat's status later says nothing of its status then (the 18:11 and 20:20 pauses of 2026-11-29: a chat with only
+   a background command is kept "working", as its turn is, and a part drawn Paused went back to Stopped or Free in a later turn).
+   - *The mark:* while `pause.state` is `pausing`, the line of a chat whose status is Paused (`statusOf`, with `pausedBackground` from
+     the pause's chats: the one reading, the row's and the card's) has `paused: true`; its `state` stays what it was. `changes` adds a
+     line when the mark changes, `today` puts it on the part and never joins two parts that differ in it, and `pausedToday` draws a
+     marked part Paused whatever the status now or the pause on record. So it stays so in a later turn, over a page reload or a board
+     restart (after a gap the chat is kept afresh, mark and all), after the resume and in a later pause.
+   - *A line only for the mark* is the chat's line before with its new `at`, the mark set or taken off, and `markOnly: true`, never a
+     fresh line: a renewed time left in it would change `estimateSaidAt`. The readers of the task, its times, the gaps and the
+     Supervisor's view answer the same with and without such lines (tests compare them, and the whole state). A board from before
+     B1646 reads them too: the mark is only a field.
+   - *A part without the mark* keeps the review's rule below (`free` and `interrupted` by the status now, every chat's once the pause
+     is over; `working` stays working): older lines, and an unexpected stop, which stays Stopped while the pause stands.
+   - *Once a minute:* a change shows at the board's next look, like every other change of the bar: a pause's first minute can still
+     show working, and the mark of a chat whose state does not change ends at the first look after the resume (that look's one line
+     without the mark). With no pause there is no mark and no extra line.
+   - *Not in it:* such a command's time still counts as worked in its step's time left (the kept state is "working").
+   - *It fails when* a bar in a pause shows working where the row said Paused (or Paused where it said Working), a Paused part turns
+     back later, a mark stands on parts after a resume, or the history has `paused` or `markOnly` lines with no pause before them.
+     Tests and mutants: `test/pauseBar.test.mjs`.
 2. **Card times are not the app restart's** (`src/state.mjs` `lastEntryAt`, `estimateSaidAt`). The restart appends a `cost-state` line to
    every transcript (file time 08:15) and the Workers mod rewrites every card with its old plan (`at` 08:15). *Last activity* is the
    newest transcript entry's own time (the file's time only when no entry has one). A card's *said N left* is the oldest line of the
@@ -9214,7 +9235,7 @@ live data is read, no chat can be typed to. Before = main's `public/` (`git arch
 
 ### Pause truth: review (an independent review of the branch)
 
-- **Day bars (item 1, review 1 and 10):** `pausedToday` decides by the card's own status (`laneStatus(lane).key === 'paused'`), so free chats under
+- **Day bars (item 1, review 1 and 10; since B1646 only for a part without the mark):** `pausedToday` decides by the card's own status (`laneStatus(lane).key === 'paused'`), so free chats under
   the pause are Paused bars too; `free` and `interrupted` spans are split at the pause's window. `pauseWindowOf(pause)`: pausing `[since, ∞)`, resuming
   `[pausedSince, since]`, running `[pausedSince, resumedSince]` (pause.mjs `pauseFacts` carries both times); in a pause that is over every lane's
   free/interrupted spans inside the window stay Paused. Only the last pause is on record.
