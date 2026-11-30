@@ -1,4 +1,4 @@
-// The made-up gate of test/landScript.test.mjs: prints where it ran (the script runs it in a worktree of the branch's head,
+// The made-up gate of the landing tests (test/landScript.test.mjs, test/landScriptFull.test.mjs; the world: test/landWorld.mjs): prints where it ran (the script runs it in a worktree of the branch's head,
 // with the junction to node_modules) and a summary the way the real gates do.
 //   node gate.mjs board-pass | board-fail | board-fail-files | no-summary | print-env | mod-pass | mod-fail | board-pass-then-copy <from> <to>
 //     | board-pass-then-empty (a gate that empties node_modules through the junction) | board-pass-then-block (a gate that leaves a
