@@ -10,7 +10,9 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 import { answer, line, step, typed } from '../fixtures/lines.mjs'
+import { noteReport } from '../src/bridge.mjs'
 import { parseConfig } from '../src/config.mjs'
+import { savedEntry } from '../src/reportsKept.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { storeFromText } from '../src/work/read.mjs'
 import { memoryStore } from '../src/store.mjs'
@@ -191,13 +193,37 @@ test('review 2: the page names a held step whose chat is not on the board, by it
   assert.deepEqual(ring.notes, ['Paused since 21:01.', 'B2 (Game - Ghost, not on the board) has no checkpoint; it resumes from its branch and History.'])
 })
 
-test('review 2 and 3: the state names an off-board holder, and background work as working', () => {
+test('review 2 and 3: the state names an off-board holder, and background work the board cannot tell apart (B1612: never as working)', () => {
   const ghost = build({ pause: { state: 'pausing', since: PAUSED, by: 'person' }, steps: [held('B9', 'Ghost')] })
   assert.deepEqual([ghost.pause.offBoard, ghost.pause.isSafe], [[{ chat: 'Ghost', id: 'B9', title: 'Game - Ghost' }], true])
   const background = { lines: [typed(NOW - 30 * MIN, 'Go on.'), assistantRun(NOW - 25 * MIN), answer(NOW - 20 * MIN, 'Started the server.')], at: NOW - 20 * MIN }
   const state = build({ pause: { state: 'pausing', since: PAUSED, by: 'person' }, steps: [], tails: { Board: background } })
   assert.equal(state.chats.find(chat => chat.name === 'Board').heldBy, 'background')
-  assert.deepEqual(state.pause.working, ['Board'])
+  assert.deepEqual([state.pause.working, state.pause.isSafe], [[], false])
+  assert.deepEqual(state.pause.chats.find(chat => chat.name === 'Board'), { name: 'Board', state: 'background', background: 'unknown' })
+})
+
+// B1612: the whole way, from the Workers mod's report through the board's kept report and its lanes to the card's words.
+test('B1612: the card, from the reports: a command alone leaves its chat still and is said; a helper holds Safe and is named', () => {
+  const pause = { state: 'pausing', since: PAUSED, by: 'person' }
+  const ringWith = agents => {
+    const reports = new Map()
+    const said = { state: 'idle', since: PAUSED - 60 * MIN, background: true, run: 1, seq: 1, ...(agents === undefined ? {} : { agents }) }
+    assert.equal(noteReport(reports, { report: said, session: 'cli-Board', mod: '0.39.0' }, { ok: true, chat: 'Board' }, NOW - 5_000), true)
+    // Over a restart of the board (data/reports.json) it is the same.
+    const kept = savedEntry(JSON.parse(JSON.stringify(reports.get('Board'))), NOW)
+    assert.equal(kept.agents, agents)
+    return pauseRingOf(build({ pause, reports: new Map([['Board', kept]]) }).pause)
+  }
+  const command = ringWith(false)
+  assert.deepEqual([command.head, command.isDone, command.still, command.of], ['All still: safe to restart', true, 3, 3])
+  assert.deepEqual(command.groups, [{ state: 'still', text: 'Main, Support' }, { state: 'still', text: 'Board (background command runs)' }])
+  assert.ok(command.notes.includes('A background command of Board still runs: an app restart ends it.'))
+  const helper = ringWith(true)
+  assert.deepEqual([helper.head, helper.isDone, helper.still, helper.of], ['Pausing…', false, 2, 3])
+  assert.deepEqual(helper.groups, [{ state: 'background', text: 'Board (background helper runs)' }, { state: 'still', text: 'Main, Support' }])
+  assert.deepEqual(helper.slices, ['still', 'background', 'still'])
+  assert.deepEqual(ringWith(undefined).groups[0], { state: 'background', text: 'Board (background work)' })
 })
 
 test('review 4: after a cycle (pause.json says running) "Resume all" for chats cut off shows again; review 5: End resume while resuming', () => {

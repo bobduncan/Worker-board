@@ -164,15 +164,29 @@ const isInTurn = lane => lane.state === 'working' && (lane.between ?? null) === 
 const showsWork = lane => isInTurn(lane) || lane.heldBy === 'background' || lane.report?.background === true
 
 /**
- * Pause all's question: a lane may still change its work (the review of part 1): it runs a turn; background work it
- * started still runs (`heldBy` background); the board cannot read it (unknown); or its transcript shows a turn open behind
- * a "suspended" that may be stale (`isTurnOpen`). A lane whose process is not running, or that was cut off, changes nothing.
- * In doubt it may run. Resume all asks the opposite (`hasStarted`): in doubt it has not started.
+ * Pause all's question: a turn of the lane may run (the review of part 1): it runs one; the board cannot read it (unknown); or
+ * its transcript shows a turn open behind a "suspended" that may be stale (`isTurnOpen`). A lane whose process is not running,
+ * or that was cut off, runs none. In doubt it may run. Resume all asks the opposite (`hasStarted`): in doubt it has not
+ * started. B1612: it goes by how the lane is now, never by a turn that ended since the pause (a chat idle at the press ends
+ * none); background work is no turn (`backgroundKindOf`).
  */
 const runsTurn = lane => {
   if (isStill(lane)) return false
   // The review of chat-reports: a chat whose reports stopped is not known to run a turn; one the board cannot read is.
-  return showsWork(lane) || (lane.state === 'unknown' && (lane.report ?? null) === null) || lane.isTurnOpen === true
+  return isInTurn(lane) || (lane.state === 'unknown' && (lane.report ?? null) === null) || lane.isTurnOpen === true
+}
+
+/**
+ * B1612: what a chat still runs in the background: `agent` (a helper, which still changes its work, perhaps beside commands),
+ * `command` (shell commands and monitors alone: a test run in the queue, a wait for a go-live), `unknown` (its report does not
+ * say which: a Workers mod that sends no `agents`, or a chat read from its transcript), or null for nothing. An asleep chat's
+ * ended with its process. On 2026-11-29 workers idle for hours stood as working for the whole of two pauses (from 18:11 and
+ * from 20:20): each had a command waiting in the background, none a helper.
+ */
+const backgroundKindOf = lane => {
+  if (isStill(lane) || lane.asleep === true || !(lane.heldBy === 'background' || lane.report?.background === true)) return null
+  if (typeof lane.report?.agents !== 'boolean') return 'unknown'
+  return lane.report.agents ? 'agent' : 'command'
 }
 
 /**
@@ -216,11 +230,13 @@ const hasStarted = (lane, since) => {
  * between, turnAt, session, appSession, isAsking }`), `pending` the outbox lines handed to a chat and not typed yet
  * (`{ to }`). Null without pause.json. Pausing: `working` (chats running a turn now), `asking` (chats in the app's
  * question form: a turn in flight that waits for the person), `typing` (chats a line was handed to, which starts a
- * turn), and `isSafe` when all three are empty: an app restart loses only a turn in flight, files on disk survive (the
- * review of Pause 2). `unsaved` (`{ chat, id }`: a step held with no checkpoint since the pause) and `offBoard` (`{ chat,
+ * turn), and `isSafe` when all three are empty and no chat runs a helper, or what may be one, in the background (its state
+ * `background`, B1612; a background command alone leaves its chat still): an app restart loses only a turn in flight,
+ * files on disk survive (the review of Pause 2). `unsaved` (`{ chat, id }`: a step held with no checkpoint since the pause) and `offBoard` (`{ chat,
  * id, title }`: one held so by a chat the board does not show, named by its title) are said, and block nothing: such a
  * step resumes from its branch and History. `chats` (B364): every lane as `{ name, state }`, state one of working,
- * asking, typing, still or off (its process does not run). Resuming: `waiting` (`{ chat, ids }`: a chat on the board
+ * asking, typing, background, still or off (its process does not run); B1612: a background one, and a still one with a
+ * command, says what runs (`background`: agent, unknown or command, `backgroundKindOf`). Resuming: `waiting` (`{ chat, ids }`: a chat on the board
  * holding steps that has not started a turn since the resume (`hasStarted`: a lane the board cannot read has not, B1611),
  * counted once with each step it holds, 2026-10-19),
  * `isResumed` when none is left, `until` when the resume ends by itself (`RESUME_WAIT_MS` after it); a chat not on the
@@ -245,18 +261,26 @@ export function pauseFacts({ pause, items, lanes = [], prefix = '', pending = []
     const isTyped = lane => typing.some(to => plain(to, prefix) === plain(lane.name, prefix))
     // A line handed to a chat starts a turn, also in one that does not run yet or is no lane: said as typing, as isSafe
     // waits for it (the review of B364).
+    const chatOf = lane => {
+      const { name } = lane
+      if (asking.includes(name)) return { name, state: 'asking' }
+      if (working.includes(name)) return { name, state: 'working' }
+      if (isTyped(lane)) return { name, state: 'typing' }
+      const kind = backgroundKindOf(lane)
+      // B1612: a helper, or what may be one, holds Safe; a background command alone does not.
+      if (kind !== null) return { name, state: kind === 'command' ? 'still' : 'background', background: kind }
+      return { name, state: lane.state === 'off' ? 'off' : 'still' }
+    }
     const chats = [
-      ...lanes.map(lane => ({
-        name: lane.name,
-        state: asking.includes(lane.name) ? 'asking' : working.includes(lane.name) ? 'working' : isTyped(lane) ? 'typing' : lane.state === 'off' ? 'off' : 'still',
-      })),
+      ...lanes.map(chatOf),
       ...typing.filter(to => !lanes.some(lane => plain(lane.name, prefix) === plain(to, prefix))).map(to => ({ name: withoutPrefix(to, prefix), state: 'typing' })),
     ]
     // B442: a line the pause holds back (waiting in the outbox) is typed at the resume, not now: it is no typing, and it
     // blocks nothing; it is named (`held`, `{ chat, step }`, in the order they were handed) beside Safe.
     const holding = (held ?? []).filter(one => typeof one?.to === 'string' && one.to !== '').map(one => ({ chat: withoutPrefix(one.to, prefix), step: typeof one.step === 'string' && one.step !== '' ? one.step : null }))
     return {
-      state: 'pausing', since: pause.since, working, asking, typing, unsaved, offBoard, isSafe: working.length === 0 && asking.length === 0 && typing.length === 0, chats,
+      state: 'pausing', since: pause.since, working, asking, typing, unsaved, offBoard,
+      isSafe: working.length === 0 && asking.length === 0 && typing.length === 0 && !chats.some(one => one.state === 'background'), chats,
       ...(holding.length === 0 ? {} : { held: holding }),
     }
   }

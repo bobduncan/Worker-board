@@ -104,14 +104,14 @@ button, textarea, select { font: inherit; color: inherit; }
 .restart .ready { color: var(--working); font-weight: 600; }
 .restart-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .restart-ask p { flex: 1 1 260px; }
-/* B364: the pause's ring, the user's pick B of 2026-10-19 */
+/* B364: the pause's ring, the user's pick B of 2026-10-19; B1612: is-background, a chat whose background helper may still run */
 .pause-panel { display: flex; align-items: center; gap: 18px; }
 .pause-ring { position: relative; flex: none; width: 96px; height: 96px; }
 .pause-ring-svg { width: 96px; height: 96px; }
 .pause-slice { stroke: var(--unknown); }
 .pause-slice.is-track { stroke: var(--inset); }
 .pause-slice.is-still { stroke: var(--working); }
-.pause-slice.is-working, .pause-slice.is-typing { stroke: var(--waiting); animation: pause-blink 1.4s ease-in-out infinite; }
+.pause-slice.is-working, .pause-slice.is-typing, .pause-slice.is-background { stroke: var(--waiting); animation: pause-blink 1.4s ease-in-out infinite; }
 .pause-slice.is-asking { stroke: var(--ask); }
 .pause-slice.is-off { stroke: var(--unknown); opacity: 0.6; }
 @keyframes pause-blink { 50% { opacity: 0.45; } }
@@ -125,7 +125,7 @@ button, textarea, select { font: inherit; color: inherit; }
 .pause-legend span { display: flex; align-items: center; gap: 7px; }
 .pause-key { flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--unknown); }
 .pause-key.is-still { background: var(--working); }
-.pause-key.is-working, .pause-key.is-typing { background: var(--waiting); }
+.pause-key.is-working, .pause-key.is-typing, .pause-key.is-background { background: var(--waiting); }
 .pause-key.is-asking { background: var(--ask); }
 .restart:has(.pause-panel.is-done) { border-color: #1f6b45; }
 /* T13 part 4: the board's quiet line that it opened a chat, alone in the box, is no alarm. */

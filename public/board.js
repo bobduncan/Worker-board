@@ -2572,8 +2572,16 @@ function drawStability(state) {
 // A restart of the app
 
 // pause:start
-/** B364: the ring's states, in the order the names beside it are listed, with what is said after a group's names. */
-const PAUSE_STATES = [['working', ''], ['asking', ' (waiting for you)'], ['typing', ''], ['still', ''], ['off', ' (not running)']]
+/**
+ * B364: the ring's states, in the order the names beside it are listed, each with what its chats run in the background
+ * (`background`, null for nothing; B1612) and what is said after the group's names. A helper, or work that may be one, holds
+ * Safe; a command alone does not.
+ */
+const PAUSE_STATES = [
+  ['working', null, ''], ['asking', null, ' (waiting for you)'], ['typing', null, ''],
+  ['background', 'agent', ' (background helper runs)'], ['background', 'unknown', ' (background work)'],
+  ['still', null, ''], ['still', 'command', ' (background command runs)'], ['off', null, ' (not running)'],
+]
 
 /**
  * B364 (the user's pick B of 2026-10-19): while pausing, the panel is one ring with a slice per chat (`pause.chats`,
@@ -2592,13 +2600,15 @@ function pauseRing(pause) {
   const running = chats.filter(chat => chat.state !== 'off')
   const still = running.filter(chat => chat.state === 'still').length
   const groups = PAUSE_STATES
-    .map(([state, after]) => ({ state, names: chats.filter(chat => chat.state === state).map(chat => chat.name), after }))
+    .map(([state, background, after]) => ({ state, names: chats.filter(chat => chat.state === state && (chat.background ?? null) === background).map(chat => chat.name), after }))
     .filter(group => group.names.length > 0)
     .map(({ state, names, after }) => ({ state, text: `${names.join(', ')}${after}` }))
   const notes = [
     `Paused since ${clock(pause.since)}.`,
     // B386: which chat a line is being typed into is a detail, not said on the panel.
     ...chats.filter(chat => chat.state === 'typing').map(chat => `A line is being typed into ${chat.name}.`),
+    // B1612: a background command holds nothing, but an app restart ends it.
+    ...chats.filter(chat => chat.background === 'command').map(chat => `A background command of ${chat.name} still runs: an app restart ends it.`),
     // B442: lines the pause holds back wait for the resume; they keep nothing from being safe.
     ...((pause.held ?? []).length === 0 ? [] : [`${pause.held.length === 1 ? '1 line waits' : `${pause.held.length} lines wait`} for the resume (${pause.held.map(one => `${one.chat}${one.step === null ? '' : `: ${one.step}`}`).join(', ')}).`]),
     // Pause truth item 7 and review 4, 8: a step in review has no chat to resume; what it waits on is said only where the board knows it.
