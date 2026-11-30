@@ -178,6 +178,21 @@ test('2: running comes once every holder started a turn since the resume, or 20 
   assert.equal(resumeEnds({ ...waiting, since: null }, NOW), false)
 })
 
+test('B1611: a board that has made no wake pass yet ends no resume for "everybody started"; the 20 minutes still end it', () => {
+  // A board just started during a resume: its first state names nobody to wait for (a chat not on the board yet is not waited for).
+  const pause = { state: 'resuming', since: RESUMED, by: 'person' }
+  const items = new Map([['B1', { head: new Map([['Id', 'B1'], ['Kind', 'step'], ['State', 'in progress'], ['Owner', 'Digger']]), sections: new Map() }]])
+  const first = pauseFacts({ pause, items, lanes: [] })
+  assert.equal(first.isResumed, true)
+  assert.equal(resumeEnds(first, RESUMED + 2 * MIN, { wakeLooked: false }), false)
+  // Once its pass ran, the resume goes by who started: Digger is on the board now, and silent.
+  const second = pauseFacts({ pause, items, lanes: [{ name: 'Digger', isMain: false, state: 'interrupted', between: null, turnAt: PAUSED, asleep: true, isRunning: false }] })
+  assert.equal(resumeEnds(second, RESUMED + 3 * MIN, { wakeLooked: true }), false)
+  assert.equal(resumeEnds({ ...second, waiting: [], isResumed: true }, RESUMED + 4 * MIN, { wakeLooked: true }), true)
+  assert.equal(resumeEnds(first, RESUMED + 20 * MIN, { wakeLooked: false }), true)
+  assert.equal(resumeEnds(second, RESUMED + 20 * MIN, { wakeLooked: true }), true)
+})
+
 test('2: the board\'s running after 20 minutes keeps who did not start, and when the resume began; End resume keeps when it began', async () => {
   const { dir, digger, raker, server, person } = await garden()
   const lanes = [
@@ -244,5 +259,8 @@ test('the page: the resume names each chat once with its steps and when the boar
 
 test('the server: running once resumeEnds says so (every holder back, or 20 minutes after the resume)', async () => {
   const server = await readFile(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'server.mjs'), 'utf8')
-  assert.match(server, /if \(resumeEnds\(state\.pause, clock\(\)\)\) \{/)
+  assert.match(server, /if \(resumeEnds\(state\.pause, clock\(\), \{ wakeLooked: wakeLooked \|\| !wakesChats \}\)\) \{/)
+  // B1611: the mark is set by the first wake pass that ran to its end while nothing was paused, and by nothing else.
+  assert.deepEqual(server.match(/wakeLooked = .*/g), ['wakeLooked = false', 'wakeLooked = true'])
+  assert.match(server, /const looked = await wakeLook\(given\)\r?\n\s*if \(!isHolding\(looked\.pause\)\) wakeLooked = true\r?\n/)
 })

@@ -1392,7 +1392,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   chat that was cut off); when the main chat runs the board types `resume` into it, as before; when it does not, the
   banner says so with a link **Open <its title>**, `claude://claude.ai/epitaxy/<the app's id for it>` (title from the
   list of chats, the id from its app card), and its Workers mod reads the resume from the flag. The banner names each
-  chat holding a step that has not started a turn since the resume (its last turn began after it, or it runs one now),
+  chat holding a step that has not started a turn since the resume (its last turn began after it, or the board hears that
+  it runs one now; never a lane it cannot read, B1611: *A board started during a resume*, below),
   once, with the steps it holds (B764 had a step the board gave it and it had not taken counted too, X101; since T8.5
   step 6 the pause takes that one task in flight back and the resume decides the hand-over anew, so a given step is no
   holder); once none is left, or 20 minutes after Resume all (*Resuming holds nothing*, below),
@@ -1455,8 +1456,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   named a chat holding two steps twice, a stale hold (a step a chat holds but is not on) as one more. Now: *only pausing
   holds* (`HOLDS` in `work/pause.mjs`): while resuming every line is handed out as when running (answers, the board's
   wakes, deliveries, pulls, note-wakes, the resume words), since resuming is there to get chats started. *Running comes
-  by itself* once every chat holding a step has started a turn since Resume all, or 20 minutes after it, whichever is
-  first (`resumeEnds`, `RESUME_WAIT_MS`); the banner says when ("The board goes on without waiting at 12:44"). A chat
+  by itself* once every chat holding a step has started a turn since Resume all (on a board started since then: not before
+  its first wake pass, B1611), or 20 minutes after it, whichever is first (`resumeEnds`, `RESUME_WAIT_MS`); the banner says when ("The board goes on without waiting at 12:44"). A chat
   counts once, whatever steps it holds (`waiting: [{ chat, ids }]`), so any turn of it counts for all of them. The
   board's `running` keeps in pause.json who had not started (`notStarted`), and for an hour (`NOT_STARTED_SHOWN_MS`)
   the banner says it as information, one muted line per chat: "Worker 6 did not start after the resume: B364."; a chat
@@ -1465,6 +1466,24 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   ends at the resume (`heldMs`: pausing until now, resuming until its since, running until `resumedSince`; a record
   from before it until its since). The Workers mod still sends no pull of its own while resuming (`isPaused`); the
   board's own delivery hands a free chat its queued step all the same.
+- *A board started during a resume (B1611, 2026-11-30; found by B1568 in the board's own log).* A board started during
+  Resume all (a go-live restarts it) ended the resume in its first seconds, so nobody was woken. Pause all and Resume all
+  asked one question of a lane, and in doubt they need opposite answers. *Pause all* (`runsTurn` in `work/pause.mjs`,
+  unchanged): a chat the board cannot read (unknown, no report) may run a turn, so it is not safe to restart. *Resume all*
+  (`hasStarted`): only a real sign counts, that is a turn begun since the resume (`turnAt`), or, by the chat's own word
+  to this board process (`isHeardNow`), a turn or background work that runs now. So none of these has started: an unknown
+  lane (unless its transcript shows a turn open); a lane whose report is one kept from before the board's start
+  (`heardAt`: T13 reads it as heard at the start, so a chat cut in a turn before the pause reads Working for 30 seconds;
+  one that still runs reports again within seconds); an asleep lane, whatever its last report said of background work.
+  Loading the kept reports first is no fix: they are on the lanes in the first state already, and a kept busy one counted as
+  started itself (B1568's "kept, not on the lanes yet" was its seed's `mod: null`, a mod that reports nothing). The
+  main chat's `hasActed` is the same rule (`hasTurnSince`; background work has not acted on the resume). And a board that
+  wakes chats takes "every chat has started" only once its own first wake pass ran to its end, not while paused
+  (`wakeLooked` in server.mjs, `resumeEnds`), so nothing its first seconds read wrong, such as a chat not on the board
+  yet, ends the resume; the 20 minutes end it all the same. The other readers of a resume keep no "started" of their own:
+  the holder timers, the wait line, the statuses and the watch rules only ask whether it runs, and the wakes' grace
+  (`mainCoversResume`) counts from its start; `ranSince` (wake.mjs) and the timers' own turn start are about another
+  moment (a failed wake, the last progress).
 
 **The Design tab** (the person, 2026-10-12: "i want to be able to prompt an initial idea. let it build a visual in
 codex about what i want, present it to me, if i agree can add information to it what i want and put it either on

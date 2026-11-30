@@ -31,6 +31,7 @@ import { stamp } from '../src/work/migrate.mjs'
 import { storeFromText } from '../src/work/read.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
 import { claim, emptyWakes, nextPath, wakeJobId, wakeNeeds } from '../src/wake.mjs'
+import { pauseAnswer, resumeEnds } from '../src/work/pause.mjs'
 import { buildState } from './withStore.mjs'
 
 const MIN = 60_000
@@ -159,7 +160,7 @@ test('a board start with kept reports older than the start keeps each chat\'s ow
 })
 
 /** Signals change 4: the wake message a running chat's hands get for a need (server.mjs hands route), claimed once per spell. */
-const wakeJobs = (record, state, caller, now) => wakeNeeds(state, []).filter(need => need.chat !== caller && need.paths.includes('message')
+const wakeJobs = (record, state, caller, now, resumeList = []) => wakeNeeds(state, [], { resumeList }).filter(need => need.chat !== caller && need.paths.includes('message')
   && nextPath(record, { chat: need.chat, spell: need.spell, senderClaims: true, paths: need.paths }) === 'message'
   && claim(record, { chat: need.chat, spell: need.spell, path: 'message', by: caller, jobId: wakeJobId(need.spell, need.chat), now, paths: need.paths }))
   .map(need => ({ id: wakeJobId(need.spell, need.chat), to: need.appSession, chat: need.chat, text: need.text }))
@@ -238,6 +239,39 @@ test('a busy chat with a step gets exactly one resume word per app start: Resume
   // The next app start is another spell: one word again.
   const again = build({ appStartedAt: at(18, 20) })
   assert.deepEqual(wakeJobs(record, again, 'Lead', NOW).map(one => one.id), [`wake:${at(18, 20)}:Digger`])
+})
+
+// B1611 (found in B1568): a board restarted during Resume all (a go-live does it) ended the resume in its first seconds, so nobody
+// was woken. The app runs since 17:00; Digger and Weeder are routine chats whose process ended in the pause, Quiet's chat never
+// reported to this board. Paused 18:05, resumed 18:20, the board restarted at 18:22.
+test('B1611: a board restarted during Resume all wakes every asleep holder once, and goes on resuming until they started', () => {
+  const [PAUSE, RESUME, START] = [at(18, 5), at(18, 20), at(18, 22)]
+  const pause = { state: 'resuming', since: RESUME, pausedSince: PAUSE, by: 'person' }
+  const work = storeWith({ items: [held('B12', 'Digger'), held('B13', 'Weeder'), held('B14', 'Quiet')], pause })
+  // Kept reports (data/reports.json): Digger's cut turn and Weeder's background work, both from before the pause.
+  const kept = [report('Digger', 'busy', at(18, 1)), report('Weeder', 'idle', at(18, 2), { background: true })]
+  const stateAt = now => build({ reports: [report('Lead', 'idle', now - 2_000), report('Watcher', 'idle', now - 2_000), ...kept], work, appStartedAt: at(17, 0), startedAt: START, now })
+  const all = [{ chat: 'Digger', ids: ['B12'] }, { chat: 'Weeder', ids: ['B13'] }, { chat: 'Quiet', ids: ['B14'] }]
+  // The first state: the kept reports are on the lanes already, read as heard at the start; they are no sign of a start.
+  const first = stateAt(START + 1_000)
+  assert.deepEqual([lane(first, 'Digger').state, lane(first, 'Weeder').state], ['working', 'working'])
+  assert.deepEqual([first.pause.state, first.pause.waiting, first.pause.isResumed], ['resuming', all, false])
+  // The passes of this board until the 20 minutes: each asleep holder gets one wake message, whatever number of passes look.
+  const record = emptyWakes()
+  const woken = []
+  for (let now = START + 1_000; now < RESUME + 20 * MIN; now += 30_000) {
+    const state = stateAt(now)
+    assert.deepEqual(state.pause.waiting, all, new Date(now).toISOString())
+    assert.equal(resumeEnds(state.pause, now, { wakeLooked: true }), false)
+    const { resumeList } = pauseAnswer({ pause, items: work.items, lanes: shownChats(state), prefix: 'Garden · ', chat: 'Lead', role: 'main' })
+    woken.push(...wakeJobs(record, state, 'Lead', now, resumeList).map(job => [job.chat, job.text]))
+  }
+  assert.deepEqual(woken.sort(), [['Digger', 'resume your step B12 from your checkpoint'], ['Quiet', 'resume your step B14 from your checkpoint'], ['Weeder', 'resume your step B13 from your checkpoint']])
+  // At the 20 minutes it ends, and names who never started.
+  assert.equal(resumeEnds(stateAt(RESUME + 20 * MIN).pause, RESUME + 20 * MIN, { wakeLooked: true }), true)
+  // Once each reports a turn to this board, nobody is waited for.
+  const back = build({ reports: ['Lead', 'Digger', 'Weeder', 'Quiet'].map(name => report(name, 'busy', at(18, 30) - 3_000)), work, appStartedAt: at(17, 0), startedAt: START, now: at(18, 30) })
+  assert.deepEqual([back.pause.waiting, back.pause.isResumed], [[], true])
 })
 
 test('while the person pauses no resume word goes, and the page shows the asleep chat Suspended as any paused one', async () => {
