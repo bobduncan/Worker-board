@@ -54,6 +54,7 @@ import { LANDING_ASK_WHY, landingAskOf } from './landingAsk.mjs'
 import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
 import { LANDED_KIND, landedByOwner, landedHistoryLine, landedWaitOf, landedWord } from './landedWait.mjs'
 import { IN_LINE_WORDS, inLineWords, itemFor, lineBuilderOf, stoppedWords, withGoOn, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
+import { goFor, goWords, readGos, waitsGoWords } from './goliveGo.mjs'
 import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, waitReminder, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
 import { isAskedSide } from './sideWord.mjs'
 import { estimateAtOf, nextPlan, planMinutes, planOf, planText } from './stepPlan.mjs'
@@ -135,7 +136,8 @@ const ROLES = {
   // P3, the go-live line: a worker puts its own reviewed board branch in (the flow's move, its owner only); the main chat and the
   // person hold, reorder or take an item out.
   line: ['worker'],
-  'line-hold': ['main', 'person'],
+  // Chat 1's go kept on the board: the runner (server) releases an item once a go covers its head, and holds one whose go was taken back.
+  'line-hold': ['main', 'person', 'server'],
   'line-move': ['main', 'person'],
   'line-out': ['main', 'person'],
   'line-go': ['main', 'person'],
@@ -3170,8 +3172,10 @@ async function lineUp(body, w) {
   if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return refuse(400, `"${branch}" is no branch name the line can land.`)
   const head = line(body.head ?? body.commit, 60).toLowerCase()
   if (!/^[0-9a-f]{7,40}$/.test(head)) return refuse(400, `Name the head of ${branch} you pushed in "head" (its commit hash, 7 to 40 characters).`)
+  // Chat 1's go kept on the board (goliveGo.mjs, its core review of the combo): the worker's own words of the go are kept when given, but
+  // decide nothing: the item waits, held, until a recorded go covers its head (below, and the runner's `settleGos` for a go that comes later).
   const go = line(body.go ?? body.text, 300)
-  if (go === '' || !GO_TIME.test(go)) return refuse(400, `Quote chat 1's go in "go": its words and its time ("go for ${id} · 15:24").`)
+  if (go !== '' && !GO_TIME.test(go)) return refuse(400, `"go" quotes chat 1's go with its time ("go for ${id} · 15:24"), or is left out: the board waits for chat 1's recorded go.`)
   // Chat 1's core review of the combo (2026-11-30): a step still blocked, or waiting for something, lands after that, never ahead of it (a
   // go given ahead of a blocker names the order); the board checks it here, the worker's own words are not enough.
   const open = blockersOpen(found.item, { store: w.store })
@@ -3197,7 +3201,12 @@ async function lineUp(body, w) {
   const wait = waitsOnOf(found.item)
   let next = put(put(put(moved.item, 'Waits on', null), 'Returned', null), 'Branch', branch)
   if (wait !== null) next = said(next, w, reviewWaitWords(wait, w.now))
-  next = said(next, w, inLineWords(stamp(w.now).slice(0, 16), go, place))
+  next = said(next, w, inLineWords(stamp(w.now).slice(0, 16), go || 'none quoted', place))
+  // The recorded go: one at exactly this head lets the item go on now; none, or one at an older head, holds it until the runner finds a go
+  // that covers the head (that head plus clean merges of main) or chat 1 records one.
+  const recorded = typeof w.goFile === 'string' && w.goFile !== '' ? goFor(await readGos(w.goFile), branch) : null
+  const covered = recorded !== null && recorded.head === remote
+  next = said(next, w, covered ? goWords(recorded) : waitsGoWords(remote))
   const { self, whole, result } = pre
   if (self.points !== null) {
     next.sections.set(SELF_CHECK, selfCheckLines(self.points, self.score, self.evidence))
@@ -3207,7 +3216,7 @@ async function lineUp(body, w) {
   const done = await save(item, found.text, w)
   if (!done.ok) return done
   try {
-    await updateLine(w.lineFile, kept => withItem(kept, { step: id, branch, head: remote, given: head, by: w.who, at: w.now, go, result, whole, merged: pre.merged }))
+    await updateLine(w.lineFile, kept => withItem(kept, { step: id, branch, head: remote, given: head, by: w.who, at: w.now, go, result, whole, merged: pre.merged, held: !covered, ...(covered ? { goHead: recorded.head } : { waitsGo: true }) }))
   } catch (error) {
     // The line could not be written: the step goes back as it was, so nothing waits in a line that does not hold it.
     await save(found.item, serializeItem(item), w)
@@ -3239,8 +3248,10 @@ async function lineHold(body, w) {
   const named = await lineStep(body, w, { notLanding: false })
   if (!named.ok) return named
   const on = !(body.on === false || /^(?:off|no|false)$/i.test(String(body.on ?? 'on').trim()))
+  // The board's own hold or release (the runner, for chat 1's go kept on the board) says why; the main chat's or the person's may too.
+  const why = line(body.why, 200)
   await updateLine(w.lineFile, kept => withHeld(kept, named.id, on))
-  const item = ordered(said(copy(named.found.item), w, on ? 'held in the go-live line' : 'let go on in the go-live line'))
+  const item = ordered(said(copy(named.found.item), w, `${on ? 'held in the go-live line' : 'let go on in the go-live line'}${why === '' ? '' : ` (${why})`}`))
   const done = await save(item, named.found.text, w)
   return done.ok ? changed(item, `${named.id} is ${on ? 'held in' : 'going on in'} the go-live line.`) : done
 }

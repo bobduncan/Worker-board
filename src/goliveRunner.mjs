@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import { failingFiles, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
+import { goAt, goBackWords, goFileOf, goFor, goWords, readGos as readGosFile, waitsGoWords } from './work/goliveGo.mjs'
 import { ROLLBACK_FAILED_WORDS, itemFor, lineBy, landingOf, landingResult, landingsOf, lineFileOf, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
@@ -181,6 +182,38 @@ export function revertOf(log, branch) {
 }
 
 /**
+ * Chat 1's go kept on the board (goliveGo.mjs): whether the go `go` (its head on the branch) covers `head`, the head the line would land:
+ * the same head, or that head plus merges of main only: every commit between them is a merge with a parent on origin/main, resolved
+ * by git alone (`git show --remerge-diff` names no file, or DESIGN.md alone, whose sections every go-live appends). A new commit that
+ * is no such merge needs a new go; what git cannot tell holds the item. `{ covered: true }` or `{ covered: false, why }`.
+ */
+export async function goCoverage({ branch, head }, go, { git = gitCall, boardDir }) {
+  const want = String(head ?? '').toLowerCase()
+  if (go === null || go === undefined || typeof go.head !== 'string') return { covered: false, why: waitsGoWords(want) }
+  if (want === go.head || (want.startsWith(go.head) && go.head.length >= 7)) return { covered: true }
+  const cannot = what => ({ covered: false, why: `${waitsGoWords(want)}: git cannot tell whether the go on ${go.head.slice(0, 8)} covers it (${what})` })
+  const fetched = await git(['fetch', '-q', 'origin', branch], { cwd: boardDir })
+  if (fetched.code !== 0) return cannot(`fetch of ${branch} failed`)
+  const holds = await git(['merge-base', '--is-ancestor', go.head, want], { cwd: boardDir })
+  if (holds.code === 1) return { covered: false, why: `${waitsGoWords(want)}: it does not hold the head ${go.head.slice(0, 8)} the go names` }
+  if (holds.code !== 0) return cannot('the heads could not be compared')
+  const listed = await git(['rev-list', '--parents', `${go.head}..${want}`], { cwd: boardDir })
+  if (listed.code !== 0) return cannot('the commits since the go could not be listed')
+  for (const line of listed.out.split(/\r?\n/).map(one => one.trim()).filter(Boolean)) {
+    const [sha, ...parents] = line.split(/\s+/)
+    if (parents.length < 2) return { covered: false, why: `${waitsGoWords(want)}: ${sha.slice(0, 8)} is a new commit after the go on ${go.head.slice(0, 8)}, not a merge of main` }
+    const onMain = await Promise.all(parents.map(parent => git(['merge-base', '--is-ancestor', parent, 'refs/remotes/origin/main'], { cwd: boardDir })))
+    if (onMain.some(one => one.code !== 0 && one.code !== 1)) return cannot(`the parents of ${sha.slice(0, 8)} could not be placed`)
+    if (!onMain.some(one => one.code === 0)) return { covered: false, why: `${waitsGoWords(want)}: ${sha.slice(0, 8)} merges something other than main` }
+    const shown = await git(['show', '--remerge-diff', '--name-only', '--format=', sha], { cwd: boardDir })
+    if (shown.code !== 0) return cannot(`the merge ${sha.slice(0, 8)} could not be re-merged`)
+    const byHand = shown.out.split(/\r?\n/).map(one => one.trim()).filter(one => one !== '' && one !== 'DESIGN.md')
+    if (byHand.length > 0) return { covered: false, why: `${waitsGoWords(want)}: the merge ${sha.slice(0, 8)} was resolved by hand in ${byHand.join(', ')}` }
+  }
+  return { covered: true }
+}
+
+/**
  * The runner. `pass()` makes one look and answers what it did: `{ did, step?, why? }` (`did`: 'none', 'landing', 'started', 'landed',
  * 'again', 'returned', 'gone', 'fault', 'stopped', 'error'). Seams: `git`, `runLand({ branch, by })` → pid, `readLandings()` → landings
  * lines (goliveLine.mjs `landingsOf`), `now()`, `paused()`, `level()`, `lockBusy()` (words of who lands, or null), `runs(pid)`,
@@ -188,7 +221,8 @@ export function revertOf(log, branch) {
  * board), `readLog(path)` (a gate log's text, or null).
  */
 export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ branch, by }) => startLand({ boardDir, branch, by }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
-  now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockPid = () => undefined, runs = pidRuns, stepState = async () => null, apply, readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir() }) {
+  now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockPid = () => undefined, runs = pidRuns, stepState = async () => null, apply,
+  readGos = async () => readGosFile(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir() }) {
   const file = lineFileOf(dataDir)
   let running = null
 
@@ -291,8 +325,45 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
     return null
   }
 
+  /**
+   * Chat 1's go kept on the board (goliveGo.mjs): the items held for a go go on by themselves once a go covers their head (that head, or
+   * clean merges of main on it: `goCoverage`); an item whose go was taken back is held again while it waits, and the History says so
+   * while it lands (the landing goes on: land.ps1 cannot be stopped halfway). Each change goes through the work API's line-hold with its
+   * why, so the step's History carries every go and withdrawal. Restart-safe: every fact is in the two files and the step.
+   */
+  const settleGos = async line => {
+    const gos = await readGos()
+    for (const one of line.items) {
+      if (one.state === 'waiting' && one.held && one.waitsGo === true) {
+        const go = goFor(gos, one.branch)
+        if (go === null) continue
+        const head = one.pushing ?? one.head
+        const cover = await goCoverage({ branch: one.branch, head }, go, { git, boardDir })
+        if (!cover.covered) {
+          if (one.goWhy !== cover.why) await updateLine(file, kept => withChange(kept, one.step, { goWhy: cover.why }))
+          continue
+        }
+        const done = await apply({ action: 'line-hold', id: one.step, on: false, why: goWords(go, head) })
+        if (done?.ok !== true) continue
+        await updateLine(file, kept => withChange(kept, one.step, { held: false, waitsGo: undefined, goHead: go.head, goWhy: undefined }))
+      } else if (typeof one.goHead === 'string') {
+        const go = goAt(gos, one.branch, one.goHead)
+        if (go === null || go.withdrawn === null) continue
+        if (one.state === 'waiting' && !one.held) {
+          const done = await apply({ action: 'line-hold', id: one.step, on: true, why: `${goBackWords(go)}: ${waitsGoWords(one.pushing ?? one.head)}` })
+          if (done?.ok !== true) continue
+          await updateLine(file, kept => withChange(kept, one.step, { held: true, waitsGo: true, goHead: undefined }))
+        } else if (one.state === 'landing' && one.goBackTold !== true) {
+          const done = await apply({ action: 'line-hold', id: one.step, on: true, why: `${goBackWords(go)} while it lands: the landing goes on; Main, tell chat 1` })
+          if (done?.ok === true) await updateLine(file, kept => withChange(kept, one.step, { goBackTold: true }))
+        }
+      }
+    }
+    return readLine(file)
+  }
+
   const once = async () => {
-    const line = await readLine(file)
+    const line = await settleGos(await readLine(file))
     const landing = landingOf(line)
     if (landing !== null) return settle(landing)
     const hold = startHold({ stopped: line.stopped, paused: await paused(), level: await level(), lockBusy: lockBusy() })
@@ -319,6 +390,16 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
     // took minutes, and a pause or Low that came meanwhile starts no landing. The merged head is kept on the item (`pushing`) for the next look.
     const holdNow = startHold({ stopped: now_.stopped, paused: await paused(), level: await level(), lockBusy: lockBusy() })
     if (holdNow !== null) return { did: 'none', step: next.step, why: `${holdNow} (after the merge: ${next.step} waits with its merged head ${String(merged.head).slice(0, 8)})` }
+    // Chat 1's go, checked again on the merged head just before land.ps1: the runner's own merge of main is covered; anything else holds.
+    if (typeof next.goHead === 'string') {
+      const go = goAt(await readGos(), next.branch, next.goHead)
+      const cover = go === null || go.withdrawn !== null ? { covered: false, why: go === null ? waitsGoWords(merged.head) : goBackWords(go) } : await goCoverage({ branch: next.branch, head: merged.head }, go, { git, boardDir })
+      if (!cover.covered) {
+        await apply({ action: 'line-hold', id: next.step, on: true, why: cover.why })
+        await updateLine(file, kept => withChange(kept, next.step, { held: true, waitsGo: true, goHead: undefined, goWhy: cover.why }))
+        return { did: 'none', step: next.step, why: `${next.step} is held: ${cover.why}` }
+      }
+    }
     const startedAt = now()
     const pid = await runLand({ branch: next.branch, by: lineBy(next) })
     await updateLine(file, kept => withChange(kept, next.step, { state: 'landing', head: merged.head, pid: Number.isInteger(pid) ? pid : null, startedAt, lastError: undefined, retryAt: undefined }))

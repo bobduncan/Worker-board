@@ -201,7 +201,9 @@ export function stepStatusOf(step, ctx = {}) {
       const kept = Array.isArray(golive?.items) ? golive.items : []
       const place = kept.findIndex(one => one.step === id) + 1
       const one = kept[place - 1]
-      const words = place === 0 ? 'in the go-live line' : one.state === 'landing' ? `in the go-live line, place ${place}: landing now` : `in the go-live line, place ${place}${one.held ? ' (held)' : ''}`
+      // Chat 1's go kept on the board (goliveGo.mjs): an item without one waits, held, until chat 1 records it.
+      const held = one?.held ? (one.waitsGo === true ? ` (waits for chat 1's go on ${String(one.pushing ?? one.head ?? '').slice(0, 8)})` : ' (held)') : ''
+      const words = place === 0 ? 'in the go-live line' : one.state === 'landing' ? `in the go-live line, place ${place}: landing now` : `in the go-live line, place ${place}${held}`
       return status('line', 'In line', words, 'review', { ...base, who: owner })
     }
     case 'queued': return status('given', 'Queued', owner === null ? 'given to a worker' : `given to ${owner}`, 'queued', { ...base, who: owner })

@@ -166,8 +166,11 @@ step therefore says what it touches ("Touches: ...").
   record the wait (below), and land only on its go.
 - The go-live line (P3, chat 1's go, 2026-11-28): ONLY once chat 1 has said the line is on (until then the board answers "This board
   keeps no go-live line": land with land.ps1 and report as before, and keep your worktree until the branch is live, so a refused
-  gate can be looked at). With the line on, after chat 1's go on a board branch you no longer run land.ps1 and report
-  yourself. Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
+  gate can be looked at). With the line on, you no longer run land.ps1 and report yourself. Chat 1's go is KEPT ON THE BOARD
+  (chat 1 records it itself, `node tools/go.mjs <branch> <head> --by "chat 1"`, once its review and the tests are done; you never
+  record one, and your quoted words of it decide nothing): put the step in the line as soon as the branch is pushed; it waits, held
+  ("waits for chat 1's go on <head>"), and goes on by itself the moment the go is recorded; a go covers that head and clean merges of
+  main only, so a new commit after it needs a new go. Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
   then call `work line id=B<n> branch=<branch> head=<the pushed hash> go="<chat 1's go words> · HH:MM" result="<what the person
   gets now>"` with the self-check (`points`, `score`, `evidence`) exactly as for a report. The board runs the report's checks at
   once (owner, result, self-check, branch on origin at that head, no worktree left); the step shows "in the go-live line, place N"

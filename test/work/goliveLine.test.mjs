@@ -17,11 +17,13 @@ import vm from 'node:vm'
 import { handedBackOf, lastReportOf } from '../../src/clearOwed.mjs'
 import { landingKind } from '../../src/landing.mjs'
 import { goliveRunner, LAND_SPAWN_OPTIONS, landedOnMain, lineBy, mergeMain, modeLevel, startLand } from '../../src/goliveRunner.mjs'
-import { leftOutWhy } from '../../src/stepStatus.mjs'
+import { leftOutWhy, stepStatusOf } from '../../src/stepStatus.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
 import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
 import { lineIsOn } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
+import { goAt, goFileOf, goFor, readGos, withGo, withWithdrawn, writeGos } from '../../src/work/goliveGo.mjs'
+import { recordGo } from '../../tools/go.mjs'
 import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, START_GRACE_MS, landingResult, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { overlapIn } from '../../src/work/guards.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
@@ -45,7 +47,10 @@ async function setUp(more = {}) {
   const remote = new Map()
   const worktrees = new Map()
   const lineGit = async ({ branch }) => ({ remoteHead: remote.get(branch) ?? null, worktrees: worktrees.get(branch) ?? [] })
-  const store = await fresh({ lineFile: lineFileOf(data), lineGit, ...more })
+  const store = await fresh({ lineFile: lineFileOf(data), goFile: goFileOf(data), lineGit, ...more })
+  // Chat 1's go kept on the board: the harness records one (`goFor`) so a lined item is not held; the go tests leave it out.
+  store.goFile = goFileOf(data)
+  store.recordGo = async (branch, head, more = {}) => writeGos(store.goFile, withGo(await readGos(store.goFile), { branch, head, by: 'chat 1', at: NOW, ...more }))
   return { store, data, remote, worktrees, done: async () => { await remove(store.dir); await rm(data, { recursive: true, force: true }) } }
 }
 
@@ -66,6 +71,7 @@ async function lined(store, remote, branches) {
   for (const [branch, head] of branches) {
     const id = await taken(store, branch)
     remote.set(branch, head)
+    await store.recordGo(branch, head)
     const done = await store.lamplighter(lineBody(id, branch, head))
     assert.equal(done.ok, true, done.why)
     ids.push(id)
@@ -221,7 +227,7 @@ test('line refuses a non-owner, an unpushed head, a live worktree, no go, and a 
     worktrees.set('b-lamps', ['D:/boards/worker-board-b-lamps'])
     assert.match((await store.lamplighter(lineBody(id, 'b-lamps', hex('a')))).why, /a worktree of b-lamps is still there \(D:\/boards\/worker-board-b-lamps\): remove it first/)
     worktrees.delete('b-lamps')
-    assert.match((await store.lamplighter(lineBody(id, 'b-lamps', hex('a'), { go: 'yes' }))).why, /Quote chat 1's go/)
+    assert.match((await store.lamplighter(lineBody(id, 'b-lamps', hex('a'), { go: 'yes' }))).why, /"go" quotes chat 1's go with its time .*, or is left out/)
     const noSelf = await store.lamplighter(lineBody(id, 'b-lamps', hex('a'), { points: [] }))
     const noSelfReport = await store.lamplighter({ action: 'report', id, result: 'Every path has a warm lamp.', points: [] })
     assert.deepEqual([noSelf.status, noSelf.why], [noSelfReport.status, noSelfReport.why])
@@ -283,7 +289,7 @@ test('review 6: the line call is the builder\'s report (its clear owed); a board
 })
 
 /** A fake git for the runner: every call recorded; `heads` the branches on origin, `conflicts` the branches whose merge conflicts. */
-function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMerge = async () => {}, mainHolds = new Set(), fails = new Set(), mainLog = '', sameTree = new Set() }) {
+function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMerge = async () => {}, mainHolds = new Set(), fails = new Set(), mainLog = '', sameTree = new Set(), since = new Map(), remerge = new Map() }) {
   let cwdBranch = null
   return async (args, { cwd } = {}) => {
     calls.push({ args, cwd })
@@ -294,6 +300,9 @@ function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMe
       return { code: 0, out: heads.has(branch) ? `${heads.get(branch)}\trefs/heads/${branch}` : '', err: '' }
     }
     if (verb === 'fetch') return { code: 0, out: '', err: '' }
+    // Chat 1's go: the commits since a go (`since`: 'from..to' → lines 'sha parent parent'), and what a re-merge names (`remerge`: sha → files).
+    if (verb === 'rev-list') return { code: 0, out: (since.get(args[2]) ?? []).join('\n'), err: '' }
+    if (verb === 'show' && args[1] === '--remerge-diff') return { code: 0, out: (remerge.get(args.at(-1)) ?? []).join('\n'), err: '' }
     if (verb === 'worktree' && args[1] === 'add') {
       cwdBranch = [...heads].find(([, head]) => head === args.at(-1))?.[0] ?? null
       return { code: 0, out: '', err: '' }
@@ -313,10 +322,10 @@ function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMe
 }
 
 /** A runner over the store with fakes, and the landings file that its fake land.ps1 runs write to. */
-function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false, level = 'full', started, calls, onMerge, mainHolds, runs = () => true, stepState = null, fails, mainLog, sameTree, apply = null, lockPid = () => undefined, readLog = null }) {
+function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false, level = 'full', started, calls, onMerge, mainHolds, runs = () => true, stepState = null, fails, mainLog, sameTree, apply = null, lockPid = () => undefined, readLog = null, since, remerge }) {
   const landings = join(data, 'landings.jsonl')
   return goliveRunner({
-    dataDir: data, boardDir: 'C:/fake/board', git: fakeGit({ heads, conflicts, merged, calls, onMerge, mainHolds, fails, mainLog, sameTree }), tempRoot: data, lockPid,
+    dataDir: data, boardDir: 'C:/fake/board', git: fakeGit({ heads, conflicts, merged, calls, onMerge, mainHolds, fails, mainLog, sameTree, since, remerge }), tempRoot: data, lockPid,
     runLand: ({ branch, by }) => {
       started.push({ branch, by, at: clock.now })
       calls.push({ args: ['land.ps1', branch] })
@@ -1108,5 +1117,165 @@ test('review B: the board\'s git answer is a value asked before the store\'s que
     assert.equal((await none.store.lamplighter(lineBody(id, 'b-lamps', hex('a')))).status, 503)
   } finally {
     await none.done()
+  }
+})
+
+// Chat 1's go kept on the board (its core review of the combo, part B, 2026-11-30): tools/go.mjs records it, the line holds an item
+// until a go covers its head, and the hold ends by itself.
+
+const mainOf = n => String(n).repeat(40).slice(0, 40)
+
+test('go: an item put in the line without a go is held and says so; the go recorded later lets it go on by itself, also after a restart', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const id = await taken(store, 'b-lamps')
+    remote.set('b-lamps', hex('a'))
+    const lined = await store.lamplighter(lineBody(id, 'b-lamps', hex('a'), { go: undefined }))
+    assert.equal(lined.ok, true, lined.why)
+    let line = await readLine(lineFileOf(data))
+    assert.deepEqual([line.items[0].held, line.items[0].waitsGo, line.items[0].goHead], [true, true, undefined])
+    const step = await item(store.dir, id)
+    assert.ok(history(step).some(one => one.endsWith(`waits for chat 1's go on ${hex('a').slice(0, 8)}`)), history(step).join('\n'))
+    assert.equal(stepStatusOf(step, { items: await items(store.dir), now: NOW, golive: line }).words, `in the go-live line, place 1 (waits for chat 1's go on ${hex('a').slice(0, 8)})`)
+    const heads = new Map([['b-lamps', hex('a')]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    assert.deepEqual((await runnerOf({ store, data, heads, clock, started, calls: [] }).pass()).did, 'none', 'nothing lands without the go')
+    // Chat 1 records the go (tools/go.mjs); the next look, by a runner made anew (a restart), lets the item go on and starts its landing.
+    await store.recordGo('b-lamps', hex('a'), { at: clock.now })
+    clock.now += 30_000
+    const pass = await runnerOf({ store, data, heads, clock, started, calls: [] }).pass()
+    assert.deepEqual([pass.did, started.length], ['started', 1])
+    line = await readLine(lineFileOf(data))
+    assert.deepEqual([line.items[0].held, line.items[0].waitsGo, line.items[0].goHead, line.items[0].state], [false, undefined, hex('a'), 'landing'])
+    assert.ok(history(await item(store.dir, id)).some(one => /let go on in the go-live line \(chat 1's go on aaaaaaaa, recorded \d\d:\d\d by chat 1\)/.test(one)))
+  } finally {
+    await done()
+  }
+})
+
+test('go: a go at an older head covers the head plus clean merges of main; a new commit, a merge of something else or a merge resolved by hand (DESIGN.md apart) holds the item with its why', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const id = await taken(store, 'b-lamps')
+    remote.set('b-lamps', hex(2))
+    await store.recordGo('b-lamps', hex(1))
+    assert.equal((await store.lamplighter(lineBody(id, 'b-lamps', hex(2)))).ok, true)
+    assert.equal((await readLine(lineFileOf(data))).items[0].held, true, 'the go names an older head: held until git says the new head is clean merges of main on it')
+    const heads = new Map([['b-lamps', hex(2)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const look = ({ since, remerge, mainHolds }) => runnerOf({ store, data, heads, clock, started: [], calls: [], since, remerge, mainHolds }).pass()
+    // A new commit (one parent) after the go: held, and the why names it.
+    let pass = await look({ since: new Map([[`${hex(1)}..${hex(2)}`, [`${hex(2)} ${hex(1)}`]]]) })
+    assert.equal(pass.did, 'none')
+    let kept = (await readLine(lineFileOf(data))).items[0]
+    assert.deepEqual([kept.held, kept.goWhy], [true, `waits for chat 1's go on 22222222: 22222222 is a new commit after the go on 11111111, not a merge of main`])
+    assert.equal(history(await item(store.dir, id)).some(one => /let go on in the go-live line/.test(one)), false, 'never let go, not even for a moment')
+    // A merge of something that is not main: held.
+    pass = await look({ since: new Map([[`${hex(1)}..${hex(2)}`, [`${hex(2)} ${hex(1)} ${mainOf('f')}`]]]), mainHolds: new Set() })
+    assert.match((await readLine(lineFileOf(data))).items[0].goWhy, /merges something other than main/)
+    // A merge of main resolved by hand in a code file: held.
+    pass = await look({ since: new Map([[`${hex(1)}..${hex(2)}`, [`${hex(2)} ${hex(1)} ${mainOf('f')}`]]]), mainHolds: new Set([mainOf('f')]), remerge: new Map([[hex(2), ['DESIGN.md', 'src/work/api.mjs']]]) })
+    assert.match((await readLine(lineFileOf(data))).items[0].goWhy, /resolved by hand in src\/work\/api\.mjs$/)
+    // A clean merge of main (DESIGN.md's appended sections apart): covered; the item goes on and lands.
+    pass = await look({ since: new Map([[`${hex(1)}..${hex(2)}`, [`${hex(2)} ${hex(1)} ${mainOf('f')}`]]]), mainHolds: new Set([mainOf('f')]), remerge: new Map([[hex(2), ['DESIGN.md']]]) })
+    assert.equal(pass.did, 'started')
+    kept = (await readLine(lineFileOf(data))).items[0]
+    assert.deepEqual([kept.held, kept.goHead, kept.goWhy], [false, hex(1), undefined])
+    assert.ok(history(await item(store.dir, id)).some(one => one.includes("chat 1's go on 11111111 covers 22222222 (clean merges of main)")))
+  } finally {
+    await done()
+  }
+})
+
+test('go: taken back while the item waits, it is held again and says so; taken back while it lands, the landing goes on and Main is told in the History', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id, other] = await lined(store, remote, [['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    assert.deepEqual((await readLine(lineFileOf(data))).items.map(one => [one.held, one.goHead]), [[false, hex(1)], [false, hex(2)]], 'a go recorded before the item is in line: not held')
+    const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    const runner = runnerOf({ store, data, heads, clock, started, calls: [] })
+    assert.equal((await runner.pass()).did, 'started')
+    // The second item's go taken back while it waits.
+    const gos = await readGos(store.goFile)
+    await writeGos(store.goFile, withWithdrawn(gos, { branch: 'b2-lamps', head: hex(2), by: 'chat 1', at: clock.now }).gos)
+    assert.equal((await runner.pass()).did, 'landing')
+    const second = (await readLine(lineFileOf(data))).items.find(one => one.step === other)
+    assert.deepEqual([second.held, second.waitsGo, second.goHead], [true, true, undefined])
+    assert.ok(history(await item(store.dir, other)).some(one => /held in the go-live line \(chat 1 took the go on 22222222 back \(chat 1, \d\d:\d\d\): waits for chat 1's go on 22222222\)/.test(one)))
+    // The first item's go taken back while it lands: the landing goes on; the History tells Main.
+    await writeGos(store.goFile, withWithdrawn(await readGos(store.goFile), { branch: 'b1-lamps', head: hex(1), by: 'chat 1', at: clock.now }).gos)
+    assert.equal((await runner.pass()).did, 'landing')
+    const first = (await readLine(lineFileOf(data))).items.find(one => one.step === id)
+    assert.deepEqual([first.state, first.goBackTold], ['landing', true])
+    assert.ok(history(await item(store.dir, id)).some(one => /chat 1 took the go on 11111111 back .* while it lands: the landing goes on; Main, tell chat 1/.test(one)))
+    assert.equal((await runner.pass()).did, 'landing', 'told once')
+    clock.now += 60_000
+    await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(first), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(1) })
+    assert.equal((await runner.pass()).did, 'landed')
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'review')
+    // A new go for the second lets it go on.
+    await store.recordGo('b2-lamps', hex(2), { at: clock.now })
+    assert.equal((await runner.pass()).did, 'started')
+  } finally {
+    await done()
+  }
+})
+
+test('go: the merged head is checked against the go again just before land.ps1; a merge git cannot vouch for holds the item', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    // The runner's own merge gives hex(7); the fake history says that merge was resolved by hand.
+    const since = new Map([[`${hex(1)}..${hex(7)}`, [`${hex(7)} ${hex(1)} ${mainOf('f')}`]]])
+    const held = await runnerOf({ store, data, heads, merged: new Map([['b1-lamps', hex(7)]]), clock, started, calls: [], since, mainHolds: new Set([mainOf('f')]), remerge: new Map([[hex(7), ['src/a.mjs']]]) }).pass()
+    assert.deepEqual([held.did, started.length], ['none', 0])
+    assert.match(held.why, /is held: waits for chat 1's go on 77777777: the merge 77777777 was resolved by hand in src\/a\.mjs/)
+    const kept = (await readLine(lineFileOf(data))).items[0]
+    assert.deepEqual([kept.held, kept.waitsGo, kept.goHead], [true, true, undefined])
+    // The same merge, clean: the next look finds the go on 11111111 covers the pushed merge 77777777, lets the item go and lands it.
+    const clean = await runnerOf({ store, data, heads, merged: new Map([['b1-lamps', hex(7)]]), clock, started, calls: [], since, mainHolds: new Set([mainOf('f')]), remerge: new Map() }).pass()
+    assert.deepEqual([clean.did, started.length], ['started', 1])
+    const freed = (await readLine(lineFileOf(data))).items[0]
+    assert.deepEqual([freed.held, freed.goHead, freed.state], [false, hex(1), 'landing'])
+    assert.ok(history(await item(store.dir, id)).some(one => one.includes("chat 1's go on 11111111 covers 77777777 (clean merges of main)")))
+    void id
+  } finally {
+    await done()
+  }
+})
+
+test('go: tools/go.mjs records a go for a head that is on origin, refuses one that is not, and takes a go back', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'golive-gos-'))
+  try {
+    const lsRemote = async branch => ({ code: 0, out: branch === 'b1-lamps' ? `${hex(1)}\trefs/heads/b1-lamps` : '', err: '' })
+    const run = more => recordGo({ by: 'chat 1', now: NOW, dataDir, lsRemote, ...more })
+    assert.deepEqual((await run({ branch: 'b1-lamps', head: hex(2) })).code, 1, 'a head not on origin')
+    assert.match((await run({ branch: 'b1-lamps', head: hex(2) })).line, /origin has b1-lamps at 11111111, not 22222222/)
+    assert.match((await run({ branch: 'b9-none', head: hex(1) })).line, /is not on origin: push it first/)
+    assert.equal((await run({ branch: 'b1-lamps', head: 'nope' })).code, 2)
+    assert.equal((await run({ branch: 'b1-lamps', head: hex(1), by: '' })).code, 2)
+    const recorded = await run({ branch: 'b1-lamps', head: hex(1).slice(0, 8), step: 'B7' })
+    assert.deepEqual([recorded.code, /go recorded: b1-lamps at 11111111 by chat 1 for B7/.test(recorded.line)], [0, true])
+    const gos = await readGos(goFileOf(dataDir))
+    assert.deepEqual(gos.gos.map(one => [one.branch, one.head, one.by, one.at, one.step, one.withdrawn]), [['b1-lamps', hex(1), 'chat 1', NOW, 'B7', null]])
+    assert.deepEqual(goFor(gos, 'B1-Lamps')?.head, hex(1))
+    assert.equal((await run({ branch: 'b1-lamps', head: hex(3), withdraw: true })).code, 1, 'nothing to take back')
+    const back = await run({ branch: 'b1-lamps', head: hex(1).slice(0, 10), withdraw: true, now: NOW + 60_000 })
+    assert.deepEqual([back.code, /is taken back by chat 1/.test(back.line)], [0, true])
+    const after = await readGos(goFileOf(dataDir))
+    assert.deepEqual(after.gos[0].withdrawn, { by: 'chat 1', at: NOW + 60_000 })
+    assert.equal(goFor(after, 'b1-lamps'), null)
+    assert.equal(goAt(after, 'b1-lamps', hex(1))?.withdrawn?.by, 'chat 1')
+    // Recorded again at the same head: it stands anew.
+    assert.equal((await run({ branch: 'b1-lamps', head: hex(1) })).code, 0)
+    assert.equal(goFor(await readGos(goFileOf(dataDir)), 'b1-lamps')?.withdrawn, null)
+  } finally {
+    await rm(dataDir, { recursive: true, force: true })
   }
 })
