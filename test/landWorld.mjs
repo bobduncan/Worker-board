@@ -6,15 +6,15 @@
 //
 // B1595 (2026-11-28): the made-up world of the two landing test files. test/landScript.test.mjs runs in every go-live (the happy
 // landing, one refusal before anything changes, the rollback with one revert, and the checks of the script's text);
-// test/landScriptFull.test.mjs holds every other real run, a slow file (test/slow-files.json) that the big suite runs and any
-// go-live that touches the script or this world.
+// test/landScriptFull.test.mjs holds every other real run, for a go-live that changes the go-live code, and once a day
+// (src/goliveFiles.mjs).
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { endRuns, runTree } from './runTree.mjs'
@@ -22,6 +22,12 @@ import { endRuns, runTree } from './runTree.mjs'
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const SCRIPT = join(ROOT, 'tools', 'land.ps1')
 export const FIXTURES = join(ROOT, 'fixtures', 'land')
+/**
+ * F95 (chat 1's review): the files land.ps1 copies aside, from its own Copy-Item lines, so no made-up checkout misses one: `from`,
+ * the file's path in this repository, and `to`, its path in the run's own folder.
+ */
+export const copiedAside = () => [...readFileSync(SCRIPT, 'utf8').replace(/\r\n/g, '\n').matchAll(/^ *Copy-Item -LiteralPath \(Join-Path \$PSScriptRoot '([^']+)'\) -Destination \(Join-Path \$script:work '([^']+)'\)$/gm)]
+  .map(one => ({ from: posix.join('tools', one[1].replace(/\\/g, '/')), to: one[2].replace(/\\/g, '/') }))
 export const isWindows = process.platform === 'win32'
 export const skip = isWindows ? false : 'tools/land.ps1 runs in Windows PowerShell only'
 export const MIN = 60_000
@@ -76,6 +82,13 @@ export async function boardState(port) {
   }
 }
 
+/**
+ * This process's environment without the queue's and the go-live's own variables. A test runs inside a run of the test queue in every
+ * go-live, and that gives it HEAVY_RUN_HELD=1: a queue tool it starts would then take no slot and say no "runs now" (the core review
+ * of 2026-11-30: a test of the mod check's slot would have failed in every go-live, and passed when run by itself).
+ */
+export const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:HEAVY_RUN|GOLIVE)_/i.test(name)))
+
 /** Gives the made-up checkouts, remote, boards and settings of one test; everything is removed after it. */
 export async function makeWorld(t, { live = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'land-script-'))
@@ -122,7 +135,7 @@ export async function makeWorld(t, { live = false } = {}) {
   world.config = (changes = {}) => {
     const settings = {
       main: world.main, boards: [{ dir: world.main, port: world.ports[0] }, { dir: world.trial, port: world.ports[1] }], remote: 'origin', trialRemote: 'local',
-      gateBoard: world.gate('board-pass'), gateMod: world.gate('mod-pass'), gateFile: `${world.gate('board-fail')} {file}`, tempRoot: world.tmp, nodeModules: join(world.main, 'node_modules'), nodeModulesMarker: 'marker.txt',
+      gateBoard: world.gate('board-pass'), gateMod: world.gate('mod-pass'), gateFile: `${world.gate('board-fail')} {file}`, gateDaily: `${world.gate('board-pass')} {file}`, tempRoot: world.tmp, nodeModules: join(world.main, 'node_modules'), nodeModulesMarker: 'marker.txt',
       comeBackSeconds: 20, pollMs: 200, lockStaleMinutes: 15, ...(live ? {} : { processesFile: world.processesFile, connectionsFile: world.connectionsFile }), ...changes,
     }
     writeFileSync(world.configFile, JSON.stringify(settings))
@@ -172,6 +185,18 @@ export async function makeWorld(t, { live = false } = {}) {
     git(world.main, 'switch', '-q', 'main')
     return head
   }
+  /** A commit on main itself with `files`, before any branch of the test; gives main's new head. */
+  world.mainHas = (files) => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(world.main, file)), { recursive: true })
+      writeFileSync(join(world.main, file), text)
+    }
+    git(world.main, 'add', '-A')
+    git(world.main, 'commit', '-q', '-m', 'more of the made-up board')
+    git(world.main, 'push', '-q', 'origin', 'main')
+    world.before = git(world.main, 'rev-parse', 'HEAD')
+    return world.before
+  }
   /** A commit on main itself, so a branch made before it no longer contains main. */
   world.mainMoves = () => {
     writeFileSync(join(world.main, 'other.txt'), 'someone else landed\n')
@@ -182,7 +207,7 @@ export async function makeWorld(t, { live = false } = {}) {
   }
   /** Runs the script as a chat does, with the made-up settings. `{ status, out }`; the words as lines. */
   // B1575: a late landing is ended with its whole tree, and one still running at the clean-up too (test/runTree.mjs).
-  world.land = (...args) => runTree('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, ...args, '-Config', world.configFile], { cwd: root, env: { ...process.env, ...world.env } }, { lateMs: 380_000, runs: world.runs })
+  world.land = (...args) => runTree('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, ...args, '-Config', world.configFile], { cwd: root, env: { ...cleanEnv(), ...world.env } }, { lateMs: 380_000, runs: world.runs })
   world.landings = () => (existsSync(join(world.data, 'landings.jsonl')) ? readFileSync(join(world.data, 'landings.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
   world.worktrees = () => git(world.main, 'worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).length
   return world
