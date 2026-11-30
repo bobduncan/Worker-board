@@ -66,6 +66,9 @@ export function chatFile(config, ...rest) {
   return home === '' ? '' : join(home, '.claude', ...rest)
 }
 
+/** Where the Away switch's keepers (src/away.mjs) live, in the person's home, not the project: config `keepAwakeDir`, else ~/.claude/keep-awake. */
+export const keepAwakeDirOf = config => (typeof config?.keepAwakeDir === 'string' && config.keepAwakeDir.trim() !== '' ? config.keepAwakeDir.trim() : join(homedir(), '.claude', 'keep-awake'))
+
 /**
  * T5.2 A1 (chat 1's review, finding 10): the generated backlog view, a runtime file: `<data>/local/backlog.md` once the data moves,
  * today `<project>/.claude/backlog.md` (config.mjs `projectFile`); a `backlog` setting with a whole path is itself. Every reader and
