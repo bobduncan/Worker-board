@@ -1429,7 +1429,7 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   `roles/partner.md`, `roles/protocol.md` "What the Workers mod puts beside a chat's turn").
 - *The review of Pause 2 (fix first, 2026-10-18).* A rule changed with it (the coordinator's, from the design's intent):
   an app restart loses only a turn in flight; files on disk survive. So **Safe to restart** is no chat running a turn
-  (working, a lane the board cannot read, as part 1 built), no helper in the background (B1612, *Who holds a pause*,
+  (working, a lane the board cannot read, as part 1 built; the Supervisor's chat counts too since B1639, below), no helper in the background (B1612, *Who holds a pause*,
   below; until then any background work), none in the app's question form ("waiting
   for you (question form): <chat>", no longer "still working") and no line handed to a chat and not typed yet ("a line
   is being typed into: <chat>", `pending` from the outbox's taken lines). A step held with no checkpoint since the pause
@@ -1531,6 +1531,16 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   the card naming an idle chat under a pause, or Safe while a helper writes or a go-live runs. Tests: `test/work/pause.test.mjs` (both
   pauses) and `test/pauseBanner.test.mjs` (from the report to the card), and
   `test/landing.test.mjs` (the lock).
+- *The Supervisor's chat holds a pause too (B1639, 2026-11-30; found by chat 1's review of B1612).* The chats a pause reads
+  were the list's chats, the Advisor, its helper and the Product owner (state.mjs, the lanes it gives `pauseFacts`), never the
+  Supervisor's chat, for no reason anyone wrote down. So a Supervisor in a turn (a busy report 4 seconds old) left the card on
+  "All still: safe to restart" without its name, and Shut down could stop the board in its turn. Now, while pausing, its lane
+  is one of them, read by the same rules as every chat's (`pauseFacts`: a turn is working, its question form asking, a line
+  handed to it typing, a helper or unknown background work holds Safe, a command alone does not), and named once. Only while
+  pausing: Resume all and the hour after it wait for the chats that hold steps, and the Supervisor's lane there would change
+  `waiting` and `notStarted` for a chat nobody's resume wakes, so they read as before. Failing would show as the card saying
+  Safe while the Supervisor's chat runs a turn, or a Supervisor named in the resume's wait. Tests: `test/pauseBanner.test.mjs`
+  (B1639, from its reports through the whole state) and the 20:20 pause in `test/work/pause.test.mjs`.
 
 **The Design tab** (the person, 2026-10-12: "i want to be able to prompt an initial idea. let it build a visual in
 codex about what i want, present it to me, if i agree can add information to it what i want and put it either on
