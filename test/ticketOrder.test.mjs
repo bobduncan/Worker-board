@@ -89,7 +89,8 @@ const endedPid = () => Number(spawnSync(process.execPath, ['-e', 'console.log(pr
 
 /**
  * A process that runs this copy and stands still once (its event loop too, as a process on a loaded PC does) where `at` says:
- * '<written or moving> <queue, settle or idle>'. It writes `<dir>/still` then, and goes on after `ms`, or never when `ms` is 0.
+ * '<written or moving> <queue, settle or idle>', with ' after settle' only once it has written a settle-room ticket (its first queue
+ * ticket comes at its start, long before the gate). It writes `<dir>/still` then, and goes on after `ms`, or never when `ms` is 0.
  */
 const STANDS = join(scratch, 'stands.mjs')
 writeFileSync(STANDS, `
@@ -97,10 +98,13 @@ import { writeFileSync } from 'node:fs'
 import { runOneAtATime } from ${JSON.stringify(new URL('../tools/one-at-a-time.mjs', import.meta.url).href)}
 const [dir, at, ms, label, ...command] = process.argv.slice(2)
 let stood = false
+let settled = false
 process.exitCode = await runOneAtATime({ label, command, atTicket: (when, folder) => {
-  if (stood || when + ' ' + folder.split('.').at(-1) !== at) return
+  const here = when + ' ' + folder.split('.').at(-1)
+  if (here === 'written settle') settled = true
+  if (stood || here !== at.replace(' after settle', '') || (at.endsWith(' after settle') && !settled)) return
   stood = true
-  writeFileSync(dir + '/still', '')
+  writeFileSync(dir + '/still', settled ? 'after the settle room' : 'before it')
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(ms) || 600000)
 } })
 `)
@@ -132,7 +136,7 @@ async function sgsx({ standsAt = null, ms = 400, s = HELPER, x = HELPER, settleM
 async function orderOf(setup) {
   const world = await sgsx(setup)
   assert.deepEqual(await Promise.all([world.run.done, world.gate.done, world.late.done]), [0, 0, 0], world.run.err + world.late.err)
-  if (setup?.standsAt) assert.ok(existsSync(join(world.dir, 'still')), 'S stood still there')
+  if (setup?.standsAt) assert.equal(readFileSync(join(world.dir, 'still'), 'utf8'), 'after the settle room', 'S stood still on its way back to the queue')
   for (const folder of [`${world.lock}.queue`, settleRoomOf(world.lock), newTicketsOf(world.lock)]) assert.deepEqual(existsSync(folder) ? readdirSync(folder) : [], [], `nothing left in ${basename(folder)}`)
   return world.said()
 }
@@ -142,7 +146,7 @@ test('fault 1: S stands still between the two steps of its move from the settle 
 })
 
 test('fault 2: S stands still while it writes its queue ticket: X neither goes first nor removes it (S, G, S, X)', { timeout: 60000 }, async () => {
-  assert.equal(await orderOf({ standsAt: 'written queue' }), 'SGSX')
+  assert.equal(await orderOf({ standsAt: 'written queue after settle' }), 'SGSX')
 })
 
 test('the one reader finds a ticket that moves while it reads, wherever the two steps of the move fall and in both directions, exactly once', () => {
@@ -342,7 +346,7 @@ test('old copy waiting, new run moving: the copy of before this change, standing
 
 test('old copy waiting, new run standing still in its move: the copy of before waits and removes neither ticket', withOld, async () => {
   assert.equal(await orderOf({ x: oldCopy(BEFORE), standsAt: 'moving queue' }), 'SGSX')
-  assert.equal(await orderOf({ x: oldCopy(BEFORE), standsAt: 'written queue' }), 'SGSX')
+  assert.equal(await orderOf({ x: oldCopy(BEFORE), standsAt: 'written queue after settle' }), 'SGSX')
 })
 
 test('old run writing, new run waiting: a half-written ticket of the copy of before is not removed by a run of this copy, which waits for it (S, G, S, X)', withOld, async () => {
