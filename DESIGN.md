@@ -9512,8 +9512,9 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   2. it fails again alone: it runs alone on main's current code (`beforeFull`). When every case that failed in the rerun also fails
      there, it is not this change's fault: the file counts as passed and gets a fix step once the change is live;
   3. anything else (main passes, fails other cases only, or cannot be compared): one last try on the change. Green passes; red refuses,
-     and the refusal says which cases failed and what main's run said. The kind is `own-gate` once a run alone on the change failed
-     for its tests, `pc-fault` when each failed for the PC.
+     and the refusal says which cases failed and what main's run said. When the rerun alone cannot be compared, main's run could change
+     nothing: the last try comes at once, and the refusal says "not compared with main: <why>". The kind is `own-gate` once a run
+     alone on the change failed for its tests, `pc-fault` when each failed for the PC.
 
   **A case** is its full name with the groups around it; the error text is not compared. One that failed twice under the same full
   name must fail at least as often on main. Only runs that ended by themselves and named their failed cases are compared, so not one

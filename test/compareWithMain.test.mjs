@@ -62,13 +62,29 @@ test('a case is its full name with the groups around it, and one that failed twi
   assert.equal(same([A], [A, A]), true)
 })
 
+// Mutants: main's run made all the same, each of these compared after all, refused at once, or the refusal without the reason.
+test("a rerun alone that cannot be compared gets the last try at once, without a run on main, which could change nothing: it did not end by itself, failed outside any case, names no failing case or no count; the refusal says why it was not compared", () => {
+  for (const [alone, why] of [
+    [red([A], { run: { ended: false } }), 'the rerun alone did not end by itself'],
+    [{ ok: false, cause: 'tests', run: null }, 'the rerun alone did not end by itself'],
+    [red([A], { run: { fileFailed: true } }), 'the rerun alone failed outside any case (the file could not be loaded, or its process ended early)'],
+    [red([]), 'the rerun alone names no failing case'],
+    [red([A], { tests: null }), 'the rerun alone does not say how many tests it ran'],
+  ]) {
+    const asked = nextStep({ alone })
+    assert.deepEqual([asked.step, asked.why], ['last-try', `not compared with main: ${why}`])
+    assert.equal(stepOf({ alone, last: GREEN }), 'pass')
+    const refused = nextStep({ alone, last: red([B]) })
+    assert.deepEqual([refused.step, refused.kind, refused.cases], ['refused', 'own-gate', [B]])
+    assert.equal(refused.why, `it failed again alone and in the last try; not compared with main: ${why}`)
+    assert.equal(stepOf({ alone, last: red([B], { stop: 'time' }) }), 'could-not-check')
+    assert.equal(nextStep({ never: 'it is a guard test', alone }).step, 'refused', 'never compared: no last try')
+  }
+})
+
 // Mutants: each of these compared after all, or refused at once with no last try.
-test('what cannot be compared gets the last try: a run that did not end by itself, a file that failed outside any case, no failing case, no count, fewer tests than on main, a stall on main, or a run on main that could not be made', () => {
+test("a run on main that cannot be compared gives the last try: it did not end by itself, failed outside any case, names no failing case or no count, ran more tests than the rerun alone, hung, or could not be made", () => {
   const cases = [
-    [red([A], { run: { ended: false } }), red([A]), /the rerun alone did not end by itself/],
-    [red([A], { run: { fileFailed: true } }), red([A]), /the rerun alone failed outside any case/],
-    [red([]), red([A]), /the rerun alone names no failing case/],
-    [red([A], { tests: null }), red([A]), /the rerun alone does not say how many tests it ran/],
     [red([A]), red([A], { run: { ended: false } }), /main's run did not end by itself/],
     [red([A]), red([A], { run: { fileFailed: true } }), /main's run failed outside any case/],
     [red([A]), red([]), /main's run names no failing case/],

@@ -50,14 +50,15 @@ function notComparable(one, whose) {
 }
 
 /**
- * Whether every case that failed in the change's rerun alone also fails on main: `{ same: true }`, or `{ same: false, why }` when main
- * passes, fails other cases only, or cannot be compared. A case is its full name, the groups around it too, never its error text. One that
- * failed twice under the same full name must fail at least as often on main. A rerun that ran fewer tests than main's run cannot be
- * compared (chat 1): a change that makes tests disappear could hide behind an old failure. PURE.
+ * Whether every case that failed in the change's rerun alone (which can be compared: nextStep asks first) also fails on main:
+ * `{ same: true }`, or `{ same: false, why }` when main passes, fails other cases only, or cannot be compared. A case is its full name,
+ * the groups around it too, never its error text. One that failed twice under the same full name must fail at least as often on main.
+ * A rerun that ran fewer tests than main's run cannot be compared (chat 1): a change that makes tests disappear could hide behind an
+ * old failure. PURE.
  */
 export function sameFailures({ alone, main }) {
   if (main.ok === true) return { same: false, why: 'it passes on main' }
-  const unsure = notComparable(alone, 'the rerun alone') ?? notComparable(main, "main's run")
+  const unsure = notComparable(main, "main's run")
   if (unsure !== null) return { same: false, why: `it could not be compared with main: ${unsure}` }
   if (alone.run.tests < main.run.tests) {
     return { same: false, why: `it could not be compared with main: the rerun alone ran ${alone.run.tests} test(s), main's run ${main.run.tests}` }
@@ -83,7 +84,8 @@ export function sameFailures({ alone, main }) {
  * - `pass`: the file counts as passed (the rerun alone, or the last try, was green);
  * - `run-main`: run it alone on main's current code, then ask again;
  * - `excused`: each case that failed (`cases`) also fails on main: not this change's fault; the file counts as passed and gets a fix step;
- * - `last-try`: run it alone on the change one last time, then ask again (`why`: what main's run said);
+ * - `last-try`: run it alone on the change one last time, then ask again (`why`: what main's run said, or why there was none: the rerun
+ *   alone cannot be compared, so main's run could change nothing);
  * - `refused`: the change is refused, with `kind` (`own-gate` once a run alone on the change failed for its tests, or hung in the
  *   change's own files only; `pc-fault` when each failed for the PC), the `cases` that failed last and `why`, which says what main's
  *   run said, or why it was not asked;
@@ -112,9 +114,10 @@ export function nextStep({ never = null, alone, main = null, last = null }) {
   if (isStopped(alone)) return stopped(alone, 'the rerun alone')
   if (alone.ok === true) return { step: 'pass', why: 'it passed alone', cases: [], kind: null }
   if (never !== null) return refused(`it failed again alone, and it is not compared with main: ${never}`)
-  if (main === null) return { step: 'run-main', why: 'it failed again alone', cases: casesOf(alone), kind: null }
-  if (main.stop === 'time') return timeUp("main's run")
-  const { same, why } = sameFailures({ alone, main })
+  const unsure = notComparable(alone, 'the rerun alone')
+  if (unsure === null && main === null) return { step: 'run-main', why: 'it failed again alone', cases: casesOf(alone), kind: null }
+  if (unsure === null && main.stop === 'time') return timeUp("main's run")
+  const { same, why } = unsure === null ? sameFailures({ alone, main }) : { same: false, why: `not compared with main: ${unsure}` }
   if (same) return { step: 'excused', why: 'each case that failed also fails on main', cases: casesOf(alone), kind: null }
   if (last === null) return { step: 'last-try', why, cases: casesOf(alone), kind: null }
   if (isStopped(last)) return stopped(last, 'the last try')
