@@ -551,8 +551,10 @@ test('when the linger is over the room ticket goes', { timeout: 60000 }, async (
 })
 
 test('a run whose queue ticket cannot be put back keeps its room ticket, also after the linger: others always see one of the two', { timeout: 60000 }, async () => {
-  const s = await backInQueue({ HEAVY_RUN_LINGER_MS: '1' }, ['moved queue'])
-  await until(() => existsSync(join(dirname(s.lock), 'still-0')), 'S at the end of the look that moved it')
+  // It stands still while it moves: both tickets are there, however slow the PC is, and the linger (1 ms) runs out meanwhile. At the
+  // look's end, where it stood still before, the linger could be over already, and its room ticket gone (B1668's go-live, 2026-12-01).
+  const s = await backInQueue({ HEAVY_RUN_LINGER_MS: '1' }, ['moving queue'])
+  await until(() => existsSync(join(dirname(s.lock), 'still-0')), 'S in its move to the queue')
   assert.equal(s.both(), '1,1')
   // Its queue ticket is gone, and a folder under its name keeps every new one out.
   const name = s.mine(`${s.lock}.queue`)[0]
@@ -562,7 +564,8 @@ test('a run whose queue ticket cannot be put back keeps its room ticket, also af
   mkdirSync(inQueue)
   flag(dirname(s.lock), 'go-0')
   await staysWaiting(s.run, 'the slot is held', 1)
-  assert.equal(JSON.parse(readFileSync(inRoom, 'utf8')).label, 'yield:s', 'its room ticket is still there')
+  assert.ok(existsSync(inRoom), 'its room ticket is still there')
+  assert.equal(JSON.parse(readFileSync(inRoom, 'utf8')).label, 'yield:s')
   rmdirSync(inQueue)
   await until(() => s.both() === '1,0', 'its queue ticket back, and then the room ticket gone')
   rmSync(s.lock)
