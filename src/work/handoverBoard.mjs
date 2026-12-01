@@ -297,7 +297,8 @@ export async function handOver({ lane, state, dir, outbox, apply, config, instal
   const main = state.restart?.main ?? null
   if (message.set !== null && main === null) {
     // No chat whose hands could set it: the set failed at once (the task back, held, and no step of that model for it until a later envelope is delivered or BAN_MS passes).
-    await outbox.say({ ...message, state: 'failed', failedAt: now, settledAt: now, outcome: { cleared: null, set: false, typed: false, restarted: null, background: false, why: 'no main chat whose hands could set it' } })
+    // B1668: kept, as the envelope below: without it, nothing takes the given task back.
+    await outbox.sayKept([{ ...message, state: 'failed', failedAt: now, settledAt: now, outcome: { cleared: null, set: false, typed: false, restarted: null, background: false, why: 'no main chat whose hands could set it' } }])
     return { decision, envelope: null }
   }
   // B1160 part 2 (chat 1's decision 4): while the app refuses the board's set calls, the owed set goes to a model turn of Main: one word
@@ -319,7 +320,8 @@ export async function handOver({ lane, state, dir, outbox, apply, config, instal
     words.push(word)
     message.waitsFor = word.id
   }
-  await outbox.sayAll([...words, message])
+  // B1668: kept when they can't be written: the task is given by then, and a given task without its envelope stays queued for good.
+  await outbox.sayKept([...words, message])
   // Signals change 3: the "go on" line stands in the step's History too ("the board asked Worker N to go on (stopped since HH:MM)").
   if (decision.goOn !== null) await apply({ action: 'advance', id: decision.goOn.step, goOn: { chat: decision.goOn.chat, since: decision.goOn.since } }).catch(() => null)
   return { decision, envelope: message }
