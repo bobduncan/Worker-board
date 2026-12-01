@@ -109,6 +109,16 @@ test('the daily run by itself: green; red with its failed cases, also when they 
     assert.deepEqual([found.result, found.cases, found.open, found.why.includes(stopped)], ['none', [], [LAND_TEST], true])
   }
   assert.equal(run('').result, 'none', 'it counted nothing')
+  // F117, the core review: a file that failed as a whole is red the first time, also when no test failed, with why. Never in a run that was stopped or
+  // that the PC failed. Mutants: no verdict as before, red without why, why in words that nobody reads, red for a PC's failure too.
+  const whole = `${summary(0)}\ntest files that failed as a whole: 1\ntest at test\\landScriptFull.test.mjs:1:1\n✖ test\\landScriptFull.test.mjs\n  why\n`
+  const early = `${JSON.stringify({ at: 'fail', file: 'C:\\gate\\test\\landScriptFull.test.mjs', case: null, why: 'early' })}\n{"at":"summary","tests":9}\n`
+  const EARLY = 'its process ended before its tests did (it sent no summary of its own)'
+  assert.deepEqual(run(whole, { events: early, open: [LAND_TEST] }), { ...base, result: 'red', why: '1 test file(s) failed as a whole', whole: [EARLY] })
+  assert.deepEqual([run(`${whole}\nstalled: no test output for 15 minutes; files still open: none named\n`, { events: early })].map(one => [one.result, one.whole]), [['none', undefined]])
+  assert.deepEqual([run(summary(0), { exit: 5, events: early })].map(one => [one.result, one.whole]), [['none', undefined]])
+  // F117: a run of 0 tests is no verdict, so it is tried again: never green, and never red.
+  assert.deepEqual([run(summary(0).replace('tests 9', 'tests 0'), { exit: 0 })].map(one => [one.result, one.why]), [['none', 'the summary says tests 0']])
   assert.equal(run(summary(0), { exit: 5 }).result, 'none', 'it counted no failed test, but its command failed')
 })
 
@@ -143,6 +153,13 @@ test('what is owed a step: a red the change is not to blame for, with its cases,
   assert.match(step.text[0], /^Description: test\/landScriptFull\.test\.mjs failed in its daily run of 2026-12-01, in the go-live of b1-x \(abcdef01\) at /)
   assert.deepEqual(step.text.slice(1), ['Failed cases:', "- 'group > a case'", "- 'two lines'", `- '${'x'.repeat(1000)}'`, 'Log: C:\\logs\\x.log.daily.'])
   assert.deepEqual(dailyOwed(text(line(DAY, 'red')), local(1))[0].step().text.slice(1), ['Failed cases: none named.', 'Log: C:\\logs\\x.log.'])
+  // F117, the core review: why the file failed as a whole is in the step's words, and only an open step with those words says this red.
+  const EARLY = 'its process ended before its tests did (it sent no summary of its own)'
+  const [whole] = dailyOwed(text(line(DAY, 'red', { whole: [EARLY] })), local(1))
+  assert.deepEqual(whole.step().text.slice(1), ['Failed cases: none named.', `The file failed as a whole: ${EARLY}.`, 'Log: C:\\logs\\x.log.'])
+  assert.deepEqual([whole.key, whole.covers.names], [`red ${DAY}`, [EARLY]])
+  assert.deepEqual(dailyOwed(text(line(DAY, 'red', { cases: [['a case']], whole: [EARLY] })), local(1))[0].covers.names, ["'a case'", EARLY])
+  for (const wrong of ['early', null, [7, null]]) assert.deepEqual(dailyOwed(text(line(DAY, 'red', { whole: wrong })), local(1))[0].covers.names, [], JSON.stringify(wrong))
   const tries = dailyOwed(text(none, none, line(DAY, 'none')), local(1))[0].step()
   assert.equal(tries.title, `Daily check: ${LAND_TEST} gave no verdict`)
   assert.match(tries.text[0], /gave no verdict on 2026-12-01, in 3 tries: /)
