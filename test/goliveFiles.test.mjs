@@ -1,6 +1,8 @@
 // One check of all tests for every go-live (2026-11-30, the person's yes): tools/test.mjs --gate runs every test file. Only
 // landScriptFull.test.mjs, which tests the go-live code, is left out when that code did not change, but for its daily run
 // (src/goliveFiles.mjs).
+import './noGitEnv.mjs'
+
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -102,7 +104,7 @@ test('real git: a name with another letter comes as it is, and a name git still 
 test('the real case: node tools/test.mjs --gate in a branch runs every file but landScriptFull, and that one too for a change of the go-live code; an old probation file changes nothing', { timeout: 120_000 }, () => {
   const root = mkdtempSync(join(os.tmpdir(), 'golive-real-'))
   try {
-    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/pcSpeed.mjs']) {
+    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/pcSpeed.mjs', 'src/gitEnv.mjs']) {
       mkdirSync(join(root, dirname(file)), { recursive: true })
       copyFileSync(join(ROOT, file), join(root, file))
     }

@@ -10790,3 +10790,29 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
 
 Tests: test/away.test.mjs, test/awayKeepers.test.mjs, test/awayLimiter.test.mjs, test/awayRound2.test.mjs, test/awayReview.test.mjs (the core
 review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (with the number of test runs). No test starts a keeper.
+
+## F125: a test never reaches a real git repository (2026-12-01)
+
+A git that finds GIT_DIR (or GIT_INDEX_FILE and the like) in its environment works on that repository, whatever folder it was started
+for, also with `-C`. On 2026-12-01 a measurement gave its tests the GIT_DIR of a task folder of this board's own repository, so that
+one test could read its history. The other board tests it ran make repositories of their own. Their settings, commits and
+branches went into the real one: `core.bare = true` in the shared config (git failed in the live checkout), a test's author name (two real
+commits have it), made-up commits on one branch, and seven branches. Nothing was lost, and main and GitHub's main were not touched.
+
+- **The list** is src/gitEnv.mjs: all that `git rev-parse --local-env-vars` names, GIT_NAMESPACE, and the settings that GIT_CONFIG_COUNT
+  counts. GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM stay: tests use them to keep away from the person's own settings.
+  tools/one-at-a-time.mjs has its own copy, because it is also copied into the game; a test compares the two.
+- **The tests:** test/noGitEnv.mjs takes these variables out of the test process, and so out of all it starts (a test board too). It is
+  the first import of every file of test/ that starts git. test/gitEnvGuard.test.mjs, one of the guards, fails a file that starts git without
+  it. It looks for a start, not for the word. It does not see git behind another program (PowerShell, a board).
+- **The run tools:** tools/test.mjs takes them out of its own environment before it starts anything, and one-at-a-time.mjs gives its command none of them.
+- **Left:** a test file that starts no git itself, run directly (`node --test`) with such a variable, can still reach git through the
+  board's own code or a board it starts. So can a program a queued command starts after it set one itself.
+- **Proof** (test/gitEnv.test.mjs): a made-up second repository that the environment names stays byte for byte the same (settings, branches, index, logs, objects),
+  for a test file, for both run tools and for five ways to name it. Each way also has a control without the helper, which must change it.
+  A board a test starts gets none of the variables. No test names a real repository.
+
+**The rule for scripts, review briefs and scratch work:** never set GIT_DIR or another GIT_* variable that names a repository; give
+each git command its folder with `git -C <folder>` or `--git-dir`. Never run `git config` in a task folder of a real repository: its
+worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.
+On 2026-11-21 a review helper set `user.name p` and `user.email p@x` in such a folder. The board's commits most likely carry that name since then.

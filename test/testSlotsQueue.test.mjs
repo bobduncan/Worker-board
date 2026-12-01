@@ -1,6 +1,8 @@
 // Test-slots (2026-11-30): as many heavy runs go at once as the board's mode file says, but a gate and a measurement are alone (chat 1),
 // and Low, or no good mode file, is always one. Every test uses a lock (and so a mode file) of its own in a temporary folder. The
 // count for unread tickets is in aheadOfMixes.test.mjs, the setting in testSlots.test.mjs.
+import './noGitEnv.mjs'
+
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'

@@ -1,3 +1,5 @@
+import '../noGitEnv.mjs'
+
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtemp,writeFile,rm} from 'node:fs/promises'

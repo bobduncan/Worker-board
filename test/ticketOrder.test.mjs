@@ -2,6 +2,8 @@
 // and the settle room by making the new one first, it appears whole, and one that cannot be read keeps its place. Chat 1's review:
 // nothing Windows refuses ends a run or leaves it without a ticket. Every test uses a lock of its own in a temporary folder, and
 // holds each state with files it controls, never with a length of time.
+import './noGitEnv.mjs'
+
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'

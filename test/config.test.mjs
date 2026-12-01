@@ -1,3 +1,5 @@
+import './noGitEnv.mjs'
+
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'

@@ -2,6 +2,8 @@
 // final checks are warnings), the held words folded by id, the board steps, the secrets by value, the times, the record's place
 // and the blob id (the same sha1 git gives). Nothing here runs git or touches a board.
 
+import './noGitEnv.mjs'
+
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFileSync } from 'node:child_process'

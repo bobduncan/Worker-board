@@ -3,6 +3,8 @@
 // clipboard for the person to paste. This guard keeps it gone: no word is written as 'copied', no paste text is made, and the page
 // has no paste bar. Old outbox lines in the 'copied' state are still read as history (the readers stay); none is made any more.
 
+import './noGitEnv.mjs'
+
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'

@@ -38,6 +38,7 @@ import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
+import { clearGitPlace } from '../src/gitEnv.mjs'
 import { quietTime } from '../src/runStop.mjs'
 import { endings } from '../src/testEvents.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
@@ -384,6 +385,8 @@ export function runTests({
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  // F125: nor does any git here, or any test, work on a repository that the environment names.
+  clearGitPlace()
   const { priority, gate, guards, stopped, files } = cliOf(process.argv.slice(2))
   // One check: where land.ps1 wants the reporter's lines of this run. Out of the environment: a test that starts a run has its own.
   const eventsFile = process.env.GOLIVE_EVENTS || null

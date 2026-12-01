@@ -2,6 +2,8 @@
 // data/stop.json into its gap line and the state, and the board's own exits (a restart for a new version, the keeper's
 // disconnect) write the stop record. A copy of the board on a made-up project in a temporary folder only.
 
+import './noGitEnv.mjs'
+
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'

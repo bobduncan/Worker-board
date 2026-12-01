@@ -3,6 +3,8 @@
 // parked branch not merged, one lay in a chat's own folder named for a finished step, and one stray folder had files
 // and no git. Real, temporary git repositories; links are made and never followed. Made-up names only.
 
+import '../noGitEnv.mjs'
+
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'

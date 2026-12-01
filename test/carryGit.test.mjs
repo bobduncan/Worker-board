@@ -3,6 +3,8 @@
 // 32 KB, so a save of the live store failed at `git add` before; 5,000 literal pathspecs over stdin took git past 20 s). The one default data folder meets a final dry run, a practice save, a final save and a
 // practice save again: every switch finds or makes its branch. Git runs with a temp global config; nothing reaches a real remote.
 
+import './noGitEnv.mjs'
+
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
