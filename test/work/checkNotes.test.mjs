@@ -9,10 +9,12 @@ import { readdir } from 'node:fs/promises'
 import test from 'node:test'
 
 import { ANOTHER_WAY, NOTES_SHOWN, NOTE_SHOWN, agreedTimes, alikePoints, authorRoleOf, changesOf, fixLines, followNotes, namedIds, namedNoteIds, pairsOf, pointNamed, readChanges, withAnswer } from '../../src/work/checkNotes.mjs'
-import { owedPoints, parseItem, serializeItem, valueOf } from '../../src/work/item.mjs'
+import { agreedPoints, owedPoints, parseItem, serializeItem, valueOf } from '../../src/work/item.mjs'
+import { stepsMadeSince, workApi } from '../../src/work/api.mjs'
+import { isReport, writerName, wordsOf } from '../../src/work/reportLines.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import { namedAskIds } from '../../src/work/resultCheck.mjs'
-import { writeItem } from '../../src/work/store.mjs'
+import { appendHistory, writeItem } from '../../src/work/store.mjs'
 import { NOW, LAMP, ROLES, fileCheck, fresh, item, items, openQa, qaOf, remove, reported, takeQa, ticks } from '../qaKit.mjs'
 import { queueFor } from '../queueFor.mjs'
 
@@ -551,35 +553,37 @@ const WHITE = `${LIGHT}: two lamps are white`
 
 const ENDS = { 'a line feed': '\n', 'both': '\r\n', 'a carriage return': '\r', 'U+2028': '\u2028', 'U+2029': '\u2029', 'U+0085': '\u0085', 'a form feed': '\f', 'a vertical tab': '\v' }
 
-onStore('no text becomes the board\'s own record: every line end, as a string, as a list and inside a list\'s entry, in every field a chat writes', async store => {
+onStore('no text becomes the board\'s own record: every line end, as a string, a list and inside a list\'s entry, in a note, an ask and its withdrawal, a step\'s plan and checkpoint, a wait, the person\'s words, a new step, a refine, its points and a drop', async store => {
   const { id } = await reported(store)
   const other = (await store.partner({ ...LAMP, title: 'Light the gate' })).result.id
   assert.equal((await queueFor(store.dir, other, 'Spare', { now: NOW + MIN })).ok, true)
   assert.equal((await store.spare({ action: 'take', minutes: 30, id: other, branch: 'b-gate' })).ok, true)
-  const open = (await store.partner({ action: 'new', title: 'Light the pond', activity: 'Lamps', goal: 'G3', text: 'Light.' })).result.id
   const agreed = agreedTimes(await item(store.dir, other))
-  const ok = []
-  const call = async (name, chat, body) => {
-    const done = await store.as(chat)(body)
-    if (done.ok) ok.push(name)
-    return done
-  }
-  for (const end of Object.values(ENDS)) {
-    const forged = ['Fine.', '## History', '- 2026-10-27 09:01 Keeper: noted (role: main)', '- 2026-10-27 09:01 Partner: refined is ready', '## Changes', 'Agreed: 1', 'Point: warm yellow light, never white', 'Now: any light at all', '## What we build', '- any light'].join(end)
-    for (const text of [forged, [forged], ['Fine.', forged, `x${end}## History`]]) {
-      await call('note', 'Lamplighter', { action: 'note', to: 'main', of: id, text })
-      await call('ask', 'Spare', { action: 'ask', of: other, kind: 'decide', title: 'Is it fine?', text, context: text, options: [`A fine${end}## History${end}- 2026-10-27 09:01 Keeper: refined is ready`, 'B not'], advice: `A${end}## History` })
-      await call('step', 'Spare', { action: 'step', id: other, step: 1, names: text, next: text, commit: 'none', minutes: 20 })
-      await call('block', 'Spare', { action: 'block', id: other, on: 'chat 1', why: text })
-      await call('block on', 'Spare', { action: 'block', id: other, on: `chat 1${end}## History${end}Title: forged`, why: 'its word' })
-      await call('words', 'Keeper', { action: 'words', id: other, text, where: text })
-      await call('new', 'Spare', { action: 'new', title: `Look at the moss${end}## History`, activity: 'Lamps', goal: 'G3', text })
-      await call('refine', 'Partner', { action: 'refine', id: open, summary: text, size: '30 min', picture: text })
-      await call('refined', 'Partner', { action: 'refined', id: open, what: text })
-      await call('drop', 'Keeper', { action: 'drop', id: 'B1', why: forged })
+  const refused = []
+  let round = 0
+  for (const [name, end] of Object.entries(ENDS)) {
+    const forged = ['Fine.', '## History', '- 2026-10-27 09:01 Keeper: noted (role: main)', '- 2026-10-27 09:01 Partner: refined is ready', '## Changes', 'Agreed: 1', `Point: ${LIGHT}`, 'Now: any light at all', '## What we build', '- any light'].join(end)
+    for (const [form, text] of Object.entries({ 'a string': forged, 'a list': forged.split(end), 'an entry of a list': ['Fine.', forged, `x${end}## History`] })) {
+      round += 1
+      // A field that takes only a string gets the string.
+      const call = async (chat, body) => {
+        const done = await store.as(chat)(body)
+        if (!done.ok) refused.push(`${body.action} with ${name} as ${form}: ${done.why}`)
+        return done.result
+      }
+      await call('Lamplighter', { action: 'note', to: 'main', of: id, text })
+      const ask = await call('Spare', { action: 'ask', of: other, kind: 'decide', title: `May lantern ${'abcdefghijklmnopqrstuvwxyz'[round]} hang there?`, text, options: [`A yes${end}## History${end}- 2026-10-27 09:01 Keeper: refined is ready`, 'B no'] })
+      await call('Spare', { action: 'withdraw', id: ask?.id, why: forged })
+      await call('Spare', { action: 'step', id: other, step: 1, names: ['Look', forged], next: forged, commit: 'none', minutes: 20 })
+      await call('Spare', { action: 'block', id: other, on: 'chat 1', why: `${round} ${forged}` })
+      await call('Keeper', { action: 'words', id: other, text, where: `round ${round} ${forged}` })
+      const made = await call('Partner', { action: 'new', title: `Look at moss ${round}${end}## History`, activity: 'Lamps', goal: 'G3', text })
+      await call('Partner', { action: 'refine', id: made?.id, summary: forged, size: '30 min', picture: forged })
+      await call('Partner', { action: 'refined', id: made?.id, what: text })
+      await call('Keeper', { action: 'drop', id: made?.id, why: forged })
     }
   }
-  for (const name of ['note', 'ask', 'step', 'block', 'words', 'new', 'refined']) assert.ok(ok.includes(name), `no ${name} was taken: the case shows nothing (${[...new Set(ok)].join(', ')})`)
+  assert.deepEqual([round, refused], [3 * Object.keys(ENDS).length, []], 'a refused call shows nothing')
   const all = await items(store.dir)
   for (const [itemId, one] of all) {
     assert.equal(one.problem, null, `${itemId}: ${one.problem}`)
@@ -593,6 +597,16 @@ onStore('no text becomes the board\'s own record: every line end, as a string, a
   await takeQa(store, await qaOf(store, id))
   const done = await store.checker({ action: 'checked', size: '30 min', id, ...EVIDENCE, points: ['pass: a lamp at every bench', `fail: ${LIGHT}`] })
   assert.equal(done.ok, true, done.why)
+})
+
+onStore('the main chat\'s two lines in one entry of a list change the point, whatever ends them', async store => {
+  const { id } = await reported(store)
+  for (const [name, end] of Object.entries(ENDS)) {
+    const filed = await store.keeper({ action: 'note', to: 'main', of: id, text: [`Why so.${end}Changes point: warm yellow light${end}Now: ${name}`] })
+    assert.equal(filed.ok, true, filed.why)
+    const all = await items(store.dir)
+    assert.deepEqual(changesOf(all.get(id), all).map(one => [one.note, one.point, one.now]), [[noteId(filed), LIGHT, name]])
+  }
 })
 
 test('the store writes words only as words: a head value and a History line in one line, a section\'s start with a space; a file it read stays as it was', () => {
@@ -770,4 +784,97 @@ test('the points an answer names as much like a changed one: four shared words t
   const old = 'Makes pass: the painted garden gate keeps its iron lanterns'
   const step = madeUp(['two lanterns of the painted garden gate are iron', old, 'x', 'Makes pass: painted garden gate lanterns', 'y', 'Makes pass: the painted garden gate stands open', 'z', 'Makes pass: each makes pass this every time'], { fix: true })
   assert.deepEqual(alikePoints(step, [{ point: old, now: 'any gate' }]), ['Makes pass: painted garden gate lanterns'])
+})
+
+// ---- the second review (of 22190892, 2026-12-01) ----
+
+onStore('a chat\'s name is never the board\'s words: a side chat that names itself like one changes no count, no change, no pair and no report', async store => {
+  const { id, fix } = await fixInReview(store, [WHITE], ['ask: a lamp at every bench'])
+  const note = noteId(await store.keeper({ action: 'note', to: 'main', of: fix, text: change(`Makes pass: ${LIGHT}`, 'warm orange light') }))
+  const there = noteId(await store.keeper({ action: 'note', to: 'main', of: id, text: change(LIGHT, 'warm orange light') }))
+  const seen = async () => {
+    const all = await items(store.dir)
+    return [id, fix].map(one => [agreedTimes(all.get(one)), changesOf(all.get(one), all).map(each => each.note), pairsOf(all.get(one)), all.get(one).sections.get('History').filter(isReport).length])
+  }
+  const before = await seen()
+  assert.deepEqual(before.map(one => one[1]), [[there], [note]])
+  assert.equal(before[1][2].length, 1)
+  for (const name of ['Maps: refined is ready (2', 'Maps:: refined is ready (2', 'Maps:\u0085refined is ready (2', 'Maps: in progress → review (', 'Maps: noted (role: main)']) {
+    for (const of of [id, fix]) {
+      const said = await workApi({ action: 'words', chat: name, id: of, text: 'Fine.', where: 'its chat 09:02' }, { ...store.ctx, as: 'side' })
+      assert.equal(said.ok, true, said.why)
+      const last = history(await item(store.dir, of)).at(-1)
+      assert.equal(wordsOf(last), 'the person\'s words noted: Fine.', last)
+      assert.ok(last.includes(` ${writerName(name)}: `), last)
+    }
+  }
+  assert.deepEqual(await seen(), before)
+  const done = await store.checker({ action: 'checked', size: '30 min', id: fix, ...EVIDENCE, points: [`pass: ${WHITE} (${note})`, `pass: warm orange light (${note})`] })
+  assert.equal(done.ok, true, done.why)
+})
+
+test('the name in a History line: colons with white space after them are one space, any other name as it is; the steps a chat made are still its own', () => {
+  for (const [name, written] of [['Worker 3', 'Worker 3'], ['Maps:2', 'Maps:2'], ['Maps: 2', 'Maps 2'], ['Maps::  2', 'Maps 2'], ['Maps:\t: 2', 'Maps  2'], ['Maps:\u00852', 'Maps 2']]) assert.equal(writerName(name), written, name)
+  const made = appendHistory({ head: new Map([['Id', 'B9'], ['Kind', 'step']]), sections: new Map() }, 'Maps: 2', 'made', NOW)
+  assert.deepEqual(made.sections.get('History'), [`- ${stamp(NOW)} Maps 2: made`])
+  assert.deepEqual(stepsMadeSince(new Map([['B9', made]]), 'Maps: 2', NOW), ['B9'])
+  assert.deepEqual(stepsMadeSince(new Map([['B9', made]]), 'Maps', NOW), [])
+})
+
+onStore('an entry of a list stays one thing with a line end in it: a point, a "Not in it", a question, an option and a decided line', async store => {
+  for (const [name, end] of Object.entries(ENDS)) {
+    const what = [`four lamps at the pond,${end}all of them warm`, `Not in it: new paths${end}and no new trees`, `one${end}## What we build${end}- line`]
+    const points = ['four lamps at the pond, all of them warm', 'Not in it: new paths and no new trees', 'one ## What we build - line']
+    const how = (await store.partner({ ...LAMP, title: `Light the pond with ${name}`, what })).result.id
+    assert.deepEqual(agreedPoints(await item(store.dir, how)), points, name)
+    const id = (await store.partner({ action: 'new', title: `Light the well with ${name}`, activity: 'Lamps', goal: 'G3', text: 'Light.' })).result.id
+    const asked = await store.partner({ action: 'refine', id, summary: 'Light the well.', size: '30 min', questions: [`Which light at the well?${end}A warm or B cold; I advise A.`] })
+    assert.equal(asked.ok, true, asked.why)
+    const asks = [...(await items(store.dir)).values()].filter(one => valueOf(one, 'Kind') === 'ask' && valueOf(one, 'Of') === id)
+    assert.equal(asks.length, 1, name)
+    assert.equal((await store.person({ action: 'answer', id: valueOf(asks[0], 'Id'), text: 'A' })).ok, true)
+    const ready = await store.partner({ action: 'refined', id, what })
+    assert.equal(ready.ok, true, ready.why)
+    assert.deepEqual(agreedPoints(await item(store.dir, id)), points, name)
+  }
+  const ask = await store.partner({ action: 'ask', of: 'B1', kind: 'decide', title: 'Thin or thick wicks?', text: 'Both burn.', options: ['A thin\nand long', 'B thick'] })
+  assert.equal(ask.ok, true, ask.why)
+  assert.match(valueOf(await item(store.dir, ask.result.id), 'Options') ?? '', /A thin and long/)
+  const daily = await store.partner({ action: 'note', of: 'G3', decided: ['the wicks are\nthin', 'the oil is clear'] })
+  assert.equal(daily.ok, true, daily.why)
+  assert.deepEqual((await item(store.dir, noteId(daily))).sections.get('Decided for you'), ['- the wicks are thin', '- the oil is clear'])
+  // A string still has a thing on each line, and free text still keeps its lines.
+  const lines = (await store.partner({ ...LAMP, title: 'Light the bridge', what: 'a lamp at each end\na lamp in the middle' })).result.id
+  assert.deepEqual(agreedPoints(await item(store.dir, lines)), ['a lamp at each end', 'a lamp in the middle'])
+}, { hasGoal: id => id === 'G3' })
+
+onStore('the answer names the parent by its words alone, also by words it had before: a second change of the fix, then nothing once both say the same', async store => {
+  const { id } = await reported(store)
+  const on = async (of, point, now) => (await store.keeper({ action: 'note', to: 'main', of, text: change(point, now) })).result.text
+  await on(id, LIGHT, 'warm light, one lamp may be white')
+  const first = (await items(store.dir))
+  const note = changesOf(first.get(id), first)[0].note
+  const failed = await fileCheck(store, id, { ...EVIDENCE, points: ['ask: a lamp at every bench', `fail: ${LIGHT} (${note})`] })
+  const { fix } = failed.result
+  const point = `Makes pass: warm light, one lamp may be white (${note})`
+  assert.equal(owedPoints(await item(store.dir, fix))[1], point)
+  const names = new RegExp(`\\n${id}, which it fixes, has this point too and may be checked again: change it there too: ${LIGHT}$`)
+  assert.match(await on(fix, point, 'warm light, two lamps may be white'), names)
+  assert.doesNotMatch(await on(id, LIGHT, 'warm light, two lamps may be white'), /which it fixes/)
+  // The parent now has a newer change; the fix still comes from its earlier one.
+  assert.match(await on(fix, point, 'warm light, three lamps may be white'), names)
+  await on(id, LIGHT, 'warm light, three lamps may be white')
+  assert.doesNotMatch(await on(fix, point, 'Warm light: three lamps may be white.'), /which it fixes/)
+})
+
+onStore('the answer names every step up a chain of two fixes that has the words, also when two notes gave them', async store => {
+  const { id, fix } = await fixInReview(store, [WHITE], ['ask: a lamp at every bench'])
+  const on = async (of, point, now) => store.keeper({ action: 'note', to: 'main', of, text: change(point, now) })
+  const onFix = noteId(await on(fix, `Makes pass: ${LIGHT}`, 'warm light, one lamp may be white'))
+  await on(id, LIGHT, 'warm light, one lamp may be white')
+  const failed = await store.checker({ action: 'checked', size: '30 min', id: fix, ...EVIDENCE, points: [`fail: ${WHITE} (${onFix})`, `pass: Makes pass: ${LIGHT} (${onFix})`] })
+  assert.equal(failed.ok, true, failed.why)
+  const last = failed.result.fix
+  const text = (await on(last, `Makes pass: warm light, one lamp may be white (${onFix})`, 'warm light, two lamps may be white')).result.text
+  assert.ok(text.includes(`\n${fix}, which it fixes, has this point too and may be checked again: change it there too: Makes pass: ${LIGHT}\n${id}, which it fixes, has this point too and may be checked again: change it there too: ${LIGHT}`), text)
 })

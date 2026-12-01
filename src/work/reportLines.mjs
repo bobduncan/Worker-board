@@ -26,6 +26,14 @@ const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
 export const wordsOf = line => String(line).replace(HISTORY_TIME, '').match(/^.*?:\s(.*)$/)?.[1] ?? ''
 
 /**
+ * B1682 (a side chat titled "Maps: refined is ready (2" ended a change of the main chat's: what `wordsOf` reads began inside its name):
+ * a chat's name as a History line has it (store.mjs `appendHistory`): its colons with white space after them as one space, so
+ * `wordsOf` and every other reader find the words only after the name. U+0085 too, which the store writes as a space. A reader that
+ * compares a line's writer with a chat's name compares it with this.
+ */
+export const writerName = name => String(name).replace(/:+[\s\u0085]+/g, ' ')
+
+/**
  * B1629 (chat 1's review): the words of a move as api.mjs `move` writes them, to one of `states`, or one of the board's own words
  * `also` (a report again by default): a state's name (letters, up to four words) at the start, the arrow, the new state, then the end
  * or " (" (its why; what the why says never counts). `notFrom`: never a move from that state. A chat's own words never count: a

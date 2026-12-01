@@ -319,18 +319,20 @@ export const changeLines = (change, step) => [`${change.note} (${change.who}) ch
 /** An agreed point by its new words, with the note that gave them: what a fix makes pass. */
 export const newPoint = change => `${change.now} (${change.note})`
 
-const plain = text => tokensOf(String(text).replace(MAKES_PASS, '')).join(' ')
+/** A point's words alone, without "Makes pass:" and the ids that end it: the same words from two notes are the same. */
+const plain = text => bare(withoutIds(text)).join(' ')
 
 /**
- * The point of `step` (a fix's parent) that says what the changed point of the fix said, by its own words or by newer ones that count:
- * what must be changed there too. Null for none, and when it already goes by the same new words. `changed`: `{ point, now }`.
+ * The point of `step` (a step up the chain of a fix) that says what the changed point of the fix said: by its own words, or by those
+ * any change gave it since the points were agreed (the fix may come from an earlier one). It must be changed there too. Null for none,
+ * and when its newest change already has the same new words. `changed`: `{ point, now }`.
  */
 export function samePoint(step, items, { point, now }) {
-  const changes = changesOf(step, items)
+  const all = allChanges(step, items).filter(one => one.ended !== 'points')
   for (const one of owedPoints(step)) {
-    const its = changes.find(change => change.point === one)
-    if (its !== undefined && plain(its.now) === plain(now)) continue
-    if (plain(one) === plain(point) || (its !== undefined && plain(newPoint(its)) === plain(point))) return one
+    const its = all.filter(change => change.point === one)
+    if (its.length > 0 && plain(its.at(-1).now) === plain(now)) continue
+    if ([one, ...its.map(change => change.now)].some(words => plain(words) === plain(point))) return one
   }
   return null
 }
@@ -437,7 +439,7 @@ function cameFrom(step, items) {
   return [...new Set(owedPoints(step))].flatMap(point => namedNoteIds(point).flatMap(noteId => {
     const note = items?.get(noteId)
     const from = note === undefined ? null : stepIdOf(note, items)
-    const change = from === idOf(step) ? undefined : keptChanges(note)?.changes.find(one => plain(one.now) === plain(withoutIds(point)))
+    const change = from === idOf(step) ? undefined : keptChanges(note)?.changes.find(one => plain(one.now) === plain(point))
     return change === undefined ? [] : [{ noteId, line: `${noteId} (${valueOf(note, 'From') ?? ''}) gave this point its words, for ${from}: ${point}. Before: ${change.point}` }]
   }))
 }

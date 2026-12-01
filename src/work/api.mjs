@@ -39,7 +39,7 @@ import { NOTE_CHANGES, alikePoints, changesOf, changesSection, fixLines, followN
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
-import { isReport, isReportOrAsked } from './reportLines.mjs'
+import { isReport, isReportOrAsked, writerName } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
 import { kindsNamed, noneForLook, parseStandard, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
@@ -123,9 +123,14 @@ const refuse = (status, why) => ({ ok: false, status, why })
 
 /** One line of words: no line ends, at most `max` characters; '' for none. */
 const line = (value, max = LINE_CHARS) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '')
-/** Lines of words, blank ones left out, each at most `max` characters. B1682: a list's entries end at their line ends too, as a string does. */
-const lines = (value, max = TEXT_CHARS) => {
-  const all = (Array.isArray(value) ? value : [value]).flatMap(one => (typeof one === 'string' ? one.split(LINE_ENDS) : []))
+/**
+ * Lines of words, blank ones left out, each at most `max` characters. B1682: a list's entries end at their line ends too, as a string
+ * does. `perEntry`: each entry of a list is one thing (a point, a question, an option), so its line ends are spaces in it.
+ */
+const lines = (value, max = TEXT_CHARS, { perEntry = false } = {}) => {
+  const isWhole = perEntry && Array.isArray(value)
+  const all = (Array.isArray(value) ? value : [value]).filter(one => typeof one === 'string')
+    .flatMap(one => (isWhole ? one.split(LINE_ENDS).map(part => part.trim()).filter(Boolean).join(' ') : one.split(LINE_ENDS)))
   return all.map(one => one.replace(/\s+$/, '').slice(0, max)).filter(one => one.trim() !== '')
 }
 /**
@@ -243,7 +248,8 @@ async function act(body, ctx) {
     // Rule 15: a side chat of the app (the bridge decided it is none of the board's chats: its session is unknown and its name matches no
     // shown chat, bridge.mjs `sideWordsOf`) may only say the person's words. It never gets a list role, whatever its name: a duplicate
     // a second chat titled like the main chat, from another session, must not move Main's lane or the main chat's work.
-    who = line(body.chat, 80)
+    // B1682: by the name its History lines have, so its other words name it the same way.
+    who = line(writerName(body.chat ?? ''), 80)
     if (who === '') return refuse(400, 'Name the chat.')
     role = 'side'
     if (action !== 'words') return refuse(403, `${who} is no chat of the list.`)
@@ -1013,7 +1019,7 @@ async function ask(body, w, { alone = false } = {}) {
   // live; it tells chat 1 (src/work/landingAsk.mjs; Autopilot routes one filed anyway to the person). Before the title's shape: a
   // shorter title would only meet this refusal next.
   if (!['person', 'server'].includes(w.role)) {
-    const lands = landingAskOf([...text, ...lines(body.options, LINE_CHARS)].join(' '))
+    const lands = landingAskOf([...text, ...lines(body.options, LINE_CHARS, { perEntry: true })].join(' '))
     if (lands !== null) return refuse(409, `${LANDING_ASK_WHY} (refused: "${line(lands, 160)}")`)
   }
   const problem = via === null && w.role !== 'person' ? titleProblem(line(text[0], TEXT_CHARS)) : null
@@ -1048,7 +1054,7 @@ async function ask(body, w, { alone = false } = {}) {
   if (qaHeld !== null && !(await joinOpenAskOf(w, of.item, kind, text, { anyKind: true })).found) {
     return keepAsAskPoint(qaHeld, of.item, text, w)
   }
-  const options = lines(body.options, LINE_CHARS).slice(0, 8)
+  const options = lines(body.options, LINE_CHARS, { perEntry: true }).slice(0, 8)
   // T20.1 (the person's "Yes, fold them", 2026-11-04), while Autopilot is on: the app's form is not filed again while the chat's own ask
   // with the same words stands open (the live Q629 and Q632: the mod filed the same popup twice, 46 minutes apart): the first is kept.
   const isChatAsk = w.autopilot === true && !['person', 'server'].includes(w.role)
@@ -1889,7 +1895,7 @@ async function dailyNoteMade(body, w) {
   if (w.role !== 'advisor') return refuse(403, 'Only the partner writes the note of a goal (its daily note).')
   if ((body.to ?? 'you') !== 'you') return refuse(400, 'The note of a goal is to you, the person.')
   if (w.hasGoal?.(body.of) !== true) return refuse(409, `${body.of} is not in the goal map.`)
-  const decided = lines(body.decided, LINE_CHARS).map(one => line(one)).filter(Boolean).slice(0, 12)
+  const decided = lines(body.decided, LINE_CHARS, { perEntry: true }).map(one => line(one)).filter(Boolean).slice(0, 12)
   const needs = [...new Set((Array.isArray(body.needs) ? body.needs : typeof body.needs === 'string' ? body.needs.split(',') : []).map(one => line(String(one), 20)).filter(Boolean))]
   const text = lines(body.text)
   if (decided.length === 0 && needs.length === 0 && text.length === 0) return refuse(400, 'Say what you decided for the person in "decided", or which asks need them in "needs".')
@@ -4302,7 +4308,7 @@ async function make(call, w) {
  */
 function withStandard(body) {
   if (body.standard !== undefined || body.what === undefined) return body
-  const all = lines(body.what, 300)
+  const all = lines(body.what, 300, { perEntry: true })
   const at = all.findIndex(one => /^(?:[-*]\s+)?Standard:\s*\S/i.test(one.trim()))
   if (at < 0) return body
   return { ...body, standard: all[at].trim().replace(/^(?:[-*]\s+)?Standard:\s*/i, ''), what: all.filter((one, index) => index !== at) }
@@ -4470,7 +4476,8 @@ export function stepsMadeSince(items, chat, since, prefix = '') {
   const minute = since - (since % 60_000)
   return [...items.values()].filter(one => kindOf(one) === 'step').filter(one => {
     const made = MADE.exec((one.sections.get('History') ?? [])[0] ?? '')
-    return made !== null && plain(made[2], prefix) === plain(chat, prefix) && sinceMs(made[1]) >= minute
+    // B1682: the line has the chat's name as `writerName` writes it.
+    return made !== null && [plain(chat, prefix), plain(writerName(bare(chat, prefix)))].includes(plain(made[2], prefix)) && sinceMs(made[1]) >= minute
   }).map(one => valueOf(one, 'Id')).sort(byId)
 }
 
@@ -4915,7 +4922,7 @@ function howBlock(body, goal, w, standard = null, effort = null, model = null) {
   if (goal === '') return refuse(400, 'A step from the agreed how names its goal in "goal" (G17).')
   const summary = line(body.summary, 600)
   if (summary === '') return refuse(400, 'Give the summary in "summary".')
-  const what = lines(body.what, 300).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
+  const what = lines(body.what, 300, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
   if (what.length === 0) return refuse(400, 'Say what we build in "what", one line per part.')
   const picture = line(body.picture, 200)
   const size = line(body.size, 40).replace(/^about\s+/i, '')
@@ -4984,7 +4991,7 @@ async function refine(call, w) {
   const goal = line(body.goal, 20)
   if (goal !== '' && !/^G\d+$/.test(goal)) return refuse(400, 'A goal is named by its id (G17).')
   const size = line(body.size, 40).replace(/^about\s+/i, '')
-  const questions = lines(body.questions, 600).map(one => one.replace(/^[-*]\s+/, '').trim())
+  const questions = lines(body.questions, 600, { perEntry: true }).map(one => one.replace(/^[-*]\s+/, '').trim())
   // B462: each question is an ask, so it leads with an ask's short title.
   const long = questions.findIndex(one => refineQuestionProblem(one) !== null)
   if (long >= 0) return refuse(400, `Question ${long + 1} ${refineQuestionProblem(questions[long])}`)
@@ -5118,7 +5125,7 @@ async function refined(call, w) {
   // one its worker filed.
   const waiting = openAsksUnder(w.store.items, id, found.item)
   if (waiting.length > 0) return refuse(409, `${id}: ${waiting.map(one => `${valueOf(one, 'Id')} ("${valueOf(one, 'Title')}")`).join(', ')} ${waiting.length === 1 ? 'is' : 'are'} still open: the person answers first.`)
-  const what = lines(body.what, 300).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
+  const what = lines(body.what, 300, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
   if (what.length === 0) return refuse(400, 'Say what we build in "what", one line per part.')
   // B354: a step that names a kind of work of the settings is ready only with its standard (given now, or before).
   const given = body.standard === undefined ? null : parseStandard(body.standard, w.kinds)
