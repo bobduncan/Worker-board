@@ -10353,6 +10353,9 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
     a gate that comes then waits for it, so a gate can never starve it (core review 4).
   - A caller's own mark (HEAVY_RUN_MARK) ends the helper's "runs now" and "gives way" lines, so a caller can tell them from the same
     words quoted by a failing test (core review 5; the full run that used it went on 2026-11-30).
+- **Known limit (F123, measured 2026-12-01):** a first-class run that sees a free slot but cannot start yet, because an older ticket cannot be read at
+  that look, looks again only after a whole poll (5 s). With a poll of 2 s it started 2.5 s after the slot was free (10 of 10 tries), 0.5 s without
+  such a ticket (5 of 5). Nobody has seen it in real use; it may go along with F121.
 - **P4 follow-up (B1579's rerun, 2026-11-28, chat 1).** B1579's rerun alone (first-class) came at 15:03:28Z, 30 minutes after its
   gate, and F39's 30-minute lead put five runs that came 14:04-14:26Z ahead of it; the oldest, a full run (since removed), took the slot a second
   after the gate let go and held it for its whole run while the landing held its lock. It ran pre-P4 code: its runner
@@ -10968,3 +10971,19 @@ commits have it), made-up commits on one branch, and seven branches. Nothing was
 each git command its folder with `git -C <folder>` or `--git-dir`. Never run `git config` in a task folder of a real repository: its
 worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.
 On 2026-11-21 a review helper set `user.name p` and `user.email p@x` in such a folder. The board's commits most likely carry that name since then.
+
+## F120: started through a folder link (2026-12-01)
+
+Started through a junction, tools/one-at-a-time.mjs started nothing and ended with 0, and so did tools/test.mjs: `npm test` looked green without one
+test. Both compared argv[1] as typed with their own path, in which Node has resolved every link. A go-live was not fooled: `gatePassed`
+needs the line "fail N". `tools/test.mjs --guards` through a link gave no output, and gate-check says "no summary line" for that.
+
+- **The rule** is `startedDirectly` in one-at-a-time.mjs, the same as in the game's copy: the real paths of argv[1] and of the file (in
+  lowercase on Windows) match: started. They differ, or argv[1] is not found, while `import.meta.main` is true (`--entry-url`): an error. Otherwise: an import.
+  Any other failure to read either path, or not finding the file's own: an error, with one line. No argv[1]: an import.
+- **tools/test.mjs uses that function with its own `self` and `main`.** Both belong to the file that asks. With the queue tool's, a normal
+  start would be taken for an import and end with 0.
+- **Left:** the other tools and server.mjs still have their own comparison (B1689 gives them one helper with this rule). The queue tool keeps its own,
+  because it is also copied into the game.
+
+Tests: test/startedDirectly.test.mjs, on a copy of the tools; its junction points only at that copy and is taken away first, with rmdir.
