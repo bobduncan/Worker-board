@@ -11,7 +11,7 @@ import { cp, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import test from 'node:test'
+import test, { describe } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -65,7 +65,7 @@ async function stop(child) {
   await gone
 }
 
-async function until(what, look, ms = 60_000) {
+async function until(what, look, ms = 120_000) {
   const end = Date.now() + ms
   for (;;) {
     const seen = await look()
@@ -195,6 +195,8 @@ async function garden(t, { goals, items, focus = null, settings = {} }) {
       await until('the folder gone', () => rmdir(kept).then(() => true, () => false))
       await rename(`${kept}.away`, kept).catch(absentAs(null))
     },
+    /** Until these goals, and no other, have their evaluation and their one word. */
+    evaluated: ids => until(`${ids.join(', ')} evaluated`, async () => JSON.stringify(await self.evaluations()) === JSON.stringify([ids, ids])),
     failing: async () => (await self.state()).loops.failing.map(one => one.name),
     change: async (file, from, to) => {
       const text = await readFile(file, 'utf8')
@@ -210,168 +212,179 @@ async function garden(t, { goals, items, focus = null, settings = {} }) {
 const refreshes = () => wait((2 * REFRESH_SECONDS + 3) * 1000)
 const NONE = [[], []]
 
-test('the partner\'s chat is missing while goals trip the guard: kept once each, and one evaluation and one word each once it is back', { timeout: 300_000 }, async t => {
-  const g = await garden(t, {
-    goals: [
-      goal('G1', ['B1', 'B2']), // a failed check
-      goal('G2', [], [rechecked(ago(60))]), // the person's no to a look
-      goal('G3', [], [rechecked(ago(60)), `Recheck asked: ${ago(10)}`]), // its failed re-check
-      goal('G4', ['B4', 'B5', 'B7']), // two steps fail
-      goal('G5', [], [rechecked(ago(60))]), // done by the time the chat is back
-      goal('G6', ['B10']), // its fix passed by then
-      goal('G7'), // its first failure trips nothing, its second does
-      goal('G8'), // its only failure trips nothing
-    ],
-    items: [
-      tried('B1', 'G1'), ...reviewed('B2', 'G1', 'B3'), look('Q1', 'G2'), tried('B4', 'G4'), ...reviewed('B5', 'G4', 'B6'), ...reviewed('B7', 'G4', 'B8'),
-      look('Q2', 'G5'), ...reviewed('B10', 'G6', 'B11', [`- ${ago(60)} Planter: result check failed: ${FAIL}`]), look('Q3', 'G7'), look('Q4', 'G7'), look('Q5', 'G8'),
-    ],
-  })
-  await g.seen(false)
-  // Only the partner files a goal's re-check, so it files while the board still knows its chat: the guard, which reads the app anew
-  // after the answer, finds it missing. A board that saw it missing first refuses the call: tried again.
-  await until('G3\'s failed re-check, just before the board sees the chat missing', async () => {
-    await g.archive(false)
-    await g.put(true)
-    const done = await g.chat('Advisor', { action: 'checked', id: 'G3', evidence: 'none (nothing on screen)', points: ['fail: ten visitors', 'pass: every path'] })
-    assert.ok([200, 403].includes(done.status), done.text)
-    return done.status === 200
-  })
-  await g.seen(true)
-  await g.keeps(['G3'])
-
-  // The guards run in the order of their calls: once G1 is kept, the first failures of G7 and G8 were looked at.
-  for (const id of ['Q3', 'Q5']) await g.no(id)
-  await g.fails('B2')
-  await g.keeps(['G1', 'G3'])
-  for (const id of ['Q1', 'Q2', 'Q4']) await g.no(id)
-  await Promise.all(['B5', 'B7'].map(g.fails))
-  const before = ['G1', 'G2', 'G3', 'G4', 'G5', 'G7']
-  await g.keeps(before)
-  // G6's own write fails (a folder stands in the file's place): it is kept in memory.
-  await g.block()
-  await g.fails('B10')
-  await until('the failure to keep G6', async () => (await g.failing()).includes('guard'))
-  const all = ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7']
-  await refreshes()
-  assert.deepEqual(await g.evaluations(), NONE, 'nothing starts while the chat is missing')
-  await g.change(g.map, '- [~] G5 ', '- [x] G5 ')
-  await g.change(g.step('B10'), 'State: review', 'State: done')
-
-  // The chat comes back while the person pauses: nothing starts, and a pass writes G6 once the file can be written.
-  assert.equal((await g.person('/api/work', { action: 'pause-all' })).status, 200)
-  await g.archive(false)
-  await refreshes()
-  await g.unblock()
-  await g.keeps(all)
-  await refreshes()
-  assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, all], 'nothing starts while the person pauses')
-  assert.equal((await g.person('/api/work', { action: 'resume-all' })).status, 200)
-
-  const each = ['G1', 'G2', 'G3', 'G4', 'G7']
-  await g.keeps([])
-  assert.deepEqual(await g.evaluations(), [each, each])
-  await refreshes()
-  assert.deepEqual([await g.evaluations(), await g.waiting()], [[each, each], []], 'nothing more by itself')
-})
-
-test('a restart while the chat is missing, a run that fails, a file that can\'t be read, and a new failure as the chat returns: one evaluation and one word each', { timeout: 300_000 }, async t => {
-  const g = await garden(t, {
-    goals: [goal('G1', ['B1', 'B2']), goal('G2', [], [rechecked(ago(60))]), goal('G3', [], [rechecked(ago(60))]), goal('G4')],
-    items: [tried('B1', 'G1'), ...reviewed('B2', 'G1', 'B3'), look('Q1', 'G2'), look('Q2', 'G2'), look('Q3', 'G3'), look('Q4', 'G4')],
-  })
-  await g.seen(false)
-  await g.archive(true)
-  // Its first write fails; a pass writes it while the chat is still missing, so the restart keeps it.
-  await g.block()
-  await g.fails('B2')
-  await until('the failure to keep G1', async () => (await g.failing()).includes('guard'))
-  await g.unblock()
-  await g.keeps(['G1'])
-  await g.stop()
-  await g.start()
-  await g.seen(true)
-  await refreshes()
-  assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, ['G1']], 'kept over the restart')
-
-  // Its run fails while the goal map can't be read (a folder in its place): it stays kept, and the failure shows.
-  await rename(g.map, `${g.map}.away`)
-  await mkdir(g.map)
-  await g.put(false)
-  await until('the guard\'s failure', async () => (await g.failing()).includes('guard'))
-  assert.deepEqual(await g.waiting(), ['G1'])
-  await g.put(true)
-  await refreshes()
-  await rmdir(g.map)
-  await rename(`${g.map}.away`, g.map)
-  assert.deepEqual(await g.evaluations(), NONE)
-  await g.seen(true)
-
-  // A failure that can't be judged (the goal map can't be read) keeps its goal and shows; it trips nothing once it can be read.
-  await rename(g.map, `${g.map}.away`)
-  await mkdir(g.map)
-  await g.no('Q4')
-  await g.keeps(['G1', 'G4'])
-  assert.ok((await g.failing()).includes('guard'))
-  await rmdir(g.map)
-  await rename(`${g.map}.away`, g.map)
-
-  // The chat returns as another look of G2 gets its no: G2 is kept for the first, and the second runs the guard itself.
-  await g.no('Q1')
-  await g.keeps(['G1', 'G2', 'G4'])
-  await g.put(false)
-  await Promise.all([g.seen(false), g.no('Q2')])
-  await g.keeps([])
-  const two = ['G1', 'G2']
-  assert.deepEqual(await g.evaluations(), [two, two])
-  await refreshes()
-  assert.deepEqual(await g.evaluations(), [two, two])
-
-  // A file that can't be read is no empty one: it stays as it is and the failure shows, and the goal this board knows still runs.
-  await g.archive(true)
-  await writeFile(g.kept, '{ "goals": ["G1"')
-  await g.no('Q3')
-  await until('the failure to keep G3', async () => (await g.failing()).includes('guard'))
-  await g.archive(false)
-  const three = [...two, 'G3']
-  await until('G3\'s evaluation', async () => (await g.evaluations())[1].includes('G3'))
-  await refreshes()
-  assert.deepEqual([await g.evaluations(), await readFile(g.kept, 'utf8'), (await g.failing()).includes('guard-waiting')], [[three, three], '{ "goals": ["G1"', true])
-})
-
-test('a board whose settings name no partner keeps no goal', { timeout: 300_000 }, async t => {
-  const g = await garden(t, { goals: [goal('G2', [], [rechecked(ago(60))])], items: [look('Q1', 'G2')], settings: { advisor: '' } })
-  await g.seen(true)
-  await g.no('Q1')
-  await refreshes()
-  assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, null])
-})
-
-for (const isMissing of [false, true]) {
-  test(`the person's No reopens a how with three failed checks from before its Go${isMissing ? ', after a failure that tripped nothing while the chat was missing, and in a pause' : ''}: nothing starts at any look`, { timeout: 300_000 }, async t => {
+// Each test has a board, a port and a folder of its own, and mostly waits: they run at once, as landScript.test.mjs's do.
+describe('on running boards, at once', { concurrency: true }, () => {
+  test('the partner\'s chat is missing while goals trip the guard: kept once each, and one evaluation and one word each once it is back', { timeout: 300_000 }, async t => {
     const g = await garden(t, {
-      goals: [goal('G1', ['B1'], ['2026-10-16 09:00', '2026-10-16 10:00', '2026-10-16 11:00'].map(rechecked))], focus: 'G1',
+      goals: [
+        goal('G1', ['B1', 'B2']), // a failed check
+        goal('G2', [], [rechecked(ago(60))]), // the person's no to a look
+        goal('G3', [], [rechecked(ago(60)), `Recheck asked: ${ago(10)}`]), // its failed re-check
+        goal('G4', ['B4', 'B5', 'B7']), // two steps fail
+        goal('G5', [], [rechecked(ago(60))]), // done by the time the chat is back
+        goal('G6', ['B10']), // its fix passed by then
+        goal('G7'), // its first failure trips nothing, its second does
+        goal('G8'), // its only failure trips nothing
+      ],
       items: [
-        item({ Id: 'B1', Kind: 'step', Title: 'Light the paths', State: 'done', Refined: 'ready', Activity: 'Lamps', Goal: 'G1', Since: '2026-10-19 09:00' }, { History: ['- 2026-10-15 09:00 Advisor: made', '- 2026-10-15 09:30 Advisor: refined'] }),
-        look('Q1', 'G1'),
+        tried('B1', 'G1'), ...reviewed('B2', 'G1', 'B3'), look('Q1', 'G2'), tried('B4', 'G4'), ...reviewed('B5', 'G4', 'B6'), ...reviewed('B7', 'G4', 'B8'),
+        look('Q2', 'G5'), ...reviewed('B10', 'G6', 'B11', [`- ${ago(60)} Planter: result check failed: ${FAIL}`]), look('Q3', 'G7'), look('Q4', 'G7'), look('Q5', 'G8'),
       ],
     })
     await g.seen(false)
-    if (isMissing) {
-      await g.archive(true)
-      await g.no('Q1')
-      await refreshes()
-      assert.equal(await g.waiting(), null, 'its first failure since the Go is not kept')
-      assert.equal((await g.person('/api/work', { action: 'pause-all' })).status, 200)
+    // Only the partner files a goal's re-check, so it files while the board still knows its chat: the guard, which reads the app anew
+    // after the answer, finds it missing. A board that saw it missing first refuses the call: tried again.
+    await until('G3\'s failed re-check, just before the board sees the chat missing', async () => {
       await g.archive(false)
-    }
+      await g.put(true)
+      const done = await g.chat('Advisor', { action: 'checked', id: 'G3', evidence: 'none (nothing on screen)', points: ['fail: ten visitors', 'pass: every path'] })
+      assert.ok([200, 403].includes(done.status), done.text)
+      return done.status === 200
+    })
+    await g.seen(true)
+    await g.keeps(['G3'])
+
+    // The guards run in the order of their calls: once G1 is kept, the first failures of G7 and G8 were looked at.
+    for (const id of ['Q3', 'Q5']) await g.no(id)
+    await g.fails('B2')
+    await g.keeps(['G1', 'G3'])
+    for (const id of ['Q1', 'Q2', 'Q4']) await g.no(id)
+    await Promise.all(['B5', 'B7'].map(g.fails))
+    const before = ['G1', 'G2', 'G3', 'G4', 'G5', 'G7']
+    await g.keeps(before)
+    // G6's own write fails (a folder stands in the file's place): it is kept in memory.
+    await g.block()
+    await g.fails('B10')
+    await until('the failure to keep G6', async () => (await g.failing()).includes('guard'))
+    const all = ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7']
     await refreshes()
-    const said = await g.person('/api/goals', { command: 'vibe-there-no', id: 'G1', text: 'the paths are still dark' })
-    assert.equal(said.status, 200, said.text)
-    assert.doesNotMatch(await readFile(g.map, 'utf8'), /How agreed/)
-    assert.equal(await guardTrips('G1', { goalsFile: g.map, items: async () => [...(await readStore(dirname(g.step('B1')))).items.values()] }), true, 'it trips the guard now')
-    if (isMissing) assert.equal((await g.person('/api/work', { action: 'resume-all' })).status, 200)
+    assert.deepEqual(await g.evaluations(), NONE, 'nothing starts while the chat is missing')
+    await g.change(g.map, '- [~] G5 ', '- [x] G5 ')
+    await g.change(g.step('B10'), 'State: review', 'State: done')
+
+    // The chat comes back while the person pauses: nothing starts, and a pass writes G6 once the file can be written.
+    assert.equal((await g.person('/api/work', { action: 'pause-all' })).status, 200)
+    await g.archive(false)
+    await refreshes()
+    await g.unblock()
+    await g.keeps(all)
+    await refreshes()
+    assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, all], 'nothing starts while the person pauses')
+    assert.equal((await g.person('/api/work', { action: 'resume-all' })).status, 200)
+
+    const each = ['G1', 'G2', 'G3', 'G4', 'G7']
+    await g.keeps([])
+    await g.evaluated(each)
+    await refreshes()
+    assert.deepEqual([await g.evaluations(), await g.waiting()], [[each, each], []], 'nothing more by itself')
+  })
+
+  test('a restart while the chat is missing, a run that fails, and a new failure as the chat returns: one evaluation and one word each', { timeout: 300_000 }, async t => {
+    const g = await garden(t, {
+      goals: [goal('G1', ['B1', 'B2']), goal('G2', [], [rechecked(ago(60))])],
+      items: [tried('B1', 'G1'), ...reviewed('B2', 'G1', 'B3'), look('Q1', 'G2'), look('Q2', 'G2')],
+    })
+    await g.seen(false)
+    await g.archive(true)
+    // Its first write fails; a pass writes it while the chat is still missing, so the restart keeps it.
+    await g.block()
+    await g.fails('B2')
+    await until('the failure to keep G1', async () => (await g.failing()).includes('guard'))
+    await g.unblock()
+    await g.keeps(['G1'])
+    await g.stop()
+    await g.start()
+    await g.seen(true)
+    await refreshes()
+    assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, ['G1']], 'kept over the restart')
+
+    // Its run fails while the goal map can't be read (a folder in its place): it stays kept, and the failure shows.
+    await rename(g.map, `${g.map}.away`)
+    await mkdir(g.map)
+    await g.put(false)
+    await until('the guard\'s failure', async () => (await g.failing()).includes('guard'))
+    assert.deepEqual(await g.waiting(), ['G1'])
+    await g.put(true)
+    await refreshes()
+    await rmdir(g.map)
+    await rename(`${g.map}.away`, g.map)
+    assert.deepEqual(await g.evaluations(), NONE)
+    await g.seen(true)
+
+    // The chat returns as another look of G2 gets its no: G2 is kept for the first, and the second runs the guard itself.
+    await g.no('Q1')
+    await g.keeps(['G1', 'G2'])
+    await g.put(false)
+    await Promise.all([g.seen(false), g.no('Q2')])
+    await g.keeps([])
+    const two = ['G1', 'G2']
+    await g.evaluated(two)
+    await refreshes()
+    assert.deepEqual(await g.evaluations(), [two, two])
+  })
+
+  test('a failure that can\'t be judged is kept, and a file that can\'t be read is no empty one', { timeout: 300_000 }, async t => {
+    const g = await garden(t, { goals: [goal('G3', [], [rechecked(ago(60))]), goal('G4')], items: [look('Q3', 'G3'), look('Q4', 'G4')] })
+    await g.seen(false)
+    await g.archive(true)
+    // The goal map can't be read (a folder in its place): the goal is kept, and the failure shows; it trips nothing once it can be read.
+    await rename(g.map, `${g.map}.away`)
+    await mkdir(g.map)
+    await g.no('Q4')
+    await g.keeps(['G4'])
+    await until('the failure to judge G4', async () => (await g.failing()).includes('guard'))
+    await rmdir(g.map)
+    await rename(`${g.map}.away`, g.map)
+    await g.archive(false)
+    await g.keeps([])
+    await until('the guard works again', async () => !(await g.failing()).includes('guard'))
+    assert.deepEqual(await g.evaluations(), NONE)
+
+    // The file stays as it is and the failure shows, and the goal this board knows still runs.
+    await g.archive(true)
+    await writeFile(g.kept, '{ "goals": ["G1"')
+    await g.no('Q3')
+    await until('the failure to keep G3', async () => (await g.failing()).includes('guard'))
+    await g.archive(false)
+    await g.evaluated(['G3'])
+    await refreshes()
+    assert.deepEqual([await g.evaluations(), await readFile(g.kept, 'utf8'), (await g.failing()).includes('guard-waiting')], [[['G3'], ['G3']], '{ "goals": ["G1"', true])
+  })
+
+  test('a board whose settings name no partner keeps no goal', { timeout: 300_000 }, async t => {
+    const g = await garden(t, { goals: [goal('G2', [], [rechecked(ago(60))])], items: [look('Q1', 'G2')], settings: { advisor: '' } })
+    await g.seen(true)
+    await g.no('Q1')
     await refreshes()
     assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, null])
   })
-}
+
+  for (const isMissing of [false, true]) {
+    test(`the person's No reopens a how with three failed checks from before its Go${isMissing ? ', after a failure that tripped nothing while the chat was missing, and in a pause' : ''}: nothing starts at any look`, { timeout: 300_000 }, async t => {
+      const g = await garden(t, {
+        goals: [goal('G1', ['B1'], ['2026-10-16 09:00', '2026-10-16 10:00', '2026-10-16 11:00'].map(rechecked))], focus: 'G1',
+        items: [
+          item({ Id: 'B1', Kind: 'step', Title: 'Light the paths', State: 'done', Refined: 'ready', Activity: 'Lamps', Goal: 'G1', Since: '2026-10-19 09:00' }, { History: ['- 2026-10-15 09:00 Advisor: made', '- 2026-10-15 09:30 Advisor: refined'] }),
+          look('Q1', 'G1'),
+        ],
+      })
+      await g.seen(false)
+      if (isMissing) {
+        await g.archive(true)
+        await g.no('Q1')
+        await refreshes()
+        assert.equal(await g.waiting(), null, 'its first failure since the Go is not kept')
+        assert.equal((await g.person('/api/work', { action: 'pause-all' })).status, 200)
+        await g.archive(false)
+      }
+      await refreshes()
+      const said = await g.person('/api/goals', { command: 'vibe-there-no', id: 'G1', text: 'the paths are still dark' })
+      assert.equal(said.status, 200, said.text)
+      assert.doesNotMatch(await readFile(g.map, 'utf8'), /How agreed/)
+      assert.equal(await guardTrips('G1', { goalsFile: g.map, items: async () => [...(await readStore(dirname(g.step('B1')))).items.values()] }), true, 'it trips the guard now')
+      if (isMissing) assert.equal((await g.person('/api/work', { action: 'resume-all' })).status, 200)
+      await refreshes()
+      assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, null])
+    })
+  }
+})
