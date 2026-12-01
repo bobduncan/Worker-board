@@ -126,6 +126,9 @@ export async function makeWorld(t, { live = false } = {}) {
   for (const [dir, port] of [[world.main, world.ports[0]], [world.trial, world.ports[1]]]) {
     mkdirSync(join(dir, 'data'), { recursive: true })
     writeFileSync(join(dir, 'data', 'port.txt'), String(port))
+    // F134: the made-up boards end once this test file's process has gone (start-board.mjs starts them outside its tree); the rule is the real one.
+    writeFileSync(join(dir, 'data', 'owner.json'), JSON.stringify({ pid: process.pid }))
+    await cp(join(ROOT, 'src', 'testOwner.mjs'), join(dir, 'data', 'testOwner.mjs'))
   }
   world.before = git(world.main, 'rev-parse', 'HEAD')
   writeFileSync(world.processesFile, '[]')

@@ -140,6 +140,7 @@ import { startDailySteps } from './src/goliveDailySteps.mjs'
 import { gitCall, goliveRunner, LINE_EVERY_MS, lineApply, lineReads, modeLevel } from './src/goliveRunner.mjs'
 import { lineFileOf } from './src/work/goliveLine.mjs'
 import { patientReportCheck } from './src/work/check.mjs'
+import { ownerRule } from './src/testOwner.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
 import { listedWhere, parseList, readAccountFolders } from './src/appChats.mjs'
@@ -5706,7 +5707,9 @@ function keepBoard(args) {
   // and gives it to its child as its output; its own lines go there too. Without the flag the output is the keeper's own (the old
   // detached spawn gave it the log).
   const isOwnLog = args.includes('--log')
-  const passed = args.filter(arg => arg !== '--log')
+  // F134: `--owner <pid>` on a test's demo board: only this keeper reads it (src/testOwner.mjs); the board never gets the word.
+  const owner = ownerRule({ args: args.filter(arg => arg !== '--log'), say: line => say(line) })
+  const passed = owner.rest
   const logFile = join(HERE, 'data', 'board.log')
   const openLog = () => {
     try {
@@ -5739,6 +5742,10 @@ function keepBoard(args) {
     },
     done: code => process.exit(code),
     say,
+  })
+  owner.start(() => {
+    keeper.stop()
+    process.exit(0)
   })
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {
