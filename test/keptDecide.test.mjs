@@ -170,7 +170,7 @@ test('through the hand-over: a pause started since the kept read holds, and with
   await writeStore(dir, after, undefined, { now: AT })
   const kept = stateOf(before, { now: AT - 20_000, reports: reportsOf(AT - 30_000) })
   const said = []
-  const outbox = { outbox: () => said, say: async one => said.push(one), sayAll: async list => said.push(...list), update: async () => true, close: async () => true }
+  const outbox = { outbox: () => said, say: async one => said.push(one), sayKept: async list => said.push(...list), update: async () => true, close: async () => true }
   const applied = []
   const apply = async body => {
     applied.push(body)
