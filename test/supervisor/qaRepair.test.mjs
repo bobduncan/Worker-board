@@ -56,8 +56,9 @@ test('a step with an open QA task, queued, taken or in progress, needs none; a d
   for (const state of ['done', 'dropped']) assert.equal(stuck(items(waiting('B701', 40), qa('B730', 'B701', state))).length, 1, state)
 })
 
-test('a board with no partner chat has no step that waits for a check: nothing is made', () => {
-  assert.deepEqual(stuck(items(waiting('B701', 40)), { partner: null }), [])
+test('a board whose settings name no partner has no step that waits for a check: nothing is made; B1634: a named one whose chat is missing changes nothing', () => {
+  assert.deepEqual(stuck(items(waiting('B701', 40)), { partner: null, hasPartner: false }), [])
+  assert.deepEqual(stuck(items(waiting('B701', 40)), { partner: null }).map(one => one.fix), [{ do: 'qa', id: 'B701' }])
 })
 
 test('an open QA task whose step is no longer in review is dropped, with why; a task of a step in review stays', () => {

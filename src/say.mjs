@@ -2,6 +2,7 @@
 // person's own words, so it must be addressed to a chat on the board and, when it answers a request, fit that
 // request: a verdict for work to verify, "done" for something only the person can do, words for a question.
 
+import { isMarkOnly } from './history.mjs'
 import { refinedKey } from './backlog.mjs'
 import { doneWhenText } from './goals.mjs'
 import { blockTitlesFor, brainstormFixWords, brainstormStrandedWords, leftOutKey } from './brainstorm.mjs'
@@ -683,7 +684,8 @@ function startCheck(body, state, text) {
 
 /**
  * B124: what the board asks by itself when the main chat is alone in the list: three workers. It asks once per
- * empty list: again only after a worker was there (the history, `lines`, holds one since that ask) and all went.
+ * empty list: again only after a worker was there (the history, `lines`, holds one since that ask; a line only for the pause
+ * mark, B1646, is none) and all went.
  * Only while the main chat's chat is open, so the word is taken and not lost; an ask that is still open, also
  * the person's, stands for it. `outbox` is everything sent, also long ago. Null when nothing is to be asked.
  */
@@ -693,7 +695,7 @@ export function spawnWhenAlone(state, outbox, lines) {
   if (main === null || workers.count > 0 || workers.ask?.isOpen === true) return null
   if ((state.chats ?? []).find(chat => chat.name === main)?.isRunning !== true) return null
   const asked = outbox.findLast(sent => sent.command === 'spawn' && sent.why === 'alone')
-  if (asked !== undefined && !lines.some(line => line.gap !== true && typeof line.chat === 'string' && line.chat !== main && line.at > asked.at)) return null
+  if (asked !== undefined && !lines.some(line => line.gap !== true && !isMarkOnly(line) && typeof line.chat === 'string' && line.chat !== main && line.at > asked.at)) return null
   return spawnWords(main, 3, 'alone')
 }
 

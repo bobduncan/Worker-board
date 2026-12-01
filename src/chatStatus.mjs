@@ -9,6 +9,7 @@
 // The statuses and their precedence (the first that holds wins) are the brief's table, with the age: `age = now - report.at`
 // (the mod refreshes `at` with every 5 s ping, so a live chat's age is seconds). Times are the board's own clock (`now`).
 
+import { STATUSES } from './statusNames.mjs'
 import { BAN_WHY_MARK, REFUSED_MARK, UNANSWERED_WHY } from './work/handover.mjs'
 import { chatWaitWords, isChatWait, isRecapWait, recapSuspensionWords } from './work/waitsOn.mjs'
 import { assetWaitWords, isAssetWait } from './work/assetWait.mjs'
@@ -16,12 +17,8 @@ import { MOD_GONE_WHY } from './modGone.mjs'
 
 const MIN = 60_000
 
-/** The statuses, in the order the head counts and the legends show them. */
-export const STATUSES = Object.freeze({
-  WORKING: 'Working', WAITING: 'Waiting for you', CHECKING: 'Checking', HANDING: 'Handing', OFFERED: 'Offered', HELD: 'Held',
-  NO_ANSWER: 'Did not answer', PAUSED: 'Paused', RESTARTING: 'Restarting', STOPPED: 'Stopped', FREE: 'Free', ASLEEP: 'Asleep',
-  NOT_RUNNING: 'Not running', UNKNOWN: 'Unknown', LINK_GONE: 'Link gone',
-})
+/** The statuses' names: the one list, in a module without imports (B1646), passed on from here. */
+export { STATUSES }
 
 /** The status list, as the page reads it (a drawn status is always one of these). */
 export const STATUS_LIST = Object.freeze(Object.values(STATUSES))
