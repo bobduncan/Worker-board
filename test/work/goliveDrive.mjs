@@ -186,6 +186,24 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     async jump() { clock += 11 * 60_000; say('11 minutes pass') },
     async restart() { runner = make(); say('restart') },
     async landEnd() { await endLanding() },
+    /** The landing ends as could-not-check (the run stalled): the item's one free retry, or its hold (fault 4 of the last check). */
+    async landStall() { await endLanding('could-not-check') },
+    /** A fix pushed to the branch that lands right now (fault 3 of the last check), from the author's clone. */
+    async landPush() {
+      if (land === null) return
+      const s = steps.get(land.step)
+      await run('x', ['fetch', '-q', '--prune', 'origin'], a)
+      const h = await oHead(s.branch)
+      if (!h) return
+      await must('builder', ['checkout', '-q', '-f', '--detach', h], a)
+      await writeFile(join(a, `${s.branch}-fix-${++n}.txt`), `fix ${n} ${seed}\n`)
+      await must('builder', ['add', '-A'], a)
+      await must('builder', ['commit', '-q', '-m', `${s.branch} fix while landing ${n}`], a)
+      const p = await run('builder', ['push', '-q', 'origin', `HEAD:refs/heads/${s.branch}`], a)
+      s.lastHead = await headOf(a)
+      say(`builder pushes a fix to ${s.branch} while it lands ${s.lastHead.slice(0, 7)}: ${p.code}`)
+      if (p.code === 0 && rnd() < 0.7) { const r = await recordGo({ branch: s.branch, head: s.lastHead, by: 'chat 1', now: clock, dataDir: data, lsRemote: lsR }); say(`go ${s.id} ${s.lastHead.slice(0, 7)} (the fix): ${r.ok}`) }
+    },
   }
   async function putIn(s) {
     let h = await oHead(s.branch)
@@ -233,7 +251,7 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     count(`land ${k}`)
     say(`landing of ${l.branch} ended: ${k}`)
   }
-  const EVENTS = ['go', 'go', 'go', 'go', 'go', 'bcommit', 'bcommit', 'bmerge', 'wcommit', 'wpush', 'main', 'main', 'mainc', 'bconf', 'force', 'withdraw', 'pause', 'pause', 'low', 'hold', 'hold', 'goon', 'move', 'out', 'gone', 'back', 'back', 'back', 'put', 'put', 'other', 'jump', 'jump', 'restart', 'landEnd', 'landEnd', 'landEnd']
+  const EVENTS = ['go', 'go', 'go', 'go', 'go', 'bcommit', 'bcommit', 'bmerge', 'wcommit', 'wpush', 'main', 'main', 'mainc', 'bconf', 'force', 'withdraw', 'pause', 'pause', 'low', 'hold', 'hold', 'goon', 'move', 'out', 'gone', 'back', 'back', 'back', 'put', 'put', 'other', 'jump', 'jump', 'restart', 'landEnd', 'landEnd', 'landEnd', 'landStall', 'landStall', 'landPush', 'landPush']
   // Pause and Low end more often than they begin.
   const doEvent = async name => {
     if (moving) return
