@@ -706,19 +706,15 @@ function drawModNote(state) {
 
 // cpu:start
 /**
- * B311, B735: the head's control "CPU for Claude" (`cpu` from the state: `available`, `level`, `count`, `fault`, `cores`,
- * `lowCores`): which level is lit, the line beside it, its tip, and the note on top when the board could not read
- * the processes. Null: no control (the demo).
- */
-/**
  * Test-slots: how many test runs the queue lets go at once now, in words ('' without the number). Away part 3: and why, when Away is on
- * (`cpu.testSlotsWhy`): its own number, with its end, or the normal one because it has none.
+ * (`cpu.testSlotsWhy`): its own number, or the normal one because it has none. The panel's line also has Away's end and Low (`isWhole`);
+ * the CPU line says both already.
  */
-function testSlotsWords(cpu) {
+function testSlotsWords(cpu, isWhole = false) {
   if (!Number.isInteger(cpu?.testSlots)) return ''
   const why = cpu.testSlotsWhy ?? null
-  const until = Number.isFinite(why?.until) ? `, until ${endText(why.until)}` : ''
-  const because = why === null ? '' : why.by === 'away' ? ` (Away${until})` : ' (the normal number)'
+  const until = isWhole && Number.isFinite(why?.until) ? `, until ${endText(why.until)}` : ''
+  const because = why === null ? '' : why.by === 'away' ? ` (Away${until})` : why.by === 'normal' ? ' (the normal number)' : isWhole ? ' (Low)' : ''
   return `${cpu.testSlots === 1 ? 'one test run at a time' : `up to ${cpu.testSlots} test runs at once`}${because}`
 }
 /** Away's end: "19:00", with its day before it when that is not today. */
@@ -728,6 +724,11 @@ function endText(ms) {
   const day = at.toDateString() === new Date().toDateString() ? '' : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][at.getDay()]} ${at.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} `
   return `${day}${two(at.getHours())}:${two(at.getMinutes())}`
 }
+/**
+ * B311, B735: the head's control "CPU for Claude" (`cpu` from the state: `available`, `level`, `count`, `fault`, `cores`,
+ * `lowCores`): which level is lit, the line beside it, its tip, and the note on top when the board could not read
+ * the processes. Null: no control (the demo).
+ */
 function cpuView(cpu, pending = null) {
   if (cpu === null || cpu === undefined) return null
   // The Away switch is no level: a click on it is pending as 'away' and shows the opposite of what is on.
@@ -984,8 +985,8 @@ function drawBoardSettings(state) {
   const isOwn = Number.isInteger(pendingOr('testSlotsAway'))
   $('test-slots-away').hidden = !Number.isInteger(shown.testSlots) || shown.testSlotsAway === undefined
   $('test-slots-away-value').classList.toggle('is-same', !isOwn)
-  const slotsNow = testSlotsWords(state.cpu ?? null)
-  $('test-slots-now').textContent = slotsNow === '' ? '' : `Now: ${slotsNow}${state.cpu.level === 'low' ? ' (Low)' : ''}.`
+  const slotsNow = testSlotsWords(state.cpu ?? null, true)
+  $('test-slots-now').textContent = slotsNow === '' ? '' : `Now: ${slotsNow}.`
   // B-max: the number, and the two buttons that send it one lower or one higher (the answer's number, kept in range);
   // the button at an end of the range is off, as is each of them while a change is on its way.
   for (const [key, id, [least, most]] of STEPPERS) {

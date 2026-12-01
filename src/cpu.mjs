@@ -79,6 +79,13 @@ export async function readKept(file, fallback = 'full', read = path => readFile(
   }
 }
 
+/** Away part 3: how long a click's answer waits for the mode file's write at most (ms). */
+export const ANSWER_WAIT_MS = 2000
+const atMost = (done, ms) => new Promise(resolve => {
+  const timer = setTimeout(resolve, ms)
+  void done.then(() => { clearTimeout(timer); resolve() })
+})
+
 /** An `away` object as it is kept: `{ since, who, until, weekStopAt }` (null for what is not set), or null. */
 export function awayOf(value) {
   if (value === null || typeof value !== 'object') return null
@@ -713,14 +720,18 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayInfo = () => null, awayHere = false, listFor = () => false, fence = () => null, heavyFence = () => null, testSlots = () => null, testSlotsWhy = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [], read = path => readFile(path, 'utf8'), save = saveLevel }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayInfo = () => null, awayHere = false, listFor = () => false, fence = () => null, heavyFence = () => null, testSlots = () => null, testSlotsWhy = () => null, answerWaitMs = ANSWER_WAIT_MS, project = '', onList = () => {}, seenFile = null, births = async () => [], read = path => readFile(path, 'utf8'), save = saveLevel }) {
   const available = platform === 'win32'
   let level = null
   // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
   let fencedAt = -Infinity
   // S4: the level, since when and by whom, to the board (which writes the heavy-run queue's mode file). Never awaited: the first
   // pass, which gives the board its own Normal priority back (F24), waits on nothing; the board's writer records its own failures.
-  const heard = () => { onLevel({ level, since, who, away }) }
+  // Only a click's answer waits for what `onLevel` gives back (the mode file's write), and never for long (`clicked`).
+  const heard = () => {
+    const done = onLevel({ level, since, who, away })
+    return { written: Promise.resolve(done).catch(() => {}) }
+  }
   let restore = 0
   let applied = new Map()
   // F44: since when Low is on (ms), kept through Full's passes, and the processes outside any tree the board limited or gave back
@@ -792,15 +803,18 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
    */
   const changed = async () => {
     await persist().catch(() => {})
-    heard()
+    return heard()
   }
   /**
    * A click's change: told, applied, and the click hears it when it still could not be saved. Only that gives it an error: a pass that
    * fails is the next pass's work, and the board's own passes report it. The page said "not changed" for a choice that was on.
+   * Away part 3: its answer waits for this click's own write of the mode file, so it has the number that counts now and why. That
+   * write never fails the click, and holds it up for `answerWaitMs` at most (then the number has no why: `testSlotsWhy`).
    */
   const clicked = async () => {
-    await changed()
+    const told = await changed()
     await apply().catch(() => {})
+    await atMost(told.written, answerWaitMs)
     return unsaved ? { ok: false, status: 500, why: 'Switched, but not saved yet: the board tries again at each refresh.' } : { ok: true, result: view() }
   }
 
@@ -960,7 +974,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     return running
   }
 
-  const slotsView = () => { const counts = testSlots(); return { testSlots: counts, testSlotsWhy: testSlotsWhy(counts) } }
+  const slotsView = () => { const counts = testSlots(); return { testSlots: counts, testSlotsWhy: testSlotsWhy(counts, { level, away }) } }
   const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note(), away, awayNote: awayNote(), awayInfo: awayInfo(), awayAvailable: available && awayHere, unsaved, ...slotsView() })
 
   return {

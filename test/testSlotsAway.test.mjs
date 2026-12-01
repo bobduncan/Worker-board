@@ -12,11 +12,12 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
-import { checkSetting, panelSettings, settingChanged, TEST_SLOTS_KEYS, testSlotsAwayOf, testSlotsNow, testSlotsWhy } from '../src/boardSettings.mjs'
+import { checkSetting, panelSettings, settingChanged, settingNow, TEST_SLOTS_KEYS, testSlotsAwayOf, testSlotsNow, testSlotsWhy } from '../src/boardSettings.mjs'
 import { configProblem, DEFAULTS, parseConfig, PC_KEYS, settingFileFor } from '../src/config.mjs'
-import { cpuLimiter } from '../src/cpu.mjs'
+import { ANSWER_WAIT_MS, cpuLimiter } from '../src/cpu.mjs'
 import { modeWriter } from '../src/cpuTopology.mjs'
 import { MODE_STALE_MS, mayStart, orderEntry, slotsOf } from '../tools/one-at-a-time.mjs'
+import { writeAtomic } from '../src/write.mjs'
 import { openPage, reply } from './pageHarness.mjs'
 import { ask, asSent, build, MIN, NOW } from './partnerState.mjs'
 
@@ -35,17 +36,23 @@ async function pc({ now = START, settings = {} } = {}) {
   const config = parseConfig(JSON.stringify(settings), {})
   const alive = new Set()
   let pids = 100
-  const boot = async ({ saves = undefined, pid = ++pids } = {}) => {
+  /** How many runs the queue lets go at once now, by its own rule. */
+  const counts = () => slotsOf({ HEAVY_RUN_LOCK: lock }, { alive: pid => alive.has(pid), now: () => clock.now })
+  // `write` writes the mode file; `answerWaitMs` as in cpuLimiter; `lists` counts the process lists. The fence is on, as on a PC with a core map.
+  const boot = async ({ saves = undefined, pid = ++pids, write = undefined, answerWaitMs = undefined, isWaited = true } = {}) => {
     alive.add(pid)
-    const writer = modeWriter({ file, owner: { pid, port: 4310, project: 'D:\\boards\\x' }, now: () => clock.now, slots: ({ away, at }) => testSlotsNow(config, away, at).slots })
+    const lists = { count: 0 }
+    const writer = modeWriter({ file, ...(write ? { write } : {}), owner: { pid, port: 4310, project: 'D:\\boards\\x' }, now: () => clock.now, slots: ({ away, at }) => testSlotsNow(config, away, at).slots })
     const cpu = cpuLimiter({
-      file: join(dir, 'cpu.json'), platform: 'win32', cores: 24, sessions: async () => [], now: () => clock.now, awayHere: true, ...(saves ? { save: saves } : {}),
-      processes: { list: async () => [], set: async changes => changes.map(one => one.pid) },
-      onLevel: state => { void writer.level(state) },
+      file: join(dir, 'cpu.json'), platform: 'win32', cores: 24, sessions: async () => [], now: () => clock.now, awayHere: true, ...(saves ? { save: saves } : {}), ...(answerWaitMs ? { answerWaitMs } : {}), fence: () => '4080',
+      processes: { list: async () => { lists.count += 1; return [] }, set: async changes => changes.map(one => one.pid) },
+      onLevel: state => writer.level(state),
+      testSlots: counts, testSlotsWhy: (number, switched) => testSlotsWhy(config, writer.written(), number, switched),
     })
-    await writer.masks(MASKS)
+    const masked = writer.masks(MASKS)
+    if (isWaited) await masked
     const board = {
-      cpu, writer,
+      cpu, writer, lists,
       /** A CPU pass, then its beat, as the server does. */
       pass: async () => { await cpu.apply(); await writer.beat() },
       /** A click, and what it wrote. */
@@ -54,13 +61,11 @@ async function pc({ now = START, settings = {} } = {}) {
       set: async (key, value) => { config[key] = value; await writer.beat() },
       die: () => alive.delete(pid),
     }
-    await board.pass()
+    if (isWaited) await board.pass()
     return board
   }
   return {
-    dir, clock, config, file, lock, boot,
-    /** How many runs the queue lets go at once now, by its own rule. */
-    counts: () => slotsOf({ HEAVY_RUN_LOCK: lock }, { alive: pid => alive.has(pid), now: () => clock.now }),
+    dir, clock, config, file, lock, boot, counts,
     done: () => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
   }
 }
@@ -73,7 +78,9 @@ test('the setting: not set unless someone sets it, 1 to 3, this PC\'s own as the
     assert.equal(testSlotsAwayOf(parseConfig(`{"testSlotsAway":${wrong}}`, {})), null, String(wrong))
     assert.match(configProblem(`{"testSlotsAway":${wrong}}`), /testSlotsAway.*a whole number from 1 to 3/)
   }
-  assert.equal(configProblem('{"testSlotsAway":2}'), null)
+  for (const fine of [2, null]) assert.equal(configProblem(`{"testSlotsAway":${fine}}`), null, `${fine}: the board starts`)
+  assert.equal(testSlotsAwayOf(parseConfig('{"testSlotsAway":null}', {})), null)
+  assert.match(configProblem('{"testSlots":null}'), /testSlots.*a whole number/, 'null means nothing there')
   for (const key of ['testSlotsAway', 'keepAwakeDir']) {
     assert.ok(PC_KEYS.includes(key), key)
     assert.equal(settingFileFor({ settingsFile: 'D:/x/board-settings.json' }, 'D:/b/config.json', key), 'D:/b/config.json')
@@ -342,35 +349,134 @@ test('a switch that could not be saved counts all the same, as the page shows it
   } finally { await world.done() }
 })
 
+/** Every click on the page, and what its answer must say of the number and why. `own`: Away's number, or null. */
+const CLICKS = (normal, own) => {
+  const away = until => [own ?? normal, { by: own === null ? 'normal' : 'away', until }]
+  return [
+    ['Away on', board => board.cpu.away({ on: true, until: START + HOUR }, 'x'), away(START + HOUR)],
+    ['Away off', board => board.cpu.away({ on: false }, 'x'), [normal, null]],
+    ['Away on, no end', board => board.cpu.away({ on: true }, 'x'), away(null)],
+    ['Full during Away', board => board.cpu.set('full', 'x'), away(null)],
+    ['Low during Away', board => board.cpu.set('low', 'x'), [1, { by: 'low', until: null }]],
+    ['Away from Low', board => board.cpu.away({ on: true }, 'x'), away(null)],
+    ['Low again', board => board.cpu.set('low', 'x'), [1, { by: 'low', until: null }]],
+    ['Full', board => board.cpu.set('full', 'x'), [normal, null]],
+  ]
+}
+
+test('a click\'s answer has the number that counts now and why: Away on and off, Low and Full, its own number higher, lower or not set', async () => {
+  for (const [normal, own] of [[1, 3], [3, 1], [2, 2], [2, null]]) {
+    const world = await pc({ settings: { testSlots: normal, ...(own === null ? {} : { testSlotsAway: own }) } })
+    try {
+      const board = await world.boot()
+      for (const [name, click, [number, why]] of CLICKS(normal, own)) {
+        const before = board.lists.count
+        const answer = await click(board)
+        const what = `${name}, normal ${normal}, its own ${own}`
+        assert.deepEqual([answer.ok, answer.result.testSlots, answer.result.testSlotsWhy], [true, number, why], what)
+        assert.equal(world.counts(), number, `${what}: the queue`)
+        if (name === 'Away on' || name === 'Away off') assert.equal(board.lists.count, before, `${what}: no process list was due`)
+      }
+    } finally { await world.done() }
+  }
+})
+
+test('a write of the mode file that fails or hangs never fails a click or holds it up for long: the answer has the number the queue reads, and no why until a write works', { timeout: 30000 }, async () => {
+  assert.equal(ANSWER_WAIT_MS, 2000)
+  for (const [how, refuse] of [['fails', async () => { throw new Error('EBUSY') }], ['hangs', () => new Promise(() => {})]]) {
+    for (const [name, first, click] of [
+      ['Away on', null, board => board.cpu.away({ on: true }, 'x')],
+      ['Away off', board => board.cpu.away({ on: true }, 'x'), board => board.cpu.away({ on: false }, 'x')],
+      ['Low', board => board.cpu.away({ on: true }, 'x'), board => board.cpu.set('low', 'x')],
+    ]) {
+      const world = await pc({ settings: { testSlots: 1, testSlotsAway: 3 } })
+      try {
+        let write = writeAtomic
+        const board = await world.boot({ write: (...args) => write(...args), answerWaitMs: 100 })
+        if (first !== null) await first(board)
+        const queue = world.counts()
+        write = refuse
+        const answer = await click(board)
+        const what = `${name}, the write ${how}`
+        assert.deepEqual([answer.ok, answer.result.testSlots, answer.result.testSlotsWhy], [true, queue, null], what)
+        // A CPU pass never waits for the write, and the page's next read says no more than the answer.
+        await board.cpu.apply()
+        assert.deepEqual([board.cpu.view().testSlots, board.cpu.view().testSlotsWhy], [queue, null], `${what}: the next read`)
+        if (how === 'fails') {
+          write = writeAtomic
+          await board.writer.beat()
+          const now = board.cpu.view()
+          assert.deepEqual([now.testSlots, now.testSlotsWhy?.by ?? null], { 'Away on': [3, 'away'], 'Away off': [1, null], Low: [1, 'low'] }[name], `${what}: after a write that works`)
+        }
+      } finally { await world.done() }
+    }
+  }
+})
+
+test('the first pass at a board\'s start waits for no write of the mode file (F24)', { timeout: 15000 }, async () => {
+  const world = await pc({ settings: { testSlotsAway: 3 } })
+  try {
+    const board = await world.boot({ write: () => new Promise(() => {}), isWaited: false, answerWaitMs: 60_000 })
+    await board.cpu.apply()
+    assert.equal(board.lists.count, 1, 'the whole pass ran')
+  } finally { await world.done() }
+})
+
+test('a changed setting is in the settings first and then in the mode file, for the two settings its number comes from', async () => {
+  const world = await pc({ settings: { testSlots: 1 } })
+  try {
+    const board = await world.boot()
+    await board.away({ on: true })
+    for (const [key, value, number] of [['testSlotsAway', 3, 3], ['testSlotsAway', null, 1], ['testSlots', 2, 2], ['testSlotsAway', 1, 1]]) {
+      await settingNow(world.config, key, value, () => board.writer.beat())
+      assert.equal(world.counts(), number, `${key} ${value}`)
+    }
+    let writes = 0
+    await settingNow(world.config, 'maxWorkers', 4, async () => { writes += 1 })
+    assert.deepEqual([world.config.maxWorkers, writes], [4, 0], 'no other setting writes it')
+  } finally { await world.done() }
+})
+
 test('why a number counts: Away\'s own with its end, or the normal one while Away is on; nothing else, and nothing the queue does not read', () => {
   const config = { testSlots: 2, testSlotsAway: 3 }
   const mode = (more = {}) => ({ level: 'full', beat: START, slots: { full: 3 }, away: { since: 1, who: 'x', until: START + HOUR }, ...more })
-  assert.deepEqual(testSlotsWhy(config, mode(), 3), { by: 'away', until: START + HOUR })
-  assert.deepEqual(testSlotsWhy(config, mode({ away: { until: null } }), 3), { by: 'away', until: null })
-  assert.deepEqual(testSlotsWhy({ testSlots: 2 }, mode({ slots: { full: 2 } }), 2), { by: 'normal', until: START + HOUR })
-  assert.deepEqual(testSlotsWhy({ testSlots: 3, testSlotsAway: 3 }, mode(), 3), { by: 'away', until: START + HOUR }, 'the same number: Away\'s own')
+  // The switch as it is now is the one in the file, unless a case says otherwise.
+  const why = (settings, file, counts, now = file) => testSlotsWhy(settings, file, counts, now)
+  assert.deepEqual(why(config, mode(), 3), { by: 'away', until: START + HOUR })
+  assert.deepEqual(why(config, mode({ away: { until: null } }), 3), { by: 'away', until: null })
+  assert.deepEqual(why({ testSlots: 2 }, mode({ slots: { full: 2 } }), 2), { by: 'normal', until: START + HOUR })
+  assert.deepEqual(why(config, mode({ level: 'low', away: undefined }), 1), { by: 'low', until: null })
+  assert.deepEqual(why({ testSlots: 3, testSlotsAway: 3 }, mode(), 3), { by: 'away', until: START + HOUR }, 'the same number: Away\'s own')
   // The end passed at that write, Away off, Low, no file, a setting or a file the queue does not read (yet).
-  assert.equal(testSlotsWhy(config, mode({ beat: START + HOUR, slots: { full: 2 } }), 2), null)
-  assert.equal(testSlotsWhy(config, mode({ away: undefined, slots: { full: 2 } }), 2), null)
-  assert.equal(testSlotsWhy(config, mode({ level: 'low' }), 1), null)
-  for (const none of [null, undefined]) assert.equal(testSlotsWhy(config, none, 1), null)
-  assert.equal(testSlotsWhy(config, mode(), 1), null, 'the queue says one (an old file)')
-  assert.equal(testSlotsWhy(config, mode({ slots: { full: 2 } }), 3), null, 'the file does not have the setting yet')
-  assert.equal(testSlotsWhy(config, mode(), null), null)
+  assert.equal(why(config, mode({ beat: START + HOUR, slots: { full: 2 } }), 2), null)
+  assert.equal(why(config, mode({ away: undefined, slots: { full: 2 } }), 2), null)
+  assert.equal(why(config, mode({ level: 'low', away: undefined }), 3), null, 'never up to 3 for Low')
+  for (const none of [null, undefined]) assert.equal(why(config, none, 1, { level: 'full', away: null }), null)
+  assert.equal(why(config, mode(), 1), null, 'the queue says one (an old file)')
+  assert.equal(why(config, mode({ slots: { full: 2 } }), 3), null, 'the file does not have the setting yet')
+  assert.equal(why(config, mode(), null), null)
+  // The file has another switch than the one that is on now: its write is late, or failed.
+  for (const now of [{ level: 'full', away: null }, { level: 'low', away: null }, { level: 'full', away: { since: 2, until: START + HOUR } }, { level: 'full', away: { since: 1, until: null } }, { level: null, away: null }, undefined]) {
+    assert.equal(why(config, mode(), 3, now ?? null), null, JSON.stringify(now))
+  }
+  assert.equal(why(config, mode({ level: 'low', away: undefined }), 1, { level: 'full', away: null }), null)
+  assert.equal(why({ testSlots: 2 }, mode({ away: undefined, slots: { full: 2 } }), 2, { level: 'full', away: { since: null, until: null } }), null, 'on now, off in the file')
 })
 
 test('the server: the writer asks for the number at each write, both settings are written at once and refused elsewhere, and the page gets why', async () => {
   const server = await source('server.mjs')
   assert.match(server, /slots: \(\{ away, at \}\) => testSlotsNow\(config, away, at\)\.slots,/)
-  assert.match(server, /testSlotsWhy: counts => testSlotsWhy\(config, heavyMode\?\.written\(\), counts\),/)
+  assert.match(server, /testSlotsWhy: \(counts, now\) => testSlotsWhy\(config, heavyMode\?\.written\(\), counts, now\),/)
   assert.deepEqual([...TEST_SLOTS_KEYS], ['testSlots', 'testSlotsAway'])
   assert.match(server, /if \(TEST_SLOTS_KEYS\.includes\(checked\.key\) && heavyMode === null\) return/)
-  assert.match(server, /if \(TEST_SLOTS_KEYS\.includes\(checked\.key\)\) await heavyMode\.beat\(\)/)
+  assert.match(server, /else await settingNow\(config, checked\.key, checked\.value, \(\) => heavyMode\.beat\(\)\)/)
+  assert.match(server, /const written = heavyMode\?\.level\(state\)\s+awayKeepers\?\.sync\(state\.away, null\)\s+return written/)
   const asked = []
   const cpu = cpuLimiter({ file: 'none', platform: 'linux', testSlots: () => 3, testSlotsWhy: counts => { asked.push(counts); return { by: 'away', until: null } } })
   assert.deepEqual([cpu.view().testSlots, cpu.view().testSlotsWhy, asked], [3, { by: 'away', until: null }, [3, 3]], 'one look for both')
 })
 
+const tomorrow19 = () => { const day = new Date(); return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1, 19).getTime() }
 const at19 = () => { const day = new Date(); return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 19).getTime() }
 
 test('the CPU line says which number counts and why', async () => {
@@ -378,12 +484,13 @@ test('the CPU line says which number counts and why', async () => {
   const page = {}
   vm.runInNewContext(`${script.slice(script.indexOf('// cpu:start'), script.indexOf('// cpu:end'))}\nthis.cpuView = cpuView`, page)
   const line = more => page.cpuView({ available: true, level: 'full', count: 4, fault: null, cores: 24, lowCores: 2, testSlots: 3, away: { since: 1, who: 'x', until: at19() }, ...more }).count
-  assert.equal(line({ testSlotsWhy: { by: 'away', until: at19() } }), 'Away: full power, the PC stays awake until 19:00 · up to 3 test runs at once (Away, until 19:00)')
+  assert.equal(line({ testSlotsWhy: { by: 'away', until: at19() } }), 'Away: full power, the PC stays awake until 19:00 · up to 3 test runs at once (Away)')
   assert.match(line({ testSlots: 1, testSlotsWhy: { by: 'away', until: null } }), / · one test run at a time \(Away\)$/)
   assert.match(line({ testSlots: 2, testSlotsWhy: { by: 'normal', until: at19() } }), / · up to 2 test runs at once \(the normal number\)$/)
   const other = new Date(at19())
   other.setDate(other.getDate() + 1)
-  assert.match(line({ testSlotsWhy: { by: 'away', until: other.getTime() } }), /\(Away, until [A-Z][a-z]{2} \d+ [A-Z][a-z]{2} 19:00\)$/)
+  assert.match(line({ away: { since: 1, who: 'x', until: other.getTime() }, testSlotsWhy: { by: 'away', until: other.getTime() } }), /until [A-Z][a-z]{2} \d+ [A-Z][a-z]{2} 19:00 · up to 3 test runs at once \(Away\)$/, 'the end once, with its day')
+  assert.match(line({ level: 'low', away: null, testSlots: 1, testSlotsWhy: { by: 'low', until: null } }), / · one test run at a time$/, 'the line says Low already')
   assert.equal(line({ away: null, testSlots: 2, testSlotsWhy: null }), 'full power · up to 2 test runs at once', 'Away has ended')
 })
 
@@ -394,6 +501,18 @@ const panelState = (more = {}, cpu = {}) => ({
 })
 const step = by => `[data-setting="testSlotsAway"][data-step="${by}"]`
 const SAME = '[data-setting="testSlotsAway"][data-value="null"]'
+
+test('a click on Away: the CPU line and the panel both show the answer at once', async () => {
+  const cpuOf = on => ({ available: true, awayAvailable: true, level: 'full', count: 0, fault: null, cores: 24, lowCores: 2, away: on ? { since: 1, who: 'x', until: at19() } : null, testSlots: on ? 3 : 2, testSlotsWhy: on ? { by: 'away', until: at19() } : null })
+  let on = true
+  const page = await openPage({ state: panelState({ testSlotsAway: 3 }, cpuOf(true)), answers: request => { if (request.url === '/api/cpu') on = request.body.away; return reply(cpuOf(on)) } })
+  try {
+    assert.deepEqual([page.text('#test-slots-now'), / · up to 3 test runs at once \(Away\)$/.test(page.text('#cpu-count'))], ['Now: up to 3 test runs at once (Away, until 19:00).', true])
+    await page.click('[data-cpu="away"]')
+    assert.deepEqual(page.sent('/api/cpu').map(one => one.body), [{ away: false }])
+    assert.deepEqual([page.text('#test-slots-now'), page.text('#cpu-count')], ['Now: up to 2 test runs at once.', 'full power · up to 2 test runs at once'])
+  } finally { await page.close() }
+})
 
 test('the ⚙ panel: Away\'s own number with − and +, "Same as normal", and which number counts now', async () => {
   let testSlotsAway = null
@@ -415,11 +534,13 @@ test('the ⚙ panel: Away\'s own number with − and +, "Same as normal", and wh
   for (const [cpu, words] of [
     [{ testSlots: 3, away: { until: at19() }, testSlotsWhy: { by: 'away', until: at19() } }, 'Now: up to 3 test runs at once (Away, until 19:00).'],
     [{ testSlots: 2, away: { until: null }, testSlotsWhy: { by: 'normal', until: null } }, 'Now: up to 2 test runs at once (the normal number).'],
-    [{ testSlots: 1, level: 'low' }, 'Now: one test run at a time (Low).'],
+    [{ testSlots: 1, level: 'low', testSlotsWhy: { by: 'low', until: null } }, 'Now: one test run at a time (Low).'],
+    [{ testSlots: 3, level: 'low' }, 'Now: up to 3 test runs at once.'],
+    [{ testSlots: 3, away: { until: tomorrow19() }, testSlotsWhy: { by: 'away', until: tomorrow19() } }, /^Now: up to 3 test runs at once \(Away, until [A-Z][a-z]{2} \d+ [A-Z][a-z]{2} 19:00\)\.$/],
     [{ testSlots: null }, ''],
   ]) {
     const one = await openPage({ state: panelState({ testSlotsAway: 3 }, cpu) })
-    try { assert.equal(one.text('#test-slots-now'), words) } finally { await one.close() }
+    try { assert[words instanceof RegExp ? 'match' : 'equal'](one.text('#test-slots-now'), words) } finally { await one.close() }
   }
   for (const gone of [{ testSlots: undefined, testSlotsAway: undefined }, { testSlotsAway: undefined }]) {
     const other = await openPage({ state: panelState(gone) })

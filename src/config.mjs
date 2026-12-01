@@ -612,7 +612,8 @@ export function configProblem(fileText) {
   if (has('cpuLimit') && cpuLevelOf(raw.cpuLimit) === null) return wrong('cpuLimit', '"full" or "low"')
   if (has('keepAwakeDir') && typeof raw.keepAwakeDir !== 'string') return wrong('keepAwakeDir', 'a folder path, or "" for ~/.claude/keep-awake')
   if (has('appAccount') && !(typeof raw.appAccount === 'string' && (raw.appAccount.trim() === '' || ACCOUNT.test(raw.appAccount.trim())))) return wrong('appAccount', 'the id of a Claude account folder (8-4-4-4-12 letters and digits), or ""')
-  for (const key of ['testSlots', 'testSlotsAway']) if (has(key) && !isTestSlots(raw[key])) return wrong(key, `a whole number from ${TEST_SLOTS_RANGE[0]} to ${TEST_SLOTS_RANGE[1]}`)
+  // Null is what testSlotsAway is when it is not set, so it is no fault there.
+  for (const key of ['testSlots', 'testSlotsAway']) if (has(key) && !isTestSlots(raw[key]) && !(key === 'testSlotsAway' && raw[key] === null)) return wrong(key, `a whole number from ${TEST_SLOTS_RANGE[0]} to ${TEST_SLOTS_RANGE[1]}`)
   if (has('browsersRule') && typeof raw.browsersRule !== 'boolean') return wrong('browsersRule', 'true or false')
   if (has('heavyModeWriter') && typeof raw.heavyModeWriter !== 'boolean') return wrong('heavyModeWriter', 'true or false')
   if (has('baseBranch') && !(typeof raw.baseBranch === 'string' && BRANCH.test(raw.baseBranch.trim()))) return wrong('baseBranch', 'a branch name such as "main"')

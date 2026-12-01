@@ -10965,8 +10965,8 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
 - **Its time** is optional, at most 7 days ahead, rounded up to a whole minute; at that time Away ends by itself. Without one it goes on until
   it is switched off. A half-filled box is refused at the click (`validity.badInput`: the browser gives '' for it, as for an empty box, so
   Away went on with no end). With Away on and no end the box is empty.
-- **Kept** in `data/cpu.json` beside the level, so a restart keeps it, and written into the mode file with `slots` beside it. It changes no
-  number of test runs (its own number comes after 2 at once is measured). A kept one that cannot stand (with Low, past its time, over 7 days,
+- **Kept** in `data/cpu.json` beside the level, so a restart keeps it, and written into the mode file with `slots` beside it. Its own
+  number of test runs is part 3, below. A kept one that cannot stand (with Low, past its time, over 7 days,
   a board without keepers) is dropped.
 - **One read** (`readKept`): the level, its time, who and Away come from one text, tried again while Windows holds the file. Only a file that
   is not there, or broken, means "no Away". On any other error the pass ends and the next one reads it again; until then nothing is told,
@@ -11003,18 +11003,25 @@ review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (wi
 - **Not set (null): the normal number.** The go-live of this part changed nothing by itself. "Same as normal" in the panel takes it out of
   config.json again.
 - **When.** `modeWriter` asks `testSlotsNow(config, away, at)` at every write, with the Away switch and the moment which that write itself carries.
-  It writes at every beat (a CPU pass, every 5 s or so), at once when the level or Away changes (after the switch has tried to save it, saved
+  It writes at every beat (after each CPU pass: every `refreshSeconds`, at least 5 s; 10 s on this PC, 30 s by
+  default), at once when the level or Away changes (after the switch has tried to save it, saved
   or not), and at once when one of the two settings changes. The end is looked at there too, so the number drops also when the pass that
   ends Away has not come yet.
 - **Low** is one, by the queue's own rule, and Low ends Away. Runs that already go are never stopped: none starts until fewer go than the
   number now lets.
 - **The board is down:** its process is gone, so the queue takes one. After a restart the kept Away counts again, or is dropped when its end
   has passed. A mode file that is old (2 minutes), broken or missing is one, as before.
-- **Known limit:** the number drops at the first beat after the end. A pass that takes long (a process list may take 20 s) keeps Away's number
-  that much longer, and never more than the 2 minutes after which the mode file is old.
+- **Known limit:** the number drops at the first beat after the end: up to `refreshSeconds` later (10 s on this PC), plus the pass before it. A
+  pass may have several Windows calls after each other (the board's own priority, the list, the cores after Low, the changes), each of up to
+  20 s. Never more than the 2 minutes after which the mode file is old.
+- **A click's answer** (`clicked` in src/cpu.mjs) waits for that click's own write of the mode file, `ANSWER_WAIT_MS` (2 s) at most, and then
+  reads the number and why. A write that fails or hangs never fails the click. No CPU pass waits for it, and neither does the first one at a
+  start (F24). Before the review, almost every click on Away answered with the number and why of before it, and the page showed that until
+  its next refresh.
 - **The page** says which number counts and why, in the CPU line and in the ⚙ panel: "up to 3 test runs at once (Away, until 19:00)", "(the
-  normal number)" when Away is on without one of its own, nothing when Away is off. `testSlotsWhy` takes it from the mode file as it was
-  last written and from the number by the queue's own rule, and says nothing when the two differ.
+  normal number)" when Away is on without one of its own, "(Low)" in the panel, nothing when Away is off. The CPU line
+  has only "(Away)" there, as it says the end already. `testSlotsWhy` takes why from the mode file as it was last written. It says nothing when
+  the queue's own number is another one, or when the switch is no longer as it is in that file (a write that is late or failed).
 - `keepAwakeDir` is this PC's key too now (`PC_KEYS`): it is a folder on this PC.
 
 Tests: test/testSlotsAway.test.mjs (the real switch, writer and queue rule with a clock of their own, and real runs whose Away ends),

@@ -41,7 +41,7 @@ import { landedWaitOf } from './src/work/landedWait.mjs'
 import { chatLogKeeper, isReadOut, leftSubjects } from './src/chatLogs.mjs'
 import { backgroundOf } from './src/chatReport.mjs'
 import { findCodex, makePicture } from './src/codex.mjs'
-import { checkSetting, panelSettings, rebuildsApproved, settingChanged, TEST_SLOTS_ELSEWHERE, TEST_SLOTS_KEYS, testSlotsNow, testSlotsWhy } from './src/boardSettings.mjs'
+import { checkSetting, panelSettings, rebuildsApproved, settingChanged, settingNow, TEST_SLOTS_ELSEWHERE, TEST_SLOTS_KEYS, testSlotsNow, testSlotsWhy } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf, notesToMain } from './src/work/lists.mjs'
 import { plainName } from './src/work/names.mjs'
@@ -3036,8 +3036,9 @@ async function main(args) {
     spare: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
     log: line => console.log(line),
     onLevel: state => {
-      heavyMode?.level(state)
+      const written = heavyMode?.level(state)
       awayKeepers?.sync(state.away, null)
+      return written
     },
     note: () => coreMapNote,
     awayNote: () => awayKeepers?.note() ?? null,
@@ -3047,7 +3048,7 @@ async function main(args) {
     fence: () => workMask,
     heavyFence: () => heavyMask,
     testSlots: () => queueSlots(),
-    testSlotsWhy: counts => testSlotsWhy(config, heavyMode?.written(), counts),
+    testSlotsWhy: (counts, now) => testSlotsWhy(config, heavyMode?.written(), counts, now),
     project: config.project,
     onList: listing => {
       lag?.hear(listing)
@@ -4005,9 +4006,8 @@ async function main(args) {
         }
       }
       if (checked.key === 'routingMode') config.routing = parseRoutingPolicy({ ...(config.routing?.policy ?? {}), mode: checked.value })
-      else config[checked.key] = checked.value
       // Test-slots: into the queue's mode file at once, so a waiting run reads it at its next look.
-      if (TEST_SLOTS_KEYS.includes(checked.key)) await heavyMode.beat()
+      else await settingNow(config, checked.key, checked.value, () => heavyMode.beat())
       readState.reset()
       // Autopilot (2026-10-31): switched on, the open asks are routed at once; switched off, nothing is routed back by itself.
       // 2026-11-02 (the person: "if autopilot is turned on, the outstanding, needing for attentions get reevaluated and possible

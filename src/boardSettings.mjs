@@ -40,13 +40,22 @@ export function testSlotsNow(config, away, at) {
   return { slots: testSlotsOf(config), why: isAway ? 'normal' : null }
 }
 /**
- * Away part 3: why the number on the page counts: `{ by: 'away' or 'normal', until }`, or null (Away is off, or nothing to say). From the mode
- * file as it was last written (`mode`), so it never says more than the queue reads; `counts` is the number by the queue's own rule.
+ * Away part 3: why the number on the page counts: `{ by: 'away', 'normal' or 'low', until }`, or null (nothing to say). From the mode file
+ * as it was last written (`mode`), so it never says more than the queue reads; `counts` is the number by the queue's own rule, and
+ * `now` the switch as it is (`{ level, away }`). A write may be late or fail: while the file has another switch than that, no why.
  */
-export function testSlotsWhy(config, mode, counts) {
-  if (mode?.level !== 'full') return null
+export function testSlotsWhy(config, mode, counts, now) {
+  const awayOf = one => [one?.away?.since ?? null, one?.away?.until ?? null, (one?.away ?? null) !== null].join()
+  if (!mode || mode.level !== now?.level || awayOf(mode) !== awayOf(now)) return null
+  if (mode.level === 'low') return counts === 1 ? { by: 'low', until: null } : null
   const { slots, why } = testSlotsNow(config, mode.away ?? null, mode.beat)
   return why !== null && mode.slots?.full === slots && counts === slots ? { by: why, until: mode.away.until ?? null } : null
+}
+
+/** A changed setting, in the settings the board runs on and, when the mode file's number comes from it, at once in that file (`write`). */
+export async function settingNow(config, key, value, write) {
+  config[key] = value
+  if (TEST_SLOTS_KEYS.includes(key)) await write()
 }
 
 /**

@@ -287,7 +287,8 @@ and the briefings for the main chat and the workers.
   Away, beside them (on the PC's first board only): full power, and the PC is kept awake by the keeper scripts in
   `keepAwakeDir`, until you click Away again or until the time in the box beside it (at most 7 days ahead; empty is no
   end; half filled in, the click is refused). Low ends Away. A restart of the board keeps it; "Shut down" ends it. While
-  the board cannot see its keepers running, it says that the PC may sleep. Away uses the same "Test runs at once" as Full.
+  the board cannot see its keepers running, it says that the PC may sleep. Away can have its own
+  "Test runs at once while Away"; not set, it uses the normal number.
 - "✕ Remove" on a worker's lane asks the main chat to close that worker; a worker that is not free gets a warning
   first, which says what would stop.
 - The evidence picture (B357), the one picture a check shows you: `node tools/evidence.mjs --step B314 --title "..."
@@ -308,7 +309,8 @@ and the briefings for the main chat and the workers.
 `config.json` names in `data` (beside the carry tool's `settings` folder there), tracked with the project. Only with `data`
 set: the board never looks in a `.workerboard` folder by itself. When the file is there, the board reads the project's keys from it and only this PC's keys from `config.json`:
 `project`, `gameRepo`, `appSessions`, `transcripts`, `usageHistory`, `port`, `gamePort`, `codex`, `soundLibrary`,
-`chatHome`, `data`, `pc`, `label`, `sync` and `picturesHome`. A project key still in `config.json` is ignored then, and
+`chatHome`, `data`, `pc`, `label`, `sync`, `picturesHome`, `appAccount`, `browsersRule`, `heavyModeWriter`,
+`testSlots`, `testSlotsAway` and `keepAwakeDir`. A project key still in `config.json` is ignored then, and
 the board names it. The ⚙ panel and the Providers tab write a project key into `board-settings.json`. `examples\board-settings.json`
 shows one. With no `data` or no `board-settings.json` everything stays in `config.json`, as below.
 
