@@ -2,12 +2,13 @@
 // project's picture folder). A chat or the backlog only gives a path; whether it may be shown is decided here, on the
 // real file, so nothing outside those folders can be asked for through the board.
 
-import { copyFile, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
 
 import { picturePath } from './asks.mjs'
 import { DEMO_BYTES, demoPage } from './demo.mjs'
 import { FEEDBACK_BYTES, FEEDBACK_FILE, roundPage } from './demoFeedback.mjs'
+import { writeAtomic } from './write.mjs'
 
 /** An idea's reference picture in its folder (B156). */
 const IDEA_REFERENCE = /^reference-[1-9]\.(png|jpg|webp)$/
@@ -134,12 +135,13 @@ async function readFeedback(demoFile) {
   }
 }
 
-/** Writes the feedback.json beside a demo file, whole or not at all. */
-export async function writeFeedback(demoFile, content) {
-  const file = join(dirname(demoFile), FEEDBACK_FILE)
-  const temporary = `${file}.${process.pid}.tmp`
-  await writeFile(temporary, `${JSON.stringify(content, null, 2)}\n`)
-  await rename(temporary, file)
+/**
+ * Writes the feedback.json beside a demo file, whole or not at all. B1707: through writeAtomic, as everything else the person
+ * writes (flushed, its rename tried again while a reader holds the file; before, one refused rename lost the person's answers).
+ * `fs`: a test's.
+ */
+export async function writeFeedback(demoFile, content, fs = undefined) {
+  await writeAtomic(join(dirname(demoFile), FEEDBACK_FILE), `${JSON.stringify(content, null, 2)}\n`, fs)
 }
 
 /**

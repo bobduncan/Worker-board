@@ -3962,7 +3962,18 @@ someone deleted it.
 1. `src/write.mjs` holds the board's writes. `writeAtomic(file, data)` writes beside (`<file>.<pid>.<random>.tmp`),
    flushes to disk and puts the new file in place with a rename: the file is whole, the old one or the new one.
    `again` tries a rename, a delete or an append again on EPERM, EBUSY and EACCES (five tries; Windows holds a file for
-   a moment while a virus scanner or the indexer reads it). Every write of the board goes through it: the data files,
+   a moment while a virus scanner or the indexer reads it, and refuses a rename over a file any program has open, also for
+   an ordinary read). Its waits (40 ms times the try) end on the clock's tick; only the rename's tries come off it (B1707,
+   point 6 below). B1707 (chat 1, 2026-12-01): `again` also tries a shortage of open files again (EMFILE in this process,
+   ENFILE on the PC; `SHORT`, a list of its own and never in `BUSY`, which the loop claim reads as another process's claim:
+   a shortage there stays an error). The real case: 14 November, 12:10:50 to 12:10:58, five such errors in
+   board-errors.log. On Windows an open that fails this way has made its file already, so `writeBeside` writes each try of
+   the new file under a new name and removes the failed one (`writeAtomic`, the work store's `putInPlace`, the goal map's
+   `rewrite`); and a plain writeFile has emptied the file it should replace, so a plain write over a kept file is never
+   right (the project's settings.local.json in codeJobs.mjs, the app's account record, the lag log: beside and in place
+   since B1707, with their reads tried again too). A long shortage: each read, append and write gives up with EMFILE after
+   about 0.45 s; nothing is emptied, torn or left beside; a call or loop that needs a file fails, shows it and tries again at
+   its next look. Failing would look like an EMFILE line in board-errors.log with an emptied or missing file. Every write of the board goes through it: the data files,
    the settings, the launch entry, the list of boards, the work store (`putInPlace`, `removeItem`), the goal map and
    its daily copy, the ideas, the backlog view, the CPU level, the port file, a new project's files and Codex's
    pictures. A module that takes its file functions as `fs` (the tests' files in memory) keeps them; without `open` a
@@ -3989,7 +4000,25 @@ someone deleted it.
    recap that could not be written is said in the goal's re-check; the chats' names record holds a held rename once.
 5. The tests take their folders away with retries (`test/tempDir.mjs`, `maxRetries` on every clean-up); the two-board
    test runs on fixed ports below the system's own range and waits for a stopped board's port.
-6. Not in it: the data layout of any file; files made new under a name of their own (a pasted picture, a brainstorm
+6. **A file that is read often (B1707, chat 1's F126, 2026-12-01).** In B1674's go-live readForWait.test.mjs's case "the wait
+   also waits for a field that comes in a later write" failed once on its 3 s limit; its write was still trying its rename.
+   Windows refuses a rename over a file while any program has it open, also for an ordinary read, and all timers on the PC
+   end on one clock tick (about every 15.6 ms; 64 to 71% of one program's timers ended within 1 ms of another's). So the
+   rename's fixed waits met the readers that woke with them: with one program that read every 20 ms, 3 of 85 writes failed
+   for good. `moveInPlace` now makes ten quick tries first (a timer of 1 ms before each, `RENAME_QUICK`), then the seven waits
+   as before (60 ms times the wait), and after each timer it lets a random 0 to 16 ms pass without one (`TICK_MOST_MS`), a
+   turn of the loop at a time (`renamePause`, setImmediate), so the try comes off the tick: with 2 to 16 programs that read
+   every 20 ms no write failed. It blocks nothing else, costs at most 16 ms of one core per refused try and never gives up
+   earlier than before (the case after the PC woke). Everything that goes through `moveInPlace` gets it (the work store,
+   `writeAtomic`, `writeUnflushed`, the goal map, the go-live line); `again`'s other uses (reads, deletes, appends) wait as
+   before. What stays: a reader that never pauses (with one, 3 of 54 writes failed), and a read that stands still for over
+   about 2 s (single opens and renames stood still for up to 1.9 s beside a go-live check; why is not known). The test's two
+   waiting cases go by what happened, never by the clock (the write starts after the second look and takes as long as it
+   needs; the first look after its end must see it; a failed write ends the wait with its own error), and "at once" counts
+   the looks. `writeFeedback` (the person's answers in a demo) goes through `writeAtomic` too: its one rename had no second
+   try. Failing would look like one of these cases failing in a go-live again, or a new refused rename in board-errors.log
+   while no other program holds that file for longer. Trials: the project's logs/read-blocks-write-trial/.
+7. Not in it: the data layout of any file; files made new under a name of their own (a pasted picture, a brainstorm
    thread's first file, the store's id claims), which are never written over.
 
 ## An ask's title and its context (B452)
@@ -4217,7 +4246,7 @@ reads, so all of them were looked at:
    longer "it is not there". 2026-11-13 (chat 1): a rename refused once with EPERM right after the PC woke (an indexer or
    a virus scanner holding the file) had the head line say "Loop-lock failing since 20:59 ... also telling the chats where the
    board is" for over an hour while both files were fine, because nothing cleared either: now `moveInPlace` tries the rename
-   eight times (`RENAME_TRIES`, 60 ms times the try: about 1.7 s), `loopGate` reports every heartbeat that answered
+   eight times (`RENAME_TRIES`, 60 ms times the try: about 1.7 s; since B1707 ten quick tries first, below), `loopGate` reports every heartbeat that answered
    (`onSucceeded` → `loops.succeeded('loop-lock')`), the bridge note is claimed until it is written (src/bridgeClaim.mjs
    `claimUntilWritten`, a backoff up to a minute, the board closing ends it; the start and the loops' gain wait for its FIRST
    try alone, so the note is there for the chats before the loops run and a lasting refusal holds nothing longer than one write;

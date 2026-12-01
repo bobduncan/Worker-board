@@ -6,11 +6,12 @@
 // run; a line is still written when a project process uses over a core, so a lag in a game names its cause (F87, 2026-11-27 17:15).
 
 import { execFile, spawn } from 'node:child_process'
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { isChatProcess, isHeavyRun, keyOf } from './cpu.mjs'
+import { again, writeUnflushed } from './write.mjs'
 
 /** How often a line is written. */
 export const EVERY_MS = 60_000
@@ -292,9 +293,10 @@ export function lagRecorder({ file, cores, probe, gpu = async () => null, cpus =
   const tidy = async () => {
     tidiedAt = now()
     let text
-    try { text = await readFile(file, 'utf8') } catch (error) { if (error?.code === 'ENOENT') return 0; throw error }
+    try { text = await again(() => readFile(file, 'utf8')) } catch (error) { if (error?.code === 'ENOENT') return 0; throw error }
     const kept = keepRecent(text, now())
-    if (kept.dropped > 0) await writeFile(file, kept.text)
+    // B1707: written beside and put in place, never a plain write over the kept log (a shortage of open files empties it).
+    if (kept.dropped > 0) await writeUnflushed(file, kept.text)
     return kept.dropped
   }
   const minute = async () => {

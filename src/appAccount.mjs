@@ -15,9 +15,10 @@
 // archived state changed, never a launch stub; the app reads that account's list when the person switches back.
 
 import { basename, dirname, join } from 'node:path'
-import { readFile as readFileNow, writeFile as writeFileNow, mkdir as mkdirNow } from 'node:fs/promises'
+import { readFile as readFileNow, writeFile as writeFileNow, mkdir as mkdirNow, open as openNow, rename as renameNow, rm as rmNow } from 'node:fs/promises'
 
 import { isInside, parseAppChat } from './appChats.mjs'
+import { again, writeAtomic } from './write.mjs'
 
 /** An account's id as the app names its folders and `lastKnownAccountUuid`. */
 export const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -124,7 +125,7 @@ export function toImport({ folders = [], dir, app, board, chatHome, prefix }) {
  * `readAccountFolders`), `list()` the list of chats ({ prefix, main }). `record` is data/app-account.json. While away,
  * `importMissing()` copies the board chats' files of `toImport` (new files only: flag 'wx'), at most every `importEveryMs`.
  */
-export function accountWatch({ appSessions, setting = null, record, chatHome, folders, list, ask = null, clock = Date.now, fs = { readFile: readFileNow, writeFile: writeFileNow, mkdir: mkdirNow }, log = () => {}, everyMs = 5000, importEveryMs = 60_000, settleMs = RETURN_SETTLE_MS }) {
+export function accountWatch({ appSessions, setting = null, record, chatHome, folders, list, ask = null, clock = Date.now, fs = { readFile: readFileNow, writeFile: writeFileNow, mkdir: mkdirNow, open: openNow, rename: renameNow, rm: rmNow }, log = () => {}, everyMs = 5000, importEveryMs = 60_000, settleMs = RETURN_SETTLE_MS }) {
   let picture = null
   let board = null
   // B1283: the record's ask (`{ id, app }`, open or answered) and the account declined with B, kept in the record across restarts.
@@ -133,7 +134,7 @@ export function accountWatch({ appSessions, setting = null, record, chatHome, fo
   let declined = undefined
   const loadRecord = async () => {
     if (recorded !== null) return recorded
-    recorded = await fs.readFile(record, 'utf8').then(text => JSON.parse(text) ?? {}, () => ({}))
+    recorded = await again(() => fs.readFile(record, 'utf8')).then(text => JSON.parse(text) ?? {}, () => ({}))
     if (recorded === null || typeof recorded !== 'object') recorded = {}
     asked = recorded.ask !== null && typeof recorded.ask === 'object' && typeof recorded.ask.id === 'string' ? { id: recorded.ask.id, app: recorded.ask.app ?? null } : null
     declined = isId(recorded.declined) ? recorded.declined.toLowerCase() : null
@@ -143,7 +144,8 @@ export function accountWatch({ appSessions, setting = null, record, chatHome, fo
     recorded = { ...(await loadRecord()), ...more }
     for (const key of Object.keys(recorded)) if (recorded[key] === null || recorded[key] === undefined) delete recorded[key]
     await fs.mkdir(dirname(record), { recursive: true }).catch(() => {})
-    await fs.writeFile(record, `${JSON.stringify(recorded, null, 2)}\n`).catch(() => {})
+    // B1707: written beside and put in place, never a plain write over the kept record (a shortage of open files empties it).
+    await writeAtomic(record, `${JSON.stringify(recorded, null, 2)}\n`, fs).catch(() => {})
   }
   let readAt = -Infinity
   let importedAt = -Infinity
