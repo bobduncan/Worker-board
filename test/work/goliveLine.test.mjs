@@ -980,10 +980,12 @@ test('third check 5: own-merge is tried again with the backoff and counts toward
 test('land.ps1 is started detached and hidden with no pipes, and unref-ed, so it outlives the board and opens no window', () => {
   const seen = []
   const child = { pid: 321, on() {}, unref() { seen.push('unref') } }
-  const pid = startLand({ boardDir: 'C:/b', branch: 'b1-lamps', by: lineBy({ step: 'B1', by: 'Worker 3' }), start: (command, args, options) => { seen.push({ command, args, options }); return child } })
+  assert.throws(() => startLand({ boardDir: 'C:/b', branch: 'b1-lamps', by: 'x', start: () => ({ pid: 1 }) }), /only with the full head it lands/, 'fault 2: never without the head')
+  assert.throws(() => startLand({ boardDir: 'C:/b', branch: 'b1-lamps', by: 'x', head: hex(1).slice(0, 8), start: () => ({ pid: 1 }) }), /only with the full head it lands/)
+  const pid = startLand({ boardDir: 'C:/b', branch: 'b1-lamps', by: lineBy({ step: 'B1', by: 'Worker 3' }), head: hex(1).toUpperCase(), start: (command, args, options) => { seen.push({ command, args, options }); return child } })
   assert.equal(pid, 321)
   assert.equal(seen[0].command, 'powershell')
-  assert.deepEqual(seen[0].args, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join('C:/b', 'tools', 'land.ps1'), 'b1-lamps', '-By', 'go-live line - B1 - Worker 3'])
+  assert.deepEqual(seen[0].args, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join('C:/b', 'tools', 'land.ps1'), 'b1-lamps', '-By', 'go-live line - B1 - Worker 3', '-Head', hex(1)], 'fault 2: land.ps1 gets the head it lands')
   assert.equal(seen[0].options.detached, true)
   assert.equal(seen[0].options.windowsHide, true)
   assert.equal(seen[0].options.stdio, 'ignore')
@@ -2083,6 +2085,260 @@ test('small check 7: writeGos refuses a missing path, and leaves no temp file wh
     assert.deepEqual((await readdir(dataDir)).filter(one => one.endsWith('.tmp')), [])
   } finally {
     await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+// ---- Part B's last check (chat 1's review of 7e4d78a4, 2026-12-01): five faults in the order of events, each red first on 7e4d78a4.
+
+test('last check, fault 1: a landing whose land.ps1 died is ONE gone mark and a fault after 20 minutes at 30-second looks, with a pid and without; then it starts again after its wait', async () => {
+  for (const how of ['with a pid', 'without a pid']) {
+    const { store, data, remote, done } = await setUp()
+    try {
+      const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+      const heads = new Map([['b1-lamps', hex(1)]])
+      const clock = { now: NOW + 10 * 60_000 }
+      const started = []
+      const writes = failingWrites(text => /"pid": 4001/.test(text))
+      // runs: the process is gone right after the start (a PC restart, a kill); no lock names it.
+      const runner = runnerOf({ store, data, heads, clock, started, calls: [], runs: () => false, ...(how === 'without a pid' ? { lineFs: writes.fs } : {}) })
+      assert.equal((await runner.pass()).did, 'started', how)
+      assert.equal((await readLine(lineFileOf(data))).items[0].pid, how === 'with a pid' ? 4001 : null, how)
+      const marks = new Set()
+      const dids = []
+      for (let look = 0; look < 44; look += 1) {
+        clock.now += 30_000
+        const pass = await runner.pass()
+        dids.push(pass.did)
+        const kept = (await readLine(lineFileOf(data))).items[0]
+        if (kept.state === 'landing') marks.add(kept.goneAt)
+        if (pass.did === 'fault') break
+      }
+      assert.equal(marks.size, 1, `${how}: one gone mark, never cleared and set again (${[...marks].join(', ')})`)
+      assert.equal(dids.at(-1), 'fault', `${how}: the 20-minute rule fired (${dids.join(' ')})`)
+      assert.equal(dids.length, 41, `${how}: at the look after 20 minutes`)
+      const back = (await readLine(lineFileOf(data))).items[0]
+      assert.deepEqual([back.state, back.pid, Number.isFinite(back.retryAt)], ['waiting', undefined, true], how)
+      assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line', how)
+      clock.now = back.retryAt + 1
+      assert.equal((await runnerOf({ store, data, heads, clock, started, calls: [], runs: () => true }).pass()).did, 'started', `${how}: a start after the fault's wait`)
+    } finally {
+      await done()
+    }
+  }
+})
+
+test('last check, fault 1: a landing seen running again loses its gone mark once; a lock that appears only at the third look gives a pid-less landing its pid and clears the mark', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    let runs = true
+    const runner = runnerOf({ store, data, heads, clock, started, calls: [], runs: () => runs })
+    assert.equal((await runner.pass()).did, 'started')
+    runs = false
+    clock.now += 30_000
+    assert.equal((await runner.pass()).did, 'gone')
+    const marked = (await readLine(lineFileOf(data))).items[0].goneAt
+    assert.ok(Number.isFinite(marked))
+    runs = true
+    clock.now += 30_000
+    assert.equal((await runner.pass()).did, 'landing', 'seen running again')
+    assert.equal((await readLine(lineFileOf(data))).items[0].goneAt, undefined, 'the mark goes')
+    // Without a pid: the lock appears at the third look (land.ps1 sweeps branches first), and the mark goes with the pid written.
+    const { store: store2, data: data2, remote: remote2, done: done2 } = await setUp()
+    try {
+      await lined(store2, remote2, [['b1-lamps', hex(1)]])
+      const writes = failingWrites(text => /"pid": 4001/.test(text))
+      let looks = 0
+      let by = null
+      const kept = () => readLine(lineFileOf(data2)).then(line => line.items[0])
+      const holderBy = () => (looks >= 3 && by !== null ? { by, branch: 'b1-lamps', pid: 4001, ageMs: 1000 } : null)
+      const late2 = runnerOf({ store: store2, data: data2, heads: new Map([['b1-lamps', hex(1)]]), clock, started: [], calls: [], lineFs: writes.fs, runs: pid => pid === 4001, lockHolder: holderBy })
+      assert.equal((await late2.pass()).did, 'started')
+      by = lineBy(await kept())
+      assert.equal((await kept()).pid, null, 'the pid write failed')
+      for (looks = 1; looks <= 2; looks += 1) { clock.now += 30_000; assert.equal((await late2.pass()).did, 'gone', `look ${looks}: no lock yet`) }
+      const marked2 = (await kept()).goneAt
+      assert.ok(Number.isFinite(marked2))
+      clock.now += 30_000
+      assert.equal((await late2.pass()).did, 'landing', 'the lock names it now')
+      assert.deepEqual([(await kept()).pid, (await kept()).goneAt], [4001, undefined], 'the pid written and the mark cleared together')
+    } finally {
+      await done2()
+    }
+  } finally {
+    await done()
+  }
+})
+
+test('last check, fault 4: a could-not-check on H0 does not count for a builder\'s new head (one more try, not held); the line\'s own merge keeps the count', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    const runner = runnerOf({ store, data, heads, clock, started, calls: [] })
+    assert.equal((await runner.pass()).did, 'started')
+    const stalled = async head => landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head, result: 'refused', kind: 'could-not-check', why: 'the run stalled', open: [] })
+    await stalled(hex(1))
+    clock.now += 60_000
+    assert.equal((await runner.pass()).did, 'unchecked')
+    assert.deepEqual([(await readLine(lineFileOf(data))).items[0].unchecked, (await readLine(lineFileOf(data))).items[0].held], [1, false])
+    // The builder pushes H2 and chat 1 records a go on it: the look takes H2 over and starts it; its first could-not-check is one more try.
+    heads.set('b1-lamps', hex(2))
+    await store.recordGo('b1-lamps', hex(2), { at: clock.now })
+    clock.now += 60_000
+    assert.equal((await runner.pass()).did, 'started')
+    assert.deepEqual([(await readLine(lineFileOf(data))).items[0].head, (await readLine(lineFileOf(data))).items[0].unchecked], [hex(2), undefined], 'a new head of the builder clears the marks')
+    await stalled(hex(2))
+    clock.now += 60_000
+    const once = await runner.pass()
+    assert.equal(once.did, 'unchecked', once.why)
+    assert.deepEqual([(await readLine(lineFileOf(data))).items[0].unchecked, (await readLine(lineFileOf(data))).items[0].held], [1, false], 'not held, Main not told')
+    assert.deepEqual(await notesTo(store, 'main'), [])
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line')
+    // The line's own merge (main moved; the merge M is pushed and taken as the head) is the same change: the count goes on, and the second hold tells Main.
+    const own = runnerOf({ store, data, heads, merged: new Map([['b1-lamps', hex(7)]]), clock, started, calls: [], since: new Map([[`${hex(2)}..${hex(7)}`, [`${hex(7)} ${hex(2)} ${mainOf('e')}`]]]), mainHolds: new Set([mainOf('e')]), onMerge: async () => heads.set('b1-lamps', hex(7)) })
+    clock.now += 60_000
+    assert.equal((await own.pass()).did, 'started')
+    assert.deepEqual([(await readLine(lineFileOf(data))).items[0].head, (await readLine(lineFileOf(data))).items[0].unchecked], [hex(7), 1], 'the own merge keeps the count')
+    await stalled(hex(7))
+    clock.now += 60_000
+    assert.equal((await own.pass()).did, 'unchecked-held')
+    assert.equal((await readLine(lineFileOf(data))).items[0].held, true)
+    assert.equal((await notesTo(store, 'main')).length, 1, 'Main told once')
+  } finally {
+    await done()
+  }
+})
+
+test('last check, fault 5: a read of the line that fails in the last look is a no: the item waits again, no fault, nothing started, and the next good look starts it; a read that fails once is read again', async () => {
+  for (const how of ['every time', 'once']) {
+    const { store, data, remote, done } = await setUp()
+    try {
+      const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+      const heads = new Map([['b1-lamps', hex(1)]])
+      const clock = { now: NOW + 10 * 60_000 }
+      const started = []
+      let landingWritten = false
+      let failed = 0
+      // The read right after the start was written is the last look's; it fails (EBUSY) every time, or once.
+      const fs = { ...LINE_FILES,
+        writeFile: async (path, text) => { if (/"state": "landing"/.test(text)) landingWritten = true; return writeFile(path, text) },
+        readFile: async (path, enc) => { if (landingWritten && (how === 'every time' || failed === 0)) { failed += 1; throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }) } return readFile(path, enc) } }
+      const runner = runnerOf({ store, data, heads, clock, started, calls: [], lineFs: fs })
+      const first = await runner.pass()
+      if (how === 'once') {
+        assert.deepEqual([first.did, started.length], ['started', 1], `${how}: ${first.why}`)
+        assert.ok(failed >= 1)
+        continue
+      }
+      assert.deepEqual([first.did, started.length], ['none', 0], `${how}: ${first.why}`)
+      assert.match(first.why, /was not started \(EBUSY\)/)
+      landingWritten = false
+      const kept = (await readLine(lineFileOf(data))).items[0]
+      assert.deepEqual([kept.state, kept.pid, kept.retryAt, (await readLine(lineFileOf(data))).faults ?? 0], ['waiting', undefined, undefined, 0], 'waiting again, no fault counted')
+      assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line')
+      clock.now += 30_000
+      const next = await runnerOf({ store, data, heads, clock, started, calls: [] }).pass()
+      assert.deepEqual([next.did, started.length], ['started', 1], next.why)
+    } finally {
+      await done()
+    }
+  }
+})
+
+test('last check, fault 5: a runLand that throws at once did not start: the item waits again and the next look starts it', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    const runner = goliveRunner({
+      dataDir: data, boardDir: 'C:/fake/board', git: fakeGit({ heads, calls: [] }), tempRoot: data, runLand: () => { throw new Error('powershell is not on the PATH') },
+      now: () => clock.now, paused: async () => false, level: async () => 'full', lockBusy: () => null, stepState: async one => valueOf(await item(store.dir, one), 'State'), apply: body => store.later(clock.now - NOW)(body),
+    })
+    const first = await runner.pass()
+    assert.deepEqual([first.did, started.length], ['none', 0], first.why)
+    assert.match(first.why, /was not started \(powershell is not on the PATH\)/)
+    assert.deepEqual([(await readLine(lineFileOf(data))).items[0].state, (await readLine(lineFileOf(data))).items[0].pid], ['waiting', undefined])
+    assert.equal((await runnerOf({ store, data, heads, clock, started, calls: [] }).pass()).did, 'started')
+  } finally {
+    await done()
+  }
+})
+
+test('last check, 6a: the golive-coverage warning clears when its step leaves the line, is held or takes a new head, and when no step is at four looks any more; a step that left hides no other step\'s all-clear', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const ids = await lined(store, remote, [['b1-lamps', hex(3)], ['b2-lamps', hex(5)]])
+    // Both heads are merges of main whose commits git cannot list: no coverage answer for either.
+    const heads = new Map([['b1-lamps', hex(3)], ['b2-lamps', hex(5)]])
+    await store.recordGo('b1-lamps', hex(1))
+    await store.recordGo('b2-lamps', hex(2))
+    const clock = { now: NOW + 10 * 60_000 }
+    const warned = []
+    const fails = new Set([`rev-list --parents ${hex(1)}..${hex(3)}`, `rev-list --parents ${hex(2)}..${hex(5)}`])
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [], fails, warn: (step, why) => warned.push(step === null ? 'clear' : step) })
+    for (let look = 0; look < 4; look += 1) assert.equal((await runner.pass()).did, 'none')
+    assert.deepEqual(warned.slice(-2), [ids[0], ids[1]], 'both warned from the fourth look')
+    // Main takes b1 out: at the next look only b2 stands, and the warning for b1 is gone with it (b2 still warns).
+    warned.length = 0
+    assert.equal((await store.keeper({ action: 'line-out', id: ids[0] })).ok, true)
+    assert.equal((await runner.pass()).did, 'none')
+    assert.deepEqual(warned, [ids[1]], 'only b2 warns now')
+    // b2 held: no count for a held item: the all-clear.
+    warned.length = 0
+    assert.equal((await store.keeper({ action: 'line-hold', id: ids[1], on: 'on', why: 'not today' })).ok, true)
+    assert.equal((await runner.pass()).did, 'none')
+    assert.deepEqual(warned, ['clear'])
+    // Released: it counts again from one (four looks to the warning), and a new head clears the count too.
+    warned.length = 0
+    assert.equal((await store.keeper({ action: 'line-hold', id: ids[1], on: 'off' })).ok, true)
+    for (let look = 0; look < 3; look += 1) assert.equal((await runner.pass()).did, 'none')
+    assert.deepEqual(warned, ['clear', 'clear', 'clear'], 'three looks: not yet')
+    heads.set('b2-lamps', hex(6))
+    fails.add(`rev-list --parents ${hex(2)}..${hex(6)}`)
+    warned.length = 0
+    for (let look = 0; look < 3; look += 1) assert.equal((await runner.pass()).did, 'none')
+    assert.deepEqual(warned, ['clear', 'clear', 'clear'], 'the new head started the count again')
+    assert.equal((await runner.pass()).did, 'none')
+    assert.deepEqual(warned.at(-1), ids[1], 'the fourth look on the new head warns')
+    // Git answers again: the all-clear with the same runner.
+    fails.clear()
+    const clear = runnerOf({ store, data, heads, clock, started: [], calls: [], since: new Map([[`${hex(2)}..${hex(6)}`, [`${hex(6)} ${hex(2)} ${mainOf('e')}`]]]), mainHolds: new Set([mainOf('e')]), warn: (step, why) => warned.push(step === null ? 'clear' : step) })
+    void clear
+    warned.length = 0
+    assert.equal((await runner.pass()).did, 'none', 'the fake lists no commits for the old key: still no answer? no: fails cleared, since empty: a plain answer')
+    assert.deepEqual(warned.at(-1), 'clear')
+  } finally {
+    await done()
+  }
+})
+
+test('last check, 6b: a loop error without a step has no "undefined:" and no look count in its words (one log line per cause)', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    await lined(store, remote, [['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const runner = runnerOf({ store, data, heads: new Map([['noMain', true]]), clock, started: [], calls: [] })
+    for (let look = 0; look < 3; look += 1) assert.equal((await runner.pass()).did, 'none')
+    const fourth = await runner.pass()
+    const fifth = await runner.pass()
+    assert.equal(fourth.did, 'error')
+    assert.equal(fourth.step, undefined)
+    assert.equal(fourth.why, fifth.why, 'the same words at every look: one log line')
+    assert.doesNotMatch(fourth.why, /\d+ looks/)
+    // The server's words for the loop: the step first only when there is one.
+    const words = done => (typeof done.step === 'string' ? `${done.step}: ${done.why}` : String(done.why))
+    assert.doesNotMatch(words(fourth), /^undefined/)
+    assert.equal(words({ did: 'error', step: 'B7', why: 'x' }), 'B7: x')
+  } finally {
+    await done()
   }
 })
 

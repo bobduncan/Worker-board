@@ -300,6 +300,9 @@ test('byHandOf (chat 1\'s small check, 4): clean only when known clean: a plain 
   assert.deepEqual(byHandOf({ status: '', full: 'diff: warning: Skipping remerge-diff for octopus merges.\n' }), ['diff: warning: Skipping remerge-diff for octopus merges.'])
   assert.deepEqual(byHandOf({ status: 'M\0DESIGN.md\0', full: 'remerge CONFLICT (content): Merge conflict in DESIGN.md\n' }), ['DESIGN.md'], 'a conflict kept by hand in DESIGN.md is no plain change')
   assert.deepEqual(byHandOf({}), [])
+  // 6d: the lines of a hunk are file content, never git's words.
+  assert.deepEqual(byHandOf({ status: 'M\0DESIGN.md\0', full: 'diff --git a/DESIGN.md b/DESIGN.md\n@@ -1,3 +1,3 @@\n-it says a warning once\n+it says a warning once\n remerge CONFLICT in a quoted line\n' }), [])
+  assert.deepEqual(byHandOf({ status: '', full: 'diff: warning: Skipping remerge-diff for octopus merges.\n' }), ['diff: warning: Skipping remerge-diff for octopus merges.'])
 })
 
 /**
@@ -328,7 +331,7 @@ async function linedStore(t, { board, head, paused = () => false, stepState = nu
   await enter(head)
   const started = []
   const runnerOf = (gitNow = gitOf) => goliveRunner({
-    dataDir: data, boardDir: board, git: gitNow, tempRoot: join(board, '..'), runLand: () => { started.push(clock.now); return 4000 + started.length },
+    dataDir: data, boardDir: board, git: gitNow, tempRoot: join(board, '..'), runLand: ({ branch, by, head }) => { started.push({ at: clock.now, branch, by, head }); return 4000 + started.length },
     now: () => clock.now, paused: async () => paused(), level: async () => 'full', lockBusy: () => null, runs: () => true,
     stepState: stepState ?? (async one => valueOf(await item(store.dir, one), 'State')), apply: body => store.later(clock.now - NOW)(body),
   })
@@ -622,5 +625,142 @@ test('real git, small check 4: an octopus merge, a conflict kept by hand in a qu
   const renamed = await goCoverage({ branch: 'd', head: await headOf(author) }, { ...go(d0), branch: 'd' }, { git, boardDir: board })
   assert.equal(renamed.covered, false)
   assert.match(renamed.why, /resolved by hand in .*DESIGN/, renamed.why)
+})
+
+// ---- Part B's last check (chat 1's review of 7e4d78a4): the real-git cases, each red first on 7e4d78a4.
+
+test('last check, fault 2, real git: the line never moves the board\'s local branch: a builder\'s open worktree with an unpushed commit stays as it is, and land.ps1 gets the merged head', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b')
+  await mainMoves(author, 'src/m1.mjs')
+  await must(['fetch', '-q', 'origin'], board)
+  // The builder's task folder: a linked worktree of the board's checkout with b checked out, and one commit not pushed.
+  await must(['update-ref', 'refs/heads/b', h0], board)
+  const folder = join(board, '..', 'builder-b')
+  await must(['worktree', 'add', '-q', folder, 'b'], board)
+  const unpushed = await commit(folder, 'src/unpushed.mjs', 'export const later = 1\n', 'b: not pushed yet')
+  const calls = []
+  const seen = gitBut({ when: () => true, then: (done, args) => { calls.push(args[0]); return done } })
+  const { store, data, id, runner, started } = await linedStore(t, { board, head: h0, git: seen })
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  const look = await runner.pass()
+  assert.deepEqual([look.did, started.length], ['started', 1], look.why)
+  const m1 = await originHeadOf(board)
+  assert.notEqual(m1, h0, 'the merge of main was pushed')
+  assert.equal(started[0].head, m1, 'land.ps1 gets the merged head (-Head)')
+  assert.equal((await git(['rev-parse', 'refs/heads/b'], { cwd: board })).out, unpushed, 'the local branch is untouched')
+  assert.equal((await git(['rev-parse', 'HEAD'], { cwd: folder })).out, unpushed, 'the builder\'s folder is untouched')
+  assert.equal((await git(['status', '--porcelain'], { cwd: folder })).out, '', 'nothing staged or changed in the folder')
+  assert.ok(!calls.includes('update-ref'), 'no update-ref at all')
+  assert.equal((await readLine(lineFileOf(data))).items[0].head, m1)
+  void id
+})
+
+test('last check, fault 3, real git: a fix pushed and approved while the earlier head lands is not lost: the step stays in the line with the new head and lands it next; without a go it waits', async t => {
+  for (const how of ['with a go', 'without a go']) {
+    const { author, board } = await repos(t)
+    const h0 = await branchOf(author, 'b')
+    const { store, data, id, runner, started } = await linedStore(t, { board, head: h0 })
+    await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+    const first = await runner.pass()
+    assert.deepEqual([first.did, started.length], ['started', 1], `${how}: ${first.why}`)
+    // While the landing runs, the builder pushes the fix C (chat 1 records a go on it, or not yet).
+    await must(['checkout', '-q', 'b'], author)
+    const c = await commit(author, 'src/fix.mjs', 'export const fix = 1\n', 'b: the fix')
+    await must(['push', '-q', 'origin', 'b'], author)
+    if (how === 'with a go') await writeGos(store.goFile, withGo(await readGos(store.goFile), { branch: 'b', head: c, by: 'chat 1', at: NOW + 60_000 }))
+    // The landing of h0 ends as landed: main took h0, and land.ps1 wrote its line (the branch stays: origin has C, not h0).
+    await must(['push', '-q', 'origin', `${h0}:refs/heads/main`], board)
+    await writeFile(join(data, 'landings.jsonl'), `${JSON.stringify({ at: new Date(NOW + 20 * 60_000).toISOString(), by: started[0].by, branch: 'b', head: h0, result: 'landed', kind: 'landed', after: h0, why: null })}\n`)
+    const ended = await runner.pass()
+    assert.equal(ended.did, 'next', `${how}: ${ended.why}`)
+    assert.match(ended.why, new RegExp(`${h0.slice(0, 8)} went live; origin has b at ${c.slice(0, 8)} now: it stays in the line`))
+    const kept = (await readLine(lineFileOf(data))).items[0]
+    assert.deepEqual([kept.state, kept.head, kept.pid, kept.waitsGo], ['waiting', c, undefined, true], how)
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line', `${how}: not in review`)
+    const next = await runner.pass()
+    if (how === 'with a go') {
+      assert.deepEqual([next.did, started.length, started[1].head], ['started', 2, c], `${how}: ${next.why}`)
+    } else {
+      assert.deepEqual([next.did, started.length], ['none', 1], `${how}: ${next.why}`)
+      assert.match((await readLine(lineFileOf(data))).items[0].goWhy, new RegExp(c.slice(0, 8)))
+      await writeGos(store.goFile, withGo(await readGos(store.goFile), { branch: 'b', head: c, by: 'chat 1', at: NOW + 60_000 }))
+      assert.deepEqual([(await runner.pass()).did, started.length], ['started', 2])
+    }
+  }
+})
+
+test('last check, fault 3, real git: before a start, only the item\'s current head counts as landed: an old merge of the line on main does not land an approved fix on top of it', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b')
+  await mainMoves(author, 'src/m1.mjs')
+  await must(['fetch', '-q', 'origin'], board)
+  let pauses = 0
+  const { store, data, id, runner, started } = await linedStore(t, { board, head: h0, paused: () => pauses++ === 1 })
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  assert.equal((await runner.pass()).did, 'none', 'the pause stops the start; M is pushed')
+  const m = await originHeadOf(board)
+  // M reached main by hand (or a landing that lost its line); the builder pushes C on top, chat 1 approves C.
+  await must(['push', '-q', 'origin', `${m}:refs/heads/main`], board)
+  await must(['fetch', '-q', 'origin'], author)
+  await must(['checkout', '-q', '-B', 'b', 'origin/b'], author)
+  const c = await commit(author, 'src/fix.mjs', 'export const fix = 1\n', 'b: the fix')
+  await must(['push', '-q', 'origin', 'b'], author)
+  await writeGos(store.goFile, withGo(await readGos(store.goFile), { branch: 'b', head: c, by: 'chat 1', at: NOW + 60_000 }))
+  const look = await runner.pass()
+  assert.deepEqual([look.did, started.length], ['started', 1], look.why)
+  assert.equal(started[0].head, c, 'approved C starts; the old M on main is no landing of it')
+  assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line')
+  void data
+})
+
+test('last check, 6c, real git: a git that could not start or was cut off answers a code git never uses, with the reason; one such answer in a look is "cannot", and the next look starts the item', async t => {
+  const { author, board } = await repos(t)
+  // gitCall itself: a missing folder, and a time limit of 1 ms.
+  const noFolder = await gitCall(['--version'], { cwd: join(board, 'no-such-folder') })
+  assert.equal(noFolder.code, -1, JSON.stringify(noFolder))
+  assert.match(noFolder.err, /gave no answer/)
+  const cut = await gitCall(['--version'], { cwd: board, timeout: 1 })
+  assert.equal(cut.code, -1, JSON.stringify(cut))
+  assert.match(cut.err, /gave no answer \(ended after 1 ms\)/)
+  // The runner: a go on H0, the builder pushed a clean merge of main; the first merge-base gives no answer.
+  const h0 = await branchOf(author, 'b')
+  await mainMoves(author, 'src/m1.mjs')
+  const merged = await branchMergesMain(author, 'b')
+  await must(['fetch', '-q', 'origin'], board)
+  let bad = 0
+  const flaky = gitBut({ when: args => args[0] === 'merge-base' && bad === 0, run: false, then: () => { bad += 1; return { code: -1, out: '', err: 'git merge-base gave no answer (ended after 120000 ms)' } } })
+  const { store, data, runner, started } = await linedStore(t, { board, head: merged, git: flaky })
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  const first = await runner.pass()
+  assert.deepEqual([first.did, started.length], ['none', 0], first.why)
+  const kept = (await readLine(lineFileOf(data))).items[0]
+  assert.notEqual(kept.goWhy, undefined)
+  assert.doesNotMatch(kept.goWhy ?? '', /does not hold the head/, 'no answer is never a no')
+  const second = await runner.pass()
+  assert.deepEqual([second.did, started.length], ['started', 1], second.why)
+})
+
+test('last check, 6d, real git: "warning" inside DESIGN.md\'s own lines is file content, not git\'s warning: a moved section is a plain change, covered', async t => {
+  const { author, board } = await repos(t)
+  await writeFile(join(author, '.gitattributes'), 'DESIGN.md merge=union\n')
+  await commit(author, 'DESIGN.md', '# design\n\n## one\ntext of one\n', 'union')
+  await must(['push', '-q', 'origin', 'main'], author)
+  const h0 = await branchOf(author, 'b', 'DESIGN.md')
+  await must(['checkout', '-q', 'b'], author)
+  await commit(author, 'DESIGN.md', '# design\n\n## one\ntext of one\n\n## b\nit says a warning once\n', 'b: a section')
+  const b1 = await headOf(author)
+  await must(['push', '-q', 'origin', 'b'], author)
+  await mainMoves(author, 'DESIGN.md', '# design\n\n## one\ntext of one\n\n## main\nits text\n')
+  await must(['checkout', '-q', 'b'], author)
+  await must(['fetch', '-q', 'origin'], author)
+  await must(['merge', '--no-commit', '-q', 'origin/main'], author)
+  // The builder puts the sections in the order main has them: a plain change of DESIGN.md, with "warning" in a moved line.
+  await commit(author, 'DESIGN.md', '# design\n\n## one\ntext of one\n\n## main\nits text\n\n## b\nit says a warning once\n', 'b: merge main')
+  await must(['push', '-q', 'origin', 'b'], author)
+  await must(['fetch', '-q', 'origin'], board)
+  const cover = await goCoverage({ branch: 'b', head: await headOf(author) }, { ...go(b1), branch: 'b' }, { git, boardDir: board })
+  assert.deepEqual(cover, { covered: true }, JSON.stringify(cover))
+  void h0
 })
 
