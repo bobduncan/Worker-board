@@ -9908,7 +9908,8 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
 - **Which cases failed** (tools/openFilesReporter.mjs, src/testEvents.mjs `readRun`). The reporter, whose lines already named the open
   files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
-  failures leaves out, and `late` when its timeout or its parent cancelled it. A file that failed outside any case (it could not be
+  failures leaves out, and `late` when it only timed out, also on a limit of its own (the text of its error, by gateVerdict's
+  `LOAD_FAILURE`), or was cancelled. Such an own limit still counts as done in the `end` line. A file that failed outside any case (it could not be
   loaded, or its process ended early) gets one with no case.
   A group that failed only for a case in it and a todo get none; a failed hook and the cases it cancelled do. When the run ends by
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into

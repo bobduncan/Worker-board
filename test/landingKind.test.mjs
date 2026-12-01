@@ -73,6 +73,8 @@ test('third check 1: land.ps1 reruns the failing files alone while each that fai
   // One check: a run that was stopped ends them at once (Deny-Stopped), as the decision says (src/compareWithMain.mjs nextStep).
   const [stopped, refused] = ['if ($null -ne $stoppedRun) { Deny-Stopped ', "elseif ($found.step -eq 'refused') {"].map(part => loop.indexOf(part))
   assert.ok(stopped > 0 && stopped < refused, 'in this order')
+  // With the folder the run was in and rerun-step's answer, whose words and kind stand when the verdict got lost (test/runStop.test.mjs).
+  assert.match(loop, /\n {8}if \(\$null -ne \$stoppedRun\) \{ Deny-Stopped \$stoppedAs\[\$stoppedRun\] 'rerun' .*\.checked .*\.events \$file .*\.folder \$next\.json \}\n/)
   assert.match(loop, /\n {10}if \(\$next\.json\.kind -eq 'own-gate'\) \{ \$ownAlone = \$true; break \}\n {8}\} else \{ \$againAlone \+= "what comes after the rerun alone \$aloneAt of \$file could not be read: \$\(\$next\.err\)" \}/)
   const before = SCRIPT.slice(SCRIPT.lastIndexOf('      $againAlone = @()\n', from), from)
   assert.match(before, /^ {6}\$againAlone = @\(\)\n {6}\$ownAlone = \$false\n/)

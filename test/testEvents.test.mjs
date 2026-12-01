@@ -7,6 +7,8 @@ import os from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { nextStep, runResult } from '../src/compareWithMain.mjs'
+import { gateVerdict } from '../src/landing.mjs'
 import { endings, readRun } from '../src/testEvents.mjs'
 import openFilesReporter from '../tools/openFilesReporter.mjs'
 import { fileTimes, openFiles } from '../tools/test.mjs'
@@ -154,6 +156,31 @@ test('the real run: a case that timed out is marked late (as is a cancelled one,
   const { text } = play({ 'late.test.mjs': `${HEAD}test('fails', bad)\ntest('times out', { timeout: 40 }, () => new Promise(done => setTimeout(done, 400)))\n` })
   const { cases, late } = readRun(text, 'test/late.test.mjs')
   assert.deepEqual([cases, late], [[['fails'], ['times out']], [false, true]])
+})
+
+// The small check: a case that ends on a time limit of its own (TimeoutError, "timed out") is the PC's for gateVerdict, so it is late here too: one rule
+// (LOAD_FAILURE). Its `end` line is none of that, as it did get done. Mutants: no rule for the text, only the error itself
+// looked at (not its cause), its `end` line marked too.
+test('the real run: a case that failed on a time limit of its own is late too, by gateVerdict\'s rule, though its end counts as done; on main it excuses no real failure beside an old one', () => {
+  const file = main => ({
+    'x.test.mjs': `${HEAD}${[
+      "test('old', bad)", main ? "test('X', async () => { await new Promise((_, no) => { const s = AbortSignal.timeout(30); s.addEventListener('abort', () => no(s.reason)) }) })" : "test('X', bad)",
+      "test('own words', () => { throw new Error('the page timed out') })", "test('its name says timed out', bad)", '',
+    ].join('\n')}`,
+  })
+  const [onMain, alone] = [true, false].map(main => play(file(main)))
+  const run = readRun(onMain.text, 'test/x.test.mjs')
+  assert.deepEqual([run.cases, run.late], [[['old'], ['X'], ['own words'], ['its name says timed out']], [false, true, true, false]])
+  assert.equal(onMain.text.split('\n').filter(line => line.includes('"at":"end"') && line.includes('"late"')).length, 0)
+  assert.equal(endings(onMain.text), 5, 'four tests and the file')
+  // As the go-live asks it: both failed for their tests, as 'old' fails in both, and X failed for real only on the change.
+  const verdict = gateVerdict('✖ failing tests:\n\ntest at x:1:1\n✖ old (1ms)\n  AssertionError: no\n\nℹ fail 4\n', 'board', 1)
+  assert.equal(verdict.cause, 'tests')
+  const result = one => runResult({ verdict, events: one.text, file: 'test/x.test.mjs', open: [], changed: [] })
+  const asked = nextStep({ alone: result(alone), main: result(onMain) })
+  assert.deepEqual([asked.step, asked.why], ['last-try', "on main 'X' only timed out or got cancelled"])
+  // One that always ends on its own limit is late in both, so it is still excused.
+  assert.equal(nextStep({ alone: result(onMain), main: result(onMain) }).step, 'excused')
 })
 
 // The core review: node gives a case the file that calls test(). Mutants: the case left out, or its file taken for the test file.

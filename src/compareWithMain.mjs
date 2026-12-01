@@ -75,7 +75,8 @@ export function sameFailures({ alone, main }) {
   }
   // A name may hold any character, so the parts are compared as JSON, never joined.
   const failuresOf = run => run.cases.map((parts, at) => ({ parts, name: JSON.stringify(parts), late: run.late[at] }))
-  const left = failuresOf(main.run)
+  const there = failuresOf(main.run)
+  const left = [...there]
   const takes = (name, late) => {
     const at = left.findIndex(one => one.name === name && one.late === late)
     if (at >= 0) left.splice(at, 1)
@@ -84,9 +85,20 @@ export function sameFailures({ alone, main }) {
   // A late one takes a late one first, so whichever comes first, none takes what another needs.
   const onlyHere = failuresOf(alone.run).filter(one => !takes(one.name, one.late) && !(one.late && takes(one.name, false)))
   if (onlyHere.length === 0) return { same: true }
-  const lateThere = onlyHere.filter(one => left.some(other => other.name === one.name))
-  if (lateThere.length > 0) return { same: false, why: `on main ${caseNames(lateThere.map(one => one.parts))} only timed out or was cancelled` }
-  return { same: false, why: `main does not fail ${caseNames(onlyHere.map(one => one.parts))} (it fails ${caseNames(main.run.cases)})` }
+  // What main's run said of each: nothing, only late ones, or also real ones, but fewer.
+  const saidOf = (one) => {
+    const same = there.filter(other => other.name === one.name)
+    return same.length === 0 ? 'none' : same.every(other => other.late) ? 'late' : 'fewer'
+  }
+  const why = [
+    ['none', names => `main does not fail ${names} (it fails ${caseNames(main.run.cases)})`],
+    ['late', names => `on main ${names} only timed out or got cancelled`],
+    ['fewer', names => `main fails ${names} less often (a timeout or a cancelled test does not count)`],
+  ].flatMap(([said, words]) => {
+    const cases = onlyHere.filter(one => saidOf(one) === said).map(one => one.parts)
+    return cases.length === 0 ? [] : [words(caseNames(cases))]
+  })
+  return { same: false, why: why.join('; ') }
 }
 
 /**

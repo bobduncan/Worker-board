@@ -75,7 +75,7 @@ test('a case is its full name with the groups around it, and one that failed twi
 
 // The core review: on a slow PC a case that timed out on main says nothing of main's code (gateVerdict's `cause`, the reporter's `late`). Mutants: the
 // causes not looked at, looked at the other way round, both `pc` not compared; a late case on main stands for any, or for none; one that
-// failed on main stands for no late one; a failed case takes the place of a late one first; the words.
+// failed on main stands for no late one; a failed case takes the place of a late one first; each of the three words left out, or said of another case.
 test('a run on main that failed only for the PC excuses no failure of the tests, and a case that timed out or was cancelled there only one that did here too; what failed for real on main excuses either', () => {
   const pc = { cause: 'pc' }
   const only = nextStep({ alone: red([A]), main: red([A], pc) })
@@ -85,13 +85,21 @@ test('a run on main that failed only for the PC excuses no failure of the tests,
   // Mixed runs: both failed for their tests too.
   const same = (alone, main) => sameFailures({ alone: red(...alone), main: red(...main) })
   const C = ['c']
-  assert.deepEqual(same([[A, C]], [[A, C], { late: [0] }]), { same: false, why: "on main 'group > a' only timed out or was cancelled" })
+  assert.deepEqual(same([[A, C]], [[A, C], { late: [0] }]), { same: false, why: "on main 'group > a' only timed out or got cancelled" })
   assert.equal(same([[A, C], { late: [0] }], [[A, C], { late: [0] }]).same, true)
   assert.equal(same([[A, C], { late: [0] }], [[A, C]]).same, true)
   // The same name twice: each stands for one, and the one that failed for real is not spent on the late one.
   assert.equal(same([[A, A], { late: [0] }], [[A, A], { late: [1] }]).same, true)
   assert.equal(same([[A, A]], [[A, A], { late: [1] }]).same, false)
-  assert.match(same([[A, B]], [[B]]).why, /^main does not fail 'group > a' \(it fails 'group > b'\)$/)
+  // The words name each part, and "only" only where nothing of that name failed for real on main.
+  for (const [alone, main, why] of [
+    [[[A, B]], [[B]], "main does not fail 'group > a' (it fails 'group > b')"],
+    [[[A, B]], [[A, C], { late: [0] }], "main does not fail 'group > b' (it fails 'group > a', 'c'); on main 'group > a' only timed out or got cancelled"],
+    [[[A, A]], [[A, A], { late: [1] }], "main fails 'group > a' less often (a timeout or a cancelled test does not count)"],
+    [[[A, A]], [[A]], "main fails 'group > a' less often (a timeout or a cancelled test does not count)"],
+    [[[A, A, B, C]], [[A, B], { late: [1] }], "main does not fail 'c' (it fails 'group > a', 'group > b'); on main 'group > b' only timed out or got cancelled; main fails 'group > a' less often (a timeout or a cancelled test does not count)"],
+    [[[A], { late: [0] }], [[B]], "main does not fail 'group > a' (it fails 'group > b')"],
+  ]) assert.deepEqual(same(alone, main), { same: false, why })
 })
 
 // The core review: a helper may define a case, and its failure has the helper's path. Mutants: those failures left out, or compared.

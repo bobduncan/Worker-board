@@ -6,7 +6,7 @@
 //     for 2.5 s, then runs now and passes) | board-hang-after-start <pid file> (F14: runs now, starts a child that writes its pid there,
 //     then hangs) | board-hang-after-noisy-start <pid file> (the same, with 64 KB of output right after the runs-now line)
 //     | compare <plan> <file> (a test that also fails on main: see below)
-//     | board-hang-open | board-stall-open | board-pass-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
+//     | board-hang-open | board-stall-open | board-pass-own | board-fail-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
 import { spawn } from 'node:child_process'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { getPriority } from 'node:os'
@@ -93,6 +93,13 @@ else if (mode === 'compare') {
 else if (mode === 'board-pass-own') {
   console.log('go-live check: runs test/landScriptFull.test.mjs (fixtures/land/x.txt changed)')
   board(0)
+}
+// The same, but that test file is the one that fails.
+else if (mode === 'board-fail-own') {
+  console.log('go-live check: runs test/landScriptFull.test.mjs (tools/remove-task-folder.mjs changed)')
+  board(1)
+  console.log('✖ failing tests:\n\ntest at test/landScriptFull.test.mjs:12:1\n✖ c (2ms)\n  AssertionError: no\n')
+  process.exitCode = 1
 }
 // One check: the daily run by itself. It fails, with a failed case in its reporter's lines and its file in the list of failures.
 else if (mode === 'daily-red') {
