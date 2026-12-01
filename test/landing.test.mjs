@@ -54,6 +54,25 @@ test('a summary line a nested run printed (indented) does not count; a second re
   assert.equal(gatePassed(`${BOARD_PASS}\n${BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1')}`, 'board').ok, false)
 })
 
+// F117. Mutants: the line not read, read before the last summary (a test's own words), a count of 0 fails, a load failure beside it is the PC's, read in
+// a mod run, it hides a stop or a stall.
+test('F117: test files that failed as a whole, as tools/test.mjs says them after the summary, are a failure of the tests; the same words before the summary, or with 0, say nothing', () => {
+  const whole = n => `${n === 0 ? '' : '\n'}test files that failed as a whole: ${n}\ntest at test\\a.test.mjs:1:1\n✖ test\\a.test.mjs\n  why\n`
+  assert.deepEqual(gatePassed(`${BOARD_PASS}\n${whole(1)}`, 'board', 1), { ok: false, why: '1 test file(s) failed as a whole', cause: 'tests' })
+  assert.deepEqual(gatePassed(`${BOARD_PASS}\n${whole(2)}`.replace(/\n/g, '\r\n'), 'board', 1).why, '2 test file(s) failed as a whole')
+  assert.deepEqual(gateVerdict(`${BOARD_PASS}\n${whole(1)}`, 'board', 1).files, ['test\\a.test.mjs'])
+  assert.equal(gatePassed(`${whole(1)}\n${BOARD_PASS}`, 'board', 0).ok, true, 'a test that prints the words')
+  assert.equal(gatePassed(`${BOARD_PASS}\n${whole(0)}`, 'board', 0).ok, true)
+  // Beside a case that only timed out: that one is the PC's, the file is not.
+  const late = `${BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1')}\n\n✖ failing tests:\n\ntest at test\\b.test.mjs:3:1\n✖ slow (9ms)\n  test timed out after 9ms\n`
+  assert.equal(gatePassed(late, 'board', 1).cause, 'pc')
+  assert.deepEqual(gatePassed(`${late}${whole(1)}`, 'board', 1), { ok: false, why: 'the summary says fail 1; 1 test file(s) failed as a whole', cause: 'tests' })
+  for (const [words, stop] of [['stalled: no test output for 15 minutes; files still open: none named', 'stall'], ['the gate ran longer than 20 minutes after it got its slot and was stopped', 'limit']]) {
+    assert.equal(gatePassed(`${BOARD_PASS}\n${whole(1)}\n${words}\n`, 'board', 1).stop, stop)
+  }
+  assert.equal(gatePassed(` 2 pass\n 0 fail\n${whole(1)}`, 'mod', 0).ok, true)
+})
+
 test('a summary that says fail 0 does not pass when the command itself ended with an error code', () => {
   const run = gatePassed(BOARD_PASS, 'board', 1)
   assert.equal(run.ok, false)

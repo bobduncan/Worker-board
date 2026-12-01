@@ -9,7 +9,7 @@
 // tells three more as one. An error after its test or after all tests is only a diagnostic. A process that ended by a signal or with a
 // code other than 1 has that in its end. And one that ended early in any other way (on Windows a kill and process.exit(1) have the code
 // of a failed test, and process.exit(0) none) began tests, but sent no summary of its own. That last one shows only when the whole run
-// ends: node may hold back what a file sent.
+// ends: node may hold back what a file sent. F117: such a line has `why` (`late`, `end`, `early`), which a failure node told itself has not.
 import { basename } from 'node:path'
 
 /** Whether a test ended only because its timeout or its parent cancelled it: that says nothing of the code. */
@@ -25,15 +25,15 @@ export default async function * openFilesReporter(source) {
   const around = new Map()
   // The test files; of those, the ones whose tests began, that sent their own summary, and that a line already says failed themselves.
   const [files, began, summed, told] = [new Set(), new Set(), new Set(), new Set()]
-  function * ownFailure(file) {
+  function * ownFailure(file, why = undefined) {
     if (told.has(file)) return
     told.add(file)
-    yield `${JSON.stringify({ at: 'fail', file, case: null })}\n`
+    yield `${JSON.stringify({ at: 'fail', file, case: null, why })}\n`
   }
   for await (const { type, data } of source) {
     const file = typeof data?.file === 'string' ? data.file : null
     // The whole run's summary has no file (each file has one of its own too).
-    if (type === 'test:summary' && file === null) for (const one of files) if (began.has(one) && !summed.has(one)) yield * ownFailure(one)
+    if (type === 'test:summary' && file === null) for (const one of files) if (began.has(one) && !summed.has(one)) yield * ownFailure(one, 'early')
     if (type === 'test:summary' && file === null) yield `${JSON.stringify({ at: 'summary', tests: data?.counts?.tests ?? null })}\n`
     if (file === null) continue
     // The file itself is the item at nesting 0 that carries the file's own name (the bare name, or the whole path it was given by).
@@ -42,8 +42,8 @@ export default async function * openFilesReporter(source) {
     if (type === 'test:summary') summed.add(file)
     // As it is taken up: node sends a test's start only with its result, which an early end may cut off.
     if (type === 'test:dequeue' && !isFile) began.add(file)
-    if (type === 'test:diagnostic' && data.nesting === 0 && LATE_ERROR.test(String(data.message))) yield * ownFailure(file)
-    if (isFile && type === 'test:complete' && endedBadly(data.details?.error)) yield * ownFailure(file)
+    if (type === 'test:diagnostic' && data.nesting === 0 && LATE_ERROR.test(String(data.message))) yield * ownFailure(file, 'late')
+    if (isFile && type === 'test:complete' && endedBadly(data.details?.error)) yield * ownFailure(file, 'end')
     if (type === 'test:start') around.set(file, [...(around.get(file) ?? []).slice(0, data.nesting), String(data.name)])
     if (type === 'test:fail' && data.todo === undefined && data.details?.error?.failureType !== 'subtestsFailed') {
       if (isFile) yield * ownFailure(file)

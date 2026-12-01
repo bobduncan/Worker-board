@@ -7,7 +7,7 @@ import os from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { endings, readRun } from '../src/testEvents.mjs'
+import { endings, ownFailures, readRun } from '../src/testEvents.mjs'
 import openFilesReporter from '../tools/openFilesReporter.mjs'
 import { fileTimes, openFiles } from '../tools/test.mjs'
 
@@ -82,6 +82,8 @@ test('the groups are kept apart per file, also when the events of two files come
 test('the real run: a file that cannot be loaded, and one whose process ends early, fail as the file itself, never as a case; a green run ended, with no case', () => {
   const load = readRun(play({ 'load.test.mjs': "import './gone.mjs'\n" }).text, 'test/load.test.mjs')
   assert.deepEqual([load.ended, load.fileFailed, load.cases], [true, true, []])
+  assert.deepEqual(ownFailures(play({ 'load.test.mjs': "import './gone.mjs'\n" }).text), [], "node's own list has it")
+  assert.deepEqual([ownFailures(''), ownFailures(undefined), ownFailures('{"at":"fa\nnull\n7\n')], [[], [], []])
   const crash = play({ 'crash.test.mjs': `${HEAD}test('fails first', bad)\ntest('then the process ends', () => { process.exit(3) })\ntest('never runs', () => {})\n` })
   const crashed = readRun(crash.text, 'test/crash.test.mjs')
   assert.deepEqual([crash.status, crashed.ended, crashed.fileFailed], [1, true, true])
@@ -98,20 +100,22 @@ test('the real run: a file that cannot be loaded, and one whose process ends ear
 test('the real run: an error after its test, after all tests, and a process that ends early or with another code are the file\'s own failure, also after a case that had failed before; a plain failed case is not', () => {
   const OLD = `${HEAD}const wait = ms => new Promise(done => setTimeout(done, ms))\ntest('old', bad)\n`
   const ends = how => `${OLD}test('b', async () => { await wait(300); ${how} })\ntest('c', () => {})\n`
-  for (const [name, text, failed] of [
+  for (const [name, text, failed, why] of [
     ['a plain failure', `${OLD}test('b', () => {})\n`, false],
-    ['a timer that throws', `${OLD}test('b', () => { setTimeout(() => { throw new Error('late') }, 20) })\ntest('c', () => wait(300))\n`, true],
-    ['a throw after all tests', `${OLD}setTimeout(() => { throw new Error('after all') }, 300)\n`, true],
-    ['exit 3', ends('process.exit(3)'), true],
-    ['exit 1', ends('process.exit(1)'), true],
-    ['exit 0', ends('process.exit(0)'), true],
-    ['a kill', ends("process.kill(process.pid, 'SIGKILL')"), true],
-    ['another code after its summary', `${OLD}process.on('exit', () => process.reallyExit(5))\n`, true],
+    ['a timer that throws', `${OLD}test('b', () => { setTimeout(() => { throw new Error('late') }, 20) })\ntest('c', () => wait(300))\n`, true, 'late'],
+    ['a throw after all tests', `${OLD}setTimeout(() => { throw new Error('after all') }, 300)\n`, true, 'late'],
+    ['exit 3', ends('process.exit(3)'), true, 'end'],
+    ['exit 1', ends('process.exit(1)'), true, 'early'],
+    ['exit 0', ends('process.exit(0)'), true, 'early'],
+    ['a kill', ends("process.kill(process.pid, 'SIGKILL')"), true, 'early'],
+    ['another code after its summary', `${OLD}process.on('exit', () => process.reallyExit(5))\n`, true, 'end'],
   ]) {
     const { text: lines } = play({ 'x.test.mjs': text })
     const run = readRun(lines, 'test/x.test.mjs')
     assert.deepEqual([run.ended, run.cases, run.fileFailed, run.elsewhere], [true, [['old']], failed, false], `${name}: ${lines}`)
     assert.equal(lines.split('\n').filter(line => line.includes('"case":null')).length, failed ? 1 : 0, `${name}, once: ${lines}`)
+    // F117: and why, which tools/test.mjs says. Mutants: no reason, another one, a failure node told itself (below) has one.
+    assert.deepEqual(ownFailures(lines).map(one => one.why), failed ? [why] : [], name)
   }
   // Several files at once, as in a main run: one ends early after its tests passed, one fails, one only passes, and the others start no test (an empty
   // file, one whose tests a condition leaves out) or skip all of theirs. Only the first has failed itself.

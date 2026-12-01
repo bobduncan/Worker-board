@@ -20,6 +20,24 @@ export function endings(text) {
 }
 
 /**
+ * F117: the test files that failed as a whole though node's own list of failures may not say so, from the reporter's lines: `[{ file, why }]`,
+ * `why` `late` (an error after its test or after all of them), `end` (its process ended by a signal or with another code) or `early` (before
+ * its tests did). PURE.
+ */
+export function ownFailures(text) {
+  const found = []
+  for (const line of String(text ?? '').split('\n')) {
+    try {
+      const one = JSON.parse(line)
+      if (one?.at === 'fail' && one.case === null && typeof one.why === 'string') found.push({ file: String(one.file), why: one.why })
+    } catch {
+      // a line that is still being written, or that a stop cut off
+    }
+  }
+  return found
+}
+
+/**
  * What a run did, from its reporter's lines `text` (one JSON line each; a line cut off by a stop is passed over):
  * `{ ended, tests, cases, late, fileFailed, elsewhere }`.
  * - `ended`: the run ended by itself (its summary line is there, the last thing node --test says); a stalled, stopped or killed run did not.

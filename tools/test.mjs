@@ -39,7 +39,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
 import { quietTime } from '../src/runStop.mjs'
-import { endings } from '../src/testEvents.mjs'
+import { endings, ownFailures } from '../src/testEvents.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
 
@@ -265,6 +265,23 @@ export function stopTree(child) {
   }
 }
 
+/** F117: why a test file failed as a whole, in words (src/testEvents.mjs ownFailures). */
+const WHOLE_WHY = {
+  late: 'an error after its test, or after all its tests',
+  end: 'its process ended by a signal, or with another code than a failed test has',
+  early: 'its process ended before its tests did (it sent no summary of its own)',
+}
+/**
+ * F117 (2026-12-01): what a run says, after its summary, of the test files that failed as a whole, with each file as node's own list has
+ * it, so a go-live runs it again alone (src/landing.mjs failingFiles); gatePassed reads the first line. PURE.
+ */
+export function wholeLines(failed, cwd) {
+  return [`test files that failed as a whole: ${failed.length}`, ...failed.flatMap(({ file, why }) => {
+    const name = relative(cwd, resolve(cwd, file))
+    return [`test at ${name}:1:1`, `✖ ${name}`, `  ${WHOLE_WHY[why] ?? why}`]
+  })]
+}
+
 /**
  * Runs node --test on `files` at `priority` (below normal unless asked), on half of `cores`; resolves to its exit code. `start`,
  * `setPriority` and `getPriority` are child_process.spawn, os.setPriority and os.getPriority (the tests give stand-ins). F39:
@@ -363,6 +380,9 @@ export function runTests({
       clearInterval(watch)
       awake.read()
       if (awake.slept() > 0) out.write(`\nthe PC slept ${Math.max(1, Math.round(awake.slept() / 60000))} min during this run: the stall watchdog left that out\n`)
+      // F117: node calls a file green when its process ended with 0 before its tests did, and hides a file's own failure after a failed case.
+      const failed = stalled ? [] : ownFailures(linesSoFar())
+      if (failed.length > 0) out.write(`\n${wholeLines(failed, cwd).join('\n')}\n`)
       // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
       try {
         out.write(`\n${timeLines(fileTimes(readFileSync(events, 'utf8'), cwd), changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
@@ -375,7 +395,7 @@ export function runTests({
         // a file still held: the temporary folder stays
       }
       if (lastLine !== null) out.write(`${lastLine(awake.read())}\n`)
-      resolve(stalled ? 1 : code)
+      resolve(stalled || (code === 0 && failed.length > 0) ? 1 : code)
     }
     child.on('error', () => done(1))
     // F39, review 10: on 'close' when the output is piped, so the tail of the run (its summary) is written before it counts.

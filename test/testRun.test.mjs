@@ -13,6 +13,7 @@ import { failingFiles, gateVerdict } from '../src/landing.mjs'
 import { LOW, NORMAL, SLOW_NEW_S, STALL_MS, TEST_TIMEOUT_MS, boardFolders, cliOf, fileTimes, filesAtOnce, halfTheCores, holdsBoard, insidePattern, openFiles, priorityWord, runTests, stallLines, stopInside, timeLines } from '../tools/test.mjs'
 import openFilesReporter from '../tools/openFilesReporter.mjs'
 
+// F117 (2026-12-01): see the cases at the end.
 // Hotfix (2026-11-27): these tests judge runTests on its own, never inside the fence of the run around them. A gate inside the live
 // fence (S5) gives them HEAVY_RUN_PRIORITY, HEAVY_RUN_MASK and HEAVY_RUN_CORES, and runTests reads process.env by default: F68's
 // "asked normal" was then capped to below normal and every go-live was refused.
@@ -378,4 +379,43 @@ test('P4: every test file with its seconds, the longest first; on a go-live the 
   assert.equal(timeLines(times, ['src/x.mjs']).at(-1), 'slow new or changed test files (over 5 s): none')
   assert.equal(timeLines(times, null).length, 4, 'not a go-live: no such line')
   assert.equal(SLOW_NEW_S, 5)
+})
+
+// F117 (2026-12-01): a file that called process.exit(0) halfway was green in a main run, and its tests after that never ran. Mutants: the run stays
+// green, the file is not named, its name is another one than node gives, another file is named, why it failed left out, the run's own code lost, a run
+// that stalled says it too.
+const playRun = async (t, files) => {
+  const { folder } = hangFolder(t, 'green.test.mjs', "import { test } from 'node:test'\ntest('passes', () => {})\n")
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(folder, name), body)
+  const { seen, stream } = sink()
+  const names = ['green.test.mjs', ...Object.keys(files)]
+  const code = await runTests({ files: names, cores: 4, start: realStart(), setPriority: () => {}, out: stream, err: stream, cwd: folder })
+  return { code, text: seen.text }
+}
+// It waits first: a process that ends before it sent anything looks the same as a file without tests, so that one is still green.
+const EARLY = "import { test } from 'node:test'\ntest('a', () => new Promise(done => setTimeout(done, 300)))\ntest('b', () => { process.exit(0) })\ntest('c', () => {})\n"
+
+test('F117, the real case: a file whose process ends early makes the run red and is named as failed, so a go-live runs it again alone, where it is red for its tests too', { timeout: 60_000 }, async t => {
+  for (const files of [{ 'early.test.mjs': EARLY, 'none.test.mjs': 'export {}\n' }, { 'early.test.mjs': EARLY }]) {
+    const { code, text } = await playRun(t, files)
+    assert.equal(code, 1, text)
+    assert.match(text, /^ℹ fail 0$/m, 'node itself calls it green')
+    assert.ok(text.includes('test files that failed as a whole: 1\ntest at early.test.mjs:1:1\n✖ early.test.mjs\n  its process ended before its tests did (it sent no summary of its own)\n'), text)
+    assert.deepEqual(gateVerdict(text, 'board', code), { ok: false, why: '1 test file(s) failed as a whole', cause: 'tests', files: ['early.test.mjs'] })
+  }
+})
+
+test('F117, the real case: a green run says nothing of it; a late error beside an old failed case is named once, with what node says of it', { timeout: 60_000 }, async t => {
+  const green = await playRun(t, {})
+  assert.equal(green.code, 0)
+  assert.doesNotMatch(green.text, /failed as a whole/)
+  assert.deepEqual(gateVerdict(green.text, 'board', 0), { ok: true, why: null })
+  const late = await playRun(t, { 'late.test.mjs': "import { test } from 'node:test'\ntest('old', () => { throw new Error('old') })\nsetTimeout(() => { throw new Error('after all') }, 300)\n" })
+  assert.equal(late.code, 1)
+  assert.ok(late.text.includes('✖ late.test.mjs\n  an error after its test, or after all its tests\n'), late.text)
+  assert.deepEqual(gateVerdict(late.text, 'board', 1), { ok: false, why: 'the summary says fail 1; 1 test file(s) failed as a whole', cause: 'tests', files: ['late.test.mjs'] })
+  // A file that cannot be loaded is in node's own list: it is not told again.
+  const load = await playRun(t, { 'load.test.mjs': "import './gone.mjs'\n" })
+  assert.equal(load.code, 1)
+  assert.doesNotMatch(load.text, /failed as a whole/)
 })

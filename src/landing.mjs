@@ -155,11 +155,17 @@ export function gatePassed(output, kind = 'board', exitCode = undefined) {
   if (capped !== null) return { ok: false, why: `the test run was stopped at its cap (${capped[0].trim()})`, stop: 'limit', cause: 'pc' }
   const pattern = kind === 'mod' ? /^\s*(\d+) fail\s*$/ : /^(?:ℹ|#) fail (\d+)\s*$/
   const fails = stripAnsi(output).split(/\r?\n/).map(line => pattern.exec(line)?.[1]).filter(found => found !== undefined).map(Number)
+  // F117: test files that failed as a whole, as tools/test.mjs wholeLines says them after the run's summary (a test may print the words
+  // before it). They are the tests' failure, also beside cases that only timed out, and also when the summary says fail 0.
+  const lines = stripAnsi(output).split(/\r?\n/)
+  const after = lines.slice(lines.findLastIndex(line => pattern.test(line)) + 1)
+  const whole = kind === 'board' ? Number(after.map(line => /^test files that failed as a whole: (\d+)\s*$/.exec(line)?.[1]).find(one => one !== undefined) ?? 0) : 0
   if (fails.length === 0) return { ok: false, why: `no summary line in the output (a line "${kind === 'mod' ? 'N fail' : 'fail N'}" is missing)`, cause: 'pc' }
   const bad = fails.find(count => count !== 0)
   // P3 (chat 1's third look): `cause` 'tests' only when the run's own summary counts failing tests; every other failure (stopped,
   // stalled, capped, no summary, an exit code over a summary of fail 0) is the PC's ('pc'), never the change's. Chat 1's third check (2):
   // a run whose every failure is a timeout or a cancellation (loadOnly) is the PC's too: about one in four of those landed unchanged later.
+  if (whole > 0) return { ok: false, why: `${bad === undefined ? '' : `the summary says fail ${bad}; `}${whole} test file(s) failed as a whole`, cause: 'tests' }
   if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: kind === 'board' && loadOnly(output) ? 'pc' : 'tests' }
   if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}`, cause: 'pc' }
   return { ok: true, why: null }
