@@ -81,9 +81,10 @@ else if (mode === 'compare') {
       process.exitCode = 1
     }
   } else {
-    // A timeout of node's own is no failed test for its summary, and each failure has the name of its run (F132).
+    // A timeout of node's own is no failed test for its summary, and each failure has the name of its run (F132). Any other one of a case is the same
+    // failure in each run (its place and the hash of its values).
     const late = name => name.startsWith('late')
-    const cases = does.map(name => ({ at: 'fail', run: 'made-up', file: join(process.cwd(), to), case: ['group', name], ...(late(name) ? { late: true } : {}) }))
+    const cases = does.map(name => ({ at: 'fail', run: 'made-up', file: join(process.cwd(), to), case: ['group', name], ...(late(name) ? { late: true } : { place: '12:1', same: 'a'.repeat(64) }) }))
     writeFileSync(process.env.GOLIVE_EVENTS, [...cases, { at: 'summary', run: 'made-up', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
     // As node --test says it: the counts first, then the failures (a failure's text goes on to the end of what is read).
     board(does.filter(name => !late(name)).length, does.filter(late).length)

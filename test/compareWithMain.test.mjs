@@ -19,15 +19,21 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const FILE = 'test/x.test.mjs'
 const A = ['group', 'a']
 const B = ['group', 'b']
+/** Where a sure failure was, and the hash of its message and values. */
+const mark = (place = '10:5', values = 0) => ({ place, same: String(values).padStart(64, '0') })
 /**
- * A run that failed `cases` of `tests` and ended by itself; `late` and `unsure` are those of them of that kind (by their place).
- * `over` changes the result, `run` what the reporter wrote.
+ * A run that failed `cases` of `tests` and ended by itself. By the case's place in it: `late` those that node ended, `unsure` why nobody can tell what
+ * failed, `marks` the place and values of a sure one (all the same unless given). `over` changes the result, `run` what the reporter wrote.
  */
-const red = (cases, { tests = 10, late = [], unsure = [], run = {}, ...over } = {}) => ({
+const red = (cases, { tests = 10, late = [], unsure = {}, marks = {}, run = {}, ...over } = {}) => ({
   ok: false, stop: null, ownOpen: false, cause: 'tests',
-  run: { ended: true, whole: true, tests, cases, late: cases.map((_, at) => late.includes(at)), unsure: cases.map((_, at) => unsure.includes(at)), hooks: cases.map(() => null), fileFailed: false, elsewhere: false, ...run }, ...over,
+  run: {
+    ended: true, whole: true, tests, cases, late: cases.map((_, at) => late.includes(at)), unsure: cases.map((_, at) => unsure[at] ?? null),
+    marks: cases.map((_, at) => (late.includes(at) || unsure[at] !== undefined ? null : marks[at] ?? mark())), hooks: cases.map(() => null), fileFailed: false, elsewhere: false, ...run,
+  },
+  ...over,
 })
-const GREEN = { ok: true, stop: null, run: { ended: true, whole: true, tests: 10, cases: [], late: [], unsure: [], hooks: [], fileFailed: false, elsewhere: false } }
+const GREEN = { ok: true, stop: null, run: { ended: true, whole: true, tests: 10, cases: [], late: [], unsure: [], marks: [], hooks: [], fileFailed: false, elsewhere: false } }
 const stepOf = input => nextStep(input).step
 
 // Mutants: a green rerun compared too, no run on main, one shared case is enough, the last try skipped or given twice, its red passes,
@@ -108,54 +114,105 @@ test('a run on main that failed only for the PC excuses no failure of the tests,
   for (const [alone, main, why] of [
     [[[A, B]], [[B]], "main does not fail 'group > a' (it fails 'group > b')"],
     [[[A, B]], [[A, C], { late: [0] }], "main does not fail 'group > b' (it fails 'group > a', 'c'); on main 'group > a' only timed out or got cancelled"],
-    [[[A, A]], [[A, A], { late: [1] }], "main fails 'group > a' less often (a timeout, a cancelled test or one with words of a time limit does not count)"],
-    [[[A, A]], [[A]], "main fails 'group > a' less often (a timeout, a cancelled test or one with words of a time limit does not count)"],
-    [[[A, A, B, C]], [[A, B], { late: [1] }], "main does not fail 'c' (it fails 'group > a', 'group > b'); on main 'group > b' only timed out or got cancelled; main fails 'group > a' less often (a timeout, a cancelled test or one with words of a time limit does not count)"],
+    [[[A, A]], [[A, A], { late: [1] }], "main has the same failure of 'group > a' less often"],
+    [[[A, A]], [[A]], "main has the same failure of 'group > a' less often"],
+    [[[A, A, B, C]], [[A, B], { late: [1] }], "main does not fail 'c' (it fails 'group > a', 'group > b'); on main 'group > b' only timed out or got cancelled; main has the same failure of 'group > a' less often"],
     [[[A], { late: [0] }], [[B]], "main does not fail 'group > a' (it fails 'group > b')"],
   ]) assert.deepEqual(same(alone, main), { same: false, why })
 })
 
-// F132: the table of the plan, cell by cell. Mutants: each cell turned, unsure taken for late or for real on either side.
-test("F132: a late failure of the change is excused by any failure of that case on main; an unsure or a real one only by a real one", () => {
-  const kinds = { late: { late: [0] }, unsure: { unsure: [0] }, real: {} }
-  const excused = { late: ['late', 'unsure', 'real'], unsure: ['real'], real: ['real'] }
-  for (const [here, over] of Object.entries(kinds)) {
-    for (const [there, other] of Object.entries(kinds)) {
+// F132: what may be excused, cell by cell. Mutants: each kind of failure taken for another on either side, the place or the values not compared,
+// a failure here that nobody can tell excused by main's sure one, a late one on main takes the place of a sure one.
+const WHY = ['limit', 'skipped', 'other', 'place', 'values', 'unreadable']
+const KINDS = {
+  late: { late: [0] }, ...Object.fromEntries(WHY.map(why => [`unsure (${why})`, { unsure: { 0: why } }])),
+  sure: {}, 'in another place': { marks: { 0: mark('11:5') } }, 'called from another place': { marks: { 0: mark('10:5 < 20:3') } }, 'with other values': { marks: { 0: mark('10:5', 1) } },
+}
+test('F132: a late failure of the change is excused by any failure of that case on main, and any other one only by the very same failure there: both sure, in the same place and with the same values', () => {
+  for (const [here, over] of Object.entries(KINDS)) {
+    for (const [there, other] of Object.entries(KINDS)) {
       const asked = sameFailures({ alone: red([A], over), main: red([A], other) })
-      assert.equal(asked.same, excused[here].includes(there), `${here} here, ${there} on main`)
+      assert.equal(asked.same, here === 'late' || (here === there && !here.startsWith('unsure')), `${here} here, ${there} on main`)
       assert.equal(stepOf({ alone: red([A], over), main: red([A], other) }), asked.same ? 'excused' : 'last-try')
     }
   }
+  // The same failure of another case is another one.
+  assert.equal(sameFailures({ alone: red([A]), main: red([B]) }).same, false)
 })
 
-// F132. Mutants: each of the words left out or said of another kind, a late one takes a real one that another needs, whichever comes first.
-test('F132: what main cannot excuse is said of each case, and plainest when both may have a time limit of their own; each failure on main stands for one', () => {
+// Every pair of up to 2 failures here and 3 on main, against a matching of its own (each order of main's tried). Mutants: a late one takes what a
+// sure one needs, whichever comes first; one on main stands for two here; the place or the values left out of the key.
+test('F132: each failure on main stands for one here, and the rule finds the pairs whenever there are any, in every order', () => {
+  const ONE = [A, B].flatMap(parts => ['late', 'unsure (other)', 'sure', 'in another place', 'with other values'].map(kind => ({ parts, kind })))
+  const upTo = most => (most === 0 ? [[]] : [...upTo(most - 1), ...upTo(most - 1).filter(list => list.length === most - 1).flatMap(list => ONE.map(one => [...list, one]))])
+  const runOf = list => red(list.map(one => one.parts), {
+    late: list.flatMap((one, at) => (one.kind === 'late' ? [at] : [])),
+    unsure: Object.fromEntries(list.flatMap((one, at) => (one.kind === 'unsure (other)' ? [[at, 'other']] : []))),
+    marks: Object.fromEntries(list.flatMap((one, at) => (KINDS[one.kind].marks ? [[at, KINDS[one.kind].marks[0]]] : []))),
+  })
+  const stands = (here, there) => here.parts === there.parts && (here.kind === 'late' || (here.kind === there.kind && here.kind !== 'unsure (other)'))
+  const all = (here, there) => here.length === 0 || there.some((one, at) => stands(here[0], one) && all(here.slice(1), there.toSpliced(at, 1)))
+  const runs = list => list.filter(one => one.length > 0).map(one => ({ list: one, run: runOf(one) }))
+  const [alones, mains] = [runs(upTo(2)), runs(upTo(3))]
+  let [pairs, excused] = [0, 0]
+  for (const alone of alones) {
+    for (const main of mains) {
+      const { same } = sameFailures({ alone: alone.run, main: main.run })
+      if (same !== all(alone.list, main.list)) assert.fail(`${JSON.stringify(alone.list)} against ${JSON.stringify(main.list)}: ${same}`)
+      pairs += 1
+      if (same) excused += 1
+    }
+  }
+  assert.deepEqual([pairs, excused > 1000], [110 * 1110, true], `${excused} excused`)
+})
+
+// Mutants: each of the words left out or said of another kind, the reason of the other side, two reasons said as one, a name said twice.
+test('F132: what main cannot excuse is said of each case in plain words: another place, other words or values, no assertion, a time limit, skipped, not readable, here or on main', () => {
   const same = (alone, main) => sameFailures({ alone: red(...alone), main: red(...main) })
-  const WORDS = "on main 'group > a' failed only with words of a time limit, so nobody can tell whether that was its test or a slow PC"
-  const FACT = "'group > a' failed with words of a time limit, here and on main, so main excuses nothing"
-  const BOTH = `${FACT}: this is no fault of the PC that another try mends, its test (or what it waits for) has to be fixed`
+  const words = {
+    limit: 'with words of a time limit', skipped: 'after it had skipped itself', other: 'with something else than an assertion', place: 'in a place that cannot be read',
+    values: 'with values that cannot be compared', unreadable: 'with an error that is too big or cannot be read',
+  }
+  assert.deepEqual(Object.keys(words), WHY)
+  for (const [why, said] of Object.entries(words)) {
+    assert.equal(same([[A]], [[A], { unsure: { 0: why } }]).why, `on main 'group > a' failed ${said}, so nobody can tell whether it is the same failure`)
+    assert.equal(same([[A], { unsure: { 0: why } }], [[A]]).why, `here 'group > a' failed ${said}, so nobody can tell whether it is main's failure`)
+    assert.equal(same([[A], { unsure: { 0: why } }], [[A], { unsure: { 0: why } }]).why, `'group > a' failed ${said}, here and on main, so main excuses nothing`)
+  }
+  const LESS = "main has the same failure of 'group > a' less often"
   for (const [alone, main, why] of [
-    [[[A]], [[A], { unsure: [0] }], WORDS],
-    [[[A], { unsure: [0] }], [[A], { unsure: [0] }], BOTH],
-    [[[A], { unsure: [0] }], [[A], { late: [0] }], "on main 'group > a' only timed out or got cancelled"],
-    [[[A]], [[A, A], { late: [0], unsure: [1] }], WORDS],
-    [[[A, A], { unsure: [1] }], [[A, A], { unsure: [1] }], "main fails 'group > a' less often (a timeout, a cancelled test or one with words of a time limit does not count)"],
-    [[[A, B, ['c']], { unsure: [0] }], [[A, B], { unsure: [0, 1] }], `main does not fail 'c' (it fails 'group > a', 'group > b'); ${WORDS.replace('group > a', 'group > b')}; ${BOTH}`],
-  ]) assert.deepEqual(same(alone, main), { same: false, why }, why)
-  for (const [alone, main] of [
-    [[[A, A], { late: [0] }], [[A, A], { unsure: [1] }]], [[[A, A], { late: [1] }], [[A, A], { unsure: [0] }]], [[[A, A], { late: [0] }], [[A, A], { unsure: [0] }]],
-    [[[A, A], { late: [0], unsure: [1] }], [[A, A], { late: [1] }]], [[[A], { unsure: [0] }], [[A, A], { unsure: [0] }]],
-    [[[A, A, A], { late: [0, 2] }], [[A, A, A], { late: [1], unsure: [0] }]],
-  ]) assert.equal(same(alone, main).same, true, JSON.stringify([alone, main]))
-  assert.equal(same([[A, A], { late: [0] }], [[A, A], { unsure: [0], late: [1] }]).same, false, 'nothing real on main')
-  // A green last try shows that another try did mend it, so its note keeps the fact and leaves the advice out. Mutant: the advice in it too.
-  const unsureBoth = { alone: red([A], { unsure: [0] }), main: red([A], { unsure: [0] }) }
-  const passed = nextStep({ ...unsureBoth, last: GREEN })
+    [[[A]], [[A], { marks: { 0: mark('11:5') } }], "on main 'group > a' failed in another place"],
+    [[[A]], [[A], { marks: { 0: mark('10:5', 1) } }], "on main 'group > a' failed in the same place, but with another message or other values"],
+    [[[A]], [[A, A], { marks: { 0: mark('11:5'), 1: mark('10:5', 1) } }], "on main 'group > a' failed in the same place, but with another message or other values"],
+    [[[A]], [[A, A], { marks: { 0: mark('11:5') }, unsure: { 1: 'limit' } }], "on main 'group > a' failed in another place"],
+    [[[A]], [[A, A], { late: [0], unsure: { 1: 'limit' } }], "on main 'group > a' failed with words of a time limit, so nobody can tell whether it is the same failure"],
+    [[[A]], [[A, A, A], { unsure: { 0: 'other', 1: 'limit', 2: 'other' } }], "on main 'group > a' failed with something else than an assertion and with words of a time limit, so nobody can tell whether it is the same failure"],
+    [[[A], { unsure: { 0: 'other' } }], [[A], { unsure: { 0: 'limit' } }], "'group > a' failed with something else than an assertion here and with words of a time limit on main, so main excuses nothing"],
+    [[[A], { unsure: { 0: 'limit' } }], [[A], { late: [0] }], "on main 'group > a' only timed out or got cancelled"],
+    [[[A, A]], [[A]], LESS], [[[A, A]], [[A, A], { late: [1] }], LESS], [[[A, A]], [[A, A], { marks: { 1: mark('11:5') } }], LESS],
+    [[[A, A], { late: [0, 1] }], [[A]], "main fails 'group > a' less often"],
+    [[[A, A], { unsure: { 0: 'other' } }], [[A, A], { unsure: { 1: 'other' } }], "here 'group > a' failed with something else than an assertion, so nobody can tell whether it is main's failure"],
+    [[[A, B, ['c']], { unsure: { 0: 'limit' } }], [[A, B], { unsure: { 0: 'limit', 1: 'skipped' } }], "main does not fail 'c' (it fails 'group > a', 'group > b'); on main 'group > b' failed after it had skipped itself, so nobody can tell whether it is the same failure; 'group > a' failed with words of a time limit, here and on main, so main excuses nothing"],
+    [[[A, B]], [[A, B], { unsure: { 0: 'other', 1: 'other' } }], "on main 'group > a', 'group > b' failed with something else than an assertion, so nobody can tell whether it is the same failure"],
+  ]) assert.equal(same(alone, main).why, why)
+})
+
+// Chat 1: nobody must try such a case again for a fault of the PC. Mutants: the advice in the note of a green last try, in the words before the last try,
+// for a case that is unsure on one side only, or left out of the refusal; another case's name in it.
+test('F132: only a refusal after a red last try says that a case which nobody can tell here nor on main has to be fixed, as no other try mends it; the note of a green one keeps only the fact', () => {
+  const FACT = "'group > a' failed with words of a time limit, here and on main, so main excuses nothing"
+  const ADVICE = "; that is no fault of the PC that another try mends: the test of 'group > a', or what it tests or waits for, has to be fixed first"
+  const both = { alone: red([A], { unsure: { 0: 'limit' } }), main: red([A, B], { unsure: { 0: 'limit' } }) }
+  assert.deepEqual([nextStep(both).step, nextStep(both).why], ['last-try', FACT])
+  const passed = nextStep({ ...both, last: GREEN })
   assert.deepEqual([passed.step, passed.why], ['pass', `it passed in the last try (${FACT})`])
-  // The refusal says it too, with its case, and is the change's.
-  const refused = nextStep({ ...unsureBoth, last: red([A], { unsure: [0] }) })
-  assert.deepEqual([refused.step, refused.kind, refused.cases], ['refused', 'own-gate', [A]])
-  assert.ok(refused.why.endsWith(`; ${BOTH}`), refused.why)
+  const refused = nextStep({ ...both, last: red([A], { unsure: { 0: 'limit' } }) })
+  assert.deepEqual([refused.step, refused.kind, refused.cases, refused.why], ['refused', 'own-gate', [A], `it failed again alone and in the last try; ${FACT}${ADVICE}`])
+  const other = nextStep({ alone: red([A, ['c']], { unsure: { 0: 'limit' } }), main: both.main, last: red([A]) })
+  assert.equal(other.why, `it failed again alone and in the last try; main does not fail 'c' (it fails 'group > a', 'group > b'); ${FACT}${ADVICE}`)
+  for (const [alone, main] of [[{ unsure: { 0: 'limit' } }, {}], [{}, { unsure: { 0: 'limit' } }], [{ unsure: { 0: 'limit' } }, { late: [0] }]]) {
+    assert.doesNotMatch(nextStep({ alone: red([A], alone), main: red([A], main), last: red([A]) }).why, /no fault of the PC/)
+  }
 })
 
 // F132. Mutants: each of these taken for the PC's, a run that is not whole compared, its words left out.
@@ -171,8 +228,9 @@ test("F132: a run that ended by itself failed for the PC only when its whole lin
     ['a line cut off in the middle', [fail(), fail().slice(0, 25), summary]], ['lines of before F132', [fail({ run: undefined }), line({ at: 'summary', tests: 3 })]],
     ['a line of another run', [fail({ run: 'other' }), summary]], ["another run's summary after its own", [fail(), summary, line({ at: 'summary', run: 'other', tests: 3 })]],
     ['no failure in its lines, though the code is 1', [summary]],
-    ['a real one beside it', [fail(), fail({ late: undefined }), summary]], ['an unsure one beside it', [fail(), fail({ late: undefined, unsure: true }), summary]],
-    ['a hook that failed', [fail(), fail({ late: undefined, hook: 'before' }), summary]], ['a hook that timed out', [fail(), fail({ late: undefined, unsure: true, hook: 'before' }), summary]],
+    ['a sure one beside it', [fail(), fail({ late: undefined, ...mark() }), summary]], ['an unsure one beside it', [fail(), fail({ late: undefined, unsure: 'limit' }), summary]],
+    ['one of no kind beside it', [fail(), fail({ late: undefined }), summary]],
+    ['a hook that failed', [fail(), fail({ late: undefined, hook: 'before' }), summary]], ['a hook that timed out', [fail(), fail({ late: undefined, unsure: 'limit', hook: 'before' }), summary]],
     ['a file that failed as a whole', [fail(), fail({ case: null, late: undefined, why: 'early' }), summary]], ['a failure in another file', [fail(), fail({ file: 'C:\\gate\\test\\helper.mjs' }), summary]],
     ['another code than failed tests have', [fail(), summary], { ...CODE, code: 7 }], ['no code at all', [fail(), summary], { ok: false, why: 'x', cause: 'pc' }],
     ['a log that counts a failed test', [fail(), summary], { ok: false, why: 'the summary says fail 1', cause: 'tests' }],
@@ -295,13 +353,13 @@ test('an answer because a run was stopped says which one, and its kind is the on
 test('a run as nextStep takes it: its verdict, what its reporter wrote, and whether it hung in the change\'s own files only', () => {
   const verdict = (over = {}) => ({ ok: false, why: 'x', cause: 'pc', ...over })
   const fail = (file, name, over) => JSON.stringify({ at: 'fail', run: 'r', file: `C:\\land-gate-0a\\${file.replace('/', '\\')}`, case: ['group', name], ...over })
-  const lines = [fail(FILE, 'a'), fail(FILE, 'b', { late: true }), JSON.stringify({ at: 'summary', run: 'r', tests: 7 })]
+  const lines = [fail(FILE, 'a', mark()), fail(FILE, 'b', { late: true }), JSON.stringify({ at: 'summary', run: 'r', tests: 7 })]
   const events = lines.join('\n')
   const result = (over = {}) => runResult({ verdict: verdict({ cause: 'tests' }), events, file: FILE, open: [], changed: [], ...over })
-  const run = { ended: true, whole: true, tests: 7, cases: [A, B], late: [false, true], unsure: [false, false], hooks: [null, null], fileFailed: false, elsewhere: false }
+  const run = { ended: true, whole: true, tests: 7, cases: [A, B], late: [false, true], unsure: [null, null], marks: [mark(), null], hooks: [null, null], fileFailed: false, elsewhere: false }
   assert.deepEqual(result(), { ok: false, cause: 'tests', stop: null, ownOpen: false, run })
   const helper = result({ events: [fail('test/helper.mjs', 'c'), ...lines].join('\n') }).run
-  assert.deepEqual(helper, { ...run, cases: [['group', 'c'], A, B], late: [false, false, true], unsure: [false, false, false], hooks: [null, null, null], elsewhere: true }, 'every failure counts, and one from elsewhere is told')
+  assert.deepEqual(helper, { ...run, cases: [['group', 'c'], A, B], late: [false, false, true], unsure: ['unreadable', null, null], marks: [null, mark(), null], hooks: [null, null, null], elsewhere: true }, 'every failure counts, and one from elsewhere is told')
   assert.deepEqual([result({ verdict: { ok: true, why: null } }).ok, result({ verdict: { ok: true, why: null } }).cause], [true, null])
   const stops = ['limit', 'stall', 'queue'].map(stop => result({ verdict: verdict({ stop }), open: [FILE], changed: [FILE] }))
   assert.deepEqual(stops.map(one => [one.stop, one.ownOpen]), [['time', false], ['stall', true], ['queue', false]])
@@ -326,7 +384,7 @@ test("the real commands: run-result writes a run, rerun-step answers with nextSt
     }
     const changed = write('changed.txt', 'src/wake.mjs\r\n')
     const logs = { red: write('red.log', 'ℹ fail 1\n'), green: write('green.log', 'ℹ fail 0\n') }
-    const failed = name => JSON.stringify({ at: 'fail', run: 'r', file: FILE, case: ['group', name] })
+    const failed = name => JSON.stringify({ at: 'fail', run: 'r', file: FILE, case: ['group', name], ...mark() })
     const result = (name, log, exit, ...cases) => {
       const events = write(`${name}.jsonl`, [...cases.map(failed), JSON.stringify({ at: 'summary', run: 'r', tests: 3 })].join('\n'))
       const ran = ask('run-result', '--test', FILE, '--file', log, '--exit', exit, '--events', events, '--stopped', at('none.json'), '--changed', changed, '--out', at(`${name}.json`))
@@ -337,7 +395,7 @@ test("the real commands: run-result writes a run, rerun-step answers with nextSt
       return at(`${name}.json`)
     }
     const alone = result('alone', logs.red, '1', 'a')
-    assert.deepEqual(JSON.parse(readFileSync(alone, 'utf8')).run, { ended: true, whole: true, tests: 3, cases: [A], late: [false], unsure: [false], hooks: [null], fileFailed: false, elsewhere: false })
+    assert.deepEqual(JSON.parse(readFileSync(alone, 'utf8')).run, { ended: true, whole: true, tests: 3, cases: [A], late: [false], unsure: [null], marks: [mark()], hooks: [null], fileFailed: false, elsewhere: false })
     const notes = at('notes.json')
     const commit = 'abcdef0123456789abcdef0123456789abcdef01'
     const step = (file, ...runs) => ask('rerun-step', '--test', file, '--changed', changed, '--root', ROOT, '--commit', commit, '--notes', notes, ...runs)

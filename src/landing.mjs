@@ -95,12 +95,11 @@ const LATE_TYPES = ['testTimeoutFailure', 'cancelledByParent']
 /** Words of a failure that may be a time limit of the test's own (or a hook that timed out), or only words: an assertion that prints "cancelled 0". */
 const LIMIT_WORDS = /\bTimeoutError\b|\btimed out\b|\bcancelledByParent\b|\btestTimeoutFailure\b|\bcancelled\b/i
 /**
- * F132 (2026-12-01): what a failed case says of the code, the one rule for the go-live and the reporter (tools/openFilesReporter.mjs):
- * - `late`: nothing. Only by node's own type of that case's failure, never by words (a test may throw the same words).
+ * F132 (2026-12-01): what node's type and words alone say of a failed case, the one rule for both (the go-live, the reporter and tools/pieces.mjs):
+ * - `late`: it says nothing of the code. Only by node's own type of that case's failure, never by words (a test may throw the same words).
  * - `unsure`: nobody can tell. Not late, but its error (`text`) has words of a time limit.
- * - `real`: everything else.
- * Unsure is never to the change's good: for the change it counts as real, and what failed so on main excuses only what is late
- * (src/compareWithMain.mjs). Only node's type, on both sides, would let a slow PC's own limit on main excuse a real failure. PURE.
+ * - `real`: neither. These words never are all that a slow PC may say ("Not within 90 s: ..."), so this alone excuses nothing: main excuses only
+ *   what surely is the very same failure (src/failureMark.mjs, src/compareWithMain.mjs). PURE.
  */
 export const failureKind = ({ failureType, text }) => (LATE_TYPES.includes(failureType) ? 'late' : LIMIT_WORDS.test(String(text ?? '')) ? 'unsure' : 'real')
 

@@ -10324,8 +10324,8 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
 - **Which cases failed** (tools/openFilesReporter.mjs, src/testEvents.mjs `readRun`). The reporter, whose lines already named the open
   files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
-  failures leaves out, and its kind (F132, `failureKind`): `late` when node itself timed it out or cancelled it, `unsure` when its error has
-  words of a time limit, else neither; and which hook failed. An own limit counts as done in the `end` line. A file that failed outside any case (it could not be
+  failures leaves out, and its kind (F132, `failureMark`): `late` when node itself timed it out or cancelled it, `place` and `same` when it is
+  sure what failed, else `unsure` with why; and which hook failed. An own limit counts as done in the `end` line. A file that failed outside any case (it could not be
   loaded, its process ended early, it had an error after its tests, or it sent no test) gets one with no case.
   A group that failed only for a case in it and a todo get none; a failed hook and the cases it cancelled do. When the run ends by
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
@@ -10369,7 +10369,8 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
     had no such file, so there is no list of exceptions. A file that ever needs one has to be named with its reason.
     It is only for a file that node would call green (the core review): one with any failure that is not todo never gets it. node puts
     a group's cases in its queue only after the group's before hooks, so when such a hook or the group's body fails, a file with nothing else
-    sends no test. node does name the failure, so it can still be compared with main, and a hook that only timed out is still the PC's.
+    sends no test. node does name the failure, so main is still asked. But since F132 no failure of a hook or of a group's body
+    is surely the same one, so main excuses none, and a hook that timed out is no fault of the PC.
   - **A run that can leave cases out** names no file as `none`: one with `--test-name-pattern`, `--test-skip-pattern`, `--test-only` or
     `--experimental-test-tag-filter` on node's command line (`leavesCasesOut` in the reporter, the one rule; `--test-shard` leaves out whole
     files, and those never start). A filter in NODE_OPTIONS does not count: it could make a go-live green with hardly any test, so
@@ -10449,8 +10450,8 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
 
   **A timeout says nothing of the code** (the core review: a slow PC during main's run must not excuse a real failure; `sameFailures` has
   the whole rule). When the rerun failed for its tests and main's run failed only for the PC (runResult's `cause`), they cannot be
-  compared; when both failed only for the PC, they are. In any other two runs each failure goes by its kind: the table of F132, at the end
-  of this file.
+  compared; when both failed only for the PC, they are. In any other two runs main excuses only the very same failure, or one that is late
+  here: F132, at the end of this file.
 
   **Stops.** A hang in a run on the change is `could-not-check`, or `own-gate` when the change touched every file that
   was still open (`stopKind`'s answer). When the time for all reruns is up, in any of the three runs, it is always `could-not-check`. A run
@@ -11382,23 +11383,49 @@ times the same case out on main, so both are late and the change is excused. It 
 In 376 kept logs with 361 failures, 9 were late only by their words, and three runs had the wrong cause; two of those go-lives were
 refused all the same, and in the third the file was green alone.
 
-- **Three kinds, one rule** (`failureKind`, src/landing.mjs; the reporter uses it too):
+- **Three kinds** (`failureMark`, src/failureMark.mjs; the reporter writes them):
   - `late`: node's own type of that case's failure is `testTimeoutFailure` or `cancelledByParent`. Nothing else makes a failure late. node gives
     the first one also to a `plan()` whose `wait` ran out and to a `t.before` hook that hit its own limit, so those are late too (no board
     test has either).
-  - `unsure`: not late, but its error has words of a time limit (a limit of the test's own, a hook that timed out, or only words).
-  - `real`: everything else.
-- **Why not node's sign alone, for both sides:** then main's own limit ("timed out waiting for the board", a TimeoutError on a slow PC)
-  would be a real failure on main, and excuse a real failure of the change in that case. So what is unsure is never to the change's good:
-
-  | the change's \ main's | late | unsure | real |
-  |---|---|---|---|
-  | late | excused | excused | excused |
-  | unsure | no | no | excused |
-  | real | no | no | excused |
-
-  The price, chat 1's choice: a test that always runs into its own limit, also on main, is not excused any more. Its fix can still go
-  live, as its own run is green. The refusal says so plainly, so nobody tries again for a fault of the PC.
+  - sure: it is certain what failed. Its line has where (`place`) and a hash of what it said (`same`).
+  - `unsure`: everything else, with why. Any doubt makes it unsure.
+- **Main excuses only what surely is the very same failure** (chat 1, after the core review). The first build had a list of words for a time
+  limit, and all else was real. But no list knows every wait: our board tests throw "Not within 90 s: ..." and "The board did not start: ..."
+  (about 40 and 56 test files), which on a slow main counted as real and excused a real failure of the change. So did a test that skipped
+  itself and then failed. Now a failure of the change that is not late is excused only by one on main with the same full name, when both
+  are sure, with the same `place` and the same `same`. Each one on main excuses one. A late one is excused by any failure of that
+  case on main, as before, after the others have taken theirs. A failure is sure when all of this holds:
+  1. **It is an assertion of the case itself:** node's type is `testCodeFailure`, and the error has the code `ERR_ASSERTION` and the name
+     `AssertionError` (else `other`: any other error, a failed hook or a group's body; also an assertion with a function or a promise inside its
+     value, as node passes that on without its code).
+  2. **Nothing speaks of a time limit:** no text anywhere in the error has such words (`failureKind`; else `limit`), and the test did not skip itself
+     (else `skipped`). Every text is looked at by itself, as `inspect` cuts what is long, and its time grows with the square of two
+     stacks' lines (22 ms for 4,000 lines each, about four times as long for twice as many).
+  3. **Its place can be read** (else `place`): every frame of the test file itself, from the first one to the next frame of node's test runner.
+     That file is the same on both sides, as a changed one is never compared. One frame is not enough: its own helper, called
+     twice, has the same first frame. The message is taken out of the stack first, as it may look like frames; a stack
+     without it is not read. Without the runner's frame after them the stack may be cut off (node keeps 10 frames).
+  4. **Its values can be read** (else `values`): `same` is one hash of the message, the operator and both values (`v8.serialize` of what node passed on). The message alone is
+     not enough: node cuts the values in it (from about 10,000 characters), so it can be the same for two long texts. node passes no
+     function or symbol on; it leaves that key out.
+  - **Nothing in an error can stop or hang the reporter** (an assertion it does not read is `unreadable`). It is first walked through without running any of it: only
+    plain data is read (no getter, proxy, class of its own or real error), at most 100 deep, and at most a million characters in all (each value
+    counts for 50, a byte for 10). Only the kind, the place and the hash go in the line, never a value: it may hold a path or a text that
+    belongs in no record. A line of no kind, or with half a mark, is `unreadable`.
+- **What is left** (chat 1 accepts these and looks at every excused go-live; each is in test/testEvents.test.mjs as it is today):
+  - **An assertion that is reached again.** In a loop (or a helper that is called in one) main fails in the first round and the change in the second, with the same values.
+  - **Values that say little.** `assert.ok(status === 200)` only says false, whether it was 500 or 404, and so does `0 !== 1` after a wait that
+    only returned false. A wrong excuse needs a change that is really broken, and a slow PC that makes main fail alone, there, with
+    the same values. Leaving `assert.ok` out would be a list again.
+  - **`assert.throws`, `rejects` and `ifError` with another error than expected** excuse nothing: their value is a real error, with its folder in its stack.
+- **The price:** main's red test excuses nothing when its failure is another error than an assertion, has other words each time (a
+  path, a time), has a value that node did not pass on or that is too big, or comes from a timer's callback (its stack has no frame of
+  the runner). Its fix can still go live, as its own run is green. Also when node keeps the same value in two forms: a long
+  text with one or two bytes a letter, or a list with or without room for gaps. No go-live had ever been excused before F132.
+- **The refusal says why** main does not excuse it: another place, another message or other values, something else than an assertion, words of a
+  time limit, skipped, or not readable, here or on main. When nobody can tell on either side, and the last try failed
+  too, it also says that its test, or what it tests or waits for, has to be fixed first. A green last try says
+  only the fact, as another try did mend it.
 - **The cause of a run comes from its reporter's lines** (`runResult`), never from the log's text, which cannot tell: a test may throw
   node's very sentence, and node's summary counts no failed hook of a group (`fail 0, cancelled 1` for a before hook, `fail 0, cancelled 0`
   for an after hook). Until F132 those were the PC's too ("the command ended with code 1"). It is `pc` only when the run was stopped (what
@@ -11410,7 +11437,8 @@ refused all the same, and in the third the file was green alone.
 - **Whole lines** (`readRun`): one summary, after every failure; every line can be read; and each failure and the summary have the same
   name of their run (`run`, made anew by each reporter). Lines that are missing, cut off, from before F132 or of another run are never
   late, and neither run can then be compared.
-- **The log's text** (`gatePassed`) never makes a failed test the PC's. `unsure: true` says that every failure it lists has such words, and
+- **The log's text** (`gatePassed`) never makes a failed test the PC's. `unsure: true` says that every failure it lists has words of a time limit
+  (only for tools/pieces.mjs; it is no kind of the reporter's lines), and
   `code` that its summary counts no failed test. The mod gate reads `cause` from the text too (land.ps1), and that is as before:
   those words never counted for it.
 - **Known limit of the text:** the gate reads its counts from lines that start with `ℹ`. If a test prints `ℹ fail 0` at the start of a line
@@ -11420,20 +11448,23 @@ refused all the same, and in the third the file was green alone.
   answer would say that a mutant was caught. So `unsure` is no answer there, though for a go-live it is the tests' failure. A named
   test's limit counts only when the summary counts no failed test and node's sentence is the one line right after its name. So `limits`
   cannot name a subtest of a `test()`: node counts its parent as failed.
+- **A failed test without a file** (node finds no caller of `test()`: one that node itself calls, or made by `eval`) is a failure outside any case, so
+  its run is not compared. Until F132 it had no line, and an old failure beside it, also on main, excused it.
 - **The daily check** (`dailyOf`) is red for a failed hook too, which the log's summary does not count; its line and its step say which.
   Only cases that node timed out or cancelled itself, with no failed test in the log, still give no verdict, so it is tried again. A group's
   hook that timed out is red, and so is a timed-out subtest of a `test()` (as before: its log counts the parent as failed).
 - **The go-live line** reads only `kind`, as before. A rerun that fails by a limit of the test's own or in a hook is now `own-gate`: the
   step goes back to its builder in place of another try (2 of the 25 failed reruns alone since 25 November, one of them the PC's).
-- **While F132 itself goes live** the old code of the main checkout judges it. The change's unsure failures have no `late` any more, so
-  they count as real; main's run still has the old reporter, so those words excuse nothing.
+- **While F132 itself goes live** the old code of the main checkout judges it, and nothing is compared: it touches what runs and judges the tests.
 - **Failing would look like:**
-  - a landings line with something in `excused` whose failure on the change is no known failure of main: look at the real failure first;
-  - a refusal that says a case "failed with words of a time limit, here and on main": whoever gets it tells chat 1 right away, as that test
-    has to be fixed first (chat 1, 2026-12-01);
+  - a landings line with something in `excused`: chat 1 looks at the real failure each time, also once F132 is live;
+  - a refusal that says "here and on main, so main excuses nothing" (or "here and ... on main"): whoever gets it tells chat 1 right away, as that
+    test has to be fixed first (chat 1, 2026-12-01);
+  - a test that is always red on main, also on its own, and excuses nothing: one of the prices above. Fix that test;
   - more `own-gate` refusals that land unchanged: a test with a limit of its own that is too short for a busy PC;
   - "own lines are not all of one whole run": the reporter's file was lost, cut off or mixed.
-- **Tests:** test/landing.test.mjs (the rule and the text), test/testEvents.test.mjs (each kind as node makes it, the comparison with real
-  runs of both sides, the whole lines), test/compareWithMain.test.mjs (the table, the words, the cause), test/testRun.test.mjs (24 real
-  runs alone by tools/test.mjs: the cause, the daily check, and broken lines), test/goliveDaily.test.mjs, test/pieces.test.mjs, and a real
-  go-live with real test files in test/landScriptFull.test.mjs.
+- **Tests:** test/landing.test.mjs (the words and the text), test/failureMark.test.mjs (each condition of a sure failure, and everything that could
+  stop the reader), test/testEvents.test.mjs (real runs of both sides from two folders, with each condition, the helpers of our own
+  board tests, what is left and the price; the whole lines), test/compareWithMain.test.mjs (what excuses what, every pair of small runs, the words, the
+  cause), test/testRun.test.mjs (26 real runs alone by tools/test.mjs: the cause, the daily check, and broken lines),
+  test/goliveDaily.test.mjs, test/pieces.test.mjs, and a real go-live with real test files in test/landScriptFull.test.mjs.

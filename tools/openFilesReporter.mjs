@@ -2,8 +2,8 @@
 // test as it is taken up (`dequeue`) and as it ends (`complete`), so the stall watchdog can name the files still open when a run
 // hangs (on 2026-11-21 taskWindowPage.test.mjs hung inside a test for an hour and nothing said which file it was).
 // 2026-11-30: and a `fail` line per failed case, with its full name (the groups around it too, which the log's list of failures leaves
-// out; F132: `late` when node itself timed it out or cancelled it, `unsure` when its error has words of a time limit, `hook` which hook
-// failed), or per file that failed outside any case (`case` null), and one `summary` line when the run ends (src/testEvents.mjs reads
+// out; F132: `late` when node itself timed it out or cancelled it, else `place` and `same` when it is sure what failed, or `unsure` with why not,
+// src/failureMark.mjs; and `hook`, which hook failed), or per file that failed outside any case (`case` null), and one `summary` line when the run ends (src/testEvents.mjs reads
 // them). F132: each of these two kinds of line has the name of its run (`run`), so lines of two runs are never taken for one. A group or parent that failed only for a case in it is none, and neither is a todo. node --test gives these in the order of
 // the files, so a file's may come after its `end` line (they wait for the files before it), and a stopped run may lack some.
 // 2026-12-01 (the core review of the comparison with main): once a case has failed, node sends no failure of the file itself, so this
@@ -17,15 +17,10 @@
 import { randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
-import { inspect } from 'node:util'
 
+import { failureMark } from '../src/failureMark.mjs'
 import { failureKind } from '../src/landing.mjs'
 
-/** What a failed test says of the code, by the one rule (failureKind): node's own type of its failure, and the text of its error. */
-const kindOf = (data) => {
-  const error = data.details?.error
-  return failureKind({ failureType: error?.failureType, text: inspect(error?.cause ?? error) })
-}
 /** Which hook failed ("before", "afterEach" ...), or undefined: node's own words, only of its own type of failure. */
 const hookOf = ({ failureType, message } = {}) => (failureType === 'hookFailed' ? /^failed running (\w+) hook$/.exec(String(message))?.[1] : undefined)
 
@@ -102,14 +97,14 @@ export default async function * openFilesReporter(source) {
     if (type === 'test:fail' && data.todo === undefined && data.details?.error?.failureType !== 'subtestsFailed') {
       if (isFile) yield * ownFailure(key, file)
       else {
-        const [kind, hook] = [kindOf(data), hookOf(data.details?.error)]
-        yield `${JSON.stringify({ at: 'fail', run, file, case: [...(around.get(file) ?? []).slice(0, data.nesting), String(data.name)], ...(kind === 'real' ? {} : { [kind]: true }), hook })}\n`
+        const hook = hookOf(data.details?.error)
+        yield `${JSON.stringify({ at: 'fail', run, file, case: [...(around.get(file) ?? []).slice(0, data.nesting), String(data.name)], ...failureMark(data), hook })}\n`
       }
     }
     if (type !== 'test:dequeue' && type !== 'test:complete') continue
     // The end of a test that node timed out or cancelled is `late`: it did not get done, so it is no progress of the run
     // (src/testEvents.mjs endings; a hang ends there too, and with a timer left its file stays open).
-    const late = type === 'test:complete' && kindOf(data) === 'late'
+    const late = type === 'test:complete' && failureKind({ failureType: data.details?.error?.failureType }) === 'late'
     // P4 (keep the tests fast): a file's end carries how long the file took (its run as a whole), for the log's list of file times.
     const ms = isFile && type === 'test:complete' ? Number(data.details?.duration_ms) : NaN
     yield `${JSON.stringify({ at: type === 'test:dequeue' ? 'start' : 'end', file, test: isFile ? null : String(data.name).slice(0, 120), ...(Number.isFinite(ms) ? { ms } : {}), ...(late ? { late } : {}) })}\n`

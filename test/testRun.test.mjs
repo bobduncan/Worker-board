@@ -460,16 +460,16 @@ for (const [name, body, late] of [
   ["a group's body that throws before its cases", `describe('g', () => { ${FAULT}; it('a', () => {}) })`, false],
   ["a group's body that throws after its cases", `describe('g', () => { it('a', () => {}); ${FAULT} })`, false],
 ]) {
-  test(`F117, the real case: ${name}, in a file with nothing else, is no file without tests: it is compared with main as before, and excused when main fails the same way`, { timeout: 60_000 }, async t => {
+  test(`F117, the real case: ${name}, in a file with nothing else, is no file without tests: it is compared with main, which excuses no failure but an assertion of a case`, { timeout: 60_000 }, async t => {
     const { code, text, events, verdict, result } = await aloneRun(t, `${IMPORT}${body}\n`)
     assert.deepEqual([code, verdict.ok, verdict.files, result.run.fileFailed, ownFailures(events)], [1, false, ['x.test.mjs'], false, []], text)
     assert.doesNotMatch(text, /failed as a whole/)
     assert.ok(result.run.cases.some(one => one.at(-1) === 'g'), JSON.stringify(result.run.cases))
-    // F132: the cause is of its lines, as the log's summary counts no failed hook. One that timed out is unsure, so main's own excuses nothing.
+    // F132: the cause is of its lines, as the log's summary counts no failed hook. Nobody can tell whether a hook or a group's body failed the same way.
     const g = result.run.cases.findIndex(one => one.at(-1) === 'g')
-    assert.deepEqual([result.cause, result.run.late[g], result.run.unsure[g]], ['tests', false, late], JSON.stringify(result.run))
+    assert.deepEqual([result.cause, result.run.late[g], result.run.unsure[g]], ['tests', false, late ? 'limit' : 'other'], JSON.stringify(result.run))
     assert.equal(nextStep({ alone: result }).step, 'run-main')
-    assert.equal(nextStep({ alone: result, main: result }).step, late ? 'last-try' : 'excused')
+    assert.equal(nextStep({ alone: result, main: result }).step, 'last-try')
   })
 }
 

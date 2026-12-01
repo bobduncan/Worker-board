@@ -47,15 +47,16 @@ export function ownFailures(text) {
 
 /**
  * What a run did, from its reporter's lines `text` (one JSON line each; a line cut off by a stop is passed over):
- * `{ ended, whole, tests, cases, late, unsure, hooks, fileFailed, elsewhere }`.
+ * `{ ended, whole, tests, cases, late, unsure, marks, hooks, fileFailed, elsewhere }`.
  * - `ended`: the run ended by itself (its summary line is there, the last thing node --test says); a stalled, stopped or killed run did not.
  * - `whole`: F132: these are all the lines of one run: one summary, after every failure, each line can be read, and each failure and the summary
  *   have the same name of their run. Only then do they say what kind its failures are. Lines of before F132 have no such name.
  * - `tests`: how many tests it ran, by that summary (null without one).
  * - `cases`: the cases that failed, each as its full name: the names of the groups around it, then its own (`['group', 'case']`). One
  *   that failed twice under the same full name is there twice.
- * - `late`, `unsure`: for each of `cases`, in the same order, its kind by the one rule (src/landing.mjs failureKind): node itself timed it out or
- *   cancelled it, or its error has words of a time limit. Neither: it failed for real.
+ * - `late`, `marks`, `unsure`: for each of `cases`, in the same order, what it says of the code, always one of the three (src/failureMark.mjs): node itself
+ *   timed it out or cancelled it (true); or it is sure what failed, `{ place, same }`; or nobody can tell, why not. Else false and null.
+ *   A line that has no kind, or only half a mark, is `unreadable`.
  * - `hooks`: for each of `cases` which hook failed ("before"), when node says so, else null.
  * - `fileFailed`: a file itself failed, outside any case (it could not be loaded, its process ended early, it had an error after its tests, or it
  *   sent no test).
@@ -65,7 +66,7 @@ export function ownFailures(text) {
  * PURE.
  */
 export function readRun(text, file = null) {
-  const run = { ended: false, whole: true, tests: null, cases: [], late: [], unsure: [], hooks: [], fileFailed: false, elsewhere: false }
+  const run = { ended: false, whole: true, tests: null, cases: [], late: [], unsure: [], marks: [], hooks: [], fileFailed: false, elsewhere: false }
   const names = new Set()
   const path = one => String(one).replace(/\\/g, '/').toLowerCase()
   const wanted = file === null ? null : path(file).replace(/^\.?\//, '')
@@ -90,8 +91,13 @@ export function readRun(text, file = null) {
     if (wanted !== null && path(one.file) !== wanted && !path(one.file).endsWith(`/${wanted}`)) run.elsewhere = true
     if (Array.isArray(one.case)) {
       run.cases.push(one.case.map(String))
-      run.late.push(one.late === true)
-      run.unsure.push(one.unsure === true)
+      // One of the three: late, sure (a whole mark and nothing else), or unsure. A line that does not say is one that nobody can read.
+      const late = one.late === true
+      const { place, same } = one
+      const sure = !late && one.unsure === undefined && typeof place === 'string' && /^\d+:\d+(?: < \d+:\d+)*$/.test(place) && typeof same === 'string' && /^[0-9a-f]{64}$/.test(same)
+      run.late.push(late)
+      run.marks.push(sure ? { place, same } : null)
+      run.unsure.push(late || sure ? null : typeof one.unsure === 'string' ? one.unsure : 'unreadable')
       run.hooks.push(typeof one.hook === 'string' ? one.hook : null)
     } else run.fileFailed = true
   }
