@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { readJsonForWait, readTextForWait } from './readForWait.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -57,13 +58,13 @@ async function stop(child) {
   await gone
 }
 
-async function until(check, what) {
-  for (const end = Date.now() + 30_000; Date.now() < end;) {
+async function until(check, what, ms = 30_000) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
     const found = await check()
     if (found) return found
     await new Promise(done => setTimeout(done, 100))
   }
-  throw new Error(`Not within 30 s: ${what}`)
+  throw new Error(`Not within ${ms / 1000} s: ${what}`)
 }
 
 const exists = path => stat(path).then(() => true, () => false)
@@ -140,11 +141,15 @@ describe('clear after each step on a running board', { concurrency: 2 }, () => {
     await run(started, board, env)
     await until(() => exists(job.txt), 'the log the journal named')
     assert.match(await readFile(job.txt, 'utf8'), /after its reported step B11/)
-    await until(async () => JSON.parse(await readFile(join(board, 'data', 'chat-logs.json'), 'utf8')).jobs.length === 0, 'an empty journal')
+    await until(async () => (await readJsonForWait(join(board, 'data', 'chat-logs.json')))?.jobs.length === 0, 'an empty journal')
     // Review 2: the old session was read to its end for the task times and the spending, and is no longer named.
     const size = (await stat(join(transcripts, 'units-old.jsonl'))).size
-    await until(async () => JSON.parse(await readFile(join(board, 'data', 'task-times.json'), 'utf8')).scans?.['units-old']?.offset === size, 'the old session read to its end')
-    await until(async () => JSON.parse(await readFile(join(board, 'data', 'chat-logs.json'), 'utf8')).left.length === 0, 'the old session read out')
+    // B1655: the restarted board reads on only in its looks' measuring: the first look at its start, then one a minute (TICK_MS).
+    // Its first look can find no loops yet (the first ask for them answers no while the stopped board's claim is cleared away),
+    // so the read can come a minute later: these two waits give it a look more (90 s). Until then task-times.json may not be there
+    // at all (a board writes it only at the end of a measuring): readJsonForWait reads that as "not yet".
+    await until(async () => (await readJsonForWait(join(board, 'data', 'task-times.json')))?.scans?.['units-old']?.offset === size, 'the old session read to its end', 90_000)
+    await until(async () => (await readJsonForWait(join(board, 'data', 'chat-logs.json')))?.left.length === 0, 'the old session read out', 90_000)
   })
 
   // B1502 (X93, the live case of 2026-11-25 00:13:19: Worker 1's first next after its clear took 16 s, 11.2 s of it a whole read of the
@@ -233,7 +238,7 @@ describe('clear after each step on a running board', { concurrency: 2 }, () => {
     await put(join(chats, 'units-old.json'), JSON.stringify({ movedTo: 'units-new', at: NOW }))
     before = await settle()
     // The trace line of the chat's first answered call of `action` that arrived from `since` on.
-    const traceOf = async (action, since) => until(async () => (await readFile(join(board, 'data', 'call-trace.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean)
+    const traceOf = async (action, since) => until(async () => (await readTextForWait(join(board, 'data', 'call-trace.jsonl'))).split('\n').filter(Boolean)
       .map(line => JSON.parse(line)).find(one => one.chat === 'Units' && one.action === action && one.status === 200 && one.arrived >= since), `the trace line of the ${action}`)
     const firstAt = Date.now()
     const next = await work({ action: 'next', chat: 'Units', session: 'units-new' })
