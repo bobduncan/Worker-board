@@ -99,14 +99,14 @@ export function sameFailures({ alone, main }) {
     ['none', names => `main does not fail ${names} (it fails ${caseNames(main.run.cases)})`],
     ['late', names => `on main ${names} only timed out or got cancelled`],
     ['unsure', names => `on main ${names} failed only with words of a time limit, so nobody can tell whether that was its test or a slow PC`],
-    // Nobody must try this one again for a fault of the PC.
-    ['both', names => `${names} failed with words of a time limit, here and on main, so main excuses nothing: this is no fault of the PC that another try mends, its test (or what it waits for) has to be fixed`],
+    ['both', names => `${names} failed with words of a time limit, here and on main, so main excuses nothing`],
     ['fewer', names => `main fails ${names} less often (a timeout, a cancelled test or one with words of a time limit does not count)`],
   ].flatMap(([said, words]) => {
     const cases = onlyHere.filter(one => saidOf(one) === said).map(one => one.parts)
     return cases.length === 0 ? [] : [words(caseNames(cases))]
   })
-  return { same: false, why: why.join('; ') }
+  const both = onlyHere.some(one => saidOf(one) === 'both')
+  return { same: false, why: why.join('; '), ...(both ? { both } : {}) }
 }
 
 /**
@@ -133,7 +133,8 @@ export function runResult({ verdict, events, file, open, changed }) {
  * of that file); `stop` is `stall` when it hung, `time` when the time for all reruns together was up, `queue` when it never got its
  * slot, or null; `ownOpen`, for a stall,
  * is true when the change touched every file that was still open; `cause` is runResult's: `pc` when the
- * run was stopped, or when node itself timed out or cancelled all that failed, else `tests`; `error` says why the run could not be made at all (main's worktree).
+ * run was stopped, or when node itself timed out or cancelled all that failed and its log counts no failed test, else `tests` (so also for a
+ * timed-out subtest of a parent test(), which node counts as failed); `error` says why the run could not be made at all (main's worktree).
  * `alone` is the rerun alone, `main` the run on main's current code, `last` the last try on the change, the last two null until made;
  * `never` is neverCompared's answer. The steps:
  * - `pass`: the file counts as passed (the rerun alone, or the last try, was green);
@@ -174,12 +175,13 @@ export function nextStep({ never = null, alone, main = null, last = null }) {
   const unsure = notComparable(alone, 'the rerun alone')
   if (unsure === null && main === null) return { step: 'run-main', why: 'it failed again alone', cases: casesOf(alone), kind: null }
   if (unsure === null && main.stop === 'time') return timeUp('main', "main's run")
-  const { same, why } = unsure === null ? sameFailures({ alone, main }) : { same: false, why: `not compared with main: ${unsure}` }
+  const { same, why, both } = unsure === null ? sameFailures({ alone, main }) : { same: false, why: `not compared with main: ${unsure}` }
   if (same) return { step: 'excused', why: 'each case that failed also fails on main', cases: casesOf(alone), kind: null }
   if (last === null) return { step: 'last-try', why, cases: casesOf(alone), kind: null }
   if (isStopped(last)) return stopped(last, 'last', 'the last try')
   if (last.ok === true) return { step: 'pass', why: `it passed in the last try (${why})`, cases: [], kind: null }
-  return refused(`it failed again alone and in the last try; ${why}`)
+  // Only once the last try failed too: nobody must try such a case again for a fault of the PC.
+  return refused(`it failed again alone and in the last try; ${why}${both ? ': this is no fault of the PC that another try mends, its test (or what it waits for) has to be fixed' : ''}`)
 }
 
 /** A go-live's note on a file that was excused: "not this change's fault: <file>: '<case>' also fails on main <commit>". PURE. */

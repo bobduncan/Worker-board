@@ -481,6 +481,9 @@ const BAD = "() => { throw new Error('real') }"
 const ALONE = [
   ['a test that times out', "test('a', { timeout: 40 }, () => wait(400))", 'pc'],
   ['a parent that times out with a subtest that waits', "test('a', { timeout: 100 }, async t => { await t.test('b', () => wait(500)) })", 'pc'],
+  // Its price (F132's review): node counts the parent as a failed test, and the log cannot tell that only its subtest failed. Under describe() it is the PC's.
+  ['a subtest that times out in a parent test() (fail 1, cancelled 1)', "test('a', async t => { await t.test('b', { timeout: 40 }, () => wait(400)) })", 'tests', 1],
+  ['a case that times out in a group (fail 0, cancelled 1)', "describe('g', () => { it('b', { timeout: 40 }, () => wait(400)) })", 'pc', 0],
   ['a test that never settles after one that ended', "await test('a', () => {})\ntest('b', () => new Promise(() => {}))", 'pc'],
   ['a parent that times out after a subtest that really failed', `test('a', { timeout: 100 }, async t => { await t.test('c', ${BAD}); await t.test('b', () => wait(500)) })`, 'tests'],
   ['one that times out beside one that really failed', `test('a', { timeout: 40 }, () => wait(400))\ntest('b', ${BAD})`, 'tests'],
@@ -509,7 +512,7 @@ test('F132, the real run of a file alone, for each kind of failure: the PC\'s on
   await Promise.all(ALONE.map(([name, body, cause, fails]) => all.test(`${name}: it failed for ${cause === 'pc' ? 'the PC' : 'its tests'}`, { timeout: 60_000 }, async (t) => {
     const { code, text, events, verdict, result } = await aloneRun(t, `import { after, beforeEach } from 'node:test'\n${IMPORT}${WAIT}${body}\n`)
     assert.deepEqual([code, verdict.ok, verdict.stop], [1, false, undefined], text)
-    if (fails !== undefined) assert.match(text, new RegExp(`^ℹ fail ${fails}$`, 'm'), 'node itself counts no failed test')
+    if (fails !== undefined) assert.match(text, new RegExp(`^ℹ fail ${fails}$`, 'm'), 'what node itself counts as failed')
     assert.deepEqual([result.cause, result.run.ended, result.run.whole], [cause, true, true], `${text}\n${events}`)
     assert.equal(nextStep({ alone: result, never: 'it is a guard test' }).kind, cause === 'pc' ? 'pc-fault' : 'own-gate')
     // The daily check goes by the same: red for each of them, no verdict for what only timed out or got cancelled.

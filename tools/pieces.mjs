@@ -9,7 +9,8 @@
 //   process.exitCode = code
 // folder: the worktree (its top); results: a folder outside it, on the same drive, of this job alone; script: its file, or a list with each
 // other file it reads. A piece's run (and the control) gives `{ answer, ok, text, limit }`: whether it has an answer at all, whether that is
-// right, its words, and whether a test's own time limit gave it (answerOf says when). Anything else, also an error, is no answer.
+// right, its words, and whether a test's own time limit gave it (answerOf says when; never that of a subtest of a test()). Anything else, also an
+// error, is no answer.
 // - A result is saved only with an answer, whole (a new file, moved into place), and counts only for exactly the same commit, script texts,
 //   list of pieces (names and changes, in their order) and text of this file and src/landing.mjs (the rule for what an answer is), in a clean
 //   worktree. Otherwise its piece runs again, and it says why.
@@ -300,7 +301,8 @@ export async function runPieces({ folder: given, results: saves, script, control
 
 /**
  * The name of the test in a failure's text that node's time limit ended, or undefined: node's sentence is the one line right after the name.
- * (A group whose hook timed out looks the same, so `limits` must name tests.)
+ * (A group whose hook timed out looks the same, so `limits` must name tests. They cannot name a subtest of a test(): node counts the parent as a
+ * failed test, so its summary counts one.)
  */
 const limitOf = block => /^test at .+\n✖ (.+) \([\d.]+ms\)\n {2}'test timed out after \d+ms'(?:\n\n|\n?$)/.exec(block)?.[1]
 

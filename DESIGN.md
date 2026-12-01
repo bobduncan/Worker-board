@@ -10267,10 +10267,11 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
     can excuse nothing, whatever it would say. It gets the last try, and then it is refused and named (`own-gate`).
 
   **A run of 0 tests** (F117; chat 4 found by reading that only "fail N" was read) is never green: "the summary says tests 0", in any of
-  the run's summaries. It is the tests' failure when its command ended with 0, as no slow PC is known to cause it, else the PC's. A skipped
+  the run's summaries. By the log's text it is the tests' failure when its command ended with 0, as no slow PC is known to cause it, else the PC's. A
+  rerun takes its cause from its reporter's lines instead (F132), so one with a group whose body throws (code 1) failed for its tests. A skipped
   test counts as a test. It covers what `none` does not see, such as a run that says 0 tests without such a line. It names no file:
   the main run is refused, a file alone gets its last try and is then refused, main's run excuses nothing, the daily run has no
-  verdict (it is tried again), and the guards get their note, which gives the verdict's own reason. (A guard file that failed as a whole
+  verdict (it is tried again) unless its whole lines name a failure that is not late (F132: then it is red), and the guards get their note, which gives the verdict's own reason. (A guard file that failed as a whole
   is named, so it refuses there, as a failed one does.) The mod check has no such rule, as it needs none: `claude plugin test` itself
   fails a test file without tests ("it declares no test(): nothing ran", ` 0 pass`, ` 1 fail`, code 1; a real run with claude 2.1.330).
 
@@ -11265,7 +11266,9 @@ In 376 kept logs with 361 failures, 9 were late only by their words, and three r
 refused all the same, and in the third the file was green alone.
 
 - **Three kinds, one rule** (`failureKind`, src/landing.mjs; the reporter uses it too):
-  - `late`: node's own type of that case's failure is `testTimeoutFailure` or `cancelledByParent`. Nothing else makes a failure late.
+  - `late`: node's own type of that case's failure is `testTimeoutFailure` or `cancelledByParent`. Nothing else makes a failure late. node gives
+    the first one also to a `plan()` whose `wait` ran out and to a `t.before` hook that hit its own limit, so those are late too (no board
+    test has either).
   - `unsure`: not late, but its error has words of a time limit (a limit of the test's own, a hook that timed out, or only words).
   - `real`: everything else.
 - **Why not node's sign alone, for both sides:** then main's own limit ("timed out waiting for the board", a TimeoutError on a slow PC)
@@ -11284,7 +11287,9 @@ refused all the same, and in the third the file was green alone.
   for an after hook). Until F132 those were the PC's too ("the command ended with code 1"). It is `pc` only when the run was stopped (what
   stopped it says so), or when all of this holds: its lines are whole, they have cases that failed and every one is late, no file failed
   as a whole, nothing failed in another file, and its log has a summary without a failed test and node's code for failed ones (1).
-  All else is `tests`: also a code that no failure explains.
+  All else is `tests`: also a code that no failure explains. The price: a subtest that node timed out inside a parent `test()` is the tests'
+  failure too (`own-gate` in place of `pc-fault`), as node counts the parent as a failed test and the log cannot tell why. In a group it is
+  the PC's, as node counts no group. One board test has such subtests (test/testRun.test.mjs, 60 s each).
 - **Whole lines** (`readRun`): one summary, after every failure; every line can be read; and each failure and the summary have the same
   name of their run (`run`, made anew by each reporter). Lines that are missing, cut off, from before F132 or of another run are never
   late, and neither run can then be compared.
@@ -11296,9 +11301,11 @@ refused all the same, and in the third the file was green alone.
   lines are not whole, so it is never late and never compared.
 - **tools/pieces.mjs is apart, on purpose.** It has only text, and must never keep a wrong result: a slow PC's failure that counts as an
   answer would say that a mutant was caught. So `unsure` is no answer there, though for a go-live it is the tests' failure. A named
-  test's limit counts only when the summary counts no failed test and node's sentence is the one line right after its name.
+  test's limit counts only when the summary counts no failed test and node's sentence is the one line right after its name. So `limits`
+  cannot name a subtest of a `test()`: node counts its parent as failed.
 - **The daily check** (`dailyOf`) is red for a failed hook too, which the log's summary does not count; its line and its step say which.
-  Only what node timed out or cancelled itself still gives no verdict, so it is tried again.
+  Only cases that node timed out or cancelled itself, with no failed test in the log, still give no verdict, so it is tried again. A group's
+  hook that timed out is red, and so is a timed-out subtest of a `test()` (as before: its log counts the parent as failed).
 - **The go-live line** reads only `kind`, as before. A rerun that fails by a limit of the test's own or in a hook is now `own-gate`: the
   step goes back to its builder in place of another try (2 of the 25 failed reruns alone since 25 November, one of them the PC's).
 - **While F132 itself goes live** the old code of the main checkout judges it. The change's unsure failures have no `late` any more, so

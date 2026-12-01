@@ -132,7 +132,8 @@ test("F132: a late failure of the change is excused by any failure of that case 
 test('F132: what main cannot excuse is said of each case, and plainest when both may have a time limit of their own; each failure on main stands for one', () => {
   const same = (alone, main) => sameFailures({ alone: red(...alone), main: red(...main) })
   const WORDS = "on main 'group > a' failed only with words of a time limit, so nobody can tell whether that was its test or a slow PC"
-  const BOTH = "'group > a' failed with words of a time limit, here and on main, so main excuses nothing: this is no fault of the PC that another try mends, its test (or what it waits for) has to be fixed"
+  const FACT = "'group > a' failed with words of a time limit, here and on main, so main excuses nothing"
+  const BOTH = `${FACT}: this is no fault of the PC that another try mends, its test (or what it waits for) has to be fixed`
   for (const [alone, main, why] of [
     [[[A]], [[A], { unsure: [0] }], WORDS],
     [[[A], { unsure: [0] }], [[A], { unsure: [0] }], BOTH],
@@ -147,8 +148,12 @@ test('F132: what main cannot excuse is said of each case, and plainest when both
     [[[A, A, A], { late: [0, 2] }], [[A, A, A], { late: [1], unsure: [0] }]],
   ]) assert.equal(same(alone, main).same, true, JSON.stringify([alone, main]))
   assert.equal(same([[A, A], { late: [0] }], [[A, A], { unsure: [0], late: [1] }]).same, false, 'nothing real on main')
+  // A green last try shows that another try did mend it, so its note keeps the fact and leaves the advice out. Mutant: the advice in it too.
+  const unsureBoth = { alone: red([A], { unsure: [0] }), main: red([A], { unsure: [0] }) }
+  const passed = nextStep({ ...unsureBoth, last: GREEN })
+  assert.deepEqual([passed.step, passed.why], ['pass', `it passed in the last try (${FACT})`])
   // The refusal says it too, with its case, and is the change's.
-  const refused = nextStep({ alone: red([A], { unsure: [0] }), main: red([A], { unsure: [0] }), last: red([A], { unsure: [0] }) })
+  const refused = nextStep({ ...unsureBoth, last: red([A], { unsure: [0] }) })
   assert.deepEqual([refused.step, refused.kind, refused.cases], ['refused', 'own-gate', [A]])
   assert.ok(refused.why.endsWith(`; ${BOTH}`), refused.why)
 })

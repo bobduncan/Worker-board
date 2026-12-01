@@ -81,6 +81,9 @@ export default async function * openFilesReporter(source) {
       }
     }
     if (type === 'test:summary' && file === null) yield `${JSON.stringify({ at: 'summary', run, tests: data?.counts?.tests ?? null })}\n`
+    // node gives a test no file when it finds no caller of test() (one that node itself calls, or made by eval). Nobody can tell whose its failure
+    // is, so it is one outside any case: the run is not compared.
+    if (file === null && type === 'test:fail' && data.todo === undefined && data.details?.error?.failureType !== 'subtestsFailed') yield `${JSON.stringify({ at: 'fail', run, file, case: null })}\n`
     if (file === null) continue
     // The file itself is the item at nesting 0 that carries the file's own name (the bare name, or the whole path it was given by).
     const isFile = data.nesting === 0 && basename(String(data.name)) === basename(file)

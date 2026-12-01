@@ -279,6 +279,26 @@ test("the real run: a case that never settled and that node cancelled is late to
   assert.deepEqual([asked.step, asked.why], ['last-try', "on main 'X' only timed out or got cancelled"])
 })
 
+// F132's review: node gives a test no file when it finds no caller of test() (here: called by node itself, or made by eval). Its failure had no line,
+// so an old failure beside it, also on main, excused it. Mutants: no line again, its line says nothing of the run, a todo or a pass has one.
+test('F132, the real run: a failed test that node gives no file is a failure outside any case, so nothing is compared; one that passes or is todo says nothing', () => {
+  const result = (body) => {
+    const { status, text, out } = play({ 'x.test.mjs': `${HEAD}test('old', bad)\n${body}\n` }, undefined, ['--test-reporter=spec', '--test-reporter-destination=stdout'])
+    return { ...runResult({ verdict: gateVerdict(out, 'board', status), events: text, file: 'test/x.test.mjs', open: [], changed: [] }), fails: /^ℹ fail (\d+)$/m.exec(out)?.[1], text }
+  }
+  const onMain = result("Promise.resolve().then(test.bind(null, 'X', () => {}))")
+  assert.deepEqual([onMain.fails, onMain.run.cases, onMain.run.fileFailed, onMain.run.elsewhere, onMain.run.whole], ['1', [['old']], false, false, true], onMain.text)
+  for (const body of ["Promise.resolve().then(test.bind(null, 'X', bad))", "eval(\"test('X', bad)\")"]) {
+    const alone = result(body)
+    assert.deepEqual([alone.fails, alone.run.cases, alone.run.fileFailed, alone.run.whole, alone.cause], ['2', [['old']], true, true, 'tests'], `${body}: ${alone.text}`)
+    assert.deepEqual(ownFailures(alone.text), [], "node's own list has it")
+    const asked = nextStep({ alone, main: onMain })
+    assert.equal(asked.step, 'last-try', body)
+    assert.ok(asked.why.startsWith('not compared with main: the rerun alone failed outside any case'), asked.why)
+  }
+  assert.equal(result("Promise.resolve().then(test.bind(null, 'X', { todo: true }, bad))").run.fileFailed, false, 'a todo')
+})
+
 // The core review: node gives a case the file that calls test(). Mutants: the case left out, or its file taken for the test file.
 test('the real run: a case that a helper defines counts, and its run failed in another file too', () => {
   const { text } = play({ 'x.test.mjs': `${HEAD}import { shared } from './helper.mjs'\ntest('own', bad)\nshared(bad)\n`, 'helper.mjs': "import test from 'node:test'\nexport const shared = bad => test('from the helper', bad)\n" }, ['x.test.mjs'])
