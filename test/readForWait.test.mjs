@@ -7,6 +7,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { writeUnflushed } from '../src/write.mjs'
 import { readJsonForWait, readTextForWait } from './readForWait.mjs'
 import { tempDir } from './tempDir.mjs'
 
@@ -20,6 +21,8 @@ async function until(check, what, ms = 3000) {
   throw new Error(`Not within ${ms / 1000} s: ${what}`)
 }
 
+// The later writes go as the board's do (writeUnflushed: beside, then a rename): a plain writeFile empties the file first, and a
+// read in between meets broken JSON, which the helper rightly fails on (chat 1's finding in B1655's five runs).
 const later = (ms, write) => new Promise(done => setTimeout(done, ms)).then(write)
 
 test('B1655: a file written only after the wait began: the old read fails at once with ENOENT, the new one waits and passes', async t => {
@@ -30,7 +33,7 @@ test('B1655: a file written only after the wait began: the old read fails at onc
   assert.ok(Date.now() - started < 1000, 'the old read fails at once, not at the wait\'s end')
 
   const file = join(dir, 'task-times.json')
-  const written = later(300, () => writeFile(file, JSON.stringify({ scans: { one: { offset: 12 } } })))
+  const written = later(300, () => writeUnflushed(file, JSON.stringify({ scans: { one: { offset: 12 } } })))
   assert.equal(await until(async () => (await readJsonForWait(file))?.scans?.one?.offset === 12, 'the file'), true)
   await written
 })
@@ -39,7 +42,7 @@ test('B1655: the wait also waits for a field that comes in a later write', async
   const dir = await tempDir(t, 'wait-read-')
   const file = join(dir, 'chat-logs.json')
   await writeFile(file, JSON.stringify({ jobs: [{ id: 1 }], left: ['old'] }))
-  const written = later(300, () => writeFile(file, JSON.stringify({ jobs: [], left: [] })))
+  const written = later(300, () => writeUnflushed(file, JSON.stringify({ jobs: [], left: [] })))
   assert.equal(await until(async () => (await readJsonForWait(file))?.jobs.length === 0, 'an empty journal'), true)
   await written
 })
