@@ -24,7 +24,7 @@ import { spawn } from 'node:child_process'
 import { readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
-import { inUtf8, withoutMark } from '../psText.mjs'
+import { inUtf8 } from '../psText.mjs'
 
 const MIN = 60_000
 /** A headless browser whose starter is gone counts as leaked once it has run this long. */
@@ -222,7 +222,7 @@ export function powershell(script, timeoutMs = 20_000) {
     child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
     child.stderr.setEncoding('utf8').on('data', chunk => { err += chunk })
     child.on('error', error => { clearTimeout(timer); fail(error) })
-    child.on('exit', code => { clearTimeout(timer); code === 0 ? done(withoutMark(out)) : fail(new Error(err.trim().split('\n').at(-1) || `PowerShell ended with ${code}`)) })
+    child.on('exit', code => { clearTimeout(timer); code === 0 ? done(out) : fail(new Error(err.trim().split('\n').at(-1) || `PowerShell ended with ${code}`)) })
   })
 }
 

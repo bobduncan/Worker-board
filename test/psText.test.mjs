@@ -3,6 +3,9 @@
 // test/psTextWindows.test.mjs runs the real cases.
 
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import { parseListing, parseMasks, parseSetAnswer, powershell } from '../src/cpu.mjs'
@@ -117,6 +120,18 @@ test('each runner gives PowerShell the script behind the rule', async () => {
   const calls = []
   await findStoreCodex({ platform: 'win32', execFile: (file, args, options, done) => { calls.push(args); done(null, '\uFEFF') } })
   assert.ok(calls[0].at(-1).startsWith(`${UTF8_RULE}\n`), 'findStoreCodex')
+  // Its answer with a mark: the version before the mark-free one would read as text, and the older package would win.
+  const root = mkdtempSync(join(tmpdir(), 'b1712-codex-'))
+  try {
+    for (const version of ['2.0.0', '10.0.0']) {
+      mkdirSync(join(root, version, 'app', 'resources'), { recursive: true })
+      writeFileSync(join(root, version, 'app', 'resources', 'codex.exe'), '')
+    }
+    const answer = `﻿10.0.0|${join(root, '10.0.0')}\r\n2.0.0|${join(root, '2.0.0')}\r\n`
+    assert.equal(await findStoreCodex({ platform: 'win32', execFile: (file, args, options, done) => done(null, answer) }), join(root, '10.0.0', 'app', 'resources', 'codex.exe'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
   const made = []
   const icons = await makeShortcuts({ name: 'x board', target: 'n', args: 'a', cwd: 'c', icon: 'i' }, { run: async (file, args) => { made.push(args); return { code: 0, out: '\uFEFFKEPT:C:\\Users\\é\\x.lnk\r\n' } } })
   assert.ok(made[0].at(-1).startsWith(`${UTF8_RULE}\n`), 'makeShortcuts')
