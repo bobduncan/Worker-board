@@ -24,6 +24,7 @@ import { stallLog, watchLoop } from '../src/stalls.mjs'
 import { createSupervisor } from '../src/supervisor/index.mjs'
 import { runRules, runRulesApart, syncRunner } from '../src/supervisor/loop.mjs'
 import { syncPorts } from '../src/supervisor/syncPorts.mjs'
+import { removeDir } from './tempDir.mjs'
 import { MOST_RUNS, MOST_SIZE, newestOf, partsOf, syncRuns } from '../src/supervisor/syncRuns.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
@@ -403,7 +404,7 @@ async function startsOnLoop(thread) {
     return { counts, answers, dir }
   } finally {
     unsubscribe('child_process', hear)
-    await rm(dir, { recursive: true, force: true })
+    await removeDir(dir)
   }
 }
 

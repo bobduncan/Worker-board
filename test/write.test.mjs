@@ -141,7 +141,7 @@ test('B1677: readKept parses with the parse it is given, once, on the text witho
   const dir = await tempDir(t)
   const now = new Date(2026, 11, 1, 9, 0, 0).getTime()
   const file = join(dir, 'sync.json')
-  await writeFile(file, '﻿{"noted":["a"]}')
+  await writeFile(file, '\uFEFF{"noted":["a"]}')
   const given = []
   const answer = { parsed: 'by the given parse' }
   assert.deepEqual(await readKept(file, now, undefined, { parse: text => { given.push(text); return answer } }), { value: answer, setAside: null, unread: null })
@@ -149,7 +149,7 @@ test('B1677: readKept parses with the parse it is given, once, on the text witho
   // The board's kept() times its parse this way (sync's part syncRead): a parse that throws is a torn file, as with JSON.parse.
   const read = await readKept(file, now, undefined, { parse: () => { throw new SyntaxError('torn') } })
   assert.deepEqual(read, { value: null, setAside: `${file}.broken-20261201-090000`, unread: null })
-  assert.equal(await readFile(read.setAside, 'utf8'), '﻿{"noted":["a"]}')
+  assert.equal(await readFile(read.setAside, 'utf8'), '\uFEFF{"noted":["a"]}')
   await rm(read.setAside)
 })
 
