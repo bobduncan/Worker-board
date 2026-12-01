@@ -2,7 +2,7 @@
 // copy's module state away and keeps `$.state`. The kit gives every test a module of its own, so each case here is two copies
 // after each other: a first test plays the copy before, and leaves what the host and the disk hold (`left`); the next test
 // starts a new copy on exactly that. Nothing of the kept record is made up here but where a case says so.
-import { describe, expect, mock, test } from 'claude-code/testing'
+import { describe, expect, mock, test as kitTest } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { FsEntry, On } from 'claude-code'
 
@@ -105,17 +105,85 @@ function fresh(): Left {
   }
 }
 
+// A test's mod lives on in the kit for as long as one of its calls is open, and its record then lands in a later test: every copy 1
+// has the same number. So (B1648):
+// 1. a test ends what it started (`endWorlds`), by the calls themselves and never by a time;
+// 2. a world takes no record of another test's process (`stand`, `state.set`): the running test fails and names that test.
+// What failing would look like: a test of a later part, another one each time, finds no turn, no call or "it may run" after a load.
+/** The running test, and what it does not own: the worlds it made, with their way to let go of all they hold, and the records refused. */
+let running = { name: '', worlds: [] as { end: () => void; clock: Clock }[], refused: [] as string[] }
+/** The test each process of the mod ran in, by its mark. */
+const testOf = new Map<string, string>()
+/** How often the clock of a test moves on by a second at its end, for a call that waits on it. */
+const END_MOVES = 60
+
+/** `$`, with every call of the test's that has not answered yet in `open`, by what it is. */
+function tracked($: Engine, open: Map<Promise<unknown>, string>): Engine {
+  type Call = (...args: unknown[]) => unknown
+  const noun = (of: Record<string, unknown>, name: string): unknown => new Proxy({}, {
+    get: (_none, method) => {
+      const call = of[method as string]
+      if (typeof call !== 'function') return call
+      return (...args: unknown[]): unknown => {
+        const answer = (call as Call).apply(of, args)
+        if (typeof (answer as Promise<unknown> | null)?.then !== 'function') return answer
+        const settled: Promise<unknown> = Promise.resolve(answer).then(() => open.delete(settled), () => open.delete(settled))
+        open.set(settled, `${name}.${String(method)} ${String((args[0] as { tool?: unknown } | undefined)?.tool ?? '')}`.trim())
+        return answer
+      }
+    },
+  })
+  return new Proxy({} as Engine, {
+    get: (_none, name) => {
+      const of = ($ as unknown as Record<string, unknown>)[name as string]
+      return typeof of === 'object' && of !== null ? noun(of as Record<string, unknown>, String(name)) : of
+    },
+  })
+}
+
+/** The test is done: its worlds let go of all they hold, and each call it made is waited for until it has answered. */
+async function endWorlds(open: Map<Promise<unknown>, string>): Promise<void> {
+  for (const world of running.worlds) world.end()
+  for (let moves = 0; open.size > 0; moves += 1) {
+    if (moves === END_MOVES) throw new Error(`this test leaves ${String(open.size)} calls open, so its mod would run on into later tests: ${[...open.values()].join(', ')}`)
+    for (const { clock } of running.worlds) await clock.advance(1_000)
+    await rest()
+  }
+}
+
+/** The kit's test, that ends what it started and fails on a record of another test's. */
+const test = ((name: string, ...rest: unknown[]): void => {
+  const body = rest.pop() as ($: Engine, on: On) => unknown
+  const run = async ($: Engine, on: On): Promise<void> => {
+    const open = new Map<Promise<unknown>, string>()
+    running = { name, worlds: [], refused: [] }
+    const failures: unknown[] = []
+    await Promise.resolve().then(() => body(tracked($, open), on)).catch((why: unknown) => failures.push(why))
+    await endWorlds(open).catch((why: unknown) => failures.push(why))
+    const { refused } = running
+    if (refused.length > 0) throw new Error([...refused, ...failures.map(why => `Then: ${String((why as Error).message)}`)].join('\n'))
+    if (failures.length > 0) throw failures[0]
+  }
+  ;(kitTest as unknown as (...args: unknown[]) => void)(name, ...rest, run)
+}) as unknown as typeof kitTest
+
 function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock: Clock } {
+  let end = (): void => {}
+  const ended = new Promise<void>(resolve => { end = resolve })
+  /** What is held, until the test lets go of it or is over. */
+  const held = (hold: Promise<void>): Promise<void> => Promise.race([hold, ended])
+  /** The processes whose record this world takes: the one it was given, and each that marks itself here. */
+  const processes = new Set<unknown>([(from.host.kept?.value as { typedRun?: unknown } | undefined)?.typedRun])
   // The time a test jumped over (no ping runs in it), on top of the kit's clock.
   let jumped = 0
   type Hook = (...args: unknown[]) => Promise<{ value?: unknown }>
   const onto = ((event: string, hook: Hook) => (on as unknown as (event: string, hook: Hook) => unknown)(
     event, event === 'clock.now' ? async (...args) => {
-      if (w.nowHold !== null && w.nowSkip-- === 0) await w.nowHold
+      if (w.nowHold !== null && w.nowSkip-- === 0) await held(w.nowHold)
       return { value: Number((await hook(...args)).value) + jumped }
     }
       : event === 'clock.sleep' ? async (...args) => {
-        if (w.sleepHold !== null) await w.sleepHold
+        if (w.sleepHold !== null) await held(w.sleepHold)
         return hook(...args)
       } : hook)) as unknown as On
   const kit = mock.clock(onto, { now: from.now })
@@ -152,7 +220,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     const newest = (e as { last?: number }).last ?? 4096
     w.reads.push(newest)
     const rows = w.rows === null || (w.wholeFails && newest === 4096) ? null : copyOf(w.rows.slice(-newest))
-    if (w.rowsHold !== null) await w.rowsHold
+    if (w.rowsHold !== null) await held(w.rowsHold)
     return (rows === null ? { deny: 'no messages here' } : { value: rows }) as never
   })
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
@@ -160,7 +228,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('tool.register', (_$, e) => ({ value: { tool: `mcp__workers__${e.name}` } }))
   on('agent.list', async () => {
-    if (w.agentsHold !== null) await w.agentsHold
+    if (w.agentsHold !== null) await held(w.agentsHold)
     if (w.agentsFail) return { deny: 'no list here' } as never
     return { value: w.agents.map(one => one.split(':')).map(([id, status = 'running']) => ({ id, description: '', type: 'general-purpose', status })) } as never
   })
@@ -175,12 +243,17 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     return { text: '' }
   })
   on('state.get', async (_$, e) => {
-    if (w.stateHold !== null && e.key === 'kept') await w.stateHold
+    if (w.stateHold !== null && e.key === 'kept') await held(w.stateHold)
     if (w.stateFails) return { deny: 'the host holds no state' } as never
     return { value: copyOf((e.key === 'kept' ? w.pinned : null) ?? w.host[e.key] ?? { version: 0 }) } as never
   })
   on('state.set', (_$, e) => {
     if (w.stateFails) return { deny: 'the host holds no state' } as never
+    const run = e.key === 'kept' ? (e.value as { typedRun?: unknown }).typedRun : undefined
+    if (e.key === 'kept' && !processes.has(run)) {
+      running.refused.push(`The mod of another test wrote its record here, so that test leaves something running: "${testOf.get(String(run)) ?? 'a test that is not known'}" (process ${String(run)}).`)
+      return { deny: 'a record of another test' } as never
+    }
     const stands = w.host[e.key]?.version ?? 0
     if (e.key === 'kept') w.pinned = null
     if (e.ifVersion !== undefined && e.ifVersion !== stands) return { value: { isSet: false, version: stands } } as never
@@ -191,6 +264,8 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   })
   on('env.get', (_$, e) => ({ value: w.env[e.name] }))
   on('env.set', (_$, e) => {
+    processes.add(e.value)
+    testOf.set(String(e.value), running.name)
     if (w.envRefuses) return { value: { deny: 'not here' } }
     w.env[e.name] = String(e.value)
     return { value: {} }
@@ -199,7 +274,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   on('store.set', async (_$, e) => {
     w.stored[e.key] = copyOf(e.value)
     // The mod keeps its clear in the store right before it queues the /clear: held here, the /clear stands in the app's queue.
-    if (w.clearHold !== null && e.key.startsWith('clear-pending:')) await w.clearHold
+    if (w.clearHold !== null && e.key.startsWith('clear-pending:')) await held(w.clearHold)
     return { value: undefined }
   })
   on('store.delete', (_$, e) => {
@@ -212,7 +287,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     return text === undefined ? { deny: 'ENOENT' } : { value: text }
   })
   on('fs.write', async (_$, e) => {
-    if (w.writeHold !== null) await w.writeHold
+    if (w.writeHold !== null) await held(w.writeHold)
     w.files[slashed(e.path)] = String(e.text)
     return { value: undefined }
   })
@@ -236,7 +311,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     if (e.url.endsWith('/api/bridge/work')) {
       const action = String(body.action)
       if (action === 'pause-state') {
-        if (w.pauseHold !== null) await w.pauseHold
+        if (w.pauseHold !== null) await held(w.pauseHold)
       } else {
         w.worked.push(body)
         w.order.push(action)
@@ -252,7 +327,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
       w.typed.push(e.text)
       w.order.push('prompt')
       w.onTyped?.()
-      if (w.submitHold !== null) await w.submitHold
+      if (w.submitHold !== null) await held(w.submitHold)
     }
     w.contexts.push([...(e.context ?? [])])
     return { text: e.text }
@@ -260,27 +335,28 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   on('tool.call', { tool: 'Bash' }, async (_$, e) => {
     w.began.push(e.tool_use_id)
     if (e.tool_use_id !== LONG) return { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bgate1' } } as never
-    if (w.callHold !== null) await w.callHold
+    if (w.callHold !== null) await held(w.callHold)
     return { result: MOVED } as never
   })
   on('tool.call', { tool: 'Monitor' }, async () => {
-    if (w.callHold !== null) await w.callHold
+    if (w.callHold !== null) await held(w.callHold)
     return { result: { taskId: 'mgate1', timeoutMs: 10 * MIN } } as never
   })
   on('tool.call', { tool: 'Workflow' }, async () => {
-    if (w.callHold !== null) await w.callHold
+    if (w.callHold !== null) await held(w.callHold)
     return w.workflow as never
   })
   on('tool.call', { tool: 'TaskStop' }, () => w.stop as never)
   on('tool.call', { tool: 'Read' }, () => ({ result: 'text' }) as never)
   on('tool.call', { tool: 'Write' }, async () => {
-    if (w.formHold !== null) await w.formHold
+    if (w.formHold !== null) await held(w.formHold)
     return { result: 'written' } as never
   })
   on('tool.call', { tool: 'AskUserQuestion' }, async () => {
-    if (w.formHold !== null) await w.formHold
+    if (w.formHold !== null) await held(w.formHold)
     return { result: { answers: { 'Which port?': '4320' } } } as never
   })
+  running.worlds.push({ end, clock })
   return { w, clock }
 }
 
