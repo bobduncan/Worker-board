@@ -193,6 +193,8 @@ test('a dead chat (chat 1\'s decision 1, wired): the slow answer is judged by th
   await json('/api/bridge/hands-done', { chat: 'Worker 1', session: 'w1-id', results: [{ id: jobs[0].id, ok: false, why: SLOW_ANSWER }] })
   // The courier calls before the verdict: a silent send would now earn its carry word (B1279); the slow one must not.
   await json('/api/bridge/wakes-due', {})
+  // Chat 1's read of F115: the call must land inside the window, or the case would pass without showing that a slow send earns no carry word.
+  assert.deepEqual(await outcomes(), [], 'the courier called before the verdict')
   // Worker 2 never reports. The pass runs once a minute (OPEN_CHECK_MS): the verdict comes within about a minute after the window.
   await until(async () => (await outcomes()).some(one => one.outcome === 'failed'), 'the failed outcome line', 120_000)
   const [line] = (await outcomes()).filter(one => one.outcome === 'failed')
