@@ -2834,7 +2834,9 @@ page click with its Retry, a failed word's new copy after a restart); no real ca
    whose write never ends: the page shows its word waiting though its chat is free and takes other words, the word is
    nowhere in the file, and no loop names it as a write (its caller, such as the look, shows as hung after 10 minutes). A
    restart ends it: a rule then makes its word again, but a click's word, or `settle`'s new word for a stopped chat, is lost.
-7. **Limits.** A board that restarts before a kept word is written has lost it, as before. A write that fails after
+7. **Limits.** If every append takes over 60 seconds, the kept words are written again and again at that pace, and can't
+   be taken until one is faster; the loop shows it as a failure. A board that restarts before a kept word is written has
+   lost it, as before. A write that fails after
    some of its lines reached the file (a full disk) leaves them there, and the next start reads them: a word can then go
    twice, also one that `retryFailed` or `revive` sent again, which went once before B1668. A close that lands before its
    word's own first line (a `say` whose write Windows holds up) reads as waiting after a restart. A key that can't be
