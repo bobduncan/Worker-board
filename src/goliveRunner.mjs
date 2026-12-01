@@ -11,6 +11,7 @@
 // conflict returns a step; a fault (any other refusal, a rollback, git that did not answer, a landing that ended without a line) keeps
 // the item first and tries again later, and three in a row stop the line with a note to Main.
 
+import './gitEnv.mjs' // first (F125)
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'

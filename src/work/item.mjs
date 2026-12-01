@@ -151,6 +151,20 @@ export function valueOf(item, key) {
   return value === undefined || value === '' || value === '-' ? null : value
 }
 
+/** A report line of a step's Context, as the work tool writes it (api.mjs `report`): its result words and the commit it merged. */
+const REPORTED = /^Reported (?:again )?by .+? on \d{4}-\d\d-\d\d at \d\d:\d\d: (.*?)(?: \(merged ([^()\s]+)\))?$/
+
+/**
+ * B1299 (chat 1's review: one reading of a report): the step's reports, oldest first, each `{ result, merged }`: the result
+ * words without the "(merged …)" part, and the commit it merged (null for none). Every reader of a report reads this:
+ * api.mjs `lastReport` and `changeOf`, recapWords.mjs `lastResultOf`, qaTask.mjs `namedBuildersOf`.
+ */
+export const reportsOf = item => (item?.sections?.get('Context') ?? []).map(one => String(one).trim().match(REPORTED)).filter(Boolean)
+  .map(found => ({ result: found[1], merged: found[2] ?? null }))
+
+/** B1299: the step's newest report (`reportsOf`), a "Reported again by" one too, or null for none. */
+export const newestReportOf = item => reportsOf(item).at(-1) ?? null
+
 /**
  * B1571 (X263): the steps that still hold a step: those its `Blocked by` names (and, with `fields`, its `Waits for` too)
  * that are in the store and not done or dropped (one in review still holds; an id the store does not hold does not),
