@@ -7,8 +7,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, FsEntry, Register, Timer } from 'claude-code'
 
 import type { BoardRole, BoardStatus, ChatFile, ChatList, ChatRole, ChatRow, ChatsView, FolderRow, FoldersView } from '../types'
-import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOST, contextForTake, restoredDropped, takeWordsOf, typedWordsKey, MOST_CHARS, MOST_STAGES, NO_OUTCOME, GAVE_WAY_WHY, TAKEN_ALREADY_WHY, heldLineVerdict, isTurnOrPromptWhy, NO_TURN_WORDS, REPORT_PATH, REQUEST_HEADER, TAKE_PATH, TASK_ID, TYPED_PATH, WHOAMI_PATH, WORK_ACTIONS, WORK_PATH, backgroundStartOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, pendingClearKey, boardStarts, isPaused, parseBoard, parseHandover, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, shownName, stopLine, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
-import type { Board, BoardStart, ClearStage, Envelope, Handover, Outcome, PauseState, PauseWhere, PendingClear, StopAsk, TurnContext, TurnReport, TurnWords, TypedWord, Whoami } from './board'
+import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOST, contextForTake, restoredDropped, takeWordsOf, typedWordsKey, MOST_CHARS, MOST_STAGES, NO_OUTCOME, GAVE_WAY_WHY, TAKEN_ALREADY_WHY, heldLineVerdict, isTurnOrPromptWhy, NO_TURN_WORDS, REPORT_PATH, REQUEST_HEADER, TAKE_PATH, TASK_ID, TYPED_PATH, WHOAMI_PATH, WORK_ACTIONS, WORK_PATH, backgroundStartOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, pendingClearKey, boardStarts, isPaused, parseBoard, parseHandover, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, shownName, startsHelper, stopLine, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
+import type { Board, BoardStart, ClearStage, Envelope, Handover, Outcome, PauseState, PauseWhere, PendingClear, Running, StopAsk, TurnContext, TurnReport, TurnWords, TypedWord, Whoami } from './board'
 import {
   BEAT_MS, CHATS_DIR, LEFT_MAX_SIZE, LEFT_TEXT, LIST_FILE, afterTurn, atTurnStart, chatNote, clearWhy, clearedStart, compactKeep, compactWhy, chatText, chatsSummary, fileName,
   boardReading, cardStep, foldersAbove, formAnswer, formQuestions, hasLeft, instructionsLine, isAgentId, isFiled, isOwnerChat, lineOf, modNote, movedText, nameFromTitle, openFrom, orderChats, parseChat, personsWords, parseList, recordedLine, roleFrom, roleOrOwner, sessionOf, uniqueByName,
@@ -832,14 +832,24 @@ const SAY_MS = 1500
 
 /**
  * Redesign Part 1: the chat's turn state changed: the board is told at once, not awaited (no turn waits on the board; a
- * report that does not arrive is carried by the next take, 5 s on). `background` counts for idle only.
+ * report that does not arrive is carried by the next take, 5 s on). What still runs counts for idle only (board.ts `reportOf`).
+ * B1648: a change of `agents` alone is told too (else the board would wait for a helper that ended while a command runs on), with
+ * the time as it was: the chat is idle for as long as before.
  */
-async function setReport($: EngineInterface, state: TurnReport['state'], background = false): Promise<void> {
-  const isBackground = state === 'idle' && background
-  if (turnReport.state === state && turnReport.background === isBackground) return
-  turnReport = { state, since: await $.clock.now(), background: isBackground }
+async function setReport($: EngineInterface, state: TurnReport['state'], running: Running = { background: false }): Promise<void> {
+  const next = reportOf(state, turnReport.since, running)
+  const isSame = turnReport.state === next.state && turnReport.background === next.background
+  if (isSame && turnReport.agents === next.agents) return
+  turnReport = isSame ? next : { ...next, since: await $.clock.now() }
   void reportToBoard($)
   void keepCopy($)
+}
+
+/** The report as the chat stands now, unless a question is open: busy in a turn, else idle with what still runs. */
+async function reportNow($: EngineInterface): Promise<void> {
+  const running = isInTurn || openForms > 0 ? undefined : await backgroundNow($)
+  // Read again after the wait: a question may be open, or a turn may have begun.
+  if (openForms === 0) await setReport($, isInTurn ? 'busy' : 'idle', running)
 }
 
 /** Redesign Part 1: tells the board this chat's turn state now (`REPORT_PATH`), as this chat. It never throws. */
@@ -1334,7 +1344,7 @@ async function askingSaid($: EngineInterface): Promise<void> {
 
 /** The question form returned: busy or idle again, the card working, every ask it filed closed with the answer (or withdrawn). */
 async function afterForm($: EngineInterface, f: { filed: FiledForm[]; filing: Promise<FiledForm[]>; result: unknown; isAnswered: boolean }): Promise<void> {
-  if (openForms === 0) await setReport($, isInTurn ? 'busy' : 'idle', await backgroundNow($))
+  await reportNow($)
   // An interrupted turn has ended by now: its file is not set back to working.
   if (isInTurn) await say($, 'working')
   // Chat 1's review (6): the filing finished meanwhile, or is given its time now (a board call, outside any hook).
@@ -1393,7 +1403,7 @@ function watchPopup($: EngineInterface, call: { tool: string; tool_use_id?: stri
       // The ask goes first: a report that fails must not leave the card standing ("why dont the popups dissappear").
       closePopup($, id, 'the call went on')
       openForms -= 1
-      if (openForms === 0) await setReport($, isInTurn ? 'busy' : 'idle', await backgroundNow($))
+      await reportNow($)
       if (isInTurn) await say($, 'working')
     },
   }
@@ -1833,14 +1843,22 @@ async function pendingMark($: EngineInterface): Promise<Clearing | null> {
   return chat === null ? null : markOf(chat, id, await $.clock.now(), CLEAR_WAIT_MS)
 }
 
-/** Clear after each step: what of this chat still runs after its turn ended (a subagent of its own); null for nothing. */
-async function busyWhy($: EngineInterface): Promise<string | null> {
+/**
+ * How many subagents of this chat run, by the engine's own list (a workflow's agents are not in it); null when the list could not
+ * be read. The one rule for it: the clear and the compaction go by it (`busyWhy`), and so does the report (`backgroundNow`).
+ */
+async function agentsRunning($: EngineInterface): Promise<number | null> {
   try {
-    const running = (await $.agent.list()).filter(agent => agent.status === 'running' || agent.status === 'pending' || agent.status === 'waiting')
-    return running.length === 0 ? null : `a subagent it started still runs (${String(running.length)})`
+    return (await $.agent.list()).filter(agent => agent.status === 'running' || agent.status === 'pending' || agent.status === 'waiting').length
   } catch {
     return null
   }
+}
+
+/** Clear after each step: what of this chat still runs after its turn ended (a subagent of its own); null for nothing, or not known. */
+async function busyWhy($: EngineInterface): Promise<string | null> {
+  const running = await agentsRunning($)
+  return running === null || running === 0 ? null : `a subagent it started still runs (${String(running)})`
 }
 
 /**
@@ -1998,7 +2016,7 @@ async function clearAfter($: EngineInterface, c: { list: ChatList; chat: ChatFil
   // T8.5: the board refuses the log (409) while background work the chat started still runs.
   if (log === null || file === null) {
     const said = c.handover === undefined ? `its conversation could not be saved as a log (${answer.ok ? 'the board named no log' : answer.text.slice(0, 160)})` : logRefusedWhy(answer)
-    return instead(said, answer.status === 409 || await backgroundNow($))
+    return instead(said, answer.status === 409 || (await backgroundNow($)).background)
   }
   if (c.handover !== undefined) await postStage($, c.handover.envelope.id, { stage: 'log-saved', log })
   if (isInTurn || promptCount !== prompts || turnNumber !== turn) return instead('a new prompt came in before the clear')
@@ -2173,7 +2191,7 @@ async function restartEnvelope($: EngineInterface, envelope: Envelope, outcome: 
   const saved = fieldsOf(answer)
   const log = typeof saved?.log === 'string' && saved.log !== '' ? saved.log : null
   const file = typeof saved?.file === 'string' && saved.file !== '' ? saved.file : null
-  if (log === null || file === null) return failEnvelope($, envelope, outcome, 'restarted', `its conversation could not be saved as a log (${answer.ok ? 'the board named no log' : answer.text.slice(0, 160)})`, answer.status === 409 || await backgroundNow($))
+  if (log === null || file === null) return failEnvelope($, envelope, outcome, 'restarted', `its conversation could not be saved as a log (${answer.ok ? 'the board named no log' : answer.text.slice(0, 160)})`, answer.status === 409 || (await backgroundNow($)).background)
   const now = await $.clock.now()
   const marked = await changeMine($, mine => ({ ...mine, clearing: { at: now, step, log }, clearNote: undefined })).catch(() => null)
   if (marked === null) return failEnvelope($, envelope, outcome, 'restarted', 'this chat\'s card could not be written')
@@ -2656,15 +2674,17 @@ async function tick($: EngineInterface): Promise<void> {
 /**
  * T8.5 (the spec's mod change 6): while the chat is idle its background work is read anew at every 5-second ping, so a
  * report gone idle with nothing left in the background reaches the board (its event B) without waiting for a turn. Only a
- * change is told (`setReport`). It never throws. B1647: the result of a call that ran at the load is read here too, also in a turn
+ * change is told (`setReport`), also whether a helper is among it (B1648). It never throws. B1647: the result of a call that ran at the load is read here too, also in a turn
  * (`readGap`, waited for KEPT_READ_MS at most); the report itself is only set while idle, asked again after the read.
  */
 async function backgroundAgain($: EngineInterface): Promise<void> {
   const isIdle = (): boolean => !isInTurn && openForms === 0 && turnReport.state === 'idle'
   try {
     await readGapInTime($, isIdle())
-    // Asked again: a turn may have begun while the rows were read.
-    if (isIdle()) await setReport($, 'idle', await backgroundNow($))
+    // Asked again after each wait: a turn may have begun while the rows or the list of agents were read.
+    if (!isIdle()) return
+    const running = await backgroundNow($)
+    if (isIdle()) await setReport($, 'idle', running)
   } catch {
     // read again at the next ping
   }
@@ -2824,8 +2844,16 @@ const WHOAMI_EAGER_MS = 2 * 60_000
  * hook (the app's guard skips them on a work login), so it never relies on a Stop hook's list. 0.38.1: this is the one list: the
  * record for the mod's next copy (`copyNow`) holds it as it stands, and that copy goes on with it. B1647: it also names the calls
  * that may add to it and still run (`runningCalls`), as only this copy hears them end: the next one reads their result (`readGap`).
+ * B1648: a workflow is on it too, as a helper (`helperIds`): the engine's list of agents leaves out the ones it runs.
  */
 const backgroundIds = new Set<string>()
+/** B1648: those of `backgroundIds` that are helpers (board.ts `startsHelper`). */
+const helperIds = new Set<string>()
+/**
+ * B1648: the helpers that a limit of ours took off the list with no end heard (`dropBackground`): they may still run, so the report
+ * says nothing of helpers (`agents`) until the end's note, a TaskStop, a /clear or a new process. Never a command or a Monitor.
+ */
+const droppedHelpers = new Set<string>()
 /** The review of 0.30.0: when each Monitor of `backgroundIds` ends by its deadline (board.ts `monitorEndsAt`); a persistent one is not here. */
 const backgroundEnds = new Map<string, number>()
 
@@ -2842,6 +2870,7 @@ function noteBackground(e: { tool?: unknown; run_in_background?: unknown; task_i
   const found = backgroundStartOf(tool, e, out)
   if (found === null) return
   backgroundIds.add(found)
+  if (startsHelper(tool)) helperIds.add(found)
   // The review of 0.30.0: a Monitor's id leaves the list at its deadline too (its end's note may carry no status).
   const ends = tool === 'Monitor' && now !== null ? monitorEndsAt(out, now) : null
   if (ends !== null) backgroundEnds.set(found, ends)
@@ -2852,43 +2881,72 @@ function noteTaskEnded(text: string): void {
   for (const id of endedTasks(text)) endBackground(id)
 }
 
-/** A background task that ended: off the list, with its deadline. */
-function endBackground(id: string): void {
+/** A background task off the list, with its times. */
+function leaveBackground(id: string): void {
   backgroundIds.delete(id)
+  helperIds.delete(id)
   backgroundEnds.delete(id)
   limitedIds.delete(id)
   foundIds.delete(id)
+}
+
+/** A background task that ended, as was heard: off the list, also when a limit took it off before. */
+function endBackground(id: string): void {
+  leaveBackground(id)
+  droppedHelpers.delete(id)
   // Before the host's answer the record it brings may still name this task; so may the result of a call that ran at the load (B1647).
   if (!isDecided || gapCalls.size > 0) endsHeard.add(id)
 }
 
+/** B1648: a background task whose time is over with no end heard: a command's or a Monitor's counts as its end, a helper's never. */
+function dropBackground(id: string): void {
+  if (!helperIds.has(id)) return endBackground(id)
+  leaveBackground(id)
+  droppedHelpers.add(id)
+}
+
 /**
  * A task the rows say was started and not ended counts as a guess: GUESS_MOST_MS at most, which a PC's sleep moves, a Monitor to its
- * own deadline. Not one this copy knows already, or heard end: then false.
+ * own deadline. Not one this copy knows already, heard end, or dropped (B1648: its time is over): then false.
  */
-function countGuess({ id, mostMs }: OpenTask, now: number): boolean {
-  if (endsHeard.has(id) || backgroundIds.has(id)) return false
+function countGuess({ id, mostMs, isHelper }: OpenTask, now: number): boolean {
+  if (endsHeard.has(id) || backgroundIds.has(id) || droppedHelpers.has(id)) return false
   backgroundIds.add(id)
+  if (isHelper) helperIds.add(id)
   backgroundEnds.set(id, now + (mostMs ?? GUESS_MOST_MS))
   if (mostMs === null) limitedIds.add(id)
   return true
 }
 
 /**
- * Whether background work of this chat still runs: the ids kept, the subagents, and not known after a load: it may (0.38.1
+ * What of this chat still runs. `background`: the ids kept, the subagents, and not known after a load: it may (0.38.1
  * `unsureUntil`; B1647 a call that ran at the load and whose result is not read yet, until `callsUntil`).
+ * B1648: `agents`, whether a helper is among it: a subagent of the engine's list, or a workflow (`helperIds`). The list is read every
+ * time, also beside a command, but waited for KEPT_READ_MS at most, so no idle report waits for a slow one. Not there in time, a
+ * subagent may run (background), and the next ping asks again. `agents` is left out, as "false" could let a pause say "safe to
+ * restart" too early:
+ * - the list failed or was late;
+ * - not sure what runs: `unsureUntil`, a turn that may still run (`isTurnDoubted`), a call that ran at the load and may have started a
+ *   workflow (`gapCalls`), or no answer of the host yet (its record may name one; `isDeciding`: `decide` has that answer);
+ * - a helper was dropped with no end heard (`droppedHelpers`).
+ * What failing would look like: "safe to restart" while a subagent or a workflow still works, or a chat with only a command that
+ * holds a pause as "background work" (once the 10 minutes after a load are over).
  */
-async function backgroundNow($: EngineInterface): Promise<boolean> {
+async function backgroundNow($: EngineInterface, isDeciding = false): Promise<Running> {
+  // Read first: all the rest is taken as it stands after the wait.
+  const list = await withinTime($, agentsRunning($).then(count => ({ count })), KEPT_READ_MS)
   let isCallUnread = false
   if (backgroundEnds.size > 0 || unsureUntil !== null || gapCalls.size > 0) {
     const now = await $.clock.now()
     stayAwake(now)
     if (unsureUntil !== null && now >= unsureUntil) unsureUntil = null
-    for (const [id, ends] of backgroundEnds) if (ends <= now) endBackground(id)
+    for (const [id, ends] of backgroundEnds) if (ends <= now) dropBackground(id)
     isCallUnread = gapCalls.size > 0 && (callsUntil === null || now < callsUntil)
   }
-  if (backgroundIds.size > 0 || unsureUntil !== null || isCallUnread) return true
-  return (await busyWhy($)) !== null
+  const running = list === null ? null : list.count
+  const background = backgroundIds.size > 0 || unsureUntil !== null || isCallUnread || list === null || (running ?? 0) > 0
+  const isSure = unsureUntil === null && !isTurnDoubted && gapCalls.size === 0 && droppedHelpers.size === 0 && (isDecided || isDeciding)
+  return running === null || !isSure ? { background } : { background, agents: running > 0 || helperIds.size > 0 }
 }
 
 /**
@@ -2912,7 +2970,9 @@ async function backgroundNow($: EngineInterface): Promise<boolean> {
  * with nothing more heard, and no call open, that is given up after BACK_QUIET_MS and two quiet looks (about 8 minutes), so a
  * stray call never reads as busy for long. While it is doubted no clear and no compaction goes out (`turnWhy`, `restCompact`).
  * Nothing taken over stays for ever: a task leaves at its end's note, its deadline or after TAKEN_MOST_MS; a turn or a question
- * whose end no copy heard is given up by `takenQuiet`. These times do not count while the PC sleeps (`stayAwake`).
+ * whose end no copy heard is given up by `takenQuiet`. These times do not count while the PC sleeps (`stayAwake`). B1648: whether
+ * a helper runs is never taken from the record: the first report asks the engine's list anew. Only a workflow is, which no list
+ * names: its mark, and the ones a limit dropped (`droppedHelpers`).
  * B1647: a call that runs at the load ends in the old copy, so a task it then starts is in no record this one reads: the record names
  * the calls (an unsure start asks its one read of the rows which have no result), and their results are read from the rows
  * (`readGap`). Only such a task counts: one an earlier call started may have ended with its note in no row.
@@ -2991,7 +3051,7 @@ let isMarked = false
 let isTurnDoubted = false
 let doubtLookAt = Infinity
 let doubtQuietLooks = 0
-/** The rows are to be read once for the end of a task taken over (`readGap`). */
+/** The rows are to be read once for the end of a task taken over, also of a helper dropped before (`readGap`). */
 let isGapDue = false
 /**
  * B1647: the chat's own calls that may start background work (board.ts `mayStartBackground`), each by its `tool_use_id`: those this
@@ -3022,8 +3082,9 @@ function copyNow(): Omit<KeptCopy, 'copy'> {
     one === null ? null : { envelope: one.envelope, outcome: one.outcome, session: null, isPauseSeen: false, isCleared: false, ...more })
   return {
     run: reportRun, seq: seqKept, tickets: clearTickets, typedRun: processRun, isMarked,
-    report: turnReport, word: turnWords.word, wordTurn: turnWords.turn,
-    background: [...backgroundIds].map(id => ({ id, ends: backgroundEnds.get(id) ?? null, isLimit: limitedIds.has(id) })),
+    report: { state: turnReport.state, since: turnReport.since, background: turnReport.background }, word: turnWords.word, wordTurn: turnWords.turn,
+    background: [...backgroundIds].map(id => ({ id, ends: backgroundEnds.get(id) ?? null, isLimit: limitedIds.has(id), ...(helperIds.has(id) ? { isHelper: true } : {}) })),
+    dropped: [...droppedHelpers],
     unsureUntil, isTurnDoubted,
     turn: isInTurn ? { since: turnStartedAt, isTold: isTurnEndTold, asked: hasAsked, reported: hasReported, step: reportedStep, more: moreFollows, entered: enteredThisTurn } : null,
     forms: openForms,
@@ -3261,6 +3322,13 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
     backgroundIds.add(one.id)
     backgroundEnds.set(one.id, one.ends ?? now + TAKEN_MOST_MS)
     if (one.ends === null || one.isLimit) limitedIds.add(one.id)
+    if (one.isHelper) helperIds.add(one.id)
+    isGapDue = true
+  }
+  // B1648: so do the helpers dropped with no end heard, unless this copy heard it before the answer.
+  for (const id of early.clear ? [] : kept.dropped) {
+    if (endsHeard.has(id)) continue
+    droppedHelpers.add(id)
     isGapDue = true
   }
   if (!early.clear) {
@@ -3335,14 +3403,13 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
 }
 
 /** The report as everything stands now, told at once; its time is the kept report's while that says the same, or this copy's own. */
-async function tellNow($: EngineInterface, kept: TurnReport | null, now: number): Promise<void> {
+async function tellNow($: EngineInterface, kept: KeptCopy['report'] | null, now: number): Promise<void> {
   // Not told in time whether a subagent runs: it may, until the next ping. Read again after the wait: a turn may have begun.
-  const isBackground = !isInTurn && openForms === 0 && await withinTime($, backgroundNow($), KEPT_READ_MS) !== false
-  const state = openForms > 0 ? 'asking' : isInTurn ? 'busy' : 'idle'
-  const background = state === 'idle' && isBackground
-  if ((!isTakenOver && !early.turn) || turnReport.state !== state || turnReport.background !== background) {
-    turnReport = { state, since: kept !== null && kept.state === state && kept.background === background ? kept.since : now, background }
-  }
+  const running = isInTurn || openForms > 0 ? null : await withinTime($, backgroundNow($, true), KEPT_READ_MS)
+  const told = reportOf(openForms > 0 ? 'asking' : isInTurn ? 'busy' : 'idle', now, running ?? { background: true })
+  const isSame = (one: KeptCopy['report'] | null): boolean => one !== null && one.state === told.state && one.background === told.background
+  const before = (isTakenOver || early.turn) && isSame(turnReport) ? turnReport : isSame(kept) ? kept : null
+  turnReport = { ...told, since: before?.since ?? now }
   void reportToBoard($)
 }
 
@@ -3443,7 +3510,7 @@ async function takenQuiet($: EngineInterface): Promise<void> {
   leaveTaken()
   doubtTurn(until)
   isInTurn = false
-  if (openForms === 0) await setReport($, 'idle', await backgroundNow($)).catch(() => undefined)
+  await reportNow($).catch(() => undefined)
   await say($, 'waiting')
 }
 let eagerSince: number | null = null
@@ -4377,8 +4444,9 @@ async function afterOwnTurn($: EngineInterface, e: TurnEndEvent): Promise<void> 
       // B1647: the result of a call that ran at a load first, so no report says that nothing runs, or that something may, before it
       // is known; not read in time, the chat says that it may (`backgroundNow`), and the next ping reads it.
       await readGapInTime($, true)
-      const background = await backgroundNow($)
-      if (turnNumber === turnAt.turn && openForms === 0) await setReport($, 'idle', background)
+      // B1648: the list of agents is read here too; the next turn may begin while it is (its busy stands before its number does).
+      const running = await backgroundNow($)
+      if (turnNumber === turnAt.turn && !isInTurn && openForms === 0) await setReport($, 'idle', running)
       if (turnNumber === turnAt.turn) await say($, 'waiting', e.reason, asked)
       const told: { ended: Record<string, unknown> | null; pulled: boolean; retry: EndedRetry | null; handover: Handover | null } = { ended: null, pulled: false, retry: null, handover: null }
       // B298: a turn that answered has ended: the board marks the instructions filed before it and still open as missed.
@@ -4771,6 +4839,8 @@ export const register: Register = on => {
       // one may run on, and its note come into the new one: 2 of 723 notes did; it is no work of this conversation's). 0.38.1: for
       // the next copy too, so a load after the clear brings nothing of the old conversation back.
       backgroundIds.clear()
+      helperIds.clear()
+      droppedHelpers.clear()
       backgroundEnds.clear()
       limitedIds.clear()
       foundIds.clear()
