@@ -8079,8 +8079,10 @@ part P1 (rev 2, three reviews folded in); built by chat 3.
   (workLines.mjs). No start, wake or hand-over code changed. Tests: `test/landedWait.test.mjs`, `test/landedWaitBoard.test.mjs`.
 - **The double hold guard**: the hand-over's decision gives no step back whose branch a landing is running for now (`landing`:
   src/landing.mjs `runningLanding`, the landing lock's branch while the lock is younger than its stale limit, else the newest gate log
-  `data/landings/<stamp>-<branch>.log` younger than 90 minutes that no landings line names yet, since the script takes the lock only
-  AFTER the gate; server.mjs passes it to BOTH paths, the turn-end `decideFor` and the periodic `handoverPass`): B1081's land.ps1 was
+  `data/landings/<stamp>-<branch>.log` younger than 90 minutes that no landings line names yet, for a lock that cannot be used (torn,
+  stale, unreadable; since F39 the script takes it BEFORE the gate and beats during it). The go-live's guard log beside it
+  (`<gate log>.guards.log`, `isGuardLog`, B1662) is no gate log: it once read as a running go-live for 90 minutes after its go-live
+  ended. server.mjs passes it to BOTH paths, the turn-end `decideFor` and the periodic `handoverPass`): B1081's land.ps1 was
   Worker 4's while the board handed the step to Worker 5. The "go on" line still goes. And a landed line for the step's branch
   (`landedLines`, `landings` in the facts) is the holder's progress, so no give-back fires right after the release. The log names
   a branch cleaned (land.ps1: every other character is "-"), so the guard compares both sides as the log would name them
@@ -10321,7 +10323,7 @@ only showed in the full gate's result after the slot's wait and the whole run.
 - roles/worker.md names the same command for a builder before land.ps1, and no guard file (test/guardFiles.test.mjs checks that
   neither land.ps1 nor the note holds a second copy of the list).
 - Chat 1's core review: the stage is land.ps1's Invoke-GuardStage. The guard run's output goes to a file of its own next to the gate
-  log (`<gate log>.guards.log`) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
+  log (`<gate log>.guards.log`; src/landing.mjs `isGuardLog` keeps it from counting as a running go-live, B1662) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
   verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.

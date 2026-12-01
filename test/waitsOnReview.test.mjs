@@ -177,6 +177,27 @@ test('blocker 2: the periodic pass gives nothing back while a landing runs for t
   utimesSync(log, new Date(at(11, 45)), new Date(at(11, 45)))
   await rm(join(data, 'landings.jsonl'))
   assert.deepEqual((await run({ landingNow: () => runningLanding({ dir: data, now }) })).state, 'in progress')
+  // B1662: no usable lock, and a newer guard log beside it (its own, or a finished go-live's): the step whose branch goes live is not given
+  // back. Once its landings line names its gate log, the give-back works as before.
+  const own = `${log}.guards.log`
+  await writeFile(own, 'guard output\n')
+  utimesSync(own, new Date(at(11, 45, 30)), new Date(at(11, 45, 30)))
+  const otherLog = join(data, 'landings', '20261109-110000-b1629-owed-check-stays.log')
+  await writeFile(otherLog, 'gate\n')
+  await writeFile(`${otherLog}.guards.log`, 'guard output\n')
+  utimesSync(otherLog, new Date(at(11, 40)), new Date(at(11, 40)))
+  utimesSync(`${otherLog}.guards.log`, new Date(at(11, 45, 50)), new Date(at(11, 45, 50)))
+  const otherLine = `${JSON.stringify({ at: new Date(at(11, 41)).toISOString(), by: 'Worker 5', branch: 'b1629-owed-check-stays', result: 'landed', gateLog: otherLog })}\n`
+  await writeFile(join(data, 'landings.jsonl'), otherLine)
+  assert.equal(runningLanding({ dir: data, now }), BRANCH, 'the newest guard log hides nothing')
+  assert.equal((await run({ landingNow: () => runningLanding({ dir: data, now }) })).state, 'in progress', 'beside newer guard logs the step keeps its worker')
+  await writeFile(join(data, 'landings.jsonl'), `${otherLine}${JSON.stringify({ at: new Date(at(11, 45, 55)).toISOString(), by: 'Worker 4', branch: BRANCH, result: 'landed', gateLog: log })}\n`)
+  assert.equal(runningLanding({ dir: data, now }), null, 'both go-lives ended: none runs, guard logs or not')
+  assert.equal((await run({ landingNow: () => runningLanding({ dir: data, now }) })).state, 'refined', 'after its landings line the give-back as today')
+  await rm(join(data, 'landings.jsonl'))
+  await rm(own)
+  await rm(otherLog)
+  await rm(`${otherLog}.guards.log`)
   // The landed line for the branch (11:40) is progress: no give-back at 11:46; fifteen minutes after it, yes.
   const landed = [{ branch: BRANCH, at: at(11, 40), result: 'landed' }]
   assert.equal((await run({ landingsOf: () => landed })).state, 'in progress')
