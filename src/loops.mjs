@@ -12,6 +12,8 @@ import { holderLine } from './work/holders.mjs'
 /** The words the page uses for each loop. A loop without one is shown by its name. */
 export const LOOP_WORDS = {
   look: 'the board\'s look',
+  'golive-line': 'the go-live line\'s look',
+  'golive-coverage': 'the go-live line\'s check of a go',
   reconcile: 'delivery',
   'approve-recaps': 'approving recaps',
   check: 'the check after a report',

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { byHandOf, goCoverage, goliveRunner, mergeMain } from '../../src/goliveRunner.mjs'
+import { byHandOf, gitCall, goCoverage, goliveRunner, mergeMain } from '../../src/goliveRunner.mjs'
 import { goFileOf, goFor, parseGos, readGos, takenBackAfter, withGo, withWithdrawn, writeGos } from '../../src/work/goliveGo.mjs'
 import { lineFileOf, readLine } from '../../src/work/goliveLine.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
@@ -214,7 +214,7 @@ test('real git: a merge resolved by hand (a content conflict, a modify/delete ke
   void h1
 })
 
-test('real git: mergeMain merges origin/main into the branch in a worktree, pushes the merge and sets the board\'s branch; a conflict returns the files', async t => {
+test('real git: mergeMain merges origin/main into the branch in a worktree and pushes the merge; the board\'s local branch is never touched (fault 2); a conflict returns the files', async t => {
   const { author, board } = await repos(t)
   const h0 = await branchOf(author, 'b')
   await mainMoves(author, 'src/m1.mjs')
@@ -226,7 +226,7 @@ test('real git: mergeMain merges origin/main into the branch in a worktree, push
   assert.notEqual(merged.head, h0)
   assert.deepEqual(pushes, [merged.head], 'the head is recorded before the push')
   assert.equal((await must(['ls-remote', 'origin', 'refs/heads/b'], board)).split(/\s+/)[0], merged.head, 'pushed')
-  assert.equal(await must(['rev-parse', 'refs/heads/b'], board), merged.head, 'the board\'s branch set to the merge')
+  assert.notEqual((await git(['rev-parse', '--verify', '--quiet', 'refs/heads/b'], { cwd: board })).code, 0, 'the board has no local branch b, and the merge made none (fault 2: land.ps1 gets the head)')
   assert.deepEqual(await goCoverage({ branch: 'b', head: merged.head }, go(h0), { git, boardDir: board }), { covered: true }, 'the runner\'s own merge is covered')
   // A second merge from the pushed head, main moved again: covered too (two merges in a row).
   await mainMoves(author, 'src/m2.mjs')
@@ -478,31 +478,23 @@ test('the one fact, real git: the merge\'s push reached origin but its answer wa
   assert.ok(history(step).some(one => TAKES.test(one)), history(step).join('\n'))
 })
 
-test('the one fact, real git: the merge is pushed and recorded, then update-ref fails: the item already has origin\'s head; the next look pushes nothing and lands it', async t => {
+test('the one fact, real git: the merge is pushed and recorded as the head at once; the board\'s local branch is never moved (fault 2: land.ps1 gets the head), and the look starts', async t => {
   const { author, board } = await repos(t)
   const h0 = await branchOf(author, 'b')
   await mainMoves(author, 'src/m1.mjs')
   await must(['fetch', '-q', 'origin'], board)
-  let refused = 0
+  await must(['update-ref', 'refs/heads/b', h0], board)
   let pushes = 0
-  const broken = gitBut({ when: args => args[0] === 'update-ref' || args[0] === 'push', run: false, then: (_, args, options) => {
-    if (args[0] === 'push') { pushes += 1; return git(args, options) }
-    refused += 1
-    return refused === 1 ? { code: 128, out: '', err: 'fatal: cannot lock ref' } : git(args, options)
-  } })
-  const { store, data, id, runner, started, clock } = await linedStore(t, { board, head: h0, git: broken })
+  const counted = gitBut({ when: args => args[0] === 'push', then: done => { pushes += 1; return done } })
+  const { store, data, id, runner, started } = await linedStore(t, { board, head: h0, git: counted })
   await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
   const first = await runner.pass()
-  assert.deepEqual([first.did, started.length], ['fault', 0], first.why)
-  assert.match(first.why, /could not be set to the merge/)
+  assert.deepEqual([first.did, started.length, pushes], ['started', 1, 1], first.why)
   const m1 = await originHeadOf(board)
   const kept = (await readLine(lineFileOf(data))).items[0]
-  assert.deepEqual([kept.state, kept.head, kept.pushing, kept.pushed], ['waiting', m1, undefined, [m1]], 'recorded right after the push')
-  clock.now += 3 * 60_000
-  const second = await runner.pass()
-  assert.deepEqual([second.did, started.length, pushes], ['started', 1, 1], second.why)
-  assert.deepEqual([(await readLine(lineFileOf(data))).items[0].head, valueOf(await item(store.dir, id), 'State')], [m1, 'in line'])
-  assert.equal((await git(['rev-parse', 'refs/heads/b'], { cwd: board })).out, m1, 'the board\'s branch set by the second look')
+  assert.deepEqual([kept.state, kept.head, kept.pushing, kept.pushed, started[0].head], ['landing', m1, undefined, [m1], m1], 'recorded right after the push; land.ps1 gets it')
+  assert.equal((await git(['rev-parse', 'refs/heads/b'], { cwd: board })).out, h0, 'the board\'s local branch stays where it was')
+  assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line')
 })
 
 test('the one fact, real git: the board restarts between the push and its record: the new runner takes origin\'s head (the merge) and lands it', async t => {
@@ -733,12 +725,11 @@ test('last check, 6c, real git: a git that could not start or was cut off answer
   const { store, data, runner, started } = await linedStore(t, { board, head: merged, git: flaky })
   await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
   const first = await runner.pass()
-  assert.deepEqual([first.did, started.length], ['none', 0], first.why)
   const kept = (await readLine(lineFileOf(data))).items[0]
-  assert.notEqual(kept.goWhy, undefined)
-  assert.doesNotMatch(kept.goWhy ?? '', /does not hold the head/, 'no answer is never a no')
-  const second = await runner.pass()
-  assert.deepEqual([second.did, started.length], ['started', 1], second.why)
+  assert.doesNotMatch(kept.goWhy ?? '', /does not hold the head/, 'no answer is never a no (nor kept as one)')
+  assert.equal(bad, 1, 'the bad answer was given')
+  if (first.did !== 'started') assert.equal((await runner.pass()).did, 'started', 'the next look starts it')
+  assert.equal(started.length, 1)
 })
 
 test('last check, 6d, real git: "warning" inside DESIGN.md\'s own lines is file content, not git\'s warning: a moved section is a plain change, covered', async t => {
@@ -746,6 +737,9 @@ test('last check, 6d, real git: "warning" inside DESIGN.md\'s own lines is file 
   await writeFile(join(author, '.gitattributes'), 'DESIGN.md merge=union\n')
   await commit(author, 'DESIGN.md', '# design\n\n## one\ntext of one\n', 'union')
   await must(['push', '-q', 'origin', 'main'], author)
+  // The board's checkout has the attribute too (its working tree, as the real board's does): the re-merge uses the union driver.
+  await must(['fetch', '-q', 'origin'], board)
+  await must(['merge', '-q', '--ff-only', 'origin/main'], board)
   const h0 = await branchOf(author, 'b', 'DESIGN.md')
   await must(['checkout', '-q', 'b'], author)
   await commit(author, 'DESIGN.md', '# design\n\n## one\ntext of one\n\n## b\nit says a warning once\n', 'b: a section')

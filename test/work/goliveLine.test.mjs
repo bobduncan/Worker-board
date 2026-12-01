@@ -100,13 +100,13 @@ test('the line keeps its order: last in, a hold skips an item, a move puts one i
 test('a landing: branch AND head in its window; a refusal before land.ps1 read the head counts by branch; its kind alone decides', () => {
   const item = { step: 'B1', branch: 'b1-x', head: hex(1), state: 'landing', pid: 9, startedAt: NOW }
   const at = NOW + 60_000
-  assert.equal(landingResult(item, [{ at: NOW - 1, branch: 'b1-x', head: hex(1), result: 'landed', kind: 'landed' }, { at, branch: 'b1-x', head: hex(2), result: 'landed', kind: 'landed' }], { now: at }), null)
+  assert.deepEqual(landingResult(item, [{ at: NOW - 1, branch: 'b1-x', head: hex(1), result: 'landed', kind: 'landed' }, { at, branch: 'b1-x', head: hex(2), result: 'landed', kind: 'landed' }], { now: at }), { kind: 'running' })
   assert.equal(landingResult(item, [{ at, branch: 'B1-X', head: hex(1), result: 'landed', kind: 'landed', after: hex(3) }], { now: at }).kind, 'landed')
   assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'slot-busy', why: 'Worker 2 lands b2-x since 10:42: land after it' }], { now: at }).kind, 'again')
   assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'own-merge', why: 'main moved during the gate: merge and land again' }], { now: at }).kind, 'fault', 'third check (5): own-merge counts toward the stop')
   // Review 3: a refusal logged before land.ps1 read the head (head null) is the item's by its branch, in its window only.
   assert.equal(landingResult(item, [{ at, branch: 'b1-x', head: null, result: 'refused', kind: 'pc-fault', why: 'the main checkout is not clean: x' }], { now: at }).kind, 'fault')
-  assert.equal(landingResult(item, [{ at: NOW - 1, branch: 'b1-x', head: null, result: 'refused', kind: 'pc-fault', why: 'x' }], { now: at, runs: () => true }), null)
+  assert.deepEqual(landingResult(item, [{ at: NOW - 1, branch: 'b1-x', head: null, result: 'refused', kind: 'pc-fault', why: 'x' }], { now: at, runs: () => true }), { kind: 'running' })
   // Third look (B): the kind decides, never the words. own-gate returns; the same words as a pc-fault (a stall wrapped as "failed again") are a fault.
   const own = landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'refused', kind: 'own-gate', why: OWN, gateLog: 'C:/b/data/landings/x.log' }], { now: at })
   assert.deepEqual([own.kind, own.gateLog], ['returned', 'C:/b/data/landings/x.log'])
@@ -116,7 +116,7 @@ test('a landing: branch AND head in its window; a refusal before land.ps1 read t
   const back = landingResult(item, [{ at, branch: 'b1-x', head: hex(1), result: 'rolled-back', kind: 'rolled-back', why: 'the canary did not come back' }], { now: at })
   assert.deepEqual([back.kind, back.why], ['returned', 'rolled back: the canary did not come back'])
   // No line: running is null; gone is said once, then a fault GONE_MS later.
-  assert.equal(landingResult(item, [], { now: at, runs: () => true }), null)
+  assert.deepEqual(landingResult(item, [], { now: at, runs: () => true }), { kind: 'running' })
   assert.equal(landingResult(item, [], { now: at, runs: () => false }).kind, 'gone')
   assert.equal(landingResult({ ...item, goneAt: at }, [], { now: at + GONE_MS - 1, runs: () => false }), null)
   assert.deepEqual([landingResult({ ...item, goneAt: at }, [], { now: at + GONE_MS, runs: () => false }).kind, landingResult({ ...item, goneAt: at }, [], { now: at + GONE_MS, runs: () => false }).why], ['fault', ENDED_WITHOUT_LINE])
@@ -327,13 +327,15 @@ function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMe
       await onMerge(cwdBranch)
       return conflicts.has(cwdBranch) ? { code: 1, out: '', err: 'CONFLICT' } : { code: 0, out: '', err: '' }
     }
+    // A push from the merge worktree moves origin's branch to the merge (as the real origin does): the one fact reads it at the next look.
+    if (verb === 'push') { if (cwdBranch !== null && merged.has(cwdBranch)) heads.set(cwdBranch, merged.get(cwdBranch)); return { code: 0, out: '', err: '' } }
     if (verb === 'diff') return { code: 0, out: 'src/a.mjs\nsrc/b.mjs', err: '' }
     if (verb === 'rev-parse' && args[1] === 'HEAD') return { code: 0, out: merged.get(cwdBranch) ?? heads.get(cwdBranch), err: '' }
     // origin/main's head as the checkout knows it after the look's one fetch (chat 1's read, 4): one made-up commit of main.
     if (verb === 'rev-parse' && args[1] === 'refs/remotes/origin/main') return { code: 0, out: mainOf('e'), err: '' }
     // A head the checkout holds (no fetch of its branch): every head the fake knows.
     if (verb === 'cat-file') return { code: 0, out: '', err: '' }
-    // The board's own branch after the runner's update-ref: the merge it made, else the branch's head (review 5: the last look reads it).
+    // The board's own branch: the branch's head as the fake knows it (fault 2: the runner never moves it; land.ps1 gets the head itself).
     if (verb === 'rev-parse' && String(args[1]).startsWith('refs/heads/')) { const b = args[1].slice('refs/heads/'.length); return { code: 0, out: merged.get(b) ?? heads.get(b) ?? '', err: '' } }
     if (verb === 'merge-base' && args[3] === 'refs/remotes/origin/main') return { code: mainHolds.has(args[2]) ? 0 : 1, out: '', err: '' }
     if (verb === 'merge-base') return { code: 0, out: '', err: '' }
@@ -1004,7 +1006,7 @@ test('the merge leaves no worktree behind; an item whose head is not origin\'s a
   assert.deepEqual(ok, { ok: true, head: hex(5) })
   const words = calls.map(one => one.args.join(' '))
   assert.ok(!words.some(one => one.startsWith('push')), 'nothing to push when main is in it already')
-  assert.ok(words.includes(`update-ref refs/heads/b1-lamps ${hex(5)}`))
+  assert.ok(!words.some(one => one.startsWith('update-ref')), 'fault 2: the board\'s local branch is never moved; land.ps1 gets the head')
   assert.ok(words.includes(`worktree remove --force ${join('C:/t', 'golive-B1-x')}`))
 })
 
@@ -1028,7 +1030,7 @@ test('review B: a landings line of another chat\'s land.ps1 for the same branch 
   const item = { step: 'B1', branch: 'b1-x', head: hex(1), by: 'Lamplighter', state: 'landing', pid: 9, startedAt: NOW }
   const at = NOW + 60_000
   const foreign = { at, by: 'Lava Tactics - Worker 6', branch: 'b1-x', head: hex(1), result: 'refused', kind: 'slot-busy', why: 'go-live line - B1 - Lamplighter lands b1-x since 10:42: land after it' }
-  assert.equal(landingResult(item, [foreign], { now: at, runs: () => true }), null, 'a retry loop\'s slot-busy line detaches nothing')
+  assert.deepEqual(landingResult(item, [foreign], { now: at, runs: () => true }), { kind: 'running' }, 'a retry loop\'s slot-busy line detaches nothing')
   assert.equal(lineBy(item), 'go-live line - B1 - Lamplighter')
   assert.equal(landingResult(item, [{ ...foreign, by: lineBy(item) }], { now: at, runs: () => true }).kind, 'again')
   assert.equal(landingResult(item, [{ ...foreign, by: 'GO-LIVE LINE - B1 - lamplighter' }], { now: at }).kind, 'again', 'any case')
@@ -1039,14 +1041,14 @@ test('review B: a landings line of another chat\'s land.ps1 for the same branch 
 test('review B: a landing runs only while its pid also holds the landing lock once the start grace is over, and never past the cap', () => {
   const item = { step: 'B1', branch: 'b1-x', head: hex(1), state: 'landing', pid: 9, startedAt: NOW }
   const runs = () => true
-  assert.equal(landingResult(item, [], { now: NOW + 60_000, runs, lockPid: null }), null, 'within the grace the pid is enough (land.ps1 takes the lock first)')
-  assert.equal(landingResult(item, [], { now: NOW + START_GRACE_MS + 1, runs, lockPid: 9 }), null)
+  assert.deepEqual(landingResult(item, [], { now: NOW + 60_000, runs, lockPid: null }), { kind: 'running' }, 'within the grace the pid is enough (land.ps1 takes the lock first)')
+  assert.deepEqual(landingResult(item, [], { now: NOW + START_GRACE_MS + 1, runs, lockPid: 9 }), { kind: 'running' })
   assert.deepEqual(landingResult(item, [], { now: NOW + START_GRACE_MS + 1, runs, lockPid: null }), { kind: 'gone' }, 'the pid runs (another program\'s after a restart), no lock: gone')
   assert.deepEqual(landingResult(item, [], { now: NOW + START_GRACE_MS + 1, runs, lockPid: 4242 }), { kind: 'gone' }, 'another landing holds the lock')
-  assert.equal(landingResult(item, [], { now: NOW + 3 * 60 * 60_000, runs }), null, 'the lock not known: the pid alone, as before')
+  assert.deepEqual(landingResult(item, [], { now: NOW + 3 * 60 * 60_000, runs }), { kind: 'running' }, 'the lock not known: the pid alone, as before')
   assert.deepEqual(landingResult(item, [], { now: NOW + LANDING_CAP_MS, runs, lockPid: 9 }), { kind: 'gone' }, 'past the cap even with the lock')
   const gone = { ...item, goneAt: NOW + START_GRACE_MS + 1 }
-  assert.equal(landingResult(gone, [], { now: NOW + START_GRACE_MS + 2, runs, lockPid: null }), null)
+  assert.equal(landingResult(gone, [], { now: NOW + START_GRACE_MS + 2, runs, lockPid: null }), null, 'gone and marked, the 20 minutes not over: nothing changes (fault 1: never "running")')
   assert.equal(landingResult(gone, [], { now: NOW + START_GRACE_MS + 1 + GONE_MS, runs, lockPid: null }).kind, 'fault', 'then the usual fault, and the step goes back')
 })
 
@@ -1055,7 +1057,7 @@ test('part B: the landing\'s age against the cap is AWAKE time: a PC asleep for 
   const item = { step: 'B1', branch: 'b1-x', head: hex(1), state: 'landing', pid: 9, startedAt: NOW }
   // A clock that saw one awake hour between the start and now (the rest was a sleep).
   const awakeMs = (since, now) => Math.min(now - since, 60 * 60_000)
-  assert.equal(landingResult(item, [], { now: NOW + LANDING_CAP_MS + 60_000, runs, lockPid: 9, awakeMs }), null, 'an hour awake: it runs')
+  assert.deepEqual(landingResult(item, [], { now: NOW + LANDING_CAP_MS + 60_000, runs, lockPid: 9, awakeMs }), { kind: 'running' }, 'an hour awake: it runs')
   assert.deepEqual(landingResult(item, [], { now: NOW + LANDING_CAP_MS + 60_000, runs, lockPid: 9 }), { kind: 'gone' }, 'wall time by default: past the cap')
   assert.deepEqual(landingResult(item, [], { now: NOW + 60_000, runs, lockPid: 9, awakeMs: (since, now) => now - since + LANDING_CAP_MS }), { kind: 'gone' }, 'the cap holds in awake time too')
 })
@@ -1504,7 +1506,7 @@ test('chat 1\'s read 3: when git or the gos file give no answer, nothing shown c
     assert.equal(history(await item(store.dir, id)).length, lines, 'no History line')
     const fourth = await failing.pass()
     assert.equal(fourth.did, 'error', 'four looks without an answer: the loop shows a failure')
-    assert.match(fourth.why, /the fetch of main failed 4 looks in a row/)
+    assert.match(fourth.why, /the fetch of main failed for several looks in a row/)
     // A real answer (origin back): the wait's why is set, once; the counter starts again.
     const since = new Map([[`${hex(1)}..${hex(2)}`, [`${hex(2)} ${hex(1)}`]]])
     const answering = runnerOf({ store, data, heads, clock, started: [], calls: [], since })
@@ -1676,7 +1678,7 @@ test('review 9: a landing lock not refreshed for STALE_LOCK_MS stands for no pid
   assert.equal(lockPidOf(old), null, 'the same rule as lockBusy: stale is nobody\'s')
   assert.equal(lockPidOf(null), null)
   assert.equal(lockPidOf({ ...fresh, pid: null }), null)
-  assert.equal(landingResult(item, [], { now: NOW + START_GRACE_MS + 1, runs, lockPid: lockPidOf(fresh) }), null, 'a live lock with the pid: landing')
+  assert.deepEqual(landingResult(item, [], { now: NOW + START_GRACE_MS + 1, runs, lockPid: lockPidOf(fresh) }), { kind: 'running' }, 'a live lock with the pid: landing')
   assert.deepEqual(landingResult(item, [], { now: NOW + START_GRACE_MS + 1, runs, lockPid: lockPidOf(old) }), { kind: 'gone' }, 'an old lock with the reused pid: gone, not landing')
 })
 
@@ -1929,14 +1931,17 @@ test('small check 2: the last look says no and the write back to "waiting" fails
     let reads = 0
     const fs = { ...LINE_FILES, writeFile: async (path, text) => {
       if (/"state": "landing"/.test(text)) landingWritten = true
-      else if (landingWritten && /"state": "waiting"/.test(text)) { landingWritten = false; throw Object.assign(new Error('EPERM'), { code: 'EPERM' }) }
+      else if (landingWritten && /"state": "waiting"/.test(text)) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
       return writeFile(path, text)
     } }
     // The last look's read of the step's state (the look's third: pick, mayLand, then the last look) says the step left the line.
     const stepState = async one => { reads += 1; return reads === 3 ? 'refined' : valueOf(await item(store.dir, one), 'State') }
-    await assert.rejects(runnerOf({ store, data, heads, clock, started, calls: [], lineFs: fs, stepState }).pass(), /EPERM/)
+    // Fault 5: the failed write back is caught too (the look says the item was not started); the item is still 'landing' without a pid.
+    const failedBack = await runnerOf({ store, data, heads, clock, started, calls: [], lineFs: fs, stepState }).pass()
+    assert.deepEqual([failedBack.did, started.length], ['none', 0], failedBack.why)
+    assert.match(failedBack.why, /was not started \(EPERM\)/)
     const kept = (await readLine(lineFileOf(data))).items[0]
-    assert.deepEqual([started.length, kept.state, kept.pid], [0, 'landing', null])
+    assert.deepEqual([kept.state, kept.pid], ['landing', null])
     assert.deepEqual((await readdir(dirname(lineFileOf(data)))).filter(one => one.endsWith('.tmp')), [], 'no temp file left')
     // No lock names it: gone, then the 20-minute rule, then waiting again with a fault's wait; the look after that starts it.
     const runner = runnerOf({ store, data, heads, clock, started, calls: [], runs: () => false })
@@ -1981,13 +1986,14 @@ test('small check 3: an item whose coverage git cannot answer is counted by itse
     const runner = runnerOf({ store, data, heads, clock, started, calls: [], fails: new Set([`rev-list --parents ${hex(2)}..${hex(3)}`]), warn: (step, why) => warned.push([step, why]) })
     const first = await runner.pass()
     assert.deepEqual([first.did, started.map(one => one.branch)], ['started', ['b1-lamps']], first.why)
-    assert.deepEqual(warned, [], 'one look without an answer is nothing')
+    const warnedSteps = () => warned.filter(([step]) => step !== null)
+    assert.deepEqual(warnedSteps(), [], 'one look without an answer is nothing')
     await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(1), by: started[0].by })
     assert.equal((await runner.pass()).did, 'landed', 'a look that settles a landing asks nothing else')
     for (let look = 0; look < 4; look += 1) assert.equal((await runner.pass()).did, 'none')
-    assert.equal(warned.length, 2, 'from the fourth look without an answer, at every look')
-    assert.deepEqual(warned[0][0], ids[0])
-    assert.match(warned[0][1], new RegExp(`^${ids[0]}: git gave the go-live line no answer 4 looks in a row: .*could not be listed`))
+    assert.equal(warnedSteps().length, 2, 'from the fourth look without an answer, at every look')
+    assert.deepEqual(warnedSteps()[0][0], ids[0])
+    assert.match(warnedSteps()[0][1], new RegExp(`^${ids[0]}: git gave the go-live line no answer for several looks in a row: .*could not be listed`))
     const kept = (await readLine(lineFileOf(data))).items[0]
     assert.deepEqual([kept.step, kept.state, kept.held, kept.goHead], [ids[0], 'waiting', false, undefined], 'nothing shown changed for it')
     assert.equal(valueOf(await item(store.dir, ids[0]), 'State'), 'in line')
@@ -2308,12 +2314,10 @@ test('last check, 6a: the golive-coverage warning clears when its step leaves th
     assert.deepEqual(warned, ['clear', 'clear', 'clear'], 'the new head started the count again')
     assert.equal((await runner.pass()).did, 'none')
     assert.deepEqual(warned.at(-1), ids[1], 'the fourth look on the new head warns')
-    // Git answers again: the all-clear with the same runner.
+    // Git answers again (the fake lists no commit between the go and the head: covered): the item starts, and the all-clear comes with the same runner.
     fails.clear()
-    const clear = runnerOf({ store, data, heads, clock, started: [], calls: [], since: new Map([[`${hex(2)}..${hex(6)}`, [`${hex(6)} ${hex(2)} ${mainOf('e')}`]]]), mainHolds: new Set([mainOf('e')]), warn: (step, why) => warned.push(step === null ? 'clear' : step) })
-    void clear
     warned.length = 0
-    assert.equal((await runner.pass()).did, 'none', 'the fake lists no commits for the old key: still no answer? no: fails cleared, since empty: a plain answer')
+    assert.equal((await runner.pass()).did, 'started')
     assert.deepEqual(warned.at(-1), 'clear')
   } finally {
     await done()

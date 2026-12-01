@@ -3132,7 +3132,7 @@ async function main(args) {
       if (isClosing) return
       void loops.run('golive-line', async () => {
         const done = await runner.pass()
-        if (done.did === 'error') throw new Error(`${done.step}: ${done.why}`)
+        if (done.did === 'error') throw new Error(typeof done.step === 'string' ? `${done.step}: ${done.why}` : String(done.why))
       })
     }
     setInterval(lookAtLine, LINE_EVERY_MS)

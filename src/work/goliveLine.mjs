@@ -13,7 +13,7 @@
 
 import { randomBytes } from 'node:crypto'
 
-import { moveInPlace } from '../write.mjs'
+import { again, moveInPlace } from '../write.mjs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
@@ -117,13 +117,21 @@ export function withItem(line, item) {
   if (known !== null) {
     // Chat 1's small check: a step put in again over an item left behind (a failed removal) starts clean when its head differs: nothing of the
     // old entry (its pushed heads, go, wait, fault or could-not-check marks) decides for the new head.
-    const fresh = known.head === item.head ? known : Object.fromEntries(Object.entries(known).filter(([key]) => !LEFTOVERS.includes(key)))
+    const fresh = known.head === item.head ? known : Object.fromEntries(Object.entries(known).filter(([key]) => !NEW_HEAD_CLEARS.includes(key)))
     return { ...line, items: line.items.map(one => (one.step === item.step ? { ...fresh, ...item, held: one.held, state: one.state === 'landing' ? 'landing' : 'waiting' } : one)) }
   }
   return { ...line, items: [...line.items, { held: false, state: 'waiting', ...item }] }
 }
-/** What an item's earlier entry leaves behind: cleared when the step goes in again with another head. */
-const LEFTOVERS = ['pushed', 'pushing', 'goHead', 'goWhy', 'waitsGo', 'waitsGoSince', 'goBackTold', 'retryAt', 'lastError', 'unchecked', 'uncheckedTold', 'pid', 'startedAt', 'goneAt', 'goneOrigin', 'counted']
+/**
+ * The ONE list of what a builder's new head clears (part B's last check, fault 4): used when the step goes in again with another head
+ * (`withItem`) and when the look takes a builder's new head over from origin (goliveRunner.mjs `takeOriginHeads`), so the two cannot
+ * differ. Nothing of the old head decides for the new one: its pushed heads, go, wait, fault, could-not-check marks and landing. `held`
+ * is never in it (Main's hold stands). The line's own merge (a push whose answer was lost) keeps the fault and could-not-check marks:
+ * it is the same change.
+ */
+export const NEW_HEAD_CLEARS = ['pushed', 'pushing', 'goHead', 'goWhy', 'waitsGo', 'waitsGoSince', 'goBackTold', 'retryAt', 'lastError', 'unchecked', 'uncheckedTold', 'pid', 'startedAt', 'goneAt', 'goneOrigin', 'counted']
+/** The change that clears them (`withChange`'s shape): every field undefined, plus `more`. */
+export const clearsForNewHead = (more = {}) => ({ ...Object.fromEntries(NEW_HEAD_CLEARS.map(key => [key, undefined])), ...more })
 /**
  * The one fact (chat 1's small check, 2026-12-01): the head an item lands is the head ORIGIN has for its branch. The look reads it once
  * for every waiting item (goliveRunner.mjs `originHeads`) and writes it on the item (`head`, with one History line when it changed), so
@@ -242,7 +250,8 @@ export function goWaitedMs(item, now, awakeMs = wallAwakeMs) {
  * the line's `kind` alone (RETURNS, AGAIN): `{ kind: 'landed', line }`, `{ kind: 'again', line }` (the slot was busy, or main moved after
  * the runner's merge: it stays first), `{ kind: 'returned', why, gateLog, line }` (own-gate, or rolled-back: "rolled back: <why>"),
  * `{ kind: 'fault', why, gateLog, line }` (pc-fault, no kind, or a landing that ended with no line GONE_MS after its land.ps1 went: `line` null), `{ kind: 'gone' }` (its
- * land.ps1 runs no more: `goneAt` to record), or null (it still lands). Only a line for the item's branch AND head at or after its start counts, so an
+ * land.ps1 runs no more: `goneAt` to record), `{ kind: 'running' }` (its land.ps1 runs: the one answer that clears a gone mark; part B's last
+ * check, fault 1), or null (gone and marked, the 20 minutes not over: nothing changes). Only a line for the item's branch AND head at or after its start counts, so an
  * older landing of the same branch never decides it; the newest such line decides. `runs(pid)` whether its land.ps1 still runs.
  */
 export function landingResult(item, landings, { now, runs = () => true, goneMs = GONE_MS, lockPid = undefined, startGraceMs = START_GRACE_MS, capMs = LANDING_CAP_MS, awakeMs = wallAwakeMs } = {}) {
@@ -265,7 +274,7 @@ export function landingResult(item, landings, { now, runs = () => true, goneMs =
   // Part B: the age in awake time (`awakeMs`, the runner's clock; wall time by default), so a sleep of the PC never ends a landing early.
   const age = awakeMs(started, now)
   const isRunning = Number.isInteger(item.pid) && runs(item.pid) && age < capMs && (lockPid === undefined || lockPid === item.pid || age < startGraceMs)
-  if (isRunning) return null
+  if (isRunning) return { kind: 'running' }
   if (!Number.isFinite(item.goneAt)) return { kind: 'gone' }
   return now - item.goneAt >= goneMs ? { kind: 'fault', why: ENDED_WITHOUT_LINE, gateLog: null, line: null } : null
 }
@@ -328,16 +337,17 @@ export const returnedWord = (id, why) => `${id} came back from the go-live line 
 
 const chains = new Map()
 /** Reads the line's file: `{ items }`. */
-export async function readLine(file) {
+export async function readLine(file, fs = LINE_FILES) {
   try {
-    return parseLine(await readFile(file, 'utf8'))
+    // Part B's last check, fault 5: a file Windows holds for a moment (a scanner, the indexer) is read again, as the page's own read does.
+    return parseLine(await again(() => fs.readFile(file, 'utf8')))
   } catch (error) {
     if (error?.code === 'ENOENT') return { ...EMPTY_LINE, items: [] }
     throw error
   }
 }
-/** The files the line is written with (a seam for the tests: a write that fails). */
-export const LINE_FILES = { mkdir, writeFile, rename, rm }
+/** The files the line is read and written with (a seam for the tests: a read or write that fails). */
+export const LINE_FILES = { mkdir, writeFile, rename, rm, readFile }
 /**
  * Chat 1's small check, 2: written whole beside itself and moved in place with retries while Windows holds the file (write.mjs
  * `moveInPlace`); a write that fails leaves no temp file behind.

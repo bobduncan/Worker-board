@@ -202,7 +202,7 @@ export function stepStatusOf(step, ctx = {}) {
       const kept = Array.isArray(golive?.items) ? golive.items : []
       const place = kept.findIndex(one => one.step === id) + 1
       const one = kept[place - 1]
-      // Chat 1's go kept on the board (goliveGo.mjs): an item without one waits, held, until chat 1 records it.
+      // Chat 1's go kept on the board (goliveGo.mjs): an item without one waits (not held: a go is no hold) until chat 1 records it.
       // Chat 1 (part B): how long it has waited for the go, so a wait past the review's two hours shows (review-held says so then too).
       const waitedMs = goWaitedMs(one, now, awakeMs ?? undefined)
       const waited = waitedMs === null ? '' : `, ${Math.round(waitedMs / 60_000)} min`
