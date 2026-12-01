@@ -2407,8 +2407,8 @@ step on "check pending" for good.
   changes. The state carries `loops: { failing, line }`.
 - **A stuck check**: the reconciler asks the server-only action `recheck-stuck` (skipping the checks that run now):
   a step in review whose last check line is "check pending" from more than 2 minutes ago is checked again, with the
-  History line "check run again: it stood on check pending for more than 2 minutes"; at most 3 times per report, then
-  it waits for the person's Check again.
+  History line "check run again: it stood on check pending for more than 2 minutes"; at most 3 times per report or "check
+  asked again" (`reportLines.mjs` `isReportOrAsked`, B1642: never free words), then it waits for the person's Check again.
 - **A base branch off its remote** (B598, the fix of X45): the check's line "main of <repo> is not the same as
   origin/main" goes on with which case it is (`check.mjs` `baseFault`): behind (fast-forward it), holding commits the
   remote lacks (push them), both, or behind with uncommitted edits in files the fast-forward would change (named, as
@@ -2427,8 +2427,8 @@ step on "check pending" for good.
   test and every one is gone now: "the branch X is still there" (X is in no repository's local branches), "the worktree P is still
   on/there" (no repository lists P), "the branch X is still on origin of R" (the remote branch is gone, or now on origin's base);
   the view's `branches` (`check.mjs` `faultsNow`). Once per failed check (its key names the check's minute). It looks at nothing
-  for a step whose check runs (`live.checking`, a "check pending" line), after a report that came after the failed check, after its
-  own re-run, in the first 5 minutes after a board start, nor while a landing runs (`data/landing.lock`, not stale): the rule
+  for a step whose check runs (`live.checking`, a "check pending" line), after a report or a "check asked again" that came after the
+  failed check (`reportLines.mjs` `isReportOrAsked`, B1642: never free words), after its own re-run, in the first 5 minutes after a board start, nor while a landing runs (`data/landing.lock`, not stale): the rule
   `skips` says so. Its fix is `recheck` with `again`: the action `recheck-base` writes one line, "check run again by the board (faults
   gone): <why>" (no "check pending" line, so every reader still sees the failed check it re-runs). A pass is written as every pass
   is; the outbox sweep (`outboxSweep.mjs` `whyClosed`) closes a back word still waiting for the worker, made before the pass, with the why
@@ -3542,9 +3542,8 @@ worker for another try, until the attempts stall; only then the person's call, w
     was last handed in decides: by its report, or by its move to "in line" in a flow with a go-live line (`lineUp`). There is
     one record per hand-in: the landing (in line → review) is no hand-in, so it writes none (`isOwesRecorded`), but for a step
     that went in the line before the record; a step that comes back from the line is handed in anew, with a record of its own.
-    Only the line `move` writes counts (`handIn`: a state's name, the arrow, the new state,
-    then the end or " ("), or "reported again", for the last report (`REPORTED`) too: a checkpoint with "→ review" in its
-    words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
+    Only the line `move` writes counts, or "reported again", for the last report too (B1642: `reportLines.mjs`, the rule that the
+    ten readers listed in "What counts as a report" ask too): a checkpoint with "→ review" in its words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
     nor do points written into a step that owed none.
     An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
     whose settings name no partner (B1634: never one whose chat is only missing from the list). A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
@@ -5716,8 +5715,8 @@ On 2026-10-24 three reported steps ended in no clear: Workers 4 and 1 (an older 
 turn-ended, no log and no reason on the board, and Worker 2 (19:10) was refused its log while its background work ran
 (HTTP 409); each took its next step on the old conversation. The mod decides the clear once, at the end of the
 reporting turn, and when that moment fails nothing tries again. So the board, which sees both ends, keeps the account
-(`src/clearOwed.mjs`): a worker whose last report (its own History line to review, or reported again) is newer than its
-last clear (its card's `cleared`, now kept as `lastCleared` whatever came after) owes a clear (`clearOwed` on its lane).
+(`src/clearOwed.mjs`): a worker whose last report (its own History line that hands a step in, `reportLines.mjs` `isHandedIn`:
+see "What counts as a report (B1642)") is newer than its last clear (its card's `cleared`, now kept as `lastCleared` whatever came after) owes a clear (`clearOwed` on its lane).
 While it does, for a Workers mod of 0.17.0 or newer (the version its last call said): the reconciler's and the pull's
 line of its next step waits (`reconciled.held`), its mod's take hands out no step line, its work tool's take is refused
 ("Not yet: this chat is cleared after B12 first ..."), and once the chat is free, nothing it started runs in the
@@ -5760,7 +5759,8 @@ worker: `lastReportOf` skips it, so no clear is owed, `clearOwed` and `not-clear
 check did not fail, and until the worker reports again and that check passes (`handedBackOf`; a dropped step holds
 nothing) the reconciler gives it no new step: no give (`idleWorkers`, `reconciled.handedBack`) and no delivery of a
 queued one, and its `work next` says "The board's check of your report B727 failed: fix what it names and report
-B727 again first". A worker that never reports again is `review-wait`'s and the health summary's, not this rule's.
+B727 again first". Only the board's own lines make or end it (B1642, `reportLines.mjs`): a checkpoint the worker writes while it
+mends the step, with "→ review" or "server: check passed" in its words, is neither a report nor a check. A worker that never reports again is `review-wait`'s and the health summary's, not this rule's.
 Tests: `test/failedCheckHandBack.test.mjs` (B727's lines through `buildState`, the rule, the `work next` words).
 B763 (X86 came back, X100, 2026-10-28: Worker 3 reported B727 at 12:28 as the person paused; its turn ended at 12:29 inside
 the pause, and after Resume all at 12:52 its mod refused the owed clear every minute "the person pauses the chats", so every
@@ -9089,7 +9089,7 @@ text") is `art-inbox/B914/row-chosen.png`.
   "Card:" line and `workerState`'s words to the main chat, Stop task, the Supervisor rules that read `lane.task.stepId`
   (health, builderHolds, parkedOf, heldElsewhere, cards), an ask's step, the queue's `onNow`, `aheadOf`, `whyNot` and the
   rows of the main chat and the partner's chats. `lane.eta` is the card's time for those readers. `lastTask` (B148) and
-  `isWithoutTime` are the store's for a worker: the step it reported last (its newest `→ review` line) and a held step without
+  `isWithoutTime` are the store's for a worker: the step it reported last (its newest own move to review, `reportLines.mjs` `isMoveToReview`) and a held step without
   a size; a worker holding no step is never "No time" (G7).
 - **History**: a line's `source` is 'step' when the worker holds a step, else null; 'plan' and 'unrecorded' are no longer
   written, and old lines still read (`taskOf`'s `before.source`, `today()`).
@@ -10638,7 +10638,8 @@ A reviewed board branch no longer waits on its worker for the one landing slot. 
 `lineUp`: the report's own checks, `reportPrecheck`, shared with `report`; then the branch on origin at the named head and no worktree of it
 left): the step moves in progress → in line (a state in no hold set, no Waits on) and its item goes last in `data/golive-line.json`
 (src/work/goliveLine.mjs, the file is the line's truth). The worker is free at once; its move into the line counts as its report for the
-clear and for a check that fails later (clearOwed.mjs, handover.mjs `REPORTED`). The runner (src/goliveRunner.mjs, the mode-writer board
+clear and for a check that fails later (reportLines.mjs `isHandedIn`, read by clearOwed.mjs and handover.mjs; the landing's own
+"in line → review" is the board's, never a report of its worker there). The runner (src/goliveRunner.mjs, the mode-writer board
 only, every 30 s) lands one at a time: never while the line is stopped, Pause all is on, the CPU mode is not full or a landing holds the
 lock. It looks at the branch on origin first (`ls-remote`), merges origin/main itself in a temp worktree (the head recorded as `pushing`
 before the push), re-reads the item just before land.ps1 (a hold or take-out during the merge stops the start), starts land.ps1 detached
@@ -10990,3 +10991,46 @@ needs the line "fail N". `tools/test.mjs --guards` through a link gave no output
   because it is also copied into the game.
 
 Tests: test/startedDirectly.test.mjs, on a copy of the tools; its junction points only at that copy and is taken away first, with rmdir.
+## What counts as a report (B1642, 2026-12-01)
+
+Ten readers decided that a step was reported by looking for "→ review" (or ": reported again") anywhere in a History line. A
+checkpoint is the worker's own words, so "land it, then → review" counted as its report. Read in the code, then reproduced in tests;
+it had not happened (all 1,391 such lines in the steps' files were real). The chain: the board's check of a report fails, the step
+stays in review and its worker mends it and writes such a checkpoint. The board then saw no step handed back (`handedBackOf`) and
+a check that still ran (`checkPendingOf`): "Checking", no "back to you" line, no step in the worker's row, and, with its tests in
+the background, "... is reported; your background work still runs: stop it" (`reportedBackgroundDue`). Only the hand-over's own loose
+reading kept a new task and its clear away from the worker, so a change of that reader alone would have cut the mending: all changed
+in one commit.
+
+- **One rule, one place**: `src/work/reportLines.mjs`. It imports nothing, so a reader in any folder takes it without a loop. It
+  reads only the words after the writer's name (`wordsOf`, B356), and there only the board's own (`handIn`, B1629): a move as
+  `move` writes it (a state's name of at most four words of letters, the arrow, the new state), or "reported again" or "check
+  asked again", each up to the end or " (". What a why in brackets says never counts. None of the ten has a pattern of its own.
+- **The ten readers and what each asks**, the same real lines as before (the result check reads the same rules since B1629):
+  - `isHandedIn` (a move to review or into the go-live line, or "reported again"; never the landing's "in line → review"): the
+    clear owed and the step handed back (`clearOwed.mjs`), the check that runs (`handover.mjs` `checkPendingOf`), when a worker's
+    step ended for it (`endedByOf`, the health summary's "last report"). Also the owed result check's record.
+  - `isReport` (a move to review, the landing's too, or "reported again"): one recap per report (`recap.mjs`), the board's own
+    update just after a report (`selfUpdate.mjs` `reportedNotLogged`), the warnings in `work next` and the cut result (`api.mjs`
+    `reportedAtMs`, `cutField`). Also the result check since the last report (`resultCheck.mjs`).
+  - `isMoveToReview` (the move alone): a free worker's "Last task" (`held.mjs`).
+  - `isReportOrAsked` (a report, or the person's "check asked again"): a stuck check's runs (`stuckChecks`) and `faults-gone`.
+- **The board's check line** (`boardCheckOf`) is as strict, for the step handed back and the check that runs: only a line that the
+  board wrote. Before, a checkpoint that quoted "server: check failed" could end a running check too early in `checkPendingOf`.
+- **A chat's name with ": " in it** ("Maps: 2"): `wordsOf` stops at the first ": ", so none of its lines is read. Only for the result
+  check does that fail safe (its step waits). Where the old patterns counted its reports, they are missed now: a second report
+  gets no recap of its own when the first one had one; the board's own update does not wait for its log; `work next` can leave out
+  its report's warnings; a check can name an earlier report's cut; a stuck check's runs are counted from before its report; and
+  `faults-gone` does not see its report (the "check pending" line after a report still holds that rule back). The clear owed, the
+  hand-over, the health summary and "Last task" never read a name with a ":" in it. No chat has such a name (2026-12-01). The
+  rule stays strict: if it skipped to a later ": ", free words would count again.
+- **Not changed**: `handOut.mjs` `FINISHED_MOVE`, an eleventh reader of a report, still takes " → review" or " → done" after any
+  words. It affects only the follow-up: its time, and which worker a step prefers. The other patterns that read the board's own
+  words in History stand as they were too, among them the cut, a check run again, and the check lines that the rule
+  `report-check-twice` and the reconciler's flag of a failed check read (both still match "server: check ..." anywhere in a line).
+- **Failing would look like**: a step handed back that shows "Checking", or whose worker gets no "back to you" line, with a
+  checkpoint after the failed check; a worker told to stop its own tests on a step it mends; or, the other way round, a real
+  report that counts for nothing (no clear owed, no "Last task", a check that is never "Checking"). No rule watches for either.
+- **Tests**: `test/work/reportLines.test.mjs`: the whole chain through `buildState` to `decide`, each reader with each kind of free
+  words before, after and between real reports, and every real report line of 2026-12-01 (`fixtures/report-lines.txt`, the names
+  are stand-ins: 1,277 moves to review, 105 "reported again", 9 "check asked again").

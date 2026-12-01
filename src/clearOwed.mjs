@@ -14,22 +14,18 @@
 
 import { sinceMs, valueOf } from './work/item.mjs'
 import { givenBackOf } from './work/holderTimers.mjs'
+import { boardCheckOf, isHandedIn } from './work/reportLines.mjs'
 
 /** The Workers mod that can run a clear the board names (`canClear` of the state's `clearOwed`). */
 export const CLEAR_MOD = '0.17.0'
 
 /**
- * A History line that reports a step: its move to review, or a report again. P3 (chat 1's review, 6): or its builder's move into the
- * go-live line, the moment its step ends for it (the landing's own move to review later is the board's, and owes no second clear);
- * a board check that fails after the landing so goes back to the builder (`handedBackOf`), never to nobody.
- */
-export const REPORTED = /(?<!in line) → review\b|: reported again\b| → in line\b/
-/**
  * P3 × F74 (chat 1's core review and re-check of the combo, 2026-11-30): the one rule for when a worker's steps ended FOR THAT WORKER,
  * for every reader that asks (the Supervisor's health summary first), over every step (an earlier holder's report or put-down is never
- * the next holder's): its own report lines (REPORTED, written by the worker: its move to review or into the go-live line, a report
- * again; the landing's own "in line → review" is the board's), and the board's put-downs that name it (holderTimers.mjs `givenBackOf`
- * with putDown: "<chat> put it down"). `[{ id, at }]`, newest first.
+ * the next holder's): its own report lines (reportLines.mjs `isHandedIn`, written by the worker: its move to review or into the go-live
+ * line, a report again; the landing's own "in line → review" is the board's), and the board's put-downs that name it (holderTimers.mjs
+ * `givenBackOf` with putDown: "<chat> put it down"). `[{ id, at }]`, newest first. B1642: a checkpoint of its own with "→ review" in it
+ * ended its step here, and the summary named that minute as its last report.
  */
 export function endedByOf(items, chat, prefix = '') {
   const who = plain(chat, prefix)
@@ -38,7 +34,7 @@ export function endedByOf(items, chat, prefix = '') {
     const id = valueOf(item, 'Id')
     for (const line of item.sections?.get('History') ?? []) {
       const hit = LINE.exec(String(line))
-      if (hit === null || !REPORTED.test(line) || plain(hit[2], prefix) !== who) continue
+      if (hit === null || !isHandedIn(line) || plain(hit[2], prefix) !== who) continue
       found.push({ id, at: sinceMs(hit[1]) })
     }
     for (const back of givenBackOf(item)) if (back.putDown && plain(back.chat, prefix) === who) found.push({ id, at: back.at })
@@ -63,13 +59,14 @@ export function modAtLeast(a, b = CLEAR_MOD) {
   return true
 }
 
-/** The board's check of a report, in History ("- 2026-10-27 21:03 server: check failed: ..."); the result check is another line. */
-const CHECKED = /^-\s+\S+ \S+ server: check (passed|failed)\b/
-
 /**
  * Every report of the chat (`chat`, its name with or without the titles' `prefix`), oldest first: `{ id, at, failed,
- * dropped }`, one per History line of its own that moves a step to review or reports it again. B737 (X86): `failed` when
- * the board's check of that report failed (and no later check of the step passed).
+ * dropped }`, one per History line of its own that hands a step in (reportLines.mjs `isHandedIn`). P3 (chat 1's review, 6): its move
+ * into the go-live line too, the moment its step ends for it (the landing's own move to review later is the board's, and owes no
+ * second clear); a board check that fails after the landing so goes back to the builder (`handedBackOf`), never to nobody.
+ * B737 (X86): `failed` when the board's check of that report failed (and no later check of the step passed; only the board's own
+ * lines, `boardCheckOf`). B1642: free words are neither. A checkpoint with "→ review" once counted as a report here: the step handed
+ * back was none any more, so its worker got no "back to you" line, its row lost the step, and it could be told to stop its tests.
  */
 function reportsOf(items, chat, prefix = '') {
   const me = plain(chat, prefix)
@@ -78,12 +75,13 @@ function reportsOf(items, chat, prefix = '') {
     if ((valueOf(item, 'Kind') ?? 'step') !== 'step') continue
     let current = null
     for (const line of item.sections?.get('History') ?? []) {
-      if (REPORTED.test(line)) {
+      const check = boardCheckOf(line)
+      if (isHandedIn(line)) {
         const found = LINE.exec(line)
         const at = found === null ? Number.NaN : sinceMs(found[1])
         current = Number.isFinite(at) && plain(found[2], prefix) === me ? { id: valueOf(item, 'Id'), at, failed: false, dropped: valueOf(item, 'State') === 'dropped' } : null
         if (current !== null) reports.push(current)
-      } else if (current !== null && CHECKED.test(line)) current.failed = CHECKED.exec(line)[1] === 'failed'
+      } else if (current !== null && check !== null) current.failed = check === 'failed'
     }
   }
   return reports.sort((a, b) => a.at - b.at)

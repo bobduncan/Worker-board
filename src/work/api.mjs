@@ -38,6 +38,7 @@ import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf,
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
+import { isReport, isReportOrAsked } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
 import { kindsNamed, noneForLook, parseStandard, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
@@ -386,11 +387,13 @@ async function next(body, w) {
   return { ok: true, result: { ...found.result, text, ...(routed.ids.length === 0 ? {} : { routed: routed.ids }), ...(notes.ids.length === 0 ? {} : { notes: notes.ids, changed: true }) } }
 }
 
-const REPORT_LINE = / → review\b|: reported again\b/
 const HISTORY_STAMP = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)\s/
-/** When the step was last reported (ms): the minute of its newest move to review or "reported again" in History; NaN for none. */
+/**
+ * When the step was last reported (ms): the minute of its newest report line (reportLines.mjs `isReport`); NaN for none. Were free
+ * words to count (B1642), a checkpoint on an older step would make `work next` repeat that step's warnings as the newest report's.
+ */
 const reportedAtMs = item => {
-  const last = (item.sections.get('History') ?? []).map(String).findLast(one => REPORT_LINE.test(one))
+  const last = (item.sections.get('History') ?? []).map(String).findLast(one => isReport(one))
   return last === undefined ? Number.NaN : sinceMs(HISTORY_STAMP.exec(last.trim())?.[1])
 }
 
@@ -3339,10 +3342,13 @@ function lastReport(item) {
 export const WAKES_AFTER = new Set(['partner-answer', 'escalate', 'words'])
 
 const CUT_LINE = / server: result cut: (\d+) characters\b/
-/** 2026-10-25: `{ cut }`, how many characters the step's last report had before the board cut it at its limit; `{}` when it was not cut. */
+/**
+ * 2026-10-25: `{ cut }`, how many characters the step's last report (reportLines.mjs `isReport`) had before the board cut it at its
+ * limit; `{}` when it was not cut. Were free words to count (B1642), a checkpoint after the cut would hide it from a check run again.
+ */
 function cutField(item) {
   const history = (item.sections.get('History') ?? []).map(String)
-  const from = history.findLastIndex(one => / → review\b|: reported again\b/.test(one))
+  const from = history.findLastIndex(one => isReport(one))
   const found = history.slice(from + 1).map(one => CUT_LINE.exec(one)).filter(Boolean).at(-1)
   return found === undefined ? {} : { cut: Number(found[1]) }
 }
@@ -3368,10 +3374,11 @@ const CHECK_LINE = /^- (\d{4}-\d\d-\d\d \d\d:\d\d) server: check (passed|failed|
 /** B404: how often a stuck check is run again after one report; then it waits for the person's Check again. */
 export const STUCK_RETRIES = 3
 const RUN_AGAIN = / server: check run again: it stood on check pending\b/
-const REPORTED_LINE = / → review\b|: reported again\b|: check asked again\b/
 /**
  * B404: the steps in review whose board check has stood on "check pending" for more than STUCK_CHECK_MS (a restart
- * seconds after a report ends the check that ran), by id. `skip`: the ids whose check runs now.
+ * seconds after a report ends the check that ran), by id. `skip`: the ids whose check runs now. Its runs again are counted from the
+ * last report or "Check again" (reportLines.mjs `isReportOrAsked`): were free words to count (B1642), each checkpoint would start
+ * the count anew, and a check that never ends would run again past STUCK_RETRIES.
  */
 export function stuckChecks(items, now, skip = new Set()) {
   return [...items].filter(item => valueOf(item, 'Kind') === 'step' && stateOf(item) === 'review' && !skip.has(valueOf(item, 'Id')))
@@ -3381,7 +3388,7 @@ export function stuckChecks(items, now, skip = new Set()) {
       const last = lines.map(one => CHECK_LINE.exec(one) ?? (one.includes(` server: ${AGAIN_START}`) ? [one, one.slice(2, 18), 'pending'] : one.includes(` server: ${AGAIN_FAILED}`) ? [one, one.slice(2, 18), 'failed'] : null)).filter(Boolean).at(-1)
       if (last === undefined || last[2] !== 'pending' || !(now - sinceMs(last[1]) > STUCK_CHECK_MS)) return false
       const history = (item.sections.get('History') ?? []).map(String)
-      const from = history.findLastIndex(one => REPORTED_LINE.test(one))
+      const from = history.findLastIndex(one => isReportOrAsked(one))
       return history.slice(from + 1).filter(one => RUN_AGAIN.test(one)).length < STUCK_RETRIES
     }).map(item => valueOf(item, 'Id')).sort(byId)
 }

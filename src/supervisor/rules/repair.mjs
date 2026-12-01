@@ -33,6 +33,7 @@ import { PARTNER_AGAIN_MS, isPartnerAskWord, isRoutedToPartner, partnerAskWords 
 import { afterPause, isHolding } from '../../work/pause.mjs'
 import { refineWaitOf } from '../../work/refineWait.mjs'
 import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
+import { isReportOrAsked } from '../../work/reportLines.mjs'
 import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
 import { heldReason } from '../../work/parked.mjs'
@@ -732,8 +733,6 @@ function mergedNow(view) {
 const LOCAL_FAULT = /^the branch (\S+) is still there$/
 const REMOTE_FAULT = /^the branch (\S+) is still on (\S+) of (\S+)$/
 const TREE_FAULT = /^the worktree (.+?) is still (?:on \S+|there):/
-/** P2: the History lines that end a failed check's case: a report, a person's "Check again" (the check after them is theirs). */
-const REPORTED_LINE = / → review\b|: reported again\b|: check asked again\b/
 /** P2: the board's own re-run by this rule (api.mjs `recheckBase` with `again`), and the minutes after a board start in which it looks at nothing. */
 const AGAIN_RUN = /\bserver: check run again by the board\b/
 export const FAULTS_GONE_START_MS = 5 * MIN
@@ -745,7 +744,9 @@ const slashedPath = path => String(path).replace(/\\/g, '/').replace(/\/+$/, '')
  * every repository), a worktree left (no repository lists it), a branch left on origin with commits of its own (gone from
  * origin, or now on origin's base). The view's `branches` (check.mjs `faultsNow`). Once per failed check (its key names the
  * check's minute; the re-run's own line ends the case). Not while the step's check runs (`live.checking`, or its last line is
- * "check pending"), nor after a report that came after the failed check; not in the first minutes after a board start nor while a
+ * "check pending"), nor after a report or a person's "Check again" that came after the failed check (reportLines.mjs
+ * `isReportOrAsked`: the check after them is theirs; were free words to count, B1642, a checkpoint after the failed check would keep
+ * the step unchecked until its worker reports again); not in the first minutes after a board start nor while a
  * landing runs (`skips`: the landing's sweep and the person's pushes are under way). A git that did not answer, a fault it
  * cannot test (a folder, a base off its remote, work not merged) or one still standing: nothing. A check that fails again is
  * written as "check run again by the board: failed: ..." (api.mjs `check`): the report-check-twice rule and the hand-over's
@@ -764,7 +765,7 @@ function faultsGone(view) {
     const last = checks.at(-1)
     if (last === undefined || last.hit[2] !== 'failed') continue
     const after = history.slice(last.index + 1)
-    if (after.some(line => REPORTED_LINE.test(line) || AGAIN_RUN.test(line))) continue
+    if (after.some(line => isReportOrAsked(line) || AGAIN_RUN.test(line))) continue
     const faults = String(last.hit[3] ?? '').split('; ').map(one => one.trim().replace(/^back:\s*/, '')).filter(one => one !== '' && !one.startsWith('work in '))
     if (faults.length === 0) continue
     const said = []
