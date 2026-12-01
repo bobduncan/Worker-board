@@ -238,7 +238,7 @@ test('refine and refined refuse a step in review before anything is written, and
   ok(await check(store, id))
   const qa = valueOf(await openQa(store.dir, id), 'Id')
   const before = await files(store.dir)
-  const refusal = who => `${id} is in review: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}) and tell ${who}.`
+  const refusal = who => `${id} is in review: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}), with two lines for each point: "Changes point: <its first words>" and "Now: <what counts instead>". Then tell ${who}.`
   const round = { ...ROUND_TWO, id, questions: ['One lamp or two? Advised: A — two'] }
   assert.deepEqual(await store.partner(round), { ok: false, status: 409, why: refusal(`the worker that gets its check task (${qa})`) })
   assert.deepEqual(await store.partner({ action: 'refined', id, what: ['a lamp at the gate'], size: '1 h' }), { ok: false, status: 409, why: refusal(`the worker that gets its check task (${qa})`) })
@@ -257,7 +257,7 @@ test('refine and refined refuse a step in review before anything is written, and
 test('the refusal of a step that waits for its fix names who is at the last open fix, as it gets no check task of its own', () => withStore(async store => {
   const { id } = await reported(store, { lamp: LAMP_NONE })
   const { result: { fix } } = ok(await fileCheck(store, id, FAILS))
-  const told = async () => (await store.partner({ ...ROUND_TWO, id })).why.match(/ and tell (.*)\.$/)[1]
+  const told = async () => (await store.partner({ ...ROUND_TWO, id })).why.match(/ Then tell (.*)\.$/)[1]
   assert.equal(await told(), `the worker that gets the check task of its fix ${fix}`)
   await queueFor(store.dir, fix, 'Lamplighter', { now: NOW + MIN })
   ok(await store.lamplighter({ action: 'take', minutes: 30, id: fix, branch: 'b-fix' }))

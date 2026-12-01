@@ -73,8 +73,18 @@ export async function readLoopLock(read) {
  * B1638: its own synchronous work is timed as a part of sync's (`mark`, rebuildMarks.mjs `span`): `own.off` ends the stretch before
  * each await of a port and `own.on` begins the next after it, so a port's work and the wait for it are never counted as its own.
  */
+/**
+ * B1693 (chat 1's review): old-hold's failed words of a key closed as dropped before its note to Main, one by one, each by the outbox's
+ * own close in its own turn (only a word still waiting, or failed with no copy: store.mjs `close`). False as soon as one is not closed
+ * (sent again as a copy meanwhile, taken): no note this run, the rule decides anew at its next look. The server's port `closeWords`.
+ */
+export async function closeWordsIn(outbox, ids, why, now) {
+  for (const id of ids) if (!(await outbox.close(id, 'dropped', why, now))) return false
+  return true
+}
+
 /** A wake through its port: `{ message, why }`, the message or null (sent before), and why it failed when it threw. */
-const wakeBy = (ports, one) => Promise.resolve().then(() => ports.wake(one))
+const wakeBy =(ports, one) => Promise.resolve().then(() => ports.wake(one))
   .then(message => ({ message: message ?? null, why: null }), error => ({ message: null, why: error instanceof Error ? error.message : String(error) }))
 
 export async function applySync(findings, ports, noted = new Set(), { mark = UNMARKED } = {}) {
@@ -148,7 +158,9 @@ async function carryOut(findings, ports, noted, own) {
       else {
         const text = `${one.text}: ${sent.why === null ? 'woken before, still stuck' : `not woken (${sent.why})`}`
         row(one, 'For Main', text)
-        tell(one, text)
+        // B1693 (chat 1's review): a `quiet` wake (old-hold's) is given only while no word with its key exists, so a null is a write that
+        // failed: no note of its own, the rule sends the word at the next look.
+        if (fix.quiet !== true) tell(one, text)
       }
     } else if (fix.do === 'person') {
       // T9.4: what the board asked again in vain goes to the person as one note (the rule looks in the store for it, so it is not filed twice).
@@ -163,8 +175,14 @@ async function carryOut(findings, ports, noted, own) {
     } else if (fix.do === 'woken') {
       row(one, 'Woke', `${one.text} (woken at ${clockOf(fix.at)})`)
     } else if (fix.do === 'send') {
-      row(one, 'Sent', `${one.text}: to Main as a note`)
-      tell(one, fix.text)
+      // B1693 (chat 1's review): a note that stands for words that did not arrive closes the failed ones first (the outbox sends a failed
+      // word again once its chat is replaced); one that could not be closed leaves the note to the rule's next look.
+      const closed = (fix.close ?? []).length === 0 ? true : own.on(await own.off(Promise.resolve().then(() => ports.closeWords(fix.close, `${one.key}: told to Main as a note`))
+        .then(done => done === true, () => false)))
+      if (closed) {
+        row(one, 'Sent', `${one.text}: to Main as a note`)
+        tell(one, fix.text)
+      } else row(one, 'Left', `${one.text}: its word could not be closed, told at a later look`)
     } else if (fix.do === 'clean') {
       // Worktree clean-up: removed by the board; one that could not be is listed, and no chat is told.
       const done = own.on(await own.off(Promise.resolve().then(() => ports.clean(fix.leftover))
@@ -380,7 +398,8 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
       state, items, assets, testQueue: { runs: queue, seen: memory.queueSeen }, outbox, keep: ports.keep, refused, ...looks, live,
       repairs: memory.repairs, mods, settings: ports.settings ?? {}, now,
     }))
-    const repairs = await runRulesApart(rules, view, { seen, observed }, { pause, mark })
+    // B1693 (chat 1's review): the keys the main chat was told of, read only, for old-hold's one decision per key.
+    const repairs = await runRulesApart(rules, view, { seen, observed, noted: new Set(noted) }, { pause, mark })
     const findings = repairs.findings
     const seenWas = seen
     seen = new Map(observed.map(key => [key, seen.get(key) ?? now]))
@@ -396,6 +415,8 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
       wake: ports.wake,
       clean: ports.clean,
       closeBrowser: ports.closeBrowser,
+      // B1693: old-hold's failed words, closed before its note to Main (server.mjs: the outbox's close as dropped).
+      closeWords: ports.closeWords,
       closedBrowser: (one, ok) => browsers.closed.set(one.key, { at: now, ok }),
     }, noted, { mark })
     // The keys the main chat was told of in this run's note (for the repairs of the day, below).

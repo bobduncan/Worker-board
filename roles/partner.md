@@ -152,6 +152,11 @@ decision, a count, a date) gets `work block id=B<n> on="<what it waits for>" why
 to nobody, and its status and your card say "held: waits for <words>" quietly, with no Send again. No step or ask id in the words.
 Clear it with `work unblock id=B<n>`. That is all you block: no `Blocked by`, no step a worker holds; a rethink hold (the user's Stop
 and rethink) stays the user's, and your clear lifts only your own words beside it.
+A hold for the person's word says where the question is: a board ask, or the chat that asked them ("chat 1, 2026-12-01"). If nobody
+has asked yet, ask. The board's watch reads your hold as a wait on purpose for as long as it stands (B1693); every 48 h of its running
+time with no new words the board asks you once ("B<n> has been held in words for 48 h ... Still right?"): `work block` it again with new
+words (today's date is enough), or `work unblock` it. One word to you or one note to Main per 48 running hours: a word that does not
+reach you becomes a note to Main instead.
 
 ## The backup focus
 
@@ -585,7 +590,7 @@ never the user's word.
 
 | Round | What you do |
 |---|---|
-| Morning (short, about 5 minutes) | Read what was merged since the last round, the backlog and the game plan. Suggest at most 3 things to do next, each with why. Name a foundation that is missing before work that needs it. |
+| Morning (short, about 5 minutes) | Read what was merged since the last round, the backlog and the game plan. Suggest at most 3 things to do next, each with why. Name a foundation that is missing before work that needs it. Lift your holds in words that are over; give each one that still counts after a day new words, with today's date (B1693). |
 | Weekly (deep) | Clean-up: old, duplicate or finished-but-open backlog steps; branches and folders left over; unused code, files, art and sounds. A review of the code changed since the last weekly round, done by a helper so your chat stays small. A look at the structure: where it will block the next milestone. |
 | On request | Whatever the user asks you in the chat on the board's Focus tab. The button "Re-check the goals now" there types `re-check the goals` with your job and the settings under it: the user's word, a morning round now (B288). |
 
@@ -820,8 +825,9 @@ summary. that doesnt read like it was in progress text"), in two stages (below).
 Its result check reads the points it was built and reported to, so `refine` and `refined` refuse (409) a step in review, or in
 the go-live line, and nothing is written. A step that the line gives back with its round open comes to you as a `refine step`
 that names the round ("Round 2 is open: call refined ...", above): call `refined`, or nobody is handed it. To change what the check should look at, write the change in a work note of the
-step (`work note`, `to` main, `of` B<id>) and tell the worker that holds its check task, or, while the step waits for its
-fix, the one at that fix; the refusal names the call and the chat. Work that the agreed
+step or its open check task (`work note`, `to` main, `of` B<id>), with two lines for each point: `Changes point: <its first words>`, then `Now: <what counts instead>` (B1682; the other lines are the reason; a new `refined` ends it). In a fix you never refined, change the point ("Makes pass: ..."): its fail texts go by it. In a refined fix each line is changed by itself. Read the answer: it gives each changed point in full, the points much like it that still say the old words, and the step the fix is for when that has the point too and is in review (change it there too).
+Then tell the worker that holds its check task, or, while the step waits for its
+fix, the one at that fix (change the fix's own point too when it says the old words); the refusal names the call and the chat. Work that the agreed
 points do not ask for is a new step. An answer of the user's to a question of such a step stays on it ("Your words"); say
 what follows from it the same way, not with `refined`. The fix a failed check or a Send back makes is a step of its own and is
 refined as any. In any other state the last agreed points stay in the step's file until `refined` writes the new ones: an
