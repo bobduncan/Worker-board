@@ -5,8 +5,9 @@
 // `work checked`. PURE: the helpers the API, the hand-out, the supervisor and the page share. It reads only the items'
 // own fields; nothing of the project's work is named here.
 
+import { noChangeOf } from './check.mjs'
 import { modelOf } from './effort.mjs'
-import { madeAtMs, sinceMs, valueOf } from './item.mjs'
+import { madeAtMs, newestReportOf, sinceMs, valueOf } from './item.mjs'
 import { fixesOf, reviewWaitOf } from './resultCheck.mjs'
 import { standardOf } from './standard.mjs'
 
@@ -135,14 +136,45 @@ export function fixChainOf(stepId, items) {
 /** Every chat that built the step or a step of its fix chain (`fixChainOf`): their builders, each once, the step's first. */
 export const buildersWithFixes = (step, items) => uniqueNames([...buildersOf(step), ...fixChainOf(valueOf(step, 'Id'), items).flatMap(buildersOf)])
 
+/** A step id in a report's words. */
+const STEP_ID = /\bB\d+\b/g
+
+/**
+ * B1299 (B1286 reported "No change: B1279 built all of this"; its check went to B1279's builder): the chats that built the
+ * steps a no-change report names, for the step and each step of its fix chain whose newest report says no change (check.mjs
+ * `noChangeOf`, its reason before the report's "Details:"). Each named step counts with its own fix chain (`buildersWithFixes`);
+ * one level only (a named step's own no-change reason is not followed); the step itself, the reporting step and an id not in
+ * the store are skipped. A report with a change, or a reason that names no step, adds no one.
+ */
+export function namedBuildersOf(step, items) {
+  const stepId = valueOf(step, 'Id')
+  const names = []
+  for (const one of [step, ...fixChainOf(stepId, items)]) {
+    const reason = noChangeOf((newestReportOf(one)?.result ?? '').split(/\s+Details:/)[0])?.reason ?? null
+    if (reason === null) continue
+    for (const id of new Set(reason.match(STEP_ID) ?? [])) {
+      const named = id === stepId || id === valueOf(one, 'Id') ? undefined : items?.get(id)
+      if (named !== undefined) names.push(...buildersWithFixes(named, items))
+    }
+  }
+  return uniqueNames(names)
+}
+
+/**
+ * The builders a QA task of `step` bars: those of the step and of its fix chain (`buildersWithFixes`), then those of the
+ * steps their no-change reports name (`namedBuildersOf`). The one list the task's stored `Not by` and `barredFrom` read.
+ */
+export const checkBarredOf = (step, items) => uniqueNames([...buildersWithFixes(step, items), ...namedBuildersOf(step, items)])
+
 /**
  * The chats a QA task is never given to nor filed by: its stored `Not by` (the builders of the checked step when it was
  * made) joined with the builders of that step and of every step of its fix chain as they are now, so a chat that took the
- * step or one of its fixes later is barred too. `items` is the store's items by id.
+ * step or one of its fixes later is barred too, and (B1299) the builders of the steps a no-change report of those names
+ * (`checkBarredOf`). `items` is the store's items by id.
  */
 export function barredFrom(qa, items) {
   const checked = items?.get(valueOf(qa, 'Checks'))
-  return uniqueNames([...notByOf(qa), ...(checked === undefined ? [] : buildersWithFixes(checked, items))])
+  return uniqueNames([...notByOf(qa), ...(checked === undefined ? [] : checkBarredOf(checked, items))])
 }
 
 /**
