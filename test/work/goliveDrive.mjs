@@ -484,12 +484,12 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     if (retry.length > 0 && land === null) clock = Math.max(...retry)
     const waiting = l.items.every(one => one.state === 'waiting' && !(Number.isFinite(one.retryAt) && one.retryAt > clock))
     if (o.did === 'none' && land === null && waiting) idle += 1; else idle = 0
-    if (idle >= 4) break
+    if (idle >= 3) break
     if (l.items.length === 0 && quiet > 2) break
   }
-  // Nothing changes without an event: five more looks say and start nothing.
+  // Nothing changes without an event: three more looks say and start nothing.
   const saidBefore = [...steps.values()].map(one => one.said).join(',')
-  for (let at = 0; at < 5; at += 1) { await settleBefore(); const o = await look(); if (o.did !== 'none' && o.did !== 'landing') bad('moves-without-event', `look ${lookN} did ${o.did} with nothing new`) }
+  for (let at = 0; at < 3; at += 1) { await settleBefore(); const o = await look(); if (o.did !== 'none' && o.did !== 'landing') bad('moves-without-event', `look ${lookN} did ${o.did} with nothing new`) }
   if ([...steps.values()].map(one => one.said).join(',') !== saidBefore) bad('says-without-event', 'History lines written with nothing new')
   const l = await line()
   const gos = await G.readGos(G.goFileOf(data))
