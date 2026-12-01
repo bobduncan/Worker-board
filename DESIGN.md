@@ -10818,7 +10818,10 @@ it leaves the line; `pushing` is only the push under way, so a push that fails l
 **The lock's pid** (review 9): `lockPidOf` uses lockBusy's rule, a lock not refreshed for STALE_LOCK_MS stands for no pid; a landing seen
 running again loses its gone mark. **The awake clock** (review 6): the record of sleeps is the board's own off stretches (the history's
 gap lines, afterSleep.mjs `gapsNow`), one record for the runner (the landing's age against the cap) and the state (the go waits), so it
-holds over a restart and a night; a pass that only took long writes no gap. **tools/go.mjs** (review 7): the ls-remote first, then the
+holds over a restart and a night; a pass that only took long writes no gap. Its limits: a sleep shorter than GAP_MS (3 minutes) counts
+as awake, and a gap ends at the board's first look after the wake or the start (store.mjs `tick` writes a chat's change or a `ran`
+line then; up to one tick, a minute live), so up to that much of a wake counts as asleep. The same gaps are read once per look and
+handed to the runner, the state thread and the Supervisor's view. **tools/go.mjs** (review 7): the ls-remote first, then the
 file read, changed and written under `golive-gos.json.lock`; only a missing file is empty, a torn or busy one is refused and left.
 **The server** (review 10): a `work line` call without `branch` means the step's own Branch (read fresh, git asked for it), and the API
 gets the gos file, so an item with a go at its exact head says so from its entry; test/lineServerBoard.test.mjs runs it through the server.
