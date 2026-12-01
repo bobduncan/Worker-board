@@ -149,7 +149,9 @@ test('the gate verdict\'s cause: tests only when the run\'s own summary counts f
   ]) {
     assert.equal(gatePassed(output, 'board', 1).stop, stop, output)
     const verdict = gateVerdict(`${output}\n✖ failing tests:\n\ntest at test/a.test.mjs:1:1\n`, 'board', 1)
-    assert.deepEqual([verdict.stop, verdict.files], [stop, stop === undefined ? ['test/a.test.mjs'] : undefined], 'a run that was stopped names no files to run again alone')
+    // F117, the core review: neither does one without its summary, as it was cut off. Mutant: it names them.
+    const files = /^ℹ fail \d+$/m.test(output) ? ['test/a.test.mjs'] : undefined
+    assert.deepEqual([verdict.stop, verdict.files], [stop, files], `a run that was stopped, or has no summary, names no files to run again alone: ${output}`)
   }
   assert.equal(gatePassed(pass, 'board', 1).cause, 'pc', 'an exit code over a summary of fail 0')
   assert.equal(gatePassed(pass, 'board', 0).cause, undefined, 'a pass has no cause')

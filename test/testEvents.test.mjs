@@ -28,6 +28,17 @@ function play(files, tests = Object.keys(files), options = [], more = {}) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 }
+/**
+ * What the reporter writes for made-up `events`, in a node process of its own: it goes by the options of the process it is in, and this file may be
+ * run with a filter, which would turn `none` off in it.
+ */
+function written(events) {
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+  const script = `import reporter from ${JSON.stringify(REPORTER)}\nfor await (const line of reporter(${JSON.stringify(events)})) process.stdout.write(line)\n`
+  const ran = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { encoding: 'utf8', windowsHide: true, env, timeout: 60_000 })
+  assert.equal(ran.status, 0, ran.stderr)
+  return ran.stdout
+}
 /** The files that failed as a whole by the reporter's lines, each with why, in order of their names. */
 const named = lines => ownFailures(lines).map(one => `${one.file.split(/[\\/]/).at(-1)} ${one.why}`).sort()
 const HEAD = "import assert from 'node:assert'\nimport test, { before, describe, it } from 'node:test'\nconst bad = () => assert.equal(1, 2)\n"
@@ -145,19 +156,18 @@ test('the real run: an error after its test, after all tests, and a process that
 
 // A signal, which Windows never reports, and what only made-up events can mix. Mutants: the signal not looked at, an exit code of 1 told, words of a
 // test's own diagnostic taken for node's.
-test('a file that a signal ended has failed itself; an exit code of 1 alone, and a diagnostic with other words, say nothing', async () => {
+test('a file that a signal ended has failed itself; an exit code of 1 alone, and a diagnostic with other words, say nothing', () => {
   const file = 'C:\\gate\\test\\x.test.mjs'
   const at = (type, data) => ({ type, data: { file, nesting: 0, ...data } })
   const end = error => at('test:complete', { name: 'test\\x.test.mjs', details: { error: { failureType: 'subtestsFailed', ...error } } })
-  const play = async (...events) => {
-    let text = ''
-    for await (const line of openFilesReporter([at('test:enqueue', { name: 'old', type: 'test' }), at('test:start', { name: 'old' }), at('test:fail', { name: 'old', details: { error: { failureType: 'testCodeFailure' } } }), at('test:summary', {}), ...events, { type: 'test:summary', data: { counts: { tests: 1 } } }])) text += line
+  const play = (...events) => {
+    const text = written([at('test:enqueue', { name: 'old', type: 'test' }), at('test:start', { name: 'old' }), at('test:fail', { name: 'old', details: { error: { failureType: 'testCodeFailure' } } }), at('test:summary', {}), ...events, { type: 'test:summary', data: { counts: { tests: 1 } } }])
     return readRun(text, 'test/x.test.mjs').fileFailed
   }
-  assert.equal(await play(end({ exitCode: null, signal: 'SIGKILL' })), true)
-  assert.equal(await play(end({ exitCode: 1, signal: null })), false)
-  assert.equal(await play(end({})), false)
-  assert.equal(await play(at('test:diagnostic', { message: 'a test that says: asynchronous activity after the test ended' }), end({ exitCode: 1, signal: null })), false)
+  assert.equal(play(end({ exitCode: null, signal: 'SIGKILL' })), true)
+  assert.equal(play(end({ exitCode: 1, signal: null })), false)
+  assert.equal(play(end({})), false)
+  assert.equal(play(at('test:diagnostic', { message: 'a test that says: asynchronous activity after the test ended' }), end({ exitCode: 1, signal: null })), false)
 })
 
 // F117: in a run that can leave cases out, a file that sends no test says nothing. One rule (leavesCasesOut), by the command line alone. Mutants: each
@@ -257,15 +267,15 @@ test('skipped', { skip: true }, () => {})\ntest('todo', { todo: true }, () => {}
   assert.deepEqual(queued, ['suite: empty', 'suite: group', 'suite: inner', 'suite: skipped group', 'test: in it', 'test: plain', 'test: skipped', 'test: todo', 'test: waits in it'], out)
 })
 
-// No real run ends between the two. Mutants: only test:dequeue, or only test:enqueue, says that a test or group began.
-test('a file whose process ended after a test or group was only put in the queue, or taken up, ended early, and is not one without tests', async () => {
+// No real run ends between the two. Mutants: only test:dequeue, or only test:enqueue, says that a test or group began, or
+// `none` goes first (also when this file is run with a filter).
+test('a file whose process ended after a test or group was only put in the queue, or taken up, ended early, and is not one without tests', () => {
   const file = 'C:\\gate\\test\\x.test.mjs'
   for (const [type, kind] of [['test:enqueue', 'test'], ['test:enqueue', 'suite'], ['test:dequeue', 'test']]) {
-    let text = ''
-    for await (const line of openFilesReporter([
+    const text = written([
       { type: 'test:dequeue', data: { file, nesting: 0, name: 'test\\x.test.mjs', type: 'test' } }, { type, data: { file, nesting: 0, name: 'a', type: kind } },
       { type: 'test:complete', data: { file, nesting: 0, name: 'test\\x.test.mjs', details: {} } }, { type: 'test:summary', data: { counts: { tests: 1 } } },
-    ])) text += line
+    ])
     assert.deepEqual(named(text), ['x.test.mjs early'], `${type} ${kind}`)
   }
 })
