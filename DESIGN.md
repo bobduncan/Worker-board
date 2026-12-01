@@ -10991,6 +10991,7 @@ needs the line "fail N". `tools/test.mjs --guards` through a link gave no output
   because it is also copied into the game.
 
 Tests: test/startedDirectly.test.mjs, on a copy of the tools; its junction points only at that copy and is taken away first, with rmdir.
+
 ## What counts as a report (B1642, 2026-12-01)
 
 Ten readers decided that a step was reported by looking for "→ review" (or ": reported again") anywhere in a History line. A
