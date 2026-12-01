@@ -73,6 +73,19 @@ test('a case is its full name with the groups around it, and one that failed twi
   assert.equal(same([A], [A, A]), true)
 })
 
+// F117. Mutants (src/landing.mjs): a run of 0 tests counts as green, or as the PC's failure.
+test('F117: a run of 0 tests is no pass: alone or as the last try it counts against the change, and on main it excuses nothing', () => {
+  const summary = 'ℹ tests 0\nℹ suites 1\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\n'
+  const none = runResult({ verdict: gateVerdict(summary, 'board', 0), events: '{"at":"summary","tests":0}\n', file: FILE, open: [], changed: [] })
+  const asked = nextStep({ alone: none })
+  assert.deepEqual([asked.step, asked.why], ['last-try', 'not compared with main: the rerun alone names no failing case'])
+  for (const last of [none, red([A])]) assert.deepEqual([nextStep({ alone: none, last })].map(one => [one.step, one.kind]), [['refused', 'own-gate']])
+  assert.equal(nextStep({ alone: none, last: GREEN }).step, 'pass')
+  assert.deepEqual([nextStep({ alone: red([A]), main: none, last: none })].map(one => [one.step, one.kind]), [['refused', 'own-gate']])
+  const onMain = nextStep({ alone: red([A]), main: none })
+  assert.deepEqual([onMain.step, onMain.why], ['last-try', "it could not be compared with main: main's run names no failing case"])
+})
+
 // The core review: on a slow PC a case that timed out on main says nothing of main's code (gateVerdict's `cause`, the reporter's `late`). Mutants: the
 // causes not looked at, looked at the other way round, both `pc` not compared; a late case on main stands for any, or for none; one that
 // failed on main stands for no late one; a failed case takes the place of a late one first; each of the three words left out, or said of another case.
@@ -116,7 +129,7 @@ test("a rerun alone that cannot be compared gets the last try at once, without a
   for (const [alone, why] of [
     [red([A], { run: { ended: false } }), 'the rerun alone did not end by itself'],
     [{ ok: false, cause: 'tests', run: null }, 'the rerun alone did not end by itself'],
-    [red([A], { run: { fileFailed: true } }), 'the rerun alone failed outside any case (the file could not be loaded, or its process ended early)'],
+    [red([A], { run: { fileFailed: true } }), 'the rerun alone failed outside any case (it could not be loaded, its process ended early, it had an error after its tests, or it sent no test)'],
     [red([]), 'the rerun alone names no failing case'],
     [red([A], { tests: null }), 'the rerun alone does not say how many tests it ran'],
   ]) {
