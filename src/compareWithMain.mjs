@@ -46,7 +46,7 @@ function notComparable(one, whose) {
   if (typeof one.error === 'string') return one.error
   if (one.stop !== null && one.stop !== undefined) return `${whose} was stopped`
   if (one.run?.ended !== true) return `${whose} did not end by itself`
-  if (one.run.fileFailed) return `${whose} failed outside any case (the file could not be loaded, or its process ended early)`
+  if (one.run.fileFailed) return `${whose} failed outside any case (it could not be loaded, its process ended early, it had an error after its tests, or it sent no test)`
   if (one.run.elsewhere) return `${whose} failed in another file too (a helper that defines a test)`
   if (one.run.cases.length === 0) return `${whose} names no failing case`
   return Number.isInteger(one.run.tests) ? null : `${whose} does not say how many tests it ran`

@@ -611,9 +611,8 @@ its "In progress" chip and filter and the warning before a step is closed no lon
   the line that speaks of them is left out. Its `Round:` line and `round` stay the next round's: `isBlockWritten`, the outbox
   sweep, the Advisor's card and its list go by that number, and with the open round's the word would count as answered at once.
 - **Nothing is sent once.** The gate works each word out from the store and the outbox at every look, so one that was missed
-  (a restart, a failed state read, the partner missing from the list, a pause) goes at a later look, once. A word whose
-  outbox write fails stands in memory and still goes; when the board restarts before it is typed, the gate sends it again.
-  Typed and then restarted before anything was written, it can go twice, as any word of the board can.
+  (a restart, a failed state read, the partner missing from the list, a pause) goes at a later look, once. So does a word
+  whose outbox write failed: that write leaves no word behind (B1668, "A word that could not be written").
 - **What failing would look like.** A step whose status reads "held: its refine is not ready" (its round is open) or "held:
   waits for the partner to fold in the answer to Q9" (ready, with an answer to fold in: B1533 and B1149) for longer than the
   words before it take (half an hour each), with no ask open under it, no refine word since it came back or its last ask
@@ -1248,7 +1247,7 @@ the board keeps `<project>\.claude\board.json` with its address and a key. Every
 `POST /api/bridge/take` with that key, its own name and its session's id every few seconds. The board serves only
 the session it shows under that name (B463: refusing another name, it says the name it shows that session under, so
 a chat renamed in the app joins under it at its next take, or at a refused work call, which it then asks once more),
-marks what waits for that chat taken, writes that down, then hands it out;
+marks what waits for that chat taken (never a word that is not on file yet, B1668), writes that down, then hands it out;
 the mod types it into its chat as the person's own words and tells the board what was typed and what was not
 (`POST /api/bridge/typed`), so the card says "handed to its chat", then "typed into its chat", or that it did not
 arrive. The outbox's states are `waiting`, `taken` (handed out, not yet said typed), `delivered`, `failed`, `stopped`, `expired`,
@@ -2155,7 +2154,8 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   main chat); the lines on top stand in the store note; an old ask first, whatever the order.
 - **The review's findings**: a line's key is the step, its owner and when it was queued for that owner (`Since`), so a
   step queued anew goes anew. `sendOnce` checks and records under one lock per store (the pull and the refresh never
-  send twice), puts the line into the outbox first and spends the key only then; a line that expired or failed untaken
+  send twice), puts the line into the outbox first and spends the key only then (B1668: a line that could not be written leaves neither
+  the line nor the key, so the next refresh sends the only one); a line that expired or failed untaken
   goes once more (`delivered.json` keeps per key the message, its start word and how often it went again). No line,
   pull answer or check line goes to a chat that is not on the board, busy or held by the limit (`mayWake`: its lane
   free, read anew for a pull). A waiting line whose step is no longer that chat's (another owner, done, dropped; a
@@ -2398,7 +2398,8 @@ step on "check pending" for good.
   start and wake words, stranded questions, the ask for workers. A look that runs over 10 minutes (`STALE_MS`) is hung:
   the head says "The board's look failing since <its start> (still running after 10 min)" until it ends, the log names
   it once, and the next tick runs a look again, so a hung look never makes the board deaf; the hung look ending late
-  frees no tick while a newer one runs. B812's one-go put of the stop words stays.
+  frees no tick while a newer one runs. B812's one-go put of the stop words stays. B1668: when that put can't be
+  written, none of its words stays, and the next look says them.
 - **The log**: each new error (another message than the loop's last; B446: its random part aside) is one line in
   `<project>/.claude/board-errors.log` (UTC time, the loop, the error's first line); at 1 MB the file moves to
   `board-errors.log.1`. Not for the demo.
@@ -2780,6 +2781,68 @@ never sent again, with nobody told why. Now:
    work store sends its own.
 4. The supervisor's rule 8 (`undelivered`) judges a waiting word as the sweep does and names only what still waits
    after it: not a word the sweep drops, nor a person's answer past its keep.
+
+### A word that could not be written (B1668)
+
+When a word could not be written to `data/outbox.jsonl`, it stayed in the board's memory and still went to its chat. A
+sender that saw the failure sent it again, so the chat got it twice. The Advisor ran this on made-up data (a work line, a
+page click with its Retry, a failed word's new copy after a restart); no real case is known. Now, in `src/store.mjs`:
+
+1. **Not before it is on file.** A word is in the outbox from the moment it is said, so a look beside it makes no second
+   one (B812). Nobody gets it until it is written. A word leaves the board in four ways, and each one checks this: a
+   chat's take (`take`, a hand-over's envelope too), a hand's claim (`takeHands`), the stop word a worker hears at its
+   tool call (`isWritten`, `tell`), and the wake courier's call. The courier takes carry words with `update`, not with a
+   take (`wakesDue` in server.mjs). A word that is not on file stays waiting there, its attempt untouched, and is due
+   again at the courier's next call.
+2. **A failed write leaves nothing** (`say`, `sayAll`: all its words or none). The caller gets the error, as before, and
+   the word that is sent again is the only one. `sendOnce` writes its key only after its word, so no key is left either.
+   The new words of `retryFailed` and `revive` go the same way: they are gone, and the failed words can be tried again.
+3. **A sender that never sends again keeps its word** (`sayKept`). Its own work is done by then: an answer, the go-live
+   line's and an asset's words (`sendWakes`), a word to the partner (`toPartner`) and its mode, a yes to the
+   recommendation, the next-step line of an approval, a carried wake (its attempt is in the wake record), both
+   "resume" words, Autopilot's refine (`sayNow` with `isOnce`), and a hand-over with its set word (its task is given
+   first, and a given task without its envelope stays queued: no rule makes another). `settle`'s new word for a stopped
+   chat is kept too once `settle`'s own write failed (during that write no look writes it), as the mod reports only once.
+   The word it stands for is written with it, so a late second report makes no other.
+4. **A kept word** stays in the outbox, so no rule makes another. Each look writes the kept words again (`writeKept`),
+   each as it is by then: one that was closed is written closed, so it is never handed out, also after a restart. One
+   that changes during the write is written once more. A `reload` (B488) keeps it, and the word it stands for, as this
+   process has them. It also keeps a word that a kept write held, when that word is no longer waiting here but the file
+   says so: that line can be the write's, from before the word went.
+5. **Nobody waits without a limit for a write of the kept words** (chat 1's reviews of 2026-12-01: first, one write that
+   never ended held every look, sender and hand-over until a restart; then, with one limit of 5 seconds for both rules
+   below, appends that worked but took 6 seconds made a loop: no word was ever takeable, and its line was written 100
+   times in 10 minutes). So there are two limits:
+   - *Waiting, 5 seconds* (`KEPT_WRITE_MS`). A look starts a write only when none runs, and fails its loop when a write
+     is still under way 5 seconds after it began; then it goes on. A sender (`sayKept`) waits 5 seconds at most: its
+     word is kept anyway. Calls that come while a write runs share the next one. The write itself goes on, none starts
+     beside it, and when it ends well within the 60 seconds its words are on file. So slow writes stay in order, and
+     count.
+   - *Hung, 60 seconds* (`KEPT_HUNG_MS`). Only then may a new write start beside it. When the hung one ends after all,
+     well or not, its lines may stand after newer ones, so each of its words is written once more, as it is then; until
+     that is on file, nobody can take it. At most two (`KEPT_WRITES_OPEN`) hang at a time: each holds one of node's four
+     file threads, so more could stop all the board's files. Until one of them ends, no new one starts and the loop
+     shows the failure.
+
+   This is for the kept words only: a `say`, `sayAll` or `settle` whose write never ends holds its own caller, as before,
+   and its words are in the outbox but nobody can take them (point 6).
+6. **What failing would look like.** While kept words can't be written, the page's head says "saving the words for the
+   chats failing since 12:40", and `board-errors.log` has the error ("still writing since 12:40" for a write that does
+   not end). A chat that gets the same line twice with two outbox ids, of which one is nowhere in the file, means a word
+   went before it was on file. A line that never comes and is nowhere in the file, though its sender's work is done (an
+   answered ask, a queued step without its envelope), means that sender should use `sayKept`. The same line written again
+   and again in the file, while no chat gets it, means slow writes are taken for hung ones (point 5). A `say` or `settle`
+   whose write never ends: the page shows its word waiting though its chat is free and takes other words, the word is
+   nowhere in the file, and no loop names it as a write (its caller, such as the look, shows as hung after 10 minutes). A
+   restart ends it: a rule then makes its word again, but a click's word, or `settle`'s new word for a stopped chat, is lost.
+7. **Limits.** If every append takes over 60 seconds, the kept words are written again and again at that pace, and can't
+   be taken until one is faster; the loop shows it as a failure. A board that restarts before a kept word is written has
+   lost it, as before. A write that fails after
+   some of its lines reached the file (a full disk) leaves them there, and the next start reads them: a word can then go
+   twice, also one that `retryFailed` or `revive` sent again, which went once before B1668. A close that lands before its
+   word's own first line (a `say` whose write Windows holds up) reads as waiting after a restart. A key that can't be
+   written (B406) and a failed write of another change (`update`, `close`, a settled state) are as before: after a
+   restart the file's older state counts.
 
 ### A chat that was stopped, or replaced (B577)
 
@@ -3848,7 +3911,7 @@ someone deleted it.
    over (a byte-order mark first is read as it is).
 4. Writes whose result was dropped are checked: delivered.json's record of a line sent is read anew and written again
    (three tries), and a key that still could not be written is held in memory, so the line is not sent twice, and
-   written with the next record; a fix step that could not be taken back is said in the answer; a
+   written with the next record (B1668: only for a line that is on file); a fix step that could not be taken back is said in the answer; a
    recap that could not be written is said in the goal's re-check; the chats' names record holds a held rename once.
 5. The tests take their folders away with retries (`test/tempDir.mjs`, `maxRetries` on every clean-up); the two-board
    test runs on fixed ports below the system's own range and waits for a stopped board's port.
@@ -8856,7 +8919,8 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   beside a chat's tests) and, only when the branch touches `mods/workers/`,
   `claude.exe plugin test .` in its `mods/workers` (the app's own command-line program under its data folder, never the desktop
   app: none found is a refusal), with `NO_COLOR=1` and no `FORCE_COLOR`; since 2026-11-30 through the queue, at the gate's place. It passes only on the run's own summary line (`src/landing.mjs`,
-  `gatePassed`, colour codes stripped first): `ℹ fail 0` (the mod: ` 0 fail`) at the start of a line, every summary 0, the command's exit code 0; a missing
+  `gatePassed`, colour codes stripped first): `ℹ fail 0` (the mod: ` 0 fail`) at the start of a line, every summary 0, the command's exit code 0; a run that says it ran 0 tests
+  or that a test file failed as a whole is a failure too (F117, "A file's own failure" below); a missing
   summary is a failure, and "fail 0" inside a test's name is none (a grep under `set -e` once let a red merge through). The
   run's output goes to `data/landings/<time>-<branch>.log`, which a refusal names, with the failing test files. **A run that
   fails under load** (2026-11-07: row-words was refused twice by live-board tests that pass alone, different sets each time; two
@@ -10014,7 +10078,8 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
     that is noted: green. An `own` result of a go-live that did not land says nothing of main: it is no verdict and no try, both for
     what is due and for the step of a day without a verdict (`counts`).
   - The landings line has `daily`: `{ day, file, own, result, why, cases, open, log }`, else null. `result` is `green`, `red` (its own
-    summary counts failed tests; `cases` are those its reporter names, with their full names) or `none` (it stalled, ran out of time or
+    summary counts failed tests, or the file failed as a whole, see F117: `whole` then says why, also in the step's words, and an open step
+    must have those words to stand for it; `cases` are those its reporter names, with their full names) or `none` (it stalled, ran out of time or
     counted no failed test; `open` names the files still open). `log` is its output's file, null for `own`.
   - The board files one step for a red one that is not `own`, with its cases, and one for a day with 3 tries and no verdict
     (src/goliveDailySteps.mjs, from the landings lines of the last week; its record is data/golive-daily-filed.json). It looks a
@@ -10052,7 +10117,7 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
   failures leaves out, and `late` when it only timed out, also on a limit of its own (the text of its error, by gateVerdict's
   `LOAD_FAILURE`), or was cancelled. Such an own limit still counts as done in the `end` line. A file that failed outside any case (it could not be
-  loaded, or its process ended early) gets one with no case.
+  loaded, its process ended early, it had an error after its tests, or it sent no test) gets one with no case.
   A group that failed only for a case in it and a todo get none; a failed hook and the cases it cancelled do. When the run ends by
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
   the log, whose readers would take it for part of a failure. The daily run's step and the comparison with main use it.
@@ -10072,12 +10137,61 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
 
   So the reporter writes a line with no case, once for a file, in three more situations: that diagnostic; an end with a signal or a code
   other than 1; and, when the whole run ends, a file that began tests but sent no summary of its own (not at the file's end, as node may
-  hold back what a file sent). A test has begun once it is taken up (`test:dequeue`). Its `test:start` comes only with its result, and an early
-  end can cut that off: a file whose first test passed and whose second then called `process.exit(0)` at once sent no result at all. A file that starts no test, or skips all of them, gets none. In a main run only a file that really ended
-  early gets such a line, and it changes nothing there: the other readers of these lines (the open files of a stall or a stop, the
-  files' times with P4's list, how long nothing has ended) pass it over, and a run's failed files come from its log. `process.exit(0)` in a
-  file whose tests had all passed is still green in a main run, as before. A newer Node must show the table again before the rules
+  hold back what a file sent). A test or group has begun once it is put in node's queue or taken up (`test:enqueue`, `test:dequeue`). Its `test:start` comes only with its result, and an early
+  end can cut that off: a file whose first test passed and whose second then called `process.exit(0)` at once sent no result at all. The other readers of these lines (the open files of a stall or a stop, the
+  files' times with P4's list, how long nothing has ended) pass it over. A newer Node must show the table again before the rules
   count on it: the test runs these cases for real.
+
+  **F117: the main run goes by them too** (2026-12-01; before, `process.exit(0)` halfway was green there, and the tests after it never ran).
+  Each such line says `why`. A failure that node tells itself has none, and node's own list names that file.
+
+  | `why` | What the file did | What tools/test.mjs says of it |
+  |---|---|---|
+  | `late` | an error after its test, or after all its tests | "an error after its test, or after all its tests" |
+  | `end` | its process ended by a signal, or with a code other than 1 | "its process ended by a signal, or with another code than a failed test has" |
+  | `early` | its process ended in another way, after a test or group had begun and before its summary | "its process ended before its tests did (it sent no summary of its own)" |
+  | `none` | it sent no test of its own | "it sent no test of its own (it has none, or only groups without any, or its process ended before it sent one)" |
+
+  - **`none`** (chat 1's rule): node calls a file without tests green, and one whose process ended with 0 before it sent anything looks the
+    same. (With 1 node itself calls it failed.) A test counts once it is put in node's queue (`test:enqueue`), also when it is skipped or todo. Never by `test:dequeue`: for one that
+    had to wait, its `type` is that of what it is in (Node 24.19.0), so a second group says "test". A group does not count:
+    an empty one has no tests, and node never sees the cases of a skipped one, so a file with only skipped groups is `none` as well (skip the
+    cases instead). Nor does a test that a helper defines: node gives it the helper's file. The run of all 702 files at 2b785060
+    had no such file, so there is no list of exceptions. A file that ever needs one has to be named with its reason.
+    It is only for a file that node would call green (the core review): one with any failure that is not todo never gets it. node puts
+    a group's cases in its queue only after the group's before hooks, so when such a hook or the group's body fails, a file with nothing else
+    sends no test. node does name the failure, so it can still be compared with main, and a hook that only timed out is still the PC's.
+  - **A run that can leave cases out** names no file as `none`: one with `--test-name-pattern`, `--test-skip-pattern`, `--test-only` or
+    `--experimental-test-tag-filter` on node's command line (`leavesCasesOut` in the reporter, the one rule; `--test-shard` leaves out whole
+    files, and those never start). A filter in NODE_OPTIONS does not count: it could make a go-live green with hardly any test, so
+    there the files it empties are named. None of land.ps1's command lines has a filter (a test reads them).
+  - **One key per file** (the core review): its real path, read once, else the path as given. node gives a file by the path it was started
+    with, and its tests by the real one, so in a folder that is reached through a link each good file was `none`. The lines keep the path that
+    node gave the file.
+  - **What follows.** After its summary the run says "test files that failed as a whole: N", then each file as node's list would name it, with
+    the words above, and it ends with 1. A run that stalled, or that was cut off (no `summary` line of the reporter), says nothing of it.
+    And `gateVerdict` never names files for a run without its summary, whatever its tool wrote (the core review): one file had ended badly,
+    then the runner died. With that file named and green alone, the whole run would have counted as passed, though most of its
+    files never ran. So such a run is refused, and in the guard stage it is a note. `gatePassed` reads that line only after the last summary, as a test
+    may print the words. It is the tests' failure (`tests`), also beside cases that only timed out. So the go-live runs each such
+    file again alone, as any failed one. If that run says it again, the file failed outside any case: main is not asked and
+    can excuse nothing, whatever it would say. It gets the last try, and then it is refused and named (`own-gate`).
+
+  **A run of 0 tests** (F117; chat 4 found by reading that only "fail N" was read) is never green: "the summary says tests 0", in any of
+  the run's summaries. It is the tests' failure when its command ended with 0, as no slow PC is known to cause it, else the PC's. A skipped
+  test counts as a test. It covers what `none` does not see, such as a run that says 0 tests without such a line. It names no file:
+  the main run is refused, a file alone gets its last try and is then refused, main's run excuses nothing, the daily run has no
+  verdict (it is tried again), and the guards get their note, which gives the verdict's own reason. (A guard file that failed as a whole
+  is named, so it refuses there, as a failed one does.) The mod check has no such rule, as it needs none: `claude plugin test` itself
+  fails a test file without tests ("it declares no test(): nothing ran", ` 0 pass`, ` 1 fail`, code 1; a real run with claude 2.1.330).
+
+  **Known limits** (the core review; each was seen in a real run, and no test file does any of it today):
+  - A second summary for the same file hides its early end: the file starts itself as a worker thread or as a child process that writes into
+    its output, or one run gets the same file twice (in two spellings). What it looks like: the run is green, though tests of that file never ran.
+  - A file whose only top-level test has the file's own name (`test('x.test.mjs')` in x.test.mjs, or a name that ends in `/x.test.mjs`)
+    is taken for the file itself. What it looks like: the test passed, and the file is called `none`. Give the test another name.
+  - A late error that a timed-out test left behind (what it had started threw after its clean-up) gives the cause `tests`, not `pc`. What it
+    looks like: node counts only a cancelled test, and the log says "an error after its test" for that file. The run is red either way.
 - **A run that is stopped** (src/runStop.mjs `stopKind`; land.ps1 asks it with tools/landing.mjs `stop-kind`). It hung (no output for
   15 minutes) or its time was up. Either says "could not check: the PC was slow or a test hung" with the files still open
   (`could-not-check`), never "the change failed". It is `own-gate` only when the change touches every file still open and the run hung:
