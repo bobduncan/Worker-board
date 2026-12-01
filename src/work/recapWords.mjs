@@ -12,7 +12,7 @@
 // (`recapParts`): a sentence with a technical word is dropped whole, and the step's summary or title (never the
 // Details) stands in where a part is missing or nothing plain is left.
 
-import { valueOf } from './item.mjs'
+import { newestReportOf, valueOf } from './item.mjs'
 import { checkedOf, resultCheckOf } from './resultCheck.mjs'
 
 export const CONTEXT_CHARS = 300
@@ -153,9 +153,8 @@ export function isWordingOnly(detail) {
   return matched && rest.replace(/(?:^|;)\s*work (?:in [^;]+|outside git)\s*(?=;|$)/g, '').replace(/[;\s]/g, '') === ''
 }
 
-const REPORTED = /^Reported (?:again )?by .+? on \d{4}-\d\d-\d\d at \d\d:\d\d: (.*?)(?: \(merged [^()\s]+\))?$/
-/** What the step's last report said ('' for none). */
-export const lastResultOf = step => (step?.sections?.get('Context') ?? []).map(one => one.trim().match(REPORTED)).filter(Boolean).at(-1)?.[1] ?? ''
+/** What the step's last report said ('' for none): item.mjs `newestReportOf`, the one reading. */
+export const lastResultOf = step => newestReportOf(step)?.result ?? ''
 
 /** Words that belong to the check, not to the person: a sentence with one of these is left out of a card. */
 const FOR_THE_CHECK = /\b(?:tests?|suite|gate|merged|typecheck|build|commit|worktree|branch|mutant|refactor|regex|function|endpoint)\b/i

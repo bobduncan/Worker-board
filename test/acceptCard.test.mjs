@@ -113,6 +113,22 @@ test('X117: a step in review whose fix was dropped gets the person\'s card, with
   }
 })
 
+test('B1299: a step reported again shows its newer report\'s change on the card (one reading of a report, item.mjs reportsOf)', async () => {
+  const again = '  Reported again by Painter on 2026-10-31 at 12:45: Context: The walls showed stripes. Change: The walls are now rough sandstone with cracks. (merged def5678)'
+  const step = STEP.replace(/(  Reported by Painter on [^\n]*\n)/, `$1${again}\n`)
+  assert.notEqual(step, STEP)
+  const dir = await storeWith({ B851: step, B875: FIX })
+  try {
+    const done = await server(dir)
+    assert.equal(done.ok, true, done.why)
+    const words = cardsOf((await readStore(dir)).items)[0].sections.get('Text').join('\n')
+    assert.match(words, /What it gives: The walls are now rough sandstone with cracks\.\n/)
+    assert.doesNotMatch(words, /uneven cracked rock|merged def5678/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('Accept marks the step done as the person; Send back needs a note and makes the next try for the partner', async () => {
   const dir = await storeWith({ B851: STEP, B875: FIX })
   try {
