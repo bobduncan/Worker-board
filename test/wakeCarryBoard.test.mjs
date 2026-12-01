@@ -221,8 +221,8 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         await json('/api/bridge/wakes-due', {})
         let carried = []
         // Hotfix (2026-11-27): up to two of the board's minutes, as below; the minute's pass may land just past a 60 s wait (it failed alone inside the fence).
-        // The held word makes Worker 2 a wake need of its own, with its own courier word (no `of`); F17 check 1: the two never hold each
-        // other off. This case is about the wake word's carry: the word `of` it.
+        // Worker 2 runs, so it has no wake need of its own (above): the only carry word here is the one `of` the wake word. The filter on
+        // `of` stays so the case reads that word and never a need's courier word (no `of`), should the garden ever change.
         await until(async () => {
           carried = (await words()).filter(one => one.command === 'wake-carry' && one.of === WAKE_WORD.id)
           return carried.length > 0
