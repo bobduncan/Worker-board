@@ -320,7 +320,8 @@ test('the real script: -BelowNormal starts a command below normal when the scrip
   ], ran.stdout + ran.stderr)
 }))
 
-// Mutants: each rerun gets the whole limit, the time used not added or only the last one's, a rerun with nothing left started, the words
+// Mutants: each rerun gets the whole limit, or another one in a worktree that is not the gate's own (G), the time used not added or only
+// the last one's, a rerun with nothing left started, the words
 // of the limit, no look at the held place before a rerun.
 test('the real script: the reruns alone share one limit: each gets what the ones before it left, and with nothing left the next does not start', { timeout: 60_000, skip: process.platform !== 'win32' }, () => inFolder((dir) => {
   const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
@@ -335,29 +336,53 @@ test('the real script: the reruns alone share one limit: each gets what the ones
     "$ErrorActionPreference = 'Stop'",
     'Set-StrictMode -Version 2.0',
     ...['Span-Words', 'Invoke-RerunAlone'].map(fn),
-    "$gateFileCommand = 'run {file}'; $rerunMinutes = [double]20; $script:gateCameAt = [long]5; $script:rerunUsed = [double]0; $script:gateUsed = [double]0",
+    "$gateFileCommand = 'run {file}'; $rerunMinutes = [double]20; $script:gateCameAt = [long]5; $script:rerunUsed = [double]0; $script:gateUsed = [double]0; $script:gateTemp = 'G'",
     'function Restore-HandOffPlace([string]$WorkDir) { "held $WorkDir" | Out-Host }',
-    'function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt, [double]$Minutes, [string]$Limit, [string]$Events) {',
-    '  "$Command in $WorkDir at $CameAt for $Minutes of $Limit to $Events" | Out-Host',
+    'function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt, [double]$Minutes, [string]$Limit, [string]$Events, [string]$HoldDir) {',
+    '  "$Command in $WorkDir at $CameAt for $Minutes of $Limit to $Events, held $HoldDir" | Out-Host',
     '  $script:gateUsed = $script:takes',
     '  return 7',
     '}',
-    'foreach ($takes in 8, 9.5, 2.5, 1) {',
-    '  $script:takes = [double]$takes',
-    "  \"code $(Invoke-RerunAlone \"f$takes\" 'W' (Join-Path '" + dir.replace(/'/g, "''") + "' \"$takes.log\") 'E')\"",
+    "foreach ($one in @(8, 'G'), @(9.5, 'W'), @(2.5, 'G'), @(1, 'W')) {",
+    '  $takes = $one[0]; $script:takes = [double]$takes',
+    "  \"code $(Invoke-RerunAlone \"f$takes\" $($one[1]) (Join-Path '" + dir.replace(/'/g, "''") + "' \"$takes.log\") 'E')\"",
     '}',
   ].join('\r\n'))
   const { NODE_TEST_CONTEXT: _context, ...env } = process.env
   const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
   assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
-    'held W', 'run f8 in W at 5 for 20 of 20 minutes (all reruns together) to E', 'code 7',
-    'held W', 'run f9.5 in W at 5 for 12 of 20 minutes (all reruns together) to E', 'code 7',
-    'held W', 'run f2.5 in W at 5 for 2.5 of 20 minutes (all reruns together) to E', 'code 7',
+    'held G', 'run f8 in G at 5 for 20 of 20 minutes (all reruns together) to E, held G', 'code 7',
+    'held G', 'run f9.5 in W at 5 for 12 of 20 minutes (all reruns together) to E, held G', 'code 7',
+    'held G', 'run f2.5 in G at 5 for 2.5 of 20 minutes (all reruns together) to E, held G', 'code 7',
     'code -1',
   ], ran.stdout + ran.stderr)
   const words = readFileSync(join(dir, '1.log'), 'utf8').trim()
   assert.equal(words, 'the gate ran longer than 20 minutes (all reruns together) before this rerun could start and was stopped')
   assert.deepEqual(gatePassed(words, 'board', -1), { ok: false, why: words, stop: 'limit', cause: 'pc' })
+}))
+
+// The core review: rerun-step knows of the stop from the kept file, but the words of the call that judged the run may be lost. Mutants: they are
+// needed all the same (it ends as an unexpected error), another kind, rerun-step's words left out.
+test("land.ps1's own Deny-Stopped: without what judged the run, the refusal has rerun-step's own words and kind", { timeout: 60_000, skip: process.platform !== 'win32' }, () => inFolder((dir) => {
+  const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
+  const from = land.indexOf('function Deny-Stopped(')
+  const harness = join(dir, 'deny.ps1')
+  writeFileSync(harness, [
+    "$ErrorActionPreference = 'Stop'",
+    'Set-StrictMode -Version 2.0',
+    land.slice(from, land.indexOf('\n}\n', from) + 3),
+    "$script:gateTemp = 'G'; $script:gateLog = 'the log'; $script:work = 'W'; $script:changedFile = 'C'; $script:stopFile = ''",
+    'function Refuse([string]$Why, [string]$Stage) { "$Stage, $Why" | Out-Host; throw "refused" }',
+    'function Save-Stopped([string]$Events, [string]$Folder) { "read" | Out-Host }',
+    'function Invoke-Landing([string[]]$Ask) { "asked" | Out-Host; return @{ code = 2; json = $null; err = "" } }',
+    "$next = New-Object PSObject -Property @{ why = \"main's run was stopped: the time for the reruns was up\"; kind = 'could-not-check' }",
+    "try { Deny-Stopped 'the run of x on main abc was stopped' 'rerun' @{ json = $null; err = 'e' } 'E' 'x' 'M' $next } catch { \"ended: $($_.Exception.Message)\" | Out-Host }",
+  ].join('\r\n'))
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+  const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
+  assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
+    "could-not-check, the run of x on main abc was stopped: main's run was stopped: the time for the reruns was up (see the log)", 'ended: refused',
+  ], ran.stdout + ran.stderr)
 }))
 
 // Mutants: each number changed, at either place, and a number of its own in Initialize-Settings.

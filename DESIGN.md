@@ -9904,8 +9904,8 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
 The person, 2026-11-30: "Yes, one check"; their rule: "the point of tests is to run them all quickly and stably". Brief:
 .claude/overview/briefs/one-check.md; why: .claude/plans/golive-big-wins-2026-11-30.md. S9 (2026-11-26) had a light check for each
 go-live, which left slow files out, and a separate full run (the "big suite") on a schedule. By 11-30 the light check left out 0-11
-of about 663 files. The full run then ran nearly all of them again, and it never had a green result on record. A go-live lands
-exactly the commit it tested, so one full check gives main its verdict at once.
+of about 663 files. The full run then ran nearly all of them again. Its first green result came that evening (ef89be55, after two files had
+passed alone), hours after the decision. A go-live lands exactly the commit it tested, so one full check gives main its verdict at once.
 
 - **Every go-live runs every test file** (land.ps1's gate is `npm test -- --gate`; tools/test.mjs, src/goliveFiles.mjs). Its first lines
   say how many files run, such as "go-live check: 683 of 684 test files". node --test sorts the files by name, whatever order they are given
@@ -9930,8 +9930,9 @@ exactly the commit it tested, so one full check gives main its verdict at once.
     summary counts failed tests; `cases` are those its reporter names, with their full names) or `none` (it stalled, ran out of time or
     counted no failed test; `open` names the files still open). `log` is its output's file, null for `own`.
   - The board files one step for a red one that is not `own`, with its cases, and one for a day with 3 tries and no verdict
-    (src/goliveDailySteps.mjs, from the landings lines of the last week; its record is data/golive-daily-filed.json). It looks every 10
-    minutes, one pass at a time, and only on the person's board (`startDailySteps` with server.mjs `lineRuns`): never on a trial copy, a
+    (src/goliveDailySteps.mjs, from the landings lines of the last week; its record is data/golive-daily-filed.json). It looks a
+    minute after it starts and then every 2 minutes (until 2026-12-01 only every 10, so in a row of go-lives, which each restart it, it
+    never looked, and one fault could get a second step once its fix was in review), one pass at a time, and only on the person's board (`startDailySteps` with server.mjs `lineRuns`): never on a trial copy, a
     demo or a show-only board.
   - A red files none only while an open red step names the file and every one of its failed cases, and that step is not in review (its
     fix may be live, so this red shows that it did not hold). A step that gave no verdict never stands for a red (`covers` in
@@ -9962,11 +9963,34 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
 - **Which cases failed** (tools/openFilesReporter.mjs, src/testEvents.mjs `readRun`). The reporter, whose lines already named the open
   files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
-  failures leaves out. A file that failed outside any case (it could not be loaded, or its process ended early) gets one with no case.
+  failures leaves out, and `late` when it only timed out, also on a limit of its own (the text of its error, by gateVerdict's
+  `LOAD_FAILURE`), or was cancelled. Such an own limit still counts as done in the `end` line. A file that failed outside any case (it could not be
+  loaded, or its process ended early) gets one with no case.
   A group that failed only for a case in it and a todo get none; a failed hook and the cases it cancelled do. When the run ends by
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
-  the log, whose readers would take it for part of a failure. The daily run's step uses it, and the comparison with main is to.
+  the log, whose readers would take it for part of a failure. The daily run's step and the comparison with main use it.
   Tests: test/testEvents.test.mjs (real runs).
+
+  **A file's own failure** (the core review of 2026-12-01). Once a case of a file has failed, node sends no failure of the file itself.
+  What real runs sent then (Node 24.19.0, Windows), each after a case that had failed before:
+
+  | What the file does | Its end | Its own `test:summary` | Else |
+  |---|---|---|---|
+  | nothing more | code 1 | yes | |
+  | a timer that throws after its test, or a rejected promise | code 1 | yes | a diagnostic: "... generated asynchronous activity after the test ended. This activity created the error ..." |
+  | a throw after all tests | code 1 | yes | a diagnostic with the same words, for "A resource" |
+  | `process.exit(3)`, `process.abort()` | code 3, 134 | no | |
+  | it kills itself (SIGKILL), `process.exit(1)` | code 1, no signal | no | |
+  | `process.exit(0)` | no error | no | |
+
+  So the reporter writes a line with no case, once for a file, in three more situations: that diagnostic; an end with a signal or a code
+  other than 1; and, when the whole run ends, a file that began tests but sent no summary of its own (not at the file's end, as node may
+  hold back what a file sent). A test has begun once it is taken up (`test:dequeue`). Its `test:start` comes only with its result, and an early
+  end can cut that off: a file whose first test passed and whose second then called `process.exit(0)` at once sent no result at all. A file that starts no test, or skips all of them, gets none. In a main run only a file that really ended
+  early gets such a line, and it changes nothing there: the other readers of these lines (the open files of a stall or a stop, the
+  files' times with P4's list, how long nothing has ended) pass it over, and a run's failed files come from its log. `process.exit(0)` in a
+  file whose tests had all passed is still green in a main run, as before. A newer Node must show the table again before the rules
+  count on it: the test runs these cases for real.
 - **A run that is stopped** (src/runStop.mjs `stopKind`; land.ps1 asks it with tools/landing.mjs `stop-kind`). It hung (no output for
   15 minutes) or its time was up. Either says "could not check: the PC was slow or a test hung" with the files still open
   (`could-not-check`), never "the change failed". It is `own-gate` only when the change touches every file still open and the run hung:
@@ -9995,6 +10019,69 @@ exactly the commit it tested, so one full check gives main its verdict at once.
   slot passed by itself and would have failed in every go-live (the core review found it before the go). So every made-up landing, and
   each run of the queue beside one, gets an environment without the HEAVY_RUN_* and GOLIVE_* variables but its own lock.
   test/landScriptFull.test.mjs sets those variables itself, so it runs the same by itself as in a go-live.
+- **A test that also fails on main** (src/compareWithMain.mjs; the person, 2026-11-30: "we check the test suite only once? if its
+  green fine, if its red, only then can we compare with main right?"). `nextStep` is the whole decision
+  for one red file, asked after each run; nothing stored is compared:
+  1. its rerun alone passes: it passes;
+  2. it fails again alone: it runs alone on main's current code (`beforeFull`). When every case that failed in the rerun also fails
+     there, it is not this change's fault: the file counts as passed and gets a fix step once the change is live;
+  3. anything else (main passes, fails other cases only, or cannot be compared): one last try on the change. Green passes; red refuses,
+     and the refusal says which cases failed and what main's run said. When the rerun alone cannot be compared, main's run could change
+     nothing: the last try comes at once, and the refusal says "not compared with main: <why>". The kind is `own-gate` once a run
+     alone on the change failed for its tests, `pc-fault` when each failed for the PC.
+
+  **A case** is its full name with the groups around it; the error text is not compared. One that failed twice under the same full
+  name must fail at least as often on main. Only runs that ended by themselves and named their failed cases are compared, so not one
+  that stalled, crashed or failed outside any case (the table above), and not a rerun that ran fewer tests than main's run: tests that
+  disappear could hide behind an old failure. Every failure of the run counts, and node gives a case the file that calls `test()`. So a
+  failure with the path of another file (a helper that defines a test) makes the run one that cannot be compared.
+
+  **A timeout says nothing of the code** (the core review: a slow PC during main's run must not excuse a real failure; `sameFailures` has
+  the whole rule). When the rerun failed for its tests and main's run failed only for the PC (gateVerdict's `cause`), they cannot be
+  compared; when both failed only for the PC, they are. In any other two runs a case that only timed out or was cancelled on main
+  (`late`) stands only for one that did the same in the rerun. One that failed for real on main stands for either.
+
+  **Stops.** A hang in a run on the change is `could-not-check`, or `own-gate` when the change touched every file that
+  was still open (`stopKind`'s answer). When the time for all reruns is up, in any of the three runs, it is always `could-not-check`. A run
+  that never got its slot, any of the three, refuses as `pc-fault` at once: a last try could wait as long again.
+
+  **Never compared** (`neverCompared`; then the second red refuses at once): a test file that the change adds or edits; a guard test
+  (test/guard-files.json); and nothing in the whole go-live when the change touches what runs or judges the tests (`RUNNER_FILES`,
+  src/goliveFiles.mjs) or any file under test/ or fixtures/ that is no test file, as any test may import it or read it by path. When the
+  change or the guard list cannot be read, nothing is compared. The change is git's list without renames, so a file that moved has both
+  its paths, and with `core.quotepath` off, so a name with another letter comes as it is. A name that git still puts in quotes (one with a
+  special character) means that the change could not be read (`pathsOf`). `RUNNER_FILES` holds what the go-live runs and every module that loads
+  (a test follows the imports), and its files are also in `LAND_GLOBS`. A change that edits other test files is still compared, so no
+  test file, helper or fixture may import or name another test file: a test fails on it, for each fixed path (one put together at run
+  time is not seen). What two tests share stands in a helper, as test/unhidden.mjs. Tests: test/compareWithMain.test.mjs.
+
+  **In land.ps1** (`Get-FileStep`): after each run of a file it has tools/landing.mjs `run-result` write that run down, from its own log and
+  its reporter's lines alone, so main's failures never count as the change's. That call also says gate-check's verdict of the run, so a
+  run is judged once. A result that nobody can read is never green, and when only the verdict of a stopped run got lost, the refusal has
+  `rerun-step`'s own words and kind. `rerun-step` then asks `nextStep`, and land.ps1 does what it
+  says, with at most one run on main and one last try. All go through the same `Invoke-RerunAlone`: the same command, place and priority,
+  and the same 20 minutes together. The hand-off place always starts in the gate's own worktree. The gate log has each run in full under
+  its own heading: "rerun alone: <file>", "on main <commit>: <file>" and "last try: <file>". A refusal says the cases and what main's
+  run said. After a `pc-fault` the other red files still get their turn, so a later `own-gate` wins; `own-gate` and a stopped run end it.
+
+  **Main's worktree** stands at `beforeFull`. It is made for the first file that needs it and used again. It and the gate's own go
+  through the same three functions (`New-`, `Add-` and `Remove-GateCheckout`): the name `land-gate-*` and its owner file, so the sweep of a cut
+  landing finds both, and the same checks of the junction and the shared node_modules. Main's goes first, and one that ends early does not
+  keep the other from going. The junction counts as made before `mklink` starts: one that timed out may still be there, and git would delete
+  through it. When main's worktree cannot be made, no file is compared: each gets its last try.
+
+  **Afterwards.** The landings line ends with three fields. `excused` (`[{ file, cases, main }]`) and `lastTry` (`[{ file, ok }]`) are
+  empty when there are none. `failing` is `null` when nothing was run again, so it says nothing of the files (refused at the guard tests,
+  say, or a green main run). It is `[]` when red files were run again and none of them was refused (something else may still have
+  refused the go-live, such as the mod check), and else the files that were refused. A step that comes back from the go-live line names
+  those (src/goliveRunner.mjs `failingOf`); only with `null`, or in a line of before, does it name what the gate log has, which is every file that was
+  ever red. The notes on excused files and last tries that passed are in the gate log too, as the line starts land.ps1 without a window.
+
+  For a go-live that landed, the board's pass of the daily run files a fix step for each excused file ("Also fails on main: <file>",
+  src/goliveExcused.mjs). An open red step of either kind says it already when it names the file and each failed case, so one fault
+  gets one step; never one in review, or one that gave no verdict: the daily run's rule, in the same code (`redCovers`). When the file
+  that was excused is the go-live script's own test, that go-live has no daily result, so the next one makes the daily run. Tests: test/goliveDaily.test.mjs and test/landScriptFull.test.mjs (the real script).
+  Main's land.ps1 runs a go-live, so all this works from the go-live after its own.
 - **What is gone:** the light check's choice (src/lightCheck.mjs, test/slow-files.json), probation, and the full run with its runner,
   schedule, board pass, reruns and kept turn (src/bigSuite.mjs, src/bigSuitePass.mjs, tools/big-suite.mjs, config
   `bigSuite`). land.ps1 no longer asks for its status. A stall's second line ("failed before the stall: ...", B1575) went too, because
