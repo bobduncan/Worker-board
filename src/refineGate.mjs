@@ -72,6 +72,8 @@ const msOf = line => {
 const RETURNED = /^\d{4}-\d\d-\d\d \d\d:\d\d\s+[^:]+:\s+(?!new |queued )[a-z][a-z ]* → refined\b/
 const endOfMinute = at => (Number.isFinite(at) ? at + MIN - 1 : null)
 const closedTimes = step => (step.refined?.closed ?? []).map(ask => Date.parse(String(ask.since ?? '').replace(' ', 'T')))
+/** B1666: the minutes the open asks under the step stopped holding it (`refined.freed`), as ms; only `countsFrom` reads them. */
+const freedTimes = step => (step.refined?.freed ?? []).map(ask => Date.parse(String(ask.since ?? '').replace(' ', 'T')))
 const historyOf = step => (Array.isArray(step.item?.history) ? step.item.history.map(line => String(line).replace(/^[-*]\s+/, '').trim()) : [])
 
 /**
@@ -85,12 +87,14 @@ export function lastAnswerAt(step) {
 
 /**
  * B1659: from when the board's own rounds for a step count (`refineStop`): the newest of the person's last answer on it, its
- * last return to the ready list and its last closed ask (`refined.closed`), each as the end of its minute; 0 for none. So a
+ * last return to the ready list and its last closed ask (`refined.closed`), each as the end of its minute; 0 for none. B1666: and
+ * the last time an open ask under it stopped holding it (`refined.freed`). So a
  * step whose rounds were used up gets its word once it is back, or once its ask closed.
  */
 function countsFrom(step) {
   const returned = endOfMinute(msOf(historyOf(step).findLast(one => RETURNED.test(one)) ?? ''))
-  const closed = closedTimes(step).map(endOfMinute)
+  // B1666: and the last time an open ask under it stopped holding it (`refined.freed`), as a close; B1691's wait reads only the closed.
+  const closed = [...closedTimes(step), ...freedTimes(step)].map(endOfMinute)
   return Math.max(0, ...[lastAnswerAt(step), returned, ...closed].filter(Number.isFinite))
 }
 

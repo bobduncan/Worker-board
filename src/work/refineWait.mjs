@@ -7,12 +7,12 @@ import { refinedAt, refinedKey, refinedOf, refineStateOf, withAsks } from '../ba
 import { refineStop } from '../refineGate.mjs'
 import { stepNotes } from './adapter.mjs'
 import { valueOf } from './item.mjs'
-import { closedAsksOf, refineAsksOf } from './stepAsks.mjs'
+import { closedAsksOf, freedAsksOf, refineAsksOf } from './stepAsks.mjs'
 
 const MIN = 60_000
 
 /** A store step's refine block as the backlog reads it (`step.refined`), the asks under the step (B1659: also the closed ones) folded in; null for none. */
-export const refinedOfItem = (items, item) => withAsks(refinedOf(stepNotes(item)), refineAsksOf(items, item), closedAsksOf(items, item))
+export const refinedOfItem = (items, item) => withAsks(refinedOf(stepNotes(item)), refineAsksOf(items, item), closedAsksOf(items, item), freedAsksOf(items, item))
 
 /**
  * B285: whether a refine block answers a refine word of the board's: it shows the round the word asked for, or (the newer
