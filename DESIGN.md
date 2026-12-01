@@ -3479,8 +3479,8 @@ worker for another try, until the attempts stall; only then the person's call, w
     was last handed in decides: by its report, or by its move to "in line" in a flow with a go-live line (`lineUp`). There is
     one record per hand-in: the landing (in line → review) is no hand-in, so it writes none (`isOwesRecorded`), but for a step
     that went in the line before the record; a step that comes back from the line is handed in anew, with a record of its own.
-    Only the line `move` writes counts, or "reported again", for the last report too (B1642: `reportLines.mjs`, "What counts as a
-    report", the one rule of every reader): a checkpoint with "→ review" in its words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
+    Only the line `move` writes counts, or "reported again", for the last report too (B1642: `reportLines.mjs`, the rule that the
+    ten readers listed in "What counts as a report" ask too): a checkpoint with "→ review" in its words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
     nor do points written into a step that owed none.
     An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
     whose settings name no partner (B1634: never one whose chat is only missing from the list). A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
@@ -10870,20 +10870,29 @@ in one commit.
 - **One rule, one place**: `src/work/reportLines.mjs`. It imports nothing, so a reader in any folder takes it without a loop. It
   reads only the words after the writer's name (`wordsOf`, B356), and there only the board's own (`handIn`, B1629): a move as
   `move` writes it (a state's name of at most four words of letters, the arrow, the new state), or "reported again" or "check
-  asked again", each up to the end or " (". What a why in brackets says never counts. A reader never has a pattern of its own.
-- **What each reader asks**, the same real lines as before:
+  asked again", each up to the end or " (". What a why in brackets says never counts. None of the ten has a pattern of its own.
+- **The ten readers and what each asks**, the same real lines as before (the result check reads the same rules since B1629):
   - `isHandedIn` (a move to review or into the go-live line, or "reported again"; never the landing's "in line → review"): the
     clear owed and the step handed back (`clearOwed.mjs`), the check that runs (`handover.mjs` `checkPendingOf`), when a worker's
-    step ended for it (`endedByOf`, the health summary's "last report"), and the owed result check's record (B1629).
+    step ended for it (`endedByOf`, the health summary's "last report"). Also the owed result check's record.
   - `isReport` (a move to review, the landing's too, or "reported again"): one recap per report (`recap.mjs`), the board's own
     update just after a report (`selfUpdate.mjs` `reportedNotLogged`), the warnings in `work next` and the cut result (`api.mjs`
-    `reportedAtMs`, `cutField`), and the result check since the last report (`resultCheck.mjs`).
+    `reportedAtMs`, `cutField`). Also the result check since the last report (`resultCheck.mjs`).
   - `isMoveToReview` (the move alone): a free worker's "Last task" (`held.mjs`).
   - `isReportOrAsked` (a report, or the person's "check asked again"): a stuck check's runs (`stuckChecks`) and `faults-gone`.
 - **The board's check line** (`boardCheckOf`) is as strict, for the step handed back and the check that runs: only a line that the
   board wrote. Before, a checkpoint that quoted "server: check failed" could end a running check too early in `checkPendingOf`.
-- **Not changed**: the other patterns that read the board's own words in History (the cut, a check run again, the checks that the
-  rule `report-check-twice` and the reconciler's back word count). They stand with their own readers.
+- **A chat's name with ": " in it** ("Maps: 2"): `wordsOf` stops at the first ": ", so none of its lines is read. Only for the result
+  check does that fail safe (its step waits). Where the old patterns counted its reports, they are missed now: a second report
+  gets no recap of its own when the first one had one; the board's own update does not wait for its log; `work next` can leave out
+  its report's warnings; a check can name an earlier report's cut; a stuck check's runs are counted from before its report; and
+  `faults-gone` does not see its report (the "check pending" line after a report still holds that rule back). The clear owed, the
+  hand-over, the health summary and "Last task" never read a name with a ":" in it. No chat has such a name (2026-12-01). The
+  rule stays strict: if it skipped to a later ": ", free words would count again.
+- **Not changed**: `handOut.mjs` `FINISHED_MOVE`, an eleventh reader of a report, still takes " → review" or " → done" after any
+  words. It affects only the follow-up: its time, and which worker a step prefers. The other patterns that read the board's own
+  words in History stand as they were too, among them the cut, a check run again, and the check lines that the rule
+  `report-check-twice` and the reconciler's flag of a failed check read (both still match "server: check ..." anywhere in a line).
 - **Failing would look like**: a step handed back that shows "Checking", or whose worker gets no "back to you" line, with a
   checkpoint after the failed check; a worker told to stop its own tests on a step it mends; or, the other way round, a real
   report that counts for nothing (no clear owed, no "Last task", a check that is never "Checking"). No rule watches for either.

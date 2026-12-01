@@ -1,10 +1,11 @@
-// B1642: which History lines report a step, for every reader on the board. A step's History ("- <date time> <who>: <words>") holds
+// B1642: which History lines report a step, for the ten readers listed in DESIGN.md ("What counts as a report"). A step's History ("- <date time> <who>: <words>") holds
 // the board's own words (a move, "reported again", "check failed: ...") beside free words of a chat: a checkpoint's next action, a
 // step of its plan, a wait, a hold, the why of a move. Ten readers each looked for "→ review" anywhere in the line, so a worker whose
 // report the board's check had handed back could hide that by writing a checkpoint such as "land it, then → review": the step read as
 // reported anew, its check as still running ("Checking"), no "back to you" line went out, its row lost the step, and the worker could
 // be told to stop its own tests. It had not happened: all 1,391 such lines on 2026-12-01 were real. B1629 wrote the strict rule for
-// the owed result check; it stands here once, and every reader asks it. A pattern of its own in a reader is the old fault.
+// the owed result check; it stands here once, and the ten readers listed in DESIGN.md ask it, as resultCheck.mjs does. A pattern of
+// its own in one of them is the old fault. handOut.mjs FINISHED_MOVE still has one (DESIGN.md, "Not changed").
 //
 // What failing would look like: a step the board handed back shows "Checking" with no "back to you" line, or a step in review whose
 // History has a checkpoint with "→ review" or "server: check failed" after its newest report line. A real report that no longer
@@ -16,8 +17,11 @@ const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
 
 /**
  * The words of a History line ("- <date time> <who>: <words>"): what follows the first ": " after the time. The
- * second review (B356): only there, so free words further on ("no longer waits for: result check passed") never count; a
- * chat whose name holds a ":" is not read, which fails safe (its step waits).
+ * second review (B356): only there, so free words further on ("no longer waits for: result check passed") never count.
+ * A chat whose name holds ": " ("Maps: 2") is not read. Only for the result check does that fail safe (its step waits). Its real
+ * reports are missed by recap.mjs, selfUpdate.mjs, api.mjs (reportedAtMs, cutField, stuckChecks) and repair.mjs faults-gone, which
+ * counted them before B1642 (DESIGN.md says what that costs). clearOwed.mjs (and health.mjs through it), handover.mjs and held.mjs
+ * never read a name with a ":". No chat has such a name (2026-12-01). Never skip to a later ": " for one: free words would count again.
  */
 export const wordsOf = line => String(line).replace(HISTORY_TIME, '').match(/^.*?:\s(.*)$/)?.[1] ?? ''
 
