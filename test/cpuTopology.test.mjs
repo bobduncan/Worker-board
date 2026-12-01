@@ -210,10 +210,10 @@ test('S4: the limiter tells the level at start and on a change without waiting o
     // A writer that never settles must not hold the CPU pass (F24: the first pass gives the board its Normal priority back).
     const cpu = cpuLimiter({ file, platform: 'win32', cores: 24, sessions: async () => [], processes, now: () => 9000, onLevel: one => { heard.push(one); return new Promise(() => {}) }, note: () => 'No core map (x): heavy runs are not fenced.' })
     await cpu.apply()
-    assert.deepEqual(heard, [{ level: 'full', since: 500, who: 'the board page' }])
+    assert.deepEqual(heard, [{ level: 'full', since: 500, who: 'the board page', away: null }])
     const done = await cpu.set('low', 'chat Game - Worker 2')
     assert.equal(done.ok, true)
-    assert.deepEqual(heard.at(-1), { level: 'low', since: 9000, who: 'chat Game - Worker 2' })
+    assert.deepEqual(heard.at(-1), { level: 'low', since: 9000, who: 'chat Game - Worker 2', away: null })
     assert.deepEqual([done.result.since, done.result.who, done.result.coreMap], [9000, 'chat Game - Worker 2', 'No core map (x): heavy runs are not fenced.'])
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { level: 'low', at: 9000, who: 'chat Game - Worker 2' })
   } finally {
@@ -239,7 +239,7 @@ test('S4: the head\'s CPU line names who set the level and when, with the date w
 test('S4: the server wires the writer: opt-in, level without waiting, beat on every CPU pass, stop on exit, who from the call', async () => {
   const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
   assert.match(server, /const heavyMode = writesModeOf\(\{ config, isDemo, isShowOnly, historyFrom \}\) \? modeWriter\(/)
-  assert.match(server, /onLevel: state => heavyMode\?\.level\(state\)/)
+  assert.match(server, /onLevel: state => \{\s*heavyMode\?\.level\(state\)/)
   assert.match(server, /loops\.run\('cpu', \(\) => cpu\.apply\(\)\)\.then\(\(\) => heavyMode\?\.beat\(\)\)/)
   assert.match(server, /process\.on\('exit', \(\) => heavyMode\.stop\(\)\)/)
   assert.match(server, /cpu\(\{ \.\.\.parsed, who: levelWho\(req\.headers, parsed\) \}\)/)

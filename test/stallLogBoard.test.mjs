@@ -97,6 +97,9 @@ test('a state rebuild that holds the loop 2.6 s is a stall in data/stalls.json n
     await put(join(app, 'a', 'b', `local_${id}.json`), JSON.stringify({ title: `Garden - ${name}`, sessionId: `local_${id}`, cliSessionId: id, cwd: project, isArchived: false, createdAt: name.length, lastActivityAt: NOW - MIN }))
     await put(join(transcripts, `${id}.jsonl`), `${[typed(NOW - 9 * MIN, 'Go on.'), answer(NOW - 8 * MIN, 'On it.')].join('\n')}\n`)
   }
+  // B1677: the project's sync.json is there, so a run parses it: its JSON is timed as sync's part syncRead only through the server's
+  // kept() handing its parse on to readKept (without the file a run has nothing to parse, and the part is missing either way).
+  await put(join(project, '.claude', 'sync.json'), '{"noted":[],"seen":{}}')
   await writeStore(join(project, '.claude', 'work'), migrateBacklog('## Garden\n- [ ] B730 Something else (about 1 h)\n', { now: NOW }), undefined, { now: NOW })
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'stalls', project, port, gamePort: 7370, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
@@ -151,7 +154,9 @@ test('a state rebuild that holds the loop 2.6 s is a stall in data/stalls.json n
   await until(async () => (runs = await lines()).length > 0, 'a sync run\'s line in data/sync-runs.jsonl')
   const [line] = runs
   assert.ok(line.from >= NOW && line.to >= line.from, JSON.stringify(line))
-  for (const part of ['memoryBefore', 'view', 'seen', 'apply', 'watch rule board-slow', 'watch rule stale-checkpoint', 'memory', 'memoryCopy', 'memoryWrite']) {
+  // syncRead: the timed parse of sync.json (B1677). memoryRead is left out on purpose: loop.mjs times memoryOf under that name too,
+  // so it stands in the line even when the file's own parse is not timed, and proves nothing here.
+  for (const part of ['syncRead', 'memoryBefore', 'view', 'seen', 'apply', 'watch rule board-slow', 'watch rule stale-checkpoint', 'memory', 'memoryCopy', 'memoryWrite']) {
     assert.ok(Number.isFinite(line.parts[part]), `${part} is timed: ${JSON.stringify(line.parts)}`)
   }
   // The run filed its incident, so the state was read anew in it: that hold is in its line, in no timed part, with the rebuild named.

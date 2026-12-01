@@ -478,7 +478,7 @@ export async function tick(store, state, now) {
     await store.record([{ at: Math.max(aliveAt, last.at), gap: true }])
   }
   const chats = state.chats.filter(chat => !chat.isLeftover)
-  await store.record(changes(lastByChat(store.lines()), chats, now))
+  await store.record(changes(lastByChat(store.lines()), chats, now, { isPersonPause: state.pause?.state === 'pausing' }))
   // Pause truth item 5: a gap that no chat line followed (the trial board has no chats) ends at this look: the board answers, so it is not off.
   if (store.lines().findLast(line => !isCameDown(line))?.gap === true) await store.record([{ at: now, ran: true }])
   await store.alive(now)

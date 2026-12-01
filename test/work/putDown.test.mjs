@@ -6,11 +6,13 @@
 // of 2026-11-26 (Worker 1 on B1442 blocked by the unlanded B1440 for 14 hours), made-up names.
 
 import assert from 'node:assert/strict'
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { runningLanding } from '../../src/landing.mjs'
 import { workApi } from '../../src/work/api.mjs'
 import { overlapIn } from '../../src/work/guards.mjs'
 import { CHOICE_WHY, NEARLY_RANK, isNearlyFinished, match, readyList } from '../../src/work/handOut.mjs'
@@ -404,4 +406,42 @@ test('the words and their reading: GIVEN_BACK reads the put-down line as a give-
   const dropped = step('B1442', 'refined', {}, { History: [said(600, 'Worker 1', 'queued → taken'), `- ${stamp(NOW)} server: in progress → refined (given back by the board: Worker 1 did not resume it (asked 15:30))`] })
   assert.deepEqual(givenBackOf(dropped), [{ at: NOW, chat: 'Worker 1', putDown: false }])
   assert.match(givenBackRefusal(dropped, 'Worker 1'), /^B1442 was given back by the board at 16:00: stop that work and run work next$/)
+})
+
+test('B1662, by the real calls: no usable lock and a newer guard log beside the go-live\'s gate log: work step and work block put nothing down while its branch goes live; after its landings line both work as today', async () => {
+  const data = await mkdtemp(join(tmpdir(), 'b1662-data-'))
+  const { dir, read, end } = await garden([recorded(), blocker()])
+  try {
+    mkdirSync(join(data, 'landings'))
+    const gate = join(data, 'landings', '20261127-154500-b1442-sandbox.log')
+    writeFileSync(gate, 'gate running\n')
+    utimesSync(gate, new Date(ago(14)), new Date(ago(14)))
+    // A finished go-live's guard log, newer than the running gate log (and the running one's own, newer still).
+    const other = join(data, 'landings', '20261127-150000-b1629-owed-check-stays.log')
+    writeFileSync(other, 'gate\n')
+    writeFileSync(`${other}.guards.log`, 'guards\n')
+    utimesSync(other, new Date(ago(40)), new Date(ago(40)))
+    utimesSync(`${other}.guards.log`, new Date(ago(3)), new Date(ago(3)))
+    writeFileSync(`${gate}.guards.log`, 'guards\n')
+    utimesSync(`${gate}.guards.log`, new Date(ago(13)), new Date(ago(13)))
+    const otherLine = `${JSON.stringify({ at: new Date(ago(35)).toISOString(), by: 'Worker 3', branch: 'b1629-owed-check-stays', result: 'landed', gateLog: other })}\n`
+    writeFileSync(join(data, 'landings.jsonl'), otherLine)
+    // As server.mjs wires it.
+    const landingNow = () => runningLanding({ dir: data, now: NOW })
+    const call = body => workApi({ chat: 'Worker 1', ...body }, { dir, now: NOW, prefix: '', roleOf: chat => ROLES[chat] ?? null, chats: Object.keys(ROLES), overlapsOfStore: true, isPushed: async () => true, landingNow })
+    for (const body of [{ action: 'step', id: 'B1442', commit: 'abc1234', next: 'landing' }, { action: 'block', id: 'B1442', on: 'B1440' }]) {
+      const kept = await call(body)
+      assert.equal(kept.ok, true, kept.why)
+      assert.doesNotMatch(kept.result.text, /put .* down/, body.action)
+      assert.equal(valueOf((await read()).get('B1442'), 'Owner'), 'Worker 1', body.action)
+    }
+    // Its landings line: the go-live is over, the step is put down as today.
+    writeFileSync(join(data, 'landings.jsonl'), `${otherLine}${JSON.stringify({ at: new Date(ago(1)).toISOString(), by: 'Worker 1', branch: 'b1442-sandbox', result: 'refused', gateLog: gate })}\n`)
+    const down = await call({ action: 'block', id: 'B1442', on: 'B1440' })
+    assert.match(down.result.text, /The board put B1442 down/)
+    assert.equal(valueOf((await read()).get('B1442'), 'Owner'), null)
+  } finally {
+    await end()
+    await rm(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })
