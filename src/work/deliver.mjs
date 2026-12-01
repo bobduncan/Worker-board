@@ -16,6 +16,7 @@ import { isHolding } from './pause.mjs'
 import { isFailedForGood, sweepOutbox } from './outboxSweep.mjs'
 import { assetsFolderOf, listAssets } from '../assets.mjs'
 import { SYNC_LINE_MS, assetResends, workLineWhy } from './workLines.mjs'
+import { nextUnasked, unaskedWaitOf } from './unaskedWord.mjs'
 import { PARTNER_AGAIN_MS, isPartnerAskWord, partnerAskWords } from './partnerAnswers.mjs'
 import { AGAIN_MS, effortWords, goesAgain, isMootChanged, isSetRefused, lastWord, sameTarget } from './effort.mjs'
 import { RESTART_AGAIN_MS, RESTART_COMMAND, restartWords } from './modRollout.mjs'
@@ -99,8 +100,14 @@ export function sendOnce({ dir, key, words, outbox, state, now, maxChars, newId,
       const sent = latestOf(outbox.outbox(), before.message)
       if ((before.again ?? 0) >= 1 || keep === undefined || !isUntaken(sent, now, keep)) return null
     }
+    // B1669: an "unasked" word goes only as the next of its wait, by the outbox as it is now (unaskedWord.mjs, as the rule asks it).
+    const unasked = unaskedWaitOf(words.syncKey)
+    const next = unasked === null ? null : nextUnasked(unasked, outbox.outbox(), words.to)
+    if (unasked !== null && next?.key !== words.syncKey) return null
     const message = { id: newId(), at: now, ...words, state: 'waiting' }
     try {
+      // One that can't be closed any more was taken meanwhile: it arrives, so none goes.
+      for (const id of next?.close ?? []) if (!await outbox.close(id, 'dropped', 'another word goes for it', now)) return null
       await outbox.say(message)
     } catch {
       return null

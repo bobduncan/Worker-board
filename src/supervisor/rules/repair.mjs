@@ -36,6 +36,7 @@ import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
 import { isReportOrAsked } from '../../work/reportLines.mjs'
 import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
+import { nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
 import { leakedWords } from '../browsers.mjs'
@@ -425,8 +426,9 @@ function partnerAsk(view) {
  * fix was done or its ask point answered, or its checker never filed the ask point it owed, UNCHECKED_MS after its check) and has
  * no open Quality Assurance task: the board makes one at once. B1103 (X163): at most once after a check that waited with no ask
  * filed or named: when the check of a task made for that waits so again (kind 'unasked'), no task is made; the step reads "its
- * checker filed no ask point" and the partner gets one word (once per wait, the outbox keeps its key) to file the ask or name the
- * open one that carries it; B1118: likewise when a task made for an answered ask point leaves it for the person again (the work API's `qa-task`, no word to the partner, no 30 minutes of
+ * checker filed no ask point" and the partner gets one word to file the ask or name the open one that carries it. B1669: one word
+ * that arrives per wait (the same step and start); until then a dropped word counted as sent. One that ended without arriving goes
+ * again under a new key, three in all, and waits as long as its wait lasts (work/unaskedWord.mjs says it, for the delivery too); B1118: likewise when a task made for an answered ask point leaves it for the person again (the work API's `qa-task`, no word to the partner, no 30 minutes of
  * waiting: the maker is idempotent, so the check path and this rule in one minute make one). A board whose settings name no partner
  * (`hasPartner` false) has no step that waits for a check, and makes none. B1634: while a named partner's chat is missing from the
  * list (`partner` null) a task is made all the same; only the one word to it waits until it is back. Clearing needs no partner: an
@@ -451,10 +453,11 @@ function unchecked(view) {
       if (wait?.kind === 'unasked') {
         // B1634: not made while the partner's chat is missing, so it goes, once, when the chat is back.
         if (partner === null) continue
-        const key = `unasked ${id} ${stamp(wait.since)}`
+        // B1669: none while one of this wait waits, or once one arrived; one that ended without arriving goes again, three in all.
+        const next = nextUnasked(unaskedKey(id, stamp(wait.since)), view.outbox ?? [], partner.name)
         // F9's review, round 3: through wakeOr: no word to a partner whose Workers mod was unloaded.
-        const fix = (view.outbox ?? []).some(message => message.syncKey === key) ? null : wakeOr(key, { do: 'wake', chat: partner.name, id, text: unaskedWords(id, wait) }, null)
-        if (fix !== null) found.push(finding('unchecked', key, id, `${id} ${wait.text} twice: no new QA task; ${partner.name} is asked to file or name it`, fix))
+        const fix = next === null ? null : wakeOr(next.key, { do: 'wake', chat: partner.name, id, text: unaskedWords(id, wait) }, null)
+        if (fix !== null) found.push(finding('unchecked', next.key, id, `${id} ${wait.text} twice: no new QA task; ${partner.name} is asked to file or name it`, fix))
         continue
       }
       if (wait?.kind !== 'check' || openQaTaskOf(byId, id) !== null) continue
