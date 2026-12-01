@@ -306,8 +306,9 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
 - A `yield:` job of over about 5 minutes (many mutants, seeds or measures) keeps its results with `tools/pieces.mjs` (F131; its header shows
   a whole job): after a go-live stopped it, only the pieces without a saved answer run again, if the commit, its scripts, its list of pieces
   and the helper with its rule (`src/landing.mjs`) are the same and the worktree is clean. Its control always runs first, and a kept result always shows as kept. Import it
-  from the board's main checkout. It does not queue the job, stop a piece that hangs, put back what a piece itself writes, or see a change
-  of node or the packages: after such an update use a new results folder.
+  from the board's main checkout. It does not queue the job, stop a piece that hangs (its run must end its
+  whole process tree itself at a limit, never by spawnSync's timeout: the header says how), put back what a piece itself writes, or see a
+  change of node or the packages: after such an update use a new results folder.
 - Tests bite (B527): when your change touches a test file, make the mutant before you report: in a scratch copy
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that

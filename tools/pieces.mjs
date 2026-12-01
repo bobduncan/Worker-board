@@ -1,7 +1,9 @@
 // F131 (2026-12-01): a long `yield:` job that keeps its results. A go-live stops such a run, and its command starts over; with this its
 // script starts over too, but the pieces that had ended are kept. A job is its own small script:
 //   import { answerOf, runPieces } from '<board>/tools/pieces.mjs'
-//   const tests = () => answerOf(spawnSync(process.execPath, ['tools/test.mjs', 'test/a.test.mjs'], { cwd: folder, encoding: 'utf8', windowsHide: true, timeout: 600_000, ... }))
+//   // No output for 2 minutes (longer than its slowest test file takes): tools/test.mjs ends its whole process tree, and that is no answer.
+//   const env = { ...process.env, TEST_STALL_MS: '120000' }
+//   const tests = () => answerOf(spawnSync(process.execPath, ['tools/test.mjs', 'test/a.test.mjs'], { cwd: folder, env, encoding: 'utf8', windowsHide: true, maxBuffer: Infinity }))
 //   const { code } = await runPieces({ folder, results, script: import.meta.filename, control: tests,
 //     pieces: [{ name: 'no check', changes: [{ file: 'src/a.mjs', from: 'if (a)', to: 'if (true)' }], run: () => { const got = tests(); return { ...got, ok: !got.ok } } }] })
 //   process.exitCode = code
@@ -21,8 +23,10 @@
 // - Commit, worktree, script and the files that pieces change must be as at the start, before each piece and before its result is saved. If
 //   not, the job stops there. When putting back after a piece fails, it ends with an error, and the note of the changes stays for the next start.
 // - Two starts at once in one worktree, or with one results folder: the second one stops. Windows frees the lock (a named pipe) by itself.
-// It does not: queue itself, stop a piece that hangs (its run needs its own time limit), see what else a piece depends on (node,
-// node_modules, the PC, other files), or put back what a piece itself writes.
+// It does not: queue itself, stop a piece that hangs, see what else a piece depends on (node, node_modules, the PC, other files), or put
+// back what a piece itself writes. A piece's run must end its WHOLE PROCESS TREE itself when it hits a limit, or what it started may
+// change the worktree during the next piece. spawnSync's timeout and maxBuffer end only the first process (tools/test.mjs, not the
+// tests), so they are no limit for it. TEST_STALL_MS is; TEST_TIMEOUT_MS is not: it only fails a test, whose file may stay open.
 
 import '../src/gitEnv.mjs' // first (F125)
 import { execFile } from 'node:child_process'
