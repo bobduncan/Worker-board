@@ -7,6 +7,7 @@
 // refused it) is judged too: once its purpose is gone it is closed `dropped` with its why, so the health summary and
 // rule 8 stop naming it; one that still matters stays failed, for the person to see.
 
+import { isRefined } from '../backlog.mjs'
 import { shownChats } from '../bridge.mjs'
 import { heldTooLong, isHandTaken, isMootSpawn, isTaskStopWord, mootWhy, stopSettleWhy } from '../hands.mjs'
 import { RESUME_STEP, isLimitStopWord, waitsLong } from '../say.mjs'
@@ -20,6 +21,7 @@ import { stamp } from './migrate.mjs'
 import { OLD_CHECK_WHY } from './qaTask.mjs'
 import { gitCheckAtMs, gitCheckPassed } from './resultCheck.mjs'
 import { readStore } from './store.mjs'
+import { refinedOfItem } from './refineWait.mjs'
 import { RESUME_KIND, TIMED_STATES, markerStep } from './holderTimers.mjs'
 import { WITH_WORKER } from './rethink.mjs'
 import { workLineWhy } from './workLines.mjs'
@@ -170,6 +172,9 @@ function whyClosedNow(message, ctx) {
     // A step is refined while it is new; a later round (B387: three in a row) also while it waits refined.
     const holds = state === 'new' || (state === 'refined' && (message.round ?? 1) > 1)
     if (!holds) return { state: 'dropped', why: item === undefined ? 'the step is gone' : `the step is ${state} now, not new` }
+    // B1659: the board's own word waits for a step on the ready list only while that step waits for it: not once its block is ready
+    // with nothing to fold in (the refine gate sends none then). The person's own Refine asks for a round of a ready step: it stays.
+    if (message.board === true && state === 'refined' && isRefined(refinedOfItem(items, item))) return { state: 'dropped', why: `${message.about} is ready now, with nothing to fold in` }
   } else if (message.command === 'result-check') {
     // T9.1.1: the result check is a Quality Assurance task now, and the Advisor can no longer file a step check: an old word of the
     // board's is closed whatever the state of its step (also without a store to judge it by).

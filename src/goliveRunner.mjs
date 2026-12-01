@@ -26,16 +26,14 @@ import { ROLLBACK_FAILED_WORDS, itemFor, landingOf, landingResult, landingsOf, l
 export const LINE_EVERY_MS = 30_000
 
 /**
- * The runner's `apply`: the work API as the board (`workAction`); after a change the board's kept reads are dropped (`reset`), and
- * (B1629) the chats its answer wakes are told (`wake`, server.mjs `sendWakes` as a loop of its own): a step that comes back from the
- * line with its refine round open wakes the partner. A refused call resets and wakes nothing.
+ * The runner's `apply`: the work API as the board (`workAction`); after a change the board's kept reads are dropped (`reset`),
+ * which waits for nothing. B1659: it sends no word and reads no state, so a read that hangs never holds the line: no answer of
+ * the line's calls names a chat to wake (a step back with its round open gets the refine gate's word, src/refineGate.mjs). A
+ * refused call drops nothing.
  */
-export const lineApply = ({ workAction, reset, wake }) => async body => {
+export const lineApply = ({ workAction, reset }) => async body => {
   const done = await workAction(body, 'server')
-  if (done.ok) {
-    reset()
-    await wake(done)
-  }
+  if (done.ok) reset()
   return done
 }
 
