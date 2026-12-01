@@ -551,7 +551,7 @@ older form, also answered or accepted, is not refined; `src/backlog.mjs`, `isRef
 block).
 At every look the board that delivers does by itself (`src/refineGate.mjs`), only while no refine is open, the person's
 neither: it sends one step to the Advisor in the Refine button's words, first a step the person asked to queue, then
-a step the main chat queued before it was refined, then (B312) a step, also an old one, the person answered on after
+a step the main chat queued before it was refined (B1659: only where no store holds its state), then (B312) a step, also an old one, the person answered on after
 its block was last written (an ask under it, its refine questions, or accepting the refine, by the step's History),
 then (B1659) a step on the ready list that waits for the Advisor, also an old one (`back`, below), then a new step (above the highest one on the backlog at its first
 look, kept in `data/refine-gate.json`), each until it is ready: once with no block, and once more each time its block
@@ -592,6 +592,11 @@ its "In progress" chip and filter and the warning before a step is closed no lon
   withdrawn the block is asked about once more. Not the refine's own questions (`Via: refine`) nor a how's decisions. `withAsks`
   adds them, and every reading of a block passes them (`overview`, `queue`, `refinedOfItem`): a reading without them has
   another key, so a word about the block reads as answered at once. Without a closed ask the key is as it was.
+- **Only a step that is new or refined** gets a word, in every row of the gate's table (`queued` too): any other stored state
+  gets none, also without a Branch or a card, where its status reads open or queued. Without a stored state the status decides.
+- **A waiting word is dropped** once its step is refined in the store and its block is ready with nothing to fold in (the
+  outbox sweep, also as the partner's chat takes its words; "B9 is ready now, with nothing to fold in"), and not asked again.
+  Only the board's own words (`board`): the person's own Refine of a ready step stays.
 - **A dropped word goes again**, as one that failed does: after 15 minutes, counted with those that did not arrive. Until then
   it counted as sent for ever. One that a newer word replaced counts as sent while that one stands, from that one's time, so
   it never goes again beside it.
@@ -608,9 +613,11 @@ its "In progress" chip and filter and the warning before a step is closed no lon
   (a restart, a failed state read, the partner missing from the list, a pause) goes at a later look, once. A word whose
   outbox write fails stands in memory and still goes; when the board restarts before it is typed, the gate sends it again.
   Typed and then restarted before anything was written, it can go twice, as any word of the board can.
-- **What failing would look like.** A step on the ready list whose status reads "refine open: no word in flight" or whose
-  hand-out says "its refine is not ready" for longer than the words before it take (half an hour each), with no ask open
-  under it and no "refine stopped": the gate missed it. Two refine words on their way at once, or two delivered for one
+- **What failing would look like.** A step whose status reads "held: its refine is not ready" (its round is open) or "held:
+  waits for the partner to fold in the answer to Q9" (ready, with an answer to fold in: B1533 and B1149) for longer than the
+  words before it take (half an hour each), with no ask open under it, no refine word since it came back or its last ask
+  closed, and the board not stopped on it: the gate missed it. A refined step's status never says the cap: it shows in the
+  Refine list ("stopped") and on the Advisor's card (`refineStopped`). Two refine words on their way at once, or two delivered for one
   step with nothing changed between them (no block, no closed ask, no failed or dropped word; a fix's hourly word aside): a
   reading of the block has another key, or a status another rule. A go-live line whose item stays "landing" after its
   landing ended: its runner waits for something again.

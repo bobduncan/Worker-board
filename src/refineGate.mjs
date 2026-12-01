@@ -161,10 +161,13 @@ export function refineQueue(state, outbox, kept, now) {
   // round until the hold is cleared, or the hold is only half true.
   const steps = (state.backlog ?? []).flatMap(activity => activity.steps ?? []).filter(step => typeof step.id === 'string' && (state.rebuildHolds?.[step.id]?.ask ?? null) === null && step.stepStatus?.where !== 'held')
   if ((state.advisor?.name ?? null) === null) return []
-  const isOpen = step => step.status === 'open' || step.status === 'queued'
+  // B1659: a step the store holds in any other state than new or refined gets no word, in no row: its status alone does not say
+  // so (without a Branch or a card it reads open or queued, also in progress or in review). Without a stored state, the status decides.
+  const isWithNobody = step => typeof step.item?.state !== 'string' || ['new', 'refined'].includes(step.item.state)
+  const isOpen = step => (step.status === 'open' || step.status === 'queued') && isWithNobody(step)
   const order = [
-    // A step queued while not refined (from before the redesign) is refined first.
-    ['queued', step => step.status === 'queued' && !kept.queuedBefore.includes(step.id)],
+    // A step queued while not refined (from before the redesign) is refined first; B1659: only where no store holds its state.
+    ['queued', step => isOpen(step) && step.status === 'queued' && !kept.queuedBefore.includes(step.id)],
     // B664: a fix the board made open (a chain's third try: another way) holds its step in review: it goes next.
     ['fix', step => isOpen(step) && typeof step.item?.fixOf === 'string'],
     // B312: an answer since the block was last written waits for a round, also on an old step.

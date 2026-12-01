@@ -15,11 +15,12 @@ import { refinedKey } from '../src/backlog.mjs'
 import { parseConfig } from '../src/config.mjs'
 import { refineQueue, refineStop, refineWhenDue } from '../src/refineGate.mjs'
 import { buildState } from '../src/state.mjs'
+import { memoryStore } from '../src/store.mjs'
 import { workApi } from '../src/work/api.mjs'
 import { lineFileOf, readLine } from '../src/work/goliveLine.mjs'
 import { giveBackWords } from '../src/work/holderTimers.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
-import { whyClosed } from '../src/work/outboxSweep.mjs'
+import { takeFor, whyClosed } from '../src/work/outboxSweep.mjs'
 import { refinedOfItem, refineWaitOf } from '../src/work/refineWait.mjs'
 import { readStore, share, writeStore } from '../src/work/store.mjs'
 import { storeFromText } from '../src/work/read.mjs'
@@ -229,6 +230,23 @@ test('back with nothing new to say: no word; nor for a step the person holds, on
     assert.equal(step.status, ['done', 'dropped'].includes(state) ? 'done' : 'progress', state)
   }
 }))
+
+for (const state of ['queued', 'taken', 'in progress', 'waiting on you', 'review', 'in line']) {
+  test(`a step that is ${state} in the store, without a Branch or a card, with an answered decide not folded in: no word`, () => garden(async g => {
+    const id = await g.make()
+    const ask = await g.ask('Lead', id)
+    await g.do('person', { action: 'answer', id: ask, text: 'B Thick' })
+    await g.byHand(id, text => text.replace(/^State: .*$/m, `State: ${state}\nOwner: Worker 9`))
+    const step = await g.step(id)
+    assert.deepEqual([step.item.state, step.branch, step.refined.asks.map(one => one.id)], [state, null, [ask]])
+    // Its owner is no chat of the board's, so no lane names it. Also as a new step, and as a fix: no row of the gate's table asks for it.
+    const asked = async since => refineQueue(await g.state(), [], { since, queuedBefore: [], waiting: [] }, g.now).filter(one => one.step.id === id).map(one => one.why)
+    for (const since of [0, 293]) assert.deepEqual(await asked(since), [], `${since}`)
+    await g.byHand(id, text => text.replace(/^(Since: .*)$/m, '$1\nFix of: B2'))
+    assert.deepEqual(await asked(293), [], 'a fix')
+    assert.deepEqual(await g.day(), [])
+  }))
+}
 
 test('a step that is new or refined in the store is never in progress; the person\'s, finished ones, other states and a board without a store stay', () => {
   const build = (text, change = () => {}, cards = {}) => {
@@ -506,6 +524,52 @@ test('a word that the sweep drops as its step moved on goes again once the step 
   await WAYS['a give-back'](g, id)
   assert.equal(await g.lookTyped(), id)
   assert.deepEqual(await g.day(), [])
+}))
+
+const KEEP = { messageMs: 10 * MIN, answerMs: 48 * HOUR }
+/** What the sweep makes of a waiting word now: why it closes it, or null. */
+const swept = async (g, word) => whyClosed(word, { all: [word], items: (await g.read()).items, runs: new Map(), goals: [], now: g.now, keep: KEEP, closing: new Set(), lanes: [], onBoard: new Set(), prefix: '' })?.why ?? null
+/** What the partner's chat is handed to type now, by the board's own take: the ids; `outbox` then holds each word's state. */
+const handed = async (g, words) => {
+  const outbox = memoryStore()
+  for (const word of words) await outbox.say({ ...word })
+  const taken = await takeFor({ dir: g.dir, outbox, state: await g.state(), now: g.now, keep: KEEP, chat: 'Advisor' })
+  return { ids: taken.map(one => one.id), states: outbox.outbox().map(one => one.state) }
+}
+
+test('a waiting word of the board\'s is dropped once its step is ready with nothing to fold in, at the sweep and as the chat takes its words; it stays while the round is open', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  await g.open(id)
+  await WAYS['line-returned'](g, id)
+  const word = await g.look()
+  assert.equal(await swept(g, word), null, 'its round is open')
+  assert.deepEqual(await handed(g, [word]), { ids: [word.id], states: ['taken'] })
+  await g.ready(id)
+  assert.equal(await swept(g, word), `${id} is ready now, with nothing to fold in`)
+  assert.deepEqual(await handed(g, [word]), { ids: [], states: ['dropped'] })
+  // Dropped, it is never asked again: the step is ready.
+  Object.assign(word, { state: 'dropped', closedAt: g.now })
+  assert.deepEqual(await g.day(), [])
+}))
+
+test('a word about an answer stays until it is folded in, and the person\'s own Refine of a ready step stays', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  const ask = await g.ask('Worker 1', id)
+  await g.do('person', { action: 'answer', id: ask, text: 'B Thick' })
+  await WAYS['a give-back'](g, id)
+  const word = await g.look()
+  assert.equal(await swept(g, word), null, 'ready, with an answer to fold in')
+  assert.deepEqual((await handed(g, [word])).ids, [word.id])
+  g.pass(MIN)
+  await g.open(id)
+  await g.ready(id)
+  assert.equal(await swept(g, word), `${id} is ready now, with nothing to fold in`)
+  const { board, ...mine } = { ...word, id: 'w-mine' }
+  assert.equal(board, true)
+  assert.equal(await swept(g, mine), null)
+  assert.deepEqual(await handed(g, [mine]), { ids: ['w-mine'], states: ['taken'] })
 }))
 
 test('a word that a newer one replaced never goes again beside it, and goes once that one is gone too', () => garden(async g => {

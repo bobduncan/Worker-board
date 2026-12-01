@@ -799,8 +799,7 @@ Never pass it to the person.
 
 The board types `refine step`, `Step: B<id> <title>` and `Round: <n>` into your chat when the user clicks "Refine" in
 a step's window: it is their word. It also types it by itself, one step at a time (B285, the user: every step is
-refined before it goes to a worker): once for every new step, for a step queued before it was refined (from before
-the redesign's Part 2), and once more when the user's answers wait to be folded in.
+refined before it goes to a worker): once for every new step, and once more when the user's answers wait to be folded in.
 Do the same for those. B1659: and for a step that came back to the ready list (put down, given back, or out of the go-live
 line) and waits for you: an answer is not folded in, or its round is still open. The word then says "Round 2 is open: call
 refined; write a new round only if something changed" (its `Round:` line names the next round): call `refined` with the
