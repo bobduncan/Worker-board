@@ -20,6 +20,7 @@
 // files, and `/api/game` starts a branch's game, so both are refused unless they come from the board's own page
 // (see `mayUse` and `maySend`).
 
+import './src/gitEnv.mjs' // first (F125)
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
@@ -3086,7 +3087,6 @@ async function main(args) {
           work.reset?.()
           readState.reset()
         },
-        wake: done => loops.run('golive-wake', () => sendWakes(done)),
       }),
     })
     const lookAtLine = () => {
@@ -3725,7 +3725,6 @@ async function main(args) {
     // Partner answers (2026-10-19): the partner's answer wakes the chat that asked, as the person's answer on the page does.
     // And the partner's hand-over of a look that Autopilot keeps for the recap: the worker its blocking ask held goes on (`wake`).
     // board-fast-answer: the wake of the chat the answer frees goes after the answer (the wake path itself is unchanged).
-    // B1629: and the partner when the main chat takes a step out of the go-live line with its round open (api.mjs `WAKES_AFTER`).
     if (WAKES_AFTER.has(body?.action)) afterAnswer(() => loops.run('wake-after-answer', () => sendWakes(done)))
     // T8.5: a worker on the sequence: its turn end is the trigger. The board decides once and answers the envelope (or, while
     // its set is on its way, that it comes with a take); the mod clears only when an envelope says so. No pull line.

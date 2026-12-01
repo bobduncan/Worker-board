@@ -226,7 +226,8 @@ test('the landings line has the fields in a fixed order, one line of plain ASCII
   assert.ok(!line.includes('\n'))
   const read = JSON.parse(line)
   // P3: `kind`, the machine-readable result beside `result` (landingKind), never parsed from `why`.
-  assert.deepEqual(Object.keys(read), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'kind', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check', 'stop', 'daily'])
+  assert.deepEqual(Object.keys(read), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'kind', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check', 'stop', 'daily', 'excused', 'lastTry', 'failing'])
+  assert.deepEqual([read.excused, read.lastTry, read.failing], [[], [], null], 'none, and nothing was run again')
   assert.deepEqual([read.check, read.stop, read.daily], [null, null, null], 'none given (a refusal before the tests, a run that was not stopped, no daily run)')
   assert.equal(read.result, 'landed')
   assert.equal(read.kind, 'landed')

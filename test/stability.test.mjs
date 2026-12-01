@@ -7,12 +7,12 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { monitorEventLoopDelay } from 'node:perf_hooks'
 import test from 'node:test'
 
 import { gapsOf, parseHistory } from '../src/history.mjs'
 import { MINUTES_KEEP_MS, NO_PROOF_WHY, alarmsOf, dayLineOf, idleMinutesOf, interventionsOf, mergedOutbox, minuteKeeper, measuredOf, minuteOf, pausesOf, recordStability, tailLines, viewOf } from '../src/stability.mjs'
 import { parseItem } from '../src/work/item.mjs'
+import { turnCpu } from './loopCpu.mjs'
 
 const DAY = 24 * 60 * 60_000
 const NOW = new Date(2026, 10, 5, 22, 40).getTime()
@@ -505,7 +505,18 @@ test('a pass whose files cannot be read says so and returns null; the loop goes 
   }
 })
 
-test('with a 7-day history file the whole pass holds the event loop under 50 ms', async () => {
+/** B1674: the days of history the files hold: at 35 the faults cost far more than the right code, whose cost hardly grows. */
+const HELD_DAYS = 35
+/** B1674: the most CPU time one turn of the loop may use in a pass (right code: 16 to 32 ms; the faults: 219 ms at least). */
+const PASS_TURN_MS = 110
+
+// B1674: this case took the loop's longest delay by the clock, limit 50 ms, and failed 7 of 244 go-live checks (61.4 to 347.9 ms) and
+// none of the 4 run again alone. On a busy PC a free loop waits as long as that, and with 7 days of history the fault (a whole file
+// read at once) was held only 64 to 92 ms, so no limit on the clock told the two apart. Now: the CPU time of the loop's own thread
+// in one turn (loopCpu.mjs), with HELD_DAYS of history. What failing looks like: "one turn of the loop worked for <n> ms", when a
+// pass reads a file whole, or in chunks of many MB, and parses it in one turn. Measured, alone and beside a go-live's other tests: the
+// right code 16 to 32 ms; the three big files read whole 234 to 438 ms, one chunk of 16 MB 219 to 437 ms.
+test('with a 35-day history file no turn of the event loop works long in the whole pass', async context => {
   const dir = await mkdtemp(join(tmpdir(), 'stability-hold-'))
   try {
     await copyFixtures(dir)
@@ -514,8 +525,8 @@ test('with a 7-day history file the whole pass holds the event loop under 50 ms'
     const historyLines = []
     const outboxLines = []
     const minuteLines = []
-    // Seven days before tonight and tonight's own, at the size of the live files (about 6000 history lines in 5 days).
-    for (let day = -7; day <= 0; day += 1) {
+    // HELD_DAYS days before tonight and tonight's own, each day at the size of the live files' (about 6000 history lines in 5 days).
+    for (let day = -HELD_DAYS; day <= 0; day += 1) {
       const start = t(0, 0, 0, 5 + day)
       for (let index = 0; index < 1300; index += 1) historyLines.push(JSON.stringify({ at: start + index * 60_000 * 1.1, chat: chats[index % 6], state: states[(index >> 2) % 4], task: `B${index % 900} a task title of some length`, step: null, steps: null, leftMs: 3600000, estimateAt: 0, startedAt: 0, source: 'step', by: null }))
       for (let index = 0; index < 700; index += 1) outboxLines.push(JSON.stringify({ id: `d${day}-${index}`, at: start + index * 120_000, to: chats[index % 6], command: 'task', state: 'delivered', text: 'x'.repeat(400) }))
@@ -524,16 +535,14 @@ test('with a 7-day history file the whole pass holds the event loop under 50 ms'
     await writeFile(join(dir, 'history.jsonl'), `${historyLines.join('\n')}\n`)
     await writeFile(join(dir, 'outbox.jsonl'), `${outboxLines.join('\n')}\n`)
     await writeFile(join(dir, 'ready-minutes.jsonl'), `${minuteLines.join('\n')}\n`)
-    const histogram = monitorEventLoopDelay({ resolution: 1 })
-    histogram.enable()
     const started = performance.now()
-    await recordStability({}, { dir, items: itemsOf(), clock: () => t(23, 0) })
-    await recordStability({}, { dir, items: itemsOf(), clock: () => t(23, 1) })
-    const took = performance.now() - started
-    histogram.disable()
-    const worst = histogram.max / 1e6
-    console.log(`  stability pass: ${took.toFixed(0)} ms for two passes, longest hold of the event loop ${worst.toFixed(1)} ms`)
-    assert.ok(worst < 50, `the event loop was held ${worst.toFixed(1)} ms`)
+    const { answer: lines, turnMs } = await turnCpu(async () => [
+      await recordStability({}, { dir, items: itemsOf(), clock: () => t(23, 0) }),
+      await recordStability({}, { dir, items: itemsOf(), clock: () => t(23, 1) }),
+    ])
+    context.diagnostic(`stability pass: ${turnMs} ms CPU in one turn of the loop at most, ${Math.round(performance.now() - started)} ms for two passes`)
+    assert.ok(lines.every(line => line !== null), 'both passes ran')
+    assert.ok(turnMs < PASS_TURN_MS, `one turn of the loop worked for ${turnMs} ms`)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

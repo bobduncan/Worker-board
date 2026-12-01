@@ -4,6 +4,7 @@
 // uncommitted work), a chat on an older mod is handed none, and the result is one line in the board's log. A copy of the board
 // on a made-up project in a temporary folder only.
 
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'

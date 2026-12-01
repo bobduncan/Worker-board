@@ -19,6 +19,7 @@
 // counts wherever it lies; one that names no step waits 6 h unused; and a folder named as a worktree's, with files but
 // no git, goes into the project's logs/scratch after a day unused.
 
+import '../gitEnv.mjs' // first (F125)
 import { execFile } from 'node:child_process'
 import { lstat, mkdir, readdir, readlink, rename, rmdir, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'

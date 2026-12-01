@@ -142,7 +142,7 @@ const LAND = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n
 test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-Item lines, each import followed), and those copies answer awake-gap with the queue\'s own threshold', () => {
   const copies = copiedAside()
   for (const one of copies) assert.equal(one.from, one.to, 'each keeps its place')
-  assert.deepEqual(copies.map(one => one.to).sort(), ['src/goliveDaily.mjs', 'src/goliveFiles.mjs', 'src/landing.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
+  assert.deepEqual(copies.map(one => one.to).sort(), ['src/compareWithMain.mjs', 'src/goliveDaily.mjs', 'src/goliveFiles.mjs', 'src/guardFiles.mjs', 'src/landing.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
   assert.equal((LAND.match(/Join-Path \$script:work '(?:tools|src)\\[^']+\.mjs'\)/g) ?? []).length, copies.length + 1, 'every file of the folder is copied by such a line (and landing.mjs is run once)')
   const dir = mkdtempSync(join(os.tmpdir(), 'land-awake-'))
   try {
@@ -338,7 +338,9 @@ test('F95, real: land.ps1\'s own holder, ended by its cap after a sleep, is star
     const gate = fn('Invoke-GateCommand')
     assert.equal((gate.match(/^ +Restore-HandOffPlace \$HoldDir$/gm) ?? []).length, 2)
     assert.ok(gate.indexOf('Restore-HandOffPlace') < gate.indexOf('TotalMilliseconds - $sleptMs + $sleptBefore'), 'at every look, before the bounds')
-    for (const command of ['gateFileCommand', 'gateDailyCommand']) assert.match(LAND, new RegExp(`^ +Restore-HandOffPlace \\$WorkDir\\n +\\$code = Invoke-GateCommand \\(?\\$${command}\\b`, 'm'), command)
+    // A rerun may run on main, but the place always starts in the gate's own worktree.
+    for (const [command, folder] of [['gateFileCommand', 'script:gateTemp'], ['gateDailyCommand', 'WorkDir']]) assert.match(LAND, new RegExp(`^ +Restore-HandOffPlace \\$${folder}\\n +\\$code = Invoke-GateCommand \\(?\\$${command}\\b`, 'm'), command)
+    assert.match(LAND, /^ +\$code = Invoke-GateCommand \(\$gateFileCommand.* -HoldDir \$script:gateTemp$/m)
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }

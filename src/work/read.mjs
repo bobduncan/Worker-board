@@ -15,7 +15,7 @@ import { stepWaitsForPartner } from './partnerAnswers.mjs'
 import { effortOf, modelOf } from './effort.mjs'
 import { checkedOf, keptPointsOf, reviewWaitOf, triesOf, withoutKeptPoints } from './resultCheck.mjs'
 import { standardOf } from './standard.mjs'
-import { refineAsksOf } from './stepAsks.mjs'
+import { closedAsksOf, refineAsksOf } from './stepAsks.mjs'
 import { readStore } from './store.mjs'
 import { yourWordsOf } from './yourWords.mjs'
 
@@ -111,12 +111,15 @@ export function storeBacklog(work, rules, { backlog = null } = {}) {
 
 /**
  * B309: each step with an id carries `stepAsks`, the asks under it that count as its refine questions now
- * (stepAsks.mjs); backlog.mjs folds them into the step's `refined`.
+ * (stepAsks.mjs); backlog.mjs folds them into the step's `refined`. B1659: and `closedAsks`, those that closed, which the
+ * block's key holds; and `storeState`, its state in the store, which its status goes by (backlog.mjs `overview`).
  */
 function withStepAsks(backlog, items) {
   for (const step of backlog.activities.flatMap(activity => activity.steps)) {
     const item = step.id === null ? undefined : items.get(step.id)
     step.stepAsks = item === undefined ? [] : refineAsksOf(items, item)
+    step.closedAsks = item === undefined ? [] : closedAsksOf(items, item)
+    step.storeState = item === undefined ? null : valueOf(item, 'State')
     // Fix first: a step marked as a board fix goes first in its queue and on the Backlog tab, with a chip.
     step.isFix = item !== undefined && isFix(item)
   }

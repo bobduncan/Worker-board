@@ -6,6 +6,7 @@
 // desktop and in the Start menu that starts the board and opens its page, and the board started. Windows only; a new
 // project has no game until one is added by hand.
 
+import './gitEnv.mjs' // first (F125)
 import { spawn } from 'node:child_process'
 import { cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'

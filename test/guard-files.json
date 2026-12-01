@@ -5,6 +5,7 @@
     "test/pathGuard.test.mjs",
     "test/silentCatches.test.mjs",
     "test/page.test.mjs",
-    "test/milestone.test.mjs"
+    "test/milestone.test.mjs",
+    "test/gitEnvGuard.test.mjs"
   ]
 }

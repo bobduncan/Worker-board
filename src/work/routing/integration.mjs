@@ -1,3 +1,4 @@
+import '../../gitEnv.mjs' // first (F125)
 import {realpath} from 'node:fs/promises'
 import {runCommand} from './validation.mjs'
 import {candidateEvidenceMatches} from './candidates.mjs'
