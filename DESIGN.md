@@ -11291,6 +11291,9 @@ refused all the same, and in the third the file was green alone.
 - **The log's text** (`gatePassed`) never makes a failed test the PC's. `unsure: true` says that every failure it lists has such words, and
   `code` that its summary counts no failed test. The mod gate reads `cause` from the text too (land.ps1), and that is as before:
   those words never counted for it.
+- **Known limit of the text:** the gate reads its counts from lines that start with `ℹ`. If a test prints `ℹ fail 0` at the start of a line
+  and the run is cut off before node's own summary, that line counts as the summary. The exit code still refuses such a run, and its
+  lines are not whole, so it is never late and never compared.
 - **tools/pieces.mjs is apart, on purpose.** It has only text, and must never keep a wrong result: a slow PC's failure that counts as an
   answer would say that a mutant was caught. So `unsure` is no answer there, though for a go-live it is the tests' failure. A named
   test's limit counts only when the summary counts no failed test and node's sentence is the one line right after its name.
