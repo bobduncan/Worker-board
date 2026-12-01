@@ -14,7 +14,7 @@ import { accountWatch } from '../src/appAccount.mjs'
 import { PROVIDER_ASKS_FILE, assetQueue } from '../src/assetQueue.mjs'
 import { newAsset } from '../src/assets.mjs'
 import { rewrite, files as goalFiles } from '../src/goalsWrite.mjs'
-import { keptReadingsForWrite } from '../src/limitReadings.mjs'
+import { keptReadingsForWrite, readingsKeeper, writeBackReadings } from '../src/limitReadings.mjs'
 import { readFeedback } from '../src/pictures.mjs'
 import { noteBoardWrite } from '../src/planWrite.mjs'
 import { registerHome, unregisterHome } from '../src/ports.mjs'
@@ -92,11 +92,42 @@ test('B1707: the kept limit readings: a file that could not be read throws; not 
   assert.deepEqual(await keptReadingsForWrite(file), [])
 })
 
-test('B1707: the server writes the kept readings only from the strict read, and not after a read that failed', async () => {
+test('B1707 (chat 1\'s review of 8929fb65): after a read that failed, the state keeps the last readings read, and nothing is written over the file', async t => {
+  const dir = await tempDir(t)
+  const file = join(dir, 'limit-readings.json')
+  const kept = [{ at: 1, fiveHour: { used: 97, resetsAt: 2 }, week: null }]
+  await writeFile(file, JSON.stringify(kept))
+  let isShort = false
+  const keeper = readingsKeeper(() => keptReadingsForWrite(file, (path, ...rest) => (isShort ? Promise.reject(short()) : readFile(path, ...rest))))
+  const writes = []
+  const write = async text => { writes.push(text) }
+  const first = await keeper.look()
+  assert.deepEqual([first.error, first.readings.map(one => one.fiveHour?.used)], [null, [97]])
+  await writeBackReadings({ look: first, now: first.readings, write })
+  assert.deepEqual(writes, [], 'nothing changed: no write, and it counts as working')
+  isShort = true
+  const failed = await keeper.look()
+  assert.equal(failed.error.code, 'EMFILE')
+  assert.deepEqual(failed.readings.map(one => one.fiveHour?.used), [97], 'the 5-hour stop stays: the last readings read')
+  // The build adds a newer reading: still nothing is written while the read failed, and the failure is thrown (shown by its loop).
+  await assert.rejects(writeBackReadings({ look: failed, now: [...failed.readings, { at: 3, fiveHour: null, week: { used: 10, resetsAt: 4 } }], write }), { code: 'EMFILE' })
+  assert.deepEqual(writes, [])
+  assert.equal(await readFile(file, 'utf8'), JSON.stringify(kept))
+  // Before the first read that worked: none.
+  assert.deepEqual((await readingsKeeper(() => Promise.reject(short())).look()).readings, [])
+  isShort = false
+  const back = await keeper.look()
+  await writeBackReadings({ look: back, now: [{ at: 5, fiveHour: { used: 20, resetsAt: 6 }, week: null }], write })
+  assert.equal(writes.length, 1, 'a read that worked: a change is written')
+})
+
+test('B1707: the server builds the state from the kept readings and writes them back in one loop run each', async () => {
   const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
   assert.match(server, /const readingsOnDisk = async \(\) => \(READINGS_FILE === null \? \[\] : keptReadingsForWrite\(READINGS_FILE\)\)/)
-  assert.match(server, /const keptReadings = await readingsOnDisk\(\)\.catch\(error => \{ readingsUnread = error; return \[\] \}\)/)
-  assert.match(server, /!isShowOnly && readingsUnread === null && JSON\.stringify\(state\.limitReadings\)/)
+  assert.match(server, /const readingsKept = readingsKeeper\(readingsOnDisk\)/)
+  assert.match(server, /const keptReadings = readingsLook\.readings/)
+  assert.match(server, /await loops\.run\('limit-readings', \(\) => writeBackReadings\(\{ look: readingsLook, now: state\.limitReadings, write: text => writeAtomic\(READINGS_FILE, text\) \}\)\)/)
+  assert.match(server, /await loops\.run\('limit-readings', async \(\) => writeAtomic\(READINGS_FILE, JSON\.stringify\(newestPerWindow\(\[\.\.\.\(await readingsOnDisk\(\)\), reading\]\)\)\)\)/)
 })
 
 test('B1707: the plan\'s record of the board\'s writes: a record that could not be read is never replaced by one file\'s line', async t => {

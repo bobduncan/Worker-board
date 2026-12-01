@@ -3976,7 +3976,9 @@ someone deleted it.
    its next look. A read whose result is written back over the same file (chat 1's review of B1707) is tried again too, and only a
    file that is not there counts as empty (or one that does not parse, where the code took that before): any other error stops
    the write, as the write now outlasts a shortage that the read gave up on. Such reads: the PC's list of boards, the providers' setup,
-   the backlog view and its record, the kept limit readings, the plan's record of the board's writes, the asset queue's asks,
+   the backlog view and its record, the kept limit readings (src/limitReadings.mjs: a failed read builds the state from the last
+   readings read, so no limit's stop ends for it; each read and write there is one run of the loop 'limit-readings', so a failure
+   shows, clears once it works, and never stops a hand's report), the plan's record of the board's writes, the asset queue's asks,
    the app's account record, the person's demo feedback and the backup load's config.json and user settings. Failing would
    look like an EMFILE line in board-errors.log with an emptied or missing file. Every write of the board goes through it: the data files,
    the settings, the launch entry, the list of boards, the work store (`putInPlace`, `removeItem`), the goal map and

@@ -9,6 +9,35 @@ import { absentAs, again } from './write.mjs'
  * The kept readings of `file` for a write back over it. Only a file that is not there, or one that does not parse (as the page's
  * read), is none; any other error throws (tried again first), so the write never keeps the new reading alone. `read`: a test's.
  */
+/**
+ * B1707 (chat 1's review of 8929fb65): the kept readings for each state build. `look()` answers `{ readings, error }`: the readings
+ * just read, or after a read that failed (`error`) the last ones read successfully ([] before the first), so a failed read never lifts
+ * a limit's stop for that look. B1725 rebuilds these rules; this stays small.
+ */
+export function readingsKeeper(read) {
+  let last = []
+  return {
+    async look() {
+      try {
+        last = await read()
+        return { readings: last, error: null }
+      } catch (error) {
+        return { readings: last, error }
+      }
+    },
+  }
+}
+
+/**
+ * B1707 (chat 1's review of 8929fb65): the write back after a state build, for one `loops.run('limit-readings', …)`: it throws the
+ * look's read error (so the failure shows, and nothing is written over the kept file), writes `now` when it differs from what was
+ * read, and otherwise does nothing; it counts as working only after a read that worked.
+ */
+export async function writeBackReadings({ look, now, write }) {
+  if (look.error !== null) throw look.error
+  if (JSON.stringify(now) !== JSON.stringify(look.readings)) await write(JSON.stringify(now))
+}
+
 export async function keptReadingsForWrite(file, read = readFile) {
   const text = await again(() => read(file, 'utf8')).catch(absentAs(''))
   try {
