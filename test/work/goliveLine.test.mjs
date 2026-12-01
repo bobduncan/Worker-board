@@ -26,6 +26,7 @@ import { goAt, goFileOf, goFor, readGos, withGo, withWithdrawn, writeGos } from 
 import { recordGo } from '../../tools/go.mjs'
 import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, START_GRACE_MS, awakeMsOf, goWaitedMs, itemFor, landingResult, landingsOf, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { overlapIn } from '../../src/work/guards.mjs'
+import { sleepGapOf } from '../../tools/one-at-a-time.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
 import { idleWorkers, match, readyList, RETURNED_RANK } from '../../src/work/handOut.mjs'
 import { reconcile } from '../../src/work/reconcile.mjs'
@@ -340,7 +341,7 @@ function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false
       calls.push({ args: ['land.ps1', branch] })
       return 4000 + started.length
     },
-    now: () => clock.now, paused: async () => (typeof paused === 'function' ? paused() : paused), level: async () => (typeof level === 'function' ? level() : level), lockBusy: () => null, runs,
+    now: () => clock.now, sleepGapOf, paused: async () => (typeof paused === 'function' ? paused() : paused), level: async () => (typeof level === 'function' ? level() : level), lockBusy: () => null, runs,
     stepState: stepState ?? (async id => valueOf(await item(store.dir, id), 'State')),
     apply: apply ?? (body => store.later(clock.now - NOW)(body)),
     readLog: readLog ?? (async path => (path.endsWith('b2.log') ? 'not ok 1 - lamps\n  location: \'C:/b/test/lamps.test.mjs:12:3\'\n' : null)),
@@ -1016,7 +1017,7 @@ test('part B: the landing\'s age against the cap is AWAKE time: a PC asleep for 
 test('part B: lineAwake, the line\'s clock of awake time: a gap between two reads well over the beat is a sleep, of which only the beat counts; before the first read, wall time', () => {
   const t0 = NOW
   let at = t0
-  const clock = lineAwake({ beatMs: 30_000, now: () => at })
+  const clock = lineAwake({ beatMs: 30_000, now: () => at, sleepGapOf })
   assert.equal(clock.awakeMs(t0 - 10 * 60_000, t0), 10 * 60_000, 'no read yet: wall time')
   clock.read()
   at = t0 + 30_000
@@ -1030,6 +1031,12 @@ test('part B: lineAwake, the line\'s clock of awake time: a gap between two read
   at += 20_000
   assert.equal(clock.awakeMs(t0, at), 80_000, 'the time since the last read counts as awake until a read says otherwise')
   assert.equal(clock.awakeMs(at, t0), 0, 'never below zero')
+  // A board copy without the tools folder (the tests' copies) gets no rule: wall time, and an empty record.
+  const plain = lineAwake({ beatMs: 30_000, now: () => at })
+  plain.read()
+  at += 3 * 60 * 60_000
+  plain.read()
+  assert.deepEqual([plain.awakeMs(at - 3 * 60 * 60_000, at), plain.record()], [3 * 60 * 60_000, { beatMs: 30_000, sleeps: [] }], 'no rule: wall time')
 })
 
 test('part B: the runner reads its clock at every pass, so a landing that spans a sleep of the PC still runs after it', async () => {

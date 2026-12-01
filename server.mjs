@@ -3081,6 +3081,8 @@ async function main(args) {
     const reads = lineReads({ pauseFile: join(workDir, PAUSE_FILE), readItem: id => readItemFile(workDir, id), loops })
     const runner = goliveRunner({
       dataDir: join(HERE, 'data'), boardDir: HERE, now: clock,
+      // Part B: one-check's sleep rule for the line's awake clock; a board copy without the tools folder keeps wall time.
+      sleepGapOf: await import('./tools/one-at-a-time.mjs').then(tool => tool.sleepGapOf, () => null),
       paused: reads.paused,
       level: () => modeLevel({ modeFile: modeFileOf(), fallback: () => cpu?.view().level ?? 'full' }),
       lockBusy: () => {

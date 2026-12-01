@@ -17,7 +17,6 @@ import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { sleepGapOf } from '../tools/one-at-a-time.mjs'
 import { failingFiles, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
@@ -28,14 +27,16 @@ import { ROLLBACK_FAILED_WORDS, awakeMsOf, itemFor, lineBy, landingOf, landingRe
 export const LINE_EVERY_MS = 30_000
 
 /**
- * Part B: the line's clock of awake time, by one-check's rule (src/awakeClock.mjs, tools/one-at-a-time.mjs `sleepGapOf`), read at every
- * pass of the runner (its beat is the line's look): a gap between two reads well over the beat is a sleep of the PC, of which only the
- * beat counts. `record()` is the sleeps as data (`{ beatMs, sleeps: [{ from, to, lost }] }`, for the state: goliveLine.mjs `awakeMsOf`
- * makes the clock of it in the thread and the view), `awakeMs(since, now)` that clock here. A moment before this process's first read
- * counts as wall time (its sleeps are not known): a landing or a go wait from before a restart is judged no later than before.
+ * Part B: the line's clock of awake time, by one-check's rule (src/awakeClock.mjs; the rule is tools/one-at-a-time.mjs `sleepGapOf`,
+ * handed in as `sleepGapOf` by the server, since src imports nothing from tools: a board copy under test has no tools folder and keeps
+ * wall time), read at every pass of the runner (its beat is the line's look): a gap between two reads well over the beat is a sleep of
+ * the PC, of which only the beat counts. `record()` is the sleeps as data (`{ beatMs, sleeps: [{ from, to, lost }] }`, for the state:
+ * goliveLine.mjs `awakeMsOf` makes the clock of it in the thread and the view), `awakeMs(since, now)` that clock here. A moment before
+ * this process's first read counts as wall time (its sleeps are not known): a landing or a go wait from before a restart is judged no
+ * later than before.
  */
-export function lineAwake({ beatMs = LINE_EVERY_MS, now = Date.now } = {}) {
-  const gapMs = sleepGapOf(beatMs)
+export function lineAwake({ beatMs = LINE_EVERY_MS, now = Date.now, sleepGapOf = null } = {}) {
+  const gapMs = typeof sleepGapOf === 'function' ? sleepGapOf(beatMs) : null
   const sleeps = []
   let last = null
   const record = () => ({ beatMs, sleeps: sleeps.slice() })
@@ -43,7 +44,7 @@ export function lineAwake({ beatMs = LINE_EVERY_MS, now = Date.now } = {}) {
     /** A read: a gap since the last one over the sleep gap is a sleep (the beat of it counts); the oldest sleeps go at 1,000. */
     read() {
       const wall = now()
-      if (last !== null && wall - last > gapMs) {
+      if (gapMs !== null && last !== null && wall - last > gapMs) {
         sleeps.push({ from: last, to: wall, lost: wall - last - beatMs })
         if (sleeps.length > 1000) sleeps.splice(0, sleeps.length - 1000)
       }
@@ -273,12 +274,12 @@ export async function goCoverage({ branch, head }, go, { git = gitCall, boardDir
  * `stepState(id)` (the step's state read fresh from its own file; null when it cannot be read), `apply(body)` (the work API as the
  * board), `readLog(path)` (a gate log's text, or null).
  */
-export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ branch, by }) => startLand({ boardDir, branch, by }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
+export function goliveRunner({ dataDir, boardDir, sleepGapOf = null, git = gitCall, runLand = ({ branch, by }) => startLand({ boardDir, branch, by }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
   now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockPid = () => undefined, runs = pidRuns, stepState = async () => null, apply,
   readGos = async () => readGosFile(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir() }) {
   const file = lineFileOf(dataDir)
   let running = null
-  const awake = lineAwake({ now })
+  const awake = lineAwake({ now, sleepGapOf })
 
   /**
    * The files that refused a go-live, and the log to open. Idea 2: its landing line has them when red files were run again (none, when
