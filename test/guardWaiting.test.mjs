@@ -10,7 +10,7 @@ import test from 'node:test'
 
 import { guardGoal, guardTrips } from '../src/focus.mjs'
 import { evaluationsDue } from '../src/goalGuard.mjs'
-import { FILE_WAIT_MS, guardWaiting, keepTripped, lookAtWaiting, runWaiting } from '../src/guardWaiting.mjs'
+import { FILE_WAIT_MS, guardWaiting as realGuardWaiting, keepTripped, lookAtWaiting, runWaiting } from '../src/guardWaiting.mjs'
 import { loopRecord } from '../src/loops.mjs'
 import { coalesce } from '../src/work/again.mjs'
 
@@ -21,6 +21,16 @@ async function folder(t) {
 }
 const onFile = async file => JSON.parse(await readFile(file, 'utf8')).goals
 const ids = found => found.list.map(one => one.id)
+/** Nothing here may wait for ever: a hang fails its test with these words. Node's test runner never ends on one by itself. */
+const HANGS_MS = 15_000
+function within(call, words) {
+  let timer = null
+  const limit = new Promise((_, fail) => { timer = setTimeout(() => fail(new Error(words)), HANGS_MS) })
+  return Promise.race([call, limit]).finally(() => clearTimeout(timer))
+}
+/** The real store of goals, each of its calls with that limit. */
+const guardWaiting = options => Object.fromEntries(Object.entries(realGuardWaiting(options))
+  .map(([name, call]) => [name, (...args) => within(call(...args), `${name}() waits for ever`)]))
 const until = async look => {
   for (let n = 0; n < 2000 && !look(); n += 1) await new Promise(done => setTimeout(done, 2))
   assert.ok(look(), String(look))
@@ -252,7 +262,7 @@ test('a look never holds the board\'s pass, whatever hangs: the file, or a guard
       passes += 1
     })
     for (let n = 1; n <= 3; n += 1) {
-      await pass()
+      await within(pass(), `the pass waits for the look (${what})`)
       assert.equal(passes, n, what)
       // The disk's own reads take real time: they end before the clock moves on.
       if (what === 'guard') await until(() => ran.length === 1)
@@ -265,7 +275,7 @@ test('a look never holds the board\'s pass, whatever hangs: the file, or a guard
     } else {
       assert.deepEqual([ran, loops.failing()], [['G1'], []], 'no second look beside it')
       await clock.pass(10 * MIN)
-      await pass()
+      await within(pass(), 'the pass waits for the look after 10 min')
       assert.deepEqual([passes, loops.failing().map(one => one.name)], [4, ['guard-waiting']])
     }
   }
@@ -291,7 +301,7 @@ test('while its guards can\'t run, a look writes what is not on file yet and run
   })
   const look = async () => {
     lookAtWaiting({ goals, loops, canRun: false, run: () => assert.fail('no guard runs') })
-    await ended
+    await within(ended, 'the look waits for ever')
   }
   await look()
   assert.equal(reads, 0)
