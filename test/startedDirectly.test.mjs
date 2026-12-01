@@ -194,7 +194,14 @@ test('the rule itself: the paths match: started; Node says it is the main file a
     return file
   }
   // null stands for "not there": undefined would take the parameter's default.
-  for (const argv1 of [null, '']) assert.equal(startedDirectly({ argv1, self, main: false, real: () => assert.fail('looked up') }), false)
+  // The lookups are counted: an import goes on after an error, so an assertion in the lookup would be lost.
+  for (const argv1 of [null, '']) {
+    for (const main of [false, null, true]) {
+      let lookups = 0
+      const started = startedDirectly({ argv1, self, main, real: file => { lookups += 1; return file } })
+      assert.deepEqual([started, lookups], [false, 0], `argv[1] ${JSON.stringify(argv1)}, main ${main}`)
+    }
+  }
   for (const main of [true, false, null]) assert.equal(startedDirectly({ argv1: self, self, main, real: same }), true)
   assert.equal(startedDirectly({ argv1: self.toUpperCase(), self: self.toLowerCase(), main: false, real: same }), process.platform === 'win32', 'only the case differs')
   for (const real_ of [same, fails('ENOENT', typed)]) {
