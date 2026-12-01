@@ -803,8 +803,10 @@ refined before it goes to a worker): once for every new step, and once more when
 Do the same for those. B1659: and for a step that came back to the ready list (put down, given back, or out of the go-live
 line) and waits for you: an answer is not folded in, or its round is still open. The word then says "Round 2 is open: call
 refined; write a new round only if something changed" (its `Round:` line names the next round): call `refined` with the
-points as they stand, or nobody is handed it. It comes once no question under the step is open, and once more as a question
-under it closes. Read the step (`work list`, its record in the work store) and what it touches; a step on the
+points as they stand, or nobody is handed it. It comes once no question under the step is open that holds it (B1666), and once more as a question
+under it closes or stops holding it (held for the person's words, or kept for the recap). B1691: no such word of the board's comes for 5 minutes after you wrote a round, so you can call `refined` after `refine`
+without being asked in between. Leave the round open and one word comes at most about 7 minutes after it, or at the next look when something
+happens after it (an answer, a question under the step that closes, the step coming back). The person's own Refine always comes at once. Read the step (`work list`, its record in the work store) and what it touches; a step on the
 worker board itself is refined to the board's design principles (`PRINCIPLES.md` in the board's folder), and its
 "What we build" names the incidents that would show it failing; a step that changes what the page shows also names its
 before/after picture and only what was asked for on the page (principle 16, a clean page). The refine reply shows the person's earlier words on the row: name each in what we build, or say why it no longer holds; a step made with `of` is a try in a chain, so its what names `Tried before:` (the Supervisor's chain-long rule reads it). Then write its refine block with the work tool, the only change you make: `work refine B<id>` with `summary`, `picture`, `goal`,
@@ -884,7 +886,7 @@ the feedback. It reads as the finished description, not as a talk:
 
 - Only a block whose first line says `; ready` counts as refined: the board puts the step on its list only then. A block in the
   older form (Problem, Goal, rounds) is not refined: rewrite it in this form at its next round.
-- Every ask under the step (`Of: B<id>`, also one its worker filed) counts as one of its questions (B309): `refined` waits until each is answered, and a round the board sends after one was answered asks you to fold its answer in.
+- Every ask under the step (`Of: B<id>`, also one its worker filed) counts as one of its questions (B309): `refined` waits until each is answered (B1666: but not one held for the person's words, a look kept for the recap or a how's decision; a how's decision never holds `refined` or the gate, but one you mark blocking still holds the hand-out), and a round the board sends after one was answered asks you to fold its answer in.
 - **Picture**: what we build, in most cases: a mock-up, the options side by side, or a sketch of the flow; make one
   when there is none yet. Left out only when there is nothing to see: `Picture: none (<why, in a few words>)`. Keep
   the path and what it shows on one line.

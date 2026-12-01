@@ -43,6 +43,7 @@ import { quietTime } from '../src/runStop.mjs'
 import { WHOLE_WHY, endings, ownFailures, readRun } from '../src/testEvents.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
+import { startedDirectly } from './one-at-a-time.mjs'
 
 /** Half the cores, at least one. */
 export function halfTheCores(cores) {
@@ -400,7 +401,16 @@ export function runTests({
   })
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// F120: through a folder link, this run started no test and ended with 0. The queue tool's rule, with this file's own two values:
+// with that tool's, a normal start would be taken for an import.
+let direct = false
+try {
+  direct = startedDirectly({ self: fileURLToPath(import.meta.url), main: import.meta.main })
+} catch (error) {
+  process.stderr.write(`tools/test.mjs: cannot tell whether it was started itself, so nothing was started: ${error.message}\n`)
+  process.exit(1)
+}
+if (direct) {
   const { priority, gate, guards, stopped, files } = cliOf(process.argv.slice(2))
   // One check: where land.ps1 wants the reporter's lines of this run. Out of the environment: a test that starts a run has its own.
   const eventsFile = process.env.GOLIVE_EVENTS || null
