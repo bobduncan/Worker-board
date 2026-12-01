@@ -5986,8 +5986,13 @@ timers. Now each chat says it (principle 3, know don't guess).
     id. So the chat says that a helper runs when none does: nothing is lost, but Safe is held and the chat's own clear
     is refused. What ends it: a TaskStop of that id, its limit after a load or a /clear (45 minutes or 6 hours; the
     time alone says no "false", see dropped workflows), or a new process.
-  - *What failing would look like:* "safe to restart" while a subagent or a workflow still works; a chat that reads Free while
-    its workflow runs; or a chat with only a command that holds a pause as "background work" or a helper that is long gone
+  - *What reads it:* the pause card with its Safe (B1612), each chat's Paused status in the pause (B1646), and from that a
+    step's worked time (B1651, `history.mjs` `isWorkedLine`): in the person's pause a chat with only commands (`agents`
+    false) has the status Paused, so its step's time left stands still. A wrong "false" would stop that time too while a
+    helper works; left out, it counts on.
+  - *What failing would look like:* "safe to restart" while a subagent or a workflow still works, or a time left that stands
+    still in a pause while one does; a chat that reads Free while its workflow runs; or
+    a chat with only a command that holds a pause as "background work" or a helper that is long gone
     (right only after a load, after a dropped workflow, and for a workflow stopped or paused in the app). Tests: `mods/workers/hooks/reload.test.ts` (B1648) for the
     bodies the mod sends, and `test/pauseBanner.test.mjs` from the same bodies (`bodies.ts`, one copy) to the card and Safe.
 - **When:** at once on every change (`POST /api/bridge/report`, not awaited: no turn waits on the board), and with
