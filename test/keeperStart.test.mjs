@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { LIST_MS, isBoardOf, keepersOf, netstat, parseProcessList, portHolderOf, powershell, runsAlready, runsFolder } from '../src/keeperStart.mjs'
 import { boardRuns, probeBoard } from '../start-board.mjs'
 import { createServer } from 'node:http'
-import { unhidden } from './windowsHide.test.mjs'
+import { unhidden } from './unhidden.mjs'
 
 const DIR = 'D:\\Proj\\p\\worker-board'
 const KEEPER = { pid: 100, parent: 1, commandLine: '"C:\\Program Files\\nodejs\\node.exe" D:\\Proj\\p\\worker-board\\server.mjs' }

@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url'
 
 import { writesModeOf } from '../src/cpuTopology.mjs'
 import { DAILY_TRIES, OWED_MS, dailyDue, dailyLines, dailyOf, dailyOwed, ownDaily } from '../src/goliveDaily.mjs'
-import { DAILY_LOOK_MS, DAILY_STALE_MS, dailyStepsPass, startDailySteps } from '../src/goliveDailySteps.mjs'
+import { DAILY_FIRST_MS, DAILY_LOOK_MS, DAILY_STALE_MS, dailyStepsPass, startDailySteps } from '../src/goliveDailySteps.mjs'
+import { excusedOwed } from '../src/goliveExcused.mjs'
 import { LAND_TEST } from '../src/goliveFiles.mjs'
 import { gateVerdict } from '../src/landing.mjs'
 import { readJson } from '../src/redStep.mjs'
@@ -76,26 +77,31 @@ test('an own result of a go-live that did not land is no verdict of the day and 
 
 const summary = fail => `ℹ tests 9\nℹ fail ${fail}\n`
 
-// Mutants: words that quote its line count, a main run that left it out counts, or the other way round.
+// Mutants: words that quote its line count, a main run that left it out counts, or the other way round; one that was excused is green, or any
+// excused file takes the green away.
 test('a go-live whose own change touches it and whose gate passed has it green, when its main run did run it', () => {
   const runs = `go-live check: 665 of 665 test files\ngo-live check: runs ${LAND_TEST} (tools/land.ps1 changed)\n${summary(0)}`
   assert.deepEqual(ownDaily({ day: DAY, output: runs }), { day: DAY, file: LAND_TEST, own: true, result: 'green', why: null, cases: [], open: [], log: null })
   assert.equal(ownDaily({ day: DAY, output: runs.replace(/\n/g, '\r\n') }).result, 'green')
+  // Excused, as it fails on main too: it did not pass, so the day has no verdict, and the next go-live runs it by itself.
+  const excused = file => ({ file, cases: [['c']], main: MAIN })
+  assert.equal(ownDaily({ day: DAY, output: runs, excused: [excused('test/a.test.mjs'), excused(LAND_TEST)] }), null)
+  assert.equal(ownDaily({ day: DAY, output: runs, excused: [excused('test/a.test.mjs')] }).result, 'green')
   for (const output of [summary(0), `go-live check: leaves out ${LAND_TEST} (it only tests the go-live code, which did not change)\n`, `a test that says "go-live check: runs ${LAND_TEST} (x)"\n`]) {
     assert.equal(ownDaily({ day: DAY, output }), null, output)
   }
 })
 
-// Mutants: green kept as none, a stop or a run that counted nothing red, the cases, the open files or the log left out, another file's
-// cases, why left out.
+// Mutants: green kept as none, a stop or a run that counted nothing red, the cases (also one a helper defines), the open files or the log left out,
+// why left out.
 test('the daily run by itself: green; red with its failed cases, also when they timed out; no verdict when it stalled, ran out of time or counted no failed test', () => {
   const run = (output, { exit = 1, ...over } = {}) => dailyOf({ day: DAY, output, log: 'C:\\logs\\x.log.daily', verdict: gateVerdict(output, 'board', exit), ...over })
   const base = { day: DAY, file: LAND_TEST, own: false, cases: [], open: [], log: 'C:\\logs\\x.log.daily' }
   assert.deepEqual(run(summary(0), { exit: 0, open: [LAND_TEST] }), { ...base, result: 'green', why: null })
   const events = [
-    { at: 'fail', file: 'C:\\gate\\test\\landScriptFull.test.mjs', case: ['group', 'a case'] }, { at: 'fail', file: 'C:\\gate\\test\\other.test.mjs', case: ['not its'] }, { at: 'summary', tests: 9 },
+    { at: 'fail', file: 'C:\\gate\\test\\landScriptFull.test.mjs', case: ['group', 'a case'] }, { at: 'fail', file: 'C:\\gate\\test\\helper.mjs', case: ["a helper's"] }, { at: 'summary', tests: 9 },
   ].map(one => JSON.stringify(one)).join('\n')
-  assert.deepEqual(run(summary(1), { events, open: [LAND_TEST] }), { ...base, result: 'red', why: 'the summary says fail 1', cases: [['group', 'a case']] })
+  assert.deepEqual(run(summary(1), { events, open: [LAND_TEST] }), { ...base, result: 'red', why: 'the summary says fail 1', cases: [['group', 'a case'], ["a helper's"]] })
   const late = `${summary(2)}✖ failing tests:\n\ntest at x:3:1\n✖ a case (1ms)\n  test timed out after 10 ms\n`
   assert.deepEqual([run(late)].map(one => [one.result, one.cases]), [['red', []]], 'a timeout is a failure too')
   for (const stopped of ['the gate ran longer than 10 minutes after it got its slot and was stopped', 'stalled: no test output for 15 minutes; files still open: none named', 'the gate waited longer than 120 minutes for the one-at-a-time slot and was stopped']) {
@@ -152,7 +158,7 @@ async function realStore(dir) {
   const landings = join(dir, 'landings.jsonl')
   const said = []
   const ctx = { dir: work, now: local(2), prefix: '', roleOf: () => null, freeChats: new Set(), as: 'person' }
-  const steps = async () => [...(await readStore(work)).items.entries()].filter(([, one]) => /^Daily check: /.test(one.head.get('Title') ?? ''))
+  const steps = async () => [...(await readStore(work)).items.entries()].filter(([, one]) => /^(?:Daily check|Also fails on main): /.test(one.head.get('Title') ?? ''))
   return {
     said, steps, text: async id => [...(await readStore(work)).items.get(id).sections.values()].flat().join('\n'),
     pass: (...lines) => {
@@ -231,28 +237,102 @@ test('a red is never said by a step that gave no verdict, nor by one in review; 
   }
 }))
 
-// Mutants: no interval or another one, a plain run in place of loops.single, no stale limit, the loops not asked, a look while it closes,
+const MAIN = '1234567890abcdef'
+/** The landings line of a go-live with red tests that also fail on main: `[file, ...cases]` each. */
+const landedWith = (day, excused, over = {}) => JSON.stringify({
+  at: new Date(local(Number(day.slice(8)))).toISOString(), branch: 'b2-y', head: 'fedcba9876543210', result: 'landed', gateLog: 'C:\\logs\\y.log', daily: null,
+  excused: excused.map(([file, ...cases]) => ({ file, cases, main: MAIN })), ...over,
+})
+
+// Mutants: a refused or rolled-back go-live owes one too, an old one, one key for the whole go-live or for the file, the cases, the go-live, a commit
+// or the log left out, a line nobody can read throws, the daily run's rule not used (title, cases, in review).
+test('what a test that also fails on main owes: a step for each such file of a go-live that landed, with its cases, the go-live, both commits and the log; nothing for another result, or older than a week', () => {
+  const lands = landedWith(DAY, [['test/a.test.mjs', ['group', 'case A'], ['case\nB']], ['test/b.test.mjs', ['case C']]])
+  const owed = excusedOwed(text('{"excused":', 'null', '{}', landedWith(DAY, [], { excused: [null, { file: 7 }] }), lands), local(2))
+  const at = JSON.parse(lands).at
+  assert.deepEqual(owed.map(one => [one.key, one.files]), [[`excused ${at} test/a.test.mjs`, ['test/a.test.mjs']], [`excused ${at} test/b.test.mjs`, ['test/b.test.mjs']]])
+  assert.deepEqual(owed[0].covers, { title: /^(?:Daily check: \S+ failed$|Also fails on main: )/, names: ["'group > case A'", "'case B'"], closed: ['review'] })
+  const { title, text: words } = owed[0].step()
+  assert.equal(title, 'Also fails on main: test/a.test.mjs')
+  assert.deepEqual(words, [
+    `Description: test/a.test.mjs failed in the go-live of b2-y (fedcba98) at ${at}, and again when it ran alone. Each case that failed also fails on main 12345678, the code before that change, so the change was not refused for it.`,
+    'Failed cases:', "- 'group > case A'", "- 'case B'", 'Log: C:\\logs\\y.log.',
+  ])
+  for (const result of ['refused', 'rolled-back', 'rollback-failed']) assert.deepEqual(excusedOwed(text(landedWith(DAY, [['test/a.test.mjs', ['case A']]], { result })), local(2)), [], result)
+  for (const [ms, length] of [[OWED_MS - 1, 1], [OWED_MS, 0]]) assert.equal(excusedOwed(text(landedWith(DAY, [['test/a.test.mjs', ['case A']]])), local(1) + ms).length, length)
+})
+
+// Mutants: not filed, filed twice, covered by the step of another case, one without a verdict or one in review, not by the other kind's step; only one
+// of the two kinds filed in a pass; another word of who filed it.
+test('the real work API and store: an excused file gets one step and no second, also after another go-live with the same red; another case gets its own; a daily step of the same file and case says it, and the other way round, but never one without a verdict', { timeout: 30_000 }, () => inFolder(async (dir) => {
+  const at = name => {
+    const folder = join(dir, name)
+    mkdirSync(folder)
+    return realStore(folder)
+  }
+  const A = ['test/a.test.mjs', ['group', 'case A']]
+  const store = await at('one')
+  const made = await store.pass(landedWith('2026-11-29', [A]))
+  assert.deepEqual([made.length, store.said], [1, []])
+  assert.match(await store.text(made[0]), /Filed by the board itself \(a go-live ran the failed test on main\), not by the person\./)
+  const [[, item]] = await store.steps()
+  assert.deepEqual([item.head.get('Title'), item.head.get('Priority')], ['Also fails on main: test/a.test.mjs', 'fix'])
+  assert.deepEqual(await store.pass(landedWith('2026-11-29', [A])), [], 'once')
+  assert.deepEqual(await store.pass(landedWith('2026-11-29', [A]), landedWith('2026-11-30', [A])), [], 'its step is open')
+  assert.equal((await store.pass(landedWith('2026-12-01', [['test/a.test.mjs', ['group', 'case A'], ['case B']]]))).length, 1, 'case B is in no open step')
+  // The same file and case gets one step, whichever kind comes first; other cases get their own, both kinds in one pass.
+  const daily = line('2026-11-29', 'red', { cases: [['case A']] })
+  const excused = landedWith('2026-11-30', [[LAND_TEST, ['case A']]])
+  const titles = async one => (await one.steps()).map(([, step]) => step.head.get('Title')).sort()
+  const dailyFirst = await at('daily-first')
+  assert.deepEqual([(await dailyFirst.pass(daily)).length, (await dailyFirst.pass(daily, excused)).length], [1, 0])
+  assert.deepEqual(await titles(dailyFirst), [`Daily check: ${LAND_TEST} failed`])
+  const excusedFirst = await at('excused-first')
+  assert.deepEqual([(await excusedFirst.pass(excused)).length, (await excusedFirst.pass(daily, excused)).length], [1, 0])
+  assert.deepEqual(await titles(excusedFirst), [`Also fails on main: ${LAND_TEST}`])
+  const both = await at('both')
+  assert.equal((await both.pass(daily, landedWith('2026-11-30', [[LAND_TEST, ['case B']]]))).length, 2)
+  assert.deepEqual(await titles(both), [`Also fails on main: ${LAND_TEST}`, `Daily check: ${LAND_TEST} failed`])
+  const none = await at('none')
+  assert.equal((await none.pass(...Array(3).fill(line('2026-11-29', 'none')))).length, 1)
+  assert.equal((await none.pass(...Array(3).fill(line('2026-11-29', 'none')), landedWith('2026-11-30', [[LAND_TEST]]))).length, 1, 'a step without a verdict says no red')
+  // As for the daily run: a step in review never says it.
+  for (const [state, files] of [['review', ['B9']], ['in progress', []]]) {
+    const step = { head: new Map([['Title', 'Also fails on main: test/a.test.mjs'], ['State', state]]), sections: new Map([['Text', ['test/a.test.mjs', "- 'group > case A'"]]]) }
+    const folder = join(dir, `state-${state}`)
+    mkdirSync(folder)
+    writeFileSync(join(folder, 'landings.jsonl'), text(landedWith(DAY, [A])))
+    const filed = await dailyStepsPass({
+      landings: join(folder, 'landings.jsonl'), filed: join(folder, 'filed.json'), now: local(2), say: words => assert.fail(words),
+      read: async () => ({ items: new Map([['B1', step]]), activities: [{ name: 'Board' }] }), make: async () => ({ ok: true, result: { id: 'B9' } }),
+    })
+    assert.deepEqual(filed, files, state)
+  }
+}))
+
+// Mutants: no first look, no interval or another one, the interval without the first look, a plain run in place of loops.single, no stale limit, the loops not asked, a look while it closes,
 // started on another board, another data folder or file, the page not refreshed, or refreshed after a look that made nothing.
-test('the board starts the pass: one at a time, where its loops run, every ten minutes, with its own data folder, and only on the person\'s board', { timeout: 30_000 }, () => inFolder(async (dir) => {
+test('the board starts the pass: one at a time, where its loops run, a minute after its start and then every two minutes, with its own data folder, and only on the person\'s board', { timeout: 30_000 }, () => inFolder(async (dir) => {
   const data = join(dir, 'data')
   mkdirSync(data)
   writeFileSync(join(data, 'landings.jsonl'), text(line(DAY, 'red', { cases: [['case A']] })))
-  const seen = { singles: [], every: [], made: 0, changed: 0, owns: true, closing: false }
+  const seen = { singles: [], after: [], every: [], made: 0, changed: 0, owns: true, closing: false }
   const parts = {
     runs: true, dataDir: data, now: () => local(2), say: words => assert.fail(words),
     loops: { single: async (name, fn, options) => { seen.singles.push([name, options]); await fn() }, run: () => assert.fail('a plain run lets two passes go at once') },
     ownsLoops: async () => seen.owns, isClosing: () => seen.closing, changed: () => { seen.changed += 1 },
     read: async () => ({ items: new Map(), activities: [{ name: 'Board' }] }),
     make: async () => { seen.made += 1; return { ok: true, result: { id: 'B1' } } },
-    every: (look, ms) => seen.every.push([look, ms]),
+    after: (first, ms) => seen.after.push([first, ms]), every: (look, ms) => seen.every.push([look, ms]),
   }
   const look = startDailySteps(parts)
-  assert.deepEqual(seen.every, [[look, DAILY_LOOK_MS]])
-  assert.equal(DAILY_LOOK_MS, 10 * 60 * 1000)
+  assert.deepEqual([seen.after.length, seen.after[0][1], seen.every], [1, DAILY_FIRST_MS, []])
+  assert.deepEqual([DAILY_FIRST_MS, DAILY_LOOK_MS], [60 * 1000, 2 * 60 * 1000])
   assert.ok(DAILY_STALE_MS > DAILY_LOOK_MS)
   assert.equal(seen.made, 0, 'nothing before its first look')
   seen.owns = false
-  await look()
+  await seen.after[0][0]()
+  assert.deepEqual([seen.singles.length, seen.every], [1, [[look, DAILY_LOOK_MS]]], 'the first look, and then the others')
   assert.deepEqual([seen.made, seen.changed], [0, 0], 'another process runs the loops')
   seen.owns = true
   seen.closing = true
@@ -266,9 +346,10 @@ test('the board starts the pass: one at a time, where its loops run, every ten m
   assert.deepEqual([seen.made, seen.changed], [1, 1], 'a look that makes nothing refreshes nothing')
   assert.deepEqual(seen.singles, Array(3).fill(['golive-daily', { staleMs: DAILY_STALE_MS }]))
   // On any other board nothing starts, also when its data folder has a red line (a trial copy of the same folder).
+  seen.after.length = 0
   seen.every.length = 0
   assert.equal(startDailySteps({ ...parts, runs: false, loops: { single: () => assert.fail('no look') } }), null)
-  assert.deepEqual(seen.every, [])
+  assert.deepEqual([seen.after, seen.every], [[], []])
   // What the server gives it, and which board that is: the person's, never a trial copy, a demo, a show-only board or a second one.
   const server = readFileSync(join(ROOT, 'server.mjs'), 'utf8').replace(/\r\n/g, '\n')
   assert.equal(server.split('startDailySteps({').length, 2, 'started once')
@@ -280,6 +361,51 @@ test('the board starts the pass: one at a time, where its loops run, every ten m
   const person = { platform: 'win32', config: { heavyModeWriter: true, project: 'p' }, isDemo: false, isShowOnly: false, historyFrom: undefined, env: {} }
   assert.equal(writesModeOf(person), true)
   for (const over of [{ config: { project: 'p' } }, { isDemo: true }, { isShowOnly: true }, { historyFrom: 'C:\\x' }]) assert.equal(writesModeOf({ ...person, ...over }), false, JSON.stringify(over))
+}))
+
+// The core review's replay, on a made-up clock: every go-live restarts the board, so in a row of them it never came to a look ten minutes after
+// its start. Mutants: the first look after ten minutes, or none.
+test('in a row of go-lives the board still looks: a red line is covered while its step is open, though the board starts again before its first look and the step then goes to review', { timeout: 30_000 }, () => inFolder(async (dir) => {
+  const A = ['test/a.test.mjs', ['case A']]
+  const step = { head: new Map([['Title', 'Also fails on main: test/a.test.mjs'], ['State', 'in line']]), sections: new Map([['Text', ['test/a.test.mjs', "- 'case A'"]]]) }
+  const made = []
+  let clock = 0
+  let timers = []
+  const start = () => {
+    timers = []
+    startDailySteps({
+      runs: true, dataDir: dir, now: () => local(2), say: words => assert.fail(words), ownsLoops: async () => true,
+      loops: { single: (_name, fn) => fn() }, read: async () => ({ items: new Map([['B1', step]]), activities: [{ name: 'Board' }] }),
+      make: async (call) => { made.push(call.title); return { ok: true, result: { id: 'B2' } } },
+      after: (fn, ms) => timers.push({ fn, at: clock + ms }), every: (fn, ms) => timers.push({ fn, at: clock + ms, ms }),
+    })
+  }
+  const MIN = 60_000
+  /** Lets the time go by, and runs each timer that comes up. */
+  const pass = async (ms) => {
+    for (const end = clock + ms; ;) {
+      const next = timers.filter(one => one.at <= end).sort((a, b) => a.at - b.at)[0]
+      if (next === undefined) {
+        clock = end
+        return
+      }
+      clock = next.at
+      if (next.ms === undefined) timers.splice(timers.indexOf(next), 1)
+      else next.at += next.ms
+      await next.fn()
+    }
+  }
+  start()
+  await pass(10_000)
+  writeFileSync(join(dir, 'landings.jsonl'), text(landedWith(DAY, [A])))
+  // Another start before the first look; then the step's own fix goes live, which is the next start.
+  await pass(40_000)
+  start()
+  await pass(7 * MIN)
+  start()
+  step.head.set('State', 'review')
+  await pass(30 * MIN)
+  assert.deepEqual([made, readJson(join(dir, 'golive-daily-filed.json'))[`excused ${JSON.parse(landedWith(DAY, [A])).at} test/a.test.mjs`].covered], [[], true])
 }))
 
 // Mutants: a command that writes no file, or keeps the last one; an unread change that is no change; a stop's open files or quiet time
@@ -300,6 +426,10 @@ test('the real commands land.ps1 uses: daily-due, daily-own, daily-run and stop-
   assert.deepEqual(JSON.parse(readFileSync(at('own.json'), 'utf8')), own)
   writeFileSync(at('other.log'), summary(0))
   assert.equal(ask('daily-own', '--day', DAY, '--file', at('other.log'), '--out', at('not.json')), null)
+  for (const [file, result] of [[LAND_TEST, null], ['test/a.test.mjs', 'green']]) {
+    writeFileSync(at('reruns.json'), JSON.stringify({ excused: [{ file, cases: [['c']], main: MAIN }], lastTry: [], failing: [] }))
+    assert.equal(ask('daily-own', '--day', DAY, '--file', at('gate.log'), '--reruns', at('reruns.json'), '--out', at('excused.json'))?.result ?? null, result, file)
+  }
   assert.equal(existsSync(at('not.json')), false)
   writeFileSync(at('x.log.daily'), summary(1))
   writeFileSync(at('events'), JSON.stringify({ at: 'fail', file: LAND_TEST, case: ['a case'] }))

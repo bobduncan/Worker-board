@@ -10,26 +10,10 @@ import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { unhidden } from './unhidden.mjs'
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SKIP = new Set(['node_modules', '.git', 'data', 'test'])
-const CALL = /(?<![.\w])(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(/g
-
-/** The child_process calls in `text` (a file that imports child_process) whose call has no windowsHide: `{ line, call }`. */
-export function unhidden(text) {
-  if (!/child_process/.test(text)) return []
-  const found = []
-  for (const match of text.matchAll(CALL)) {
-    let depth = 0
-    let end = match.index + match[0].length - 1
-    for (; end < text.length; end += 1) {
-      if (text[end] === '(') depth += 1
-      else if (text[end] === ')' && (depth -= 1) === 0) break
-    }
-    const call = text.slice(match.index, end + 1)
-    if (!/windowsHide/.test(call)) found.push({ line: text.slice(0, match.index).split('\n').length, call: call.replace(/\s+/g, ' ').slice(0, 120) })
-  }
-  return found
-}
 
 function codeFiles(dir, out = []) {
   for (const name of readdirSync(dir)) {
