@@ -2,8 +2,8 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File "<the main checkout>/tools/land.ps1" <branch> [-Cold] [-By "<chat>"] [-Head <full sha>]
 #   -Head (part B of the go-live line, 2026-12-01): the exact commit that lands, in place of the main checkout's refs/heads/<branch>,
-#     in both readiness checks (before and after the gate). It must be the full 40-character hash of a commit the main checkout has,
-#     or the run is refused before anything changes. The go-live line passes the head chat 1 approved; a chat may pass it by hand
+#     in both readiness checks (before and after the gate). It must be the full 40-character hash of a commit the main checkout has
+#     (given but empty or blank is refused too), or the run is refused before anything changes. The go-live line passes the head chat 1 approved; a chat may pass it by hand
 #     for the same reason. The local branch then decides nothing: a builder's folder may move it meanwhile, an unpushed commit on it
 #     never lands, and the clean-up after the landing keeps a local branch that is not fully on main or is open in a folder, as
 #     always. Without -Head everything is as before.
@@ -128,8 +128,10 @@ $script:why = $null
 $script:stage = $null
 $script:exitCode = 1
 $script:headFull = $null
-# -Head as given, trimmed and in lower case (git prints hashes in lower case); '' for none.
-$script:wantHead = $Head.Trim().ToLowerInvariant()
+# -Head as given, trimmed and in lower case (git prints hashes in lower case); $null when it was not given at all. Given but empty or
+# blank is refused (Test-Ready): an empty value from a fault in the runner must never land the local branch, which -Head is there to prevent.
+$script:wantHead = $null
+if ($PSBoundParameters.ContainsKey('Head')) { $script:wantHead = ([string]$Head).Trim().ToLowerInvariant() }
 $script:beforeFull = $null
 $script:afterFull = $null
 $script:trialFull = $null
@@ -546,7 +548,7 @@ function Test-Ready([bool]$AfterGate) {
   if ($current.code -ne 0) { Refuse "the main checkout $mainDir is not a git checkout: $(Git-Line $current)" }
   if ($current.out -ne 'main') { Refuse "the main checkout is on '$($current.out)', not main" }
   Test-Clean $mainDir 'the main checkout'
-  if ($script:wantHead -ne '') {
+  if ($null -ne $script:wantHead) {
     # -Head: the commit that lands, in both calls; the local branch is not read (a builder's folder may move it meanwhile).
     if ($script:wantHead -notmatch '^[0-9a-f]{40}$') { Refuse "-Head must be the full commit hash (40 hex characters) of a commit in the main checkout: got '$Head'" }
     $known = Invoke-Git $mainDir @('rev-parse', '--verify', '--quiet', "$($script:wantHead)^{commit}")

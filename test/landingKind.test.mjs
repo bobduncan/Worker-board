@@ -25,6 +25,8 @@ const SITES = [
   ['"the trial copy $dir has no remote', null], ['"the trial copy $dir is at', null], ['"the check for a debugger could not run', null], ['"the check for a debugger gave no answer', null],
   ['$inspection.refusal', null], ['"the board on $($board.port) was started without its keeper', null], ['"the main checkout $mainDir is not a git checkout', null],
   ['"the main checkout is on', null], ['"there is no branch $Branch', null], ['"$Branch moved during the gate', null],
+  // -Head (part B's last check, fault 2): the exact commit that lands; not a full hash (or empty), or not in the main checkout.
+  ['"-Head must be the full commit hash', null], ['"-Head $(Short $script:wantHead) is not a commit in the main checkout', null],
   ["'main moved during the gate: merge and land again'", 'own-merge'], ['"merge main into $Branch first"', 'own-merge'],
   ['"main could not be compared with', null], ['"nothing to land', null], ['"the landing lock is not ours any more', null],
   ['"the gate cannot start: $nodeModules', null], ['"the gate cannot start: $notMade', null],

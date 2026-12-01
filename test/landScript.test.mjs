@@ -90,9 +90,16 @@ describe('the real runs, at once', { concurrency: true }, () => {
     assert.match(log, new RegExp(`landing of feat \\(${approved}\\)`), 'the gate ran on the approved head')
   })
 
-  test('-Head (part B): a short hash, or a commit the main checkout does not have, is refused before anything changes', LONG, async t => {
+  test('-Head (part B): a short hash, a commit the main checkout does not have, an empty and a blank value are refused before anything changes', LONG, async t => {
     const world = await makeWorld(t)
     const head = world.branch('feat')
+    // A later local commit on the branch: an empty -Head must never land it (chat 1's read of -Head: an empty value from a fault in the runner).
+    git(world.main, 'switch', '-q', 'feat')
+    writeFileSync(join(world.main, 'later.txt'), 'a commit after the go\n')
+    git(world.main, 'add', '-A')
+    git(world.main, 'commit', '-q', '-m', 'a commit after the go')
+    const later = git(world.main, 'rev-parse', 'HEAD')
+    git(world.main, 'switch', '-q', 'main')
     await world.boards()
     const was = await Promise.all(world.ports.map(boardState))
     const short = await world.land('feat', '-Head', head.slice(0, 7))
@@ -101,12 +108,19 @@ describe('the real runs, at once', { concurrency: true }, () => {
     const unknown = await world.land('feat', '-Head', 'f'.repeat(40))
     assert.equal(unknown.status, 1)
     assert.equal(lines(unknown.out).at(-1), 'refused: -Head fffffff is not a commit in the main checkout: fetch feat first')
+    const empty = await world.land('feat', '-Head', '')
+    assert.equal(empty.status, 1, empty.out)
+    assert.equal(lines(empty.out).at(-1), "refused: -Head must be the full commit hash (40 hex characters) of a commit in the main checkout: got ''")
+    const blank = await world.land('feat', '-Head', '   ')
+    assert.equal(blank.status, 1, blank.out)
+    assert.equal(lines(blank.out).at(-1), "refused: -Head must be the full commit hash (40 hex characters) of a commit in the main checkout: got '   '")
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
     assert.equal(git(world.remote, 'rev-parse', 'main'), world.before)
+    assert.equal(git(world.main, 'rev-parse', 'refs/heads/feat'), later, 'the local branch is untouched')
     assert.deepEqual(await Promise.all(world.ports.map(boardState)), was, 'nothing restarted')
     assert.equal(existsSync(join(world.data, 'landings')), false, 'no gate ran')
     assertCleanedUp(world)
-    assert.deepEqual(world.landings().map(one => [one.result, one.kind, one.head]), [['refused', 'pc-fault', null], ['refused', 'pc-fault', null]])
+    assert.deepEqual(world.landings().map(one => [one.result, one.kind, one.head]), Array(4).fill(['refused', 'pc-fault', null]))
   })
 
   test('a branch that does not contain main is refused before anything changes: main, the remote and the boards stay as they were', LONG, async t => {
