@@ -3663,8 +3663,8 @@ automatically create follow up steps".
    asked or an overturn; a point's " · " and a long gap no longer break the line.
 7. The second review: the page keeps the overturn's confirm for its second click (the dot and the menu); No to "Did we reach
    the goal?" takes an open re-check back too, so a later pass cannot tick it; a take-back is no change Undo takes back.
-8. B422 (place 10 of docs/robustness-2026-10.md): the verdict stays the first part of the line (no token in the brackets:
-   a name with a comma or ")" would break it there). `recheckOf` reads it trimmed and in any case ("Passed" by hand is
+8. B422 (place 10 of docs/robustness-2026-10.md): the verdict stays the first part of the line, no token in the brackets: it
+   already stands first, and a second form would mean reading both. `recheckOf` reads it trimmed and in any case ("Passed" by hand is
    passed); any other word, an empty one too, is `unknown`: never failed, never passed, never an attempt. Every reader
    leaves it out the same way: the goal guard's attempts (`goalAttempts`), the run's rounds (`roundOf`), the focus's
    attempts, a new re-check's attempts and the overturn's why ("after a re-check whose outcome is unknown"). The page shows
