@@ -147,6 +147,24 @@ test('a goal kept while another\'s write runs is written too, also when a look m
   }
 })
 
+test('a goal whose guard ran while another's write runs is taken out too', async t => {
+  const file = await folder(t)
+  const write = held(text => writeFile(file, text))
+  write.isHeld = false
+  const goals = guardWaiting({ file, write: write.run })
+  await goals.keep('G1')
+  const [{ mark }] = (await goals.waiting()).list
+  write.isHeld = true
+  const second = goals.keep('G2')
+  await until(() => write.open.length === 1)
+  const out = goals.done({ id: 'G1', mark })
+  await turns()
+  write.isHeld = false
+  write.open[0].go()
+  await Promise.all([second, out])
+  assert.deepEqual([await onFile(file), ids(await goals.waiting()), write.most], [['G2'], ['G2'], 1])
+})
+
 for (const what of ['read', 'write']) {
   const still = `guard-waiting.json: still ${what === 'read' ? 'reading' : 'writing'} since 12:40`
   test(`a ${what} that never ends: every call ends with its error, no second ${what} starts beside it, and once it ends nothing is lost or written twice`, async t => {
