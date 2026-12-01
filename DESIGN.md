@@ -610,9 +610,8 @@ its "In progress" chip and filter and the warning before a step is closed no lon
   the line that speaks of them is left out. Its `Round:` line and `round` stay the next round's: `isBlockWritten`, the outbox
   sweep, the Advisor's card and its list go by that number, and with the open round's the word would count as answered at once.
 - **Nothing is sent once.** The gate works each word out from the store and the outbox at every look, so one that was missed
-  (a restart, a failed state read, the partner missing from the list, a pause) goes at a later look, once. A word whose
-  outbox write fails stands in memory and still goes; when the board restarts before it is typed, the gate sends it again.
-  Typed and then restarted before anything was written, it can go twice, as any word of the board can.
+  (a restart, a failed state read, the partner missing from the list, a pause) goes at a later look, once. So does a word
+  whose outbox write failed: that write leaves no word behind (B1668, "A word that could not be written").
 - **What failing would look like.** A step whose status reads "held: its refine is not ready" (its round is open) or "held:
   waits for the partner to fold in the answer to Q9" (ready, with an answer to fold in: B1533 and B1149) for longer than the
   words before it take (half an hour each), with no ask open under it, no refine word since it came back or its last ask
@@ -1247,7 +1246,7 @@ the board keeps `<project>\.claude\board.json` with its address and a key. Every
 `POST /api/bridge/take` with that key, its own name and its session's id every few seconds. The board serves only
 the session it shows under that name (B463: refusing another name, it says the name it shows that session under, so
 a chat renamed in the app joins under it at its next take, or at a refused work call, which it then asks once more),
-marks what waits for that chat taken, writes that down, then hands it out;
+marks what waits for that chat taken (never a word that is not on file yet, B1668), writes that down, then hands it out;
 the mod types it into its chat as the person's own words and tells the board what was typed and what was not
 (`POST /api/bridge/typed`), so the card says "handed to its chat", then "typed into its chat", or that it did not
 arrive. The outbox's states are `waiting`, `taken` (handed out, not yet said typed), `delivered`, `failed`, `stopped`, `expired`,
@@ -2154,7 +2153,8 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   main chat); the lines on top stand in the store note; an old ask first, whatever the order.
 - **The review's findings**: a line's key is the step, its owner and when it was queued for that owner (`Since`), so a
   step queued anew goes anew. `sendOnce` checks and records under one lock per store (the pull and the refresh never
-  send twice), puts the line into the outbox first and spends the key only then; a line that expired or failed untaken
+  send twice), puts the line into the outbox first and spends the key only then (B1668: a line that could not be written leaves neither
+  the line nor the key, so the next refresh sends the only one); a line that expired or failed untaken
   goes once more (`delivered.json` keeps per key the message, its start word and how often it went again). No line,
   pull answer or check line goes to a chat that is not on the board, busy or held by the limit (`mayWake`: its lane
   free, read anew for a pull). A waiting line whose step is no longer that chat's (another owner, done, dropped; a
@@ -2397,7 +2397,8 @@ step on "check pending" for good.
   start and wake words, stranded questions, the ask for workers. A look that runs over 10 minutes (`STALE_MS`) is hung:
   the head says "The board's look failing since <its start> (still running after 10 min)" until it ends, the log names
   it once, and the next tick runs a look again, so a hung look never makes the board deaf; the hung look ending late
-  frees no tick while a newer one runs. B812's one-go put of the stop words stays.
+  frees no tick while a newer one runs. B812's one-go put of the stop words stays. B1668: when that put can't be
+  written, none of its words stays, and the next look says them.
 - **The log**: each new error (another message than the loop's last; B446: its random part aside) is one line in
   `<project>/.claude/board-errors.log` (UTC time, the loop, the error's first line); at 1 MB the file moves to
   `board-errors.log.1`. Not for the demo.
@@ -2779,6 +2780,38 @@ never sent again, with nobody told why. Now:
    work store sends its own.
 4. The supervisor's rule 8 (`undelivered`) judges a waiting word as the sweep does and names only what still waits
    after it: not a word the sweep drops, nor a person's answer past its keep.
+
+### A word that could not be written (B1668)
+
+When a word could not be written to `data/outbox.jsonl`, it stayed in the board's memory and still went to its chat. A
+sender that saw the failure sent it again, so the chat got it twice. The Advisor ran this on made-up data (a work line, a
+page click with its Retry, a failed word's new copy after a restart); no real case is known. Now, in `src/store.mjs`:
+
+1. **Not before it is on file.** A word is in the outbox from the moment it is said, so a look beside it makes no second
+   one (B812). Nobody gets it until it is written: no chat (`take`), no hand (`takeHands`), and no worker that a stop
+   word reaches at its tool call (`isWritten`, `tell`).
+2. **A failed write leaves nothing** (`say`, `sayAll`: all its words or none). The caller gets the error, as before, and
+   the word that is sent again is the only one. `sendOnce` writes its key only after its word, so no key is left either.
+   The new words of `retryFailed` and `revive` go the same way: they are gone, and the failed words can be tried again.
+3. **A sender that never sends again keeps its word** (`sayKept`). Its own work is done by then: an answer, the go-live
+   line's and an asset's words (`sendWakes`), a word to the partner (`toPartner`) and its mode, a yes to the
+   recommendation, the next-step line of an approval, a carried wake (its attempt is in the wake record), both
+   "resume" words, Autopilot's refine (`sayNow` with `isOnce`), and a hand-over with its set word (its task is given
+   first, and a given task without its envelope stays queued: no rule makes another). `settle`'s new word for a stopped
+   chat is kept too, as the mod reports only once; the word it stands for is written with it, so a late second report
+   makes no other.
+4. **A kept word** stays in the outbox, so no rule makes another. Each look writes the kept words again (`writeKept`),
+   in one write at a time and each as it is by then: one that was closed is written closed, so it is never handed out,
+   also after a restart. One that changes during the write is written once more. A `reload` (B488) keeps it.
+5. **What failing would look like.** While kept words can't be written, the page's head says "saving the words for the
+   chats failing since 12:40", and `board-errors.log` has the error. A chat that gets the same line twice with two
+   outbox ids, of which one is nowhere in the file, means a word went before it was on file. A line that never comes
+   and is nowhere in the file, though its sender's work is done (an answered ask, a queued step without its envelope),
+   means that sender should use `sayKept`.
+6. **Still open.** A board that restarts before a kept word is written has lost it, as before. A write that fails halfway
+   (a full disk) can leave whole lines in the file, which the next start reads. A key that can't be written (B406) and
+   a failed write of another change (`update`, `close`, a settled state) are as before: after a restart the file's
+   older state counts.
 
 ### A chat that was stopped, or replaced (B577)
 
@@ -3848,7 +3881,7 @@ someone deleted it.
    over (a byte-order mark first is read as it is).
 4. Writes whose result was dropped are checked: delivered.json's record of a line sent is read anew and written again
    (three tries), and a key that still could not be written is held in memory, so the line is not sent twice, and
-   written with the next record; a fix step that could not be taken back is said in the answer; a
+   written with the next record (B1668: only for a line that is on file); a fix step that could not be taken back is said in the answer; a
    recap that could not be written is said in the goal's re-check; the chats' names record holds a held rename once.
 5. The tests take their folders away with retries (`test/tempDir.mjs`, `maxRetries` on every clean-up); the two-board
    test runs on fixed ports below the system's own range and waits for a stopped board's port.

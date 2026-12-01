@@ -1,0 +1,405 @@
+// B1668: one failed write of the outbox never sends a chat the same word twice, and loses none. The real file store in a
+// temporary folder: its outbox file is blocked by a folder in its place (every append fails at once), then free again.
+// The parts of server.mjs are run from its own source. Made-up names only; no test waits in real time.
+
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rename, rm, rmdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { clickLedger, oneClick, retryClick } from '../src/clicks.mjs'
+import { loopRecord } from '../src/loops.mjs'
+import { roundsNow } from '../src/rounds.mjs'
+import { answerWords, sayStopWords } from '../src/say.mjs'
+import { fileStore } from '../src/store.mjs'
+import { workApi } from '../src/work/api.mjs'
+import { sendOnce } from '../src/work/deliver.mjs'
+import { readyList } from '../src/work/handOut.mjs'
+import { handOut, handOver } from '../src/work/handoverBoard.mjs'
+import { stamp } from '../src/work/migrate.mjs'
+import { readDeliveredFile, readStore, writeStore } from '../src/work/store.mjs'
+
+const MIN = 60_000
+const AT = new Date(2026, 10, 30, 10, 0).getTime()
+const KEEP = { messageMs: 10 * MIN, answerMs: 48 * 60 * MIN, pause: null }
+const SERVER = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8')
+const AsyncFunction = (async () => {}).constructor
+
+/** A store on a folder of its own; `block` makes every write of its outbox fail, `free` ends that, `restart` is a new board on it. */
+async function outboxOf(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'failed-write-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const file = join(dir, 'outbox.jsonl')
+  let n = 0
+  const one = {
+    dir,
+    store: await fileStore(dir, AT),
+    newId: () => `w${(n += 1)}`,
+    block: async () => {
+      if (existsSync(file)) await rename(file, `${file}.aside`)
+      await mkdir(file)
+    },
+    free: async () => {
+      await rmdir(file)
+      if (existsSync(`${file}.aside`)) await rename(`${file}.aside`, file)
+    },
+    restart: async () => { one.store = await fileStore(dir, AT) },
+    /** What the chat gets at its next take, as texts. */
+    take: async (to = 'Digger', now = AT + MIN) => (await one.store.take(to, now, KEEP)).map(word => word.text),
+  }
+  one.word = (text, more = {}) => ({ id: one.newId(), at: AT, to: 'Digger', text, state: 'waiting', ...more })
+  /** No word waits any more, now nor after a restart. */
+  one.nothingLeft = async (to = 'Digger') => {
+    assert.deepEqual(await one.take(to), [], 'nothing more now')
+    await one.restart()
+    assert.deepEqual(await one.take(to), [], 'nothing more after a restart')
+  }
+  return one
+}
+
+/** The part of server.mjs from `from` up to `to`. */
+function partOf(from, to) {
+  const start = SERVER.indexOf(from)
+  const end = SERVER.indexOf(to, start)
+  assert.ok(start >= 0 && end > start, `server.mjs holds: ${from}`)
+  return SERVER.slice(start, end)
+}
+
+test('say and sayAll: a failed write leaves none of its words, and the words sent again arrive once', async t => {
+  const one = await outboxOf(t)
+  await one.store.say(one.word('before'))
+  await one.block()
+  await assert.rejects(one.store.say(one.word('single')))
+  await assert.rejects(one.store.sayAll([one.word('first'), one.word('second')]))
+  assert.deepEqual(one.store.outbox().map(word => word.text), ['before'])
+  await one.free()
+  await one.store.say(one.word('single'))
+  await one.store.sayAll([one.word('first'), one.word('second')])
+  assert.deepEqual(await one.take(), ['before', 'single', 'first', 'second'])
+  await one.nothingLeft()
+})
+
+test('sendOnce: a failed write leaves neither the word nor its key; the next send is the only one', async t => {
+  const one = await outboxOf(t)
+  const dir = join(one.dir, 'work')
+  await writeStore(dir, { items: new Map(), activities: [] }, undefined, { now: AT })
+  const send = now => sendOnce({ dir, key: 'B5 Digger', words: { to: 'Digger', text: 'work: B5' }, outbox: one.store, state: {}, now, newId: one.newId, keep: KEEP })
+  await one.block()
+  assert.equal(await send(AT), null)
+  assert.deepEqual((await readDeliveredFile(dir)).record.keys, [])
+  await one.free()
+  assert.notEqual(await send(AT + 1000), null)
+  assert.equal(await send(AT + 2000), null)
+  assert.deepEqual((await readDeliveredFile(dir)).record.keys, ['B5 Digger'])
+  assert.deepEqual(await one.take(), ['work: B5'])
+  await one.nothingLeft()
+})
+
+test('a click whose word could not be written says not sent, and its Retry sends the only word', async t => {
+  const one = await outboxOf(t)
+  const ledger = clickLedger()
+  const say = async body => {
+    const message = one.word(body.text)
+    await one.store.say(message)
+    return { ok: true, message }
+  }
+  await one.block()
+  const first = await oneClick({ ledger, click: 'click-0001', via: 'brainstorm-answer', key: 'path', route: '/api/brainstorm', now: () => AT, write: async () => ({ ok: true, result: {} }), sayBody: () => ({ text: 'my answer' }), say })
+  assert.equal(typeof first.result.notSent, 'string')
+  await one.free()
+  assert.deepEqual(await one.take(), [], 'the word that was not sent is not on its way')
+  const again = await retryClick({ ledger, click: 'click-0001', now: () => AT + MIN, say })
+  assert.equal(typeof again.result.said, 'string')
+  assert.deepEqual(await one.take(), ['my answer'])
+  await one.nothingLeft()
+})
+
+test('a round whose word could not be written is due again at the next look, and its record comes after the word', async t => {
+  const one = await outboxOf(t)
+  const body = partOf('      if (bridgeKey !== null && (state.advisor ?? null) !== null && state.advisor.roundRuns !== true) {', '      // B285: steps are refined before they go into a queue.')
+  const written = []
+  const look = new AsyncFunction('box', `const { bridgeKey, state, clock, config, store, readState, writeAtomic, roundsNow, roundText, randomBytes, HERE, ROUNDS_FILE } = box
+    let roundsKept = box.roundsKept
+${body}
+    box.roundsKept = roundsKept`)
+  const box = {
+    bridgeKey: 'key', state: { advisor: { name: 'Digger' } }, clock: () => AT, config: { morningRound: '09:00', weeklyRound: false, morningSkipPercent: 80 },
+    store: one.store, readState: { reset: () => {} }, writeAtomic: async () => { written.push(one.store.outbox().length) }, roundsNow, roundText: () => 'the morning round',
+    randomBytes: () => one.newId(), HERE: '', ROUNDS_FILE: 'rounds.json', roundsKept: { morning: AT - 24 * 60 * MIN, weekly: AT, nextWeekly: null },
+  }
+  await one.block()
+  await assert.rejects(look(box))
+  assert.deepEqual(written, [])
+  await one.free()
+  await look(box)
+  await look(box)
+  assert.deepEqual(written, [1])
+  assert.deepEqual(await one.take(), ['the morning round'])
+  await one.nothingLeft()
+})
+
+test('a word that failed goes again once (retryFailed, revive), also when the write of its new word failed first', async t => {
+  for (const way of ['retryFailed', 'revive']) {
+    const one = await outboxOf(t)
+    const word = one.word('resume', { state: 'failed', failedAt: AT, tries: way === 'revive' ? 3 : 1, failedSession: 'old' })
+    await one.store.say(word)
+    const again = () => way === 'retryFailed'
+      ? one.store.retryFailed(AT + 2 * MIN, KEEP, { newId: one.newId })
+      : one.store.revive(new Map([['Digger', 'new']]), AT + 2 * MIN, KEEP, { newId: one.newId })
+    await one.block()
+    await assert.rejects(again(), way)
+    assert.deepEqual(one.store.outbox().map(message => [message.id, message.retriedAs]), [[word.id, undefined]], way)
+    await one.free()
+    assert.deepEqual(await one.take(), [], `${way}: no new word yet`)
+    assert.equal((await again()).length, 1, way)
+    assert.deepEqual(await again(), [], way)
+    assert.deepEqual(await one.take('Digger', AT + 3 * MIN), ['resume'], way)
+    await one.restart()
+    assert.deepEqual(await again(), [], `${way}: after a restart`)
+    assert.deepEqual(await one.take('Digger', AT + 3 * MIN), [], way)
+  }
+})
+
+test('settle: a stopped chat\'s word goes again once, though the mod reports only once and that write failed', async t => {
+  const one = await outboxOf(t)
+  await one.store.say(one.word('resume'))
+  const [{ id }] = await one.store.take('Digger', AT, KEEP)
+  const report = () => one.store.settle('Digger', { failed: [id], why: { [id]: 'the session was stopped' }, session: 'old' }, AT + 1000, { newId: one.newId })
+  await one.block()
+  await assert.rejects(report())
+  assert.deepEqual(one.store.outbox().map(word => word.state), ['stopped', 'waiting'])
+  assert.deepEqual(await one.take(), [], 'not before it is on file')
+  await one.free()
+  assert.equal(await one.store.writeKept(), 1)
+  assert.deepEqual(await one.take(), ['resume'])
+  assert.equal(await report(), 0)
+  await one.restart()
+  assert.deepEqual(one.store.outbox().map(word => word.state), ['stopped', 'taken'], 'the word it stands for is stopped on file too')
+  assert.equal(await report(), 0, 'reported again after a restart, it makes no second one')
+  await one.nothingLeft()
+})
+
+test('settle: when its write works, the new word can be taken at once', async t => {
+  const one = await outboxOf(t)
+  await one.store.say(one.word('resume'))
+  const [{ id }] = await one.store.take('Digger', AT, KEEP)
+  await one.store.settle('Digger', { failed: [id], why: { [id]: 'the session was stopped' } }, AT + 1000, { newId: one.newId })
+  assert.equal(await one.store.writeKept(), 0)
+  assert.deepEqual(await one.take(), ['resume'])
+  await one.nothingLeft()
+})
+
+test('a chat\'s take and a hand\'s claim get a word only once it is on file', async t => {
+  for (const fails of [false, true]) {
+    for (const way of ['take', 'takeHands']) {
+      const one = await outboxOf(t)
+      const claim = async () => (way === 'take' ? await one.store.take('Digger', AT, KEEP) : await one.store.takeHands('Lead', AT, KEEP, () => true)).map(word => word.text)
+      if (fails) await one.block()
+      const saying = one.store.say(one.word('start')).then(() => true, () => false)
+      // Both look at the outbox at once, while the word is being written.
+      const during = claim()
+      assert.equal(one.store.outbox().length, 1, 'it is in the outbox during its write')
+      assert.equal(await saying, !fails)
+      assert.deepEqual(await during, [], `${way} during a write that ${fails ? 'fails' : 'works'}`)
+      if (fails) {
+        await one.free()
+        assert.deepEqual(await claim(), [])
+        await one.store.say(one.word('start'))
+      }
+      assert.deepEqual(await claim(), ['start'])
+      assert.deepEqual(await claim(), [])
+      await one.restart()
+      assert.deepEqual(await claim(), [])
+    }
+  }
+})
+
+test('a task stop word is told to its worker only once it is on file', async t => {
+  const one = await outboxOf(t)
+  const line = partOf('      const stopping = store.outbox().findLast(', '\n      const stop =')
+  const stoppingNow = new Function('store', 'checked', 'isTaskStopWord', `${line}\n return stopping`)
+  const shown = () => stoppingNow(one.store, { chat: 'Digger' }, word => word.command === 'stop')
+  const word = one.word('stop', { command: 'stop', about: 'Digger' })
+  const saying = one.store.say(word)
+  assert.equal(shown(), undefined)
+  assert.equal(await one.store.tell(word.id, AT), false)
+  await saying
+  assert.equal(shown()?.id, word.id)
+  assert.equal(await one.store.tell(word.id, AT), true)
+})
+
+test('two looks side by side say the stop word once (B812); a failed write of one look leaves it to the next', async t => {
+  const one = await outboxOf(t)
+  const lane = { name: 'Digger', isMain: false, isLeftover: false, state: 'working', isRunning: true, storeSteps: [{ id: 'B5', state: 'in progress' }] }
+  const state = { restart: { main: 'Lead' }, pause: { state: 'running', since: AT - 60 * MIN }, limits: { week: { level: 'full', used: 98, stopAt: 98, resetsAt: AT + 600 * MIN } }, chats: [lane] }
+  const looks = () => Promise.allSettled([AT, AT + 3].map(at => sayStopWords(state, one.store, () => one.store.outbox(), at, one.newId)))
+  await one.block()
+  assert.deepEqual((await looks()).map(done => done.status), ['rejected', 'fulfilled'], 'the second sees the word of the first')
+  assert.deepEqual(one.store.outbox(), [])
+  await one.free()
+  assert.deepEqual((await looks()).map(done => done.value.length), [1, 0])
+  assert.equal((await one.take('Digger', AT + MIN)).length, 1)
+  assert.deepEqual((await looks()).map(done => done.value.length), [0, 0])
+  await one.nothingLeft()
+})
+
+/** server.mjs's own sendWakes and toPartner on `store`. */
+function sendersOf(one) {
+  const wakes = partOf('  const sendWakes = async done =>', '  /** What the API goes by')
+  const partner = partOf('  const toPartner = async (words, result, state) => {', '  /**\n   * B775:')
+  const make = new Function('box', `const { store, readState, shownChats, isShowOnly, workWords, answerWords, randomBytes, clock } = box
+${wakes}
+${partner}
+  return { sendWakes, toPartner }`)
+  const readState = Object.assign(async () => ({}), { reset: () => {} })
+  return make({
+    store: { ...one.store }, readState, shownChats: () => [{ name: 'Digger' }], isShowOnly: false, workWords: (to, id, text) => ({ to, text }),
+    answerWords, randomBytes: () => one.newId(), clock: () => AT,
+  })
+}
+
+test('an answer\'s word and a word to the partner: three failed writes, then one that works, give one word each', async t => {
+  const one = await outboxOf(t)
+  const loops = loopRecord({ now: () => AT })
+  const look = () => loops.run('kept-words', () => one.store.writeKept())
+  const { sendWakes, toPartner } = sendersOf(one)
+  await one.block()
+  // The first failed write is the sender's own; the next two are looks.
+  assert.equal(await sendWakes({ ok: true, result: { wake: { to: 'Digger', id: 'Q5', line: 'Q5 is answered' } } }), true)
+  assert.equal((await toPartner({ to: 'Digger', text: 'the person moved on' }, {}, {})).ok, true)
+  for (let n = 0; n < 2; n += 1) {
+    await look()
+    assert.deepEqual(one.store.outbox().map(word => [word.text, word.state]), [['Q5 is answered', 'waiting'], ['the person moved on', 'waiting']])
+    assert.deepEqual(await one.take(), [])
+    assert.deepEqual(await one.store.takeHands('Lead', AT, KEEP, () => true), [])
+  }
+  assert.deepEqual(loops.failing().map(loop => loop.name), ['kept-words'], 'the failure shows')
+  await one.free()
+  await look()
+  assert.deepEqual(loops.failing(), [])
+  assert.deepEqual(await one.take(), ['Q5 is answered', 'the person moved on'])
+  await look()
+  await one.nothingLeft()
+})
+
+test('the board\'s look writes the kept words, before anything in it can fail', () => {
+  const look = partOf("const look = () => isClosing ? Promise.resolve() : loops.single('look'", 'await tick(store, state, clock())')
+  assert.ok(look.indexOf('await store.reload?.()') < look.indexOf("await loops.run('kept-words', () => store.writeKept())"), 'only where the loops run')
+  assert.ok(look.indexOf("await loops.run('kept-words', () => store.writeKept())") < look.indexOf('const state = await readState()'))
+})
+
+test('every sender that never sends again keeps its word', () => {
+  const settle = partOf('const settle = (message, state) => settleByBoard(', 'newId:')
+  assert.match(settle, /say: sent => store\.sayKept\(\[sent\]\)/)
+  for (const [from, to] of [
+    ['const focusNow = async body => {', 'const partnerMode = async'], ['const partnerMode = async', 'const partnerModeNow = async'],
+    ['const recommendYesNow = async', 'const rethinking = new Set()'], ['const toPartner = async', 'const obsoleteStart = async'],
+    ['const wakeAgainNow = async', 'const sendWakes = async'], ['const sendWakesWith = async', '/** What the API goes by'],
+    ['const carrying = refused ?? carryingNow(now)', 'const wakesChats ='],
+  ]) {
+    const part = partOf(from, to)
+    assert.match(part, /store\.sayKept\(/, from)
+    assert.doesNotMatch(part, /store\.say(All)?\(/, from)
+  }
+  // The board's own calls of the page's say that go once: both resumes and Autopilot's refine.
+  assert.match(SERVER, /say: sayNow = async \(body, \{ isOnce = false \} = \{\}\) => \{/)
+  assert.match(SERVER, /await \(isOnce \? store\.sayKept\(\[message\]\) : store\.say\(message\)\)/)
+  assert.equal(SERVER.split('{ isOnce: true })').length - 1, 3)
+  assert.match(SERVER, /const answer = await say\(parsed\)\n/, 'the page cannot ask for it')
+})
+
+test('a kept word closed before it is written is never handed out, also after a restart', async t => {
+  for (const isFileFree of [false, true]) {
+    const one = await outboxOf(t)
+    const word = one.word('a question')
+    await one.block()
+    await one.store.sayKept([word])
+    // Closed while every write still fails, or once writes work again but before the next look.
+    if (isFileFree) {
+      await one.free()
+      assert.equal(await one.store.close(word.id, 'dropped', 'its step moved on', AT + 1000), true)
+    } else {
+      await assert.rejects(one.store.close(word.id, 'dropped', 'its step moved on', AT + 1000))
+      await one.free()
+    }
+    assert.equal(await one.store.writeKept(), 1)
+    assert.deepEqual(await one.take(), [])
+    await one.restart()
+    assert.deepEqual(one.store.outbox().map(message => [message.state, message.why]), [['dropped', 'its step moved on']])
+    assert.deepEqual(await one.take(), [])
+  }
+})
+
+test('a kept word closed during its write is written once more, as it is then', async t => {
+  const one = await outboxOf(t)
+  const word = one.word('a question')
+  await one.block()
+  await one.store.sayKept([word])
+  await one.free()
+  const writing = one.store.writeKept()
+  // One turn of the microtasks: the write has begun with the word as it was.
+  await Promise.resolve()
+  Object.assign(word, { state: 'dropped', why: 'its step moved on' })
+  assert.equal(await writing, 0, 'it stays kept')
+  assert.equal(await one.store.writeKept(), 1)
+  await one.restart()
+  assert.deepEqual(one.store.outbox().map(message => message.state), ['dropped'])
+})
+
+test('a kept word outlives a reload of the files; a restart before it is written loses it, as today', async t => {
+  const one = await outboxOf(t)
+  await one.store.say(one.word('on file'))
+  await one.block()
+  await one.store.sayKept([one.word('kept')])
+  await one.free()
+  await one.store.reload()
+  assert.deepEqual(one.store.outbox().map(word => word.text), ['on file', 'kept'])
+  assert.deepEqual(await one.take(), ['on file'])
+  const other = await fileStore(one.dir, AT)
+  assert.deepEqual(other.outbox().map(word => word.text), ['on file'])
+  assert.equal(await one.store.writeKept(), 1)
+  await one.store.reload()
+  assert.deepEqual(one.store.outbox().map(word => word.text), ['on file', 'kept'], 'once, from the file')
+  assert.deepEqual(await one.take(), ['kept'])
+  await one.nothingLeft()
+})
+
+const item = (head, history, more) => ({ head: new Map(Object.entries(head)), sections: new Map(Object.entries({ ...more, History: history })), problem: null })
+
+test('a hand-over with its set word: the task is given once, and both words arrive once though their write failed', async t => {
+  const one = await outboxOf(t)
+  const dir = join(one.dir, 'work')
+  const id = 'B13'
+  await writeStore(dir, {
+    items: new Map([[id, item({ Id: id, Kind: 'step', Title: 'Rake', State: 'refined', Activity: 'Garden', Since: stamp(AT - 60 * MIN), Refined: 'ready', }, [`- ${stamp(AT - 60 * MIN)} Partner: made`], { Model: ['opus: the core'], Effort: ['high: the core'] })]]),
+    activities: [{ name: 'Garden', isFocus: false, steps: [id], notes: [], loose: [] }],
+  }, undefined, { now: AT - 60 * MIN })
+  const roles = { Lead: 'main', Digger: 'worker' }
+  const apply = now => body => workApi(body, { dir, now, prefix: '', roleOf: chat => roles[chat] ?? null, chats: Object.keys(roles), overlapsOfStore: true, as: 'server' })
+  const lane = { name: 'Digger', isMain: false, isLeftover: false, isRunning: true, state: 'free', mod: '0.27.0', model: 'claude-sonnet-5-5', effort: 'medium', appSession: 'local_digger', report: { state: 'idle', since: AT - MIN, background: false, at: AT } }
+  const decide = async now => handOver({
+    lane, state: { chats: [lane], chatPrefix: '', readyList: { ready: readyList((await readStore(dir)).items, { now, beyondFocus: true }).ready }, limits: {}, gaps: [], restart: { main: 'Lead' } },
+    dir, outbox: one.store, apply: apply(now), config: { handover: 'sequence', models: { sonnet: 'claude-sonnet-5-5', opus: 'claude-opus-5-5' } }, now, newId: one.newId, event: { kind: 'pass' },
+  })
+  await one.block()
+  const first = await decide(AT).catch(error => ({ error }))
+  assert.equal((await readStore(dir)).items.get(id).head.get('State'), 'queued')
+  assert.equal(first.error, undefined)
+  assert.equal(await handOut(one.store, 'Digger', AT, KEEP), null)
+  assert.deepEqual(await one.take('Lead'), [], 'no set word before it is on file')
+  await one.free()
+  await decide(AT + 10_000)
+  await one.store.writeKept()
+  await decide(AT + 20_000)
+  const set = await one.store.take('Lead', AT + 20_000, KEEP)
+  assert.deepEqual(set.map(word => [word.command, word.about]), [['worker-effort', 'Digger']])
+  await one.store.settle('Lead', { typed: [set[0].id] }, AT + 25_000)
+  await one.store.update(set[0].id, { state: 'delivered', deliveredAt: AT + 25_000 })
+  assert.equal((await handOut(one.store, 'Digger', AT + 30_000, KEEP))?.step, id)
+  assert.equal(await handOut(one.store, 'Digger', AT + 30_000, KEEP), null)
+  assert.equal(one.store.outbox().length, 2)
+  await one.nothingLeft('Lead')
+  assert.equal(await handOut(one.store, 'Digger', AT + 30_000, KEEP), null)
+})
