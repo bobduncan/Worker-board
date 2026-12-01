@@ -9,6 +9,11 @@
 // not the list alone: server.mjs builds its gate from `loopOwner` and `loopGate` (re-exported by index.mjs) and gives
 // it to the supervisor as its port `owns`. The runner reads the view, runs the rules over it, and acts only through the
 // ports it is given.
+//
+// B1603/B1638: the run's parts are timed as blocks of the job 'sync' in the board's marks (src/rebuildMarks.mjs), so a stall names
+// the part that held the loop: here the view, each rule, the memory and the fixes (`syncRunner`, `applySync`); the store's read,
+// the JSON of sync.json and supervisor.json (syncRead, syncWrite, memoryRead, memoryWrite) and the children's thread for git and the
+// process listing are wired in one place, syncPorts.mjs, which server.mjs calls.
 
 import { UNMARKED } from '../rebuildMarks.mjs'
 import { BUSY } from '../write.mjs'

@@ -5230,11 +5230,37 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   compaction or those rows. The rows may also be older than the process. The look for a note that came between two copies has
   the same blind spot, so a task taken over counts 45 minutes from the load once its turn is seen to go on over the load (a
   call of the model's); a chat that waits idle, or whose turn ended with the load, has none: a note there starts a turn.
+- **A call that runs at the load (B1647, Workers mod 0.40.0)** and then starts background work (a long command the app moves there
+  itself, a call that waited for a popup): the old copy notes the task when the call ends, after the new one went on from the
+  record, so the chat said that nothing runs, and a worker read "Stopped" while its work went on. Now the record names the chat's
+  own Bash, PowerShell and Monitor calls that still run (`calls`, each by its `tool_use_id`, which the rows name too; written when
+  such a call's hook begins, before it waits for anything, and when it ends, never with neither the call nor its task in it). The
+  new copy reads their results from the rows (`readGap`, the one read of the rows after a load, for a note between the copies
+  too): at every ping, also in the turn (a compaction may take the row), and at the turn's end before it is told, for a second
+  at most.
+  - **Only the task of such a call counts**, as a guess: 45 minutes from the read (a PC's sleep moves them; a load's 45 minutes do
+    not shorten them), a Monitor to its own deadline, 30 minutes at most. Never one of an earlier call (its end may be in no
+    row), of an earlier process (its record is not taken over), from before a /clear (it empties the calls), of a subagent (its
+    calls are in no record), nor one that ended: in the rows, or heard by this copy or the one before it first (`endsHeard`: a
+    note, a TaskStop).
+  - **Not read yet when no turn runs** (the rows cannot be read, or name no result): idle WITH background, 10 minutes from the first
+    such read (`callsUntil`, in the record: a second load goes on with it; it goes with the last of its calls), tried at every ping,
+    also after those 10 minutes. A call over 60 rows back is looked for in the whole conversation (4096 rows), only when no turn
+    runs. One that is not there any more has no result to read: "not sure" for those 10 minutes, and no more is read for it.
+  - **It stops looking** when the call has its result, failed or was refused, when a prompt came after it (`isCallOpen`'s rule), at
+    a /clear, and 6 hours after the first load (a PC's sleep not counted).
+  - **Which calls ran at the load**: the record says so, also with a late host answer (no copy writes before it) and over a second
+    load (the calls keep their end time). A record without them (0.39.0) is taken over as before, with none; a damaged part of
+    them makes the whole record not sure. **An unsure start** has no record: its one read of the rows gives the calls with no
+    result that this copy did not hear begin (one that only begins after it is this copy's own from its start on).
+  - **What failing would look like:** a worker reads "Stopped", or a chat idle with nothing in the background, while a command
+    called before a load still runs; or a chat says background for up to 45 minutes after such a command ended. **Not proven
+    live:** no load is made on purpose, so the tests are its proof.
 - **A host that refuses or is late decides nothing.** No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
-  late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a prompt,
-  a task's end, a /clear, a step taken, a newer envelope, a word typed) is newer than the record and stands; until then the
-  mod's own /clear is let go.
+  late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a
+  /clear; a task's end: `endsHeard`; a call that may start background work: `runningCalls`; and a prompt, a step taken, a newer
+  envelope, a word typed) is newer than the record and stands; until then the mod's own /clear is let go.
 - **A turn no copy heard start** (a load while one starts). The turn is in the record before its report goes out, and where none
   was taken over it is doubted (`isTurnDoubted`): the first call of the model's says busy, and its end is told, from its own
   event when no call came. A record that says busy with no turn is not sure. What ends the doubt: a turn of the chat's own that
@@ -5261,6 +5287,13 @@ is not cleared), a clear that a prompt came in before (let go) and the clears' t
 end or for the ping after a clear (the record lets go of it before it is typed: a load right then loses it, never types it
 twice), the takes that make such a line stale, the ids typed, the run stamped on words in the app's queue (else the second of
 two was never told typed), the words beside the next prompt, who the chat is.
+
+**What a load still loses, at a cost** (each only after a call that ran at the load, so rare; then as before B1647: the task is
+not counted, once the 10 or 45 minutes of "it may run" are over): its call had its result before an unsure start read the rows (the
+host answered late), or that one read failed; a compaction took its row before any ping read it; the load came in the few milliseconds between the start of the call's hook and
+the write of its record; the load of 0.40.0 itself, as 0.39.0
+named no calls. And a task whose end came into a running turn unheard, or whose Monitor's note had no status, counts its whole 45
+minutes or deadline.
 
 **What a load still loses, at no cost:** timers and readings (read anew: cards, statuses, the pause, the open instructions, the
 tools it may call, its own agents' names: a missing name only refuses a clear); marks of something said once (the stop and pause
@@ -8093,8 +8126,10 @@ part P1 (rev 2, three reviews folded in); built by chat 3.
   (workLines.mjs). No start, wake or hand-over code changed. Tests: `test/landedWait.test.mjs`, `test/landedWaitBoard.test.mjs`.
 - **The double hold guard**: the hand-over's decision gives no step back whose branch a landing is running for now (`landing`:
   src/landing.mjs `runningLanding`, the landing lock's branch while the lock is younger than its stale limit, else the newest gate log
-  `data/landings/<stamp>-<branch>.log` younger than 90 minutes that no landings line names yet, since the script takes the lock only
-  AFTER the gate; server.mjs passes it to BOTH paths, the turn-end `decideFor` and the periodic `handoverPass`): B1081's land.ps1 was
+  `data/landings/<stamp>-<branch>.log` younger than 90 minutes that no landings line names yet, for a lock that cannot be used (torn,
+  stale, unreadable; since F39 the script takes it BEFORE the gate and beats during it). The go-live's guard log beside it
+  (`<gate log>.guards.log`, `isGuardLog`, B1662) is no gate log: it once read as a running go-live for 90 minutes after its go-live
+  ended. server.mjs passes it to BOTH paths, the turn-end `decideFor` and the periodic `handoverPass`): B1081's land.ps1 was
   Worker 4's while the board handed the step to Worker 5. The "go on" line still goes. And a landed line for the step's branch
   (`landedLines`, `landings` in the facts) is the holder's progress, so no give-back fires right after the release. The log names
   a branch cleaned (land.ps1: every other character is "-"), so the guard compares both sides as the log would name them
@@ -8553,7 +8588,12 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   2 s, showed no part and no delay of 1 to 2 s.
 - **The wiring in one place** (B1638, src/supervisor/syncPorts.mjs): the run's reads as the board wires them (its git and process
   listing through the children's thread, the kept store, the marks, the two files), one function server.mjs calls. Until then it
-  stood in server.mjs, and a copy with all of it undone passed every test.
+  stood in server.mjs, and a copy with all of it undone passed every test. B1677: the function's own default thread is tested as it
+  is (B1638's tests gave a thread of their own, so a default put back to the loop passed): over a real repository, Node's
+  diagnostics channel `child_process` (it tells only of children the loop's own thread starts) hears none of sync's git or its
+  listing, and hears each with the loop's runner as the control. No clock and no stand-in, so a busy PC cannot fail it. The timing
+  of the two files' JSON (`syncRead`) is tested on a real board with sync.json there, and readKept's use of the `parse` it is given in
+  `test/write.test.mjs`.
 - **The store as the board keeps it** (src/work/read.mjs `keptItemsOf`): sync reads the keeper's store (read anew after every write's
   reset, and at least every 30 s), never its `last()` from before a write; a keeper that cannot read falls back to a whole read.
 - Pinned by `test/syncOffLoop.test.mjs` (the 20:18:43 case; the thread's answers as the loop's; the fallback and a thread that ends; one
@@ -10458,7 +10498,7 @@ only showed in the full gate's result after the slot's wait and the whole run.
 - roles/worker.md names the same command for a builder before land.ps1, and no guard file (test/guardFiles.test.mjs checks that
   neither land.ps1 nor the note holds a second copy of the list).
 - Chat 1's core review: the stage is land.ps1's Invoke-GuardStage. The guard run's output goes to a file of its own next to the gate
-  log (`<gate log>.guards.log`) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
+  log (`<gate log>.guards.log`; src/landing.mjs `isGuardLog` keeps it from counting as a running go-live, B1662) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
   verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
