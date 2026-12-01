@@ -10,8 +10,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { byHandOf, goCoverage, mergeMain } from '../../src/goliveRunner.mjs'
-import { goFor, parseGos, takenBackAfter, withGo, withWithdrawn } from '../../src/work/goliveGo.mjs'
+import { byHandOf, goCoverage, goliveRunner, mergeMain } from '../../src/goliveRunner.mjs'
+import { goFileOf, goFor, parseGos, readGos, takenBackAfter, withGo, withWithdrawn, writeGos } from '../../src/work/goliveGo.mjs'
+import { lineFileOf, readLine } from '../../src/work/goliveLine.mjs'
+import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
+import { valueOf } from '../../src/work/item.mjs'
+import { LAMP, fresh, item, remove } from '../qaKit.mjs'
+import { queueFor } from '../queueFor.mjs'
 
 const NOW = Date.parse('2026-12-01T12:00:00Z')
 
@@ -286,3 +291,84 @@ test('byHandOf reads git\'s re-merge output: the files with a diff, a conflict k
   assert.deepEqual(byHandOf('diff --git a/DESIGN.md b/DESIGN.md\n'), [])
   assert.deepEqual(byHandOf(''), [])
 })
+
+/** A store with one step of the branch `b` taken by Lamplighter and put in the line at `head`; the real runner over `board`. */
+async function linedStore(t, { board, head, paused = () => false, stepState = null }) {
+  const data = await mkdtemp(join(tmpdir(), 'golive-real-'))
+  const lineGit = async ({ branch }) => ({ remoteHead: (await git(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: board })).out.split(/\s+/)[0] || null, worktrees: [] })
+  const store = await fresh({ lineFile: lineFileOf(data), goFile: goFileOf(data), lineGit })
+  t.after(async () => { await remove(store.dir); await rm(data, { recursive: true, force: true }) })
+  store.goFile = goFileOf(data)
+  await writeFile(join(store.dir, 'flow.json'), JSON.stringify(DEFAULT_FLOW))
+  const made = await store.partner({ ...LAMP, title: 'Light the lamps of b' })
+  assert.equal(made.ok, true, made.why)
+  const id = made.result.id
+  await queueFor(store.dir, id, 'Lamplighter', { now: NOW + 60_000 })
+  assert.equal((await store.lamplighter({ action: 'take', minutes: 30, id, branch: 'b' })).ok, true)
+  const lined = await store.lamplighter({ action: 'line', id, branch: 'b', head, go: 'go for it · 15:24', result: 'Every path has a warm lamp.', points: ['pass: a lamp at every bench', 'pass: warm yellow light, never white', 'pass: Not in it: new paths'] })
+  assert.equal(lined.ok, true, lined.why)
+  const started = []
+  const clock = { now: NOW + 10 * 60_000 }
+  const runner = goliveRunner({
+    dataDir: data, boardDir: board, git, tempRoot: join(board, '..'), runLand: () => { started.push(clock.now); return 4000 + started.length },
+    now: () => clock.now, paused: async () => paused(), level: async () => 'full', lockBusy: () => null, runs: () => true,
+    stepState: stepState ?? (async one => valueOf(await item(store.dir, one), 'State')), apply: body => store.later(clock.now - NOW)(body),
+  })
+  return { store, data, id, runner, started, clock }
+}
+
+test('chat 1\'s read 1, real git: go on H0, the merge M1 pushed, a pause stops the start; the go taken back and a new one given on origin\'s head M1: the item lands from M1', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b')
+  await mainMoves(author, 'src/m1.mjs')
+  await must(['fetch', '-q', 'origin'], board)
+  let pauses = 0
+  const { store, data, id, runner, started } = await linedStore(t, { board, head: h0, paused: () => pauses++ === 1 })
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  // Pass 1: the merge M1 is made and pushed; the pause (read last) stops the start.
+  const first = await runner.pass()
+  assert.deepEqual([first.did, started.length], ['none', 0], first.why)
+  assert.match(first.why, /Pause all is on/)
+  const kept = (await readLine(lineFileOf(data))).items[0]
+  const m1 = (await git(['ls-remote', 'origin', 'refs/heads/b'], { cwd: board })).out.split(/\s+/)[0]
+  assert.deepEqual([kept.state, kept.pushed], ['waiting', [m1]], 'M1 pushed and kept as the item\'s own')
+  assert.notEqual(m1, h0)
+  // Chat 1 takes the go back and later records a new one on origin's head, which is M1 (tools/go.mjs only takes origin's head).
+  let gos = withWithdrawn(await readGos(store.goFile), { branch: 'b', head: h0, by: 'chat 1', at: NOW + 60_000 }).gos
+  await writeGos(store.goFile, gos)
+  assert.equal((await runner.pass()).did, 'none')
+  assert.equal((await readLine(lineFileOf(data))).items[0].waitsGo, true, 'taken back: it waits')
+  gos = withGo(gos, { branch: 'b', head: m1, by: 'chat 1', at: NOW + 120_000 })
+  await writeGos(store.goFile, gos)
+  // Pass: the head it would land from is M1 (landHeadOf), the new go names it: it lands.
+  const second = await runner.pass()
+  assert.deepEqual([second.did, started.length], ['started', 1], second.why)
+  assert.equal((await readLine(lineFileOf(data))).items[0].head, m1)
+  void id
+})
+
+test('chat 1\'s read 1, real git, with a hold instead of the pause: Main holds the item after the merge; the go taken back and given anew on M1; Main\'s release lands it', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b')
+  await mainMoves(author, 'src/m1.mjs')
+  await must(['fetch', '-q', 'origin'], board)
+  let holder = null
+  let reads = 0
+  // The hold comes while the last look reads the step's own file (the first thing it reads after the board's branch).
+  const { store, data, id, runner, started } = await linedStore(t, { board, head: h0, stepState: async one => { reads += 1; if (reads === 2 && holder !== null) await holder(); return valueOf(await item(store.dir, one), 'State') } })
+  holder = async () => { assert.equal((await store.later(11 * 60_000, 'Keeper')({ action: 'line-hold', id, on: 'on', why: 'not today' })).ok, true); holder = null }
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  const first = await runner.pass()
+  assert.deepEqual([first.did, started.length], ['none', 0], first.why)
+  assert.match(first.why, /is held$/)
+  const m1 = (await git(['ls-remote', 'origin', 'refs/heads/b'], { cwd: board })).out.split(/\s+/)[0]
+  assert.deepEqual((await readLine(lineFileOf(data))).items[0].pushed, [m1])
+  let gos = withWithdrawn(await readGos(store.goFile), { branch: 'b', head: h0, by: 'chat 1', at: NOW + 60_000 }).gos
+  gos = withGo(gos, { branch: 'b', head: m1, by: 'chat 1', at: NOW + 120_000 })
+  await writeGos(store.goFile, gos)
+  assert.equal((await runner.pass()).did, 'none', 'held by Main: the new go is no release')
+  assert.equal((await store.later(12 * 60_000, 'Keeper')({ action: 'line-hold', id, on: 'off' })).ok, true)
+  const second = await runner.pass()
+  assert.deepEqual([second.did, started.length], ['started', 1], second.why)
+})
+

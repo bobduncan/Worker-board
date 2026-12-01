@@ -323,6 +323,10 @@ function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMe
     }
     if (verb === 'diff') return { code: 0, out: 'src/a.mjs\nsrc/b.mjs', err: '' }
     if (verb === 'rev-parse' && args[1] === 'HEAD') return { code: 0, out: merged.get(cwdBranch) ?? heads.get(cwdBranch), err: '' }
+    // origin/main's head as the checkout knows it after the look's one fetch (chat 1's read, 4): one made-up commit of main.
+    if (verb === 'rev-parse' && args[1] === 'refs/remotes/origin/main') return { code: 0, out: mainOf('e'), err: '' }
+    // A head the checkout holds (no fetch of its branch): every head the fake knows.
+    if (verb === 'cat-file') return { code: 0, out: '', err: '' }
     // The board's own branch after the runner's update-ref: the merge it made, else the branch's head (review 5: the last look reads it).
     if (verb === 'rev-parse' && String(args[1]).startsWith('refs/heads/')) { const b = args[1].slice('refs/heads/'.length); return { code: 0, out: merged.get(b) ?? heads.get(b) ?? '', err: '' } }
     if (verb === 'merge-base' && args[3] === 'refs/remotes/origin/main') return { code: mainHolds.has(args[2]) ? 0 : 1, out: '', err: '' }
@@ -1311,8 +1315,9 @@ test('go: a go at an older head covers the head plus clean merges of main; a new
     const look = ({ since, remerge, mainHolds }) => runnerOf({ store, data, heads, clock, started: [], calls: [], since, remerge, mainHolds }).pass()
     // A new commit (one parent) after the go: it waits, and the why names it.
     let pass = await look({ since: new Map([[`${hex(1)}..${hex(2)}`, [`${hex(2)} ${hex(1)}`]]]) })
-    assert.equal(pass.did, 'none')
+    assert.equal(pass.did, 'none', pass.why)
     let kept = (await readLine(lineFileOf(data))).items[0]
+    assert.equal(kept.goWhy?.includes('cannot tell') ?? false, false, `git must answer: ${pass.why}`)
     assert.deepEqual([kept.held, kept.waitsGo, kept.goWhy], [false, true, `waits for chat 1's go on 22222222: 22222222 is a new commit after the go on 11111111, not a merge of main`])
     assert.equal(history(await item(store.dir, id)).some(one => /the line lands it/.test(one)), false, 'never let go, not even for a moment')
     // A merge of something that is not main: waits.
@@ -1342,13 +1347,13 @@ test('go taken back: while the item waits it waits again and says so, never held
     const started = []
     const runner = runnerOf({ store, data, heads, clock, started, calls: [] })
     assert.equal((await runner.pass()).did, 'started')
-    // The second item's go taken back while it waits.
+    // The second item's go taken back while the first lands: a running landing is settled first and nothing else looks at git or the gos
+    // (chat 1's read, 4), so what the second shows changes only once the landing ended.
     const gos = await readGos(store.goFile)
     await writeGos(store.goFile, withWithdrawn(gos, { branch: 'b2-lamps', head: hex(2), by: 'chat 1', at: clock.now }).gos)
     assert.equal((await runner.pass()).did, 'landing')
-    const second = (await readLine(lineFileOf(data))).items.find(one => one.step === other)
-    assert.deepEqual([second.held, second.waitsGo, second.goHead], [false, true, undefined], 'not held: it waits for a go')
-    assert.ok(history(await item(store.dir, other)).some(one => /^.*waits for chat 1's go on 22222222$/.test(one)))
+    let second = (await readLine(lineFileOf(data))).items.find(one => one.step === other)
+    assert.deepEqual([second.held, second.waitsGo, second.goHead], [false, undefined, hex(2)], 'while the first lands: unchanged')
     // The first item's go taken back while it lands: the landing goes on; the History tells Main once; the hold is untouched.
     await writeGos(store.goFile, withWithdrawn(await readGos(store.goFile), { branch: 'b1-lamps', head: hex(1), by: 'chat 1', at: clock.now }).gos)
     assert.equal((await runner.pass()).did, 'landing')
@@ -1365,6 +1370,10 @@ test('go taken back: while the item waits it waits again and says so, never held
     assert.equal((await runner.pass()).did, 'none', 'its go was taken back: nothing lands')
     back = (await readLine(lineFileOf(data))).items.find(one => one.step === id)
     assert.deepEqual([back.held, back.waitsGo, back.goHead], [false, true, undefined])
+    // Now the second's display caught up too: it waits for a go, not held, and its History says so.
+    second = (await readLine(lineFileOf(data))).items.find(one => one.step === other)
+    assert.deepEqual([second.held, second.waitsGo, second.goHead], [false, true, undefined], 'not held: it waits for a go')
+    assert.ok(history(await item(store.dir, other)).some(one => /^.*waits for chat 1's go on 22222222$/.test(one)))
     await store.recordGo('b1-lamps', hex(1), { at: clock.now })
     assert.equal((await runner.pass()).did, 'started', 'a new go after the taken-back one: the line lands it')
     assert.equal((await readLine(lineFileOf(data))).items.find(one => one.step === id).goBackTold, undefined, 'cleared at the start')
@@ -1396,7 +1405,7 @@ test('go: the merged head is checked against the go again just before land.ps1, 
     assert.deepEqual([kept.held, kept.waitsGo, kept.goHead, kept.pushed], [false, true, undefined, [hex(7)]])
     // The same merge, clean: the next look finds the go on 11111111 covers the pushed merge 77777777 and lands it.
     const clean = await runnerOf({ store, data, heads, merged: new Map([['b1-lamps', hex(7)]]), clock, started, calls: [], since, mainHolds: new Set([mainOf('f')]), remerge: new Map() }).pass()
-    assert.deepEqual([clean.did, started.length], ['started', 1])
+    assert.deepEqual([clean.did, started.length], ['started', 1], clean.why)
     const freed = (await readLine(lineFileOf(data))).items[0]
     assert.deepEqual([freed.held, freed.goHead, freed.state], [false, hex(1), 'landing'])
     assert.ok(history(await item(store.dir, id)).some(one => one.includes("chat 1's go on 11111111 covers 77777777 (clean merges of main)")))
@@ -1405,7 +1414,7 @@ test('go: the merged head is checked against the go again just before land.ps1, 
   }
 })
 
-test('review 5: the pause, a hold, a take-out and a withdrawal that come during goCoverage\'s fetch are read before land.ps1, with no network after them', async () => {
+test('review 5 and chat 1\'s read 2: a pause, Low, a hold, a take-out or a withdrawal that comes during the look\'s one fetch of main is read before land.ps1; nothing is awaited between the last look and the start (the History line comes after it)', async () => {
   for (const change of ['pause', 'hold', 'out', 'withdraw', 'low']) {
     const { store, data, remote, done } = await setUp()
     try {
@@ -1417,11 +1426,10 @@ test('review 5: the pause, a hold, a take-out and a withdrawal that come during 
       let level = 'full'
       let acted = false
       const since = new Map([[`${hex(1)}..${hex(7)}`, [`${hex(7)} ${hex(1)} ${mainOf('f')}`]]])
-      // During the fetch of main inside goCoverage (after the merge), the change comes.
+      // The go on hex 1 covers hex 1 with no git: the look fetches nothing for it. The change comes during the merge's own fetch of the
+      // branch (mergeMain), the one network call of this pass before the last look.
       const onFetch = async what => {
-        if (acted || what !== 'main' || started.length > 0) return
-        const line = await readLine(lineFileOf(data))
-        if (!(line.items[0]?.pushed ?? []).includes(hex(7))) return
+        if (acted || what !== 'b1-lamps') return
         acted = true
         if (change === 'pause') paused = true
         if (change === 'low') level = 'low'
@@ -1439,6 +1447,108 @@ test('review 5: the pause, a hold, a take-out and a withdrawal that come during 
     } finally {
       await done()
     }
+  }
+  // Chat 1's read, 2: the History line of the start goes through the store's queue AFTER land.ps1 started, never between the last look and it.
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const started = []
+    let startedWhenSaid = null
+    const slowSaid = async body => {
+      if (body.action === 'line-said' && /lands it now/.test(body.why)) {
+        startedWhenSaid = started.length
+        await new Promise(wait => setTimeout(wait, 50))
+      }
+      return store.later(NOW + 10 * 60_000 - NOW)(body)
+    }
+    const pass = await runnerOf({ store, data, heads: new Map([['b1-lamps', hex(1)]]), clock: { now: NOW + 10 * 60_000 }, started, calls: [], apply: slowSaid }).pass()
+    assert.deepEqual([pass.did, started.length, startedWhenSaid], ['started', 1, 1], 'land.ps1 had started when the History line was written')
+    void id
+  } finally {
+    await done()
+  }
+})
+
+test('chat 1\'s read 3: when git or the gos file give no answer, nothing shown changes and nothing lands; the loop fails after four looks in a row without an answer; a real answer sets things right', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const id = await taken(store, 'b-lamps')
+    remote.set('b-lamps', hex(2))
+    await store.recordGo('b-lamps', hex(1))
+    assert.equal((await store.lamplighter(lineBody(id, 'b-lamps', hex(2)))).ok, true)
+    const before = itemFor(await readLine(lineFileOf(data)), id)
+    const lines = history(await item(store.dir, id)).length
+    const heads = new Map([['b-lamps', hex(2)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    // Origin cannot be read: the look's fetch of main fails.
+    const failing = runnerOf({ store, data, heads, clock, started: [], calls: [], fails: new Set(['fetch -q origin']) })
+    for (let look = 1; look <= 3; look += 1) {
+      const pass = await failing.pass()
+      assert.deepEqual([pass.did, pass.why], ['none', 'no item may land now'], `look ${look}: nothing lands, no error yet`)
+    }
+    const after = itemFor(await readLine(lineFileOf(data)), id)
+    assert.deepEqual([after.waitsGo, after.waitsGoSince, after.goWhy, after.goHead], [before.waitsGo, before.waitsGoSince, before.goWhy, before.goHead], 'nothing shown changed')
+    assert.equal(history(await item(store.dir, id)).length, lines, 'no History line')
+    const fourth = await failing.pass()
+    assert.equal(fourth.did, 'error', 'four looks without an answer: the loop shows a failure')
+    assert.match(fourth.why, /no answer 4 looks in a row/)
+    // A real answer (origin back): the wait's why is set, once; the counter starts again.
+    const since = new Map([[`${hex(1)}..${hex(2)}`, [`${hex(2)} ${hex(1)}`]]])
+    const answering = runnerOf({ store, data, heads, clock, started: [], calls: [], since })
+    assert.equal((await answering.pass()).did, 'none')
+    assert.match(itemFor(await readLine(lineFileOf(data)), id).goWhy, /is a new commit after the go/)
+    assert.equal(history(await item(store.dir, id)).length, lines + 1)
+    // The gos file torn: the same, nothing shown changes, nothing lands, an error after four looks; fixed, it goes on.
+    const kept = await readFile(store.goFile, 'utf8')
+    await writeFile(store.goFile, '{"gos": [')
+    const torn = runnerOf({ store, data, heads, clock, started: [], calls: [], since })
+    for (let look = 1; look <= 3; look += 1) assert.match((await torn.pass()).why, /torn/, `look ${look}`)
+    assert.equal((await torn.pass()).did, 'error')
+    assert.equal(history(await item(store.dir, id)).length, lines + 1, 'no History line while the file is torn')
+    await writeFile(store.goFile, kept)
+    assert.equal((await torn.pass()).did, 'none')
+    assert.equal(itemFor(await readLine(lineFileOf(data)), id).waitsGo, true)
+  } finally {
+    await done()
+  }
+})
+
+test('chat 1\'s read 4: main is fetched once per look for every item, a known head needs no fetch of its branch, an item nothing changed for asks git nothing at the next look, and a running landing is settled before any network call', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    // Two items whose gos name older heads: both need git's answer.
+    const a = await taken(store, 'b1-lamps')
+    const b = await taken(store, 'b2-lamps', 'Checker', 'checker')
+    remote.set('b1-lamps', hex(2))
+    remote.set('b2-lamps', hex(4))
+    await store.recordGo('b1-lamps', hex(1))
+    await store.recordGo('b2-lamps', hex(3))
+    assert.equal((await store.lamplighter(lineBody(a, 'b1-lamps', hex(2)))).ok, true)
+    assert.equal((await store.checker(lineBody(b, 'b2-lamps', hex(4)))).ok, true)
+    const heads = new Map([['b1-lamps', hex(2)], ['b2-lamps', hex(4)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const calls = []
+    const since = new Map([[`${hex(1)}..${hex(2)}`, [`${hex(2)} ${hex(1)}`]], [`${hex(3)}..${hex(4)}`, [`${hex(4)} ${hex(3)}`]]])
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls, since })
+    const fetches = () => calls.filter(one => one.args[0] === 'fetch').map(one => one.args[3])
+    const listings = () => calls.filter(one => one.args[0] === 'rev-list').length
+    assert.equal((await runner.pass()).did, 'none')
+    assert.deepEqual(fetches(), ['main'], 'one fetch of main for both items, no fetch of a branch whose head the checkout holds')
+    assert.equal(listings(), 2, 'each item asked once')
+    calls.length = 0
+    assert.equal((await runner.pass()).did, 'none')
+    assert.deepEqual([fetches(), listings()], [['main'], 0], 'the next look: main once, and no question for an item nothing changed for')
+    // A new go for the first: that item is asked again, the other not.
+    await store.recordGo('b1-lamps', hex(2), { at: clock.now })
+    calls.length = 0
+    assert.equal((await runner.pass()).did, 'started', 'the go at the very head: no git for it')
+    assert.equal(listings(), 0)
+    // A landing runs: the pass settles it first and asks the network nothing.
+    calls.length = 0
+    assert.equal((await runner.pass()).did, 'landing')
+    assert.deepEqual(fetches(), [], 'no network while a landing is settled')
+  } finally {
+    await done()
   }
 })
 

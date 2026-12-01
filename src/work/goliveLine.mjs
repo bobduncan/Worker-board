@@ -113,6 +113,12 @@ export function withItem(line, item) {
   if (known !== null) return { ...line, items: line.items.map(one => (one.step === item.step ? { ...one, ...item, held: one.held, state: one.state === 'landing' ? 'landing' : 'waiting' } : one)) }
   return { ...line, items: [...line.items, { held: false, state: 'waiting', ...item }] }
 }
+/**
+ * Chat 1's read of the fixes (2026-12-01), 1: the head an item would land from, ONE function for pick, the go's settling, the status
+ * words and the wait's words: the newest head the runner pushed itself (`pushed`, which origin has: mergeMain pushes before it records),
+ * else the item's own head. Never `pushing` (a push under way, or one that failed).
+ */
+export const landHeadOf = item => (Array.isArray(item?.pushed) && item.pushed.length > 0 ? item.pushed[item.pushed.length - 1] : item?.head ?? '')
 /** The line without the step's item. */
 export const withoutItem = (line, step) => ({ ...line, items: line.items.filter(one => one.step !== step) })
 /** The line with the step's item held (`on` true) or let go. */

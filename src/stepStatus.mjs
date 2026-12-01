@@ -25,7 +25,7 @@ import { assetSuspension, assetWaitOf, assetWaitWords, assetWorkOf } from './wor
 import { afterPause, isHolding } from './work/pause.mjs'
 import { heldFrom, isHeld } from './work/askHold.mjs'
 import { waitWords } from './work/guards.mjs'
-import { goWaitedMs } from './work/goliveLine.mjs'
+import { goWaitedMs, landHeadOf } from './work/goliveLine.mjs'
 
 const MIN = 60_000
 
@@ -207,7 +207,7 @@ export function stepStatusOf(step, ctx = {}) {
       const waitedMs = goWaitedMs(one, now, awakeMs ?? undefined)
       const waited = waitedMs === null ? '' : `, ${Math.round(waitedMs / 60_000)} min`
       // The one rule (part B's review): the wait for chat 1's go and Main's hold are two things; both show when both stand.
-      const waits = one?.waitsGo === true ? `waits for chat 1's go on ${String(one.pushing ?? one.head ?? '').slice(0, 8)}${waited}` : ''
+      const waits = one?.waitsGo === true ? `waits for chat 1's go on ${String(landHeadOf(one)).slice(0, 8)}${waited}` : ''
       const held = waits !== '' || one?.held ? ` (${[waits, one?.held ? 'held' : ''].filter(Boolean).join('; ')})` : ''
       const words = place === 0 ? 'in the go-live line' : one.state === 'landing' ? `in the go-live line, place ${place}: landing now` : `in the go-live line, place ${place}${held}`
       return status('line', 'In line', words, 'review', { ...base, who: owner })

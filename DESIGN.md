@@ -10826,6 +10826,15 @@ file read, changed and written under `golive-gos.json.lock`; only a missing file
 **The server** (review 10): a `work line` call without `branch` means the step's own Branch (read fresh, git asked for it), and the API
 gets the gos file, so an item with a go at its exact head says so from its entry; test/lineServerBoard.test.mjs runs it through the server.
 
+**Chat 1's read of the fixes (2026-12-01):** (1) the head an item would land from is ONE function, `landHeadOf` (the newest head the
+runner pushed, else its own), for pick, the go's settling, the status and the wait's words, so a go given on origin's head after the
+runner's merge is found. (2) Nothing is awaited between the last look's final reads and land.ps1: `lastLook` reads the board's branch
+first (local git), then the step's file, the line, and last the go, the pause, the mode and the lock; the History line of the start is
+written after it. (3) An answer git could not give (`cannot`: origin unreadable) or a gos file that cannot be read now changes nothing
+shown and starts nothing; the last real answer stands, and the loop shows a failure after four looks in a row without any answer. (4)
+Main is fetched once per look for every item, a head the checkout holds needs no fetch of its branch, an answer is remembered by what it
+was about (branch, head, go, origin/main's head), and a running landing is settled before any network call.
+
 **What `failing` looks like** on a step that comes back from the line: the Returned field's "failing: <files>" is the landing line's own
 list when red files were run again (idea 2), else the gate log's red files, else F89's guard output beside the gate log.
 
