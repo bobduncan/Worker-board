@@ -853,7 +853,9 @@ function Invoke-GuardStage([string]$WorkDir, [string]$GateLog, [string]$Command,
     [System.IO.File]::AppendAllText($GateLog, "guards: green in $span s (their output: $guardLog)`r`n")
     return
   }
-  $why = if ($guards.err -ne '') { (($guards.err -split "`n")[0]).Trim() } else { 'no summary' }
+  # F117: the verdict's own reason (a run of 0 tests has a summary, and names no file), then the first line of the command's errors.
+  $why = if ($null -ne $checked.json) { [string]$checked.json.why } else { 'no summary' }
+  if ($guards.err -ne '') { $why = "$why; its errors begin with: $((($guards.err -split "`n")[0]).Trim())" }
   [System.IO.File]::AppendAllText($GateLog, "guards: no verdict in $span s: $why (their output: $guardLog)`r`n")
   Say "note: the guard tests gave no verdict in $span s ($why): the gate runs them with the rest"
 }

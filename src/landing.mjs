@@ -139,7 +139,7 @@ export function gateVerdict(output, kind = 'board', exitCode = undefined) {
  * at the start of a line: "ℹ fail N" (the board's tests; "# fail N" in the tap reporter) or " N fail" (the mod's). A name
  * of a test that says "fail 0" is no summary; a nested run's summary is indented; a missing summary is a failure (a grep
  * under `set -e` once let a red merge through). Every summary of the run must say 0, and the command must have ended
- * with 0 when `exitCode` is given. A run that was stopped also has `stop`: `limit` (its time was up), `stall` (no output for too
+ * with 0 when `exitCode` is given. A run that says it ran 0 tests (F117) proves nothing, so it never passes. A run that was stopped also has `stop`: `limit` (its time was up), `stall` (no output for too
  * long) or `queue` (it never got its slot).
  */
 export function gatePassed(output, kind = 'board', exitCode = undefined) {
@@ -168,6 +168,8 @@ export function gatePassed(output, kind = 'board', exitCode = undefined) {
   if (whole > 0) return { ok: false, why: `${bad === undefined ? '' : `the summary says fail ${bad}; `}${whole} test file(s) failed as a whole`, cause: 'tests' }
   if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: kind === 'board' && loadOnly(output) ? 'pc' : 'tests' }
   if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}`, cause: 'pc' }
+  // F117 (2026-12-01, found by chat 4 by reading): no slow PC is known to do this, so it is the tests' failure. A skipped test counts as one.
+  if (kind === 'board' && lines.some(line => /^(?:ℹ|#) tests 0\s*$/.test(line))) return { ok: false, why: 'the summary says tests 0', cause: 'tests' }
   return { ok: true, why: null }
 }
 

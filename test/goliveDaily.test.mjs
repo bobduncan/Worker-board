@@ -109,6 +109,8 @@ test('the daily run by itself: green; red with its failed cases, also when they 
     assert.deepEqual([found.result, found.cases, found.open, found.why.includes(stopped)], ['none', [], [LAND_TEST], true])
   }
   assert.equal(run('').result, 'none', 'it counted nothing')
+  // F117: a run of 0 tests is no verdict, so it is tried again: never green, and never red.
+  assert.deepEqual([run(summary(0).replace('tests 9', 'tests 0'), { exit: 0 })].map(one => [one.result, one.why]), [['none', 'the summary says tests 0']])
   assert.equal(run(summary(0), { exit: 5 }).result, 'none', 'it counted no failed test, but its command failed')
 })
 

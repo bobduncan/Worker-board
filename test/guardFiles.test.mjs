@@ -156,9 +156,19 @@ test('F89, chat 1\'s core review, real: land.ps1\'s own guard stage: green is on
     assert.match(red.log, /^guards: 1 file\(s\) red in \d+ s: test[\\/]b\.test\.mjs/m)
     // No verdict: a command that ends without a summary (the PC, a cut). A note, and the gate goes on (a mutant that refuses dies here).
     const none = runStage({ work, command: 'node -e "process.exit(1)"' })
-    assert.match(none.out, /^SAY: note: the guard tests gave no verdict in \d+ s \(no summary\): the gate runs them with the rest\r?$/m, none.out)
+    assert.match(none.out, /^SAY: note: the guard tests gave no verdict in \d+ s \(no summary line in the output .*\): the gate runs them with the rest\r?$/m, none.out)
     assert.match(none.out, /^NO REFUSAL\r?$/m)
     assert.match(none.log, /^guards: no verdict in \d+ s: no summary/m)
+    // Its errors are told too, after the reason. Mutants: only its errors, or only the reason.
+    const said = runStage({ work, command: 'node -e "console.error(7); process.exit(1)"' })
+    assert.match(said.out, /^SAY: note: the guard tests gave no verdict in \d+ s \(no summary line in the output .*; its errors begin with: 7\): the gate runs them with the rest\r?$/m, said.out)
+    // F117: a run of 0 tests is never green. It names no file, so it is a note with that reason, and the gate runs the files with the rest.
+    writeFileSync(join(work, 'test', 'empty.test.mjs'), "import { describe } from 'node:test'\ndescribe('a group', () => {})\n")
+    writeFileSync(join(work, 'test', 'guard-files.json'), JSON.stringify({ files: ['test/empty.test.mjs'] }))
+    const empty = runStage({ work, command: guards })
+    assert.match(empty.out, /^SAY: note: the guard tests gave no verdict in \d+ s \(the summary says tests 0(?:; its errors begin with: .*)?\): the gate runs them with the rest\r?$/m, empty.out)
+    assert.match(empty.out, /^NO REFUSAL\r?$/m)
+    assert.match(empty.log, /^guards: no verdict in \d+ s: the summary says tests 0/m)
     // No list in the worktree (a branch before F89): nothing at all.
     rmSync(join(work, 'test', 'guard-files.json'))
     const without = runStage({ work, command: guards })

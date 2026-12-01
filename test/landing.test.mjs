@@ -54,6 +54,19 @@ test('a summary line a nested run printed (indented) does not count; a second re
   assert.equal(gatePassed(`${BOARD_PASS}\n${BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1')}`, 'board').ok, false)
 })
 
+// F117 (found by chat 4 by reading: only "fail N" was read). Mutants: not looked at, only in the first or the last summary, a count that only
+// begins or ends with 0, an indented one or one in a name, not in tap, the cause (the PC's also when the command ended with 0, the tests'
+// with another code), looked at before the failures.
+test('F117: a run that says it ran 0 tests is never green: the failure of the tests when its command ended with 0, of the PC when not; it names no file', () => {
+  const none = BOARD_PASS.replace('ℹ tests 2', 'ℹ tests 0').replace('ℹ pass 2', 'ℹ pass 0')
+  for (const output of [none, none.replace(/\n/g, '\r\n'), none.replace(/ℹ/g, '#'), `${none}\n${BOARD_PASS}`, `${BOARD_PASS}\n${none}`]) {
+    for (const exit of [0, undefined]) assert.deepEqual(gateVerdict(output, 'board', exit), { ok: false, why: 'the summary says tests 0', cause: 'tests' }, output)
+  }
+  assert.deepEqual(gatePassed(none, 'board', 1), { ok: false, why: 'the command ended with code 1', cause: 'pc' })
+  assert.equal(gatePassed(none.replace('ℹ fail 0', 'ℹ fail 1'), 'board', 0).why, 'the summary says fail 1')
+  for (const words of ['    ℹ tests 0', '✔ ℹ tests 0 (0.1ms)', 'ℹ tests 10', 'ℹ tests 0 of 5', 'tests 0']) assert.equal(gatePassed(`${words}\n${BOARD_PASS}`, 'board', 0).ok, true, words)
+})
+
 // F117. Mutants: the line not read, read before the last summary (a test's own words), a count of 0 fails, a load failure beside it is the PC's, read in
 // a mod run, it hides a stop or a stall.
 test('F117: test files that failed as a whole, as tools/test.mjs says them after the summary, are a failure of the tests; the same words before the summary, or with 0, say nothing', () => {
