@@ -263,7 +263,7 @@ const markedWorkingMs = (lines, from, to) => {
 }
 const withoutWorkedTime = state => ({
   ...state, today: null, day: { ...state.day, until: null },
-  chats: state.chats.map(chat => ({ ...chat, eta: null, ahead: null, task: chat.task === null ? null : { ...chat.task, ...Object.fromEntries(FROM_WORKED_TIME.map(key => [key, null])) } })),
+  chats: state.chats.map(chat => ({ ...chat, eta: null, task: chat.task === null ? null : { ...chat.task, ...Object.fromEntries(FROM_WORKED_TIME.map(key => [key, null])) } })),
 })
 
 test('the whole state (when an estimate was said, all but the worked time) and the Supervisor\'s view are the same with and without the marks', async () => {
@@ -303,7 +303,9 @@ test('the whole state (when an estimate was said, all but the worked time) and t
         else all.push(span)
         return all
       }, []) }))
-      assert.deepEqual(joined, b.today)
+      // B1651: the time ahead on the timeline follows the worked time (the card's time), so it is left out here.
+      const noAhead = lanes => lanes.map(lane => ({ ...lane, ahead: null }))
+      assert.deepEqual(noAhead(joined), noAhead(b.today))
     }
   }
 })
