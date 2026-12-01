@@ -9130,6 +9130,14 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   with P4's quiet gate, the dead board with the gate's environment),
   `test/landingSetup.test.mjs` (the landing rules of a new project, with a temporary home folder only).
 
+**-Head <full sha> (2026-12-01, chat 1's read of the go-live line's part B).** `tools/land.ps1 <branch> -Head <full sha>` lands exactly that
+commit: both readiness checks (Test-Ready before and after the gate) use it in place of the main checkout's `refs/heads/<branch>`, so the
+local branch decides nothing. It must be the full 40-character hash of a commit the main checkout has; given but empty or blank is refused
+too (`$PSBoundParameters`), before anything changes. A chat passes the exact head chat 1 gave its go for, so only the approved head lands,
+whatever the local branch holds meanwhile (a builder's folder may move it; an unpushed commit on it never lands). The clean-up after the
+landing is as before: a local branch not fully on main, or open in a folder, is kept; origin's branch goes only when its head there is on
+main. Without -Head everything is as before (test/landScript.test.mjs, with and without -Head; the refusals in test/landingKind.test.mjs).
+
 ## A worker's row from the board's records (signals change 7, 2026-11-02, B914)
 
 The person, 2026-11-02 ("Yes to both"; the signals plan): the status pill is accurate since change 2, but the rest of a

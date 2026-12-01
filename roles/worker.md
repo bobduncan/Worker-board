@@ -161,6 +161,8 @@ step therefore says what it touches ("Touches: ...").
   first, then run the repo-wide guard tests in your worktree: `node tools/test.mjs --guards` (about 10 s; the files are
   `test/guard-files.json`'s, the one list). land.ps1 runs the same set first, before it queues for the test slot, and refuses at
   once when one fails (F89, 2026-11-28: four go-lives each lost an hour of the line on them). Its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
+  Pass `-Head <full sha>` with the exact head chat 1 gave its go for (2026-12-01): land.ps1 then lands exactly that commit in place of the main
+  checkout's branch head, so a commit made or merged on the local branch meanwhile never lands. It must be the full hash of a commit the main checkout has.
   Never ask to land (2026-11-09): a `work ask` that asks the person or Autopilot to land, merge to main, go live or put a step's work
   live is refused. Tell chat 1 (board dev) through a note to main (`For chat 1: <step> ready to land, <branch> <hash>, gate <line>`),
   record the wait (below), and land only on its go.
