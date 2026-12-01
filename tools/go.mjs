@@ -6,14 +6,20 @@
 //   node tools/go.mjs <branch> <head> --by "chat 1" --withdraw
 //
 // The head must be on origin at that branch (git ls-remote): a go for a head nobody pushed is refused.
+// Part B's review (2026-12-01), 7: the ls-remote comes FIRST; then the file is read, changed and written under a lock shared by every
+// run (`golive-gos.json.lock`), so two runs side by side lose nothing and a withdrawal that ends during another run's ls-remote stands.
+// Only a missing file is empty: a torn file, or one that cannot be read now, is refused with its words and left as it is.
 import { execFile } from 'node:child_process'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { goFileOf, readGos, withGo, withWithdrawn, writeGos } from '../src/work/goliveGo.mjs'
+import { again } from '../src/write.mjs'
+import { goFileOf, readGosStrict, withGo, withWithdrawn, writeGos } from '../src/work/goliveGo.mjs'
 
 const HERE = dirname(dirname(fileURLToPath(import.meta.url)))
+/** A lock older than this is a run that died: taken over. */
+export const LOCK_STALE_MS = 30_000
 
 function options(args) {
   const words = []
@@ -28,27 +34,56 @@ function options(args) {
 
 const git = (args, cwd) => new Promise(done => execFile('git', args, { cwd, windowsHide: true, encoding: 'utf8', timeout: 30_000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out: String(out ?? '').trim(), err: String(err ?? '').trim() })))
 
-export async function recordGo({ branch, head, by, step = null, withdraw = false, now = Date.now(), dataDir = join(HERE, 'data'), lsRemote = async b => git(['ls-remote', 'origin', `refs/heads/${b}`], HERE) }) {
+/** The lock of the gos file taken (a folder, made by one run alone), or an error after the wait; `release()` gives it back. */
+export async function lockGos(file, { now = Date.now, staleMs = LOCK_STALE_MS, tries = 60, waitMs = 100 } = {}) {
+  const lock = `${file}.lock`
+  for (let tried = 0; tried < tries; tried += 1) {
+    try {
+      await mkdir(lock)
+      return { release: () => rm(lock, { recursive: true, force: true }) }
+    } catch (error) {
+      if (error?.code !== 'EEXIST') return { error: `the gos file's lock could not be taken (${error?.code ?? error?.message})` }
+      const age = await stat(lock).then(one => now() - one.mtimeMs, () => 0)
+      if (age > staleMs) { await rm(lock, { recursive: true, force: true }).catch(() => {}); continue }
+      await new Promise(done => setTimeout(done, waitMs))
+    }
+  }
+  return { error: 'another run of go.mjs holds the gos file: try again in a moment' }
+}
+
+export async function recordGo({ branch, head, by, step = null, withdraw = false, now = Date.now(), dataDir = join(HERE, 'data'), lsRemote = async b => git(['ls-remote', 'origin', `refs/heads/${b}`], HERE), lock = lockGos } = {}) {
   if (typeof branch !== 'string' || !/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return { ok: false, code: 2, line: `name the branch: got "${branch}"` }
   if (typeof head !== 'string' || !/^[0-9a-f]{7,40}$/i.test(head)) return { ok: false, code: 2, line: `name the head (7 to 40 hex characters): got "${head}"` }
   if (typeof by !== 'string' || by.trim() === '') return { ok: false, code: 2, line: 'say who records it: --by "chat 1"' }
   const file = goFileOf(dataDir)
-  const gos = await readGos(file)
-  if (withdraw) {
-    const { gos: next, found } = withWithdrawn(gos, { branch, head, by, at: now })
-    if (!found) return { ok: false, code: 1, line: `no go stands for ${branch} at ${head.slice(0, 8)}` }
-    await mkdir(dataDir, { recursive: true })
-    await writeGos(file, next)
-    return { ok: true, code: 0, line: `the go for ${branch} at ${head.slice(0, 8)} is taken back by ${by}; an item of the line that waited on it is held again` }
+  // The network first, outside the lock: a slow origin holds nobody's file.
+  let remote = null
+  if (!withdraw) {
+    const listed = await lsRemote(branch)
+    if (listed.code !== 0) return { ok: false, code: 1, line: `origin could not be read: ${listed.err || listed.out || `code ${listed.code}`}` }
+    remote = (listed.out.split(/\s+/)[0] ?? '').toLowerCase()
+    if (remote === '') return { ok: false, code: 1, line: `${branch} is not on origin: push it first` }
+    if (!remote.startsWith(head.toLowerCase())) return { ok: false, code: 1, line: `origin has ${branch} at ${remote.slice(0, 8)}, not ${head.slice(0, 8)}: a go names the head that is pushed` }
   }
-  const listed = await lsRemote(branch)
-  if (listed.code !== 0) return { ok: false, code: 1, line: `origin could not be read: ${listed.err || listed.out || `code ${listed.code}`}` }
-  const remote = (listed.out.split(/\s+/)[0] ?? '').toLowerCase()
-  if (remote === '') return { ok: false, code: 1, line: `${branch} is not on origin: push it first` }
-  if (!remote.startsWith(head.toLowerCase())) return { ok: false, code: 1, line: `origin has ${branch} at ${remote.slice(0, 8)}, not ${head.slice(0, 8)}: a go names the head that is pushed` }
   await mkdir(dataDir, { recursive: true })
-  await writeGos(file, withGo(gos, { branch, head: remote, by, at: now, step }))
-  return { ok: true, code: 0, line: `go recorded: ${branch} at ${remote.slice(0, 8)} by ${by}${step ? ` for ${step}` : ''}; the line lands it (that head, or clean merges of main on it) as soon as it is first and free` }
+  const taken = await lock(file)
+  if (typeof taken.error === 'string') return { ok: false, code: 1, line: taken.error }
+  try {
+    const read = await again(() => readGosStrict(file).then(one => { if (typeof one.error === 'string' && /could not be read now/.test(one.error)) throw Object.assign(new Error(one.error), { code: 'EBUSY' }); return one }))
+      .catch(error => ({ error: error?.message ?? String(error) }))
+    if (typeof read.error === 'string') return { ok: false, code: 1, line: read.error }
+    const gos = read.gos
+    if (withdraw) {
+      const { gos: next, found } = withWithdrawn(gos, { branch, head, by, at: now })
+      if (!found) return { ok: false, code: 1, line: `no go stands for ${branch} at ${head.slice(0, 8)}` }
+      await writeGos(file, next)
+      return { ok: true, code: 0, line: `the go for ${branch} at ${head.slice(0, 8)} is taken back by ${by} (every standing go of ${branch} with it); an item of the line that waited on it waits again` }
+    }
+    await writeGos(file, withGo(gos, { branch, head: remote, by, at: now, step }))
+    return { ok: true, code: 0, line: `go recorded: ${branch} at ${remote.slice(0, 8)} by ${by}${step ? ` for ${step}` : ''}; the line lands it (that head, or clean merges of main on it) as soon as it is its turn` }
+  } finally {
+    await taken.release()
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1].replace(/\\/g, '/').replace(/^([a-z]):/, (_, d) => `${d.toUpperCase()}:`) || process.argv[1]?.endsWith('go.mjs')) {

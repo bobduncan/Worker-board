@@ -133,10 +133,11 @@ import { wakeIdsOf } from './src/ownChat.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, isSendThatWent, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
-import { goLiveNow, landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
+import { goLiveNow, landingRestarts, lockHolder, lockPidOf, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
 import { startDailySteps } from './src/goliveDailySteps.mjs'
 import { gitCall, goliveRunner, LINE_EVERY_MS, lineApply, lineReads, modeLevel } from './src/goliveRunner.mjs'
-import { lineFileOf } from './src/work/goliveLine.mjs'
+import { awakeRecordOf, lineFileOf } from './src/work/goliveLine.mjs'
+import { goFileOf } from './src/work/goliveGo.mjs'
 import { patientReportCheck } from './src/work/check.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
@@ -2062,7 +2063,8 @@ async function main(args) {
       checkWorktrees: id => stepLeftovers({ id, which: 'check', repos: knownRepos(), project: chatHomeOf(config), run: gitRunner(), fs: WORKTREE_FILES }),
       // P3, the go-live line: only the board that runs it (the mode writer) takes a step in; the board's git says whether the branch
       // is on origin at the named head and whether a worktree of it is left.
-      ...(lineRuns ? { lineFile: lineFileOf(join(HERE, 'data')) } : {}),
+      // Review 10: and the gos file, so an item whose exact head already has a go says so from its entry.
+      ...(lineRuns ? { lineFile: lineFileOf(join(HERE, 'data')), goFile: goFileOf(join(HERE, 'data')) } : {}),
       // Partner answers (2026-10-19): the focus goal, whose daily note lists the partner's answers of the day.
       focusGoal: state.focus?.id ?? null,
       // Autopilot (2026-10-31): whether it is on; an ask a chat files is routed at once (src/work/autopilot.mjs). A recap wait
@@ -2187,8 +2189,10 @@ async function main(args) {
     const pushedAhead = (await loops.run('put-down-push', () => pushedAheadOf(body))) ?? null
     // Chat 1's core review of the combo (2026-11-30): the go-live line's git check (the branch on origin at its head, no worktree left) runs
     // here too, before the queue and within LINE_GIT_MS; the API compares the answer for that branch, and none answers 503.
-    const lineGit = lineRuns && body?.action === 'line' && typeof body?.branch === 'string' && body.branch !== ''
-      ? { branch: body.branch, ...((await loops.run('line-git', () => lineGitOf({ branch: body.branch }))) ?? { error: "the board's git did not answer in time" }) } : null
+    // Review 10: a call that leaves `branch` out means the step's own Branch (the API's fallback): read fresh here, so git is asked for it.
+    const lineBranch = lineRuns && body?.action === 'line' ? (typeof body?.branch === 'string' && body.branch.trim() !== '' ? body.branch.trim() : await lineStepBranch(body?.id)) : null
+    const lineGit = typeof lineBranch === 'string'
+      ? { branch: lineBranch, ...((await loops.run('line-git', () => lineGitOf({ branch: lineBranch }))) ?? { error: "the board's git did not answer in time" }) } : null
     const done = await workApi(body, { ...ctx, ...(lineGit === null ? {} : { lineGit }), ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null), onMain: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.onMain : null) }) })
     trace?.mark('action')
     // T9.1.1: a result check is a Quality Assurance task the work API makes itself (api.mjs `qaStep`): no word to the Advisor.
@@ -2253,10 +2257,10 @@ async function main(args) {
   // moves), never `assets` beside the store by itself.
   const assetsRead = workDir === null ? null : assetReader(resolve(HERE, assetsOf(config)))
   // B467: a folder of requests that cannot be read is shown as a failed loop, and the state goes on without the requests.
-  // Part B: the go-live line's record of sleeps (goliveRunner.mjs `lineAwake`, data), set once the runner is made; null means wall time.
-  let lineAwakeRecord = () => null
+  // Review 10: the step's Branch read fresh for a `work line` call without `branch`; set once the line's reads are made.
+  let lineStepBranch = async () => null
   // B1612: and the go-live that runs now (its lock), which holds the pause's Safe.
-  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), lineAwake: lineAwakeRecord(), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
+  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), lineAwake: lineRuns ? awakeRecordOf(gapsNow(store, clock())) : null, assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
     // P3: the go-live line, for the place a step in it shows ("in the go-live line, place 2").
     // Chat 1's re-check of the combo: the line read as the runner's other reads are (goliveRunner.mjs lineReads): a busy file tried again, a
     // failure shown until the next good read clears it.
@@ -3079,10 +3083,11 @@ async function main(args) {
     // Chat 1's core review of the combo: both reads tried again on a busy file, cleared on the page by a good read; an unreadable pause
     // file counts as paused (src/goliveRunner.mjs `lineReads`).
     const reads = lineReads({ pauseFile: join(workDir, PAUSE_FILE), readItem: id => readItemFile(workDir, id), loops })
+    lineStepBranch = reads.stepBranch
     const runner = goliveRunner({
       dataDir: join(HERE, 'data'), boardDir: HERE, now: clock,
-      // Part B: one-check's sleep rule for the line's awake clock; a board copy without the tools folder keeps wall time.
-      sleepGapOf: await import('./tools/one-at-a-time.mjs').then(tool => tool.sleepGapOf, () => null),
+      // Review 6: the board's off stretches (the history's gap lines) are the line's record of sleeps: the landing's age in awake time.
+      gaps: () => gapsNow(store, clock()),
       paused: reads.paused,
       level: () => modeLevel({ modeFile: modeFileOf(), fallback: () => cpu?.view().level ?? 'full' }),
       lockBusy: () => {
@@ -3092,7 +3097,9 @@ async function main(args) {
       },
       // Chat 1's core review of the combo: the pid that holds the landing lock now (null for none): a landing counts as running only while
       // its own process also holds the lock, so a pid another program got after a restart never leaves the line on 'landing'.
-      lockPid: () => lockHolder(lockFile, clock())?.pid ?? null,
+      // Review 9: the same rule as lockBusy: a lock not refreshed for STALE_LOCK_MS is nobody's, so a dead landing's pid, reused by another
+      // program after a restart, never counts as a running landing.
+      lockPid: () => lockPidOf(lockHolder(lockFile, clock())),
       // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
       stepState: reads.stepState,
       apply: lineApply({
@@ -3104,7 +3111,6 @@ async function main(args) {
         wake: done => loops.run('golive-wake', () => sendWakes(done)),
       }),
     })
-    lineAwakeRecord = runner.awake
     const lookAtLine = () => {
       if (isClosing) return
       void loops.run('golive-line', async () => {

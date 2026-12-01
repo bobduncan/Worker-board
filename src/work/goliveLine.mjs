@@ -184,6 +184,13 @@ export const LANDING_CAP_MS = 4 * 60 * 60_000
 export const GO_WAIT_MOVES_MS = 2 * 60 * 60_000
 export const wallAwakeMs = (since, now) => now - since
 /**
+ * Review 6 (2026-12-01): the record of sleeps for the awake clock, from the board's own off stretches (src/history.mjs `gapsOf`, read
+ * through afterSleep.mjs `gapsNow`: a gap line is written by the tick whenever the board's clock jumped past GAP_MS, so a PC sleep with
+ * the board alive, a killed board and a power cut are all in it, closed by the next line, restart-safe; a pass that only took long writes
+ * none). One record, one place: the runner keeps none of its own. `{ beatMs: 0, sleeps: [{ from, to, lost }] }` for `awakeMsOf`.
+ */
+export const awakeRecordOf = gaps => ({ beatMs: 0, sleeps: (Array.isArray(gaps) ? gaps : []).filter(one => Number.isFinite(one?.from) && Number.isFinite(one?.to) && one.to > one.from).map(one => ({ from: one.from, to: one.to, lost: one.to - one.from })) })
+/**
  * Part B: the awake clock from the line's record of sleeps (goliveRunner.mjs `lineAwake`: `{ beatMs, sleeps: [{ from, to, lost }] }`,
  * data, so it crosses the state thread): `awakeMs(since, now)` is the awake time between two wall moments. Of a sleep only the beat
  * counts (one-check's rule); a moment inside one is at its start plus what counted. Without a record (null), wall time.

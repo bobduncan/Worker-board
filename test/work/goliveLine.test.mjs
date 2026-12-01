@@ -16,7 +16,7 @@ import vm from 'node:vm'
 
 import { handedBackOf, lastReportOf } from '../../src/clearOwed.mjs'
 import { landingKind } from '../../src/landing.mjs'
-import { goliveRunner, LAND_SPAWN_OPTIONS, landedOnMain, lineAwake, lineBy, mergeMain, modeLevel, startLand } from '../../src/goliveRunner.mjs'
+import { goliveRunner, LAND_SPAWN_OPTIONS, landedOnMain, lineBy, lineReads, mergeMain, modeLevel, startLand } from '../../src/goliveRunner.mjs'
 import { leftOutWhy, stepStatusOf } from '../../src/stepStatus.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
 import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
@@ -24,9 +24,8 @@ import { lineIsOn } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { goAt, goFileOf, goFor, readGos, withGo, withWithdrawn, writeGos } from '../../src/work/goliveGo.mjs'
 import { recordGo } from '../../tools/go.mjs'
-import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, START_GRACE_MS, awakeMsOf, goWaitedMs, itemFor, landingResult, landingsOf, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
+import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, START_GRACE_MS, awakeMsOf, awakeRecordOf, goWaitedMs, itemFor, landingResult, landingsOf, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { overlapIn } from '../../src/work/guards.mjs'
-import { sleepGapOf } from '../../tools/one-at-a-time.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
 import { idleWorkers, match, readyList, RETURNED_RANK } from '../../src/work/handOut.mjs'
 import { reconcile } from '../../src/work/reconcile.mjs'
@@ -334,7 +333,7 @@ function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMe
 }
 
 /** A runner over the store with fakes, and the landings file that its fake land.ps1 runs write to. */
-function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false, level = 'full', started, calls, onMerge, onFetch, mainHolds, runs = () => true, stepState = null, fails, mainLog, sameTree, apply = null, lockPid = () => undefined, readLog = null, since, remerge }) {
+function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false, level = 'full', started, calls, onMerge, onFetch, mainHolds, runs = () => true, stepState = null, fails, mainLog, sameTree, apply = null, gaps = [], lockPid = () => undefined, readLog = null, since, remerge }) {
   const landings = join(data, 'landings.jsonl')
   return goliveRunner({
     dataDir: data, boardDir: 'C:/fake/board', git: fakeGit({ heads, conflicts, merged, calls, onMerge, onFetch, mainHolds, fails, mainLog, sameTree, since, remerge }), tempRoot: data, lockPid,
@@ -343,7 +342,7 @@ function runnerOf({ store, data, heads, conflicts, merged, clock, paused = false
       calls.push({ args: ['land.ps1', branch] })
       return 4000 + started.length
     },
-    now: () => clock.now, sleepGapOf, paused: async () => (typeof paused === 'function' ? paused() : paused), level: async () => (typeof level === 'function' ? level() : level), lockBusy: () => null, runs,
+    now: () => clock.now, gaps: () => gaps, paused: async () => (typeof paused === 'function' ? paused() : paused), level: async () => (typeof level === 'function' ? level() : level), lockBusy: () => null, runs,
     stepState: stepState ?? (async id => valueOf(await item(store.dir, id), 'State')),
     apply: apply ?? (body => store.later(clock.now - NOW)(body)),
     readLog: readLog ?? (async path => (path.endsWith('b2.log') ? 'not ok 1 - lamps\n  location: \'C:/b/test/lamps.test.mjs:12:3\'\n' : null)),
@@ -1016,32 +1015,24 @@ test('part B: the landing\'s age against the cap is AWAKE time: a PC asleep for 
   assert.deepEqual(landingResult(item, [], { now: NOW + 60_000, runs, lockPid: 9, awakeMs: (since, now) => now - since + LANDING_CAP_MS }), { kind: 'gone' }, 'the cap holds in awake time too')
 })
 
-test('part B: lineAwake, the line\'s clock of awake time: a gap between two reads well over the beat is a sleep, of which only the beat counts; before the first read, wall time', () => {
+test('part B, review 6: the record of sleeps comes from the board\'s own off stretches (the history\'s gap lines), one record for the runner and the state; wall time without', () => {
   const t0 = NOW
-  let at = t0
-  const clock = lineAwake({ beatMs: 30_000, now: () => at, sleepGapOf })
-  assert.equal(clock.awakeMs(t0 - 10 * 60_000, t0), 10 * 60_000, 'no read yet: wall time')
-  clock.read()
-  at = t0 + 30_000
-  clock.read()
-  assert.equal(clock.awakeMs(t0, at), 30_000, 'two reads a beat apart: awake')
-  at = t0 + 30_000 + 3 * 60 * 60_000
-  clock.read()
-  assert.equal(clock.awakeMs(t0, at), 60_000, 'a three-hour gap is a sleep: one beat of it counts')
-  assert.equal(clock.awakeMs(t0 + 30_000 + 60 * 60_000, at), 0, 'a moment inside the sleep: nothing awake since')
-  assert.equal(clock.awakeMs(t0 - 60 * 60_000, at), 60 * 60_000 + 60_000, 'before the first read: wall time up to it, awake time after')
-  at += 20_000
-  assert.equal(clock.awakeMs(t0, at), 80_000, 'the time since the last read counts as awake until a read says otherwise')
-  assert.equal(clock.awakeMs(at, t0), 0, 'never below zero')
-  // A board copy without the tools folder (the tests' copies) gets no rule: wall time, and an empty record.
-  const plain = lineAwake({ beatMs: 30_000, now: () => at })
-  plain.read()
-  at += 3 * 60 * 60_000
-  plain.read()
-  assert.deepEqual([plain.awakeMs(at - 3 * 60 * 60_000, at), plain.record()], [3 * 60 * 60_000, { beatMs: 30_000, sleeps: [] }], 'no rule: wall time')
+  const gaps = [{ from: t0 + 30_000, to: t0 + 30_000 + 3 * 60 * 60_000 }]
+  const record = awakeRecordOf(gaps)
+  assert.deepEqual(record, { beatMs: 0, sleeps: [{ from: t0 + 30_000, to: t0 + 30_000 + 3 * 60 * 60_000, lost: 3 * 60 * 60_000 }] })
+  const clock = awakeMsOf(record)
+  assert.equal(clock(t0 - 10 * 60_000, t0), 10 * 60_000, 'before the gap: wall time')
+  assert.equal(clock(t0, t0 + 30_000), 30_000)
+  assert.equal(clock(t0, t0 + 30_000 + 3 * 60 * 60_000), 30_000, 'the three hours off count nothing')
+  assert.equal(clock(t0 + 30_000 + 60 * 60_000, t0 + 30_000 + 3 * 60 * 60_000), 0, 'a moment inside the gap: nothing awake since')
+  assert.equal(clock(t0, t0 + 30_000 + 3 * 60 * 60_000 + 20_000), 50_000, 'after the gap: awake again')
+  assert.deepEqual(awakeRecordOf([]), { beatMs: 0, sleeps: [] })
+  assert.deepEqual(awakeRecordOf([{ from: 5, to: 5 }, { from: 'x' }, null]), { beatMs: 0, sleeps: [] }, 'an empty or torn gap is none')
+  assert.equal(awakeMsOf(awakeRecordOf([]))(t0, t0 + 60_000), 60_000, 'no gaps: wall time')
+  assert.equal(awakeMsOf(null)(t0, t0 + 60_000), 60_000, 'no record: wall time')
 })
 
-test('part B: the runner reads its clock at every pass, so a landing that spans a sleep of the PC still runs after it', async () => {
+test('part B, review 6: the landing\'s age and the go wait are the same over a board restart and a night: a runner made anew reads the same gaps', async () => {
   const { store, data, remote, done } = await setUp()
   try {
     const heads = new Map([['b1-lamps', hex(1)]])
@@ -1049,18 +1040,20 @@ test('part B: the runner reads its clock at every pass, so a landing that spans 
     const clock = { now: NOW + 10 * 60_000 }
     const started = []
     const calls = []
-    const runner = runnerOf({ store, data, heads, merged: new Map([['b1-lamps', hex(7)]]), clock, started, calls })
+    const gaps = []
+    const runner = runnerOf({ store, data, heads, merged: new Map([['b1-lamps', hex(7)]]), clock, started, calls, gaps })
     assert.equal((await runner.pass()).did, 'started')
     assert.equal((await runner.pass()).did, 'landing')
-    assert.deepEqual(runner.awake(), { beatMs: 30_000, sleeps: [] }, 'the record of sleeps the state shows the go waits by: none yet')
-    // The PC sleeps five hours (longer than the cap), the landing's process still there with the lock: it runs on.
-    clock.now += 5 * 60 * 60_000
-    assert.equal((await runner.pass()).did, 'landing', 'a sleep ends no landing')
+    assert.deepEqual(runner.awake(), { beatMs: 0, sleeps: [] }, 'the record the state shows: no gap yet')
+    // The PC sleeps five hours (longer than the cap): the board's history has the gap. The board restarts: a runner made anew.
+    gaps.push({ from: clock.now + 60_000, to: clock.now + 5 * 60 * 60_000 })
+    clock.now += 5 * 60 * 60_000 + 30_000
+    const anew = runnerOf({ store, data, heads, merged: new Map([['b1-lamps', hex(7)]]), clock, started, calls, gaps })
+    assert.equal((await anew.pass()).did, 'landing', 'a night ends no landing, also after a restart')
     const [kept] = (await readLine(lineFileOf(data))).items
     assert.deepEqual([kept.state, kept.goneAt], ['landing', undefined])
-    assert.ok(runner.awakeMs(NOW + 10 * 60_000, clock.now) <= 2 * 30_000, 'the five hours count as one beat')
-    assert.deepEqual(runner.awake().sleeps.map(one => one.lost), [5 * 60 * 60_000 - 30_000], 'the sleep in the record, its beat not lost')
-    assert.equal(awakeMsOf(runner.awake())(NOW + 10 * 60_000, clock.now), runner.awakeMs(NOW + 10 * 60_000, clock.now), 'the same clock from the data')
+    assert.equal(runner.awakeMs(NOW + 10 * 60_000, clock.now), anew.awakeMs(NOW + 10 * 60_000, clock.now), 'the same clock before and after the restart')
+    assert.equal(anew.awakeMs(NOW + 10 * 60_000, clock.now), 90_000, 'a minute and a half awake of the five hours')
   } finally {
     await done()
   }

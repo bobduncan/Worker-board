@@ -41,6 +41,11 @@ export function goLiveNow(dir, now = Date.now()) {
 
 /** A landing lock older than this is a crashed landing's: it is broken. */
 export const STALE_LOCK_MS = 15 * 60_000
+/**
+ * Review 9 (part B, 2026-12-01): the pid a landing lock stands for, by the same rule as `landingRuns`: a lock not refreshed for
+ * `staleMs` is nobody's (a dead landing's pid may be another program's after a restart), so null; else its pid, null for none.
+ */
+export const lockPidOf = (holder, { staleMs = STALE_LOCK_MS } = {}) => (holder === null || holder === undefined || !(holder.ageMs < staleMs) ? null : Number.isInteger(holder.pid) ? holder.pid : null)
 /** What a landings line's `result` says. */
 export const RESULTS = ['landed', 'refused', 'rolled-back', 'rollback-failed']
 /**

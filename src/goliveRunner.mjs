@@ -21,39 +21,10 @@ import { failingFiles, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
 import { goAt, goBackWords, goFileOf, goFor, goWords, readGos as readGosFile, takenBackAfter, waitsGoWords } from './work/goliveGo.mjs'
-import { ROLLBACK_FAILED_WORDS, awakeMsOf, itemFor, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
+import { ROLLBACK_FAILED_WORDS, awakeMsOf, awakeRecordOf, itemFor, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
 export const LINE_EVERY_MS = 30_000
-
-/**
- * Part B: the line's clock of awake time, by one-check's rule (src/awakeClock.mjs; the rule is tools/one-at-a-time.mjs `sleepGapOf`,
- * handed in as `sleepGapOf` by the server, since src imports nothing from tools: a board copy under test has no tools folder and keeps
- * wall time), read at every pass of the runner (its beat is the line's look): a gap between two reads well over the beat is a sleep of
- * the PC, of which only the beat counts. `record()` is the sleeps as data (`{ beatMs, sleeps: [{ from, to, lost }] }`, for the state:
- * goliveLine.mjs `awakeMsOf` makes the clock of it in the thread and the view), `awakeMs(since, now)` that clock here. A moment before
- * this process's first read counts as wall time (its sleeps are not known): a landing or a go wait from before a restart is judged no
- * later than before.
- */
-export function lineAwake({ beatMs = LINE_EVERY_MS, now = Date.now, sleepGapOf = null } = {}) {
-  const gapMs = typeof sleepGapOf === 'function' ? sleepGapOf(beatMs) : null
-  const sleeps = []
-  let last = null
-  const record = () => ({ beatMs, sleeps: sleeps.slice() })
-  return {
-    /** A read: a gap since the last one over the sleep gap is a sleep (the beat of it counts); the oldest sleeps go at 1,000. */
-    read() {
-      const wall = now()
-      if (gapMs !== null && last !== null && wall - last > gapMs) {
-        sleeps.push({ from: last, to: wall, lost: wall - last - beatMs })
-        if (sleeps.length > 1000) sleeps.splice(0, sleeps.length - 1000)
-      }
-      last = wall
-    },
-    record,
-    awakeMs: (since, at) => awakeMsOf(record())(since, at),
-  }
-}
 
 /**
  * The runner's `apply`: the work API as the board (`workAction`); after a change the board's kept reads are dropped (`reset`), and
@@ -103,6 +74,18 @@ export function lineReads({ pauseFile = null, readItem = async () => null, loops
         const file = await again(() => readItem(id)).catch(absentAs(null))
         loops.succeeded('golive-step')
         return file?.item?.head?.get('State') ?? null
+      } catch (error) {
+        loops.failed('golive-step', error)
+        return null
+      }
+    },
+    /** Review 10: the step's own Branch, read fresh, for a `work line` call that leaves `branch` out (the API's fallback); null when none. */
+    stepBranch: async id => {
+      try {
+        const file = await again(() => readItem(id)).catch(absentAs(null))
+        loops.succeeded('golive-step')
+        const branch = file?.item?.head?.get('Branch') ?? null
+        return typeof branch === 'string' && branch.trim() !== '' && branch.trim().toLowerCase() !== 'none' ? branch.trim() : null
       } catch (error) {
         loops.failed('golive-step', error)
         return null
@@ -312,12 +295,13 @@ export function byHandOf(output) {
  * `stepState(id)` (the step's state read fresh from its own file; null when it cannot be read), `apply(body)` (the work API as the
  * board), `readLog(path)` (a gate log's text, or null).
  */
-export function goliveRunner({ dataDir, boardDir, sleepGapOf = null, git = gitCall, runLand = ({ branch, by }) => startLand({ boardDir, branch, by }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
+export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall, runLand = ({ branch, by }) => startLand({ boardDir, branch, by }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
   now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockPid = () => undefined, runs = pidRuns, stepState = async () => null, apply,
   readGos = async () => readGosFile(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir() }) {
   const file = lineFileOf(dataDir)
   let running = null
-  const awake = lineAwake({ now, sleepGapOf })
+  // Review 6: the awake clock from the board's off stretches (`gaps`, server.mjs: afterSleep.mjs gapsNow), the same record the state shows.
+  const awake = { record: () => awakeRecordOf(gaps()), awakeMs: (since, at) => awakeMsOf(awakeRecordOf(gaps()))(since, at) }
 
   /**
    * The files that refused a go-live, and the log to open. Idea 2: its landing line has them when red files were run again (none, when
@@ -519,7 +503,6 @@ export function goliveRunner({ dataDir, boardDir, sleepGapOf = null, git = gitCa
   }
 
   const once = async () => {
-    awake.read()
     const gos = await readGos()
     const line = await settleGos(await readLine(file), gos)
     const landing = landingOf(line)
@@ -567,7 +550,7 @@ export function goliveRunner({ dataDir, boardDir, sleepGapOf = null, git = gitCa
 
   return {
     file,
-    /** Part B: the line's record of sleeps (data), for the state: the status and the watch rules show the go waits in awake time by it. */
+    /** Part B: the line's record of sleeps (data, from the board's gaps), the clock of the landing's age and the go waits. */
     awake: awake.record,
     awakeMs: awake.awakeMs,
     /** One look; a look while one runs waits for it and answers its result. */
