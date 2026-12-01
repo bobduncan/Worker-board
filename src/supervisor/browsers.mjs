@@ -24,6 +24,7 @@ import { spawn } from 'node:child_process'
 import { readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
+import { inUtf8, withoutMark } from '../psText.mjs'
 
 const MIN = 60_000
 /** A headless browser whose starter is gone counts as leaked once it has run this long. */
@@ -211,17 +212,17 @@ export function watchBrowsers(list, memory, { now, afterMs = LEAKED_AFTER_MS, bu
 /** The row's words for a leaked browser: its prefix first, so a tool that keeps leaking is visible; the tree's CPU; why it counts. */
 export const leakedWords = (one, now) => `${one.prefix}: a headless Edge (process ${one.pid}, started ${clockOf(one.startedAt)}, ${spanOf(now - one.startedAt)}, ${coresOf(one.cores)}) with its starter gone, ${one.why}`
 
-/** Runs a PowerShell script, hidden; answers its output. */
-function powershell(script, timeoutMs = 20_000) {
+/** Runs a PowerShell script, hidden, behind psText.mjs's UTF-8 rule, read as UTF-8 (B1712: its error texts may name a path); answers its output. */
+export function powershell(script, timeoutMs = 20_000) {
   return new Promise((done, fail) => {
     let out = ''
     let err = ''
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', inUtf8(script)], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const timer = setTimeout(() => child.kill(), timeoutMs)
-    child.stdout.on('data', chunk => { out += chunk })
-    child.stderr.on('data', chunk => { err += chunk })
+    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
+    child.stderr.setEncoding('utf8').on('data', chunk => { err += chunk })
     child.on('error', error => { clearTimeout(timer); fail(error) })
-    child.on('exit', code => { clearTimeout(timer); code === 0 ? done(out) : fail(new Error(err.trim().split('\n').at(-1) || `PowerShell ended with ${code}`)) })
+    child.on('exit', code => { clearTimeout(timer); code === 0 ? done(withoutMark(out)) : fail(new Error(err.trim().split('\n').at(-1) || `PowerShell ended with ${code}`)) })
   })
 }
 

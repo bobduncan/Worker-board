@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { writeAtomic } from './write.mjs'
+import { inUtf8, withoutMark } from './psText.mjs'
 
 /** The name Codex is asked to save its picture under, in its own folder. */
 const PICTURE = 'picture.png'
@@ -43,7 +44,8 @@ export async function findStoreCodex({ execFile = execFileNode, platform = proce
   const command = `Get-AppxPackage ${STORE_PACKAGE} | ForEach-Object { "$($_.Version)|$($_.InstallLocation)" }`
   const text = await new Promise(done => {
     try {
-      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: STORE_SECONDS * 1000, encoding: 'utf8' }, (error, out) => done(error ? '' : String(out ?? '')))
+      // B1712: behind the UTF-8 rule (psText.mjs): the package's folder is a path, read exactly.
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', inUtf8(command)], { windowsHide: true, timeout: STORE_SECONDS * 1000, encoding: 'utf8' }, (error, out) => done(error ? '' : withoutMark(out)))
     } catch {
       done('')
     }

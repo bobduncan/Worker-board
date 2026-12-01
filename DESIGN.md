@@ -11229,3 +11229,32 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
   30 minutes, and `repair-repeats` speaks up at a third word within a day.
 - **Tests**: `test/supervisor/unaskedWord.test.mjs` (over time, with the outbox on disk and restarts), `test/guardWaiting.test.mjs` (the
   file) and `test/guardWaitingBoard.test.mjs` (the goal guard on a running board).
+
+## PowerShell's text: one rule (B1712, F127, 2026-12-01)
+
+The fault: Windows PowerShell 5.1 writes its output in the console's code page (850 on this PC) and the board read it as UTF-8. In
+that page 31 characters of a command line become control characters (→ ← • ○ ▲ ...), six become a plain quote (“ ” „ ...) and ＼ a
+backslash. While any program with such a character ran, both process lists broke ("Bad control character", "Expected ',' or '}'",
+or a null list): the watcher started nothing, so a board that was down stayed down, and the CPU levels and the sync check lost their
+list. é came back as �, so a keeper in a folder named é was not found, and curly quotes that looked like JSON could add a made-up
+process to the list (which also decides which browsers the board closes). Trials: `logs/process-list-trial/` in the project folder.
+
+The rule (`src/psText.mjs`), for every PowerShell whose text the board reads:
+
+- The runner puts `UTF8_RULE` (`[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false`, in a try) in front of the script
+  (`inUtf8`), before the script's own `$ErrorActionPreference = 'Stop'`; a console that refuses it leaves the output as before.
+  Chosen over "PowerShell writes only ASCII" (`\uXXXX` after ConvertTo-Json): one rule for every script, path and error text, where
+  the ASCII way fits JSON only and must end each script.
+- Every reader reads UTF-8 (`setEncoding('utf8')`: a character of several bytes may be cut between two chunks) and drops a
+  byte-order mark at the start (`withoutMark`, `parsePsJson`).
+- A listing that cannot be read throws, never reads as an empty list, and keeps its reason: which way it failed ("was not JSON: <JSON's
+  fault> at position N", or "lacks this process") and never a piece of the listing (a command line may hold a key or the person's
+  words; Node's JSON errors quote the start of the text, `jsonFault` cuts that). `keeperStart.mjs` `readProcessList` /
+  `listNodeProcesses` give it to start-board.mjs (runs, `--stop`), the watcher, `tools/carry.mjs` and `startKeeper`'s fallback line.
+
+The places: `cpu.mjs` `powershell` (the CPU levels, the sync check, the busiest programs, the topology, Away's keepers;
+`parseListing`, `parseMasks`, `parseSetAnswer`), `keeperStart.mjs` `powershell` (the node listing, the WMI start),
+`work/holders.mjs` `runScript` (its two scripts no longer set the page themselves), `supervisor/browsers.mjs` (error texts),
+`codex.mjs` `findStoreCodex` (a path), `newProject.mjs` `makeShortcuts` (names and error texts). Not changed: land.ps1 (it writes
+its list into a UTF-8 file itself), the test queue's fence (numbers only), netstat (port and process id only), and what the board
+sends on PowerShell's standard input. Tests: `test/psText.test.mjs`, `test/psTextWindows.test.mjs` (real processes, Windows only).

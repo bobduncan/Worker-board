@@ -43,7 +43,7 @@ import { fileURLToPath } from 'node:url'
 import { loadConfig } from './src/config.mjs'
 import { chatHomeOf } from './src/projectPaths.mjs'
 import { gitRunner } from './src/folders.mjs'
-import { LIST_MS, LIST_SCRIPT, endKeeper, keepersOf, netstat, parseProcessList, portHolderOf, powershell, runsAlready, startKeeper } from './src/keeperStart.mjs'
+import { LIST_MS, LIST_SCRIPT, endKeeper, keepersOf, listNodeProcesses, netstat, portHolderOf, powershell, processListOrThrow, runsAlready, startKeeper } from './src/keeperStart.mjs'
 import { boardsFile, resolvePort } from './src/ports.mjs'
 import { startAllowed } from './src/shutdown.mjs'
 
@@ -83,7 +83,8 @@ export async function boardRuns(port, { answers = probeBoard, list = () => power
   if (probed === true || probed === 'answers') return runsAlready({ dir, answers: true, answerSeconds })
   if (platform !== 'win32') return { runs: false }
   let listingError = null
-  const once = () => list().then(text => { const read = parseProcessList(text, { ownPid: process.pid }); if (read === null) throw new Error('the listing was not JSON, or lacks this process'); return read })
+  // B1712: a listing that cannot be read says which way (not JSON, with its fault and position, or without this process), never with a piece of it.
+  const once = () => list().then(text => processListOrThrow(text, { ownPid: process.pid }))
   const twice = () => once().catch(first => once().catch(second => { listingError = `${first?.message ?? first}; again: ${second?.message ?? second}`; return null }))
   // netstat's answer is told from no answer: a failed netstat is unknown, a free port is known free.
   const [listed, held] = await Promise.all([twice(), ports().then(text => ({ known: true, holder: portHolderOf(text, port) }), () => ({ known: false, holder: null }))])
@@ -157,8 +158,7 @@ async function stopBoard(isQuiet, passed) {
   sign()
   let keepers = []
   try {
-    const listed = parseProcessList(await powershell(LIST_SCRIPT, 30_000), { ownPid: process.pid })
-    if (listed === null) throw new Error('the listing was not JSON, or lacks this process')
+    const listed = await listNodeProcesses()
     keepers = keepersOf(listed.processes, HERE, port, { isDemo })
   } catch (error) {
     console.error(`The board's processes could not be listed: ${error instanceof Error ? error.message : String(error)}`)
