@@ -53,6 +53,9 @@ type World = Left & {
   /** Holds the engine's list of subagents; every wait of the mod's own (a stalled app: the clock's bounds do not come). */
   agentsHold: Promise<void> | null
   sleepHold: Promise<void> | null
+  /** Holds one reading of the clock, after `nowSkip` others went through. */
+  nowHold: Promise<void> | null
+  nowSkip: number
   rows: unknown[] | null
   /** Holds a read of the rows (it answers with them as they stood when it began); how many each read asked for; one of all of them fails. */
   rowsHold: Promise<void> | null
@@ -107,7 +110,10 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   let jumped = 0
   type Hook = (...args: unknown[]) => Promise<{ value?: unknown }>
   const onto = ((event: string, hook: Hook) => (on as unknown as (event: string, hook: Hook) => unknown)(
-    event, event === 'clock.now' ? async (...args) => ({ value: Number((await hook(...args)).value) + jumped })
+    event, event === 'clock.now' ? async (...args) => {
+      if (w.nowHold !== null && w.nowSkip-- === 0) await w.nowHold
+      return { value: Number((await hook(...args)).value) + jumped }
+    }
       : event === 'clock.sleep' ? async (...args) => {
         if (w.sleepHold !== null) await w.sleepHold
         return hook(...args)
@@ -133,7 +139,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   }
   const w: World = {
     ...copyOf(from), id: 'units', reports: [], worked: [], answers: {}, typed: [], order: [], told: [], waiting: [], handover: null,
-    agents: [], agentsFail: false, stop: { result: 'stopped' }, workflow: { result: { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow' } }, agentsHold: null, sleepHold: null, rows: null, rowsHold: null, reads: [], wholeFails: false, callHold: null, began: [], pauseHold: null, wrote: [], stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], ...over,
+    agents: [], agentsFail: false, stop: { result: 'stopped' }, workflow: { result: { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow' } }, agentsHold: null, sleepHold: null, nowHold: null, nowSkip: 0, rows: null, rowsHold: null, reads: [], wholeFails: false, callHold: null, began: [], pauseHold: null, wrote: [], stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], ...over,
   }
   on('session.root', () => ({ value: ROOT }))
   on('session.id', () => ({ value: w.id }))
@@ -2453,12 +2459,41 @@ describe('B1648: the report says whether a helper runs', () => {
     // At a ping.
     w.agentsHold = new Promise<void>(() => {})
     await clock.advance(5_000)
+    await rest()
     const at = w.reports.length
     await $.turn.start({ text: 'more', turnId: 't3' })
     await rest()
     await clock.advance(1_000)
     await rest()
     expect(bodies(w, at)).toEqual([BODIES.busy])
+  })
+
+  test('a turn that has begun but has no number yet when the list comes at the turn\'s end stays busy', async ($, on) => {
+    const { w } = stand(on, fresh())
+    await started($)
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await bash($)
+    await rest()
+    const from = w.reports.length
+    let lists = (): void => {}
+    w.agentsHold = new Promise<void>(resolve => { lists = resolve })
+    const end = $.turn.complete({ ...ENDED, turnId: 't1' })
+    await rest()
+    // The start reads the clock twice: before the turn stands, and before it gets its number.
+    let goesOn = (): void => {}
+    w.nowHold = new Promise<void>(resolve => { goesOn = resolve })
+    w.nowSkip = 1
+    const next = $.turn.start({ text: 'and', turnId: 't2' })
+    await rest()
+    expect(w.nowSkip).toBeLessThan(0)
+    lists()
+    await rest()
+    expect(w.reports.slice(from).map(one => one.state)).not.toContain('idle')
+    w.nowHold = null
+    goesOn()
+    await Promise.all([end, next])
+    await rest()
+    expect(w.reports.slice(from).map(one => one.state)).not.toContain('idle')
   })
 
   test('a list that is late at a ping moves nothing: "nothing runs" stays, so does what runs, idle since as long; it is left out until the next', async ($, on) => {
@@ -2953,6 +2988,23 @@ describe('B1648: the report says whether a helper runs', () => {
       await pass(clock, 5_000)
       expect(dropped(w)).toEqual([])
       await ownTurn($)
+      expect(body(w)).toEqual(BODIES.command)
+    } },
+  ])
+  chain('... the same when the record names no task at all', [
+    ...dropNow,
+    { over: ask, play: async ($, { w, clock }) => {
+      await started($)
+      await ownTurn($)
+      await $.prompt.submit(NOTE('bgate1') as never)
+      await pass(clock, 5_000)
+      expect({ tasks: recordTasks(w), dropped: dropped(w) }).toEqual({ tasks: [], dropped: [FLOW] })
+    } },
+    { over: () => ({ rows: [{ role: 'user', text: workflowNote(FLOW).text, toolUses: [] }] }), play: async ($, { w, clock }) => {
+      await started($)
+      await pass(clock, 5_000)
+      expect(dropped(w)).toEqual([])
+      await turn($, 't5', () => bash($))
       expect(body(w)).toEqual(BODIES.command)
     } },
   ])
