@@ -110,8 +110,10 @@ export function justWrittenUntil(step) {
   return endOfMinute(at) + JUST_WRITTEN_MS
 }
 /**
- * Whether that wait is on: from the start of the line's own minute, never before it. A line stamped later than now (the clocks went
- * back an hour) holds no word: a round left open would wait for that hour too.
+ * Whether that wait is on: from the start of the line's own minute, never before it. A line stamped later than now holds no word,
+ * or a round left open would wait for that time too. That happens only when the PC's clock itself is set back. When summer time
+ * ends, a time in the repeated hour reads as the first one: in the second one a line looks an hour old, never ahead, so in that
+ * one hour a year the wait is off, and a word can come between the two calls, as before.
  */
 function isJustWritten(step, now) {
   const until = justWrittenUntil(step)

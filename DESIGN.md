@@ -634,14 +634,18 @@ seconds after them, as it works from a state that is a few seconds old. Of the 3
 to 12-01, 28 were like that: each cost the Advisor a turn and used up one of the step's three tries.
 - **The rule** (`justWrittenUntil`, in `needsRefine`, so every row of the gate's table, `refineQueue` and "Next for it" follow
   it): no word for 5 minutes (`JUST_WRITTEN_MS`, a constant) from the end of the minute of the step's newest "refined, round N"
-  line in its History, whoever wrote it. After that all is as before: a round left open gets its one word, 5 to 6 minutes after
-  it was written (as soon as no other refine is open). The wait is on only from the start of that line's minute: a line stamped
-  later than now (the clocks went back an hour) holds no word, or a round left open would wait for that hour too.
-  "refined is ready" starts no wait. In the 190 rounds of those days that
+  line in its History, whoever wrote it. After that all is as before: a round left open gets its one word at the
+  first look after the wait (as soon as no other refine is open). The wait ends 6 minutes after the start of the line's minute and
+  the board looks once a minute, so the word comes 6 to 7 minutes after the line's minute, at most about 7 minutes after the
+  round was written (more on a slow look). "refined is ready" starts no wait. In the 190 rounds of those days that
   were followed by a `refined` that worked, it came at most 58 s later.
+- **The clock.** The wait is on only from the start of that line's minute. A line stamped later than now holds no word, or a
+  round left open would wait for that time too: that happens only when the PC's clock itself is set back. Not when summer
+  time ends: a time in the repeated hour reads as the first one, so in the second one a line looks an hour old, never an hour
+  ahead. In that one hour a year the wait is off, and a word can come between the two calls, as before.
 - **No wait once something happened after that line**: an answer or a return further down in the History, or an ask under the
   step that closed in a later minute (`refined.closed`). The word then goes at once. The times are to the minute, so an ask
-  that closed in the line's own minute counts as before it: its word waits 6 minutes at most. A question that the new round
+  that closed in the line's own minute counts as before it: its word waits as long as the round's own. A question that the new round
   itself withdraws is no closed ask. A fix the board made open has no such line, so its first word goes at once.
 - **Why a fixed wait, not the end of the turn that wrote the round.** A word is typed only once the Advisor's turn has ended,
   so a turn longer than the 5 minutes loses nothing. And the gate needs no report of a turn's end: one that stayed "busy" (a
@@ -654,13 +658,18 @@ to 12-01, 28 were like that: each cost the Advisor a turn and used up one of the
   of a step on the ready list reads "held" whatever word is on its way, so it was named as a cause from its word on. Only
   steps of the gate's table whose block waits for the Advisor: a step held for something else stays a cause. An open word leaves
   a step out for a time only (`refineAsk`, `REFINE_OPEN_MS`): half an hour while it is not taken, half an hour once it is
-  taken, and half an hour from when it was typed. With nothing written by then, the step is a cause of none-ready again.
-  Beside it, `undelivered` sees a word that does not arrive, and `open-fix` a fix nobody refines.
+  taken, and half an hour from when it was typed. With nothing written by then, a step on the ready list, a new fix and a new step
+  whose word never arrived are causes of none-ready again. A new step that is no fix and whose word arrived is not: it stays
+  "waits for the Advisor" until a block is written (`refineWaitOf`, as before), and `refine-again` follows it up. Beside it, `undelivered` sees a word that does not arrive, and `open-fix` a fix nobody refines.
 - **What failing would look like.** A refine word of the board's (the outbox, `board`) less than 5 minutes after its step's
   "refined, round N" line, with no answer, return or closed ask after that line (and the line not stamped later than the
-  word). Or a round left open for over 6 minutes,
+  word). Or a round left open for over 8 minutes,
   with no refine open, no ask open under its step and the board not stopped on it, and still no word. Or a none-ready note
   that names a step in its 5 minutes, or one with its refine word open.
+- **Two known limits.** When the Advisor's chat has not taken a refine word yet as a round is written and left open, that word
+  is typed too, so the round gets two words: until this rule, the next look's new word replaced it. And an answer by
+  Autopilot's advice ("took the advice") does not end the wait. Autopilot's own word normally goes at once; if it does not,
+  the gate's word comes once the wait is over.
 Tests: `test/refineBack.test.mjs` ("just written": the real calls, also from a state read between the two),
 `test/refineBackBoard.test.mjs` (the board's real loop) and `test/stepStatus.test.mjs` (none-ready).
 

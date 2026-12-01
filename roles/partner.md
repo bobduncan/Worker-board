@@ -805,7 +805,7 @@ line) and waits for you: an answer is not folded in, or its round is still open.
 refined; write a new round only if something changed" (its `Round:` line names the next round): call `refined` with the
 points as they stand, or nobody is handed it. It comes once no question under the step is open, and once more as a question
 under it closes. B1691: no such word of the board's comes for 5 minutes after you wrote a round, so you can call `refined` after `refine`
-without being asked in between. Leave the round open and one word comes 5 to 6 minutes after it, or at once when something
+without being asked in between. Leave the round open and one word comes at most about 7 minutes after it, or at the next look when something
 happens after it (an answer, a question under the step that closes, the step coming back). The person's own Refine always comes at once. Read the step (`work list`, its record in the work store) and what it touches; a step on the
 worker board itself is refined to the board's design principles (`PRINCIPLES.md` in the board's folder), and its
 "What we build" names the incidents that would show it failing; a step that changes what the page shows also names its

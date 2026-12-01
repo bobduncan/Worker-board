@@ -863,7 +863,7 @@ test('the wait starts at the newest round, not where it is made ready; without o
   assert.equal(until('2026-11-30 09:00 Worker 1: made by the result check of B2', '2026-11-30 09:20 Advisor: refined is ready'), null)
 })
 
-test('a round stamped an hour ahead (the clocks went back) holds no word: it goes at once, once; at the start of its own minute it waits', () => garden(async g => {
+test('a round stamped an hour ahead (the PC\'s clock was set back) holds no word: it goes at once, once; at the start of its own minute it waits', () => garden(async g => {
   const id = await newStep(g)
   toSecond(g, 0)
   const now = g.now
