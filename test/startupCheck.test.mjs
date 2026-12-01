@@ -434,6 +434,8 @@ const NEVER_MS = 30_000
 // - It waits for nothing but its reads and writes: its time limits (30 s, `setTimer`) never run out here, so a check that waits for
 //   one never ends ("the check never ended", after NEVER_MS); and it reads each of its sources once and closes the incidents in one call.
 // - It does not work long: the CPU time of the loop's own thread (loopCpu.mjs) stays under CHECK_CPU_MS ("the check worked for <n> ms").
+// Neither sees a plain pause in the check's own code (a sleep, or a setTimeout that does not go through `setTimer`): it uses no CPU and
+// waits for no time limit. Mocking every timer would see it, but would also hang a write's retry after EPERM (about 0.4 s, write.mjs).
 test('task 5: a second check right after the first changes nothing (the fixes are idempotent) and one full check is quick', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'startup-idem-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))

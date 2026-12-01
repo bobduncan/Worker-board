@@ -7049,7 +7049,8 @@ everything", page token and Origin like `/api/restart`, answers `{ running: true
 id is a SESSION start (the mod's `reportRun`), so any chat starting counts, as for G1; one check follows after a 10 s debounce for
 all that report within it (a check is ~100 ms on the fixtures and its fixes are idempotent: a second check right after changes nothing;
 B1674: its test judges "quick" without the clock: the check waits for none of its time limits, reads each source once, closes the
-incidents in one call and uses under 700 ms of the loop's CPU time, where it uses 0 to 31).
+incidents in one call and uses under 700 ms of the loop's CPU time, where it uses 0 to 31;
+a plain pause in the check's own code, past `setTimer`, passes unseen).
 `state.check = { at, trigger, running, total, reachable, line, tone, fixed, elsewhere, restartNeeded, nowhere, tooSlow }`. The page
 (`#check-row`): a loader and "Checking 7 chats…" while it runs, then the line with its time and the button; amber only for a line that asks the
 person for something; during the check of a board start the wake notice is not drawn and a chat whose wake failed reads "Checking".
