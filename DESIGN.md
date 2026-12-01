@@ -9007,8 +9007,8 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   fails under load** (2026-11-07: row-words was refused twice by live-board tests that pass alone, different sets each time; two
   gates at once give EBUSY on a board folder): each failing test file is run again ALONE, one at a time, once (`node --test <file>`
   in the gate worktree, setting `gateFile`), its output appended to the log under `===== rerun alone: <file> =====`. P3: the reruns go on
-  while every file that failed again failed for the PC (its verdict's `cause` pc: a timeout, a cancellation, a stall, no summary); the
-  first that fails its own tests (cause tests) ends them, and the refusal names every rerun that failed ("rerun alone: <file> failed again
+  while every file that failed again failed for the PC (its run's `cause` pc: stopped, or all that failed node timed out or cancelled itself;
+  F132, at the end of this file); the first that fails its own tests (cause tests) ends them, and the refusal names every rerun that failed ("rerun alone: <file> failed again
   (<why>)"), its stage own-gate, else pc-fault; all passing counts as passed, with the log line "N test
   file(s) failed under load, all passed alone". Never a second full run, and no rerun for a run that names no files (no summary,
   a crash). F68 (chat 1, 2026-11-25): the rerun alone goes through the queue first-class, so it never runs beside another heavy run
@@ -10204,8 +10204,8 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
 - **Which cases failed** (tools/openFilesReporter.mjs, src/testEvents.mjs `readRun`). The reporter, whose lines already named the open
   files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
-  failures leaves out, and `late` when it only timed out, also on a limit of its own (the text of its error, by gateVerdict's
-  `LOAD_FAILURE`), or was cancelled. Such an own limit still counts as done in the `end` line. A file that failed outside any case (it could not be
+  failures leaves out, and its kind (F132, `failureKind`): `late` when node itself timed it out or cancelled it, `unsure` when its error has
+  words of a time limit, else neither; and which hook failed. An own limit counts as done in the `end` line. A file that failed outside any case (it could not be
   loaded, its process ended early, it had an error after its tests, or it sent no test) gets one with no case.
   A group that failed only for a case in it and a todo get none; a failed hook and the cases it cancelled do. When the run ends by
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
@@ -10327,9 +10327,9 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   failure with the path of another file (a helper that defines a test) makes the run one that cannot be compared.
 
   **A timeout says nothing of the code** (the core review: a slow PC during main's run must not excuse a real failure; `sameFailures` has
-  the whole rule). When the rerun failed for its tests and main's run failed only for the PC (gateVerdict's `cause`), they cannot be
-  compared; when both failed only for the PC, they are. In any other two runs a case that only timed out or was cancelled on main
-  (`late`) stands only for one that did the same in the rerun. One that failed for real on main stands for either.
+  the whole rule). When the rerun failed for its tests and main's run failed only for the PC (runResult's `cause`), they cannot be
+  compared; when both failed only for the PC, they are. In any other two runs each failure goes by its kind: the table of F132, at the end
+  of this file.
 
   **Stops.** A hang in a run on the change is `could-not-check`, or `own-gate` when the change touched every file that
   was still open (`stopKind`'s answer). When the time for all reruns is up, in any of the three runs, it is always `could-not-check`. A run
@@ -11181,7 +11181,7 @@ ended are kept. Its header is the manual (a whole job, what counts, what it does
 - **Whole or nothing:** each file is written as a new one, flushed and moved into place. **Two starts at once:** a named pipe per worktree
   and per results folder, which Windows frees when its process ends; so no lock file that a kill leaves.
 - **A time limit** counts as an answer only for tests the job names, when the run ended by itself and nothing else failed ("caught by a time limit").
-- **Known limits:** a failure whose own words say "cancelled" or "timed out" counts as the PC's (gatePassed), so it is no answer; a change of node, the packages or the PC is not seen (use a new results folder); a piece that hangs needs a limit
+- **Known limits:** a run in which every failure has words like "cancelled" or "timed out" is no answer (F132, `unsure`); a change of node, the packages or the PC is not seen (use a new results folder); a piece that hangs needs a limit
   of its own that ends its whole process tree, as what is left could change the worktree during the next piece (spawnSync's timeout and
   maxBuffer end only the first process, TEST_TIMEOUT_MS only fails a test; TEST_STALL_MS ends the whole tree of tools/test.mjs); what a piece itself writes stays; only the bytes of files that pieces change are compared, for the rest git's word counts.
 - **Failing would look like:** a kept result after a change that mattered; a worktree left with a mutant in it and no line about it.
@@ -11254,3 +11254,59 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
   30 minutes, and `repair-repeats` speaks up at a third word within a day.
 - **Tests**: `test/supervisor/unaskedWord.test.mjs` (over time, with the outbox on disk and restarts), `test/guardWaiting.test.mjs` (the
   file) and `test/guardWaitingBoard.test.mjs` (the goal guard on a running board).
+
+## F132: a failed test is the PC's only by node's own sign (2026-12-01, chat 2; chat 1's decisions)
+
+Until then any failure with "timed out" or "cancelled" anywhere in its text counted as the PC's (`LOAD_FAILURE`), for the cause of a run
+and for `late` in the reporter's lines. Found with F131: five mutants of src/landing.mjs had no answer, as the assertion that caught them
+printed a sample summary with "cancelled 0". The same could let a real failure go live: the change fails for real with such words, node
+times the same case out on main, so both are late and the change is excused. It never happened: no go-live had run a test on main yet.
+In 376 kept logs with 361 failures, 9 were late only by their words, and three runs had the wrong cause; two of those go-lives were
+refused all the same, and in the third the file was green alone.
+
+- **Three kinds, one rule** (`failureKind`, src/landing.mjs; the reporter uses it too):
+  - `late`: node's own type of that case's failure is `testTimeoutFailure` or `cancelledByParent`. Nothing else makes a failure late.
+  - `unsure`: not late, but its error has words of a time limit (a limit of the test's own, a hook that timed out, or only words).
+  - `real`: everything else.
+- **Why not node's sign alone, for both sides:** then main's own limit ("timed out waiting for the board", a TimeoutError on a slow PC)
+  would be a real failure on main, and excuse a real failure of the change in that case. So what is unsure is never to the change's good:
+
+  | the change's \ main's | late | unsure | real |
+  |---|---|---|---|
+  | late | excused | excused | excused |
+  | unsure | no | no | excused |
+  | real | no | no | excused |
+
+  The price, chat 1's choice: a test that always runs into its own limit, also on main, is not excused any more. Its fix can still go
+  live, as its own run is green. The refusal says so plainly, so nobody tries again for a fault of the PC.
+- **The cause of a run comes from its reporter's lines** (`runResult`), never from the log's text, which cannot tell: a test may throw
+  node's very sentence, and node's summary counts no failed hook of a group (`fail 0, cancelled 1` for a before hook, `fail 0, cancelled 0`
+  for an after hook). Until F132 those were the PC's too ("the command ended with code 1"). It is `pc` only when the run was stopped (what
+  stopped it says so), or when all of this holds: its lines are whole, they have cases that failed and every one is late, no file failed
+  as a whole, nothing failed in another file, and its log has a summary without a failed test and node's code for failed ones (1).
+  All else is `tests`: also a code that no failure explains.
+- **Whole lines** (`readRun`): one summary, after every failure; every line can be read; and each failure and the summary have the same
+  name of their run (`run`, made anew by each reporter). Lines that are missing, cut off, from before F132 or of another run are never
+  late, and neither run can then be compared.
+- **The log's text** (`gatePassed`) never makes a failed test the PC's. `unsure: true` says that every failure it lists has such words, and
+  `code` that its summary counts no failed test. The mod gate reads `cause` from the text too (land.ps1), and that is as before:
+  those words never counted for it.
+- **tools/pieces.mjs is apart, on purpose.** It has only text, and must never keep a wrong result: a slow PC's failure that counts as an
+  answer would say that a mutant was caught. So `unsure` is no answer there, though for a go-live it is the tests' failure. A named
+  test's limit counts only when the summary counts no failed test and node's sentence is the one line right after its name.
+- **The daily check** (`dailyOf`) is red for a failed hook too, which the log's summary does not count; its line and its step say which.
+  Only what node timed out or cancelled itself still gives no verdict, so it is tried again.
+- **The go-live line** reads only `kind`, as before. A rerun that fails by a limit of the test's own or in a hook is now `own-gate`: the
+  step goes back to its builder in place of another try (2 of the 25 failed reruns alone since 25 November, one of them the PC's).
+- **While F132 itself goes live** the old code of the main checkout judges it. The change's unsure failures have no `late` any more, so
+  they count as real; main's run still has the old reporter, so those words excuse nothing.
+- **Failing would look like:**
+  - a landings line with something in `excused` whose failure on the change is no known failure of main: look at the real failure first;
+  - a refusal that says a case "failed with words of a time limit, here and on main": whoever gets it tells chat 1 right away, as that test
+    has to be fixed first (chat 1, 2026-12-01);
+  - more `own-gate` refusals that land unchanged: a test with a limit of its own that is too short for a busy PC;
+  - "own lines are not all of one whole run": the reporter's file was lost, cut off or mixed.
+- **Tests:** test/landing.test.mjs (the rule and the text), test/testEvents.test.mjs (each kind as node makes it, the comparison with real
+  runs of both sides, the whole lines), test/compareWithMain.test.mjs (the table, the words, the cause), test/testRun.test.mjs (24 real
+  runs alone by tools/test.mjs: the cause, the daily check, and broken lines), test/goliveDaily.test.mjs, test/pieces.test.mjs, and a real
+  go-live with real test files in test/landScriptFull.test.mjs.
