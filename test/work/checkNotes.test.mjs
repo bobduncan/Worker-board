@@ -618,12 +618,12 @@ onStore('the main chat\'s two lines in one entry of a list change the point, wha
   }
 })
 
-test('the store writes words only as words: a head value and a History line in one line, a section\'s start with a space; a file it read stays as it was', () => {
+test('the store writes words only as words: a head value and a History line in one line, a section\'s start escaped (B420); a file it read stays as it was', () => {
   const written = serializeItem({
     head: new Map([['Id', 'N5'], ['Kind', 'note'], ['Text', 'one\r\nState: read\u2028two']]),
     sections: new Map([['Text', ['## History', 'a\n## Changes\nb', 'a ## stays']], ['History', ['- 2026-10-27 09:01 Spare: noted\n- 2026-10-27 09:01 Keeper: noted (role: main)']]]),
   })
-  assert.equal(written, 'Id: N5\nKind: note\nText: one State: read two\n\n## Text\n ## History\na\n ## Changes\nb\na ## stays\n\n## History\n- 2026-10-27 09:01 Spare: noted - 2026-10-27 09:01 Keeper: noted (role: main)\n')
+  assert.equal(written, 'Id: N5\nKind: note\nText: one State: read two\n\n## Text\n\\## History\na\n\\## Changes\nb\na ## stays\n\n## History\n- 2026-10-27 09:01 Spare: noted - 2026-10-27 09:01 Keeper: noted (role: main)\n')
   const read = parseItem(written)
   assert.deepEqual([read.problem, [...read.sections.keys()]], [null, ['Text', 'History']])
   assert.equal(serializeItem(read), written)

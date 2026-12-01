@@ -95,7 +95,7 @@ export function parseItem(text) {
       current = ''
       sections.set('', [])
     }
-    sections.get(current).push(lines[at])
+    sections.get(current).push(unescapeLine(lines[at]))
   }
   for (const [name, kept] of sections) {
     while (kept.length > 0 && kept.at(-1).trim() === '') kept.pop()
@@ -108,14 +108,24 @@ export function parseItem(text) {
 export const LINE_ENDS = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/
 
 /**
+ * B420 (place 8 of docs/robustness-2026-10.md): a section's line that starts "## " after any backslashes ("## What changed" in a
+ * note, "\## " too) gets one backslash more when written, and `parseItem` takes one off. So free text never opens a section, and
+ * what was written is what is read, word for word. (B1682 wrote a space before such a line and never took it off; the store held
+ * none on 2026-12-01, and one written so is read as it stands.)
+ */
+const ESCAPED = /^\\(\\*## )/
+const unescapeLine = line => line.replace(ESCAPED, '$1')
+// Only at a line's start as `parseItem` splits it (after "\n"): a "\r" or other line end inside an entry starts no line there.
+const escapeLines = text => text.replace(/(^|\n)(\\*## )/g, '$1\\$2')
+
+/**
  * An item as its file's text: the head, a blank line, each section with a blank line between, a final newline. B1682 (a worker's note
  * made itself the main chat's with a "## History" in its text): no words become the board's own record, whatever call brought them.
- * A head value and a History line stay one line, and a line that would start a section ("## ") gets a space before it. A file that
- * was read never has such a line, so it is written as it was.
+ * A head value and a History line stay one line, and a line that would start a section ("## ") is escaped (B420, above).
  */
 export function serializeItem({ head, sections: given = new Map() }) {
   const inOne = value => String(value).split(LINE_ENDS).join(' ')
-  const sections = new Map([...given].map(([name, lines]) => [name, lines.map(one => (name === 'History' ? inOne(one) : String(one)).replace(/^## /gm, ' ## '))]))
+  const sections = new Map([...given].map(([name, lines]) => [name, lines.map(one => escapeLines(name === 'History' ? inOne(one) : String(one)))]))
   const parts = [[...head].map(([key, value]) => `${key}: ${inOne(value)}`).join('\n')]
   for (const [name, lines] of sections) {
     const kept = [...lines]

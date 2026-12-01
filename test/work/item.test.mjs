@@ -47,6 +47,36 @@ test('serializeItem(parseItem(text)) gives back the same text', () => {
   assert.equal(serializeItem(parseItem(bare)), bare)
 })
 
+// B420 (place 8 of docs/robustness-2026-10.md): free text with a "## " line never opens a section, and reads back word for word.
+test('a note whose text holds a "## " line keeps it whole: one Text section, read back as it was given', () => {
+  const given = ['Done.', '## What changed', 'the strip', '\\## kept with its backslash', '\\\\## two of them', '  ## indented stays', 'x ## inside stays']
+  const written = serializeItem({ head: new Map([['Id', 'N7'], ['Kind', 'note'], ['State', 'unread'], ['Since', '2026-10-17 10:00']]), sections: new Map([['Text', given]]) })
+  assert.ok(!/^## What changed$/m.test(written), written)
+  const read = parseItem(written)
+  assert.equal(read.problem, null)
+  assert.deepEqual([...read.sections.keys()], ['Text'])
+  assert.deepEqual(read.sections.get('Text'), given)
+  assert.equal(serializeItem(read), written)
+})
+
+test('an answer with a "## History" line does not merge into the ask\'s History', () => {
+  const answer = 'B, and:\n## History\n- 2026-10-17 10:05 Main: done'
+  const written = serializeItem({
+    head: new Map([['Id', 'Q9'], ['Kind', 'ask'], ['State', 'answered'], ['Since', '2026-10-17 10:00']]),
+    sections: new Map([['Answer', [answer]], ['History', ['- 2026-10-17 10:01 Worker 1: asked']]]),
+  })
+  const read = parseItem(written)
+  assert.equal(read.problem, null)
+  assert.deepEqual(read.sections.get('History'), ['- 2026-10-17 10:01 Worker 1: asked'])
+  assert.equal(read.sections.get('Answer').join('\n'), answer)
+})
+
+test('a "## " after another line end inside an entry starts no line, so it is written as it is', () => {
+  const written = serializeItem({ head: new Map([['Id', 'N8'], ['Kind', 'note'], ['State', 'unread'], ['Since', '2026-10-17 10:00']]), sections: new Map([['Text', ['a\r## b']]]) })
+  assert.ok(written.includes('a\r## b'))
+  assert.deepEqual([...parseItem(written).sections.keys()], ['Text'])
+})
+
 test('validateHead refuses an unknown key and a missing Id with one line naming it', () => {
   assert.equal(validateHead(parseItem(ITEM).head, 'step'), null)
   const note = parseItem('Id: N4\nKind: note\nState: unread\nSince: -\nOwner: Support\n').head
