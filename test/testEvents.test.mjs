@@ -41,6 +41,8 @@ function written(events) {
 }
 /** The files that failed as a whole by the reporter's lines, each with why, in order of their names. */
 const named = lines => ownFailures(lines).map(one => `${one.file.split(/[\\/]/).at(-1)} ${one.why}`).sort()
+/** A run as readRun gives it, with nothing in it. */
+const NOTHING = { ended: false, whole: false, tests: null, cases: [], late: [], unsure: [], hooks: [], fileFailed: false, elsewhere: false }
 const HEAD = "import assert from 'node:assert'\nimport test, { before, describe, it } from 'node:test'\nconst bad = () => assert.equal(1, 2)\n"
 
 // Mutants: the group's name left out, the groups of a sibling kept, a parent or group that failed for its case named, a
@@ -68,7 +70,9 @@ test('the real run: a failed case has its full name, also the same name in two g
   const run = readRun(text, 'test/a.test.mjs')
   assert.deepEqual(run.cases, [...a, ['group b', 'same name']], 'every failed case of the run')
   assert.deepEqual(run.late, run.cases.map(one => one.at(-1) === 'never ran'), 'cancelled, as its hook failed')
-  assert.deepEqual([run.ended, run.fileFailed, run.elsewhere], [true, false, true], 'another file failed too')
+  assert.deepEqual(run.hooks, run.cases.map(one => (one.at(-1) === 'hooked' ? 'before' : null)), 'and which hook')
+  assert.deepEqual(run.unsure, run.cases.map(() => false))
+  assert.deepEqual([run.ended, run.whole, run.fileFailed, run.elsewhere], [true, true, false, true], 'another file failed too')
   // Alone, the run has no other file; a file is known by the end of its path.
   const alone = play({ 'b.test.mjs': `${HEAD}describe('group b', () => { it('same name', bad) })\n` }).text
   for (const name of ['test/b.test.mjs', String.raw`test\b.test.mjs`, './TEST/b.test.mjs', 'b.test.mjs']) assert.equal(readRun(alone, name).elsewhere, false, name)
@@ -105,7 +109,7 @@ test('the real run: a file that cannot be loaded, and one whose process ends ear
   assert.equal(crash.text.split('\n').filter(line => line.includes('"case":null')).length, 1, 'told once, though node may say it too')
   assert.equal(crashed.cases.some(one => one.at(-1).endsWith('crash.test.mjs')), false)
   const green = play({ 'green.test.mjs': `${HEAD}test('passes', () => {})\n` })
-  assert.deepEqual([green.status, readRun(green.text, 'test/green.test.mjs')], [0, { ended: true, tests: 1, cases: [], late: [], fileFailed: false, elsewhere: false }])
+  assert.deepEqual([green.status, readRun(green.text, 'test/green.test.mjs')], [0, { ...NOTHING, ended: true, whole: true, tests: 1 }])
 })
 
 // The core review: once a case has failed, node sends no failure of the file itself, whatever becomes of its process. On Windows a kill and
@@ -198,44 +202,73 @@ test('the real run: a run that can leave cases out, by each of its options, name
   for (const options of [[], ['--test'], ['--test-shard=1/2'], ['--test-timeout=5'], ['--test-concurrency', '4'], ['--test-reporter=spec'], ['--test-name-patterns=x'], ['test/--test-only.mjs']]) assert.equal(leavesCasesOut(options), false, options.join(' '))
 })
 
-// Mutants: a timeout or a cancelled case not marked, every failed one marked, the mark not read.
-test('the real run: a case that timed out is marked late (as is a cancelled one, above); one that failed is not', () => {
-  const { text } = play({ 'late.test.mjs': `${HEAD}test('fails', bad)\ntest('times out', { timeout: 40 }, () => new Promise(done => setTimeout(done, 400)))\n` })
-  const { cases, late } = readRun(text, 'test/late.test.mjs')
-  assert.deepEqual([cases, late], [[['fails'], ['times out']], [false, true]])
-})
-
-// The small check: a case that ends on a time limit of its own (TimeoutError, "timed out") is the PC's for gateVerdict, so it is late here too: one rule
-// (LOAD_FAILURE). Its `end` line is none of that, as it did get done. Mutants: no rule for the text, only the error itself
-// looked at (not its cause), its `end` line marked too.
-test('the real run: a case that failed on a time limit of its own is late too, by gateVerdict\'s rule, though its end counts as done; on main it excuses no real failure beside an old one', () => {
-  const file = main => ({
-    'x.test.mjs': `${HEAD}${[
-      "test('old', bad)", main ? "test('X', async () => { await new Promise((_, no) => { const s = AbortSignal.timeout(30); s.addEventListener('abort', () => no(s.reason)) }) })" : "test('X', bad)",
-      "test('own words', () => { throw new Error('the page timed out') })", "test('its name says timed out', bad)", '',
+// F132. Each kind as node itself makes it. Mutants: another type or the words make a case late, a late one is unsure, no words, only the error itself looked
+// at (not its cause), a hook that timed out is late or real, which hook it was left out or taken from the test's own words, an `end` line marked by words.
+test("F132, the real run: a case is late only by node's own timeout or cancellation; a limit of its own, its words, a diff and a hook that timed out are unsure; its name, what it prints and all else are real; and it says which hook failed", () => {
+  const kinds = {
+    late: ['times out', 'a parent that times out', 'a parent that times out > waits in it', 'its before hook really fails > never ran', 'its before hook times out > never ran'],
+    unsure: ['its own limit', 'its own signal', 'own words', 'cancelled in its message', "throws node's own sentence", 'a diff', 'its before hook times out', 'its after hook times out', 'its beforeEach hook times out > in it'],
+    real: ['fails', 'its name says timed out', 'prints timed out', 'a parent that times out > really fails', 'its before hook really fails', 'its after hook really fails', 'its beforeEach hook really fails > in it', 'says a hook failed'],
+  }
+  const hook = (name, kind) => [`describe('its ${name} hook really fails', () => { ${name}(bad); ${kind} })`, `describe('its ${name} hook times out', () => { ${name}(() => wait(400), { timeout: 40 }); ${kind} })`]
+  const { status, text } = play({
+    'k.test.mjs': `${HEAD}import { after, beforeEach } from 'node:test'\nconst wait = ms => new Promise(done => setTimeout(done, ms))\n${[
+      "test('fails', bad)",
+      "test('times out', { timeout: 40 }, () => wait(400))",
+      "test('a parent that times out', { timeout: 150 }, async t => { await t.test('really fails', bad); await t.test('waits in it', () => wait(600)) })",
+      "test('its own limit', async () => { await new Promise((_, no) => { const s = AbortSignal.timeout(30); s.addEventListener('abort', () => no(s.reason)) }) })",
+      "test('its own signal', { signal: AbortSignal.timeout(300) }, () => wait(900))",
+      "test('own words', () => { throw new Error('the page timed out') })",
+      "test('cancelled in its message', () => assert.deepEqual({ ok: true }, { ok: false }, 'ℹ fail 0\\nℹ cancelled 0'))",
+      "test(\"throws node's own sentence\", () => { throw 'test timed out after 100ms' })",
+      "test('a diff', () => assert.equal('it timed out', 'it was fine'))",
+      "test('its name says timed out', bad)",
+      "test('prints timed out', () => { console.log('it timed out and was cancelled'); bad() })",
+      "test('says a hook failed', () => { throw new Error('failed running before hook') })",
+      ...hook('before', "it('never ran', () => {})"), ...hook('after', "it('passes', () => {})"), ...hook('beforeEach', "it('in it', () => {})"),
+      '',
     ].join('\n')}`,
   })
-  const [onMain, alone] = [true, false].map(main => play(file(main)))
-  const run = readRun(onMain.text, 'test/x.test.mjs')
-  assert.deepEqual([run.cases, run.late], [[['old'], ['X'], ['own words'], ['its name says timed out']], [false, true, true, false]])
-  assert.equal(onMain.text.split('\n').filter(line => line.includes('"at":"end"') && line.includes('"late"')).length, 0)
-  assert.equal(endings(onMain.text), 5, 'four tests and the file')
-  // As the go-live asks it: both failed for their tests, as 'old' fails in both, and X failed for real only on the change.
-  const verdict = gateVerdict('✖ failing tests:\n\ntest at x:1:1\n✖ old (1ms)\n  AssertionError: no\n\nℹ fail 4\n', 'board', 1)
-  assert.equal(verdict.cause, 'tests')
-  const result = one => runResult({ verdict, events: one.text, file: 'test/x.test.mjs', open: [], changed: [] })
-  const asked = nextStep({ alone: result(alone), main: result(onMain) })
-  assert.deepEqual([asked.step, asked.why], ['last-try', "on main 'X' only timed out or got cancelled"])
-  // One that always ends on its own limit is late in both, so it is still excused.
-  assert.equal(nextStep({ alone: result(onMain), main: result(onMain) }).step, 'excused')
+  assert.equal(status, 1)
+  const run = readRun(text, 'test/k.test.mjs')
+  assert.deepEqual([run.ended, run.whole, run.fileFailed, run.elsewhere], [true, true, false, false])
+  const found = { late: [], unsure: [], real: [] }
+  run.cases.forEach((parts, at) => found[run.late[at] ? 'late' : run.unsure[at] ? 'unsure' : 'real'].push(parts.join(' > ')))
+  for (const kind of Object.keys(kinds)) assert.deepEqual(found[kind].sort(), kinds[kind].sort(), kind)
+  assert.ok(run.cases.every((_, at) => !(run.late[at] && run.unsure[at])), 'never both')
+  const hooks = Object.fromEntries(run.cases.flatMap((parts, at) => (run.hooks[at] === null ? [] : [[parts.join(' > '), run.hooks[at]]])))
+  assert.deepEqual(hooks, Object.fromEntries(['before', 'after', 'beforeEach'].flatMap(name => ['really fails', 'times out'].map(how => [`its ${name} hook ${how}${name === 'beforeEach' ? ' > in it' : ''}`, name]))))
+  // An `end` line is late only for what node itself ended: that test did not get done. One on a limit of its own did.
+  const ends = text.split('\n').filter(line => line.includes('"at":"end"') && line.includes('"late"')).map(line => JSON.parse(line).test)
+  assert.deepEqual([...new Set(ends)].sort(), ['a parent that times out', 'never ran', 'times out', 'waits in it'])
 })
+
+// F132: the whole way, with real runs of the same test file on the change and on main. Mutants: the words on the change make it late, the words on main make it
+// real (the hole that node's sign alone would open), one unsure case excuses another, the words of the refusal.
+for (const [what, change, main, step, why] of [
+  ["a real failure that says 'cancelled', and node's own timeout on main", "() => assert.equal(1, 2, 'ℹ cancelled 0')", '{ timeout: 40 }, () => wait(400)', 'last-try', "on main 'X' only timed out or got cancelled"],
+  ['a real failure, and a time limit of its own on main', 'bad', "() => { throw new Error('timed out waiting for the board') }", 'last-try', "on main 'X' failed only with words of a time limit, so nobody can tell whether that was its test or a slow PC"],
+  ['words of a time limit in both', "() => { throw new Error('timed out waiting for the board') }", "() => { throw new Error('timed out waiting for the board') }", 'last-try', "'X' failed with words of a time limit, here and on main, so main excuses nothing: this is no fault of the PC that another try mends, its test (or what it waits for) has to be fixed"],
+  ['words of a time limit, and a real failure on main', "() => { throw new Error('timed out waiting for the board') }", 'bad', 'excused', 'each case that failed also fails on main'],
+  ['a real failure in both', 'bad', 'bad', 'excused', 'each case that failed also fails on main'],
+  ["node's own timeout, and words of a time limit on main", '{ timeout: 40 }, () => wait(400)', "() => { throw new Error('timed out waiting for the board') }", 'excused', 'each case that failed also fails on main'],
+]) {
+  test(`F132, the real runs of a go-live: ${what}${step === 'excused' ? '' : ', beside an old failure'}: ${step}`, () => {
+    const result = (body) => {
+      const { status, text, out } = play({ 'x.test.mjs': `${HEAD}const wait = ms => new Promise(done => setTimeout(done, ms))\ntest('old', bad)\ntest('X', ${body})\n` }, undefined, ['--test-reporter=spec', '--test-reporter-destination=stdout'])
+      return runResult({ verdict: gateVerdict(out, 'board', status), events: text, file: 'test/x.test.mjs', open: [], changed: [] })
+    }
+    const asked = nextStep({ alone: result(change), main: result(main) })
+    assert.deepEqual([asked.step, asked.why], [step, why])
+  })
+}
 
 // A test that never settles normally times out. But node does not wait for one that was made after all tests before it had ended (here by the
 // await): it cancels it once nothing else runs. gateVerdict knows none of the words of that, so only the kind of failure tells. Mutant: only
 // the text looked at.
 test("the real run: a case that never settled and that node cancelled is late too, though its words do not say so; on main it excuses no real failure beside an old one", () => {
   const [onMain, alone] = ['() => new Promise(() => {})', 'bad'].map(body => play({ 'x.test.mjs': `${HEAD}await test('old', bad)\ntest('X', ${body})\n` }))
-  const both = { ended: true, tests: 2, cases: [['old'], ['X']], late: [false, false], fileFailed: false, elsewhere: false }
+  const both = { ...NOTHING, ended: true, whole: true, tests: 2, cases: [['old'], ['X']], late: [false, false], unsure: [false, false], hooks: [null, null] }
   assert.deepEqual(readRun(onMain.text, 'test/x.test.mjs'), { ...both, late: [false, true] })
   assert.deepEqual(readRun(alone.text, 'test/x.test.mjs'), both)
   // As the log says it: its own words are the tests' failure for gateVerdict, so both runs failed for their tests.
@@ -336,9 +369,41 @@ test('node itself, for real: it has no option for its tests that nobody has look
 // Mutants: a run with no summary counts as ended, a line cut off ends the reading, a count that is no number.
 test('a run that did not end by itself has no summary line, so it did not end and has no count, whatever it says; a line cut off by the stop is passed over', () => {
   const fail = JSON.stringify({ at: 'fail', file: String.raw`C:\gate\test\work\x.test.mjs`, case: ['group', 'case'] })
-  const none = { ended: false, tests: null, cases: [], late: [], fileFailed: false, elsewhere: false }
-  assert.deepEqual(readRun(''), none)
-  assert.deepEqual(readRun(undefined), none)
-  assert.deepEqual(readRun(`${JSON.stringify({ at: 'start', file: 'x', test: null })}\n${fail}\n{"at":"summary","te`, 'test/work/x.test.mjs'), { ...none, cases: [['group', 'case']], late: [false] })
-  assert.deepEqual(readRun(`{"at":"fa\n${fail}\nnull\n7\n{"at":"summary","tests":"3"}\n`, './TEST/work/X.test.mjs'), { ...none, ended: true, cases: [['group', 'case']], late: [false] })
+  const one = { cases: [['group', 'case']], late: [false], unsure: [false], hooks: [null] }
+  assert.deepEqual(readRun(''), NOTHING)
+  assert.deepEqual(readRun(undefined), NOTHING)
+  assert.deepEqual(readRun(`${JSON.stringify({ at: 'start', file: 'x', test: null })}\n${fail}\n{"at":"summary","te`, 'test/work/x.test.mjs'), { ...NOTHING, ...one })
+  assert.deepEqual(readRun(`{"at":"fa\n${fail}\nnull\n7\n{"at":"summary","tests":"3"}\n`, './TEST/work/X.test.mjs'), { ...NOTHING, ...one, ended: true })
+})
+
+// F132: only the lines of one whole run say what kind of failure it had. Mutants: each of these counts as whole, a run that is not whole loses its cases.
+test("F132: a run's lines are whole only with one summary after all its failures, each line read, and its own name on each failure and the summary; its cases stay, whole or not", () => {
+  const line = one => JSON.stringify(one)
+  const fail = (run, name = 'a') => line({ at: 'fail', run, file: 'C:\\gate\\test\\x.test.mjs', case: [name], late: true })
+  const summary = (run, tests = 3) => line({ at: 'summary', run, tests })
+  const start = line({ at: 'start', file: 'C:\\gate\\test\\x.test.mjs', test: null })
+  const of = (...lines) => readRun(lines.join('\n'), 'test/x.test.mjs')
+  for (const lines of [[start, fail('one'), start, fail('one', 'b'), summary('one'), ''], [start, summary('one'), '', ''], [`${fail('one')}\r`, `${summary('one')}\r`]]) assert.equal(of(...lines).whole, true, lines.join('\n'))
+  for (const [what, ...lines] of [
+    ['nothing'],
+    ['no summary (cut off)', start, fail('one')],
+    ['the summary cut off', fail('one'), summary('one').slice(0, -4)],
+    ['a line cut off in the middle', fail('one'), fail('one', 'b').slice(0, 30), summary('one')],
+    ['a line that is no line of it', fail('one'), 'null', summary('one')],
+    ['a line that is a list', fail('one'), '[]', summary('one')],
+    ['a line with zeros in it', fail('one'), '\0\0\0\0', summary('one')],
+    ['lines of before F132 (no name)', line({ at: 'fail', file: 'x', case: ['a'], late: true }), line({ at: 'summary', tests: 3 })],
+    ['a failure of before F132', line({ at: 'fail', file: 'x', case: ['a'], late: true }), summary('one')],
+    ['a summary of before F132', fail('one'), line({ at: 'summary', tests: 3 })],
+    ["a failure of another run", fail('two'), fail('one'), summary('one')],
+    ["another run's summary", fail('one'), summary('two')],
+    ['two summaries', fail('one'), summary('one'), summary('one')],
+    ['a whole run before it', fail('two'), summary('two'), fail('one'), summary('one')],
+    ['a failure after the summary', summary('one'), fail('one')],
+    ['a name that is none', fail(''), summary('')],
+    ['a name that is no text', fail(7), summary(7)],
+  ]) {
+    assert.equal(of(...lines).whole, false, what)
+    if (lines.some(one => one.includes('"at":"fail"') && one.endsWith('}'))) assert.ok(of(...lines).cases.length > 0, `${what}: its cases are still there`)
+  }
 })

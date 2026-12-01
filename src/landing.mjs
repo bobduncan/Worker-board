@@ -90,11 +90,19 @@ export function failingFiles(output) {
   return found
 }
 
+/** node's own types of a failure that says nothing of the code: its timeout of that very case, or the case cancelled (with what it is in, or never settled). */
+const LATE_TYPES = ['testTimeoutFailure', 'cancelledByParent']
+/** Words of a failure that may be a time limit of the test's own (or a hook that timed out), or only words: an assertion that prints "cancelled 0". */
+const LIMIT_WORDS = /\bTimeoutError\b|\btimed out\b|\bcancelledByParent\b|\btestTimeoutFailure\b|\bcancelled\b/i
 /**
- * The words of a failure that is the PC's load, not the change: an abort by time (TimeoutError, "timed out", the runner's "test timed
- * out after N ms", failureType testTimeoutFailure) or a cancellation (cancelledByParent, "cancelled").
+ * F132 (2026-12-01): what a failed case says of the code, the one rule for the go-live and the reporter (tools/openFilesReporter.mjs):
+ * - `late`: nothing. Only by node's own type of that case's failure, never by words (a test may throw the same words).
+ * - `unsure`: nobody can tell. Not late, but its error (`text`) has words of a time limit.
+ * - `real`: everything else.
+ * Unsure is never to the change's good: for the change it counts as real, and what failed so on main excuses only what is late
+ * (src/compareWithMain.mjs). Only node's type, on both sides, would let a slow PC's own limit on main excuse a real failure. PURE.
  */
-export const LOAD_FAILURE = /\bTimeoutError\b|\btimed out\b|\bcancelledByParent\b|\btestTimeoutFailure\b|\bcancelled\b/i
+export const failureKind = ({ failureType, text }) => (LATE_TYPES.includes(failureType) ? 'late' : LIMIT_WORDS.test(String(text ?? '')) ? 'unsure' : 'real')
 
 /**
  * The failures a node test run lists, each as its text: the spec reporter's "✖ failing tests:" list (one "test at <file>:<line>:<col>"
@@ -120,10 +128,10 @@ export function failuresOf(output) {
   return tap.filter(block => block !== null).map(block => block.join('\n'))
 }
 
-/** Whether every failure a run lists is a timeout or a cancellation (`LOAD_FAILURE`); false when it lists none. */
-export const loadOnly = output => {
+/** Whether every failure a run lists is `unsure` by its text alone (which cannot tell node's own timeout from a test that says so); false when it lists none. */
+const unsureOnly = output => {
   const failures = failuresOf(output)
-  return failures.length > 0 && failures.every(one => LOAD_FAILURE.test(one))
+  return failures.length > 0 && failures.every(text => failureKind({ text }) === 'unsure')
 }
 
 /** A run's own summary line, with its number of failed tests ("ℹ fail N", "# fail N" in tap, " N fail" for the mod's). */
@@ -169,11 +177,14 @@ export function gatePassed(output, kind = 'board', exitCode = undefined) {
   if (fails.length === 0) return { ok: false, why: `no summary line in the output (a line "${kind === 'mod' ? 'N fail' : 'fail N'}" is missing)`, cause: 'pc' }
   const bad = fails.find(count => count !== 0)
   // P3 (chat 1's third look): `cause` 'tests' only when the run's own summary counts failing tests; every other failure (stopped,
-  // stalled, capped, no summary, an exit code over a summary of fail 0) is the PC's ('pc'), never the change's. Chat 1's third check (2):
-  // a run whose every failure is a timeout or a cancellation (loadOnly) is the PC's too: about one in four of those landed unchanged later.
+  // stalled, capped, no summary, an exit code over a summary of fail 0) is the PC's ('pc'), never the change's.
+  // F132: the log's text never makes a failed test the PC's, whatever its words (until then it did, also when an assertion printed "cancelled 0").
+  // node counts its own timeouts and cancelled cases apart, and a failed hook in neither count. So with only those the code is all the text
+  // has (`code`), and a go-live takes the cause of such a run from its reporter's lines (src/compareWithMain.mjs runResult). `unsure`: every
+  // failure it lists has words of a time limit. That is for tools/pieces.mjs alone, which has only text; never for a go-live.
   if (whole > 0) return { ok: false, why: `${bad === undefined ? '' : `the summary says fail ${bad}; `}${whole} test file(s) failed as a whole`, cause: 'tests' }
-  if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: kind === 'board' && loadOnly(output) ? 'pc' : 'tests' }
-  if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}`, cause: 'pc' }
+  if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: 'tests', ...(kind === 'board' && unsureOnly(output) ? { unsure: true } : {}) }
+  if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}`, cause: 'pc', code: Number(exitCode) }
   // F117 (2026-12-01, found by chat 4 by reading): no slow PC is known to do this, so it is the tests' failure. A skipped test counts as one.
   // Not for the mod: its test run itself fails a test file without tests ("it declares no test(): nothing ran", " 1 fail", code 1).
   if (kind === 'board' && lines.some(line => /^(?:ℹ|#) tests 0\s*$/.test(line))) return { ok: false, why: 'the summary says tests 0', cause: 'tests' }
