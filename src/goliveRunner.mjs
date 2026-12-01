@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { failingFiles, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
-import { goAt, goBackWords, goFileOf, goFor, goWords, readGos as readGosFile, waitsGoWords } from './work/goliveGo.mjs'
+import { goAt, goBackWords, goFileOf, goFor, goWords, readGos as readGosFile, takenBackAfter, waitsGoWords } from './work/goliveGo.mjs'
 import { ROLLBACK_FAILED_WORDS, awakeMsOf, itemFor, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
@@ -147,13 +147,18 @@ export { lineBy } from './work/goliveLine.mjs'
  * the item's too. `onPush(head)` records the head before it is pushed. The main checkout's own branch is set to the head that lands
  * (land.ps1 lands `refs/heads/<branch>` of the main checkout).
  */
+/** The heads that are the item's own, lower case, once each: its head, the push under way (`pushing`) and every head the runner pushed (`pushed`). */
+export const ownHeadsOf = item => [...new Set([item.head, item.pushing, ...(Array.isArray(item.pushed) ? item.pushed : [])].filter(one => typeof one === 'string' && one !== '').map(one => one.toLowerCase()))]
+
 export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpdir(), id = () => randomBytes(4).toString('hex'), onPush = async () => {} }) {
   // The branch is looked at alone first, never in one fetch with main: a branch gone from origin fails nothing else.
   const listed = await git(['ls-remote', 'origin', `refs/heads/${item.branch}`], { cwd: boardDir })
   if (listed.code !== 0) return { ok: false, why: `origin could not be read: ${listed.err || listed.out || `code ${listed.code}`}` }
   const remote = (listed.out.split(/\s+/)[0] ?? '').toLowerCase()
   if (remote === '') return { conflict: true, why: `${item.branch} is gone from origin`, files: [] }
-  const base = remote === item.head.toLowerCase() || remote === item.pushing ? remote : null
+  // Review 8 (2026-12-01): every head the runner pushed itself (`pushed`, kept until the item leaves the line) is the item's too, so a push that
+  // fails later never returns the step as 'moved on origin' for a merge of the runner's own.
+  const base = ownHeadsOf(item).includes(remote) ? remote : null
   if (base === null) return { conflict: true, why: `${item.branch} moved on origin after it went in the line (${remote.slice(0, 8)}, not ${item.head.slice(0, 8)}): put it in the line again`, files: [] }
   const fetched = await git(['fetch', '-q', 'origin', item.branch], { cwd: boardDir })
   if (fetched.code !== 0) return { ok: false, why: `fetch of ${item.branch} from origin failed: ${fetched.err || fetched.out || `code ${fetched.code}`}` }
@@ -202,7 +207,7 @@ export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpd
 export async function landedOnMain(item, { git = gitCall, boardDir }) {
   const fetched = await git(['fetch', '-q', 'origin', 'main'], { cwd: boardDir })
   if (fetched.code !== 0) return { error: `fetch of main from origin failed: ${fetched.err || fetched.out || `code ${fetched.code}`}` }
-  const heads = [...new Set([item.head, item.pushing].filter(one => typeof one === 'string' && one !== ''))]
+  const heads = ownHeadsOf(item)
   let reverted = null
   for (const head of heads) {
     const known = await git(['merge-base', '--is-ancestor', head, 'refs/remotes/origin/main'], { cwd: boardDir })
@@ -237,21 +242,37 @@ export function revertOf(log, branch) {
 
 /**
  * Chat 1's go kept on the board (goliveGo.mjs): whether the go `go` (its head on the branch) covers `head`, the head the line would land:
- * the same head, or that head plus merges of main only: every commit between them is a merge with a parent on origin/main, resolved
- * by git alone (`git show --remerge-diff` names no file, or DESIGN.md alone, whose sections every go-live appends). A new commit that
- * is no such merge needs a new go; what git cannot tell holds the item. `{ covered: true }` or `{ covered: false, why }`.
+ * the same head, or that head plus merges of main only: every commit between them that is not main's own is a merge with a parent on
+ * origin/main, resolved by git alone (`git show --remerge-diff` names no file but DESIGN.md, whose sections every go-live appends, and
+ * marks no conflict kept by hand). A new commit that is no such merge needs a new go; what git cannot tell holds the item.
+ * Review 1 (2026-12-01): main is fetched first and its own commits are left out of the listing (`^refs/remotes/origin/main`): a range
+ * `go..head` alone lists every commit of main the merge brought, and the first plain one refused every real merge. A modify/delete
+ * conflict kept by hand names no file in `--name-only`, only a "remerge CONFLICT" line in the full output: both are read. Review 4: a
+ * head whose own go was taken back after `go` was recorded (`gos`) is refused, also when `go` would cover it.
+ * `{ covered: true }` or `{ covered: false, why }`.
  */
-export async function goCoverage({ branch, head }, go, { git = gitCall, boardDir }) {
+export async function goCoverage({ branch, head }, go, { git = gitCall, boardDir, gos = null }) {
   const want = String(head ?? '').toLowerCase()
   if (go === null || go === undefined || typeof go.head !== 'string') return { covered: false, why: waitsGoWords(want) }
-  if (want === go.head || (want.startsWith(go.head) && go.head.length >= 7)) return { covered: true }
   const cannot = what => ({ covered: false, why: `${waitsGoWords(want)}: git cannot tell whether the go on ${go.head.slice(0, 8)} covers it (${what})` })
+  const same = (a, b) => a === b || (a.startsWith(b) && b.length >= 7) || (b.startsWith(a) && a.length >= 7)
+  if (same(want, go.head) && !(gos !== null && takenBackAfter(gos, branch, go).some(back => same(want, back.head)))) return { covered: true }
+  const fetchedMain = await git(['fetch', '-q', 'origin', 'main'], { cwd: boardDir })
+  if (fetchedMain.code !== 0) return cannot('fetch of main failed')
   const fetched = await git(['fetch', '-q', 'origin', branch], { cwd: boardDir })
   if (fetched.code !== 0) return cannot(`fetch of ${branch} failed`)
+  // Review 4: a go taken back after this one, at this head or one it holds: refused, whatever an older go would cover.
+  for (const back of gos === null ? [] : takenBackAfter(gos, branch, go)) {
+    if (same(want, back.head)) return { covered: false, why: `${goBackWords(back)}: ${waitsGoWords(want)}` }
+    const holds = await git(['merge-base', '--is-ancestor', back.head, want], { cwd: boardDir })
+    if (holds.code === 0) return { covered: false, why: `${goBackWords(back)}, and ${want.slice(0, 8)} holds that head: ${waitsGoWords(want)}` }
+    if (holds.code !== 1) return cannot(`${want.slice(0, 8)} could not be compared with the go taken back on ${back.head.slice(0, 8)}`)
+  }
+  if (same(want, go.head)) return { covered: true }
   const holds = await git(['merge-base', '--is-ancestor', go.head, want], { cwd: boardDir })
   if (holds.code === 1) return { covered: false, why: `${waitsGoWords(want)}: it does not hold the head ${go.head.slice(0, 8)} the go names` }
   if (holds.code !== 0) return cannot('the heads could not be compared')
-  const listed = await git(['rev-list', '--parents', `${go.head}..${want}`], { cwd: boardDir })
+  const listed = await git(['rev-list', '--parents', `${go.head}..${want}`, '^refs/remotes/origin/main'], { cwd: boardDir })
   if (listed.code !== 0) return cannot('the commits since the go could not be listed')
   for (const line of listed.out.split(/\r?\n/).map(one => one.trim()).filter(Boolean)) {
     const [sha, ...parents] = line.split(/\s+/)
@@ -259,12 +280,29 @@ export async function goCoverage({ branch, head }, go, { git = gitCall, boardDir
     const onMain = await Promise.all(parents.map(parent => git(['merge-base', '--is-ancestor', parent, 'refs/remotes/origin/main'], { cwd: boardDir })))
     if (onMain.some(one => one.code !== 0 && one.code !== 1)) return cannot(`the parents of ${sha.slice(0, 8)} could not be placed`)
     if (!onMain.some(one => one.code === 0)) return { covered: false, why: `${waitsGoWords(want)}: ${sha.slice(0, 8)} merges something other than main` }
-    const shown = await git(['show', '--remerge-diff', '--name-only', '--format=', sha], { cwd: boardDir })
+    const shown = await git(['show', '--remerge-diff', '--format=', sha], { cwd: boardDir })
     if (shown.code !== 0) return cannot(`the merge ${sha.slice(0, 8)} could not be re-merged`)
-    const byHand = shown.out.split(/\r?\n/).map(one => one.trim()).filter(one => one !== '' && one !== 'DESIGN.md')
+    const byHand = byHandOf(shown.out)
     if (byHand.length > 0) return { covered: false, why: `${waitsGoWords(want)}: the merge ${sha.slice(0, 8)} was resolved by hand in ${byHand.join(', ')}` }
   }
   return { covered: true }
+}
+
+/**
+ * What a merge's re-merge (`git show --remerge-diff --format=`) says was done by hand: the files whose diff it prints (DESIGN.md apart:
+ * every go-live appends a section there), and a file of a conflict kept by hand without a diff of its own ("remerge CONFLICT ... in
+ * <file>", a modify/delete kept, which `--name-only` never names). Names, in order, once each.
+ */
+export function byHandOf(output) {
+  const files = []
+  for (const line of String(output ?? '').split(/\r?\n/)) {
+    const diff = /^diff --git a\/(.+?) b\//.exec(line)
+    // "remerge CONFLICT (modify/delete): f deleted in ..." and "remerge CONFLICT (content): Merge conflict in f" (git 2.47).
+    const conflict = /^remerge CONFLICT \([^)]*\): (?:Merge conflict in (\S+)|(\S+) )/.exec(line)
+    const file = diff?.[1] ?? conflict?.[1] ?? conflict?.[2] ?? null
+    if (file !== null && file !== 'DESIGN.md' && !files.includes(file)) files.push(file)
+  }
+  return files
 }
 
 /**

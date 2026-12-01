@@ -5,9 +5,11 @@
 // that head plus clean merges of main: goliveRunner.mjs `goCoverage`), so approved changes start on their own, in order, without
 // anyone's message. Workers never record a go (roles/worker.md). The gos live in `<data>/golive-gos.json`:
 //   { "gos": [{ "branch", "head", "by", "at", "step", "withdrawn": null | { "by", "at" } }] }
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
+
+import { moveInPlace } from '../write.mjs'
 
 const text = value => (typeof value === 'string' ? value.trim() : '')
 const lower = value => text(value).toLowerCase()
@@ -42,28 +44,60 @@ export function withGo(gos, { branch, head, by, at, step = null }) {
   return { gos: [...gos.gos.filter(kept => !(lower(kept.branch) === lower(one.branch) && kept.head === one.head)), one] }
 }
 
-/** The go for the branch at the head taken back: `{ gos, found }`, `found` false when there was none to take back. */
+/**
+ * The go for the branch at the head taken back (review 4, 2026-12-01: a withdrawal takes back EVERY standing go of the branch, so an
+ * older go never brings a refused head back): `{ gos, found }`, `found` false when no standing go of the branch is at that head.
+ */
 export function withWithdrawn(gos, { branch, head, by, at }) {
-  let found = false
-  const next = gos.gos.map(one => {
-    if (lower(one.branch) !== lower(branch) || !one.head.startsWith(lower(head)) || one.withdrawn !== null) return one
-    found = true
-    return { ...one, withdrawn: { by: text(by) || 'unknown', at: Number.isFinite(at) ? at : null } }
-  })
-  return { gos: { gos: next }, found }
+  const standing = gos.gos.filter(one => lower(one.branch) === lower(branch) && one.withdrawn === null)
+  const found = standing.some(one => one.head.startsWith(lower(head)))
+  if (!found) return { gos, found }
+  const back = { by: text(by) || 'unknown', at: Number.isFinite(at) ? at : null }
+  return { gos: { gos: gos.gos.map(one => (standing.includes(one) ? { ...one, withdrawn: back } : one)) }, found }
 }
 
-/** The newest go that stands (not taken back) for the branch, or null. */
-export const goFor = (gos, branch) => gos.gos.filter(one => lower(one.branch) === lower(branch) && one.withdrawn === null).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0] ?? null
+/** The branch's records, newest decision first: by `at`, then the later record in the file. */
+const newestFirst = (gos, branch) => gos.gos.map((one, index) => ({ one, index })).filter(({ one }) => lower(one.branch) === lower(branch))
+  .sort((a, b) => ((b.one.at ?? 0) - (a.one.at ?? 0)) || (b.index - a.index)).map(({ one }) => one)
+/**
+ * The go that stands for the branch, or null: the NEWEST decision for the branch decides (review 4): a go that stands, or none when the
+ * newest record is taken back, whatever its head; an older go never counts once a newer one was recorded or taken back.
+ */
+export const goFor = (gos, branch) => {
+  const newest = newestFirst(gos, branch)[0] ?? null
+  return newest !== null && newest.withdrawn === null ? newest : null
+}
+/** The gos of the branch taken back after the go `go` was recorded (review 4: a head whose later go was taken back is refused). */
+export const takenBackAfter = (gos, branch, go) => gos.gos.filter(one => lower(one.branch) === lower(branch) && one.withdrawn !== null && Number.isFinite(one.withdrawn.at) && one.withdrawn.at > (go?.at ?? -Infinity))
 /** The go for the branch at exactly that head (taken back or not), or null. */
 export const goAt = (gos, branch, head) => gos.gos.find(one => lower(one.branch) === lower(branch) && one.head === lower(head)) ?? null
 
 export const readGos = async file => parseGos(await readFile(file, 'utf8').catch(() => ''))
-/** The file written whole, beside itself first, so a reader never sees half of it. */
+/**
+ * Review 7: the read the tool records by: `{ gos }`, with `{ gos: EMPTY_GOS }` for a MISSING file alone; a torn file (no JSON, or not
+ * the gos' shape) or one that cannot be read now (busy, or any other error) is `{ error }`, so a go is never recorded over what was lost.
+ */
+export async function readGosStrict(file) {
+  let words
+  try {
+    words = await readFile(file, 'utf8')
+  } catch (error) {
+    return error?.code === 'ENOENT' ? { gos: { gos: [] } } : { error: `golive-gos.json could not be read now (${error?.code ?? error?.message ?? 'unknown'})` }
+  }
+  let raw = null
+  try {
+    raw = JSON.parse(String(words).replace(/^\ufeff/, ''))
+  } catch {
+    return { error: 'golive-gos.json is torn (no JSON): nothing was changed; fix the file by hand' }
+  }
+  if (raw === null || typeof raw !== 'object' || !Array.isArray(raw.gos)) return { error: 'golive-gos.json is not the gos\' shape: nothing was changed; fix the file by hand' }
+  return { gos: parseGos(words) }
+}
+/** The file written whole, beside itself first, so a reader never sees half of it; the rename tried again while Windows holds the file. */
 export async function writeGos(file, gos) {
   const beside = `${file}.${randomBytes(4).toString('hex')}.tmp`
   await writeFile(beside, `${JSON.stringify({ gos: gos.gos }, null, 2)}\n`)
-  await rename(beside, file)
+  await moveInPlace(beside, file)
 }
 
 const clockOf = at => (Number.isFinite(at) ? `${pad(new Date(at).getHours())}:${pad(new Date(at).getMinutes())}` : 'a time not known')
