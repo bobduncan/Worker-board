@@ -340,7 +340,8 @@ recap); the Focus page shows the count, the evaluation, and a rebuild that waits
 It is also the board's ⚙ panel (B361): "Approve rebuilds by itself" (Off,
 On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10). "Test runs at once" (`testSlots`, 1 unless set, 1 to 3) is
 in the panel of the PC's first board only, and the CPU line says how many go at once now. Low is always 1, and a go-live check or a
-measurement runs alone. A click there writes the setting into config.json, every other setting kept, and the board runs on it at once.
+measurement runs alone. "Test runs at once while Away" (`testSlotsAway`, 1 to 3) is the number while Away is on, until its end time;
+"Same as normal", or not set, is the normal number. The CPU line and the panel say which one counts and why. A click there writes the setting into config.json, every other setting kept, and the board runs on it at once.
 `autopilot` (false unless set; the ⚙ panel's "Autopilot", Off and On, 2026-10-31): the work runs until a goal is ready.
 You are asked when a goal starts, when it is ready, and for what no chat can do; everything else is decided for you, with
 Undo. While it is on the board routes every open ask once (src/work/autopilot.mjs): a detail question to the partner, the

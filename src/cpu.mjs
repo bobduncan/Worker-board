@@ -713,7 +713,7 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayInfo = () => null, awayHere = false, listFor = () => false, fence = () => null, heavyFence = () => null, testSlots = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [], read = path => readFile(path, 'utf8'), save = saveLevel }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayInfo = () => null, awayHere = false, listFor = () => false, fence = () => null, heavyFence = () => null, testSlots = () => null, testSlotsWhy = () => null, project = '', onList = () => {}, seenFile = null, births = async () => [], read = path => readFile(path, 'utf8'), save = saveLevel }) {
   const available = platform === 'win32'
   let level = null
   // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
@@ -960,7 +960,8 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     return running
   }
 
-  const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note(), away, awayNote: awayNote(), awayInfo: awayInfo(), awayAvailable: available && awayHere, unsaved, testSlots: testSlots() })
+  const slotsView = () => { const counts = testSlots(); return { testSlots: counts, testSlotsWhy: testSlotsWhy(counts) } }
+  const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note(), away, awayNote: awayNote(), awayInfo: awayInfo(), awayAvailable: available && awayHere, unsaved, ...slotsView() })
 
   return {
     available,

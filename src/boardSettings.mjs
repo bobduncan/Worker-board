@@ -13,17 +13,41 @@ import { ASSET_KINDS, PROVIDERS } from './providers/index.mjs'
 /** B-max: the panel's range for `maxWorkers` (the page's stepper in public/board.js stops at the same ends). */
 export const MAX_WORKERS_RANGE = Object.freeze([1, 10])
 /** The settings that take a whole number in a range. */
-const NUMBER_RANGES = { maxWorkers: MAX_WORKERS_RANGE, testSlots: TEST_SLOTS_RANGE }
+const NUMBER_RANGES = { maxWorkers: MAX_WORKERS_RANGE, testSlots: TEST_SLOTS_RANGE, testSlotsAway: TEST_SLOTS_RANGE }
 
 /** The settings the panel may change, each with the values it takes (`maxWorkers`: its range, a whole number between the ends). */
 // The backup focus (2026-11-24): `handOutBeyondFocus`, whether a free worker also takes any refined backlog step once
 // nothing of the focus, the backup or the person's queue is ready (src/work/handOut.mjs `readyList`). Off by default.
-export const PANEL_SETTINGS = { approveRebuilds: [false, true], routingMode: ['off', 'observe'], maxWorkers: MAX_WORKERS_RANGE, autopilot: [false, true], handOutBeyondFocus: [false, true], testSlots: TEST_SLOTS_RANGE }
+export const PANEL_SETTINGS = { approveRebuilds: [false, true], routingMode: ['off', 'observe'], maxWorkers: MAX_WORKERS_RANGE, autopilot: [false, true], handOutBeyondFocus: [false, true], testSlots: TEST_SLOTS_RANGE, testSlotsAway: TEST_SLOTS_RANGE }
 
 /** Test-slots: what a change is refused with on a board that does not set the number for the PC. */
 export const TEST_SLOTS_ELSEWHERE = "Test runs at once is set on the PC's first board: change it there."
 /** Test-slots: the number the board runs on, its default when the setting is not right. */
 export const testSlotsOf = config => (isTestSlots(config?.testSlots) ? config.testSlots : DEFAULTS.testSlots)
+/** The settings the mode file's number comes from: a change of one is written into it at once. */
+export const TEST_SLOTS_KEYS = Object.freeze(['testSlots', 'testSlotsAway'])
+/** Away part 3: Away's own number, or null when it has none (the normal number counts then too). */
+export const testSlotsAwayOf = config => (isTestSlots(config?.testSlotsAway) ? config.testSlotsAway : null)
+/**
+ * Away part 3: how many test runs may go at once at the moment `at` (ms), and why: `{ slots, why }`. `away` is the Away switch as the
+ * mode file has it (`{ until }`, null: off). Away's own number ('away') counts while Away is on and its end has not passed, whether or
+ * not the power switch has ended Away yet. Else the normal one, and 'normal' says that Away is on but has no number of its own.
+ */
+export function testSlotsNow(config, away, at) {
+  const isAway = (away ?? null) !== null && !(Number.isFinite(away.until) && at >= away.until)
+  const own = testSlotsAwayOf(config)
+  if (isAway && own !== null) return { slots: own, why: 'away' }
+  return { slots: testSlotsOf(config), why: isAway ? 'normal' : null }
+}
+/**
+ * Away part 3: why the number on the page counts: `{ by: 'away' or 'normal', until }`, or null (Away is off, or nothing to say). From the mode
+ * file as it was last written (`mode`), so it never says more than the queue reads; `counts` is the number by the queue's own rule.
+ */
+export function testSlotsWhy(config, mode, counts) {
+  if (mode?.level !== 'full') return null
+  const { slots, why } = testSlotsNow(config, mode.away ?? null, mode.beat)
+  return why !== null && mode.slots?.full === slots && counts === slots ? { by: why, until: mode.away.until ?? null } : null
+}
 
 /**
  * Whether a rebuild the goal guard calls for goes ahead without the person's yes: the person's own "Approve rebuilds by
@@ -40,12 +64,12 @@ export const BOTHER_ME_REMOVED = 'Bother me was removed: questions come at once;
 
 /**
  * The panel's settings as the page shows them, and whether this board may change them (`canSet`, `whyNot`). `approveRebuilds`
- * as the person set it (the panel hides it while `autopilot` is on). `testSlots` only on the board that sets it for the PC
- * (`slotsHere`, the mode writer); on any other board it would do nothing.
+ * as the person set it (the panel hides it while `autopilot` is on). `testSlots` and `testSlotsAway` (null: not set) only on the board
+ * that sets them for the PC (`slotsHere`, the mode writer); on any other board they would do nothing.
  */
 export function panelSettings(config, { canSet = true, whyNot = null, slotsHere = false } = {}) {
   const maxWorkers = Number.isInteger(config.maxWorkers) && config.maxWorkers >= 1 ? config.maxWorkers : DEFAULTS.maxWorkers
-  return { approveRebuilds: config.approveRebuilds === true, maxWorkers, autopilot: config.autopilot === true, handOutBeyondFocus: config.handOutBeyondFocus === true, ...(slotsHere ? { testSlots: testSlotsOf(config) } : {}), canSet, whyNot: canSet ? null : whyNot }
+  return { approveRebuilds: config.approveRebuilds === true, maxWorkers, autopilot: config.autopilot === true, handOutBeyondFocus: config.handOutBeyondFocus === true, ...(slotsHere ? { testSlots: testSlotsOf(config), testSlotsAway: testSlotsAwayOf(config) } : {}), canSet, whyNot: canSet ? null : whyNot }
 }
 
 const refused = (status, why) => ({ ok: false, status, why })
@@ -68,8 +92,10 @@ export function checkSetting(body) {
   const key = body?.key
   if (key === 'botherMe') return refused(400, BOTHER_ME_REMOVED)
   if (key === 'providers') return checkProvider(body?.value)
-  if (typeof key !== 'string' || !Object.hasOwn(PANEL_SETTINGS, key)) return refused(400, 'Send key "approveRebuilds", "routingMode", "maxWorkers", "autopilot", "handOutBeyondFocus" or "testSlots".')
+  if (typeof key !== 'string' || !Object.hasOwn(PANEL_SETTINGS, key)) return refused(400, 'Send key "approveRebuilds", "routingMode", "maxWorkers", "autopilot", "handOutBeyondFocus", "testSlots" or "testSlotsAway".')
   const value = body?.value
+  // Away part 3: null takes Away's own number away again.
+  if (key === 'testSlotsAway' && value === null) return { ok: true, key, value }
   if (Object.hasOwn(NUMBER_RANGES, key)) {
     const [least, most] = NUMBER_RANGES[key]
     return Number.isInteger(value) && value >= least && value <= most ? { ok: true, key, value } : refused(400, `${key} takes a whole number from ${least} to ${most}.`)
@@ -103,7 +129,8 @@ export function settingChanged(text, key, value) {
   } else if (key === 'routingMode') {
     if (raw.routing !== undefined && (raw.routing === null || typeof raw.routing !== 'object' || Array.isArray(raw.routing))) return refused(409, 'Routing policy is unreadable; correct it before changing mode.')
     raw.routing = { ...raw.routing, mode: value }
-  } else raw[key] = value
+  } else if (value === null) delete raw[key]
+  else raw[key] = value
   const indent = /\n([ \t]+)"/.exec(body)?.[1] ?? '  '
   const eol = body.includes('\r\n') ? '\r\n' : '\n'
   return { ok: true, text: `${JSON.stringify(raw, null, indent).replace(/\n/g, eol)}${eol}` }

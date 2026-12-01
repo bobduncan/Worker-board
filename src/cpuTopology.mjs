@@ -150,7 +150,8 @@ export function modeOf({ level, masks, since, who, away = null, slots = null, ow
  * (the CPU loop never waits on it), `masks()` gives the core map when it is read (null: no map, no file), `beat()` writes the
  * beat on every CPU pass and tries again a write that failed. One write at a time, always of the latest state, so a level
  * set while the start's write runs is never overwritten by it. `stop()` removes the file on a clean stop, when it is still
- * this board's. `run` records a write's failure (the server's loops.run); the writer itself never throws.
+ * this board's. `run` records a write's failure (the server's loops.run); the writer itself never throws. `slots({ away, at })` gives
+ * the number of test runs at each write, from the Away switch that this write carries and the moment of its beat (Away part 3).
  */
 export function modeWriter({ file, owner, slots = () => null, now = Date.now, write = writeAtomic, remove = path => rm(path, { force: true }), run = fn => fn() }) {
   let state = null
@@ -165,7 +166,8 @@ export function modeWriter({ file, owner, slots = () => null, now = Date.now, wr
         written = null
         return
       }
-      const mode = modeOf({ ...state, masks, slots: slots(), owner, beat: now() })
+      const at = now()
+      const mode = modeOf({ ...state, masks, slots: slots({ away: state.away, at }), owner, beat: at })
       await write(file, `${JSON.stringify(mode)}\n`)
       written = mode
     })).catch(() => {})

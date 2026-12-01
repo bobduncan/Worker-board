@@ -10996,6 +10996,30 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
 Tests: test/away.test.mjs, test/awayKeepers.test.mjs, test/awayLimiter.test.mjs, test/awayRound2.test.mjs, test/awayReview.test.mjs (the core
 review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (with the number of test runs). No test starts a keeper.
 
+## The Away switch, part 3: its own number of test runs (2026-12-01, chat 4; chat 1's decisions)
+
+- **One number.** `testSlotsAway` (src/config.mjs: 1 to 3, this PC's key) counts while Away is on and its end has not passed, else `testSlots`.
+  The board writes the one that counts into the mode file's `slots.full`; the queue tool did not change, so every copy of it follows.
+- **Not set (null): the normal number.** The go-live of this part changed nothing by itself. "Same as normal" in the panel takes it out of
+  config.json again.
+- **When.** `modeWriter` asks `testSlotsNow(config, away, at)` at every write, with the Away switch and the moment which that write itself carries.
+  It writes at every beat (a CPU pass, every 5 s or so), at once when the level or Away changes (after the switch has tried to save it, saved
+  or not), and at once when one of the two settings changes. The end is looked at there too, so the number drops also when the pass that
+  ends Away has not come yet.
+- **Low** is one, by the queue's own rule, and Low ends Away. Runs that already go are never stopped: none starts until fewer go than the
+  number now lets.
+- **The board is down:** its process is gone, so the queue takes one. After a restart the kept Away counts again, or is dropped when its end
+  has passed. A mode file that is old (2 minutes), broken or missing is one, as before.
+- **Known limit:** the number drops at the first beat after the end. A pass that takes long (a process list may take 20 s) keeps Away's number
+  that much longer, and never more than the 2 minutes after which the mode file is old.
+- **The page** says which number counts and why, in the CPU line and in the ⚙ panel: "up to 3 test runs at once (Away, until 19:00)", "(the
+  normal number)" when Away is on without one of its own, nothing when Away is off. `testSlotsWhy` takes it from the mode file as it was
+  last written and from the number by the queue's own rule, and says nothing when the two differ.
+- `keepAwakeDir` is this PC's key too now (`PC_KEYS`): it is a folder on this PC.
+
+Tests: test/testSlotsAway.test.mjs (the real switch, writer and queue rule with a clock of their own, and real runs whose Away ends),
+test/testSlots.test.mjs.
+
 ## F125: a test never reaches a real git repository (2026-12-01)
 
 A git that finds GIT_DIR (or GIT_INDEX_FILE and the like) in its environment works on that repository, whatever folder it was started

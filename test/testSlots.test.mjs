@@ -55,7 +55,7 @@ test('from the setting to the queue: the board\'s own writer gives the number in
     assert.equal(now(), 1, 'Low is one, whatever the setting')
     await writer.level({ level: 'full', since: 1, who: 'x' })
     assert.equal(now(), 2)
-    // Away beside it: the file carries both, and Away alone changes no number (its own number comes after 2 is measured).
+    // Away beside it: the file carries both, and Away alone changes no number (its own one: test/testSlotsAway.test.mjs).
     const away = { since: 5, who: 'x', until: null, weekStopAt: null }
     await writer.level({ level: 'full', since: 1, who: 'x', away })
     assert.deepEqual([writer.written().away, writer.written().slots, now()], [away, { full: 2 }, 2])
@@ -68,9 +68,8 @@ test('from the setting to the queue: the board\'s own writer gives the number in
 
 test('the server: the writer reads the setting at each write, a change is written at once, a board that does not write the file refuses it, and the queue\'s own rule gives the shown number', async () => {
   const server = await source('server.mjs')
-  assert.match(server, /slots: \(\) => testSlotsOf\(config\),/)
-  assert.match(server, /if \(checked\.key === 'testSlots'\) await heavyMode\.beat\(\)/)
-  assert.match(server, /if \(checked\.key === 'testSlots' && heavyMode === null\) return \{ ok: false, status: 409, why: TEST_SLOTS_ELSEWHERE \}/)
+  // How the writer gets the number and what a change writes: test/testSlotsAway.test.mjs, for both settings.
+  assert.match(server, /heavyMode === null\) return \{ ok: false, status: 409, why: TEST_SLOTS_ELSEWHERE \}/)
   assert.match(server, /slotsHere: heavyMode !== null/)
   assert.match(server, /queueSlots = \(\) => slotsOf\(\)/)
   assert.match(TEST_SLOTS_ELSEWHERE, /first board/)
