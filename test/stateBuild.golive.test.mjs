@@ -47,6 +47,6 @@ test('part B: the line\'s record of sleeps in the facts reaches the state as dat
   assert.equal(buildView({ state: { chats: [] }, items: new Map(), now: NOW }).awakeMs, null, 'no record: wall time')
   const step = { head: new Map([['Id', 'B7'], ['Kind', 'step'], ['Title', 'Lamps'], ['State', 'in line'], ['Since', stamp(NOW - 30 * 60_000)]]), sections: new Map() }
   const golive = { items: [{ step: 'B7', held: true, waitsGo: true, waitsGoSince: NOW - 10 * 60 * 60_000, head: 'a'.repeat(40), state: 'waiting' }], stopped: null }
-  assert.match(stepStatusOf(step, { items: new Map([['B7', step]]), now: NOW, golive, awakeMs }).words, /, 62 min; held\)/, 'the status: the same awake minutes, and Main's hold as a second thing')
+  assert.match(stepStatusOf(step, { items: new Map([['B7', step]]), now: NOW, golive, awakeMs }).words, /, 62 min; held\)/, 'the status: the same awake minutes, and the hold by Main as a second thing')
   assert.match(stepStatusOf(step, { items: new Map([['B7', step]]), now: NOW, golive }).words, /, 600 min; held\)/, 'wall time without the record')
 })
