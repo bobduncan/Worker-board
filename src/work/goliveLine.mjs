@@ -181,6 +181,25 @@ export const LANDING_CAP_MS = 4 * 60 * 60_000
  */
 export const GO_WAIT_MOVES_MS = 2 * 60 * 60_000
 export const wallAwakeMs = (since, now) => now - since
+/**
+ * Part B: the awake clock from the line's record of sleeps (goliveRunner.mjs `lineAwake`: `{ beatMs, sleeps: [{ from, to, lost }] }`,
+ * data, so it crosses the state thread): `awakeMs(since, now)` is the awake time between two wall moments. Of a sleep only the beat
+ * counts (one-check's rule); a moment inside one is at its start plus what counted. Without a record (null), wall time.
+ */
+export function awakeMsOf(record) {
+  if (record === null || record === undefined || !Array.isArray(record.sleeps)) return wallAwakeMs
+  const beat = Number.isFinite(record.beatMs) ? record.beatMs : 0
+  const sleeps = record.sleeps.filter(one => Number.isFinite(one?.from) && Number.isFinite(one?.to) && Number.isFinite(one?.lost)).sort((a, b) => a.from - b.from)
+  const awakeAt = wall => {
+    let lost = 0
+    for (const sleep of sleeps) {
+      if (sleep.to <= wall) lost += sleep.lost
+      else if (sleep.from < wall) { lost += Math.max(0, Math.min(sleep.lost, wall - sleep.from - beat)); break } else break
+    }
+    return wall - lost
+  }
+  return (since, now) => Math.max(0, awakeAt(now) - awakeAt(since))
+}
 export function goWaitedMs(item, now, awakeMs = wallAwakeMs) {
   if (item === null || item === undefined || item.waitsGo !== true || !Number.isFinite(now)) return null
   const since = Number.isFinite(item.waitsGoSince) ? item.waitsGoSince : Number.isFinite(item.at) ? item.at : now
@@ -195,7 +214,7 @@ export function goWaitedMs(item, now, awakeMs = wallAwakeMs) {
  * land.ps1 runs no more: `goneAt` to record), or null (it still lands). Only a line for the item's branch AND head at or after its start counts, so an
  * older landing of the same branch never decides it; the newest such line decides. `runs(pid)` whether its land.ps1 still runs.
  */
-export function landingResult(item, landings, { now, runs = () => true, goneMs = GONE_MS, lockPid = undefined, startGraceMs = START_GRACE_MS, capMs = LANDING_CAP_MS } = {}) {
+export function landingResult(item, landings, { now, runs = () => true, goneMs = GONE_MS, lockPid = undefined, startGraceMs = START_GRACE_MS, capMs = LANDING_CAP_MS, awakeMs = wallAwakeMs } = {}) {
   if (item === null || item?.state !== 'landing') return null
   const started = Number.isFinite(item.startedAt) ? item.startedAt : -Infinity
   const mine = (Array.isArray(landings) ? landings : []).filter(one => Number.isFinite(one?.at) && one.at >= started && isItems(item, one)).sort((a, b) => b.at - a.at)
@@ -212,7 +231,8 @@ export function landingResult(item, landings, { now, runs = () => true, goneMs =
   }
   // Chat 1's core review of the combo (2026-11-30): a pid alone is no proof after a PC restart (another program may have the number): the
   // landing runs while its process runs AND holds data/landing.lock (`lockPid`), after a short start-up grace, and never past the cap.
-  const age = now - started
+  // Part B: the age in awake time (`awakeMs`, the runner's clock; wall time by default), so a sleep of the PC never ends a landing early.
+  const age = awakeMs(started, now)
   const isRunning = Number.isInteger(item.pid) && runs(item.pid) && age < capMs && (lockPid === undefined || lockPid === item.pid || age < startGraceMs)
   if (isRunning) return null
   if (!Number.isFinite(item.goneAt)) return { kind: 'gone' }

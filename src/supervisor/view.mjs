@@ -4,6 +4,7 @@
 
 import { SUPERVISOR_DEFAULTS } from '../config.mjs'
 import { stallOf } from '../stallWords.mjs'
+import { awakeMsOf } from '../work/goliveLine.mjs'
 
 /** The outbox's keep when the board names none (config.mjs messageKeepMinutes and answerKeepHours). */
 const DEFAULT_KEEP = Object.freeze({ messageMs: 10 * 60_000, answerMs: 48 * 60 * 60_000 })
@@ -61,7 +62,7 @@ export function buildView({ state = {}, items = new Map(), outbox = [], keep = n
     // P3: the go-live line (`{ items, faults, stopped }`), or null on a board that runs none (the rule line-lost).
     goliveLine: state.goliveLine !== null && typeof state.goliveLine === 'object' && Array.isArray(state.goliveLine.items) ? state.goliveLine : null,
     // Chat 1 (part B): the awake clock for the line's waits (`awakeMs(since, now)`: one-check's once live), or null for wall time.
-    awakeMs: typeof state.awakeMs === 'function' ? state.awakeMs : null,
+    awakeMs: state.lineAwake ? awakeMsOf(state.lineAwake) : typeof state.awakeMs === 'function' ? state.awakeMs : null,
     // Redesign Part 2: the board's ready list (the rule ready-while-free).
     ready: Object.freeze([...(state.readyList?.ready ?? [])].map(one => Object.freeze({ ...one }))),
     // Gap 3: what the list holds back, `{ id, why }` (outside the focus goal, a blocker, an ask, a standard), or null

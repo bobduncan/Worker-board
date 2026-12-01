@@ -2253,8 +2253,10 @@ async function main(args) {
   // moves), never `assets` beside the store by itself.
   const assetsRead = workDir === null ? null : assetReader(resolve(HERE, assetsOf(config)))
   // B467: a folder of requests that cannot be read is shown as a failed loop, and the state goes on without the requests.
+  // Part B: the go-live line's record of sleeps (goliveRunner.mjs `lineAwake`, data), set once the runner is made; null means wall time.
+  let lineAwakeRecord = () => null
   // B1612: and the go-live that runs now (its lock), which holds the pause's Safe.
-  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
+  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), lineAwake: lineAwakeRecord(), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
     // P3: the go-live line, for the place a step in it shows ("in the go-live line, place 2").
     // Chat 1's re-check of the combo: the line read as the runner's other reads are (goliveRunner.mjs lineReads): a busy file tried again, a
     // failure shown until the next good read clears it.
@@ -3100,6 +3102,7 @@ async function main(args) {
         wake: done => loops.run('golive-wake', () => sendWakes(done)),
       }),
     })
+    lineAwakeRecord = runner.awake
     const lookAtLine = () => {
       if (isClosing) return
       void loops.run('golive-line', async () => {

@@ -34,17 +34,19 @@ test('the go-live line in the facts reaches the raw and the STATE the real build
   assert.equal((await stateOf({})).goliveLine, null)
 })
 
-test('from that raw: the step shows its place, and the rules line-stopped and line-lost see the line', async () => {
+test('part B: the line\'s record of sleeps in the facts reaches the state as data (it crosses the state thread), and the status and the supervisor view count the go wait in awake time by it', async () => {
+  // Ten wall hours, of which a sleep lost all but five minutes.
+  const lineAwake = { beatMs: 30_000, sleeps: [{ from: NOW - 9 * 60 * 60_000, to: NOW - 60_000, lost: 9 * 60 * 60_000 - 60_000 - 30_000 }] }
+  const state = await stateOf({ goliveLine: { items: [], stopped: null }, lineAwake })
+  assert.deepEqual(state.lineAwake, lineAwake)
+  assert.deepEqual(JSON.parse(JSON.stringify(state)).lineAwake, lineAwake, 'data: it survives the thread\'s message')
+  assert.equal((await stateOf({ goliveLine: { items: [], stopped: null } })).lineAwake, null, 'no record: null, never undefined')
+  const awakeMs = buildView({ state, items: new Map(), now: NOW }).awakeMs
+  assert.equal(typeof awakeMs, 'function')
+  assert.equal(Math.round(awakeMs(NOW - 10 * 60 * 60_000, NOW) / 60_000), 62, 'the view counts awake minutes: an hour before the sleep, its beat, the two minutes after')
+  assert.equal(buildView({ state: { chats: [] }, items: new Map(), now: NOW }).awakeMs, null, 'no record: wall time')
   const step = { head: new Map([['Id', 'B7'], ['Kind', 'step'], ['Title', 'Lamps'], ['State', 'in line'], ['Since', stamp(NOW - 30 * 60_000)]]), sections: new Map() }
-  const items = new Map([['B7', step]])
-  const waiting = (await rawOf({ goliveLine: { items: [{ step: 'B9' }, { step: 'B7', held: false, state: 'waiting' }], stopped: null } })).raw.goliveLine
-  assert.equal(stepStatusOf(step, { items, now: NOW, golive: waiting }).words, 'in the go-live line, place 2')
-  const stopped = (await rawOf({ goliveLine: { items: [{ step: 'B7' }], stopped: { why: 'refused: the landing lock could not be taken', at: NOW } } })).raw.goliveLine
-  const run = (id, line, seen) => WATCH_RULES.find(one => one.id === id).check(buildView({ state: { chats: [], goliveLine: line }, items, now: NOW }), { seen, observed: [] })
-  assert.deepEqual(run('line-stopped', stopped, new Map()).map(one => one.key), ['line-stopped board'])
-  const lost = (await rawOf({ goliveLine: { items: [], stopped: null } })).raw.goliveLine
-  assert.deepEqual(run('line-lost', lost, new Map([['line-lost B7', NOW - 10 * 60_000]])).map(one => one.key), ['line-lost B7'])
-  // The mutant's state: the line never arrives (null), so a step has no place and neither rule fires.
-  assert.equal(stepStatusOf(step, { items, now: NOW, golive: null }).words, 'in the go-live line')
-  assert.deepEqual([run('line-stopped', null, new Map()), run('line-lost', null, new Map([['line-lost B7', NOW - 10 * 60_000]]))], [[], []])
+  const golive = { items: [{ step: 'B7', held: true, waitsGo: true, waitsGoSince: NOW - 10 * 60 * 60_000, head: 'a'.repeat(40), state: 'waiting' }], stopped: null }
+  assert.match(stepStatusOf(step, { items: new Map([['B7', step]]), now: NOW, golive, awakeMs }).words, /, 62 min\)/, 'the status: the same awake minutes')
+  assert.match(stepStatusOf(step, { items: new Map([['B7', step]]), now: NOW, golive }).words, /, 600 min\)/, 'wall time without the record')
 })

@@ -17,14 +17,42 @@ import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { sleepGapOf } from '../tools/one-at-a-time.mjs'
 import { failingFiles, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
 import { goAt, goBackWords, goFileOf, goFor, goWords, readGos as readGosFile, waitsGoWords } from './work/goliveGo.mjs'
-import { ROLLBACK_FAILED_WORDS, itemFor, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
+import { ROLLBACK_FAILED_WORDS, awakeMsOf, itemFor, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
 export const LINE_EVERY_MS = 30_000
+
+/**
+ * Part B: the line's clock of awake time, by one-check's rule (src/awakeClock.mjs, tools/one-at-a-time.mjs `sleepGapOf`), read at every
+ * pass of the runner (its beat is the line's look): a gap between two reads well over the beat is a sleep of the PC, of which only the
+ * beat counts. `record()` is the sleeps as data (`{ beatMs, sleeps: [{ from, to, lost }] }`, for the state: goliveLine.mjs `awakeMsOf`
+ * makes the clock of it in the thread and the view), `awakeMs(since, now)` that clock here. A moment before this process's first read
+ * counts as wall time (its sleeps are not known): a landing or a go wait from before a restart is judged no later than before.
+ */
+export function lineAwake({ beatMs = LINE_EVERY_MS, now = Date.now } = {}) {
+  const gapMs = sleepGapOf(beatMs)
+  const sleeps = []
+  let last = null
+  const record = () => ({ beatMs, sleeps: sleeps.slice() })
+  return {
+    /** A read: a gap since the last one over the sleep gap is a sleep (the beat of it counts); the oldest sleeps go at 1,000. */
+    read() {
+      const wall = now()
+      if (last !== null && wall - last > gapMs) {
+        sleeps.push({ from: last, to: wall, lost: wall - last - beatMs })
+        if (sleeps.length > 1000) sleeps.splice(0, sleeps.length - 1000)
+      }
+      last = wall
+    },
+    record,
+    awakeMs: (since, at) => awakeMsOf(record())(since, at),
+  }
+}
 
 /**
  * The runner's `apply`: the work API as the board (`workAction`); after a change the board's kept reads are dropped (`reset`), and
@@ -250,6 +278,7 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
   readGos = async () => readGosFile(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir() }) {
   const file = lineFileOf(dataDir)
   let running = null
+  const awake = lineAwake({ now })
 
   /**
    * The files that refused a go-live, and the log to open. Idea 2: its landing line has them when red files were run again (none, when
@@ -314,7 +343,7 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
   }
 
   const settle = async item => {
-    const result = landingResult(item, await readLandings(), { now: now(), runs, lockPid: lockPid() })
+    const result = landingResult(item, await readLandings(), { now: now(), runs, lockPid: lockPid(), awakeMs: awake.awakeMs })
     if (result === null) return { did: 'landing', step: item.step }
     if (result.kind === 'gone') {
       await updateLine(file, line => withChange(line, item.step, { goneAt: now() }))
@@ -411,6 +440,7 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
   }
 
   const once = async () => {
+    awake.read()
     const line = await settleGos(await readLine(file))
     const landing = landingOf(line)
     if (landing !== null) return settle(landing)
@@ -456,6 +486,9 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
 
   return {
     file,
+    /** Part B: the line's record of sleeps (data), for the state: the status and the watch rules show the go waits in awake time by it. */
+    awake: awake.record,
+    awakeMs: awake.awakeMs,
     /** One look; a look while one runs waits for it and answers its result. */
     pass() {
       if (running === null) running = once().finally(() => { running = null })
