@@ -8507,8 +8507,8 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
   without the clock, as a busy PC gave a free loop gaps of 586 to 2397 ms (three go-live checks of 2026-11-30, limit 500 ms): the
   build ends only once it saw the loop's timer tick 10 times (a loop that waits for it never ticks: "the loop's timer ticked only 0
   times", after 30 s), and the loop's own CPU time stays under 700 ms ("the loop worked for 1500 ms while the thread built"). A loop
-  that only sleeps for a fixed time passes both. B1674: the fallback's builds have no time limit in their test (its 1 s took a thread
-  that only started late on a busy PC for a hung one); a build that never ends fails after 30 s as "never ended". The CPU time is
+  that only sleeps for a fixed time passes both. B1674: the fallback's builds have no time limit in their test (its 1 s likely took a
+  thread that only started late on a busy PC for a hung one: not proven, no such start was seen in B1674's runs under load); a build that never ends fails after 30 s as "never ended". The CPU time is
   read by `test/loopCpu.mjs`, also for stability, spending and the start-up check. `test/stateThreadBoard.test.mjs` (the 19:50 and 19:55 cases through a copy of the
   board: while a build of 10 s runs, a note answers and a next is taken within 7.5 s (a held call waits 8.5 s at least, F88; was a 6 s build and
   1 s limits), the turn end awaits its build (since B1598 it is decided from the kept state and does not), the trace shows the

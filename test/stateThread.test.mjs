@@ -137,7 +137,9 @@ async function ended(build, what) {
 }
 
 // B1674: this case gave the thread 1 s (limitMs) and failed a go-live check on 2026-11-30 and 3 of B1644's 21 runs under load, always
-// with "the state thread gave no build within 1 s": on a busy PC a thread that only started late was taken for a hung one. The case
+// with "the state thread gave no build within 1 s". The likely cause, not proven: on a busy PC a thread that only started late was
+// taken for a hung one. A thread made to start 1.5 s late gave just that error, but B1674's own runs under load never had one over
+// 0.1 s late. The case
 // is about threads that fail, not threads that hang (the next case, with its 500 ms, is), so here the build's timer (`setTimer`)
 // never runs out: however late a thread starts, only its own error, end or answer ends its build. What failing looks like: an end
 // nobody notices, or a given up build that is not made in the loop, "never ended" (`ended`, after NEVER_MS); a copy failure that

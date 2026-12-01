@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -19,7 +19,7 @@ import { answer, assistant, tool, toolResult, typed } from '../fixtures/lines.mj
 import { parseItem } from '../src/work/item.mjs'
 import { migrateBacklog, stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
-import { readTextForWait } from './readForWait.mjs'
+import { readTextForWait, writtenAtForWait } from './readForWait.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -290,7 +290,7 @@ test('B1598, the 17:23 case of 11-28: eight turn ends at once while a build of 1
   // BUILD_MS, so within a second of a line that build has 9 s left. The page's read that starts one may wait for it: it is not awaited.
   let isReading = false
   await until(async () => {
-    if (Date.now() - (await stat(sentLog)).mtimeMs < 1_000) return true
+    if (Date.now() - await writtenAtForWait(sentLog) < 1_000) return true
     if (!isReading) {
       isReading = true
       void pageState(base).catch(() => {}).finally(() => { isReading = false })

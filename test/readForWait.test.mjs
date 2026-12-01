@@ -3,12 +3,12 @@
 // data/task-times.json, which its board had not written yet.
 
 import assert from 'node:assert/strict'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 
 import { writeUnflushed } from '../src/write.mjs'
-import { readJsonForWait, readTextForWait } from './readForWait.mjs'
+import { readJsonForWait, readTextForWait, writtenAtForWait } from './readForWait.mjs'
 import { tempDir } from './tempDir.mjs'
 
 /** The shape of the board tests' wait (clearAfterStepBoard, reportsKeptLive), with a short limit. */
@@ -79,6 +79,20 @@ test('B1655 (chat 1): a read Windows holds for a moment (EBUSY) is tried again; 
   assert.equal(await readTextForWait(file, heldOnce), JSON.stringify({ reports: { Digger: { state: 'idle' } } }))
   const heldLong = () => Promise.reject(busy('EPERM'))
   await assert.rejects(until(async () => (await readJsonForWait(file, heldLong)) !== undefined, 'the report'), { code: 'EPERM' })
+})
+
+test('B1674: when a file was written: not there yet is -Infinity, a held one is looked at again, one held for longer fails', async t => {
+  const dir = await tempDir(t, 'wait-read-')
+  const file = join(dir, 'sent.jsonl')
+  assert.equal(await writtenAtForWait(file), -Infinity)
+  await writeFile(file, '{}\n')
+  const { mtimeMs } = await stat(file)
+  assert.equal(await writtenAtForWait(file), mtimeMs)
+  const held = () => Promise.reject(Object.assign(new Error('EPERM: held'), { code: 'EPERM' }))
+  let calls = 0
+  assert.equal(await writtenAtForWait(file, one => (++calls === 1 ? held() : stat(one))), mtimeMs)
+  assert.equal(calls, 2, 'one retry, then the time')
+  await assert.rejects(writtenAtForWait(file, held), { code: 'EPERM' })
 })
 
 test('B1655: a file that never comes ends with the wait\'s words', async t => {
