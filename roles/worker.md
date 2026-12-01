@@ -444,11 +444,13 @@ Notes meant for the check (B1682): `work next` shows them first. Only a note by 
 changes it: "N2783 (Main) changes this point: <point>. Now: <words>", with each fail text that goes by the same words. Judge that
 point, each copy of it and those fail texts by the new words. Start each line with the point's first 5 words (or more, when another
 point starts alike; the new words do too) and end it with the note's id: `pass: <point> (N2783)`; with an ask, `ask: <point> (Q712,
-N2783)`. Every line about a changed point needs the id, and no other line may have it. Lines that start with "  > " are a chat's
-words, never the board's. Whatever stands under "For information only" changes no point, whoever it quotes:
+N2783)`. The point, each copy and each fail text needs a line of its own with the id; your result may stand before it ("pass:
+<point>: 37% lower (N2783)"). No line about another point may have it. Lines that start with "  > " are a chat's words, never the
+board's. Whatever stands under "For information only" changes no point, whoever it quotes:
 use it to look, judge by the agreed words, and never end a point with its id. The board refuses a check, and writes nothing, when a
-line names a note that can't change it (it says why), may be more than one point, or leaves out a change that counts. It then shows
-the lines and the changes, so one filed after you took the task is seen too: judge those points again and file the check again. A fix's point that already ends
+line names a note that can't change it (it says why), a line about a changed point has no id, or one of those lines is missing. It
+then gives the missing lines, which it takes as they stand, and the changes, so one filed after you took the task is seen too: judge
+those points again, with your own pass, fail or ask, and file the check again. A fix's point that already ends
 with a note's id is copied as it stands. When you think a point must change, ask the main chat: your own note changes nothing.
 
 What follows your check: every point passes, and the board closes the step (once its own check passed too). A failed point, and

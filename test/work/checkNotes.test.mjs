@@ -8,20 +8,24 @@ import assert from 'node:assert/strict'
 import { readdir } from 'node:fs/promises'
 import test from 'node:test'
 
-import { ANOTHER_WAY, NOTES_SHOWN, NOTE_SHOWN, agreedTimes, alikePoints, authorRoleOf, changesOf, fixLines, followNotes, namedIds, namedNoteIds, pairsOf, pointNamed, readChanges, withAnswer } from '../../src/work/checkNotes.mjs'
+import { ANOTHER_WAY, NOTES_SHOWN, NOTE_SHOWN, agreedTimes, alikePoints, authorRoleOf, changesOf, changesSection, fixLines, followNotes, namedIds, namedNoteIds, pairsOf, pointNamed, readChanges, withAnswer } from '../../src/work/checkNotes.mjs'
 import { agreedPoints, owedPoints, parseItem, serializeItem, valueOf } from '../../src/work/item.mjs'
 import { stepsMadeSince, workApi } from '../../src/work/api.mjs'
 import { isReport, writerName, wordsOf } from '../../src/work/reportLines.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
-import { namedAskIds } from '../../src/work/resultCheck.mjs'
+import { fixPairs, namedAskIds, parentPointsOf } from '../../src/work/resultCheck.mjs'
 import { appendHistory, writeItem } from '../../src/work/store.mjs'
 import { NOW, LAMP, ROLES, fileCheck, fresh, item, items, openQa, qaOf, remove, reported, takeQa, ticks } from '../qaKit.mjs'
 import { queueFor } from '../queueFor.mjs'
+import { brokenPromises, givenLines, noteOf, seeded } from './checkNotesSeeds.mjs'
 
 const MIN = 60_000
 const EVIDENCE = { evidence: 'none (nothing on screen)' }
 const history = one => one.sections.get('History')
-const noteId = filed => filed.result.id
+const noteId = filed => {
+  assert.equal(filed.ok, true, filed.why)
+  return filed.result.id
+}
 const count = async (store, letter) => (await readdir(store.dir)).filter(one => new RegExp(`^${letter}\\d+\\.md$`).test(one)).length
 /** A test on a store of its own. */
 const onStore = (name, run, more = {}) => test(name, async () => {
@@ -243,7 +247,7 @@ onStore('a change filed after the task was taken: a check that leaves it out is 
   const why = await refusedCheck(store, id, ['pass: a lamp at every bench', 'fail: warm yellow light, never white'])
   assert.equal(why, [`Nothing was filed for ${id}.`,
     `"warm yellow light, never white" stands for a changed point: judge it by its new words and end it with (${note}).`,
-    'A change counts for each of these. Judge them by the new words, start each with the words of the point (the first 5, or more when another point starts alike) and end it with the note\'s id:',
+    'A change counts for each of these, and each needs a line of its own. Judge them by the new words (pass, fail or ask) and add these lines; your result may stand between the words and the id:',
     `- pass: warm yellow light, never white (${note})`,
     'The changes that count:',
     `${note} (Keeper) changes this point: warm yellow light, never white. Now: warm orange light`].join('\n'))
@@ -583,7 +587,6 @@ onStore('no text becomes the board\'s own record: every line end, as a string, a
       await call('Keeper', { action: 'drop', id: made?.id, why: forged })
     }
   }
-  assert.deepEqual([round, refused], [3 * Object.keys(ENDS).length, []], 'a refused call shows nothing')
   const all = await items(store.dir)
   for (const [itemId, one] of all) {
     assert.equal(one.problem, null, `${itemId}: ${one.problem}`)
@@ -593,6 +596,7 @@ onStore('no text becomes the board\'s own record: every line end, as a string, a
   assert.deepEqual(changesOf(all.get(id), all), [])
   assert.deepEqual(owedPoints(all.get(id)), ['a lamp at every bench', LIGHT])
   assert.equal(agreedTimes(all.get(other)), agreed)
+  assert.deepEqual([round, refused], [3 * Object.keys(ENDS).length, []], 'a refused call shows nothing')
   // The same check as before any of it.
   await takeQa(store, await qaOf(store, id))
   const done = await store.checker({ action: 'checked', size: '30 min', id, ...EVIDENCE, points: ['pass: a lamp at every bench', `fail: ${LIGHT}`] })
@@ -664,7 +668,7 @@ onStore('a fix whose fail text and point start alike: the whole point is changed
     [`pass: ${WHITE} (${note})`, `fail: Makes pass: ${LIGHT}`],
     [`fail: ${WHITE}`, `pass: Makes pass: ${LIGHT} (${note})`],
     [`pass: ${WHITE} (${note})`, `pass: Makes pass: ${LIGHT} (${note})`, `fail: ${LIGHT}`],
-    [`pass: warm yellow light (${note})`, `pass: Makes pass: ${LIGHT} (${note})`],
+    [`pass: ${WHITE} (${note})`, `pass: ${WHITE}, at the gate (${note})`],
   ]) await refusedCheck(store, fix, points)
   // The fail text fails again: the next fix still gets the new words, and its own task says where they come from.
   const failed = await store.checker({ action: 'checked', size: '30 min', id: fix, ...EVIDENCE, points: [`fail: ${WHITE}, still two (${note})`, `pass: Makes pass: ${LIGHT} (${note})`] })
@@ -683,15 +687,17 @@ onStore('a point that stands twice in a fix: one change covers both copies and t
   for (const one of fails) assert.ok(shown.includes(`\n  The same new words count for its fail text: ${one}\n`), shown)
   const all = (await ticks(store, fix)).map(one => `${one} (${note})`)
   for (const place of all.keys()) await refusedCheck(store, fix, all.map((one, at) => (at === place ? one.replace('pass: ', 'fail: ').replace(` (${note})`, '') : one)))
-  // Both copies are judged: one line does not stand for two.
-  const once = await refusedCheck(store, fix, [...all.slice(0, 3), 'pass: the rest'])
-  assert.ok(once.includes(`- pass: Makes pass: ${LIGHT} (${note}), 2 times`), once)
+  // Both copies are judged: one line does not stand for two, nor a fail text for its point.
+  for (const points of [[...all.slice(0, 3), 'pass: the rest'], [...all.slice(0, 3), all[2]]]) {
+    const once = await refusedCheck(store, fix, points)
+    assert.deepEqual(once.split('\n').filter(one => one.startsWith('- pass: ')), [`- pass: Makes pass: ${LIGHT} (${note})`], once)
+  }
   const done = await store.checker({ action: 'checked', size: '30 min', id: fix, ...EVIDENCE, points: all })
   assert.equal(done.ok, true, done.why)
   assert.equal(valueOf(await item(store.dir, fix), 'State'), 'done')
 })
 
-test('the id on another point that starts alike, a short "Now:", a second line of a changed point: each is refused (B355\'s points)', () => {
+test('the id on a whole other point that starts alike, a short "Now:", a second line of a changed point: each is refused; words that fit both with the id are not (B355\'s points)', () => {
   const points = ['A definition of done for skill effects: five judges', 'A definition of done for the ground\'s look: three judges', 'Tests for every new rule']
   const step = madeUp(points)
   const rule = (now, lines, at = 0) => {
@@ -700,7 +706,8 @@ test('the id on another point that starts alike, a short "Now:", a second line o
   }
   assert.equal(rule('two judges', [`${points[0]} (N5)`, points[1], points[2]]).ok, true)
   assert.match(rule('two judges', [points[0], `${points[1]} (N5)`, points[2]]).why, /^N5 does not change "A definition of done for the ground's look/m)
-  assert.match(rule('two judges', ['A definition of done for: all (N5)', points[1], points[2]]).why, /"A definition of done for: all \(N5\)" may be any of these 2 points/)
+  assert.equal(rule('two judges', ['A definition of done for: all (N5)', points[1], points[2]]).ok, true)
+  assert.equal(rule('two judges', [`${points[0]} (N5)`, 'A definition of done for: all', points[2]]).ok, true, 'without an id it counts as the other one')
   assert.match(rule('Tests', [points[0], points[1], `${points[2]} (N5)`]).why, /^N5 does not change "Tests for every new rule \(N5\)", which names "Tests for every new rule"\.$/m)
   assert.match(rule('two judges', [`${points[0]} (N5)`, points[0], points[1]]).why, /^"A definition of done for skill effects: five judges" stands for a changed point: judge it by its new words and end it with \(N5\)\.$/m)
 })
@@ -877,4 +884,185 @@ onStore('the answer names every step up a chain of two fixes that has the words,
   const last = failed.result.fix
   const text = (await on(last, `Makes pass: warm light, one lamp may be white (${onFix})`, 'warm light, two lamps may be white')).result.text
   assert.ok(text.includes(`\n${fix}, which it fixes, has this point too and may be checked again: change it there too: Makes pass: ${LIGHT}\n${id}, which it fixes, has this point too and may be checked again: change it there too: ${LIGHT}`), text)
+})
+
+/** B1577's check with the real lines of 2026-12-01; the fail text with the id, the point as the checker wrote it. */
+onStore('B1577\'s split check: two lines of the fail text with the id do not stand for the point too, whose real line names no point', async store => {
+  const id = await realCase(store)
+  const note = noteId(await store.keeper({ action: 'note', to: 'main', of: id, text: N2783 }))
+  await takeQa(store, await qaOf(store, id))
+  const others = [0, 1, 4, 5].map(at => `pass: ${POINTS[at]}`)
+  const sum = 'The batch\'s sum at least 60% lower: 571 s to 361 s'
+  const real = 'fail: Makes pass: Proof with the batch\'s sum at least 60% lower: seconds before and after are given per file and 8 planted breaks are caught (logs/b1577-breaks2.txt), but the sum is 37% lower, not 60%'
+  const why = await refusedCheck(store, id, [...others, `pass: ${sum} (${note})`, `pass: ${sum}, each file alone (${note})`, real])
+  const given = givenLines(why).map(one => one.text)
+  assert.deepEqual(given, [`Makes pass: Proof: each file's wall (${note})`])
+  // The line it gives, with the result after its words, sent in the place of the real one.
+  const done = await store.checker({ action: 'checked', size: '30 min', id, ...EVIDENCE, points: [...others, `pass: ${sum} (${note})`, `pass: ${sum}, each file alone (${note})`, `pass: ${given[0].replace(` (${note})`, `: 37% lower (${note})`)}`] })
+  assert.equal(done.ok, true, done.why)
+  assert.equal(valueOf(await item(store.dir, id), 'State'), 'done')
+})
+
+test('a copy of a whole line can always name that line: with ids of its own, an answer of the person\'s, "Makes pass:", a cut end, beside lines that start with it or go on', () => {
+  const points = [LIGHT, `${LIGHT} (Q712)`, `${LIGHT} (N3)`, `${LIGHT} (the person said: No, too dark)`, `${LIGHT} (Q712) (the person said: No (really))`, `${LIGHT} (the person said: No) (N3)`,
+    `${LIGHT}, N3 and more`, `Makes pass: ${LIGHT}`, `Makes pass: ${LIGHT} (N3)`, `Makes pass: ${LIGHT}: two are white`, `${LIGHT}…`, 'warm', 'warm (N3)', '???', 'Makes pass: ???']
+  for (const changes of [[], [counts(points[1], LIGHT, 'N12')], [counts(points[7], points[9].replace('Makes pass: ', ''), 'N12')]]) {
+    const step = madeUp(points)
+    for (const point of points) {
+      for (const tail of ['', ' (N12)', ' (Q4, N12)', ' (N3) (N12)']) {
+        const is = pointNamed(`${point}${tail}`, step, changes)
+        assert.ok((is?.unclear ?? [is?.point]).includes(point), `${point}${tail} names ${JSON.stringify(is)}`)
+      }
+    }
+  }
+})
+
+for (const [name, asked] of Object.entries({ 'the whole point': id => `${LIGHT}`, 'its first words': () => 'warm yellow light', 'the whole point and the ask': ask => `${LIGHT} (${ask})`, 'its first words and the ask': ask => `warm yellow light (${ask})` })) {
+  onStore(`a fix from the person's no (the ask point was ${name}), with its point changed: the check that copies both its lines passes, and so do the lines a refusal gives`, async store => {
+    const { id } = await reported(store)
+    // The builder's own question, so the check can name it.
+    const ask = await store.lamplighter({ action: 'ask', of: id, kind: 'look', title: 'Is the light warm?', text: 'Look at the picture.' })
+    assert.equal(ask.ok, true, ask.why)
+    await takeQa(store, await qaOf(store, id))
+    const waits = await store.checker({ action: 'checked', size: '30 min', id, ...EVIDENCE, points: ['pass: a lamp at every bench', 'pass: nothing else', 'pass: no new paths', `ask: ${asked(ask.result.id)}`] })
+    assert.equal(waits.ok, true, waits.why)
+    store.ctx.now = NOW + 5 * MIN
+    const answered = await store.person({ action: 'answer', id: ask.result.id, verdict: 'reject', text: 'too dark at the pond' })
+    const { fix } = answered.result
+    assert.deepEqual(owedPoints(await item(store.dir, fix)), [`${asked(ask.result.id)} (the person said: Rejected. too dark at the pond)`, `Makes pass: ${LIGHT}`])
+    assert.equal((await queueFor(store.dir, fix, 'Lamplighter', { now: store.ctx.now })).ok, true)
+    assert.equal((await store.lamplighter({ action: 'take', minutes: 30, id: fix, branch: 'b-fix' })).ok, true)
+    assert.equal((await store.lamplighter({ action: 'report', id: fix, result: 'Done.', merged: 'c0ffee2', points: await ticks(store, fix) })).ok, true)
+    assert.equal((await store.server({ action: 'check', id: fix, passed: true, lines: ['branch gone'] })).ok, true)
+    const note = noteId(await store.keeper({ action: 'note', to: 'main', of: fix, text: change(`Makes pass: ${LIGHT}`, 'bright light at the pond is fine too') }))
+    await takeQa(store, await qaOf(store, fix))
+    const whole = (await ticks(store, fix)).map(one => `${one} (${note})`)
+    for (const at of whole.keys()) {
+      const given = givenLines(await refusedCheck(store, fix, [...whole.filter((_, other) => other !== at), 'pass: nothing else']))
+      assert.equal(given.length, 1)
+      const made = await items(store.dir)
+      assert.equal(followNotes(made.get(fix), made, whole.map((one, other) => ({ text: other === at ? given[0].text : one.slice('pass: '.length) }))).ok, true, given[0].text)
+    }
+    const done = await store.checker({ action: 'checked', size: '30 min', id: fix, ...EVIDENCE, points: whole })
+    assert.equal(done.ok, true, done.why)
+    assert.equal(valueOf(await item(store.dir, fix), 'State'), 'done')
+  })
+}
+
+onStore('new words that are another point\'s words: that point\'s own line passes as it is, with a result, and when it is changed too', async store => {
+  const a = 'a lamp at every bench in the park'
+  const b = `${a} and at both its gates`
+  const id = await built(store, [a, b])
+  await takeQa(store, await qaOf(store, id))
+  const first = noteId(await store.keeper({ action: 'note', to: 'main', of: id, text: change(b, a) }))
+  const read = async points => {
+    const all = await items(store.dir)
+    return followNotes(all.get(id), all, points.map(text => ({ text })))
+  }
+  for (const line of [a, `${a}: 12 of 12`]) assert.equal((await read([line, `${b} (${first})`])).ok, true, line)
+  assert.equal((await read([a, b])).ok, false)
+  assert.equal((await read([`${a} (${first})`, b])).ok, false)
+  const second = noteId(await store.partner({ action: 'note', to: 'main', of: id, text: change(a, 'a lamp at most benches') }))
+  const why = await refusedCheck(store, id, [`pass: ${a}`, `pass: ${b} (${first})`])
+  assert.deepEqual(givenLines(why).map(one => one.text), [`${a} (${second})`])
+  const done = await store.checker({ action: 'checked', id, ...EVIDENCE, points: [`pass: ${a} (${second})`, `pass: ${b} (${first})`] })
+  assert.equal(done.ok, true, done.why)
+  // The same in a fix as the board made it.
+  const pairs = ['two benches have none', `Makes pass: ${a}`, 'one gate has none', `Makes pass: ${b}`]
+  const step = madeUp(pairs, { fix: true })
+  const its = new Map([['B8', step], ['N5', noteOf('N5', ['Agreed: 0', `Point: ${pairs[3]}`, `Now: ${a}`])]])
+  for (const line of [pairs[1], a, `${a}: 12 of 12`]) {
+    const is = followNotes(step, its, [pairs[0], line, `${pairs[2]} (N5)`, `${pairs[3]} (N5)`].map(text => ({ text })))
+    assert.equal(is.ok, true, `${line}\n${is.why}`)
+  }
+})
+
+test('a fail text that repeats its whole point and goes on (B1217, B612, B1405): every given line is taken as it stands, whole lines with a result too; alike points are quoted until they differ', () => {
+  const cases = [
+    ['An own move per ability from the game\'s data, key pose first (5d): its key pose 75 alone at play size; drawn around it in the idle\'s colours with a hold at the hit; its strip 75+ by three judges like the Knight\'s; as played, five judges\' score shown beside it, not a fail (Q798 A)', '', ': the key pose alone scores 80 (80, 80, 68) and passes, but the 14-frame strip was never judged in the report and scores 58'],
+    ['Each cell checked on the painting: lava by its colour against stone, a stair or prop where the layout has one; a cell where the two disagree is flagged.', 'Makes pass: ', ' — on the Terraces painting (B602, 1920x1680) the tool refuses to run'],
+    ['Checks: each piece\'s input check and definition of done (HUD piece, skill effect, sound). Three fresh judges on the icons and portrait, three on the effects at play size, target 75. All four skills played in the game, __lava.sound.recent() read, no console errors, npm run check.', 'Makes pass: ', ' The rejected icon scored 58, 52, 52 (middle 52 of 75) and the person chose the earlier one (Q886)'],
+  ]
+  for (const [point, prefix, more] of cases) {
+    const makes = `Makes pass: ${point}`
+    const step = madeUp([`${prefix}${point}${more}`, makes], { fix: true })
+    const its = new Map([['B8', step], ['N5', noteOf('N5', ['Agreed: 0', `Point: ${makes}`, 'Now: fifty is enough'])]])
+    const rule = lines => followNotes(step, its, lines.map(text => ({ verdict: 'pass', text })))
+    const first = rule(['something else', 'and more'])
+    const given = givenLines(first.why).map(one => one.text)
+    assert.equal(given.length, 2, first.why)
+    assert.ok(given.every(one => !one.includes('…')), given.join('\n'))
+    assert.equal(rule(given).ok, true, given.join('\n'))
+    assert.equal(rule([`${prefix}${point}${more} (N5)`, `${makes}: 60 of 75 (N5)`]).ok, true, 'a whole point with its result')
+    assert.equal(rule([`${prefix}${point}${more} (N5)`, `${makes}: 60 of 75`]).ok, false, 'and without the id')
+  }
+  // Two points whose first 120 characters are the same: the answer to a note quotes them until they differ.
+  const long = 'the same words that go on in both of these points until they are far past the place where the board cuts what it quotes, as here'
+  const [left, right] = [`${long}, at the left gate of the garden`, `${long}, at the right gate of the garden`]
+  const filed = changesSection(madeUp([left, right]), new Map(), { changes: [{ point: long, now: 'x' }], problems: [] })
+  assert.ok(filed.why.includes(`may be any of these 2 points: "${left}", "${right}". Write more of its words, or all of them.`), filed.why)
+})
+
+test('one sharing over the whole check: a note\'s line counts for one of its points, a line already given is given again, and the same check always gets the same answer', () => {
+  const [a, b, c] = ['a lamp at every bench in the park', 'a lamp at every bench in the yard', 'a lamp at every bench in the wood']
+  const step = madeUp([a, b, c])
+  const its = new Map([['B8', step], ['N5', noteOf('N5', ['Agreed: 0', `Point: ${a}`, 'Now: ten lamps', `Point: ${b}`, 'Now: nine lamps'])]])
+  const rule = lines => followNotes(step, its, lines.map(text => ({ text })))
+  const any = 'a lamp at every bench: yes (N5)'
+  // The first place may take the line that fits both; it gives it up for the second place and takes its own.
+  for (const lines of [[any, `${a} (N5)`, c], [`${a} (N5)`, any, c], [any, `${b} (N5)`, c], [any, any, c]]) assert.equal(rule(lines).ok, true, lines.join('\n'))
+  for (const [lines, missing] of [[[any, c], b], [[`${a} (N5)`, `${a}: twice (N5)`, c], b], [[`${b} (N5)`, `${b}: twice (N5)`, c], a]]) {
+    const is = rule(lines)
+    assert.deepEqual(givenLines(is.why).map(one => one.text), [`${missing} (N5)`], is.why)
+    assert.equal(rule(lines).why, is.why)
+  }
+})
+
+test('the same fail text under two points: each place has its own change, the fix keeps every pair it may stand for, and pairsOf reads that fix back', () => {
+  const [f, one, two] = ['the light is wrong', 'Makes pass: warm light at the gate', 'Makes pass: no light at the pond']
+  const step = madeUp([f, one, f, two], { fix: true })
+  const on = changes => {
+    const its = new Map([['B8', step], ...changes.map(([note, point, now]) => [note, noteOf(note, ['Agreed: 0', `Point: ${point}`, `Now: ${now}`])])])
+    const fix = fails => fixPairs(step, fails, fails.map((each, index) => ({ ...each, index })).filter(each => each.verdict === 'fail'), its, each => changesOf(each, its))
+    return { ok: lines => followNotes(step, its, lines.map(text => ({ text }))).ok, fix: lines => fix(lines.map(([verdict, text]) => ({ verdict, text }))) }
+  }
+  const both = on([['N8', one, 'any light at the gate'], ['N9', two, 'one light at the pond']])
+  const only = on([['N9', two, 'one light at the pond']])
+  assert.equal(only.ok([f, one, `${f} (N9)`, `${two} (N9)`]), true)
+  assert.equal(only.ok([f, one, f, `${two} (N9)`]), false)
+  assert.equal(both.ok([`${f} (N8)`, `${one} (N8)`, `${f} (N9)`, `${two} (N9)`]), true)
+  assert.equal(both.ok([f, `${one} (N8)`, `${f} (N9)`, `${two} (N9)`]), false)
+  assert.equal(both.ok([`${f} (N8, N9)`, `${one} (N8)`, `${two} (N9)`, 'more']), false, 'one line stands for one place')
+  const [gate, pond] = ['any light at the gate (N8)', 'one light at the pond (N9)']
+  const plain = text => text.replace('Makes pass: ', '')
+  const pass = [['pass', one], ['pass', two]]
+  // Without an id: every unchanged pair it can stand for. With ids: every pair whose point one of them changed. Each pair once.
+  assert.deepEqual(only.fix([['fail', f], ['fail', f], ...pass]), [{ fail: f, makes: plain(one) }])
+  assert.deepEqual(only.fix([['fail', `${f} (N9)`], ...pass]), [{ fail: `${f} (N9)`, makes: pond }])
+  const all = both.fix([['fail', `${f} (N8, N9)`], ['fail', `${f} (N8, N9)`], ['fail', `${f} (N8)`], ...pass])
+  assert.deepEqual(all, [{ fail: `${f} (N8, N9)`, makes: gate }, { fail: `${f} (N8, N9)`, makes: pond }, { fail: `${f} (N8)`, makes: gate }])
+  assert.deepEqual(pairsOf(madeUp(fixLines(all, ['B7']).map(line => line.slice(2)), { fix: true })), all.map(each => ({ ...each, makes: `Makes pass: ${each.makes}` })))
+  // Without a change both copies go as they always did.
+  const none = on([])
+  const fails = [['fail', f], ['pass', one], ['fail', f], ['pass', two]]
+  const points = fails.map(([verdict, text]) => ({ verdict, text }))
+  assert.deepEqual(none.fix(fails).map(each => each.makes), parentPointsOf(step, points, [{ ...points[0], index: 0 }, { ...points[2], index: 2 }]))
+  assert.deepEqual(none.fix(fails).map(each => each.makes), [plain(one), plain(two)])
+})
+
+test('a failed line that names nothing but stands in the place of a changed pair\'s fail text gets the new words, also when that fail text starts with "Makes pass:"', () => {
+  const lines = ['Makes pass: the gate is lit: it is dark', 'Makes pass: the gate is lit at night']
+  const step = madeUp(lines, { fix: true })
+  const its = new Map([['B8', step], ['N5', noteOf('N5', ['Agreed: 0', `Point: ${lines[1]}`, 'Now: the gate may be dark'])]])
+  const points = [{ verdict: 'fail', text: 'it was never lit' }, { verdict: 'pass', text: 'more' }]
+  assert.deepEqual(fixPairs(step, points, [{ ...points[0], index: 0 }], its, one => changesOf(one, its)), [{ fail: 'it was never lit', makes: 'the gate may be dark (N5)' }])
+})
+
+test('made-up steps, changes and checks from a fixed seed: whole lines pass, a copy names its line, every given line is taken, the answer is the slow rule\'s and stays the same, and who follows a refusal gets through', () => {
+  const random = seeded(1682)
+  const count = {}
+  const broken = []
+  for (let at = 0; at < 1500 && broken.length === 0; at += 1) broken.push(...brokenPromises(random, count, { small: at % 2 === 0 }).broken)
+  assert.deepEqual(broken, [], JSON.stringify(count))
+  for (const name of ['steps with a change', 'fixes read as pairs', 'given lines sent back', 'checks taken', 'checks refused', 'refusals followed to the end']) assert.ok(count[name] >= 300, `${name}: ${count[name]}`)
 })

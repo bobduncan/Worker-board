@@ -16,13 +16,17 @@
 // the lines again. A change counts until the points are agreed anew (a count, as both stand to the minute), or until a newer note
 // changes the same point.
 //
-// WHICH POINT a text names is one function's answer (`pointNamed`), for the note, the check, the fix and the next check: it compares the
-// text with ALL the step's points, so a text is never taken for one point while it names another as well or better.
+// WHICH POINTS a text can name is one function's answer (`pointNamed`), for the note, the check, the fix and the next check: it compares
+// the text with ALL the step's points, so a text is never taken for one point while it names another as well or better. A copy of a
+// whole point can always name that point: the way out of every refusal rests on it.
 //
-// WHICH LINES a change covers: the point, all its copies and, in a fix as the board made it, the fail texts that stand with it
-// (`pairsOf`, which reads what `fixLines` writes). Such a fail text only says what was wrong, so it is never changed itself. In a fix
-// that was refined, as in any other step, each line is a point of its own. Every checked point that stands for a covered line is judged
-// by the new words and ends with the note's id, as a point names an ask: "pass: <point> (N2783)".
+// WHICH LINES a change covers (`linesOf`): the point, all its copies and, in a fix as the board made it, the fail texts that stand with
+// it (`pairsOf`, which reads what `fixLines` writes). Such a fail text only says what was wrong, so it is never changed itself. In a
+// fix that was refined, as in any other step, each line is a point of its own.
+//
+// THE CHECK: the id says which change, and the words only have to fit it. A checked point is judged by the new words and ends with the
+// note's id, as it names an ask: "pass: <point> (N2783)". The checked points with ids must share out over the covered lines: each
+// covered line has one of its own that can name it and has its change's id (`followNotes`). Nobody says which belongs to which.
 //
 // What failing would look like: a check task with a note of the main chat or the partner that says "Changes point:" and stands under
 // "For information only" with no reason; a step closed or failed whose newest check names no note though its `## Changes` still counts;
@@ -56,7 +60,7 @@ const numberOf = id => Number(String(id).slice(1))
 const idOf = item => valueOf(item, 'Id')
 const oneLine = text => String(text ?? '').replace(/\s+/g, ' ').trim()
 const cut = (text, max = POINT_LISTED) => (text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`)
-const quote = text => `"${cut(text)}"`
+const quote = (text, max = POINT_LISTED) => `"${cut(text, max)}"`
 /** The words of a text, for comparing: letters and digits only, so quotes, code marks and punctuation never count. */
 const tokensOf = text => String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
 // Words too common to tie two points.
@@ -95,22 +99,27 @@ export function pairsOf(step) {
 export const agreedTimes = step => (step?.sections?.get('History') ?? []).filter(one => /^refined is ready(?:$| \()/.test(wordsOf(one))).length
 
 /**
- * The points of a step that a line of its "What we build" (`text`) stands for: itself, or the points of the pairs it is the fail text
- * of. What may be changed, and what a change covers, both follow from it.
+ * Every line of the step's "What we build", in order: `{ text, stands, change }`. `stands` is the point a line stands for: in a pair
+ * (`pairsOf`) the pair's point, for its fail text too; else itself. So each place has one point, also when the same fail text stands
+ * with two. `change` is the change that covers it (of `changes`, those that count), or null.
  */
-function pointsBehind(text, step) {
-  const pairs = pairsOf(step) ?? []
-  const makes = pairs.filter(one => one.fail === text).map(one => one.makes)
-  return [...new Set(makes.length === 0 || pairs.some(one => one.makes === text) ? [text, ...makes] : makes)]
+export function placesOf(step, changes) {
+  const pairs = pairsOf(step)
+  const all = agreedPoints(step)
+  // The "another way" line stands before the pairs, for itself.
+  const stands = pairs === null ? all : [...all.slice(0, all.length - pairs.length * 2), ...pairs.flatMap(one => [one.makes, one.makes])]
+  return all.map((text, at) => ({ text, stands: stands[at], change: changes.find(one => one.point === stands[at]) ?? null }))
 }
 
-/** The fail texts that stand with the point of a change, each once ([] but in a fix as the board made it). */
-const failsOf = (change, step) => [...new Set((pairsOf(step) ?? []).filter(one => one.makes === change.point && one.fail !== change.point).map(one => one.fail))]
-/** The changes that cover a line of the step: those of the points it stands for. */
-const covering = (text, step, changes) => (changes.length === 0 ? [] : changes.filter(one => pointsBehind(text, step).includes(one.point)))
+/** The places a check of the step goes by: all but the "Not in it" lines. */
+function linesOf(step, changes) {
+  const owed = new Set(owedPoints(step))
+  return placesOf(step, changes).filter(one => owed.has(one.text))
+}
 
-/** The change by whose new words a line of the step goes (`changes`: those that count); null for none. */
-export const changeOfLine = (text, step, changes) => covering(text, step, changes)[0] ?? null
+const unique = all => [...new Set(all)]
+/** The fail texts that stand with the point of a change, each once ([] but in a fix as the board made it). */
+const failsOf = (change, step) => unique(linesOf(step, [change]).filter(one => one.change !== null && one.text !== change.point).map(one => one.text))
 
 // ---- the ids a checked point ends with ----
 
@@ -129,6 +138,12 @@ export function namedIds(text) {
 export const namedNoteIds = text => [...new Set(namedIds(text).filter(one => one.startsWith('N')))]
 /** A text without the ids that end it. */
 const withoutIds = text => (namedIds(text).length === 0 ? oneLine(text) : oneLine(text.slice(0, text.lastIndexOf('('))))
+/** A text as it stands, then without each bracket of ids that ends it, one after the other. */
+function idStages(text) {
+  const stages = [oneLine(text)]
+  while (namedIds(stages.at(-1)).length > 0) stages.push(withoutIds(stages.at(-1)))
+  return stages
+}
 
 const SAID = ' (the person said: '
 /** A point with the person's answer: before the ids that end it when they name a note, so a note's id stays the last. */
@@ -140,50 +155,69 @@ export function withAnswer(text, spoken) {
 // ---- which point a text names ----
 
 /**
- * The agreed point a text names, for everything here: `{ point }`, `{ unclear: [points] }` when it names more than one alike, or null.
- * `changes` are the step's changes that count. Every different point of the step is compared ("Not in it" lines left out), and the new
- * words of a changed point are another name for it. Only words count (letters and digits, in any case), without the ids that end the
- * text or the point. "Makes pass:" may be left out; a text that has it names only a line that has it, where there is one.
+ * The agreed points a text can name, for everything here: `{ point }`, `{ unclear: [points] }` when it names more than one alike, or
+ * null. `changes` are the step's changes that count. Every different point of the step is compared ("Not in it" lines left out), and
+ * the new words of a changed point are another name for it. Only words count (letters and digits, in any case), without the ids that
+ * end the text or the point. "Makes pass:" may be left out; a text that has it names only a line that has it, where there is one. The
+ * person's answer in a line the board filed again (`withAnswer`) is left out, but not beside a point that holds an answer itself.
  *
  * A text names a point when both start with the same SAME_WORDS words, when it starts with the whole of a shorter point, or when it is
  * the point's first words (one cut with "…" may end inside a word). New words of under SAME_WORDS words must be the whole text. The
- * longest shared start wins. When several share as much, only one that is the text whole decides: as it stands, else by its words.
+ * longest shared start wins. When several share as much, those that are the text whole are left: as it stands (with or without the ids
+ * that end it), else by its words. A copy of a whole point, with any ids after it, can so always name that point.
  */
 export const pointNamed = (text, step, changes) => pointNamedIn(text, namesOf(step, changes))
 
 const bare = words => tokensOf(words.replace(MAKES_PASS, ''))
-/** Every name of a step's points (`pointNamed`), with its words (`its`): made once for all the points of a check. */
+/**
+ * Every name of a step's points (`pointNamed`), with its words (`its`): made once for all the points of a check. One that ends with
+ * ids has its words with them too: a result may follow them in a checked point.
+ */
 const namesOf = (step, changes) => [
-  ...[...new Set(owedPoints(step))].map(point => ({ point, name: point, isNew: false })),
+  ...unique(owedPoints(step)).map(point => ({ point, name: point, isNew: false })),
   ...changes.map(one => ({ point: one.point, name: MAKES_PASS.test(one.point) ? `Makes pass: ${one.now}` : one.now, isNew: true })),
-].map(one => ({ ...one, its: bare(withoutIds(one.name)) }))
+].flatMap(one => idStages(one.name).map(words => ({ ...one, its: bare(words), hasAnswer: one.name.includes(SAID) })))
 
 function pointNamedIn(text, names) {
-  const given = withoutIds(String(text ?? '').split(SAID)[0])
-  const isCut = /(?:…|\.\.\.)\W*$/.test(given)
-  const said = bare(given)
-  if (said.length === 0) return null
-  const isSaid = MAKES_PASS.test(given) && names.some(one => MAKES_PASS.test(one.name))
-  const fits = names.filter(one => !isSaid || MAKES_PASS.test(one.name)).map(one => {
+  const read = given => ({ given, said: bare(given), isCut: /(?:…|\.\.\.)\W*$/.test(given) })
+  const stages = idStages(text)
+  const whole = read(stages.at(-1))
+  const asked = read(idStages(stages.at(-1).split(SAID)[0]).at(-1))
+  const isMakes = MAKES_PASS.test(whole.given) && names.some(one => MAKES_PASS.test(one.name))
+  const fits = names.filter(one => !isMakes || MAKES_PASS.test(one.name)).map(one => {
     const { its } = one
+    const { given, said, isCut } = one.hasAnswer ? whole : asked
     let shared = 0
     while (shared < said.length && said[shared] === its[shared]) shared += 1
     if (isCut && shared === said.length - 1 && its[shared]?.startsWith(said[shared])) shared += 1
-    const isWhole = shared === said.length && shared === its.length
-    return { ...one, shared, isWhole, isNamed: isWhole || shared >= SAME_WORDS || (!one.isNew && shared > 0 && (shared === its.length || shared === said.length)) }
+    const isAsIs = stages.includes(oneLine(one.name)) || oneLine(one.name) === given
+    const isWhole = said.length > 0 && shared === said.length && shared === its.length
+    const isStart = !one.isNew && shared > 0 && (shared === its.length || shared === said.length)
+    return { ...one, shared, isAsIs, isWhole, isKind: MAKES_PASS.test(one.name) === MAKES_PASS.test(given), isNamed: isAsIs || isWhole || isStart || shared >= SAME_WORDS }
   }).filter(one => one.isNamed)
   const most = Math.max(...fits.map(one => one.shared))
   const best = fits.filter(one => one.shared === most)
-  const points = found => [...new Set(found.map(one => one.point))]
-  // The ways a text may be a point whole, the closest first: with its ids, without them, by its words with and without "Makes pass:".
-  const isSame = [one => oneLine(one.name) === oneLine(text), one => oneLine(one.name) === given, one => one.isWhole && MAKES_PASS.test(one.name) === MAKES_PASS.test(given), one => one.isWhole]
-  const found = points(best).length < 2 ? best : isSame.map(same => best.filter(same)).find(one => one.length > 0) ?? best
-  const all = points(found)
-  return all.length === 0 ? null : all.length === 1 ? { point: all[0] } : { unclear: all }
+  const wholes = [one => one.isAsIs, one => one.isWhole && one.isKind, one => one.isWhole]
+  const found = unique(best.map(one => one.point)).length < 2 ? best : wholes.map(is => best.filter(is)).find(one => one.length > 0) ?? best
+  const points = unique(found.map(one => one.point))
+  return points.length === 0 ? null : points.length === 1 ? { point: points[0] } : { unclear: points }
+}
+
+/** The points of `pointNamed`'s answer, as a list. */
+const allNamed = named => (named === null ? [] : named.unclear ?? [named.point])
+
+/** Points quoted so far that each differs from the others, at least POINT_LISTED characters of a longer one. */
+function quotes(points) {
+  const apart = points.map(one => Math.max(0, ...points.filter(other => other !== one).map(other => {
+    let same = 0
+    while (same < one.length && one[same] === other[same]) same += 1
+    return same
+  })))
+  return points.map((one, at) => quote(one, Math.max(POINT_LISTED, apart[at] + 40)))
 }
 
 /** How a text that names several points alike is made clear. */
-const unclearWords = (text, points) => `${quote(text)} may be any of these ${points.length} points: ${points.map(quote).join(', ')}. Write more of its words, or all of them${points.some(one => MAKES_PASS.test(one)) ? ', with "Makes pass:" before them if the point has it' : ''}.`
+const unclearWords = (text, points) => `${quote(text)} may be any of these ${points.length} points: ${quotes(points).join(', ')}. Write more of its words, or all of them${points.some(one => MAKES_PASS.test(one)) ? ', with "Makes pass:" before them if the point has it' : ''}.`
 
 // ---- what a note says when it is filed ----
 
@@ -226,19 +260,22 @@ export const speaksOfChange = lines => lines.some(one => /\bchanges point:/i.tes
 /**
  * A change note by the main chat or the partner, tied to the step it is for: `{ ok: true, changes, section }`, `changes` what it
  * changes (`{ point, now }`, the points whole) and `section` the lines of its `## Changes`, or `{ ok: false, why }` with every fault
- * and the step's points. `read` is `readChanges`'s.
+ * and the step's points. `asked` is `readChanges`'s.
  */
-export function changesSection(step, items, read) {
-  const points = [...new Set(owedPoints(step))]
+export function changesSection(step, items, asked) {
+  const points = unique(owedPoints(step))
   const counting = changesOf(step, items)
-  const problems = [...read.problems]
+  const lines = linesOf(step, counting)
+  const problems = [...asked.problems]
   const tied = []
-  for (const { point: words, now } of read.changes) {
-    const named = pointNamed(words, step, counting)
-    const behind = named?.point === undefined ? [] : pointsBehind(named.point, step)
+  for (const { point: words, now } of asked.changes) {
+    // A point that is these words as they stand goes before one whose new words (or whose words without its ids) they are.
+    const read = pointNamed(words, step, counting)
+    const named = read?.unclear?.includes(oneLine(words)) === true ? { point: oneLine(words) } : read
+    const behind = unique(lines.filter(one => one.text === named?.point).map(one => one.stands))
     if (named === null) problems.push(`${quote(words)} names no agreed point.`)
     else if (named.unclear !== undefined) problems.push(unclearWords(words, named.unclear))
-    else if (!behind.includes(named.point)) problems.push(`${quote(words)} is a fail text: it only says what was wrong. Change the point it stands with: ${behind.map(quote).join(', ')}.`)
+    else if (!behind.includes(named.point)) problems.push(`${quote(words)} is a fail text: it only says what was wrong. Change the point it stands with: ${quotes(behind).join(', ')}.`)
     else if (tied.some(one => one.point === named.point)) problems.push(`${quote(words)} is changed twice: give it one "Now:" line.`)
     else tied.push({ point: named.point, now })
   }
@@ -258,7 +295,8 @@ export function changesSection(step, items, read) {
  * and at least half of the words of the one that has fewer.
  */
 export function alikePoints(step, changes) {
-  return [...new Set(owedPoints(step))].filter(one => covering(one, step, changes).length === 0 && changes.some(change => {
+  const covered = new Set(linesOf(step, changes).filter(one => one.change !== null).map(one => one.text))
+  return unique(owedPoints(step)).filter(one => !covered.has(one) && changes.some(change => {
     const [its, old] = [wordsIn(one), wordsIn(change.point)].map(words => new Set([...words].filter(word => !['makes', 'pass'].includes(word))))
     const shared = [...its].filter(word => old.has(word)).length
     return shared >= 4 && shared * 2 >= Math.min(its.size, old.size)
@@ -358,60 +396,106 @@ function whyNot(noteId, step, items) {
   return `is replaced by a newer change of that point, ${changes.find(one => one.ended !== 'points').ended}`
 }
 
-/** The ids a checked point ends with to follow these notes. */
-const idsWords = changes => `(${[...new Set(changes.map(one => one.note))].join(', ')})`
+/**
+ * The places (`places`) that get no line of their own when as many as can be get one that `fits(line, place)`, each line for one place
+ * (plain matching: a line already given is given again when its place can have another). The same answer for the same check, always.
+ */
+function unshared(places, lines, fits) {
+  const given = new Map()
+  const give = (place, seen) => lines.some(line => {
+    if (seen.has(line) || !fits(line, place)) return false
+    seen.add(line)
+    if (given.has(line) && !give(given.get(line), seen)) return false
+    given.set(line, place)
+    return true
+  })
+  return places.filter(place => !give(place, new Set()))
+}
 
 /**
- * The check's rule. A note's id stands only on a checked point that names (`pointNamed`) a line its change covers. Every checked point
- * that names a covered line ends with the ids of all changes that cover it, and each covered line has one for each time it stands. So
- * no check goes by words a note replaced, also when the note came after the task was taken. A checked point that may be a covered line
- * or another one is refused, not guessed. A fix's own point may end with a note's id (`newPoint`): a copy of it names nothing. A check
- * of a step with no change, whose points name no note, is never looked at.
+ * A line the check takes for `place`: its shortest start, of at least SAME_WORDS words, that names only that point, else all of it
+ * (never a text that was cut), with the id. A result may follow the words.
+ */
+function suggested(place, names) {
+  const id = `(${place.change.note})`
+  const words = place.text.split(' ')
+  const starts = words.map((_, at) => words.slice(0, at + 1).join(' ')).slice(0, -1).filter(one => bare(one).length >= SAME_WORDS)
+  return `${starts.find(one => pointNamedIn(`${one} ${id}`, names)?.point === place.text) ?? place.text} ${id}`
+}
+
+/**
+ * The check's rule: the id says which change, and the words only have to fit it.
+ * - A note's id stands only on a checked point that can name (`pointNamed`) a line its change covers (`linesOf`): when it can name
+ *   several, one that fits is enough. A fix's own point may end with a note's id (`newPoint`): a copy of it names nothing.
+ * - A checked point without such an id is refused when every line it can name is covered. When it can name a covered and an uncovered
+ *   one, it counts as the uncovered one (a known limit: it may then judge the covered one by its old words, beside the line with the id).
+ * - Each covered line, a copy too, has a checked point of its own that can name it and has its change's id (`unshared`: the code only
+ *   looks whether the lines can be shared out so, over the whole check). More lines with an id are fine. A count per change was
+ *   weaker: in B1577 a fail text split in two lines with the id would have stood for its point too, and the checker's real line on
+ *   that point, which names no point, would have failed it by the old words.
+ * So no check goes by words a note replaced, also when the note came after the task was taken. No matching can see a line that names
+ * no point at all (the other known limit). A check of a step with no change, whose points name no note, is never looked at. A copy
+ * of every whole line with the right ids always passes, and so does each line a refusal gives.
  * `{ ok: true, followed }` (the changes followed), or `{ ok: false, why }` with all of it. `points` are the check's (`parsePoints`).
  */
 export function followNotes(step, items, points) {
   const changes = changesOf(step, items)
   if (changes.length === 0 && points.every(one => namedNoteIds(one.text).length === 0)) return { ok: true, followed: [] }
   const names = namesOf(step, changes)
+  const places = linesOf(step, changes)
+  // Each checked point quoted so far that it differs from the others, so the answer says which one it means.
+  const shown = quotes(points.map(one => one.text))
   const wrong = new Set()
-  const answered = new Map()
-  for (const { text } of points) {
-    const ids = namedNoteIds(text)
-    const named = pointNamedIn(text, names)
-    const its = named?.point === undefined ? [] : covering(named.point, step, changes)
-    if (named?.unclear !== undefined && named.unclear.some(one => covering(one, step, changes).length > 0)) {
-      wrong.add(unclearWords(text, named.unclear))
-      continue
-    }
+  const checked = points.map(({ text }, at) => {
+    const named = allNamed(pointNamedIn(text, names))
+    return { shown: shown[at], ids: namedNoteIds(text), named, can: places.filter(one => named.includes(one.text)) }
+  })
+  const fits = (line, place) => place.change !== null && line.ids.includes(place.change.note) && line.can.includes(place)
+  for (const line of checked) {
+    const { ids, named, can } = line
     for (const noteId of ids) {
-      if (its.some(one => one.note === noteId) || (named?.point !== undefined && namedNoteIds(named.point).includes(noteId))) continue
-      const past = named?.point === undefined ? undefined : allChanges(step, items).find(one => one.note === noteId && one.ended !== null && one.ended !== 'points' && pointsBehind(named.point, step).includes(one.point))
+      if (can.some(place => place.change?.note === noteId) || named.some(one => namedNoteIds(one).includes(noteId))) continue
+      const past = allChanges(step, items).find(one => one.note === noteId && one.ended !== null && one.ended !== 'points' && can.some(place => place.stands === one.point))
       const why = past !== undefined ? `is replaced by a newer change of that point, ${past.ended}` : whyNot(noteId, step, items)
       wrong.add(why === null
-        ? `${noteId} does not change ${quote(text)}, which ${named === null ? `names no agreed point: start it with the first ${SAME_WORDS} words of one` : `names ${(named.unclear ?? [named.point]).map(quote).join(' or ')}`}.`
+        ? `${noteId} does not change ${line.shown}, which ${named.length === 0 ? `names no agreed point: start it with the first ${SAME_WORDS} words of one` : `names ${quotes(named).join(' or ')}`}.`
         : `${noteId} ${why}.`)
     }
-    const lacks = its.filter(one => !ids.includes(one.note))
-    if (lacks.length > 0) wrong.add(`${quote(text)} stands for a changed point: judge it by its new words and end it with ${idsWords(its)}.`)
-    else if (its.length > 0) answered.set(named.point, (answered.get(named.point) ?? 0) + 1)
+    if (can.length > 0 && can.every(place => place.change !== null) && !can.some(place => fits(line, place))) {
+      wrong.add(`${line.shown} stands for a changed point: judge it by its new words and end it with ${unique(can.map(place => `(${place.change.note})`)).join(' or ')}.`)
+    }
   }
-  const lines = owedPoints(step)
-  const missed = [...new Set(lines)].flatMap(one => {
-    const its = covering(one, step, changes)
-    const times = its.length === 0 ? 0 : lines.filter(other => other === one).length
-    return (answered.get(one) ?? 0) >= times ? [] : [{ line: one, times, its }]
-  })
+  const missed = unshared(places.filter(one => one.change !== null), checked, fits)
   if (wrong.size === 0 && missed.length === 0) return { ok: true, followed: changes }
   return {
     ok: false,
     why: [`Nothing was filed for ${idOf(step)}.`, ...wrong,
       ...(missed.length === 0 ? [] : [
-        `A change counts for each of these. Judge them by the new words, start each with the words of the point (the first ${SAME_WORDS}, or more when another point starts alike) and end it with the note's id:`,
-        ...missed.map(one => `- pass: ${cut(one.line)} ${idsWords(one.its)}${one.times > 1 ? `, ${one.times} times` : ''}`),
+        `A change counts for each of these, and each needs a line of its own. Judge them by the new words (pass, fail or ask) and add these lines; your result may stand between the words and the id:`,
+        ...missed.map(one => `- pass: ${suggested(one, names)}`),
       ]),
       ...(changes.length === 0 ? [] : ['The changes that count:', ...changes.flatMap(one => changeLines(one, step))]),
     ].join('\n'),
   }
+}
+
+/**
+ * What a failed point of a check (`text`) makes pass in the fix, where changes count: a list of points without "Makes pass:", or null
+ * when it goes as it would without them (resultCheck.mjs `parentPointsOf`). With ids: the new words of every change it follows, of the
+ * lines it can name. Without one, in a fix as the board made it: the pairs it can stand for, when there are several only those whose
+ * point no change covers (the check refuses a line without an id when all are covered).
+ */
+export function makesOfFailed(text, step, changes) {
+  if (changes.length === 0) return null
+  const named = allNamed(pointNamed(text, step, changes))
+  const ids = namedNoteIds(text)
+  const can = linesOf(step, changes).filter(one => named.includes(one.text))
+  const words = one => (one.change === null ? one.stands.replace(MAKES_PASS, '') : newPoint(one.change))
+  const followed = can.filter(one => one.change !== null && ids.includes(one.change.note))
+  if (followed.length > 0) return unique(followed.map(words))
+  if (pairsOf(step) === null || can.length === 0) return null
+  const open = unique(can.map(one => one.stands)).length > 1 ? can.filter(one => one.change === null) : []
+  return unique((open.length > 0 ? open : can).map(words))
 }
 
 /** The lines of "## Checked" for the changes a check followed, each once. */
@@ -436,7 +520,7 @@ const quoted = lines => lines.flatMap(one => one.split(LINE_ENDS)).map(one => `$
 
 /** The points of a fix whose words a note about another step gave (`newPoint`): where they come from, a line for each. */
 function cameFrom(step, items) {
-  return [...new Set(owedPoints(step))].flatMap(point => namedNoteIds(point).flatMap(noteId => {
+  return unique(owedPoints(step)).flatMap(point => namedNoteIds(point).flatMap(noteId => {
     const note = items?.get(noteId)
     const from = note === undefined ? null : stepIdOf(note, items)
     const change = from === idOf(step) ? undefined : keptChanges(note)?.changes.find(one => plain(one.now) === plain(point))

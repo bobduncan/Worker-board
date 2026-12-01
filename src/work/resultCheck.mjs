@@ -3,7 +3,7 @@
 // (the evidence picture, every agreed point pass, fail or ask, the score). It reads only the step's own points and its
 // standard; nothing of the project's work is named here.
 
-import { changeOfLine, namedIds, newPoint, pointNamed, wordsIn } from './checkNotes.mjs'
+import { makesOfFailed, namedIds, newPoint, placesOf, pointNamed, wordsIn } from './checkNotes.mjs'
 import { agreedPoints, askFiledMs, madeAtMs, openBlockersOf, owedPoints, sinceMs, valueOf } from './item.mjs'
 import { linksOf } from './links.mjs'
 import { isHandedIn, isReport, wordsOf } from './reportLines.mjs'
@@ -1113,13 +1113,14 @@ export function withKeptLabel(item) {
  * A fix of a fix names the first step's point, not the words of an earlier fail: a fix's fail text stands with its
  * "Makes pass" line, which counts; a fix made before B526 has none, and its fail text is followed up the chain of
  * `Fix of` through the checks that made it (`items`, the store's steps by id).
- * B1682: where changes of the step's points count (`changesOf(step)`, checkNotes.mjs), a failed point is first the line it names
- * (`pointNamed`, the check's own match). A line that a change covers comes back by its new words with the note's id (`newPoint`), and
- * so does the next line it leads to, so a fix is never held to the old ones. Without a change nothing differs.
+ * B1682: where changes of the step's points count (`changesOf(step)`, checkNotes.mjs), a failed point that names one line is that line
+ * (`pointNamed`, the check's own match). A line that a change covers comes back by the new words with the note's id (`newPoint`), and
+ * so does the next line it leads to, so a fix is never held to the old ones. Without a change nothing differs. The fix itself asks `fixPairs`.
  */
 export function parentPointsOf(origin, points, failed, items = null, { depth = 0, changesOf = () => [] } = {}) {
   const raw = agreedPoints(origin)
   const changes = changesOf(origin)
+  const places = placesOf(origin, changes)
   const all = raw.map(one => one.replace(MAKES_PASS, ''))
   const kept = all.map((text, place) => ({ text, place })).filter(one => !/^Not in it\b/i.test(one.text)).map(one => one.place)
   const standard = standardOf(origin)
@@ -1146,16 +1147,12 @@ export function parentPointsOf(origin, points, failed, items = null, { depth = 0
   }
   const isFix = valueOf(origin, 'Fix of') !== null
   const hasPasses = raw.some(one => MAKES_PASS.test(one))
-  const pointAt = place => {
-    const change = changes.find(one => one.point === raw[place])
-    return change === undefined ? all[place] : newPoint(change)
-  }
+  const pointAt = place => (places[place].change === null ? all[place] : newPoint(places[place].change))
   return failed.map(one => {
     const named = changes.length === 0 ? undefined : pointNamed(one.text, origin, changes)?.point
     const place = named === undefined ? placeOf(one) : raw.indexOf(named)
     if (place < 0) return fallback
-    const change = changeOfLine(raw[place], origin, changes)
-    if (change !== null) return newPoint(change)
+    if (places[place].change !== null) return pointAt(place)
     if (!isFix) return pointAt(place)
     if (MAKES_PASS.test(raw[place])) return pointAt(place)
     if (MAKES_PASS.test(raw[place + 1] ?? '')) return pointAt(place + 1)
@@ -1166,6 +1163,18 @@ export function parentPointsOf(origin, points, failed, items = null, { depth = 0
     if (index < 0) return pointAt(place)
     return parentPointsOf(parent, check.points, [{ ...check.points[index], index }], items, { depth: depth + 1, changesOf })[0] ?? pointAt(place)
   })
+}
+
+/**
+ * B1682: the pairs of a fix, `[{ fail, makes }]` (`makes` null for none), as `fixLines` writes them: each failed point with what it
+ * makes pass (`parentPointsOf`). Where changes of the step's points count, a failed point may stand for several (checkNotes.mjs
+ * `makesOfFailed`): its fail text then stands there once for each, and the same pair only once, so no point that may have failed is lost.
+ */
+export function fixPairs(origin, points, failed, items, changesOf) {
+  const changes = changesOf(origin)
+  const passes = parentPointsOf(origin, points, failed, items, { changesOf })
+  const pairs = failed.flatMap((one, at) => (makesOfFailed(one.text, origin, changes) ?? [passes[at]]).map(makes => ({ fail: one.text, makes })))
+  return changes.length === 0 ? pairs : pairs.filter((one, at) => pairs.findIndex(other => other.fail === one.fail && other.makes === one.makes) === at)
 }
 
 /** A fix step's title: "Fix: <the failed points in a few words>", no brackets at its end, at most about 100 characters. */
