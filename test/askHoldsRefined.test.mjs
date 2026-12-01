@@ -24,7 +24,8 @@ import { HANDED_KEPT_WORDS, KEPT_LOOK_WORDS, handedOnKeptWords } from '../src/wo
 import { parseItem } from '../src/work/item.mjs'
 import { workApi } from '../src/work/api.mjs'
 import { storeFromText } from '../src/work/read.mjs'
-import { holdsBack, holdsRefined, openAsksOf, refineAsksOf } from '../src/work/stepAsks.mjs'
+// The module as a whole, so on the code before B1666 (no holdsBack, no holdsRefined) each test fails for its own reason, not at the import.
+import * as stepAsks from '../src/work/stepAsks.mjs'
 import { share } from '../src/work/store.mjs'
 
 share.ms = 0
@@ -86,11 +87,14 @@ const HOLDING = {
   'an open look': { asks: 'look' },
   'an open blocking look': { asks: 'look', blocking: 'yes' },
   'an open provide': { asks: 'provide' },
+  'an open blocking provide': { asks: 'provide', blocking: 'yes' },
+  'an open do': { asks: 'do' },
   'an open blocking do': { asks: 'do', blocking: 'yes' },
   'an ask routed to the partner': { route: 'partner' },
   'an ask routed to the main chat': { asks: 'do', route: 'main' },
   'a blocking look with the recap route': { asks: 'look', route: 'recap', blocking: 'yes', routeLines: [HANDED_KEPT_WORDS] },
-  'a held ask released by its chat': { route: 'person', routeLines: [stillStandsLine('09:50', 'nothing changed')] },
+  // As releaseHold leaves it: the hold line stays, the release line follows it.
+  'a held ask released by its chat': { route: 'person', routeLines: [holdLine('person', '09:40', 'Lead'), stillStandsLine('09:50', 'nothing changed')] },
 }
 
 /** The store of this backlog, with these asks and History lines added to the steps (`history[id]`). */
@@ -207,10 +211,10 @@ test('a how\'s decision holds back nothing, with the round open and ready; marke
   // Pure, the one rule: not a refine question of its step, but an open ask that holds back its step otherwise.
   const work = storeWith([ask('Q1', 'B23', decision)])
   const q1 = work.items.get('Q1')
-  assert.deepEqual([holdsBack(q1), holdsRefined(q1, work.items.get('B23'))], [true, false])
-  assert.deepEqual(openAsksOf(work.items, 'B23', work.items.get('B23')), [])
+  assert.deepEqual([stepAsks.holdsBack?.(q1), stepAsks.holdsRefined?.(q1, work.items.get('B23'))], [true, false])
+  assert.deepEqual(stepAsks.openAsksOf(work.items, 'B23', work.items.get('B23')), [])
   // The same decide on a step not made from a how is an ordinary question.
-  assert.equal(holdsRefined(q1, work.items.get('B21')), true)
+  assert.equal(stepAsks.holdsRefined?.(q1, work.items.get('B21')), true)
 })
 
 for (const [name, kind] of Object.entries(HOLDING)) {
@@ -240,7 +244,7 @@ test('over time: a held ask released holds again; one withdrawn and asked again,
   const held = storeWith([ask('Q1', 'B21', { ...HELD, blocking: 'yes' })])
   assert.equal(seen(held, 'B21').given, true)
   // Its chat says it still stands (or the hour runs out): the ask is the person's again, at the next refresh.
-  const released = storeWith([ask('Q1', 'B21', { route: 'person', blocking: 'yes', routeLines: [stillStandsLine('09:50', 'nothing changed')] })])
+  const released = storeWith([ask('Q1', 'B21', { route: 'person', blocking: 'yes', routeLines: [holdLine('person', '09:40', 'Lead'), stillStandsLine('09:50', 'nothing changed')] })])
   assert.deepEqual([seen(released, 'B21').hold, seen(released, 'B21').given], ['waits for the answer to Q1', false])
   // Re-asked: the held one withdrawn, a new one open.
   const reasked = storeWith([ask('Q1', 'B21', { ...HELD, state: 'withdrawn' }), ask('Q2', 'B21', { since: '2026-10-17 09:50' })])
@@ -278,7 +282,16 @@ test('a free ask changes no block\'s key: the gate asks about the block as it st
 test('one rule: openAsksOf and refineAsksOf name the same open asks', () => {
   const work = storeWith([ask('Q1', 'B21', HELD), ask('Q2', 'B21', FREE['a look kept for the recap at filing']), ask('Q3', 'B21'), ask('Q4', 'B21', { asks: 'look', route: 'recap', blocking: 'yes' })])
   const step = work.items.get('B21')
-  const open = openAsksOf(work.items, 'B21', step).map(one => one.head.get('Id'))
+  const open = stepAsks.openAsksOf(work.items, 'B21', step).map(one => one.head.get('Id'))
   assert.deepEqual(open, ['Q3', 'Q4'])
-  assert.deepEqual(refineAsksOf(work.items, step).filter(one => one.answer === null).map(one => one.id), open)
+  assert.deepEqual(stepAsks.refineAsksOf(work.items, step).filter(one => one.answer === null).map(one => one.id), open)
+})
+
+test('the guard "an ask with Blocking yes is open": false for a blocking ask held for the person\'s words, true again once it is released', () => {
+  const guard = GUARDS['an ask with Blocking yes is open']
+  const of = work => guard(work.items.get('B21'), { store: { items: work.items } })
+  assert.equal(of(storeWith([ask('Q1', 'B21', { ...HELD, blocking: 'yes' })])), false)
+  assert.equal(of(storeWith([ask('Q1', 'B21', HOLDING['a held ask released by its chat'])])), false, 'released but not blocking')
+  assert.equal(of(storeWith([ask('Q1', 'B21', { ...HOLDING['a held ask released by its chat'], blocking: 'yes' })])), true)
+  assert.equal(of(storeWith([ask('Q1', 'B21', { asks: 'look', route: 'recap', blocking: 'yes', routeLines: [HANDED_KEPT_WORDS] })])), true, 'a blocking look with the recap route')
 })

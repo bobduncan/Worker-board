@@ -586,13 +586,22 @@ steps, the person's own, every other state and a board without a store stay as t
 its "In progress" chip and filter and the warning before a step is closed no longer say that somebody works on such a step.
 - **Which steps, and when.** However a step came back (`line-returned`, `line-out`, a give-back, a put-down): one word when
   its round is open, or when it is ready and a decide or a look (or a do answered with a no) was answered since; none while
-  an ask under it is open, and none when it is ready with nothing new. In the gate's table `back` (the store says refined,
+  an ask under it is open that holds it (B1666: not one held for the person's words or kept for the recap, nor a how's decision), and none when it is ready with nothing new. In the gate's table `back` (the store says refined,
   whatever the step's number) comes after `answer` and before `new`: finished work waits behind it.
 - **One more word as an ask closes.** The block's key (`refinedKey`) also holds the asks under the step that closed, each with
   its id and the minute it closed (`closedAsksOf`, `src/work/stepAsks.mjs`, as `refined.closed`), so once one is answered or
   withdrawn the block is asked about once more. Not the refine's own questions (`Via: refine`) nor a how's decisions. `withAsks`
   adds them, and every reading of a block passes them (`overview`, `queue`, `refinedOfItem`): a reading without them has
   another key, so a word about the block reads as answered at once. Without a closed ask the key is as it was.
+- **One more word as an ask stops holding (B1666, chat 1's review).** An open ask that held the step and then stops holding it,
+  held for the person's words (rule 15) or kept for the goal's recap after its filing (the partner's or the main chat's
+  hand-over, a later Autopilot pass), is an event as a close is: `freedAsksOf` (`src/work/stepAsks.mjs`) lists it with its id and
+  the minute (its newest hold line, or its "autopilot: routed to recap" line), as `refined.freed`, in the block's key and in
+  `countsFrom`. Without it, an ask filed after the block's one word went, then held or kept, left the step with nothing holding
+  it and the key of that word: no word went, perhaps until the recap. The entry stays while the ask is open, so a released hold or
+  a look no longer kept never brings back an old key; a look kept at its filing (its routed line right after its "asked" line)
+  never held and is not listed. When the person's own Refine stands open as the ask stops holding, one more word goes: allowed.
+  B1691's five-minute wait after a round is written does not read `freed`, so its word comes after that wait.
 - **Only a step that is new or refined** gets a word, in every row of the gate's table (`queued` too): any other stored state
   gets none, also without a Branch or a card, where its status reads open or queued. Without a stored state the status decides.
 - **A waiting word is dropped** once its step is refined in the store and its block is ready with nothing to fold in (the
@@ -616,10 +625,10 @@ its "In progress" chip and filter and the warning before a step is closed no lon
   Typed and then restarted before anything was written, it can go twice, as any word of the board can.
 - **What failing would look like.** A step whose status reads "held: its refine is not ready" (its round is open) or "held:
   waits for the partner to fold in the answer to Q9" (ready, with an answer to fold in: B1533 and B1149) for longer than the
-  words before it take (half an hour each), with no ask open under it, no refine word since it came back or its last ask
-  closed, and the board not stopped on it: the gate missed it. A refined step's status never says the cap: it shows in the
+  words before it take (half an hour each), with no ask open under it that holds it (B1666), no refine word since it came back,
+  its last ask closed or its last ask stopped holding it, and the board not stopped on it: the gate missed it. A refined step's status never says the cap: it shows in the
   Refine list ("stopped") and on the Advisor's card (`refineStopped`). Two refine words on their way at once, or two delivered for one
-  step with nothing changed between them (no block, no closed ask, no failed or dropped word; a fix's hourly word aside): a
+  step with nothing changed between them (no block, no closed ask, no ask that stopped holding (B1666), no failed or dropped word; a fix's hourly word aside): a
   reading of the block has another key, or a status another rule. A go-live line whose item stays "landing" after its
   landing ended: its runner waits for something again.
 Tests: `test/refineBack.test.mjs` (the two cases, every way back by its real call, every way an ask closes, the key, the cap),
@@ -649,7 +658,9 @@ written is folded in as any, held or kept before or not; a released hold or a lo
 refresh. One difference stays on purpose (chat 1 decides): a how's decision marked blocking holds the hand-out
 (readyHold's blocking line reads `holdsBack`), never `refined`. Failing would look like a ready step that reads "waits for
 the answer to Q<n>" on a held or kept ask, or a step under "Your answers waiting" with only such asks open
-(`test/askHoldsRefined.test.mjs`).
+(`test/askHoldsRefined.test.mjs`; by the real calls, `test/askHoldsRefinedReal.test.mjs`). Chat 1's review: the rest planner
+(`parked.mjs` `openAskIds`) and the recap wait (`waitsOn.mjs` `keptRecapWaitOf`) read `holdsBack` too, and an ask that stops
+holding is an event of the refine gate (B1659's list below, `freedAsksOf`).
 
 **Stop, move or take out of the queue (B83).** The person, 2026-10-14, of the two choices: "1. A" (stop lets the worker
 reach a safe point: work committed and pushed, nothing new started) and "2. A" (the main chat makes the change). A

@@ -91,11 +91,39 @@ export const closedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id
   .filter(ask => valueOf(ask, 'State') !== 'open' && valueOf(ask, 'Via') !== 'refine' && !isHowDecision(ask, step))
   .map(ask => ({ id: valueOf(ask, 'Id'), since: valueOf(ask, 'Since') }))
 
+/** A History line of a hold for the person's words (askHold.mjs), its minute first. */
+const HELD_LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)(?::\d\d)?\s.*? held: the person's words at /
+/** A History line of an ask routed to the goal's recap (autopilot.mjs `routedWords`), its minute first. */
+const KEPT_LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)(?::\d\d)?\s+[^:]+:\s+autopilot: routed to recap\s*$/
+/** The ask's own filing line ("asked (look, ...)"). */
+const ASKED_LINE = /^-\s+\S+ \S+\s+[^:]+:\s+asked \(/
+
+/**
+ * B1666 (chat 1's review): the open asks under a step that stopped holding it at some point, `[{ id, since }]` by id, `since` the minute
+ * of the last time one did: held for the person's words (its newest hold line), or routed to the goal's recap after its filing (a look
+ * kept later, by the partner's or the main chat's hand-over or a later pass). The key of the step's refine block holds them
+ * (backlog.mjs `withAsks`, as `freed`) and the gate's rounds count from them (refineGate.mjs `countsFrom`), as B1659 does for a
+ * closed ask: once an ask stops holding, the block is asked about once more, also when its one word went before the ask was filed.
+ * An entry stays while the ask is open, so a released hold or a look no longer kept never brings back an old key. Not a look kept at
+ * its filing (its routed line follows its "asked" line): it never held, so it changes no key. Not the refine's own questions nor
+ * the decisions of an agreed how (`isHowDecision`), as `closedAsksOf`.
+ */
+export const freedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id'))
+  .filter(ask => valueOf(ask, 'State') === 'open' && valueOf(ask, 'Via') !== 'refine' && !isHowDecision(ask, step))
+  .flatMap(ask => {
+    const history = (ask.sections?.get('History') ?? []).map(line => String(line).trim())
+    const held = history.findLast(line => HELD_LINE.test(line))?.match(HELD_LINE)[1] ?? null
+    const kept = history.findLastIndex(line => KEPT_LINE.test(line))
+    const keptLater = kept > 0 && !ASKED_LINE.test(history[kept - 1]) ? history[kept].match(KEPT_LINE)[1] : null
+    const since = [held, keptLater].filter(Boolean).sort().at(-1) ?? null
+    return since === null ? [] : [{ id: valueOf(ask, 'Id'), since }]
+  })
+
 /**
  * B1666: whether an open ask holds back its step: not one held for the person's words (rule 15, Route asker: it asks nobody and
  * holds nothing until its chat re-asks, withdraws or releases it) nor a look the partner handed over that Autopilot keeps for the
  * recap (2026-11-02: it holds no worker and no refine). The ready list's line for blocking asks (guards.mjs `readyHold`), the
- * rest rule and the parked guard read this; a closed ask holds nothing here (an answer to fold in is `refineAsksOf`'s).
+ * flow's rest and parked guards, the rest planner (parked.mjs `openAskIds`) and the recap wait (waitsOn.mjs) read this; a closed ask holds nothing here (an answer to fold in is `refineAsksOf`'s).
  */
 export const holdsBack = ask => valueOf(ask, 'State') === 'open' && !isHeld(ask) && !isKeptLook(ask)
 

@@ -11,8 +11,7 @@
 //   hour, to the main chat (the repair rule held-elsewhere).
 
 import { openBlockersOf, sinceMs, valueOf } from './item.mjs'
-import { isHeld } from './askHold.mjs'
-import { isKeptLook } from './keptLook.mjs'
+import { holdsBack } from './stepAsks.mjs'
 import { waitsOnOf } from './waitsOn.mjs'
 import { checkpointOf } from './pause.mjs'
 import { logBranchName } from '../landing.mjs'
@@ -44,10 +43,10 @@ export const flowRests = flow => (flow?.step?.moves ?? []).some(move => move.fro
 
 /**
  * The open asks under a step, by id: not a look the partner handed over that Autopilot keeps for the goal's recap (it holds no worker, 2026-11-02),
- * and not an ask held for the person's words (rule 15: it asks nobody, so no rest moves its step to waiting on you).
+ * and not an ask held for the person's words (rule 15: it asks nobody, so no rest moves its step to waiting on you). B1666: the one rule, stepAsks.mjs `holdsBack`.
  */
 export const openAskIds = (items, id) => [...(items?.values?.() ?? [])]
-  .filter(one => valueOf(one, 'Kind') === 'ask' && valueOf(one, 'Of') === id && stateOf(one) === 'open' && !isKeptLook(one) && !isHeld(one)).map(idOf)
+  .filter(one => valueOf(one, 'Kind') === 'ask' && valueOf(one, 'Of') === id && holdsBack(one)).map(idOf)
   .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
 
 /** The step the owner of `item` works on now (taken or in progress), other than `item`, newest first: its id, or null. */

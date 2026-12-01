@@ -76,12 +76,14 @@ export function lastAnswerAt(step) {
 
 /**
  * B1659: from when the board's own rounds for a step count (`refineStop`): the newest of the person's last answer on it, its
- * last return to the ready list and its last closed ask (`refined.closed`), each as the end of its minute; 0 for none. So a
+ * last return to the ready list and its last closed ask (`refined.closed`), each as the end of its minute; 0 for none. B1666: and
+ * the last time an open ask under it stopped holding it (`refined.freed`). So a
  * step whose rounds were used up gets its word once it is back, or once its ask closed.
  */
 function countsFrom(step) {
   const returned = endOfMinute(msOf(historyOf(step).findLast(one => RETURNED.test(one)) ?? ''))
-  const closed = (step.refined?.closed ?? []).map(ask => endOfMinute(Date.parse(String(ask.since ?? '').replace(' ', 'T'))))
+  // B1666: and the last time an open ask under it stopped holding it (`refined.freed`), as a close.
+  const closed = [...(step.refined?.closed ?? []), ...(step.refined?.freed ?? [])].map(ask => endOfMinute(Date.parse(String(ask.since ?? '').replace(' ', 'T'))))
   return Math.max(0, ...[lastAnswerAt(step), returned, ...closed].filter(Number.isFinite))
 }
 
