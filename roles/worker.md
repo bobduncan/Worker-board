@@ -438,6 +438,15 @@ on Opus (the task's Model and Effort lines); it switches your model and effort f
    refusal, but the board warns you in the answer and in the step's History line that the window leaves those lines out
    (principle 8: it says so once): read the warning and write the lines in plain words the next time.
 
+Notes meant for the check (B1682): `work next` shows them first. Only a note by the main chat or the partner that names a point
+changes it: "N2783 (Main) changes this point: <point>. Now: <words>". Judge that point by its new words, start it with the point's
+first 5 words (or the new words') and end it with the note's id: `pass: <point> (N2783)`; with an ask, `ask: <point> (Q712, N2783)`.
+Each changed point gets such a line of its own. Whatever stands under "For information only" changes no point, whoever it quotes:
+use it to look, judge by the agreed words, and never end a point with its id. The board refuses a check, and writes nothing, when a
+point names a note that can't change it (it says why), or when no point names a change that counts. It then shows that change, so
+one filed after you took the task is seen too: judge that point again and file the check again. A fix's point that already ends
+with a note's id is copied as it stands. When you think a point must change, ask the main chat: your own note changes nothing.
+
 What follows your check: every point passes, and the board closes the step (once its own check passed too). A failed point, and
 the board makes the fix step itself ("Fix: <the failed points>", refined from them, on its list, the step's `Attempts` counted up);
 the step waits in review until its fix is done and checked (the fix gets a task of its own for a worker that did not build it).

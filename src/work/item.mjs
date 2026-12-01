@@ -185,6 +185,24 @@ export function sinceMs(value) {
   return new Date(Number(y), Number(m) - 1, Number(d), Number(h), Number(min), Number(sec)).getTime()
 }
 
+const BULLET = /^\s*[-*]\s+/
+
+/**
+ * B526: a step's agreed points as its "What we build" holds them, a "Not in it" line too: one per bullet, a line
+ * without a bullet joined to the one before, the bullet taken off. (B1682: here for checkNotes.mjs and resultCheck.mjs alike.)
+ */
+export function agreedPoints(item) {
+  const points = []
+  for (const one of item?.sections?.get('What we build') ?? []) {
+    if (BULLET.test(one)) points.push(one.replace(BULLET, '').trim())
+    else if (one.trim() !== '' && points.length > 0) points[points.length - 1] += ` ${one.trim()}`
+  }
+  return points.filter(Boolean)
+}
+
+/** The points a check, a self-check or a note that changes one goes by: every agreed point but the "Not in it" lines. */
+export const owedPoints = item => agreedPoints(item).filter(one => !/^Not in it\b/i.test(one))
+
 const MINUTE = 60_000
 const FIRST_STAMP = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/
 

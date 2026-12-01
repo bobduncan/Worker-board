@@ -35,6 +35,7 @@ import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
 import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
+import { NOTE_CHANGES, changesOf, changesSection, followNotes, followedLines, followedOf, followedWords, mayChangePoints, noteLines, notedWords, readChanges, speaksOfChange, withWords } from './checkNotes.mjs'
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
@@ -488,6 +489,7 @@ function steady(body, w, chat) {
 
 /**
  * T9.1.1: what `work next` adds for a Quality Assurance task: the step it checks (its title, where it stands, who built it),
+ * B1682: the notes for it (checkNotes.mjs `noteLines`: first what changes its points, then the rest for information only),
  * that step's agreed points and its standard, the lines the board's check word used to carry (`Why:`, `Board warnings:`,
  * `Demand:`, from the task's Context), and where the job is written. '' for any other task.
  */
@@ -504,6 +506,7 @@ function qaWords(item, items, w = { store: { items } }) {
     '',
     '',
     `Quality Assurance task: check ${checks}${step === undefined ? '' : ` "${valueOf(step, 'Title') ?? ''}" (${stateOf(step)})`} against its agreed points and its standard. Read roles/worker.md, "A Quality Assurance task"; you file the check with work checked ${checks}; you never work report this task.`,
+    ...(step === undefined ? [] : noteLines(item, step, items, typeof w.workPrefix === 'string' ? w.workPrefix : '')),
     ...(points.length === 0 ? [] : ['Agreed points:', ...points.map(one => `- ${one}`)]),
     ...(standard === null ? [] : [`Standard: ${standard}`]),
     // B1103: an ask point an open ask already asks names that ask; the person is never asked twice.
@@ -1818,6 +1821,9 @@ async function note(body, w) {
   if (to === null) return refuse(400, '"to" is you or main.')
   const text = lines(body.text)
   if (text.length === 0) return refuse(400, 'Say it in "text".')
+  // B1682: read before anything is written, so a refused change leaves nothing behind.
+  const changes = pointChanges(body, text, w)
+  if (!changes.ok) return changes
   if (body.of !== undefined) {
     const of = await load(body.of, w)
     if (!of.ok) return of
@@ -1830,8 +1836,35 @@ async function note(body, w) {
   }
   // The supervisor (spec 2026-10-24): the board's line to the person about a new or returning incident.
   const via = w.role === 'server' && body.via === 'supervisor' ? 'supervisor' : null
-  const made = await makeNote(w, to, text, body.of === undefined ? null : body.of, via)
-  return made.ok ? changed(made.item, `${valueOf(made.item, 'Id')}: noted for ${to === 'you' ? 'the person' : 'the main chat'}.`) : made
+  const made = await makeNote(w, to, text, body.of === undefined ? null : body.of, via, w.who, { role: w.role, changes: changes.section })
+  return made.ok ? changed(made.item, `${valueOf(made.item, 'Id')}: noted for ${to === 'you' ? 'the person' : 'the main chat'}.${changes.words}`) : made
+}
+
+/**
+ * B1682 (checkNotes.mjs): what a note says it changes of the agreed points of the step it is about, or of the step whose open check task
+ * it is about: `{ ok: true, section, words }`, `section` its `## Changes` (null for none), `words` what the answer adds. A "Changes
+ * point:" of the main chat or the partner that does not fit is refused; anyone else's is filed as it is and changes nothing.
+ */
+function pointChanges(body, text, w) {
+  const read = readChanges(text)
+  const none = { ok: true, section: null, words: '' }
+  if (read.changes.length === 0 && read.problems.length === 0) {
+    return speaksOfChange(text) ? { ...none, words: ' It changes no agreed point: "Changes point:" and "Now:" each start a line of their own.' } : none
+  }
+  if (!mayChangePoints(w.role)) return { ...none, words: ' It changes no agreed point: only a note by the main chat or the partner does. Ask one of them when a point must change.' }
+  const about = typeof body.of === 'string' ? w.store.items.get(body.of) : undefined
+  const step = about !== undefined && isQaTask(about) ? w.store.items.get(valueOf(about, 'Checks')) : about
+  if (step === undefined || kindOf(step) !== 'step') return refuse(400, 'Nothing was filed: name the step whose point changes, or its open check task, in "of" (B12).')
+  const closed = [about, step].find(one => CLOSED_STEP.includes(stateOf(one)))
+  if (closed !== undefined) return refuse(409, `Nothing was filed: ${valueOf(closed, 'Id')} is ${stateOf(closed)}${closed === step ? ', so no check goes by its points' : `; name ${valueOf(step, 'Id')} in "of"`}.`)
+  const kept = changesSection(step, read)
+  if (!kept.ok) return refuse(409, kept.why)
+  const id = valueOf(step, 'Id')
+  const fixes = openFixesOf(id, w.store.items)
+  return {
+    ok: true, section: kept.section,
+    words: ` It changes ${kept.count === 1 ? 'one agreed point' : `${kept.count} agreed points`} of ${id}: its next check goes by the new words.${fixes.length === 0 ? '' : ` Its open fix ${fixes.join(', ')} has points of its own: change them too when they say the old words.`}`,
+  }
 }
 
 /**
@@ -2635,7 +2668,10 @@ async function partnerSetting(body, w) {
 }
 
 // F65 (chat 1's review): the one-line `Text` the board page shows is cut at a word's end with "…" (`wordCut`); the Text section keeps all.
-async function makeNote(w, to, text, of, via = null, from = w.who) {
+// B1682: `role` is the author's, kept only for a note a chat files itself (`note`), and `changes` the points it changes (checkNotes.mjs).
+// A line of the words that would start a section ("## History") gets a space before it, so no words of a chat become the board's own record.
+async function makeNote(w, to, words, of, via = null, from = w.who, { role = null, changes = null } = {}) {
+  const text = words.map(one => one.replace(/^## /, ' ## '))
   const id = await nextId(w.dir, 'N', w.fs)
   // P5: the Supervisor's note about an incident names it (`Incidents`), so the board can take it down once it is fixed or gone (src/stillTrue.mjs).
   // Only from `of` (the incident the note is about), never from the words: a note about B995 that quotes "Fix X12" is about B995 and must
@@ -2643,9 +2679,9 @@ async function makeNote(w, to, text, of, via = null, from = w.who) {
   const incidents = via === 'supervisor' && typeof of === 'string' && /^X\d+$/.test(of) ? [of] : []
   const item = said({
     head: new Map([['Id', id], ['Kind', 'note'], ['From', from], ['To', to], ...(via === null ? [] : [['Via', via]]), ...(incidents.length === 0 ? [] : [['Incidents', incidents.join(', ')]]), ['State', 'unread'], ['Since', stamp(w.now)], ['Text', wordCut(text.join(' '), LINE_CHARS)]]),
-    sections: new Map([['Text', text], ...(of === null ? [] : [['About', [of]]])]),
+    sections: new Map([['Text', text], ...(of === null ? [] : [['About', [of]]]), ...(changes === null ? [] : [[NOTE_CHANGES, changes]])]),
     problem: null,
-  }, w, 'noted')
+  }, w, role === null ? 'noted' : notedWords(role))
   const done = await save(item, null, w)
   return done.ok ? { ok: true, item } : done
 }
@@ -3632,6 +3668,8 @@ async function qaEnd(body, w) {
  * kept beside the points and never counted), `score` at will ("82 of 75"). Kept under "## Checked". All pass: the step is done once the board's
  * own check passed too. A failed point makes a fix step for the same worker (fixStep) and counts an attempt; a point
  * only the person can judge (ask) makes none: the worker that checked asks them, and the step waits in review.
+ * B1682: a point judged by a note's new words ends with the note's id ("pass: <point> (N2783)"). A note that cannot change it, or a
+ * change that counts and no point names, is refused (checkNotes.mjs `followNotes`); "## Checked" and History keep the notes followed.
  */
 async function checked(body, w) {
   // B358: the re-check of a goal before its tick (T9.1.1: still the partner's).
@@ -3657,6 +3695,11 @@ async function checked(body, w) {
   // every fail text and "Makes pass" line; the checker of any other step keeps its own points (the brief: the check stays as it is).
   const few = fewPointsWhy(id, found.item, read.points.length, { fixOnly: true })
   if (few !== null) return refuse(400, few)
+  // B1682: the board's own filing repeats the last check's points and the notes it followed, so it is never refused for a note.
+  const isBoards = w.role === 'server' || w.boardFiles === true
+  const noteRule = isBoards ? null : followNotes(found.item, w.store.items, read.points)
+  if (noteRule !== null && !noteRule.ok) return refuse(409, noteRule.why)
+  const followed = noteRule === null ? followedOf(found.item) : followedLines(noteRule.followed)
   // One question per task (2026-10-31): what the checker asked while it checked was kept on its task as ask: points; the check
   // carries each one it leaves out.
   const askedWhileChecking = holder.qa === null ? [] : (holder.qa.sections.get('Ask points') ?? []).map(one => one.replace(/^-\s*/, '').trim()).filter(Boolean)
@@ -3679,7 +3722,7 @@ async function checked(body, w) {
   let item = copy(found.item)
   // B701: the plain lines for the person's task window, kept beside the points.
   const noted = NOTES.filter(name => read.notes?.[name] !== undefined).map(name => `${name[0].toUpperCase()}${name.slice(1)}: ${read.notes[name]}`)
-  item.sections.set('Checked', [`Evidence: ${evidence}`, ...(score === '' ? [] : [`Score: ${score}`]), ...noted, ...points.map(one => `- ${one.verdict}: ${one.text}`)])
+  item.sections.set('Checked', [`Evidence: ${evidence}`, ...(score === '' ? [] : [`Score: ${score}`]), ...noted, ...followed, ...points.map(one => `- ${one.verdict}: ${one.text}`)])
   let fix = null
   if (failed.length > 0) {
     // B832: the fix step it makes carries the checker's size (B821 had none).
@@ -3697,8 +3740,8 @@ async function checked(body, w) {
   // B706 (principle 8): a failed check whose plain lines are missing or not plain is taken, and says so once: in the answer and the History line.
   const unplain = checkLinesWarning(read.notes, failed.length)
   const words = failed.length > 0
-    ? `result check failed: ${summary}; fix ${fix} for ${owner}${judged.length === 0 ? '' : `; ${judged.length} for you to judge`}${unplain === '' ? '' : `; ${unplain}`}`
-    : judged.length > 0 ? `result check waits for you: ${summary}; ${judged.length} for you to judge` : `result check passed: ${summary}`
+    ? `result check failed: ${summary}; fix ${fix} for ${owner}${judged.length === 0 ? '' : `; ${judged.length} for you to judge`}${followedWords(followed)}${unplain === '' ? '' : `; ${unplain}`}`
+    : `${judged.length > 0 ? `result check waits for you: ${summary}; ${judged.length} for you to judge` : `result check passed: ${summary}`}${followedWords(followed)}`
   item = said(ordered(item), w, words)
   if (failed.length === 0 && judged.length === 0) {
     const closed = move(item, 'done', 'server', w, flowCtx(w, [item]))
@@ -3798,8 +3841,8 @@ async function fixStep(origin, failed, w, points = failed, size = '', { open = f
   const effort = liftEffortLine(effortLineOf(origin), guarded)
   const model = liftModelLine(modelLineOf(origin), guarded)
   // B526: under each failed point, the agreed point of the step it fixes that it must make pass, so its check ticks
-  // the intent, not only the words of the fail.
-  const passes = parentPointsOf(origin, points, failed, w.store.items)
+  // the intent, not only the words of the fail. B1682: a point a note changed, by its new words.
+  const passes = parentPointsOf(origin, points, failed, w.store.items, { changesOf: step => changesOf(step, w.store.items) })
   // B664 (X8 a third time: chains of four and five patches of the same way): a chain that had two tries already gets
   // its next fix open, not refined, so no worker takes a third patch of the same way: the board's refine word brings it
   // to the partner, who refines it another way ("Tried before: ..."), roles/partner.md "Two rounds, then another way".
@@ -4895,7 +4938,7 @@ const REPORTED_STATES = ['review', 'in line']
 function refineRefused(item, w) {
   if (!REPORTED_STATES.includes(stateOf(item))) return null
   const id = valueOf(item, 'Id')
-  return refuse(409, `${id} is ${stateOf(item) === 'review' ? 'in review' : stateOf(item)}: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}) and tell ${checkerWords(item, w)}.${stateOf(item) === 'in line' ? ' If the line gives it back, call refined then.' : ''}`)
+  return refuse(409, `${id} is ${stateOf(item) === 'review' ? 'in review' : stateOf(item)}: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}), with two lines for each point: "Changes point: <its first words>" and "Now: <what counts instead>". Then tell ${checkerWords(item, w)}.${stateOf(item) === 'in line' ? ' If the line gives it back, call refined then.' : ''}`)
 }
 
 /**
@@ -5272,7 +5315,7 @@ async function refileCheck(stepId, w) {
     id: stepId,
     evidence: check.evidence ?? `none (the person answered ${ids})`,
     ...(check.score === null ? {} : { score: check.score }),
-    points: check.points.map(one => (one.verdict !== 'ask' ? `${one.verdict}: ${one.text}` : isNo ? `fail: ${one.text} (the person said: ${spoken})` : `pass: ${one.text}`)),
+    points: check.points.map(one => (one.verdict !== 'ask' ? `${one.verdict}: ${one.text}` : isNo ? `fail: ${withWords(one.text, `(the person said: ${spoken})`)}` : `pass: ${one.text}`)),
   }, { ...fresh, boardFiles: true })
   if (!filed.ok) return tell()
   const { fix, qa } = filed.result
