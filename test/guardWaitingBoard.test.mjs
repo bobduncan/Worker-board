@@ -20,6 +20,7 @@ import { guardTrips } from '../src/focus.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
+import { absentAs } from '../src/write.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -184,6 +185,16 @@ async function garden(t, { goals, items, focus = null, settings = {} }) {
       const lines = (await readFile(join(board, 'data', 'outbox.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(one => JSON.parse(one))
       return [asked.toSorted(), lines.filter(one => one.command === 'evaluate' && typeof one.text === 'string').map(one => one.about).toSorted()]
     },
+    /** A folder stands in the place of the goals' file, so it can't be read or written; and gone again, with the file as it was. */
+    block: async () => {
+      await rename(kept, `${kept}.away`).catch(absentAs(null))
+      await mkdir(kept)
+    },
+    unblock: async () => {
+      // The board may read the folder at that moment: tried again.
+      await until('the folder gone', () => rmdir(kept).then(() => true, () => false))
+      await rename(`${kept}.away`, kept).catch(absentAs(null))
+    },
     failing: async () => (await self.state()).loops.failing.map(one => one.name),
     change: async (file, from, to) => {
       const text = await readFile(file, 'utf8')
@@ -235,17 +246,24 @@ test('the partner\'s chat is missing while goals trip the guard: kept once each,
   await g.keeps(['G1', 'G3'])
   for (const id of ['Q1', 'Q2', 'Q4']) await g.no(id)
   await Promise.all(['B5', 'B7'].map(g.fails))
+  const before = ['G1', 'G2', 'G3', 'G4', 'G5', 'G7']
+  await g.keeps(before)
+  // G6's own write fails (a folder stands in the file's place): it is kept in memory.
+  await g.block()
   await g.fails('B10')
+  await until('the failure to keep G6', async () => (await g.failing()).includes('guard'))
   const all = ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7']
-  await g.keeps(all)
   await refreshes()
-  assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, all], 'nothing starts while the chat is missing')
+  assert.deepEqual(await g.evaluations(), NONE, 'nothing starts while the chat is missing')
   await g.change(g.map, '- [~] G5 ', '- [x] G5 ')
   await g.change(g.step('B10'), 'State: review', 'State: done')
 
-  // The chat comes back while the person pauses: nothing starts, and all are kept.
+  // The chat comes back while the person pauses: nothing starts, and a pass writes G6 once the file can be written.
   assert.equal((await g.person('/api/work', { action: 'pause-all' })).status, 200)
   await g.archive(false)
+  await refreshes()
+  await g.unblock()
+  await g.keeps(all)
   await refreshes()
   assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, all], 'nothing starts while the person pauses')
   assert.equal((await g.person('/api/work', { action: 'resume-all' })).status, 200)
@@ -264,7 +282,11 @@ test('a restart while the chat is missing, a run that fails, a file that can\'t 
   })
   await g.seen(false)
   await g.archive(true)
+  // Its first write fails; a pass writes it while the chat is still missing, so the restart keeps it.
+  await g.block()
   await g.fails('B2')
+  await until('the failure to keep G1', async () => (await g.failing()).includes('guard'))
+  await g.unblock()
   await g.keeps(['G1'])
   await g.stop()
   await g.start()

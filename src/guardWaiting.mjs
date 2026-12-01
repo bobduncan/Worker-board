@@ -3,7 +3,7 @@
 // list (the settings name one, config.mjs `namesPartner`) it has nobody to ask, and until then it stopped there: no evaluation started
 // before another check failed or another ask was answered, which could be never. Now a goal that trips the guard at that moment
 // (`keepTripped`) is kept in a small file of the board's own (`data/guard-waiting.json`, `{ "goals": ["G3"] }`), once per goal and
-// over a restart. The look that asks evaluations again (`evaluateAgainNow`: the chat is there, the person does not pause) runs the
+// over a restart. A look at every pass (`waitingGuardsNow`), once the chat is there and the person does not pause, runs the
 // guard for each. The guard decides anew then, so nothing starts for a goal that is done, trips no more or has its evaluation. Only
 // such a goal is looked at, never every open one, nor one whose failed check tripped nothing: after the person's No reopens a how,
 // failed checks from before its Go count again, and a look would start an evaluation right after that No.
@@ -14,6 +14,7 @@
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 
+import { hhmm } from './clicks.mjs'
 import { absentAs, writeAtomic } from './write.mjs'
 
 /** The ids a file's text holds. Throws for anything but that: a file that can't be read is never an empty one. */
@@ -29,59 +30,113 @@ function idsOf(text, file) {
 }
 const isGoal = id => /^G\d+$/.test(String(id))
 
+/** Nobody waits longer than this for the file. What runs on it goes on, and counts when it ends (as B1668's KEPT_WRITE_MS). */
+export const FILE_WAIT_MS = 5000
+
+/** The clock: `after(ms, run)` runs `run` once and answers what cancels it; a test makes its own. */
+const CLOCK = {
+  now: Date.now,
+  after: (ms, run) => {
+    const timer = setTimeout(run, ms)
+    return () => clearTimeout(timer)
+  },
+}
+
 /**
- * The goals kept in `file`, one change at a time:
- * - `keep(id)`: once per goal. Throws when it could not be written; the id then stands in memory and is written at the next look.
- * - `waiting()`: `{ list, error }`: each goal as `{ id, mark }`. A file that can't be read (or written) is the `error`, beside the
- *   goals this board knows itself; the file stays as it is.
- * - `done(one)`: one of that list ran. It stays when its goal was kept again since (`mark`): the chat went missing anew.
+ * The goals kept in `file`. Memory holds what is not on file yet: the goals to add and the ones that ran. One update at a time
+ * brings the file up to date with both (it reads, then writes when something changed), and the calls made meanwhile share the next
+ * one. So no second write ever starts beside one that hangs, whose late end could put back older content. A call waits
+ * FILE_WAIT_MS at most, then throws "still writing since 12:40" (or reading); while an update is that late, a new call throws at
+ * once. The update goes on, and what it wrote counts when it ends.
+ * - `keep(id)`: once per goal. Throws when it is not on file; it then stands in memory, and every later call here writes it.
+ * - `write()`: what is not on file yet is written; nothing is read when there is none. Each pass of the board calls it, also while
+ *   the partner's chat is missing or the person pauses, so a restart then keeps the goal.
+ * - `waiting()`: `{ list, error }`: each goal as `{ id, mark }`. A file that can't be read or written (in time) is the `error`,
+ *   beside the goals this board knows itself; one that can't be read stays as it is.
+ * - `done(one)`: one of that list ran. It stays when its goal was kept again since (`mark`): the chat went missing anew. One that
+ *   can't be taken out of the file doesn't run again here; after a restart its guard decides anew.
  */
-export function guardWaiting({ file, read = () => readFile(file, 'utf8'), write = text => writeAtomic(file, text) }) {
+export function guardWaiting({ file, read = () => readFile(file, 'utf8'), write = text => writeAtomic(file, text), clock = CLOCK }) {
   /** Kept, but not on file yet. */
   const unwritten = new Set()
+  /** Ran, but still on file. */
+  const ran = new Set()
   /** How often each goal was kept by this board. */
   const marks = new Map()
   const markOf = id => marks.get(id) ?? 0
-  let turn = Promise.resolve()
-  const inTurn = run => {
-    const now = turn.then(run)
-    turn = now.catch(() => {}) // the caller gets the error
-    return now
-  }
-  const onFile = async () => {
+  const known = ids => ids.map(id => ({ id, mark: markOf(id) }))
+  /** The update that runs now (`{ since, doing, over }`), and the result of the one that starts after it, or null. */
+  let running = null
+  let next = null
+  const update = async turn => {
     const text = await read().catch(absentAs(null))
-    return text === null ? [] : idsOf(text, file)
+    const before = text === null ? [] : idsOf(text, file)
+    const out = [...ran]
+    const after = [...new Set([...before, ...unwritten])].filter(id => !out.includes(id))
+    if (after.length !== before.length || after.some(id => !before.includes(id))) {
+      turn.doing = 'writing'
+      await write(`${JSON.stringify({ goals: after })}\n`)
+    }
+    // Only what is on file now, or out of it: a goal kept (or run) during the write is the next update's.
+    for (const id of after) unwritten.delete(id)
+    for (const id of out) ran.delete(id)
+    return after
   }
-  const put = goals => write(`${JSON.stringify({ goals })}\n`)
-  /** Writes what is not on file yet; the goals on file then. */
-  const written = async () => {
-    const before = await onFile()
-    const missing = [...unwritten].filter(id => !before.includes(id))
-    if (missing.length > 0) await put([...before, ...missing])
-    unwritten.clear()
-    return [...before, ...missing]
+  const begin = () => {
+    const turn = { since: clock.now(), doing: 'reading' }
+    running = turn
+    const result = update(turn).finally(() => { running = null })
+    turn.over = result.catch(() => {}) // its callers get the error
+    return result
+  }
+  /** An update that starts after this call: at once, or when the running one is over. */
+  const soon = () => {
+    if (running === null && next === null) return begin()
+    if (next === null) {
+      next = (running?.over ?? Promise.resolve()).then(() => {
+        next = null
+        return begin()
+      })
+      next.catch(() => {}) // the callers that still wait get the error
+    }
+    return next
+  }
+  /** The goals on file after such an update, or an error at the limit. */
+  const onFile = async () => {
+    const since = clock.now()
+    const late = () => new Error(`${basename(file)}: still ${running?.doing ?? 'waiting'} since ${hhmm(running?.since ?? since)}`)
+    const isLate = running !== null && since - running.since >= FILE_WAIT_MS
+    const result = soon()
+    if (isLate) throw late()
+    let cancel = () => {}
+    const limit = new Promise((_, fail) => { cancel = clock.after(FILE_WAIT_MS, () => fail(late())) })
+    return Promise.race([result, limit]).finally(() => cancel())
   }
   return {
     keep: async id => {
       if (!isGoal(id)) return
       marks.set(id, markOf(id) + 1)
+      ran.delete(id)
       unwritten.add(id)
-      await inTurn(written)
+      await onFile()
     },
-    waiting: () => inTurn(async () => {
-      const known = ids => ids.map(id => ({ id, mark: markOf(id) }))
+    write: async () => {
+      if (unwritten.size + ran.size > 0) await onFile()
+    },
+    waiting: async () => {
       try {
-        return { list: known(await written()), error: null }
+        const goals = await onFile()
+        return { list: known([...new Set([...goals, ...unwritten])].filter(id => !ran.has(id))), error: null }
       } catch (error) {
         return { list: known([...unwritten]), error }
       }
-    }),
-    done: ({ id, mark }) => inTurn(async () => {
+    },
+    done: async ({ id, mark }) => {
       if (markOf(id) !== mark) return
       unwritten.delete(id)
-      const before = await onFile()
-      if (before.includes(id)) await put(before.filter(one => one !== id))
-    }),
+      ran.add(id)
+      await onFile()
+    },
   }
 }
 
@@ -112,4 +167,13 @@ export async function runWaiting(goals, run) {
     await goals.done(one).catch(error => { failed = error })
   }
   if (failed !== null) throw failed
+}
+
+/**
+ * A pass's look at the goals that wait: their guards run (`run`) when they can (`canRun`: the partner's chat is there and the person
+ * does not pause), else only what is not on file yet is written. It answers nothing, so no pass ever waits for it: a hung
+ * write here would hold every later pass. One look at a time (`loops.single`), which shows as failing once it runs for 10 minutes.
+ */
+export function lookAtWaiting({ goals, loops, canRun, run }) {
+  void loops.single('guard-waiting', () => (canRun ? runWaiting(goals, id => loops.run('guard', () => run(id))) : goals.write()))
 }

@@ -203,8 +203,9 @@ async function withdrawStale({ dir, assetsDir, outbox, prefix, fs, now = Date.no
   for (const message of lines) {
     const why = workLineWhy(message, items, { prefix, now, assets })
     if (why === null) continue
-    await outbox.update(message.id, { state: 'dropped', why, closedAt: now })
-    gone.push(message)
+    // B1669: `close` looks at its state again: a word its chat took while the store was read stays taken. As 'dropped' it would
+    // count as one that never arrived (unaskedWord.mjs), and another would go.
+    if (await outbox.close(message.id, 'dropped', why, now)) gone.push(message)
   }
   for (const message of gone) {
     const start = outbox.outbox().find(one => one.id === message.wake && one.state === 'waiting')

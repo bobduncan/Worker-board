@@ -103,7 +103,7 @@ import { goalsToFree, rethinkHolds } from './src/work/rethink.mjs'
 import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
-import { guardWaiting, keepTripped, runWaiting } from './src/guardWaiting.mjs'
+import { guardWaiting, keepTripped, lookAtWaiting } from './src/guardWaiting.mjs'
 import { productPlanFile, readMove } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
@@ -1485,7 +1485,7 @@ async function main(args) {
    * Go, else since its first refined step) the partner is switched to Opus at max and asked for the fundamental
    * evaluation at once, with what was tried: no model question to the person (the person, 2026-10-28).
    * B1669: with the partner's chat missing (the settings name one) it can't ask it, so a goal that trips the guard now is kept until
-   * the chat is back (`waitingGuards`, run by evaluateAgainNow); until then nothing ran the guard again before another failed check
+   * the chat is back (`waitingGuards`, run by waitingGuardsNow); until then nothing ran the guard again before another failed check
    * or answer. One whose map or store can't be read is kept too. A board whose settings name no partner keeps none. Answers true
    * when it ran to its end.
    */
@@ -1515,13 +1515,10 @@ async function main(args) {
   /**
    * B528: while an evaluation runs and has not ended, its word goes to the partner again every 30 minutes (src/focus.mjs
    * `evaluationsAgain`), so a word that did not arrive (refused, expired, lost) never leaves it waiting unseen. Not while
-   * the person pauses. B1669: first the guard runs for each goal kept while the partner's chat was missing (guardNow), on a loop
-   * of its own: a failure there (its file can't be read) stops no evaluation from being asked again. Only for those goals, never
-   * for every open one: failed checks from before a Go count again once the person's No reopens the how (src/guardWaiting.mjs).
+   * the person pauses. B1669: the goals kept while the partner's chat was missing are waitingGuardsNow's, after this one.
    */
   const evaluateAgainNow = async state => {
     if (!writesMap || workDir === null || (state.advisor ?? null) === null || isHolding(state.pause)) return
-    await loops.run('guard-waiting', () => runWaiting(waitingGuards, id => loops.run('guard', () => guardNow(id))))
     // 2026-10-24: a guard whose ask to the person stands: its answer starts the evaluation, also one the board missed.
     for (const id of await guardsAsking({ goalsFile: projectFile(config, 'goals') })) await loops.run('guard', () => guardNow(id))
     // 2026-10-24: Fable never stays on: a partner the board set on Fable goes back once no evaluation with the person's yes
@@ -1538,6 +1535,16 @@ async function main(args) {
     if (again.length === 0) return
     await partnerModeNow(state, mode => `the goal guard: the evaluation of ${again.map(words => words.about).join(', ')} has not ended (${PARTNER_MODES[mode].label})`)
     for (const words of again) await toPartner(words, {}, state)
+  }
+  /**
+   * B1669: at every pass, the goals kept while the partner's chat was missing (guardNow): the guard runs for each once the chat is
+   * back and the person does not pause. Before that, a goal whose write failed is written again, so a restart keeps it. Nobody
+   * waits for it (`lookAtWaiting`), so a file that hangs holds no pass. Only for those goals, never for every open one: failed
+   * checks from before a Go count again once the person's No reopens the how (src/guardWaiting.mjs). A closing board starts none.
+   */
+  const waitingGuardsNow = state => {
+    if (!writesMap || workDir === null || isClosing) return
+    lookAtWaiting({ goals: waitingGuards, loops, canRun: (state.advisor ?? null) !== null && !isHolding(state.pause), run: guardNow })
   }
   /**
    * B677: every part of the focus goal is done and it has no Demo line: the word `goal demo:` goes to the partner once, then
@@ -5523,6 +5530,8 @@ async function main(args) {
         })
         // B528: an evaluation that has not ended is asked of the partner again; on its own, so a failure stops no delivery.
         await loops.run('evaluate-again', () => evaluateAgainNow(state))
+        // B1669: the goals whose guard waits for the partner's chat; after the evaluations asked again, and never waited for.
+        waitingGuardsNow(state)
         // Stop and rethink: the holds of a rethink whose evaluation ended are freed.
         await loops.run('rethink-free', () => rethinkFreeNow(state))
         // B677: the goal demo asked of the partner once every part of the focus is done.

@@ -38,7 +38,8 @@ const hasEnded = message => message.retriedAs !== undefined || ['dropped', 'expi
  * The word that goes now for a wait (`unaskedKey`) to the partner `to`, or null for none: `{ key, close }`. `close` are the ids of
  * the wait's earlier words that could still go or come back by themselves, to close first, so two never arrive: one that failed for
  * good (the outbox sends it again once its chat is replaced, store.mjs `revive`), and one that still waits for another chat than
- * `to` (the settings name another partner now).
+ * `to` (the settings name another partner now). That closed one counts as a try: a third word that waits for another chat than `to`
+ * stays, as no fourth goes. It ends with its wait, or once that chat takes it.
  */
 export function nextUnasked(wait, outbox, to) {
   const words = outbox.filter(message => unaskedWaitOf(message.syncKey) === wait)

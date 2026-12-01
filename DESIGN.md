@@ -11032,8 +11032,9 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
     Once that ends (its ask is filed or named, the step left review, a new check), it is dropped with why. It is never late
     for its chat (`store.mjs` `keepMs`): after `answerKeepHours` it could not be taken, and would have kept every other from going.
     It holds back only the other words of its own wait. While the wait lasts and the chat never takes it, it stays: the health
-    summary marks the step late, and `undelivered` names the word. It ends when it is taken, when its wait ends, or when the
-    settings name another partner.
+    summary marks the step late, and `undelivered` names the word. It ends when it is taken or when its wait ends. When the
+    settings name another partner, it is closed as the next word goes, and counts as a try. So a third word that waits for the
+    old partner stays until its wait ends (or that chat takes it), and the new partner gets none. It's rare, and three words are the limit.
   - A word that ended without arriving (dropped, expired, failed for good) is not counted as sent. While the wait is the same and
     the chat is in the list, another goes under its own key, at the next run. That includes one dropped before B1669. While one
     waits, and once one arrived (taken, delivered, copied), none goes. At most `UNASKED_TRIES` (3) words go per wait; a new wait
@@ -11046,7 +11047,12 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
     failure. The failed word then goes again beside the new one.
   - The third word that goes for one step within a day makes the incident of `repair-repeats`. Its subject is the step, and its
     evidence ends with the word's key (the wait). It comes when that word is sent, whether it arrives or not. The check tasks that
-    `unchecked` makes for the step that day count too. Three words spread over more than a day make none.
+    `unchecked` makes for the step that day count too, so it can come sooner. Three words
+    spread over more than a day make none: then only the late line of the health summary is left (a rule for that is a step of its own).
+  - A refresh that withdraws a word (`withdrawStale`) closes it with `close`, which looks at its state again. A word its chat took
+    while the store was read stays taken; before, it became 'dropped', which now means that it did not arrive. This holds for
+    every work line: one taken in that moment stays taken (then delivered or failed, as its chat says), and is not counted as
+    withdrawn. Its start word is not closed for it, and a notes line taken so holds the next one for `NOTE_TAKEN_MS`, as any taken one does.
   - Every other word of the sync check keeps its 30 minutes and its key that is sent once.
 - **The goal guard** (B359). It runs only after a failed check or an answer, and stopped when the partner's chat was missing.
   `evaluateAgainNow` then looked only at evaluations already asked for, so the goal's own never started before another failed check
@@ -11055,12 +11061,23 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
   goal map and the store as they are then. If one of them can't be read, the goal is kept too, and the loop `guard` shows the error.
   - **The file**: `data/guard-waiting.json` in the board's folder, `{ "goals": ["G3"] }`, each goal once (`src/guardWaiting.mjs`). A
     restart keeps it. A board whose settings name no partner keeps none.
-  - Once the chat is back and the person does not pause, the look of `evaluateAgainNow` runs `guardNow` for each kept goal. The
+  - Once the chat is back and the person does not pause, the look of `waitingGuardsNow` runs `guardNow` for each kept goal. The
     guard decides anew: nothing starts for a goal that is done, trips no more or has its evaluation. `guardGoal` runs one at a
     time, so a failed check at the same moment gives one evaluation and one word.
   - A goal leaves the file only after a run that worked. After an error, or when the chat went missing again meanwhile, it stays
     for the next look. A file that can't be read never counts as empty: it stays as it is, and the loop `guard-waiting` shows
-    as failing. The goals that could not be written wait in memory: they run all the same, and are written once the file can be.
+    as failing. The goals that could not be written wait in memory. They run all the same once the chat is back, and until they
+    are on file every pass tries to write them, also while the chat is missing or the person pauses. From then on a restart keeps them.
+  - **A file that hangs** (the review's finding, the same fault as B1668's point 5): no pass waits for the look (`lookAtWaiting`
+    starts it with `loops.single`: one at a time, shown as failing once it runs for 10 minutes). One update of the file runs at
+    a time, and the calls made meanwhile share the next one, so no write starts beside one that hangs. A call waits 5 s at most
+    (`FILE_WAIT_MS`), then fails with "still writing since 12:40" (or reading). The update goes on, and counts when it ends.
+    After a write, only what is on file now leaves memory, so a goal kept during it is written next. If the update never ends,
+    the file stays as it is until a restart: the goals in memory still run, those only on file don't. A restart can cut a look
+    off: its goal stays on file until the look is done, and an evaluation that started but got no word is asked again after 30 minutes.
+  - The look starts after `evaluateAgainNow` and can run beside it. Between `Evaluation asked` and its word, `evaluationsDue` took an
+    earlier evaluation's word as the last one, so it could ask again at once: two words. Now it counts from `Evaluation asked`
+    at the earliest. (By reading, a guard after a failed check could already run beside it like this.)
   - Only the kept goals are looked at, never every open one, and a failed check that trips nothing keeps no goal. Three failed
     checks from before a Go don't trip a goal, but once the person's No reopens its how, they do. A look at every goal, or at one
     kept without tripping, would start an evaluation right after that No.

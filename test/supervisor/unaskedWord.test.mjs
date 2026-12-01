@@ -5,7 +5,7 @@
 // Over time on a made-up clock, through the repair rule, the delivery and an outbox on disk (a restart reads it anew). Made-up names.
 
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import * as files from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -24,6 +24,7 @@ import { share, writeStore } from '../../src/work/store.mjs'
 import { workLineWhy } from '../../src/work/workLines.mjs'
 
 share.ms = 0
+const { mkdtemp, readFile, rm } = files
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -91,9 +92,10 @@ async function board(t, items) {
       }
       return sent
     },
-    refresh: async (now, { pause = null } = {}) => {
-      await self.write()
+    refresh: async (now, { pause = null, fs } = {}) => {
+      if (fs === undefined) await self.write()
       return deliverWork({
+        ...(fs === undefined ? {} : { fs }),
         state: { reconciled: {}, chats: [], chatPrefix: '', pause }, dir: work, outbox, apply: async () => ({ ok: true }),
         now, maxChars: 2000, newId, keep: { ...KEEP, pause },
       })
@@ -366,6 +368,46 @@ test('another sync word is still dropped after 30 minutes, and its key is still 
   await b.refresh(PLAIN.due + 31 * MIN)
   assert.equal(b.outbox.outbox()[0].state, 'dropped')
   assert.equal(await b.wake(key, PLAIN.due + 40 * MIN, { chat: 'Digger' }), null)
+})
+
+test('a word its chat takes while a refresh reads the store stays taken, also when its wait had ended: the wait comes back, and none goes again', async t => {
+  const b = await board(t, PLAIN.items())
+  await b.sync(PLAIN.due)
+  // An open fix ends the wait for a moment; the partner takes the word between the refresh's list of words and its close.
+  const now = PLAIN.due + 5 * MIN
+  b.items.set('B9', item({ Id: 'B9', Kind: 'step', Title: 'Fix: the lamps', State: 'refined', 'Fix of': 'B7', Since: at(now) }))
+  assert.equal(reviewWaitOf(b.items.get('B7'), b.items, null, now).kind, 'fix')
+  await b.write()
+  let taken = null
+  const fs = { ...files, readdir: async (...args) => {
+    taken ??= await b.take(now)
+    return files.readdir(...args)
+  } }
+  const done = await b.refresh(now, { fs })
+  assert.deepEqual([taken, done.withdrawn, b.words()], [[keyOf(PLAIN)], [], [[keyOf(PLAIN), 'taken']]])
+  assert.equal(await b.outbox.settle('Partner', { typed: ['m1'] }, now + MIN), 1)
+  b.items.delete('B9')
+  assert.deepEqual(await b.sync(now + 10 * MIN), [])
+  assert.deepEqual(b.words(), [[keyOf(PLAIN), 'delivered']])
+})
+
+test('a third word that waits for an old partner stays, and the new one gets none: three words are the limit', async t => {
+  const b = await board(t, PLAIN.items())
+  const coach = { partner: { name: 'Coach', state: 'free', isRunning: true } }
+  for (const n of [1, 2]) {
+    await b.sync(PLAIN.due + n * MIN)
+    await dropped(b, `m${n}`, PLAIN.due + n * MIN)
+  }
+  assert.deepEqual(await b.sync(PLAIN.due + 3 * MIN), [keyOf(PLAIN, 3)])
+  for (const hours of [1, 30, 100]) {
+    await b.refresh(PLAIN.due + hours * HOUR)
+    assert.deepEqual(await b.sync(PLAIN.due + hours * HOUR, coach), [])
+  }
+  assert.deepEqual(b.outbox.outbox().map(one => [one.to, one.state]), [['Partner', 'dropped'], ['Partner', 'dropped'], ['Partner', 'waiting']])
+  // It ends with its wait.
+  b.items.set('B7', step(T0, { state: 'done' }))
+  await b.refresh(PLAIN.due + 101 * HOUR)
+  assert.equal(b.words().at(-1)[1], 'dropped')
 })
 
 test('the settings name another partner meanwhile: the word that waits for the old one is closed, and one goes to the new one', async t => {
