@@ -863,6 +863,21 @@ test('the wait starts at the newest round, not where it is made ready; without o
   assert.equal(until('2026-11-30 09:00 Worker 1: made by the result check of B2', '2026-11-30 09:20 Advisor: refined is ready'), null)
 })
 
+test('a round stamped an hour ahead (the clocks went back) holds no word: it goes at once, once; at the start of its own minute it waits', () => garden(async g => {
+  const id = await newStep(g)
+  toSecond(g, 0)
+  const now = g.now
+  g.now = now + HOUR
+  await g.open(id)
+  g.now = now
+  assert.deepEqual(await leftOpen(g), [[id, 0]], 'at once, and none as the clock passes the round\'s minute')
+  const other = await newStep(g)
+  toSecond(g, 0)
+  await g.open(other)
+  assert.equal(new Date(g.now).getSeconds() + new Date(g.now).getMilliseconds(), 0, 'the very start of the minute')
+  assert.equal(await g.look(), null)
+}))
+
 test('just written by another chat than the partner: it waits too', () => garden(async g => {
   for (const by of ['Advisor 2', 'Lead']) {
     // Ready once by the partner: only its first time on the ready list is the partner's alone (flow.json).

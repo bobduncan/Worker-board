@@ -691,6 +691,12 @@ test('14d. B1691: a step whose round was only just written is no cause of none-r
   assert.deepEqual(signal(NOW + 6 * MIN), { causes: held, left: { B1201: "in the refine gate's line (back)", B1202: "in the refine gate's line (new)" } })
   const sent = ['B1201', 'B1202'].map(id => ({ id: `w-${id}`, to: 'Advisor', command: 'refine', about: id, round: 3, board: true, at: NOW + 6 * MIN, state: 'waiting' }))
   assert.deepEqual(signal(NOW + 7 * MIN, sent), { causes: held, left: { B1201: 'a word to the Advisor is in flight', B1202: 'a word to the Advisor is in flight' } })
+  // An open word leaves the step out for a time only: half an hour after it arrived, with nothing written, it is a cause again.
+  const arrived = sent.map(one => ({ ...one, state: 'delivered', deliveredAt: one.at }))
+  assert.equal(signal(NOW + 35 * MIN, arrived).left.B1201, 'a word to the Advisor is in flight')
+  assert.equal(signal(NOW + 36 * MIN, arrived).causes.includes('B1201'), true)
+  // Nor does one that nobody takes: half an hour after it was sent.
+  assert.equal(signal(NOW + 36 * MIN, sent).causes.includes('B1201'), true)
 })
 
 test('15. the none-ready episode: worker A busy while B stays free is the same episode (no second partner word, no second note per cause); the signal gone and back is a new one', async () => {

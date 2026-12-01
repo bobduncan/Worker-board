@@ -635,7 +635,9 @@ to 12-01, 28 were like that: each cost the Advisor a turn and used up one of the
 - **The rule** (`justWrittenUntil`, in `needsRefine`, so every row of the gate's table, `refineQueue` and "Next for it" follow
   it): no word for 5 minutes (`JUST_WRITTEN_MS`, a constant) from the end of the minute of the step's newest "refined, round N"
   line in its History, whoever wrote it. After that all is as before: a round left open gets its one word, 5 to 6 minutes after
-  it was written (as soon as no other refine is open). "refined is ready" starts no wait. In the 190 rounds of those days that
+  it was written (as soon as no other refine is open). The wait is on only from the start of that line's minute: a line stamped
+  later than now (the clocks went back an hour) holds no word, or a round left open would wait for that hour too.
+  "refined is ready" starts no wait. In the 190 rounds of those days that
   were followed by a `refined` that worked, it came at most 58 s later.
 - **No wait once something happened after that line**: an answer or a return further down in the History, or an ask under the
   step that closed in a later minute (`refined.closed`). The word then goes at once. The times are to the minute, so an ask
@@ -650,9 +652,13 @@ to 12-01, 28 were like that: each cost the Advisor a turn and used up one of the
 - **The none-ready signal** leaves out the steps that the Advisor has (`withAdvisor`, by the same rule; state.mjs `skip`): "its
   round was just written", as the step is not in the gate's line then, and "a word to the Advisor is in flight", as the status
   of a step on the ready list reads "held" whatever word is on its way, so it was named as a cause from its word on. Only
-  steps of the gate's table whose block waits for the Advisor: a step held for something else stays a cause.
+  steps of the gate's table whose block waits for the Advisor: a step held for something else stays a cause. An open word leaves
+  a step out for a time only (`refineAsk`, `REFINE_OPEN_MS`): half an hour while it is not taken, half an hour once it is
+  taken, and half an hour from when it was typed. With nothing written by then, the step is a cause of none-ready again.
+  Beside it, `undelivered` sees a word that does not arrive, and `open-fix` a fix nobody refines.
 - **What failing would look like.** A refine word of the board's (the outbox, `board`) less than 5 minutes after its step's
-  "refined, round N" line, with no answer, return or closed ask after that line. Or a round left open for over 6 minutes,
+  "refined, round N" line, with no answer, return or closed ask after that line (and the line not stamped later than the
+  word). Or a round left open for over 6 minutes,
   with no refine open, no ask open under its step and the board not stopped on it, and still no word. Or a none-ready note
   that names a step in its 5 minutes, or one with its refine word open.
 Tests: `test/refineBack.test.mjs` ("just written": the real calls, also from a state read between the two),

@@ -109,7 +109,14 @@ export function justWrittenUntil(step) {
   if (closedTimes(step).some(closed => closed > at)) return null
   return endOfMinute(at) + JUST_WRITTEN_MS
 }
-const isJustWritten = (step, now) => now < (justWrittenUntil(step) ?? -Infinity)
+/**
+ * Whether that wait is on: from the start of the line's own minute, never before it. A line stamped later than now (the clocks went
+ * back an hour) holds no word: a round left open would wait for that hour too.
+ */
+function isJustWritten(step, now) {
+  const until = justWrittenUntil(step)
+  return until !== null && now < until && now > until - JUST_WRITTEN_MS - MIN
+}
 
 /**
  * B312: whether the person answered on a step after its refine block was last written, so a round folds that in: the
