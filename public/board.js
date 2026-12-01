@@ -2468,28 +2468,38 @@ function pausedLanes(chats, pause) {
 
 /**
  * Pause truth item 1 (2026-11-05, the person's real pause: the cards said Paused, the day bars drew the same chats as
- * orange "Stopped"): the day bars read the chats `pausedLanes` made suspended by the pause, the one decision, never a second
- * copy of its rule. The part of such a chat's `interrupted` spans from the pause's start on is drawn `suspended` (the
- * quiet purple of a pause); what came before the pause stays as it was. Plain data in, a copy out.
+ * orange "Stopped"): in the person's pause a day bar shows what the row and the card said. B1646 (2026-11-30): the board kept it with
+ * each part: a part with the mark (`paused`, history.mjs: the chat's status was Paused then, by `statusOf`, the one reading) is drawn
+ * `suspended` (the quiet purple of a pause) whatever its state, the chat's status now or the pause on record, so it stays so in a later
+ * turn, over a reload or a restart, after the resume and in a later pause. A part without it keeps the rule before: in the pause's
+ * window, `free` and `interrupted` of a chat whose status now is Paused (of every chat once the pause is over) are drawn `suspended`,
+ * `working` stays working; that covers older lines, the time up to the board's first look after the press, and an unexpected stop.
+ * Such a part follows the chat's status now, so it can change during the pause (Stopped, Paused once the chat is, Stopped again in a
+ * later turn). `suspended` parts that follow on each other with one task, marked or not, are one bar. Plain data in, a copy out.
  */
 function pausedToday(today, chats, pause) {
   if (!Array.isArray(today) || !Array.isArray(chats)) return today
   const window = pauseWindowOf(pause)
-  if (window === null) return today
   // While the pause stands, the lanes whose card says Paused (laneStatus: free and interrupted ones under the person's pause);
   // in a pause that is over, every lane: the person's pause held them all, and history kept them as free or interrupted.
-  const isOver = pause.state !== 'pausing'
-  const names = new Set(chats.filter(lane => isOver || laneStatus(lane)?.key === 'paused').map(lane => lane.name))
-  const draw = piece => ['interrupted', 'free'].includes(piece.state)
+  const isOver = pause?.state !== 'pausing'
+  const names = new Set(window === null ? [] : chats.filter(lane => isOver || laneStatus(lane)?.key === 'paused').map(lane => lane.name))
+  const isDrawn = (chat, piece) => names.has(chat) && ['interrupted', 'free'].includes(piece.state) && piece.to > window.from && piece.from < window.to
   return today.map(lane => {
-    if (!names.has(lane.chat)) return lane
     const spans = []
+    let drawn = null
+    const drawPaused = piece => {
+      if (drawn !== null && drawn === spans.at(-1) && drawn.to === piece.from && drawn.task === piece.task) { drawn.to = piece.to; return }
+      drawn = { ...piece, state: 'suspended' }
+      spans.push(drawn)
+    }
     for (const piece of lane.spans) {
-      if (!draw(piece) || piece.to <= window.from || piece.from >= window.to) { spans.push(piece); continue }
+      if (piece.paused === true || piece.state === 'suspended') { drawPaused(piece); continue }
+      if (!isDrawn(lane.chat, piece)) { spans.push(piece); continue }
       const from = Math.max(piece.from, window.from)
       const to = Math.min(piece.to, window.to)
       if (piece.from < from) spans.push({ ...piece, to: from })
-      spans.push({ ...piece, from, to, state: 'suspended' })
+      drawPaused({ ...piece, from, to })
       if (to < piece.to) spans.push({ ...piece, from: to })
     }
     return { ...lane, spans }
