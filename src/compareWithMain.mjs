@@ -81,9 +81,8 @@ export function sameFailures({ alone, main }) {
     if (at >= 0) left.splice(at, 1)
     return at >= 0
   }
-  // Those that failed for real go first, so a late one never takes what one of them needs.
-  const here = failuresOf(alone.run).sort((a, b) => Number(a.late) - Number(b.late))
-  const onlyHere = here.filter(one => !takes(one.name, one.late) && !(one.late && takes(one.name, false)))
+  // A late one takes a late one first, so whichever comes first, none takes what another needs.
+  const onlyHere = failuresOf(alone.run).filter(one => !takes(one.name, one.late) && !(one.late && takes(one.name, false)))
   if (onlyHere.length === 0) return { same: true }
   const lateThere = onlyHere.filter(one => left.some(other => other.name === one.name))
   if (lateThere.length > 0) return { same: false, why: `on main ${caseNames(lateThere.map(one => one.parts))} only timed out or was cancelled` }
