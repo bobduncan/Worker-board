@@ -207,6 +207,15 @@ test('a look kept for the recap at its filing never held: it changes no key and 
     text: `Context: ${id} the garden lamps\nProblem: The frame looks plain.\nApprove: keep the brass frame\nSend back: a later step changes it`,
   })
   assert.equal((await g.item(ask)).head.get('Route'), 'recap')
+  // With options and advice too: the filing writes the route's line right after its "asked" line, nothing between.
+  const chosen = await g.ask(id, {
+    kind: 'look', title: 'Round or square lamp?', pictures: [`pictures/${id}/shape.png`], play: 'main', options: ['A round', 'B square'], advice: 'A',
+    text: `Context: ${id} the garden lamps
+Problem: The lamp shape is plain.
+Approve: keep the round lamp
+Send back: a later step changes it`,
+  }, 'Worker 2')
+  assert.equal((await g.item(chosen)).head.get('Route'), 'recap')
   assert.equal(refinedKey((await g.step(id)).refined), before)
   assert.deepEqual(await g.hour(), [])
   assert.equal((await g.tryRefined(id)).ok, true)

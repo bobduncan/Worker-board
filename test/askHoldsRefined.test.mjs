@@ -18,7 +18,7 @@ import { refinedKey } from '../src/backlog.mjs'
 import { parseConfig } from '../src/config.mjs'
 import { isRefined, refineQueue } from '../src/refineGate.mjs'
 import { buildState } from '../src/state.mjs'
-import { HOLD_ROUTE, holdLine, stillStandsLine } from '../src/work/askHold.mjs'
+import { HOLD_ROUTE, heldAtMs, holdLine, stillStandsLine } from '../src/work/askHold.mjs'
 import { GIVE_GUARD, GUARDS, readyHold } from '../src/work/guards.mjs'
 import { HANDED_KEPT_WORDS, KEPT_LOOK_WORDS, handedOnKeptWords } from '../src/work/keptLook.mjs'
 import { parseItem } from '../src/work/item.mjs'
@@ -294,4 +294,15 @@ test('the guard "an ask with Blocking yes is open": false for a blocking ask hel
   assert.equal(of(storeWith([ask('Q1', 'B21', HOLDING['a held ask released by its chat'])])), false, 'released but not blocking')
   assert.equal(of(storeWith([ask('Q1', 'B21', { ...HOLDING['a held ask released by its chat'], blocking: 'yes' })])), true)
   assert.equal(of(storeWith([ask('Q1', 'B21', { asks: 'look', route: 'recap', blocking: 'yes', routeLines: [HANDED_KEPT_WORDS] })])), true, 'a blocking look with the recap route')
+})
+
+test('a hold counts only by its own History line, right after its writer\'s name: free words that quote it never do', () => {
+  const quoted = ask('Q1', 'B20', { route: 'person' })
+  quoted.sections.set('History', [...quoted.sections.get('History'), '- 2026-10-17 09:41 Worker 1: noted: held: the person\'s words at 09:40 may change this', '- 2026-10-17 09:42 Lead: said "held: the person\'s words at 09:40" in a note'])
+  const real = ask('Q2', 'B20', HELD)
+  real.sections.set('History', [...real.sections.get('History'), '- 2026-10-17 09:40 laptop Main: held: the person\'s words at 09:40 on B20 may change this'])
+  const work = storeWith([quoted, real])
+  assert.deepEqual(stepAsks.freedAsksOf?.(work.items, work.items.get('B20')), [{ id: 'Q2', since: '2026-10-17 09:40' }])
+  assert.equal(Number.isNaN(heldAtMs(quoted)), true)
+  assert.equal(heldAtMs(real), new Date(2026, 9, 17, 9, 40).getTime())
 })

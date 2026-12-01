@@ -4,9 +4,9 @@
 // questions: open, the step waits for the person; answered since the block was last written, its answer waits for the
 // Advisor's next round, as an answered question in the block does. PURE.
 
-import { isHeld } from './askHold.mjs'
+import { heldAtMinute, isHeld } from './askHold.mjs'
 import { valueOf } from './item.mjs'
-import { isKeptLook } from './keptLook.mjs'
+import { isKeptLook, routedWords } from './keptLook.mjs'
 import { linksOf } from './links.mjs'
 import { answerReading } from './resultCheck.mjs'
 
@@ -91,12 +91,11 @@ export const closedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id
   .filter(ask => valueOf(ask, 'State') !== 'open' && valueOf(ask, 'Via') !== 'refine' && !isHowDecision(ask, step))
   .map(ask => ({ id: valueOf(ask, 'Id'), since: valueOf(ask, 'Since') }))
 
-/** A History line of a hold for the person's words (askHold.mjs), its minute first. */
-const HELD_LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)(?::\d\d)?\s.*? held: the person's words at /
-/** A History line of an ask routed to the goal's recap (autopilot.mjs `routedWords`), its minute first. */
-const KEPT_LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)(?::\d\d)?\s+[^:]+:\s+autopilot: routed to recap\s*$/
-/** The ask's own filing line ("asked (look, ...)"). */
-const ASKED_LINE = /^-\s+\S+ \S+\s+[^:]+:\s+asked \(/
+/** A History line `<stamp> <who>: <words>`: its minute and its words. */
+const LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)(?::\d\d)?\s+[^:]+:\s+(.*)$/
+const wordsOf = line => line.match(LINE)?.[2]?.trim() ?? null
+/** B1666: an ask routed to the goal's recap, in the words every route writes (keptLook.mjs `routedWords`). */
+const KEPT_WORDS = routedWords('recap')
 
 /**
  * B1666 (chat 1's review): the open asks under a step that stopped holding it at some point, `[{ id, since }]` by id, `since` the minute
@@ -112,9 +111,11 @@ export const freedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id'
   .filter(ask => valueOf(ask, 'State') === 'open' && valueOf(ask, 'Via') !== 'refine' && !isHowDecision(ask, step))
   .flatMap(ask => {
     const history = (ask.sections?.get('History') ?? []).map(line => String(line).trim())
-    const held = history.findLast(line => HELD_LINE.test(line))?.match(HELD_LINE)[1] ?? null
-    const kept = history.findLastIndex(line => KEPT_LINE.test(line))
-    const keptLater = kept > 0 && !ASKED_LINE.test(history[kept - 1]) ? history[kept].match(KEPT_LINE)[1] : null
+    const held = heldAtMinute(ask)
+    const kept = history.findLastIndex(line => wordsOf(line) === KEPT_WORDS)
+    // Kept at its filing: makeAsk (api.mjs) writes the route's line right after the "asked (...)" line, in the same call (nothing is
+    // written between them); any later route writes its own line after other lines (a hand-over's "to the person: ...", a hold, ...).
+    const keptLater = kept > 0 && !/^asked \(/.test(wordsOf(history[kept - 1]) ?? '') ? history[kept].match(LINE)[1] : null
     const since = [held, keptLater].filter(Boolean).sort().at(-1) ?? null
     return since === null ? [] : [{ id: valueOf(ask, 'Id'), since }]
   })
