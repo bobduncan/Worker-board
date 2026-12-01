@@ -1555,7 +1555,9 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 
 #today { margin-bottom: 14px; }
 .today { display: flex; gap: 22px; align-items: flex-start; }
-.timeline { flex: 1; min-width: 0; }
+/* F118: `align-self: stretch`, so the timeline keeps the row's width where .today becomes a column (under 1250 px, and in a narrow
+   column); `flex: 1` alone then only shares the height, and the tracks shrank to 0 px. In the wide row it changes nothing seen. */
+.timeline { flex: 1; min-width: 0; align-self: stretch; }
 .row { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; gap: 10px; height: 30px; }
 .row-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track { position: relative; height: 11px; border-radius: 3px; background: #1a2434; }
