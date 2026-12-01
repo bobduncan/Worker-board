@@ -146,7 +146,7 @@ test('two board processes on one project: each line goes out once, and the other
     await put(join(transcripts, `${name.toLowerCase()}-id.jsonl`), `${[typed(NOW - 9 * MIN, 'Status?'), answer(NOW - 8 * MIN, 'All fine.')].join('\n')}\n`)
   }
   // The clock's morning round is due at both processes' first look. The board began refining when B13 was the highest
-  // step, queued then; B14 was queued since without being refined, so the first look asks the Advisor to refine it.
+  // step, queued then; B14 is new since, so the first look asks the Advisor to refine it.
   await put(join(board, 'data', 'rounds.json'), JSON.stringify({ morning: NOW - 48 * 60 * MIN, weekly: NOW - 48 * 60 * MIN, nextWeekly: null, skipped: null }))
   await put(join(board, 'data', 'refine-gate.json'), JSON.stringify({ since: 13, queuedBefore: ['B13'], waiting: [] }))
   // B529: a chat log the journal names whose transcript is gone: given up once, by the holder only.
@@ -157,8 +157,9 @@ test('two board processes on one project: each line goes out once, and the other
   const store = join(project, '.claude', 'work')
   // T8.5 step 6: a line from the board's pass goes to the main chat only (a worker's comes in its hand-over), so the steps
   // whose lines are counted are the main chat's.
-  const FOR = { B13: 'Main', B14: 'Maps', B15: 'Main' }
-  const steps = (ids, refined = [], done = []) => migrateBacklog(`## Art\n${ids.map(id => `- [${done.includes(id) ? 'x' : ' '}] ${id} Draw the shield (for ${FOR[id]}; about 1 h)\n${refined.includes(id) ? '  Refined (2026-10-24 09:00; ready):\n  Summary: A shield.\n' : ''}`).join('')}`, { now: NOW })
+  // B1659: the steps whose refines are counted (B14, B16) are new: a queued step gets no refine word.
+  const FOR = { B13: 'Main', B15: 'Main' }
+  const steps = (ids, refined = [], done = []) => migrateBacklog(`## Art\n${ids.map(id => `- [${done.includes(id) ? 'x' : ' '}] ${id} Draw the shield (${FOR[id] === undefined ? '' : `for ${FOR[id]}; `}about 1 h)\n${refined.includes(id) ? '  Refined (2026-10-24 09:00; ready):\n  Summary: A shield.\n' : ''}`).join('')}`, { now: NOW })
   await writeStore(store, steps(['B13', 'B14']), undefined, { now: NOW })
   const [one, two] = [await freePort(), await freePort()]
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'loops', project, port: one, refreshSeconds: 5, morningRound: '00:00', weeklyRound: false, gamePort: 7300, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
@@ -209,13 +210,13 @@ test('two board processes on one project: each line goes out once, and the other
   assert.deepEqual(await twice(), [], 'nothing went out twice')
 
   // The holder put a chat log in the journal and ended without a word before it was written; meanwhile B14 was refined
-  // and B13 done, B15 queued for the same chat. The other takes the lock within a run, tells the chats where it is, finishes the log, and from its
+  // and B13 done, B15 queued for the same chat, and B16 is new. The other takes the lock within a run, tells the chats where it is, finishes the log, and from its
   // own first look on sends the next step's line and its refine once, and nothing the holder sent.
   await put(join(transcripts, 'left-id.jsonl'), `${[typed(NOW - 9 * MIN, 'Draw it.'), answer(NOW - 8 * MIN, 'The shield is in.')].join('\n')}\n`)
   await put(journal, JSON.stringify({ jobs: [job('left', 'left-id')], left: [{ session: 'left-id', chat: 'Units', at: NOW }] }))
   await stop(mine.child)
   const endedAt = Date.now()
-  await writeStore(store, steps(['B13', 'B14', 'B15'], ['B14'], ['B13']), undefined, { now: NOW })
+  await writeStore(store, steps(['B13', 'B14', 'B15', 'B16'], ['B14'], ['B13']), undefined, { now: NOW })
   // 2026-11-02 (a gate flake under load: "Not within 20 s"): the take-over comes within a run of the other's loop, and a run of
   // two boards beside the whole gate takes seconds; the wait is the helper's usual 40 s, not a tighter 20.
   await until(async () => (await sent(isLineOf('B15'))).length > 0, 'the line of B15, sent by the process that took over')
@@ -229,14 +230,15 @@ test('two board processes on one project: each line goes out once, and the other
   assert.match(await readFile(join(logs, 'left.txt'), 'utf8'), /The shield is in\./)
   // Its own first look (once a minute): it writes when it last ran.
   await until(async () => JSON.parse(await readFile(join(board, 'data', 'alive.json'), 'utf8').catch(() => '{}')).at > endedAt, 'the first look of the one that took over', 40_000)
-  await until(async () => (await sent(isRefineOf('B15'))).length > 0, 'the refine of B15', 10_000)
+  await until(async () => (await sent(isRefineOf('B16'))).length > 0, 'the refine of B16', 10_000)
   await wait(6_000)
   assert.equal((await sent(isLineOf('B15'))).length, 1, 'the line of B15 went out once')
   assert.equal((await sent(isLineOf('B14'))).length, 0, 'no line of B14: its worker gets it in its hand-over')
   assert.equal((await sent(isLineOf('B13'))).length, 1, 'the line of B13 was not sent again')
   assert.equal((await sent(isRound)).length, 1, 'the round was not sent again')
   assert.equal((await sent(isRefineOf('B14'))).length, 1, 'the refine of B14 was not sent again')
-  assert.equal((await sent(isRefineOf('B15'))).length, 1, 'the refine of B15 went out once')
+  assert.equal((await sent(isRefineOf('B16'))).length, 1, 'the refine of B16 went out once')
+  assert.equal((await sent(isRefineOf('B15'))).length, 0, 'no refine of B15: it is queued')
   // Redesign Part 2: no word tells the main chat a step it queued is refined: it hands out nothing.
   assert.equal((await sent(isNoticeOf('B14'))).length, 0, 'no notice of B14')
   assert.deepEqual(await twice(), [], 'nothing went out twice')

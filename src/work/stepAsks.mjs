@@ -81,6 +81,16 @@ export function refineAsksOf(items, step) {
 }
 
 /**
+ * B1659: the asks under a step that closed (answered or withdrawn), `[{ id, since }]` by id, `since` the minute each closed.
+ * The key of the step's refine block holds them (backlog.mjs `withAsks`), so once one closes, the block is asked about once
+ * more (src/refineGate.mjs), and the cap of its words counts from the last of them. Not the refine's own questions (the
+ * block holds their answers, and each new round withdraws the open ones) nor the decisions of an agreed how (`isHowDecision`).
+ */
+export const closedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id'))
+  .filter(ask => valueOf(ask, 'State') !== 'open' && valueOf(ask, 'Via') !== 'refine' && !isHowDecision(ask, step))
+  .map(ask => ({ id: valueOf(ask, 'Id'), since: valueOf(ask, 'Since') }))
+
+/**
  * The open asks under a step: `refined` is refused while one is, and a queue asked before the refine waits for them.
  * With the step itself (`step`), the decisions an agreed how brings to the person are left out (`isHowDecision`). And a look the partner
  * handed over that Autopilot keeps for the recap (2026-11-02): it holds no worker and no refine, so only the step's done guard ("no open

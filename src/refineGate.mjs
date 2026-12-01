@@ -3,8 +3,8 @@
 // put it in the queue automatically/directly, refine it first". The board sends a step to the Advisor by itself, one
 // at a time and in the words of the Refine button: a step the person asked to queue, a step the main chat queued before
 // it was refined (or asked to queue before it, B303: the store's "Queue when refined"), a step the person answered on
-// since its block was last written (B312, also an old one), and a new step, each until it
-// is refined (answers folded in once more). Old steps are refined when
+// since its block was last written (B312, also an old one), one on the ready list that waits for the Advisor (B1659, also
+// an old one: it came back with its round open), and a new step, each until it is refined (answers folded in once more). Old steps are refined when
 // they are about to be queued, not all at once. What "refined" means is backlog.mjs `isRefined`: a head that says
 // "; ready" (approved by the person on 2026-10-17).
 
@@ -44,7 +44,8 @@ export function firstLook(kept, state) {
   }
 }
 
-const isGone = message => message.state === 'failed' || message.state === 'expired'
+/** A word that did not arrive. B1659: one that was dropped too (its step moved on, a newer word took its place), so it goes again. */
+const isGone = message => message.state === 'failed' || message.state === 'expired' || message.state === 'dropped'
 
 const MIN = 60_000
 const STAMP = /^(\d{4}-\d\d-\d\d \d\d:\d\d)\s+[^:]+:\s+/
@@ -56,6 +57,12 @@ const msOf = line => {
   const at = Date.parse((line.match(STAMP)?.[1] ?? '').replace(' ', 'T'))
   return Number.isFinite(at) ? at : null
 }
+/**
+ * B1659: a line of a step's History that says it came back to the ready list: a move to refined, but not its first one
+ * (from new) nor a hand-out that was taken back (from queued), after which nobody had begun on it.
+ */
+const RETURNED = /^\d{4}-\d\d-\d\d \d\d:\d\d\s+[^:]+:\s+(?!new |queued )[a-z][a-z ]* → refined\b/
+const endOfMinute = at => (Number.isFinite(at) ? at + MIN - 1 : null)
 const historyOf = step => (Array.isArray(step.item?.history) ? step.item.history.map(line => String(line).replace(/^[-*]\s+/, '').trim()) : [])
 
 /**
@@ -64,9 +71,18 @@ const historyOf = step => (Array.isArray(step.item?.history) ? step.item.history
  * gone before the answer. Null when it says none.
  */
 export function lastAnswerAt(step) {
-  const line = historyOf(step).findLast(one => ANSWERED.test(one))
-  const at = line === undefined ? null : msOf(line)
-  return at === null ? null : at + MIN - 1
+  return endOfMinute(msOf(historyOf(step).findLast(one => ANSWERED.test(one)) ?? ''))
+}
+
+/**
+ * B1659: from when the board's own rounds for a step count (`refineStop`): the newest of the person's last answer on it, its
+ * last return to the ready list and its last closed ask (`refined.closed`), each as the end of its minute; 0 for none. So a
+ * step whose rounds were used up gets its word once it is back, or once its ask closed.
+ */
+function countsFrom(step) {
+  const returned = endOfMinute(msOf(historyOf(step).findLast(one => RETURNED.test(one)) ?? ''))
+  const closed = (step.refined?.closed ?? []).map(ask => endOfMinute(Date.parse(String(ask.since ?? '').replace(' ', 'T'))))
+  return Math.max(0, ...[lastAnswerAt(step), returned, ...closed].filter(Number.isFinite))
 }
 
 /**
@@ -87,14 +103,18 @@ function hasNewAnswer(step) {
 }
 
 /**
- * B312: the board's own refine rounds for a step that count towards BOARD_TRIES: those sent after the person last
- * answered on it (`lastAnswerAt`). `{ rounds, at }` (how many, and when the last went) once either those that arrived
- * or those that did not reach BOARD_TRIES: the board stopped on it, until a new answer or the person's own round;
- * else null.
+ * B312: the board's own refine rounds for a step that count towards BOARD_TRIES: those sent since the person last
+ * answered on it, or (B1659) since its last return or its last closed ask (`countsFrom`). `{ rounds, at }` (how many, and
+ * when the last went) once either those that arrived or those that did not reach BOARD_TRIES: the board stopped on it,
+ * until a new answer, return or closed ask, or the person's own round; else null. B1659: a word carries what it counted
+ * from (`countsFrom`), as the times are to the minute: one sent in the minute of such an event counts only when it went
+ * after it. A word from before that field counts when it was sent after that minute. `step` holds `id`, `refined` (with
+ * its closed asks) and `item.history`.
  */
 export function refineStop(step, outbox) {
-  const since = lastAnswerAt(step) ?? -Infinity
-  const board = (outbox ?? []).filter(message => message.command === 'refine' && message.about === step.id && message.board === true && message.at > since)
+  const since = countsFrom(step)
+  const counts = message => (Number.isFinite(message.countsFrom) ? message.countsFrom >= since : message.at > since)
+  const board = (outbox ?? []).filter(message => message.command === 'refine' && message.about === step.id && message.board === true && counts(message))
   if (board.filter(isGone).length < BOARD_TRIES && board.filter(message => !isGone(message)).length < BOARD_TRIES) return null
   return { rounds: board.length, at: Math.max(...board.map(message => message.at)) }
 }
@@ -104,8 +124,9 @@ export function refineStop(step, outbox) {
  * (questions open), and nobody asked about the block as it stands (`before`, the block's key when asked; an older ask
  * without it counts for a block written before it). The board's own asks stop after BOARD_TRIES that arrived (an
  * Advisor that keeps writing a block that is not ready: the person sees the step as answered and refines it), or that
- * did not; B312: only those sent since the person last answered on the step count (`refineStop`). After one that did
- * not arrive, it waits RETRY_MS. B667: with `again` (a fix), an ask that arrived counts only for that long: then it asks
+ * did not; B312, B1659: only those since the person last answered on the step, its last return and its last closed ask
+ * count (`refineStop`). After one that did not arrive (B1659: also a dropped one, but for one that a newer word replaced),
+ * it waits RETRY_MS. B1659: the block's key holds the asks under the step that closed, so one more word goes as one closes. B667: with `again` (a fix), an ask that arrived counts only for that long: then it asks
  * again.
  */
 function needsRefine(step, outbox, now, again = Infinity) {
@@ -119,14 +140,18 @@ function needsRefine(step, outbox, now, again = Infinity) {
   const key = refinedKey(refined)
   const written = refinedAt(refined)
   const aboutThis = message => (message.before !== undefined ? message.before === key : refined === null || (written !== null && written <= message.at))
-  return !asks.some(message => !isGone(message) && aboutThis(message) && now - message.at < again)
+  // B1659: a dropped word that a newer one replaced never goes again beside it: it counts as sent while that one stands, from its time.
+  const standing = asks.findLast(message => !isGone(message))
+  const sentAt = message => (!isGone(message) ? message.at : message.state === 'dropped' && standing?.at > message.at ? standing.at : -Infinity)
+  return !asks.some(message => aboutThis(message) && now - sentAt(message) < again)
 }
 
 /**
  * The steps the board will ask the Advisor to refine, in the order it asks: `[{ step, why }]`, each step once (the first `why`
  * wins), by the `order` of the board's own table: `queued` (the main chat queued it while not refined; not one of
  * `queuedBefore`), `fix` (a fix the board made open), `answer` (the person answered since its block was last written),
- * then `new` (a step above `since`), each that `needsRefine`. It lists what comes after, so it ignores that a refine is open
+ * `back` (B1659: a step the store holds as refined, whatever its number), then `new` (a step above `since`), each that
+ * `needsRefine`. It lists what comes after, so it ignores that a refine is open
  * now (`refineWhenDue` asks for the first only while none is). Empty without an Advisor. The Advisor's "Next for it" shows it.
  */
 export function refineQueue(state, outbox, kept, now) {
@@ -136,14 +161,20 @@ export function refineQueue(state, outbox, kept, now) {
   // round until the hold is cleared, or the hold is only half true.
   const steps = (state.backlog ?? []).flatMap(activity => activity.steps ?? []).filter(step => typeof step.id === 'string' && (state.rebuildHolds?.[step.id]?.ask ?? null) === null && step.stepStatus?.where !== 'held')
   if ((state.advisor?.name ?? null) === null) return []
-  const isOpen = step => step.status === 'open' || step.status === 'queued'
+  // B1659: a step the store holds in any other state than new or refined gets no word, in no row: its status alone does not say
+  // so (without a Branch or a card it reads open or queued, also in progress or in review). Without a stored state, the status decides.
+  const isWithNobody = step => typeof step.item?.state !== 'string' || ['new', 'refined'].includes(step.item.state)
+  const isOpen = step => (step.status === 'open' || step.status === 'queued') && isWithNobody(step)
   const order = [
-    // A step queued while not refined (from before the redesign) is refined first.
-    ['queued', step => step.status === 'queued' && !kept.queuedBefore.includes(step.id)],
+    // A step queued while not refined (from before the redesign) is refined first; B1659: only where no store holds its state.
+    ['queued', step => isOpen(step) && step.status === 'queued' && !kept.queuedBefore.includes(step.id)],
     // B664: a fix the board made open (a chain's third try: another way) holds its step in review: it goes next.
     ['fix', step => isOpen(step) && typeof step.item?.fixOf === 'string'],
     // B312: an answer since the block was last written waits for a round, also on an old step.
     ['answer', step => isOpen(step) && hasNewAnswer(step)],
+    // B1659: a step on the ready list that waits for the Advisor, however it came back (its round open, or an ask under it closed
+    // since): before every new step, as its finished work waits behind them, and also one from before the board refined by itself.
+    ['back', step => isOpen(step) && step.item?.state === 'refined'],
     ['new', step => isOpen(step) && numberOf(step.id) > kept.since],
   ]
   const queue = []
@@ -164,8 +195,8 @@ export function refineQueue(state, outbox, kept, now) {
  * - `refine`: one ask to the Advisor, or null: only while no refine is open (the person's neither), the first step
  *   that needs one (`needsRefine`), by `why`: `queue` (the person asked to queue it), `queued` (the main chat queued
  *   it; not one of `queuedBefore`), then `answer` (B312: an open step, also an old one, the person answered on after
- *   its block was last written: the round folds the answer in), then `new` (a step above `since`); never the person's
- *   steps, finished ones or steps in progress;
+ *   its block was last written: the round folds the answer in), `back` (B1659: a step on the ready list that waits for the
+ *   Advisor), then `new` (a step above `since`); never the person's steps, finished ones or steps in progress;
  * - `notice`: one word to the main chat, or null: a step it queued while not refined is refined now;
  * - `kept`: what to keep for the next look.
  */
@@ -182,7 +213,7 @@ export function refineWhenDue(state, outbox, kept, now) {
   let refine = null
   if (advisor !== null && !steps.some(step => step.refineAsk?.isOpen === true)) {
     const first = refineQueue(state, outbox, kept, now)[0]
-    if (first !== undefined) refine = { ...refineWords(advisor, first.step, (first.step.refined?.round ?? 0) + 1), why: first.why, board: true, before: refinedKey(first.step.refined) }
+    if (first !== undefined) refine = { ...refineWords(advisor, first.step, (first.step.refined?.round ?? 0) + 1), why: first.why, board: true, before: refinedKey(first.step.refined), countsFrom: countsFrom(first.step) }
   }
   return { release, drop, refine, notice, kept: { ...kept, waiting: [] } }
 }

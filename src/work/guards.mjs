@@ -115,7 +115,9 @@ const TEST_FOLDERS = new Set(['test', 'tests'])
 /** B378: a word that names a repository before its paths ("worker-board src"): a folder name with a hyphen, no dot. */
 const isRepoWord = word => /^[a-z0-9][\w]*(?:-[\w]+)+$/i.test(word)
 /** B378: a word that is a path: one with a slash, or a file with its extension; a lone word only when it is all there is. */
-const isPathWord = (word, isAlone) => word.includes('/') || /\.[a-z0-9]{1,8}$/i.test(word) || (isAlone && /^[\w.-]+$/.test(word))
+/** B1665: a number ("About 2.5 h") is no path, though it looks like a file with its extension. */
+const isNumber = word => /^\d+(?:[.,]\d+)*$/.test(word)
+const isPathWord = (word, isAlone) => !isNumber(word) && (word.includes('/') || /\.[a-z0-9]{1,8}$/i.test(word) || (isAlone && /^[\w.-]+$/.test(word)))
 /** B378: a path as one writes it, made comparable: forward slashes, no "./", no line number, no closing stop or slash. */
 const pathOf = word => word.replace(/\\/g, '/').replace(/^\.\//, '').replace(/[.,:;]+$/, '').replace(/:\d+(?::\d+)?$/, '').replace(/\/+$/, '')
 
@@ -145,9 +147,30 @@ export function touchesOf(item) {
   })
 }
 
-/** B378: two paths overlap when they are one, or one is a folder that holds the other, in the same repository. */
-const covers = (a, b) => (a.repo === null || b.repo === null || a.repo === b.repo)
-  && (a.path === b.path || b.path.startsWith(`${a.path}/`) || a.path.startsWith(`${b.path}/`))
+/**
+ * B1665: the readings of a path, as two spellings name one file: "worker-board src/x.mjs" and "worker-board/src/x.mjs".
+ * The first is as touchesOf reads it, so no overlap found before is lost (also when a hyphened folder is no repository).
+ * The second: with no repository named, a first part that looks like one (isRepoWord) is the repository ("worker-board/src"
+ * → worker-board, "src"; "worker-board" alone → the whole repository, path ""); with one named, its name again at the
+ * path's start goes ("worker-board worker-board/src" → worker-board, "src"). A bare test folder gives no second reading.
+ */
+const readingsOf = touch => {
+  const second = (() => {
+    if (touch.repo !== null) return touch.path.startsWith(`${touch.repo}/`) ? { repo: touch.repo, path: touch.path.slice(touch.repo.length + 1) } : null
+    const [first, ...rest] = touch.path.split('/')
+    return isRepoWord(first) ? { repo: first, path: rest.join('/') } : null
+  })()
+  return second === null || TEST_FOLDERS.has(second.path) ? [touch] : [touch, second]
+}
+/** B378: two readings overlap when they are one path, or one is a folder that holds the other, in the same repository (null matches any).
+ * B1665: a whole repository (path "") holds every path of it, but never one whose repository is not named. */
+const coversReading = (a, b) => {
+  if (a.path === '' || b.path === '') return a.repo !== null && a.repo === b.repo
+  return (a.repo === null || b.repo === null || a.repo === b.repo)
+    && (a.path === b.path || b.path.startsWith(`${a.path}/`) || a.path.startsWith(`${b.path}/`))
+}
+/** B1665: two touches overlap when a reading of one covers a reading of the other. */
+const covers = (a, b) => readingsOf(a).some(one => readingsOf(b).some(other => coversReading(one, other)))
 const named = touch => (touch.repo === null ? touch.path : `${touch.repo} ${touch.path}`)
 
 /** The states in which a step's Touches count against another's: its worker works in them. */

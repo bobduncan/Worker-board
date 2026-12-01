@@ -7,12 +7,12 @@ import { refinedAt, refinedKey, refinedOf, refineStateOf, withAsks } from '../ba
 import { refineStop } from '../refineGate.mjs'
 import { stepNotes } from './adapter.mjs'
 import { valueOf } from './item.mjs'
-import { refineAsksOf } from './stepAsks.mjs'
+import { closedAsksOf, refineAsksOf } from './stepAsks.mjs'
 
 const MIN = 60_000
 
-/** A store step's refine block as the backlog reads it (`step.refined`), the asks under the step folded in; null for none. */
-export const refinedOfItem = (items, item) => withAsks(refinedOf(stepNotes(item)), refineAsksOf(items, item))
+/** A store step's refine block as the backlog reads it (`step.refined`), the asks under the step (B1659: also the closed ones) folded in; null for none. */
+export const refinedOfItem = (items, item) => withAsks(refinedOf(stepNotes(item)), refineAsksOf(items, item), closedAsksOf(items, item))
 
 /**
  * B285: whether a refine block answers a refine word of the board's: it shows the round the word asked for, or (the newer
@@ -50,6 +50,6 @@ export function refineWaitOf(items, item, outbox) {
   if (!Number.isFinite(since)) return null
   const refined = refinedOfItem(items, item)
   if (isBlockWritten(refined, word) || !['none', 'answered'].includes(refineStateOf({ refined }))) return null
-  if (refineStop({ id, item: { history: item.sections.get('History') ?? [] } }, outbox) !== null) return null
+  if (refineStop({ id, refined, item: { history: item.sections.get('History') ?? [] } }, outbox) !== null) return null
   return { word, since }
 }
