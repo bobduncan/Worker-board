@@ -13,13 +13,15 @@ import { clickLedger, oneClick, retryClick } from '../src/clicks.mjs'
 import { loopRecord } from '../src/loops.mjs'
 import { roundsNow } from '../src/rounds.mjs'
 import { answerWords, sayStopWords } from '../src/say.mjs'
-import { fileStore } from '../src/store.mjs'
+import { KEPT_WRITE_MS, KEPT_WRITES_OPEN, fileStore } from '../src/store.mjs'
 import { workApi } from '../src/work/api.mjs'
 import { sendOnce } from '../src/work/deliver.mjs'
 import { readyList } from '../src/work/handOut.mjs'
 import { handOut, handOver } from '../src/work/handoverBoard.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { readDeliveredFile, readStore, writeStore } from '../src/work/store.mjs'
+import { COURIER, carryWord, dueEntry, dueOf } from '../src/wakeCarry.mjs'
+import { appendLines } from '../src/write.mjs'
 
 const MIN = 60_000
 const AT = new Date(2026, 10, 30, 10, 0).getTime()
@@ -27,15 +29,49 @@ const KEEP = { messageMs: 10 * MIN, answerMs: 48 * 60 * MIN, pause: null }
 const SERVER = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8')
 const AsyncFunction = (async () => {}).constructor
 
-/** A store on a folder of its own; `block` makes every write of its outbox fail, `free` ends that, `restart` is a new board on it. */
+/**
+ * A store on a folder of its own; `block` makes every write of its outbox fail, `free` ends that, `restart` is a new board on it.
+ * `hang(n)`: its next n writes stay under way, each in `hung`: `put` puts its lines in the file, `end` ends it. `pass(ms)` moves its
+ * clock, which is made up.
+ */
 async function outboxOf(t) {
   const dir = await mkdtemp(join(tmpdir(), 'failed-write-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const file = join(dir, 'outbox.jsonl')
   let n = 0
+  let hangs = 0
+  const timers = new Set()
+  const options = {
+    append: (path, text) => {
+      one.writes += 1
+      if (hangs === 0) return appendLines(path, text)
+      hangs -= 1
+      return new Promise((done, fail) => { one.hung.push({ put: () => appendLines(path, text), end: done, fail: () => fail(new Error('made to fail')) }) })
+    },
+    time: {
+      now: () => one.now,
+      after: (ms, run) => {
+        const timer = { at: one.now + ms, run }
+        timers.add(timer)
+        return () => timers.delete(timer)
+      },
+    },
+  }
   const one = {
     dir,
-    store: await fileStore(dir, AT),
+    now: AT,
+    writes: 0,
+    hung: [],
+    hang: (count = 1) => { hangs = count },
+    pass: ms => {
+      one.now += ms
+      for (const timer of [...timers].filter(each => each.at <= one.now)) {
+        timers.delete(timer)
+        timer.run()
+      }
+    },
+    timers: () => timers.size,
+    store: null,
     newId: () => `w${(n += 1)}`,
     block: async () => {
       if (existsSync(file)) await rename(file, `${file}.aside`)
@@ -45,10 +81,11 @@ async function outboxOf(t) {
       await rmdir(file)
       if (existsSync(`${file}.aside`)) await rename(`${file}.aside`, file)
     },
-    restart: async () => { one.store = await fileStore(dir, AT) },
+    restart: async () => { one.store = await fileStore(dir, AT, options) },
     /** What the chat gets at its next take, as texts. */
     take: async (to = 'Digger', now = AT + MIN) => (await one.store.take(to, now, KEEP)).map(word => word.text),
   }
+  await one.restart()
   one.word = (text, more = {}) => ({ id: one.newId(), at: AT, to: 'Digger', text, state: 'waiting', ...more })
   /** No word waits any more, now nor after a restart. */
   one.nothingLeft = async (to = 'Digger') => {
@@ -402,4 +439,267 @@ test('a hand-over with its set word: the task is given once, and both words arri
   assert.equal(one.store.outbox().length, 2)
   await one.nothingLeft('Lead')
   assert.equal(await handOut(one.store, 'Digger', AT + 30_000, KEEP), null)
+})
+
+/** Every promise that can go on without a write or the clock has gone on. */
+const settled = () => new Promise(done => { setImmediate(done) })
+
+test('a kept write that never ends: nobody waits for it past its limit, and every kept word gets written', async t => {
+  const one = await outboxOf(t)
+  const loops = loopRecord({ now: () => AT })
+  const look = () => loops.run('kept-words', () => one.store.writeKept())
+  one.hang()
+  const first = one.store.sayKept([one.word('first')])
+  await settled()
+  // A look and another sender beside it, two seconds later: neither starts a write of its own.
+  one.pass(2000)
+  const looking = look()
+  const second = one.store.sayKept([one.word('second')])
+  await settled()
+  assert.equal(one.writes, 1)
+  assert.deepEqual(await one.take(), [])
+  one.pass(KEPT_WRITE_MS - 2000)
+  await Promise.all([first, looking, second])
+  assert.deepEqual(loops.failing().map(loop => [loop.name, loop.error]), [['kept-words', 'still writing since 10:00']])
+  // The write that started at the limit has both words; the first one is still under way.
+  assert.deepEqual([one.writes, one.hung.length], [2, 1])
+  assert.deepEqual(await one.take(), ['first', 'second'])
+  await look()
+  assert.deepEqual(loops.failing(), [])
+  await one.store.sayKept([one.word('third')])
+  assert.deepEqual(await one.take(), ['third'])
+  assert.equal(one.timers(), 0)
+  await one.nothingLeft()
+})
+
+test('a look whose own kept write never ends goes on at the limit, and so does the next one', async t => {
+  const one = await outboxOf(t)
+  await one.block()
+  await one.store.sayKept([one.word('kept')])
+  await one.free()
+  one.hang()
+  const failed = assert.rejects(one.store.writeKept(), /^Error: still writing since 10:00$/)
+  await settled()
+  one.pass(KEPT_WRITE_MS)
+  await failed
+  assert.equal(await one.store.writeKept(), 1)
+  assert.deepEqual(await one.take(), ['kept'])
+  await one.nothingLeft()
+})
+
+test('a sender waits its own limit at most, also for the write after the one that runs', async t => {
+  const one = await outboxOf(t)
+  one.hang(2)
+  const first = one.store.sayKept([one.word('first')])
+  one.pass(3000)
+  let isBack = false
+  const second = one.store.sayKept([one.word('second')]).then(() => { isBack = true })
+  one.pass(2000)
+  await first
+  await settled()
+  assert.deepEqual([one.hung.length, isBack], [2, false], 'it waits for the second write')
+  one.pass(3000)
+  await second
+  assert.equal(one.store.outbox().length, 2)
+})
+
+test('the calls that wait while a kept write runs share the next one', async t => {
+  const one = await outboxOf(t)
+  one.hang()
+  const says = ['a', 'b', 'c', 'd'].map(text => one.store.sayKept([one.word(text)]))
+  await settled()
+  assert.equal(one.writes, 1)
+  await one.hung[0].put()
+  one.hung[0].end()
+  await Promise.all(says)
+  assert.equal(one.writes, 2)
+  assert.deepEqual(await one.take(), ['a', 'b', 'c', 'd'])
+  assert.equal(one.timers(), 0)
+  await one.nothingLeft()
+})
+
+test('a kept write that ends late never leaves its older words last on file', async t => {
+  for (const how of ['end', 'fail']) {
+    const one = await outboxOf(t)
+    one.hang()
+    const said = one.store.sayKept([one.word('late')])
+    one.pass(KEPT_WRITE_MS)
+    await said
+    assert.equal(await one.store.writeKept(), 1)
+    const [{ id }] = await one.store.take('Digger', AT, KEEP)
+    await one.store.settle('Digger', { typed: [id] }, AT + 1000)
+    // Its lines land now: the word as it was, waiting.
+    await one.hung[0].put()
+    one.hung[0][how]()
+    await settled()
+    // The write it started (a look that comes meanwhile joins it).
+    await one.store.writeKept()
+    assert.deepEqual(one.store.outbox().map(word => word.state), ['delivered'], how)
+    await one.restart()
+    assert.deepEqual(one.store.outbox().map(word => word.state), ['delivered'], how)
+    await one.nothingLeft()
+  }
+})
+
+test('a kept write that ends late while a newer one runs: the newer one does not count for its words', async t => {
+  const one = await outboxOf(t)
+  const word = one.word('late')
+  one.hang()
+  const said = one.store.sayKept([word])
+  one.pass(KEPT_WRITE_MS)
+  await said
+  assert.equal(await one.store.close(word.id, 'dropped', 'its step moved on', AT), true)
+  one.hang()
+  const newer = one.store.writeKept()
+  // The newer lines land first, then the older ones; the older write ends first.
+  await one.hung[1].put()
+  await one.hung[0].put()
+  one.hung[0].end()
+  await settled()
+  one.hung[1].end()
+  assert.equal(await newer, 0)
+  await settled()
+  await one.store.writeKept()
+  await one.restart()
+  assert.deepEqual(one.store.outbox().map(each => each.state), ['dropped'])
+  assert.deepEqual(await one.take(), [])
+})
+
+test('no more kept writes than KEPT_WRITES_OPEN hang at a time; once one ends, the words are written', async t => {
+  const one = await outboxOf(t)
+  one.hang(KEPT_WRITES_OPEN)
+  for (let n = 0; n < KEPT_WRITES_OPEN; n += 1) {
+    const said = one.store.sayKept([one.word(`word ${n}`)])
+    await settled()
+    one.pass(KEPT_WRITE_MS)
+    await said
+  }
+  assert.equal(one.writes, KEPT_WRITES_OPEN)
+  await assert.rejects(one.store.writeKept(), /still writing since 10:00/)
+  await one.store.sayKept([one.word('one more')])
+  assert.equal(one.writes, KEPT_WRITES_OPEN, 'no other is started')
+  one.hung[0].fail()
+  await settled()
+  await one.store.writeKept()
+  assert.deepEqual(await one.take(), ['word 0', 'word 1', 'one more'])
+  await one.nothingLeft()
+})
+
+test('settle: a look beside its write does not write the new word too', async t => {
+  const one = await outboxOf(t)
+  await one.store.say(one.word('resume'))
+  const [{ id }] = await one.store.take('Digger', AT, KEEP)
+  one.hang()
+  const settling = one.store.settle('Digger', { failed: [id], why: { [id]: 'the session was stopped' } }, AT + 1000, { newId: one.newId })
+  const before = one.writes
+  assert.equal(await one.store.writeKept(), 0)
+  assert.equal(one.writes, before)
+  await one.hung[0].put()
+  one.hung[0].end()
+  assert.equal(await settling, 1)
+  const [copy] = await one.store.take('Digger', AT + MIN, KEEP)
+  await one.store.settle('Digger', { typed: [copy.id] }, AT + MIN)
+  await one.restart()
+  assert.deepEqual(one.store.outbox().map(word => word.state), ['stopped', 'delivered'])
+  await one.nothingLeft()
+})
+
+test('settle: a new word that is closed during its write is written once more, as it is then', async t => {
+  const one = await outboxOf(t)
+  await one.store.say(one.word('resume'))
+  const [{ id }] = await one.store.take('Digger', AT, KEEP)
+  one.hang()
+  const settling = one.store.settle('Digger', { failed: [id], why: { [id]: 'the session was stopped' } }, AT + 1000, { newId: one.newId })
+  const copy = one.store.outbox().at(-1)
+  // The close's own line lands before the new word's.
+  await one.store.close(copy.id, 'dropped', 'its step moved on', AT + 1000)
+  await one.hung[0].put()
+  one.hung[0].end()
+  await settling
+  assert.equal(await one.store.writeKept(), 1)
+  await one.restart()
+  assert.deepEqual(one.store.outbox().map(word => word.state), ['stopped', 'dropped'])
+})
+
+test('a reload keeps the word that a kept new word stands for: a second report makes no other', async t => {
+  const one = await outboxOf(t)
+  await one.store.say(one.word('resume'))
+  const [{ id }] = await one.store.take('Digger', AT, KEEP)
+  const report = () => one.store.settle('Digger', { failed: [id], why: { [id]: 'the session was stopped' } }, AT + 1000, { newId: one.newId })
+  await one.block()
+  await assert.rejects(report())
+  await one.free()
+  await one.store.reload()
+  assert.deepEqual(one.store.outbox().map(word => word.state).sort(), ['stopped', 'waiting'])
+  assert.equal(await report(), 0)
+  assert.equal(await one.store.writeKept(), 1)
+  assert.equal(await report(), 0)
+  assert.deepEqual(await one.take(), ['resume'])
+  await one.nothingLeft()
+})
+
+test('a reload during the write of a failed word\'s new one: it goes again once', async t => {
+  const one = await outboxOf(t)
+  await one.store.say(one.word('resume', { state: 'failed', failedAt: AT, tries: 1 }))
+  const again = () => one.store.retryFailed(AT + 2 * MIN, KEEP, { newId: one.newId })
+  one.hang()
+  const going = again()
+  await one.store.reload()
+  assert.deepEqual(await again(), [])
+  await one.hung[0].put()
+  one.hung[0].end()
+  assert.equal((await going).length, 1)
+  assert.deepEqual(await again(), [])
+  assert.deepEqual(await one.take('Digger', AT + 3 * MIN), ['resume'])
+  await one.restart()
+  assert.deepEqual(await one.take('Digger', AT + 3 * MIN), [])
+})
+
+test('the wake courier gets a carry word only once it is on file, then once; before that its attempt is untouched', async t => {
+  const from = 'wakesDue: counted('
+  const body = partOf(from, '    }),\n    // F17: the courier sent these').slice(from.length)
+  for (const how of ['its write fails', 'its write is under way']) {
+    const one = await outboxOf(t)
+    const word = carryWord({ id: 'carry', at: AT, need: { chat: 'Digger', spell: AT, appSession: 'local_digger', text: 'words wait' }, carrier: null })
+    const attempt = { verdict: null, sentAt: null }
+    const untouched = { ...attempt }
+    let said = null
+    const box = {
+      isShowOnly: false, bridgeKey: 'key', clock: () => AT, wakes: {}, wakesChanged: () => {}, readState: async () => ({}), isHolding: () => false, isClosing: false,
+      handsNow: () => ({ quiet: true }), ownsLoops: async () => true,
+      // The same call makes the word, as on the board.
+      carryPass: async () => {
+        said ??= one.store.sayKept([word])
+        if (how === 'its write fails') await said
+      },
+      loops: { failed: (_, error) => { throw error } }, applyCarryCloses: async () => false, boardLanes: () => [{ name: 'Digger', isRunning: false }], dueOf,
+      carriedAttemptOf: () => attempt, spellOf: () => AT, isWakeOnItsWay: () => false, get store() { return one.store }, COURIER,
+      wakeSent: () => { attempt.sentAt = AT }, dueEntry,
+    }
+    const wakesDue = new Function('box', `let lastCourierAt = null
+const { ${Object.keys(box).filter(name => name !== 'store').join(', ')} } = box
+const store = new Proxy({}, { get: (_, name) => box.store[name] })
+return ${body}    }`)(box)
+    const due = async () => (await wakesDue()).result.wakes.map(wake => wake.id)
+    if (how === 'its write fails') await one.block()
+    else one.hang()
+    assert.deepEqual(await due(), [], how)
+    assert.deepEqual([word.state, attempt], ['waiting', untouched], how)
+    if (how === 'its write fails') {
+      await one.free()
+      assert.deepEqual(await due(), [], `${how}: not on file yet, though a write would work`)
+      assert.deepEqual([word.state, attempt], ['waiting', untouched])
+      assert.equal(await one.store.writeKept(), 1)
+    } else {
+      await one.hung[0].put()
+      one.hung[0].end()
+      await said
+    }
+    assert.deepEqual(await due(), ['carry'], how)
+    assert.equal(attempt.sentAt, AT)
+    assert.deepEqual(await due(), [], how)
+    await one.restart()
+    assert.equal(one.store.outbox()[0].state, 'taken')
+    assert.deepEqual(await due(), [], `${how}: after a restart`)
+  }
 })

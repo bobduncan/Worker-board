@@ -8,6 +8,7 @@ import { join } from 'node:path'
 
 import { takeStop } from './boardSelf.mjs'
 import { changes, GAP_MS, isCameDown, lastByChat, parseHistory, startGap } from './history.mjs'
+import { hhmm } from './clicks.mjs'
 import { STOP_HANDS_MS, isTaskStopWord } from './hands.mjs'
 import { isLimitStopWord, waitsLong } from './say.mjs'
 import { isStoppedWhy } from './stopped.mjs'
@@ -131,35 +132,51 @@ export function outboxNow(messages, now, keep, shownMs = 12 * 60 * 60_000) {
 
 export { startGap }
 
-function storeOver(lines, messages, alive, write) {
+/** B1668: nobody waits longer than this for a write of the kept words; after it, a new write may start. */
+export const KEPT_WRITE_MS = 5000
+/** B1668: at most this many of those writes that are still under way past that: each holds one of node's four file threads. */
+export const KEPT_WRITES_OPEN = 2
+/** B1668: the store's clock. `after(ms, run)` runs `run` once and answers what cancels it; a test makes its own. */
+const CLOCK = {
+  now: Date.now,
+  after: (ms, run) => {
+    const timer = setTimeout(run, ms)
+    return () => clearTimeout(timer)
+  },
+}
+
+function storeOver(lines, messages, alive, write, clock = CLOCK) {
   let aliveAt = alive
-  /** B1668: the words in the outbox that are not on file yet, by id: being written, or kept to be written again. Nobody can take them. */
+  /**
+   * B1668: the words in the outbox that are not on file yet, by id: being written, or kept to be written again. Nobody
+   * can take them.
+   */
   const unwritten = new Map()
-  /** B1668: the kept ones among them, by id: the word a copy stands for (`settle`), written together with it, or null. */
-  const kept = new Map()
+  /** B1668: by a new word's id, the word it stands for (`settle`, `retryFailed`, `revive`), while the new word is not on file. */
+  const standsFor = new Map()
+  /** B1668: the ids of the kept ones: written by `writeKept` until they are on file. */
+  const kept = new Set()
   const isWritten = message => !unwritten.has(message.id)
   const hold = words => {
     messages.push(...words)
     for (const word of words) unwritten.set(word.id, word)
   }
-  const snapshot = ids => ids.map(id => [id, JSON.stringify(unwritten.get(id))])
-  /** B1668: the kept words that were written as `before` (a snapshot) says. One that changed meanwhile stays kept. */
-  const release = before => {
-    const done = before.filter(([id, text]) => unwritten.has(id) && JSON.stringify(unwritten.get(id)) === text)
-    for (const [id] of done) {
-      kept.delete(id)
-      unwritten.delete(id)
-    }
-    return done.length
+  const letGo = id => {
+    kept.delete(id)
+    unwritten.delete(id)
+    standsFor.delete(id)
   }
+  /** The lines that put the unwritten word `id` on file, as they are now: the word it stands for goes first. */
+  const linesOf = id => (standsFor.has(id) ? [standsFor.get(id), unwritten.get(id)] : [unwritten.get(id)])
+  const textOf = id => JSON.stringify(linesOf(id))
   /**
-   * B1668: puts `words` in the outbox, then writes them after `lines`. When the write fails, all of them leave the outbox
+   * B1668: puts `words` in the outbox, then writes them after `first`. When the write fails, all of them leave the outbox
    * again and the caller gets the error.
    */
-  const add = async (words, lines = []) => {
+  const add = async (words, first = []) => {
     hold(words)
     try {
-      await write.outbox([...lines, ...words])
+      await write.outbox([...first, ...words])
     } catch (error) {
       for (const word of words) {
         const at = messages.findIndex(one => one.id === word.id)
@@ -167,7 +184,7 @@ function storeOver(lines, messages, alive, write) {
       }
       throw error
     } finally {
-      for (const word of words) unwritten.delete(word.id)
+      for (const word of words) letGo(word.id)
     }
   }
   /**
@@ -176,7 +193,10 @@ function storeOver(lines, messages, alive, write) {
    */
   const addCopies = async pairs => {
     if (pairs.length === 0) return
-    for (const [word, copy] of pairs) word.retriedAs = copy.id
+    for (const [word, copy] of pairs) {
+      word.retriedAs = copy.id
+      standsFor.set(copy.id, word)
+    }
     try {
       await add(pairs.map(([, copy]) => copy), pairs.map(([word, copy]) => ({ id: word.id, retriedAs: copy.id })))
     } catch (error) {
@@ -184,19 +204,76 @@ function storeOver(lines, messages, alive, write) {
       throw error
     }
   }
-  /** B1668: one write of every kept word, as it is now. */
-  const writeKeptNow = async () => {
-    if (kept.size === 0) return 0
-    const before = snapshot([...kept.keys()])
-    await write.outbox([...kept].flatMap(([id, of]) => (of === null ? [unwritten.get(id)] : [of, unwritten.get(id)])))
-    return release(before)
+  /** B1668: the write of the kept words that runs now, or null; `open` the ones past their limit that have not ended. */
+  let running = null
+  const open = new Set()
+  /** The one write that starts when the running one is over, shared by every call that waits for it. */
+  let next = null
+  const stillWriting = since => new Error(`still writing since ${hhmm(since)}`)
+  /**
+   * B1668: a write past its limit ended, well or not: its lines may stand after newer ones in the file. So each of its
+   * words is written once more, as it is now. Until then it counts as not on file.
+   */
+  const endedLate = turn => {
+    open.delete(turn)
+    for (const [id, { word, of }] of turn.held) {
+      const nowOf = one => messages.find(message => message.id === one.id) ?? one
+      if (!unwritten.has(id)) {
+        unwritten.set(id, nowOf(word))
+        if (of !== undefined) standsFor.set(id, nowOf(of))
+      }
+      kept.add(id)
+      running?.again.add(id)
+    }
+    soon().catch(() => {})
   }
-  let keptTurn = Promise.resolve()
-  /** One at a time, so an older version of a kept word never lands after a newer one. */
-  const writeKept = () => {
-    const turn = keptTurn.then(writeKeptNow)
-    keptTurn = turn.catch(() => {})
+  /**
+   * B1668: starts one write of every kept word, each as it is now. `result` is the number that is on file with it: it
+   * fails when the write fails, or at KEPT_WRITE_MS. `over` is when the next may start. One that changed during the write stays kept.
+   */
+  const begin = () => {
+    if (open.size >= KEPT_WRITES_OPEN) return { result: Promise.reject(stillWriting(Math.min(...[...open].map(turn => turn.since)))) }
+    const ids = [...kept]
+    const before = new Map(ids.map(id => [id, textOf(id)]))
+    const turn = { since: clock.now(), again: new Set(), held: new Map(ids.map(id => [id, { word: unwritten.get(id), of: standsFor.get(id) }])) }
+    running = turn
+    let over
+    turn.over = new Promise(done => { over = done })
+    turn.result = new Promise((done, fail) => {
+      const isLate = () => open.has(turn)
+      const end = () => {
+        cancel()
+        running = null
+        over()
+      }
+      const cancel = clock.after(KEPT_WRITE_MS, () => {
+        open.add(turn)
+        running = null
+        fail(stillWriting(turn.since))
+        over()
+      })
+      write.outbox(ids.flatMap(linesOf)).then(() => {
+        if (isLate()) return endedLate(turn)
+        const written = ids.filter(id => kept.has(id) && !turn.again.has(id) && textOf(id) === before.get(id))
+        for (const id of written) letGo(id)
+        end()
+        return done(written.length)
+      }, error => {
+        if (isLate()) return endedLate(turn)
+        end()
+        return fail(error)
+      })
+    })
     return turn
+  }
+  /** B1668: a write that starts after this call: at once, or when the running one is over. All calls that wait share one. */
+  const soon = () => {
+    if (running === null && next === null) return kept.size === 0 ? Promise.resolve(0) : begin().result
+    next ??= (running?.over ?? Promise.resolve()).then(() => {
+      next = null
+      return kept.size === 0 ? 0 : begin().result
+    })
+    return next
   }
   return {
     lines: () => lines,
@@ -235,18 +312,31 @@ function storeOver(lines, messages, alive, write) {
      */
     async sayKept(added) {
       hold(added)
-      for (const word of added) kept.set(word.id, null)
-      // Not written: the next look tries again, and its loop shows the failure.
-      await writeKept().catch(() => {})
+      for (const word of added) kept.add(word.id)
+      // Not written, or not in time: the next look goes on with it, and its loop shows the failure.
+      let cancel = () => {}
+      const limit = new Promise(done => { cancel = clock.after(KEPT_WRITE_MS, done) })
+      await Promise.race([soon().catch(() => {}), limit])
+      cancel()
     },
     /**
-     * B1668: writes the kept words again, each as it is by now: one that was closed is written closed, so it is never
-     * handed out, also after a restart. One that changes during the write is written once more. Throws when the write
-     * fails. The number that is on file now.
+     * B1668: a look's write of the kept words, each as it is by now: one that was closed is written closed, so it is never
+     * handed out, also after a restart. One that changes during the write is written once more. It starts one only when
+     * none runs, and waits for the one that runs. It throws when that one fails, or is still writing KEPT_WRITE_MS after
+     * it began ("still writing since 12:40"): a look never waits longer, and the next one may start a new write. The
+     * number that is on file now.
      */
-    writeKept,
-    /** B1668: whether a word is on file. The task stop word goes to its chat without a take (`tell`), so its way asks this. */
+    async writeKept() {
+      if (running === null && next === null && kept.size === 0) return 0
+      return (running ?? (next === null ? begin() : { result: next })).result
+    },
+    /**
+     * B1668: whether a word is on file. For the ways a word leaves the board without a take: the task stop word (`tell`)
+     * and a carry word the courier asks for (server.mjs `wakesDue`).
+     */
     isWritten,
+    /** B1668: whether this process knows more of a word than the file: it is not on file, or a word not on file stands for it. */
+    isAhead: message => !isWritten(message) || [...standsFor.values()].some(one => one.id === message.id),
     /**
      * Hands out what waits for one chat, for the mod to type there. Every message is marked taken at once, before
      * anything is awaited, so two takes never hand out the same one; and it is written down before it is handed
@@ -430,8 +520,9 @@ function storeOver(lines, messages, alive, write) {
      * B577: `session` is the chat's session that took them (`failedSession` on a word that failed). A word the app
      * dropped because that session was stopped spends no try: it goes again at once as a new word (the mod types an id
      * once per process), which waits while that session stays stopped (src/stopped.mjs). B1668: the mod reports only
-     * once, so when the write fails, the new word is kept (as `sayKept` keeps one) and written again together with the
-     * word it stands for. The caller still gets the error.
+     * once, so when the write fails, the new word is kept from then (as `sayKept` keeps one) and written again together
+     * with the word it stands for. The caller still gets the error. During its write the new word is not kept yet, so no
+     * look writes it beside this.
      */
     async settle(to, { typed = [], failed = [], why = {}, refused = [], session = null }, now, { newId = () => randomBytes(8).toString('hex') } = {}) {
       const changed = []
@@ -453,14 +544,23 @@ function storeOver(lines, messages, alive, write) {
       }
       const copies = again.map(([, copy]) => copy)
       hold(copies)
-      for (const [message, copy] of again) kept.set(copy.id, message)
+      for (const [message, copy] of again) standsFor.set(copy.id, message)
       if (changed.length > 0) {
-        const before = snapshot(copies.map(copy => copy.id))
-        await write.outbox([...changed.map(({ id, state, deliveredAt, failedAt, tries, why: reason, final, failedSession, retriedAs }) => ({ id, state,
-          ...(deliveredAt === undefined ? {} : { deliveredAt }), ...(failedAt === undefined ? {} : { failedAt, tries }),
-          ...(reason === undefined ? {} : { why: reason }), ...(final === undefined ? {} : { final }),
-          ...(failedSession === undefined ? {} : { failedSession }), ...(state === 'stopped' ? { retriedAs } : {}) })), ...copies])
-        release(before)
+        const before = new Map(copies.map(copy => [copy.id, textOf(copy.id)]))
+        try {
+          await write.outbox([...changed.map(({ id, state, deliveredAt, failedAt, tries, why: reason, final, failedSession, retriedAs }) => ({ id, state,
+            ...(deliveredAt === undefined ? {} : { deliveredAt }), ...(failedAt === undefined ? {} : { failedAt, tries }),
+            ...(reason === undefined ? {} : { why: reason }), ...(final === undefined ? {} : { final }),
+            ...(failedSession === undefined ? {} : { failedSession }), ...(state === 'stopped' ? { retriedAs } : {}) })), ...copies])
+          // One that changed meanwhile is written once more, as it is now.
+          for (const { id } of copies) {
+            if (textOf(id) === before.get(id)) letGo(id)
+            else kept.add(id)
+          }
+        } catch (error) {
+          for (const { id } of copies) kept.add(id)
+          throw error
+        }
       }
       return changed.length
     },
@@ -513,9 +613,9 @@ async function read(file) {
 
 /**
  * The store over the files in `dir`. It marks the time the board was off as a gap. `start` (signals change 5): how this
- * board was started, `hand` or `keeper`, for the gap line.
+ * board was started, `hand` or `keeper`, for the gap line. B1668: a test gives its own `append` (of the outbox) and `time`.
  */
-export async function fileStore(dir, now, { start = null } = {}) {
+export async function fileStore(dir, now, { start = null, append = appendLines, time = CLOCK } = {}) {
   await mkdir(dir, { recursive: true })
   const files = { history: join(dir, 'history.jsonl'), outbox: join(dir, 'outbox.jsonl'), alive: join(dir, 'alive.json'), stop: join(dir, 'stop.json') }
   const lines = parseHistory(await read(files.history))
@@ -530,8 +630,8 @@ export async function fileStore(dir, now, { start = null } = {}) {
     history: added => appendLines(files.history, jsonLines(added)),
     // B934: the board's heartbeat: no flush.
     alive: at => writeUnflushed(files.alive, JSON.stringify({ at })),
-    outbox: changed => appendLines(files.outbox, jsonLines(changed)),
-  })
+    outbox: changed => append(files.outbox, jsonLines(changed)),
+  }, time)
   // Signals change 1: why the board ended last (data/stop.json), taken once: the file is removed at this start.
   const gap = startGap(lines, aliveAt, now, takeStop(files.stop), start)
   if (gap !== null) await store.record([gap])
@@ -546,8 +646,9 @@ export async function fileStore(dir, now, { start = null } = {}) {
      */
     async reload() {
       lines.splice(0, lines.length, ...parseHistory(await read(files.history)))
-      // B1668: a word of this process that was not on file before this read (being written, kept, or said meanwhile) stays as it is here.
-      const onFile = new Set(store.outbox().filter(store.isWritten).map(message => message.id))
+      // B1668: what this process knew more of than the file before this read stays as it is here (a word being written or kept, the
+      // word such a one stands for), and so does a word said meanwhile.
+      const onFile = new Set(store.outbox().filter(message => !store.isAhead(message)).map(message => message.id))
       const found = foldOutbox(await read(files.outbox))
       const own = store.outbox().filter(message => !onFile.has(message.id))
       store.outbox().splice(0, store.outbox().length, ...found.filter(message => !own.some(one => one.id === message.id)), ...own)

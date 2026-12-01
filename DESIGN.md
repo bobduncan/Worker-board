@@ -2788,8 +2788,11 @@ sender that saw the failure sent it again, so the chat got it twice. The Advisor
 page click with its Retry, a failed word's new copy after a restart); no real case is known. Now, in `src/store.mjs`:
 
 1. **Not before it is on file.** A word is in the outbox from the moment it is said, so a look beside it makes no second
-   one (B812). Nobody gets it until it is written: no chat (`take`), no hand (`takeHands`), and no worker that a stop
-   word reaches at its tool call (`isWritten`, `tell`).
+   one (B812). Nobody gets it until it is written. A word leaves the board in four ways, and each one checks this: a
+   chat's take (`take`, a hand-over's envelope too), a hand's claim (`takeHands`), the stop word a worker hears at its
+   tool call (`isWritten`, `tell`), and the wake courier's call. The courier takes carry words with `update`, not with a
+   take (`wakesDue` in server.mjs). A word that is not on file stays waiting there, its attempt untouched, and is due
+   again at the courier's next call.
 2. **A failed write leaves nothing** (`say`, `sayAll`: all its words or none). The caller gets the error, as before, and
    the word that is sent again is the only one. `sendOnce` writes its key only after its word, so no key is left either.
    The new words of `retryFailed` and `revive` go the same way: they are gone, and the failed words can be tried again.
@@ -2798,20 +2801,32 @@ page click with its Retry, a failed word's new copy after a restart); no real ca
    recommendation, the next-step line of an approval, a carried wake (its attempt is in the wake record), both
    "resume" words, Autopilot's refine (`sayNow` with `isOnce`), and a hand-over with its set word (its task is given
    first, and a given task without its envelope stays queued: no rule makes another). `settle`'s new word for a stopped
-   chat is kept too, as the mod reports only once; the word it stands for is written with it, so a late second report
-   makes no other.
+   chat is kept too once `settle`'s own write failed (during that write no look writes it), as the mod reports only once.
+   The word it stands for is written with it, so a late second report makes no other.
 4. **A kept word** stays in the outbox, so no rule makes another. Each look writes the kept words again (`writeKept`),
-   in one write at a time and each as it is by then: one that was closed is written closed, so it is never handed out,
-   also after a restart. One that changes during the write is written once more. A `reload` (B488) keeps it.
-5. **What failing would look like.** While kept words can't be written, the page's head says "saving the words for the
-   chats failing since 12:40", and `board-errors.log` has the error. A chat that gets the same line twice with two
-   outbox ids, of which one is nowhere in the file, means a word went before it was on file. A line that never comes
-   and is nowhere in the file, though its sender's work is done (an answered ask, a queued step without its envelope),
-   means that sender should use `sayKept`.
-6. **Still open.** A board that restarts before a kept word is written has lost it, as before. A write that fails halfway
-   (a full disk) can leave whole lines in the file, which the next start reads. A key that can't be written (B406) and
-   a failed write of another change (`update`, `close`, a settled state) are as before: after a restart the file's
-   older state counts.
+   each as it is by then: one that was closed is written closed, so it is never handed out, also after a restart. One
+   that changes during the write is written once more. A `reload` (B488) keeps it, and the word it stands for, as this
+   process has them.
+5. **Nobody waits without a limit for a write of the kept words** (chat 1's review of 2026-12-01; until then one write
+   that never ended held every look, sender and hand-over until a restart). A look starts one only when none runs, and
+   fails its loop when a write is still under way 5 seconds (`KEPT_WRITE_MS`) after it began; then it goes on. A sender
+   (`sayKept`) waits 5 seconds at most: its word is kept anyway. Calls that come while a write runs share the next one.
+   After the limit a new write may start. When the old one ends late, well or not, its lines may stand after newer ones,
+   so each of its words is written once more, as it is then; until that is on file, nobody can take it. At most two
+   (`KEPT_WRITES_OPEN`) stay open past their limit: each holds one of node's four file threads, so more could stop all
+   the board's files. Until one of them ends, no new one starts and the loop shows the failure. This is for the kept
+   words only: a `say` or `settle` whose write never ends holds its own caller, as before.
+6. **What failing would look like.** While kept words can't be written, the page's head says "saving the words for the
+   chats failing since 12:40", and `board-errors.log` has the error ("still writing since 12:40" for a write that does
+   not end). A chat that gets the same line twice with two outbox ids, of which one is nowhere in the file, means a word
+   went before it was on file. A line that never comes and is nowhere in the file, though its sender's work is done (an
+   answered ask, a queued step without its envelope), means that sender should use `sayKept`.
+7. **Limits.** A board that restarts before a kept word is written has lost it, as before. A write that fails after
+   some of its lines reached the file (a full disk) leaves them there, and the next start reads them: a word can then go
+   twice, also one that `retryFailed` or `revive` sent again, which went once before B1668. A close that lands before its
+   word's own first line (a `say` whose write Windows holds up) reads as waiting after a restart. A key that can't be
+   written (B406) and a failed write of another change (`update`, `close`, a settled state) are as before: after a
+   restart the file's older state counts.
 
 ### A chat that was stopped, or replaced (B577)
 

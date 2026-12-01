@@ -1946,16 +1946,19 @@ async function main(args) {
     // The state is read once per call and reset once after the last word (the person's words on a goal wake several chats at once: a
     // read and a reset per word made each of them wait for a whole new reading of the board).
     const state = wakes.length === 0 || isShowOnly ? null : await readState()
-    let said = false
+    // B1668: all in one go, so a write that hangs holds the caller once, not once for each word.
+    const said = []
     for (const wake of state === null ? [] : wakes) {
       const shown = shownChats(state).some(chat => chat.name === wake.to)
       if (!shown) continue
       const words = typeof wake.line === 'string' ? { ...workWords(wake.to, wake.id, wake.line), kind: wake.kind ?? 'taken-back' } : answerWords(wake)
-      await store.sayKept([{ id: randomBytes(8).toString('hex'), at: clock(), ...words, state: 'waiting' }])
-      said = true
+      said.push({ id: randomBytes(8).toString('hex'), at: clock(), ...words, state: 'waiting' })
     }
-    if (said) readState.reset()
-    return { said }
+    if (said.length > 0) {
+      await store.sayKept(said)
+      readState.reset()
+    }
+    return { said: said.length > 0 }
   }
   /** What the API goes by: who is who in the list of chats, who is free, where the view goes. */
   // B736 (X89): `kept`, the state the board has however old, for a read that must answer at once (work health).
@@ -4803,7 +4806,8 @@ async function main(args) {
           continue
         }
         // Checked and taken in one step (no await between): a take of its carrier in the meantime finds it taken.
-        if (word.state !== 'waiting') continue
+        // B1668: only once it is on file, as with a take: else neither it nor its attempt is touched, and a later call gets it.
+        if (word.state !== 'waiting' || !store.isWritten(word)) continue
         const marking = store.update(word.id, { state: 'taken', takenBy: COURIER, takenAt: now })
         // Verifier 3, 4: handed to the courier is sent: its run sends at once, and the target's report may come before its wakes-sent; the
         // verdict's minutes count from now (no launch inside them).
