@@ -33,14 +33,15 @@ import { PARTNER_AGAIN_MS, isPartnerAskWord, isRoutedToPartner, partnerAskWords 
 import { afterPause, isHolding } from '../../work/pause.mjs'
 import { refineWaitOf } from '../../work/refineWait.mjs'
 import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
-import { isReportOrAsked } from '../../work/reportLines.mjs'
+import { isReportOrAsked, writerName } from '../../work/reportLines.mjs'
 import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
-import { nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
+import { hasEnded, nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
 import { leakedWords } from '../browsers.mjs'
-import { advisorStillWaitText, advisorWaitText } from '../../stepStatus.mjs'
+import { advisorStillWaitText, advisorWaitText, offBetween } from '../../stepStatus.mjs'
+import { wordsHoldOf } from '../../work/wordsHold.mjs'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -846,6 +847,58 @@ function noneReady(view) {
   return fix === null ? notes : [...notes, finding('none-ready', partnerKey, first.id, `${signal.text} ${free}`, fix)]
 }
 
+/** B1693: every this much of the board's running time a hold in words stands with no new words, its setter is asked once. */
+export const OLD_HOLD_MS = 48 * HOUR
+
+/**
+ * B1693 (X274: review-held reads a hold in words as a wait on purpose anywhere in a chain, with no time limit, so the board itself
+ * follows up an old one): a step held in words (wordsHold.mjs `wordsHoldOf`, with its "held:" line) for every OLD_HOLD_MS of the board's
+ * running time since its NEWEST "held:" line: whoever set it is asked once whether it still counts. Only the board's off time is left
+ * out (`view.gaps`, stepStatus.mjs `offBetween`), never a pause that ended (spanOf would start it again). The person's own hold:
+ * nothing (it is theirs). The key is the step, the line's time and which 48 h it is; new words write a new line and start it again.
+ * Nothing while the person pauses or a limit is full (as none-ready).
+ * Chat 1's review (2026-12-01): ONE decision per key, whoever is asked, with no second try and no new kind of word (`oldHoldFix`):
+ * Main's note filed (the loop's own `noted`, its ctx, kept in sync.json over restarts) or a word with the key that waits or arrived
+ * (taken, delivered, or its copy stands for it: unaskedWord.mjs `hasEnded`): nothing more, whatever happens to the partner's chat
+ * after. Every word with the key ended without arriving (dropped after 30 min, expired, failed): one note to Main instead, the failed
+ * ones closed first (the outbox sends a failed word again once its chat is replaced, store.mjs `revive`). No word yet: the partner's
+ * own hold, its chat there with its Workers mod loaded, one word (`quiet`: a write that failed is no note, the next look sends it);
+ * anything else one note to Main. The outbox keeps every word (data/outbox.jsonl is never trimmed) and `noted` the newest 500 keys.
+ */
+function oldHold(view, { noted = new Set() } = {}) {
+  const { now, gaps = [], prefix = '', outbox = [] } = view
+  const { steps, isHeld, isFull, isModGone } = factsOf(view)
+  if (isHeld || isFull) return []
+  const found = []
+  for (const item of steps) {
+    const hold = wordsHoldOf(item)
+    if (hold === null || !Number.isFinite(hold.since) || hold.by === null || plain(hold.by) === 'person') continue
+    const times = Math.floor((now - hold.since - offBetween(gaps, hold.since, now)) / OLD_HOLD_MS)
+    if (times < 1) continue
+    const id = idOf(item)
+    const key = `old-hold ${id} ${stamp(hold.since)} ${times}`
+    const text = `${id} has been held in words for ${times * OLD_HOLD_MS / HOUR} h of the board's running time (${hold.by}, since ${stamp(hold.since)}): ${hold.words}. Still right? work block ${id} on="<new words>" (today's date is enough); if not, work unblock ${id}`
+    const fix = oldHoldFix({ key, id, text, by: hold.by, partner: view.partner?.name ?? null, prefix, outbox, noted, isModGone })
+    if (fix !== null) found.push(finding('old-hold', key, id, text, fix))
+  }
+  return found
+}
+
+/** B1693, chat 1's review: the one decision for an old-hold key (`oldHold`): the fix, or null for nothing more. */
+function oldHoldFix({ key, id, text, by, partner, prefix, outbox, noted, isModGone }) {
+  if (noted.has(key)) return null
+  const words = outbox.filter(message => message.syncKey === key)
+  if (words.some(message => !hasEnded(message))) return null
+  if (words.length > 0) {
+    const close = words.filter(message => message.state === 'failed' && message.retriedAs === undefined).map(message => message.id)
+    return { do: 'send', text: `${text} (the word to ${words[0].to} did not arrive)`, close }
+  }
+  // B1682: History writes a name with ": " cleaned ("Maps: 2" as "Maps 2", reportLines.mjs `writerName`), so the partner's name is
+  // compared both as listed and as History writes it.
+  const isPartners = partner !== null && [plain(partner, prefix), plain(writerName(partner), prefix)].includes(plain(by, prefix)) && !isModGone(partner)
+  return isPartners ? { do: 'wake', chat: partner, id, text, quiet: true } : { do: 'send', text }
+}
+
 export const REPAIR_RULES = [
   { id: 'blocked', kind: 'repair', says: 'a step blocked by one done, dropped or in review, or by one the store does not hold', check: blocked, countsBy: 'key' },
   { id: 'owner-gone', kind: 'repair', says: 'a step held by, or pinned to, a chat no longer in the list', check: ownerGone },
@@ -863,6 +916,7 @@ export const REPAIR_RULES = [
   { id: 'merged-now', kind: 'repair', says: 'a step in review whose check failed only on work not merged, its branch now merged or gone', check: mergedNow },
   { id: 'faults-gone', kind: 'repair', says: 'a step in review whose check failed only on a branch or worktree left, now gone, or a branch on origin now merged', check: faultsGone, skips: faultsGoneSkips },
   { id: 'none-ready', kind: 'repair', says: 'the focus goal has work, none can be handed out, and a worker is free for 10 running minutes: told to the main chat once per cause and to the partner once per free spell', check: noneReady, countsBy: 'key' },
+  { id: 'old-hold', kind: 'repair', says: 'a step held in words for every 48 h of the board\'s running time with no new words: whoever set it is asked once: one word to the partner (its own hold) or one note to the main chat per 48 h, and a word that did not arrive becomes a note to the main chat (the person\'s own hold nothing)', check: oldHold, countsBy: 'key' },
   { id: 'worktrees', kind: 'repair', says: 'a leftover worktree, or an empty folder one left in the project folder', check: worktrees },
   { id: 'browsers', kind: 'repair', says: 'a headless test browser in the temp folder whose starter is gone, over 30 min old or over 2 cores for 5 min', check: browsers, skips: browsersSkips },
 ]

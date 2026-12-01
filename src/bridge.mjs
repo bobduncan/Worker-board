@@ -7,6 +7,7 @@
 import { parseReport } from './chatReport.mjs'
 import { pictureLine } from './talkPicture.mjs'
 import { LONG_BUSY_MS, REST_MIN_MS } from './work/holderTimers.mjs'
+import { isSideNameOf, sideName } from './work/reportLines.mjs'
 
 const refuse = (status, why) => ({ ok: false, status, why })
 
@@ -243,19 +244,15 @@ export function checkTake(body, state) {
 /**
  * Rule 15 (2026-11-09, review 2026-11-10): whether a refused call is a side chat's words. A side chat of the app (no chat of the list)
  * may give the person's words, and only those. It counts only when the board shows its session under no name AND the name it says is
- * the name of no shown chat (exact, or without the list's prefix in any case): a second chat titled like the main chat from another session must never
- * pass for Main and move its lane state or mod version. `checked` is the refusal of `checkTake`, `state` the board's state.
+ * the name of no shown chat (without the list's prefix, in any case): a second chat titled like the main chat from another session must never
+ * pass for Main and move its lane state or mod version. B1682: both names as the board would write them (`isSideNameOf`: "Worker: 3"
+ * is Worker 3); the work API refuses such a name too. `checked` is the refusal of `checkTake`, `state` the board's state.
  */
 export function sideWordsOf(checked, asked, body, state) {
   if (checked?.ok !== false || checked.status !== 409 || asked?.action !== 'words') return false
   const name = typeof body?.chat === 'string' ? body.chat.trim() : ''
-  if (name === '' || name.length > 80 || !isUnknownSession(body, state)) return false
-  const prefix = String(state?.chatPrefix ?? '')
-  const plain = chat => {
-    const words = String(chat ?? '').replace(/\s+/g, ' ').trim()
-    return (prefix !== '' && words.toLowerCase().startsWith(prefix.toLowerCase()) ? words.slice(prefix.length) : words).trim().toLowerCase()
-  }
-  return !shownChats(state).some(one => one.name === name || plain(one.name) === plain(name))
+  if (sideName(name) === '' || name.length > 80 || !isUnknownSession(body, state)) return false
+  return !shownChats(state).some(one => isSideNameOf(name, one.name, String(state?.chatPrefix ?? '')))
 }
 
 /**

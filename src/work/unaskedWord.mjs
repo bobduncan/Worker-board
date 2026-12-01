@@ -30,9 +30,9 @@ const tryOf = message => Number(KEY.exec(message.syncKey)[2] ?? 1)
 
 /**
  * A word that ended without arriving. One that went again by itself as a copy (`retriedAs`: failed or stopped, its chat replaced) is
- * not judged: its copy stands for it, under the same key.
+ * not judged: its copy stands for it, under the same key. B1693: the repair old-hold reads its words the same way.
  */
-const hasEnded = message => message.retriedAs !== undefined || ['dropped', 'expired', 'failed'].includes(message.state)
+export const hasEnded = message => message.retriedAs !== undefined || ['dropped', 'expired', 'failed'].includes(message.state)
 
 /**
  * The word that goes now for a wait (`unaskedKey`) to the partner `to`, or null for none: `{ key, close }`. `close` are the ids of
