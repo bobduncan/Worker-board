@@ -1,0 +1,293 @@
+// F131 (2026-12-01): a long `yield:` job that keeps its results. A go-live stops such a run, and its command starts over; with this its
+// script starts over too, but the pieces that had ended are kept. A job is its own small script:
+//   import { answerOf, runPieces } from '<board>/tools/pieces.mjs'
+//   const tests = () => answerOf(spawnSync(process.execPath, ['tools/test.mjs', 'test/a.test.mjs'], { cwd: folder, encoding: 'utf8', ... }))
+//   const { code } = await runPieces({ folder, results, script: import.meta.filename, control: tests,
+//     pieces: [{ name: 'no check', changes: [{ file: 'src/a.mjs', from: 'if (a)', to: 'if (true)' }], run: () => { const got = tests(); return { ...got, ok: !got.ok } } }] })
+//   process.exitCode = code
+// folder: the worktree (its top); results: a folder outside it, on the same drive, of this job alone; script: its file, or a list with each
+// other file it reads. A piece's run (and the control) gives `{ answer, ok, text, limit }`: whether it has an answer at all, whether that is
+// right, its words, and whether a test's own time limit gave it (answerOf says when). Anything else, also an error, is no answer.
+// - A result is saved only with an answer, whole (a new file, moved into place), and counts only for exactly the same commit, script texts,
+//   list of pieces (names and changes, in their order) and text of this file, in a clean worktree. Otherwise its piece runs again, and it says why.
+// - The control runs first at every start, on the unchanged files. Unless it is right, nothing counts and nothing else runs.
+// - `changes` are made before a piece runs and put back after it, to the byte. What a killed start left is put back first, only if the
+//   commit is the same and every file is exactly as it was or as that start changed it; else it is left alone and nothing runs. With such
+//   pieces a worktree that is not clean is refused; without them the job runs, but keeps and saves nothing.
+// - Commit, worktree, script and the files that pieces change must be as at the start, before each piece and before its result is saved. If
+//   not, the job stops there.
+// - Two starts at once in one worktree, or with one results folder: the second one stops. Windows frees the lock (a named pipe) by itself.
+// It does not: queue itself, stop a piece that hangs (its run needs its own time limit), see what else a piece depends on (node,
+// node_modules, the PC, other files), or put back what a piece itself writes.
+
+import '../src/gitEnv.mjs' // first (F125)
+import { execFile } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { basename, join, relative, resolve } from 'node:path'
+import { setTimeout as nap } from 'node:timers/promises'
+import { promisify } from 'node:util'
+
+import { failuresOf, gatePassed, stripAnsi } from '../src/landing.mjs'
+
+const hash = text => createHash('sha256').update(text).digest('hex')
+const HELPER = hash(readFileSync(import.meta.filename))
+const DIFFERENT = { commit: 'another commit', script: 'another script', list: 'another list of pieces', helper: 'another version of pieces.mjs' }
+const inside = (folder, file) => !/^(?:\.\.(?:[\\/]|$)|[a-z]:)/i.test(relative(folder, file))
+
+/** Writes `bytes` in `results` and moves them to `file`: a kill leaves the old file or the new one, never half of one. `written`: a test's seam. */
+async function putWhole(file, bytes, results, written = () => {}) {
+  const temp = join(results, `${basename(file)}.${process.pid}-${randomBytes(4).toString('hex')}.new`)
+  const made = openSync(temp, 'wx')
+  try {
+    writeFileSync(made, bytes)
+    fsyncSync(made)
+  } finally {
+    closeSync(made)
+  }
+  written()
+  for (let left = 20; ; left -= 1) {
+    try {
+      return renameSync(temp, file)
+    } catch (error) {
+      // Windows refuses it while another program (a virus scanner) has the file open.
+      if (left > 0 && /^(?:EPERM|EACCES|EBUSY)$/.test(error.code)) await nap(50)
+      else {
+        rmSync(temp, { force: true })
+        throw error
+      }
+    }
+  }
+}
+
+/** Takes `place` for this process, or throws with who has it; resolves to what gives it back. */
+async function take(how, place, script) {
+  const key = hash(process.platform === 'win32' ? place.toLowerCase() : place).slice(0, 32)
+  const note = join(tmpdir(), `pieces-${key}.json`)
+  const server = createServer(socket => socket.destroy())
+  try {
+    await new Promise((done, failed) => server.once('error', failed).listen(process.platform === 'win32' ? `\\\\.\\pipe\\pieces-${key}` : `\0pieces-${key}`, done))
+  } catch (error) {
+    if (error.code !== 'EADDRINUSE') throw error
+    let who = 'it is not known which'
+    try {
+      const one = JSON.parse(readFileSync(note, 'utf8'))
+      process.kill(one.pid, 0)
+      who = `process ${one.pid}, ${one.script}, since ${one.since}`
+    } catch {
+      // The note is only words: the pipe is what is taken.
+    }
+    throw new Error(`another start ${how} ${place}: ${who}`)
+  }
+  server.unref()
+  writeFileSync(note, JSON.stringify({ pid: process.pid, place, script, since: new Date().toISOString() }))
+  return () => new Promise((done) => {
+    rmSync(note, { force: true })
+    server.close(done)
+  })
+}
+
+const run = promisify(execFile)
+const git = async (folder, ...args) => (await run('git', ['-C', folder, ...args], { windowsHide: true, maxBuffer: 1 << 26 })).stdout
+
+/** The files a piece changes: `[{ file, path, was, now }]` (bytes). Throws when a change does not fit exactly once. */
+function filesOf({ name, changes = [] }, folder) {
+  const files = new Map()
+  for (const { file, from, to } of changes) {
+    const path = resolve(folder, file)
+    if (!inside(folder, path) || !existsSync(path)) throw new Error(`${name}: ${file} is not a file in the worktree`)
+    const one = files.get(path) ?? { file, path, was: readFileSync(path) }
+    // One character per byte, so every byte outside the change stays; a line break in `from` is either kind, and `to` gets the same.
+    const [text, old, next] = [one.now ?? one.was, Buffer.from(from), Buffer.from(to)].map(bytes => bytes.toString('latin1'))
+    const found = [...text.matchAll(new RegExp(old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\r?\n/g, '\\r?\\n'), 'g'))]
+    if (found.length !== 1 || from === to) throw new Error(`${name}: ${from === to ? 'a change that changes nothing' : `its text is ${found.length} times`} in ${file}: ${from}`)
+    const [{ 0: part, index }] = found
+    const eol = (part.includes('\n') ? part : text).includes('\r\n') ? '\r\n' : '\n'
+    one.now = Buffer.from(text.slice(0, index) + next.replace(/\r?\n/g, eol) + text.slice(index + part.length), 'latin1')
+    files.set(path, one)
+  }
+  return [...files.values()]
+}
+
+/** Puts back what `note` says was changed, and removes it; resolves to the files' names, or null without a note. Throws when it may not. */
+async function putBack({ folder, results, note, commit, seam }) {
+  if (!existsSync(note)) return null
+  const refuse = why => new Error(`files were changed by a start, but ${why}: left alone. Look at them by hand, then remove ${note}`)
+  let said
+  try {
+    said = JSON.parse(readFileSync(note, 'utf8'))
+    said.files = said.files.map(({ file, was, now }) => ({ file, path: resolve(folder, file), was: Buffer.from(was, 'base64'), now: Buffer.from(now, 'base64') }))
+  } catch (error) {
+    throw refuse(`its note cannot be read (${error.message})`)
+  }
+  if (said.folder !== folder) throw refuse(`in another worktree (${said.folder})`)
+  if (said.commit !== commit) throw refuse('the commit is another one now')
+  for (const one of said.files) one.is = existsSync(one.path) ? readFileSync(one.path) : null
+  const odd = said.files.filter(({ is, was, now }) => is === null || !(is.equals(was) || is.equals(now)))
+  if (odd.length > 0) throw refuse(`${odd.map(one => one.file).join(', ')} is neither as it was nor as that start changed it`)
+  for (const [n, { path, is, was }] of said.files.entries()) {
+    if (!is.equals(was)) await putWhole(path, was, results)
+    seam('back', n + 1)
+  }
+  rmSync(note)
+  seam('unnoted')
+  return said.files.map(one => one.file)
+}
+
+/** What a piece or the control gives, as a whole result; anything that is no answer says so. */
+async function resultOf(piece) {
+  try {
+    const got = await piece()
+    const whole = typeof got?.ok === 'boolean' && typeof got.text === 'string' && ['undefined', 'boolean'].includes(typeof got.limit)
+    if (got?.answer === true && whole) return { answer: true, ok: got.ok, text: got.text, limit: got.limit === true }
+    return { answer: false, ok: false, text: got?.answer === false && whole ? got.text : 'it gave no answer', limit: false }
+  } catch (error) {
+    return { answer: false, ok: false, text: `an error: ${error?.message ?? error}`, limit: false }
+  }
+}
+
+/** Why the result saved in `file` does not count for piece `name` and the identity `of`, or the result itself; null when there is none. */
+function savedResult(file, name, of) {
+  if (!existsSync(file)) return null
+  try {
+    const { piece, at, ok, text, limit, of: its } = JSON.parse(readFileSync(file, 'utf8'))
+    const whole = piece === name && typeof ok === 'boolean' && typeof limit === 'boolean' && typeof text === 'string' && Number.isFinite(Date.parse(at))
+    if (!whole || Object.keys(its).join() !== Object.keys(of).join()) return { why: 'not a whole result of its piece' }
+    const different = Object.keys(of).filter(key => its[key] !== of[key])
+    return different.length > 0 ? { why: different.map(key => DIFFERENT[key]).join(', ') } : { result: { answer: true, ok, text, limit, kept: at } }
+  } catch {
+    return { why: 'cannot be read' }
+  }
+}
+
+/**
+ * Runs the job (see the top): `{ code, control, pieces, stopped }`. code: 0 only when every piece has a right answer; pieces: each one's
+ * `{ name, answer, ok, text, limit, kept }` (kept: since when, or null); stopped: why it stopped early, or null. `say` gets its lines. Throws,
+ * before anything runs, when it may not start. `at`: the tests' seam, called at each point of a piece.
+ */
+export async function runPieces({ folder: given, results: saves, script, control, pieces, say = console.log, at = () => {} }) {
+  const scripts = [script].flat()
+  const names = pieces.map(one => one.name)
+  if (names.length === 0 || names.some(name => typeof name !== 'string' || name === '') || new Set(names).size !== names.length) throw new Error('each piece needs a name of its own')
+  if ([control, ...pieces.map(one => one.run)].some(run => typeof run !== 'function')) throw new Error('the control and each piece need a function to run')
+  const folder = realpathSync.native(given)
+  if (realpathSync.native((await git(folder, 'rev-parse', '--show-toplevel')).trim()) !== folder) throw new Error(`${folder} is not the top of a worktree`)
+  if (inside(folder, resolve(saves))) throw new Error('the results must be outside the worktree')
+  mkdirSync(saves, { recursive: true })
+  const results = realpathSync.native(saves)
+  const note = join(results, 'changing.note')
+  const fileOf = name => join(results, `${hash(name).slice(0, 32)}.json`)
+  const taken = []
+  try {
+    taken.push(await take('works in', folder, scripts[0]))
+    taken.push(await take('saves in', results, scripts[0]))
+    /** What must stay as it is: the identity of the results, and what git calls changed. */
+    const list = hash(JSON.stringify(pieces.map(({ name, changes }) => [name, changes ?? []])))
+    const look = async () => {
+      const lines = (await git(folder, 'status', '--porcelain=v2', '--branch', '--untracked-files=all')).split('\n').filter(Boolean)
+      const commit = lines.find(line => line.startsWith('# branch.oid '))?.slice(13)
+      const changed = lines.filter(line => !line.startsWith('#')).map(line => (line.startsWith('?') ? line.slice(2) : line.split(' ').slice(8).join(' ')))
+      return { of: { commit, script: hash(JSON.stringify(scripts.map(one => readFileSync(one, 'utf8')))), list, helper: HELPER }, changed }
+    }
+    let first = await look()
+    const back = await putBack({ folder, results, note, commit: first.of.commit, seam: () => {} })
+    if (back !== null) {
+      say(`put back what a start that was stopped had changed: ${back.join(', ')}`)
+      first = await look()
+    }
+    const { of, changed } = first
+    const clean = changed.length === 0
+    const unclean = `the worktree is not clean (${changed.join(', ')})`
+    if (!clean && pieces.some(one => one.changes?.length > 0)) throw new Error(`${unclean}, and a piece changes files: it could not tell its changes from others`)
+    if (!clean) say(`${unclean}: nothing is kept or saved`)
+    const files = new Map(pieces.map(piece => [piece.name, filesOf(piece, folder)]))
+    /** Why it is not as it was at the start, or null. */
+    const moved = async () => {
+      const now = await look()
+      const different = Object.keys(of).find(key => now.of[key] !== of[key])
+      if (different !== undefined) return `the ${different} is another one now`
+      if (now.changed.join('\n') !== changed.join('\n')) return `the worktree is not as it was (${now.changed.join(', ') || 'clean'})`
+      const odd = [...files.values()].flat().find(({ path, was }) => !existsSync(path) || !readFileSync(path).equals(was))
+      return odd === undefined ? null : `${odd.file} is not as it was`
+    }
+
+    const controlled = await resultOf(control)
+    let stopped = await moved()
+    if (!controlled.ok || stopped !== null) {
+      say(`the control is ${controlled.answer ? (controlled.ok ? 'right' : 'wrong') : 'without an answer (no answer)'}: ${controlled.text}${stopped === null ? '' : `; ${stopped}`}: nothing counts, and nothing else runs`)
+      return { code: 1, control: controlled, pieces: [], stopped }
+    }
+    say(`the control is right: ${controlled.text}`)
+    at('control')
+    const saved = new Map(clean ? names.map(name => [name, savedResult(fileOf(name), name, of)]) : [])
+    const whys = [...saved.values()].flatMap(one => one?.why ?? [])
+    if (whys.length > 0) say(`saved results that are not used: ${[...new Set(whys)].map(why => `${whys.filter(one => one === why).length} (${why})`).join(', ')}: those pieces run again`)
+
+    const done = []
+    for (const piece of pieces) {
+      const { name } = piece
+      let result = saved.get(name)?.result
+      if (result === undefined) {
+        stopped = await moved()
+        if (stopped !== null) break
+        const mine = files.get(name)
+        if (mine.length > 0) {
+          const bytes = mine.map(({ file, was, now }) => ({ file, was: was.toString('base64'), now: now.toString('base64') }))
+          await putWhole(note, JSON.stringify({ folder, commit: of.commit, files: bytes }), results)
+          at('noted', name)
+          for (const [n, { path, now }] of mine.entries()) {
+            await putWhole(path, now, results)
+            at('changed', name, n + 1)
+          }
+        }
+        result = { ...await resultOf(piece.run), kept: null }
+        at('ran', name)
+        if (mine.length > 0) await putBack({ folder, results, note, commit: (await look()).of.commit, seam: (point, n) => at(point, name, n) })
+        stopped = await moved()
+        if (stopped !== null) {
+          say(`${name}: its result does not count`)
+          break
+        }
+        if (result.answer && clean) {
+          const { ok, text, limit } = result
+          try {
+            await putWhole(fileOf(name), JSON.stringify({ piece: name, at: new Date().toISOString(), ok, text, limit, of }), results, () => at('written', name))
+            at('saved', name)
+          } catch (error) {
+            say(`${name}: not saved (${error.message})`)
+          }
+        }
+      }
+      done.push({ name, ...result })
+      say(`${(result.answer ? (result.ok ? 'ok' : 'WRONG') : 'NO ANSWER').padEnd(10)}${name}: ${result.text}${result.limit ? ' (caught by a time limit)' : ''}${result.kept === null ? '' : ` (kept from ${result.kept})`}`)
+    }
+    if (stopped !== null) say(`STOPPED: ${stopped}. The rest did not run`)
+    const kept = done.flatMap(one => one.kept ?? []).sort()
+    const count = test => done.filter(test).length
+    say(`${done.length} pieces: ${done.length - kept.length} run now, ${kept.length} kept${kept.length > 0 ? ` (from ${kept[0]} to ${kept.at(-1)})` : ''}, ${count(one => !one.answer)} without an answer, `
+      + `${count(one => one.limit)} caught by a time limit; ${count(one => one.answer && !one.ok)} wrong`)
+    return { code: stopped === null && done.every(one => one.answer && one.ok) ? 0 : 1, control: controlled, pieces: done, stopped }
+  } finally {
+    for (const giveBack of taken) await giveBack()
+  }
+}
+
+/**
+ * What a run of tests (spawnSync's result, as text) answers: `{ answer, ok, text, limit }`. gatePassed (src/landing.mjs) is the one rule: an answer
+ * is a run that passed, or one whose own tests failed; all it calls the PC's is none, and neither is a run that was stopped. `limits`, for
+ * pieces whose control is right: the names of the tests whose own time limit is an answer ("caught by a time limit"). Only when the run
+ * ended by itself with its summary, and every failure it lists is such a test's own limit (never a cancelled one).
+ */
+export function answerOf({ status, signal, error, stdout, stderr }, { limits = [] } = {}) {
+  const none = text => ({ answer: false, ok: false, text, limit: false })
+  if (error) return none(`it was stopped or not read whole: ${error.message}`)
+  if (signal || !Number.isInteger(status)) return none(`it was stopped (${signal ?? 'no exit code'})`)
+  const output = stripAnsi(`${stdout}\n${stderr}`)
+  const verdict = gatePassed(output, 'board', status)
+  if (verdict.ok || verdict.cause === 'tests') return { answer: true, ok: verdict.ok, text: verdict.why ?? 'green', limit: false }
+  const failed = failuresOf(output).map(one => (/^\s*'test timed out after \d+ms'\s*$/m.test(one) ? /^✖ (.+) \([\d.]+ms\)$/m.exec(one)?.[1] : undefined))
+  const caught = status === 1 && verdict.stop === undefined && /^ℹ tests [1-9]\d*\s*$/m.test(output) && failed.length > 0 && failed.every(name => limits.includes(name))
+  return caught ? { answer: true, ok: false, text: `caught by a time limit: ${failed.join(', ')}`, limit: true } : none(verdict.why)
+}
