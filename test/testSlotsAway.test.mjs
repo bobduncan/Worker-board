@@ -14,7 +14,7 @@ import vm from 'node:vm'
 
 import { checkSetting, panelSettings, settingChanged, settingNow, TEST_SLOTS_KEYS, testSlotsAwayOf, testSlotsNow, testSlotsWhy } from '../src/boardSettings.mjs'
 import { configProblem, DEFAULTS, parseConfig, PC_KEYS, settingFileFor } from '../src/config.mjs'
-import { ANSWER_WAIT_MS, cpuLimiter } from '../src/cpu.mjs'
+import { ANSWER_WAIT_MS, cpuLimiter, saveLevel } from '../src/cpu.mjs'
 import { modeWriter } from '../src/cpuTopology.mjs'
 import { MODE_STALE_MS, mayStart, orderEntry, slotsOf } from '../tools/one-at-a-time.mjs'
 import { writeAtomic } from '../src/write.mjs'
@@ -410,6 +410,29 @@ test('a write of the mode file that fails or hangs never fails a click or holds 
         }
       } finally { await world.done() }
     }
+  }
+})
+
+test('a save of cpu.json that never ends: Away off, Low and Away on reach the queue at once, with no pass and no beat', { timeout: 30000 }, async () => {
+  for (const [name, isAway, click, number] of [
+    ['Away off', true, board => board.cpu.away({ on: false }, 'x'), 1],
+    ['Low', true, board => board.cpu.set('low', 'x'), 1],
+    ['Away on', false, board => board.cpu.away({ on: true }, 'x'), 3],
+  ]) {
+    const world = await pc({ settings: { testSlots: 1, testSlotsAway: 3 } })
+    try {
+      let isHung = false
+      const board = await world.boot({ saves: async (...kept) => (isHung ? new Promise(() => {}) : saveLevel(...kept)) })
+      if (isAway) await board.away({ on: true })
+      assert.equal(world.counts(), isAway ? 3 : 1)
+      const lists = board.lists.count
+      isHung = true
+      void click(board)
+      for (const end = Date.now() + 5000; world.counts() !== number && Date.now() < end; await new Promise(resolve => setTimeout(resolve, 10)));
+      assert.deepEqual([world.counts(), board.lists.count], [number, lists], name)
+      const mode = JSON.parse(await readFile(world.file, 'utf8'))
+      assert.deepEqual([mode.level, 'away' in mode], [name === 'Low' ? 'low' : 'full', name === 'Away on'], `${name}: the mode file`)
+    } finally { await world.done() }
   }
 })
 

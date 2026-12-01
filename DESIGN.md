@@ -11004,7 +11004,7 @@ review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (wi
   config.json again.
 - **When.** `modeWriter` asks `testSlotsNow(config, away, at)` at every write, with the Away switch and the moment which that write itself carries.
   It writes at every beat (after each CPU pass: every `refreshSeconds`, at least 5 s; 10 s on this PC, 30 s by
-  default), at once when the level or Away changes (after the switch has tried to save it, saved
+  default), at once when the level or Away changes (before the switch saves it, saved
   or not), and at once when one of the two settings changes. The end is looked at there too, so the number drops also when the pass that
   ends Away has not come yet.
 - **Low** is one, by the queue's own rule, and Low ends Away. Runs that already go are never stopped: none starts until fewer go than the
@@ -11014,6 +11014,11 @@ review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (wi
 - **Known limit:** the number drops at the first beat after the end: up to `refreshSeconds` later (10 s on this PC), plus the pass before it. A
   pass may have several Windows calls after each other (the board's own priority, the list, the cores after Low, the changes), each of up to
   20 s. Never more than the 2 minutes after which the mode file is old.
+- **Told first, then saved** (`changed` in src/cpu.mjs, the review): the mode file's writer and the keepers hear a change before cpu.json is
+  written. Before, a save that hung kept Away's number, and a click on Low, from the queue for as long as it lasted. Nobody relied on the old
+  order: both already heard a change whose save failed, and nothing else reads cpu.json. For Low: the queue, new runs and the go-live line see
+  it before the save; what runs already gets Low's limits after it, or in a timed pass. A board that ends in between comes back with the
+  old choice, as after a save that failed. A save that never ends still holds up the click's answer.
 - **A click's answer** (`clicked` in src/cpu.mjs) waits for that click's own write of the mode file, `ANSWER_WAIT_MS` (2 s) at most, and then
   reads the number and why. A write that fails or hangs never fails the click. No CPU pass waits for it, and neither does the first one at a
   start (F24). Before the review, almost every click on Away answered with the number and why of before it, and the page showed that until

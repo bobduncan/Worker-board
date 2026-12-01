@@ -799,11 +799,14 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   /**
    * The one rule for every change of the level or Away, also its expiry and a kept one that is dropped (the core review): it is told
    * whether or not it could be saved. A failed save ended the click before anyone was told, so the keepers went on and a board start
-   * brought Away back; now a later pass saves it (`unsaved`).
+   * brought Away back; now a later pass saves it (`unsaved`). Told first, then saved (Away part 3's review): a save that hung kept
+   * Away's number of test runs, and a click on Low from the queue, for as long as it lasted. A board that ends in between comes back
+   * with the old choice, as after a save that failed.
    */
   const changed = async () => {
+    const told = heard()
     await persist().catch(() => {})
-    return heard()
+    return told
   }
   /**
    * A click's change: told, applied, and the click hears it when it still could not be saved. Only that gives it an error: a pass that
