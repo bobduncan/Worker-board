@@ -307,6 +307,17 @@ test('a word that went again by itself (its chat replaced) stands for the first:
   assert.deepEqual(await b.sync(PLAIN.due + 10 * MIN), [keyOf(PLAIN, 2)])
 })
 
+test('the same for one whose chat was stopped as it took it: the word it went again as stands for it', async t => {
+  const b = await board(t, PLAIN.items())
+  await b.sync(PLAIN.due)
+  await b.take(PLAIN.due + MIN)
+  await b.outbox.settle('Partner', { failed: ['m1'], why: { m1: 'a hook dropped it: the session was stopped and nobody has sent input since' }, session: 'stopped-session' }, PLAIN.due + 2 * MIN, { newId: () => 'copy' })
+  assert.deepEqual(b.words(), [[keyOf(PLAIN), 'stopped'], [keyOf(PLAIN), 'waiting']])
+  assert.deepEqual(await b.sync(PLAIN.due + 5 * MIN), [])
+  await dropped(b, 'copy', PLAIN.due + 6 * MIN)
+  assert.deepEqual(await b.sync(PLAIN.due + 10 * MIN), [keyOf(PLAIN, 2)])
+})
+
 test('a word the outbox could not write is no word: the next run sends the only one', async t => {
   const b = await board(t, PLAIN.items())
   const say = b.outbox.say
