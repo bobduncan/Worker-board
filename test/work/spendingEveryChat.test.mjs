@@ -8,14 +8,15 @@ import {createWriteStream} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createSpendingCollector,movedSubjects} from '../../src/work/routing/collector.mjs'
+import {turnCpu} from '../loopCpu.mjs'
 import {attributeUsage,compactFolded,estimateUsage,foldEvents,routingSummary,FOLD_MERGE_DAYS} from '../../src/work/routing/metrics.mjs'
 
 const at=Date.UTC(2026,10,5,9)
 // The shapes of a real transcript: an answer with its usage, and a tool's output (the bulk of a transcript).
 const answer=(id,session='s')=>JSON.stringify({parentUuid:'p',isSidechain:false,type:'assistant',sessionId:session,timestamp:new Date(at).toISOString(),message:{id,model:'claude-opus-5-5',role:'assistant',content:[{type:'text',text:'done'}],usage:{input_tokens:10,cache_creation_input_tokens:0,cache_read_input_tokens:1000,output_tokens:20}}})
 const toolOutput=size=>JSON.stringify({parentUuid:'p',isSidechain:false,type:'user',timestamp:new Date(at).toISOString(),message:{role:'user',content:[{type:'tool_result',tool_use_id:'t',content:'x'.repeat(size)}]},toolUseResult:{stdout:'"type":"assistant" inside a tool output is no answer'}})
-async function backlog(path,mb,answers){
-  const out=createWriteStream(path),block=toolOutput(64*1024)+'\n'
+async function backlog(path,mb,answers,lineBytes=64*1024){
+  const out=createWriteStream(path),block=(toolOutput(lineBytes)+'\n').repeat(64*1024/lineBytes)
   let n=0
   for(let written=0;written<mb*1024*1024;written+=block.length){
     out.write(block)
@@ -39,19 +40,22 @@ test('a backlog of 40 MB is read in one scan, every answer in it counted',async(
   assert.equal(summary.coverage.pendingBytes,0)
 }))
 
-// Point 2: the board keeps answering. A timer every 5 ms keeps firing while 64 MB are read; no gap is long.
-// Mutant (the backlog read in one buffer and parsed at once): one gap of hundreds of ms.
-test('while a 64 MB backlog is read, the board is never held for more than 150 ms',async()=>place(async({root,transcripts})=>{
-  await backlog(join(transcripts,'advisor.jsonl'),64,30)
+// B1674: the most CPU time one turn of the loop may use while the backlog is read (the measured numbers are in the comment below).
+const SCAN_TURN_MS=150
+// Point 2: the board keeps answering: no turn of its loop works long while 64 MB are read.
+// Mutant (the backlog read in one buffer and every line of it parsed at once): one turn of hundreds of ms.
+// B1674: this case took the longest gap of a 5 ms timer by the clock, limit 150 ms, and failed one go-live check on a busy PC (1056
+// ms); its own mutant passed (gaps of 98 to 127 ms). Now: the CPU time of the loop's own thread in one turn (loopCpu.mjs), and lines
+// of 1 KB (were 64 KB), so the mutant parses some 60 times as many. What failing looks like: "one turn of the loop worked for <n>
+// ms", when a scan reads much more than a chunk of 1 MB at a time, or parses every line. The number of turns proves nothing.
+test('while a 64 MB backlog is read, no turn of the board\'s loop works long',async t=>place(async({root,transcripts})=>{
+  await backlog(join(transcripts,'advisor.jsonl'),64,30,1024)
   // The clock is the fixture's day (2026-11-05): with the real clock the 7-day summary had left its answers behind by 2026-11-13.
   const collector=createSpendingCollector({dir:root,transcripts,clock:()=>at+1});await collector.load()
-  let last=performance.now(),longest=0,ticks=0
-  const timer=setInterval(()=>{const now=performance.now();longest=Math.max(longest,now-last);last=now;ticks++},5)
-  await collector.scan([{session:'advisor',name:'Advisor',role:'advisor'}])
-  clearInterval(timer)
+  const {turnMs}=await turnCpu(()=>collector.scan([{session:'advisor',name:'Advisor',role:'advisor'}]))
+  t.diagnostic(`spending scan: ${turnMs} ms CPU in one turn of the loop at most`)
   assert.equal(collector.summary(7).messages,30)
-  assert.ok(ticks>5,`the timer fired ${ticks} times`)
-  assert.ok(longest<150,`the board was held ${Math.round(longest)} ms`)
+  assert.ok(turnMs<SCAN_TURN_MS,`one turn of the loop worked for ${turnMs} ms`)
 }))
 
 // Point 2: a scan stops on its time (the clock here moves 1 s per look) and the next goes on from the same offset:
