@@ -18,14 +18,18 @@ export const withoutMark = text => String(text ?? '').replace(/^﻿/, '')
 
 /**
  * Why a JSON text could not be read, in words that hold nothing of the text: a command line in it can hold a key or the person's words,
- * and some of Node's JSON errors quote a piece of it (`Unexpected token 'a', "abc..." is not valid JSON`). Keeps what went wrong and the
- * position: "Bad control character in string literal at position 12".
+ * and Node's "Unexpected token" errors quote a piece of it (`Unexpected token 'a', "abc..." is not valid JSON`). Only Node's whole
+ * messages of a known form are kept (chat 1's review of 017ab98d: a cut at the first quote lost "',' or '}' after property value", and
+ * a position may stand in the quoted text): one that ends in " at position N" (and "(line L column C)"), not an "Unexpected token",
+ * keeps its words without " in JSON" and the position from its end ("Expected ',' or '}' after property value at position 58");
+ * "Unexpected end of JSON input" as it is; "Unexpected token" alone, without a position; anything else "not JSON".
  */
 export function jsonFault(error) {
   const message = String(error?.message ?? error ?? '')
-  const head = message.split(/ in JSON\b| at position\b|,? ?["'`]/)[0].trim() || 'not JSON'
-  const at = /\bposition (\d+)/.exec(message)
-  return at === null ? head : `${head} at position ${at[1]}`
+  if (message === 'Unexpected end of JSON input') return message
+  if (message.startsWith('Unexpected token')) return 'Unexpected token'
+  const known = /^([^\n]+?)(?: in JSON)? at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(message)
+  return known === null ? 'not JSON' : `${known[1]} at position ${known[2]}`
 }
 
 /** An error whose message is `what` was not JSON, with `jsonFault`'s words. */

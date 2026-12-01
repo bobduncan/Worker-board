@@ -26,13 +26,21 @@ const started = async args => {
   await new Promise(done => child.once('spawn', done))
   return child
 }
-const ended = async child => { child.kill(); await new Promise(done => child.once('exit', done)) }
+// A child that ended already returns at once; one whose kill fails is not waited for.
+const ended = async child => {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const gone = new Promise(done => child.once('exit', done))
+  if (!child.kill()) return
+  await gone
+}
+// The children's own time is longer than any test's limit (120 s): they end only by the test's clean-up.
+const LIVES = 'setTimeout(() => {}, 600000)'
 const asOne = (cut, rest) => `$o = [Console]::OpenStandardOutput(); $o.WriteByte(${cut}); $o.Flush(); Start-Sleep -Milliseconds 400; foreach ($b in @(${rest})) { $o.WriteByte($b) }; $o.Flush()`
 
 test('both process lists hold every character of a command line exactly', { skip, timeout: 120_000 }, async () => {
   const children = []
   try {
-    for (const text of TEXTS) children.push(await started(['-e', 'setTimeout(() => {}, 60000)', text]))
+    for (const text of TEXTS) children.push(await started(['-e', LIVES, text]))
     const cpu = await windowsProcesses.list()
     const keeper = await listNodeProcesses()
     for (const [at, child] of children.entries()) {
@@ -48,19 +56,24 @@ test('a keeper of a board in a folder named é is found; curly quotes that look 
   const root = mkdtempSync(join(tmpdir(), 'b1712-'))
   const dir = join(root, 'é board')
   mkdirSync(dir)
-  writeFileSync(join(dir, 'server.mjs'), 'setTimeout(() => {}, 60000)\n')
-  const keeper = await started([join(dir, 'server.mjs')])
-  const forged = await started(['-e', 'setTimeout(() => {}, 60000)', 'x”,”pid”:4242424,”more”:”y'])
+  writeFileSync(join(dir, 'server.mjs'), `${LIVES}\n`)
+  const children = []
   try {
+    const keeper = await started([join(dir, 'server.mjs')])
+    children.push(keeper)
+    const forged = await started(['-e', LIVES, 'x”,”pid”:4242424,”more”:”y'])
+    children.push(forged)
     const listed = await listNodeProcesses()
     assert.deepEqual(keepersOf(listed.processes, dir).map(one => one.pid), [keeper.pid])
     const all = await windowsProcesses.list()
     assert.ok(all.some(one => one.pid === forged.pid), 'ours is in the list')
     assert.ok(!all.some(one => one.pid === 4242424) && !listed.processes.some(one => one.pid === 4242424), 'no made-up process')
   } finally {
-    await ended(keeper)
-    await ended(forged)
-    rmSync(root, { recursive: true, force: true })
+    try {
+      for (const child of children) await ended(child)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   }
 })
 

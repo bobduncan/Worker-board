@@ -11249,8 +11249,13 @@ The rule (`src/psText.mjs`), for every PowerShell whose text the board reads:
   byte-order mark at the start (`withoutMark`, `parsePsJson`).
 - A listing that cannot be read throws, never reads as an empty list, and keeps its reason: which way it failed ("was not JSON: <JSON's
   fault> at position N", or "lacks this process") and never a piece of the listing (a command line may hold a key or the person's
-  words; Node's JSON errors quote the start of the text, `jsonFault` cuts that). `keeperStart.mjs` `readProcessList` /
-  `listNodeProcesses` give it to start-board.mjs (runs, `--stop`), the watcher, `tools/carry.mjs` and `startKeeper`'s fallback line.
+  words). `jsonFault` keeps only Node's whole messages of a known form (chat 1's review of 017ab98d): one ending in " at position N"
+  keeps its words without " in JSON" and that position, from the end ("Expected ',' or '}' after property value at position 58");
+  "Unexpected end of JSON input" as it is; an "Unexpected token" message, which quotes the start of the text, only "Unexpected token",
+  no position; anything else "not JSON". `keeperStart.mjs` `readProcessList` / `listNodeProcesses` give it to start-board.mjs (runs;
+  `--stop` through `keepersToStop`), the watcher, `tools/carry.mjs` and `startKeeper`'s fallback line.
+- Not changed: an empty answer to cpu.mjs's process listing still reads as an empty list (`parseListing`, as on main); no real way to
+  that is known (a failing script ends with an error).
 
 The places: `cpu.mjs` `powershell` (the CPU levels, the sync check, the busiest programs, the topology, Away's keepers;
 `parseListing`, `parseMasks`, `parseSetAnswer`), `keeperStart.mjs` `powershell` (the node listing, the WMI start),

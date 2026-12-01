@@ -14,7 +14,7 @@ import { listNodeProcesses, parseProcessList, processListOrThrow, readProcessLis
 import { makeShortcuts } from '../src/newProject.mjs'
 import { UTF8_RULE, inUtf8, jsonFault, parsePsJson, withoutMark } from '../src/psText.mjs'
 import { parseHolders } from '../src/work/holders.mjs'
-import { boardRuns } from '../start-board.mjs'
+import { boardRuns, keepersToStop } from '../start-board.mjs'
 import { keepersHere } from '../tools/carry.mjs'
 import { watchOnce } from '../tools/watch-boards.mjs'
 
@@ -28,6 +28,12 @@ const BROKEN = [
   `{"boot":"x","processes":[{"pid":${OWN},"commandLine":"node "${KEY}" x"}]}`,
   `${KEY} {"boot":"x"`,
 ]
+// The reason of each, exactly (chat 1's review of 017ab98d): Node's own words and the position from the end of its message.
+const WANT = [
+  `Bad control character in string literal at position ${BROKEN[0].indexOf('\u0010')}`,
+  `Expected ',' or '}' after property value at position ${BROKEN[1].indexOf(KEY)}`,
+  'Unexpected token',
+]
 
 test('the rule stands first, before the script and its Stop, and never fails the script', () => {
   assert.ok(inUtf8("$ErrorActionPreference = 'Stop'; x").startsWith(`${UTF8_RULE}\n`))
@@ -38,18 +44,45 @@ test('the rule stands first, before the script and its Stop, and never fails the
   assert.equal(withoutMark(null), '')
 })
 
-test('a JSON fault keeps what went wrong and where, and quotes nothing of the text', () => {
-  for (const text of BROKEN) {
-    let error = null
-    try { JSON.parse(text) } catch (caught) { error = caught }
-    const said = jsonFault(error)
-    assert.ok(!said.includes(KEY) && !said.includes('sk-ant') && !said.includes('"') && !said.includes("'"), said)
+test("a JSON fault keeps Node's whole words of a known form, the position from its end, and never a piece of the text", () => {
+  const fault = text => { try { JSON.parse(text) } catch (error) { return jsonFault(error) } return 'parsed' }
+  // Every kind of message JSON.parse gives in this Node, each with its exact words.
+  const cases = [
+    ['', 'Unexpected end of JSON input'],
+    ['[', 'Unexpected end of JSON input'],
+    ['{', "Expected property name or '}' at position 1"],
+    ['{"a":1 "b"}', "Expected ',' or '}' after property value at position 7"],
+    ['[1 2]', "Expected ',' or ']' after array element at position 3"],
+    ['{"a" 1}', "Expected ':' after property name at position 5"],
+    ['{"a":1,}', 'Expected double-quoted property name at position 7'],
+    ['{"a":"x\u0010"}', 'Bad control character in string literal at position 7'],
+    ['{"a":1}x', 'Unexpected non-whitespace character after JSON at position 7'],
+    ['"abc', 'Unterminated string at position 4'],
+    ['"\\x"', 'Bad escaped character at position 2'],
+    ['"\\u12"', 'Bad Unicode escape at position 5'],
+    ['-', 'No number after minus sign at position 1'],
+    ['01', 'Unexpected number at position 1'],
+    ['1.', 'Unterminated fractional number at position 2'],
+    ['1e', 'Exponent part is missing a number at position 2'],
+    ['abc', 'Unexpected token'],
+    ['[1,]', 'Unexpected token'],
+    // The reviewer's texts with "position <digits>" in them: never a position from the text.
+    ['x position 4455667', 'Unexpected token'],
+    ['[ position 90210 ]', 'Unexpected token'],
+    ['{"p":[position 123456]', 'Unexpected token'],
+  ]
+  for (const [text, want] of cases) assert.equal(fault(text), want, JSON.stringify(text))
+  for (const [at, text] of BROKEN.entries()) {
+    assert.equal(fault(text), WANT[at])
+    assert.ok(!fault(text).includes(KEY))
   }
-  assert.match(jsonFault(new SyntaxError('Bad control character in string literal in JSON at position 12 (line 1 column 13)')), /^Bad control character in string literal at position 12$/)
-  assert.match(jsonFault(new SyntaxError(`Unexpected token 's', "${KEY}"... is not valid JSON`)), /^Unexpected token$/)
-  assert.throws(() => parsePsJson('{', { what: 'the x' }), /^Error: the x was not JSON: /)
+  assert.equal(jsonFault(new Error('something else at position 12 x')), 'not JSON')
+  assert.equal(jsonFault(new Error(`Unexpected token 's', "${KEY} position 9"... is not valid JSON`)), 'Unexpected token')
+  assert.equal(jsonFault(new Error(`Bad thing\nin JSON at position 3`)), 'not JSON', 'one line only')
+  assert.equal(jsonFault(null), 'not JSON')
+  assert.throws(() => parsePsJson('{', { what: 'the x' }), /^Error: the x was not JSON: Expected property name or '\}' at position 1$/)
   assert.deepEqual(parsePsJson(' \r\n', { empty: [] }), [])
-  assert.throws(() => parsePsJson(''), /was not JSON/, 'an empty text is no empty list unless the reader says so')
+  assert.throws(() => parsePsJson(''), /^Error: the listing was not JSON: Unexpected end of JSON input$/, 'an empty text is no empty list unless the reader says so')
 })
 
 test('every reader accepts a byte-order mark', () => {
@@ -66,11 +99,9 @@ test('every reader accepts a byte-order mark', () => {
 
 test('a broken listing is never an empty one, and says which way it broke without a piece of it', () => {
   for (const text of BROKEN) {
-    assert.throws(() => parseListing(text), error => /^the process listing was not JSON: /.test(error.message) && !error.message.includes(KEY))
-    const read = readProcessList(text, { ownPid: OWN })
-    assert.equal(read.list, null)
-    assert.match(read.reason, /^the listing was not JSON: .+/)
-    assert.ok(!read.reason.includes(KEY), read.reason)
+    const want = WANT[BROKEN.indexOf(text)]
+    assert.throws(() => parseListing(text), error => error.message === `the process listing was not JSON: ${want}`)
+    assert.deepEqual(readProcessList(text, { ownPid: OWN }), { list: null, reason: `the listing was not JSON: ${want}` })
   }
   assert.throws(() => parseMasks('{'), /^Error: the core masks was not JSON/)
   assert.throws(() => parseSetAnswer('{'), /^Error: the set answer was not JSON/)
@@ -85,9 +116,12 @@ test('a broken listing is never an empty one, and says which way it broke withou
 test('the reason reaches each user of the node listing, and no user holds the key', async () => {
   const lacks = listing([{ pid: 1, parent: 0, commandLine: KEY }])
   for (const text of [...BROKEN, lacks]) {
-    const want = text === lacks ? /the listing lacks this process/ : /the listing was not JSON: /
+    const words = text === lacks ? `the listing lacks this process (${OWN}) among 1 node process` : `the listing was not JSON: ${WANT[BROKEN.indexOf(text)]}`
+    const want = new RegExp(words.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     // listNodeProcesses: the one listing start-board's --stop, the watcher and startKeeper use.
-    await assert.rejects(listNodeProcesses({ run: async () => text }), error => want.test(error.message) && !error.message.includes(KEY))
+    await assert.rejects(listNodeProcesses({ run: async () => text }), error => error.message === words)
+    // start-board.mjs --stop: its keepers are never "none" on a broken listing.
+    await assert.rejects(keepersToStop({ run: async () => text, dir: 'D:\\P\\worker-board', port: 4999 }), error => error.message === words)
     // start-board.mjs: whether a board runs.
     const runs = await boardRuns(4999, { answers: async () => false, list: async () => text, ports: async () => '', platform: 'win32', dir: 'D:\\P\\worker-board' })
     assert.match(runs.unknown ?? runs.note, want)
@@ -112,6 +146,13 @@ test('the reason reaches each user of the node listing, and no user holds the ke
   }
 })
 
+test('--stop finds its keepers in a listing that reads, and only then', async () => {
+  const dir = 'D:\\P\\worker-board'
+  const text = listing([{ pid: OWN, parent: 1, commandLine: 'node start-board.mjs --stop' }, { pid: 900, parent: 1, commandLine: `node ${dir}\\server.mjs` }, { pid: 901, parent: 900, commandLine: `node ${dir}\\server.mjs` }])
+  assert.deepEqual(await keepersToStop({ run: async () => text, dir, port: 4999 }), [{ pid: 900, children: [901] }])
+  assert.deepEqual(await keepersToStop({ run: async () => listing([{ pid: OWN, parent: 1, commandLine: 'x' }]), dir, port: 4999 }), [], 'a listing that reads with no keeper: none')
+})
+
 test('each runner gives PowerShell the script behind the rule', async () => {
   const asked = []
   const run = (file, args, options) => { asked.push([file, args]); return Promise.resolve({ code: 0, stdout: '\uFEFFok', stderr: '', error: null }) }
@@ -120,7 +161,7 @@ test('each runner gives PowerShell the script behind the rule', async () => {
   const calls = []
   await findStoreCodex({ platform: 'win32', execFile: (file, args, options, done) => { calls.push(args); done(null, '\uFEFF') } })
   assert.ok(calls[0].at(-1).startsWith(`${UTF8_RULE}\n`), 'findStoreCodex')
-  // Its answer with a mark: the version before the mark-free one would read as text, and the older package would win.
+  // Its answer with a mark reads right (it did on main too: trim() takes a mark away; the newest package wins).
   const root = mkdtempSync(join(tmpdir(), 'b1712-codex-'))
   try {
     for (const version of ['2.0.0', '10.0.0']) {

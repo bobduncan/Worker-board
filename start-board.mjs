@@ -139,6 +139,15 @@ function readSign() {
 /** Whether a process is there (a signal 0). */
 const isAlive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 
+/**
+ * `--stop`'s list: this board's keepers in `dir` (its port, a demo's with `isDemo`), from the PC's node processes (`run`: the PowerShell
+ * runner). B1712: a listing that cannot be read throws with its reason (never a piece of it), never answers "no keepers".
+ */
+export async function keepersToStop({ run = powershell, dir = HERE, port, isDemo = false } = {}) {
+  const listed = await listNodeProcesses({ run })
+  return keepersOf(listed.processes, dir, port, { isDemo })
+}
+
 /** F10: `--stop`: the stop sign first (the watcher then leaves the board down), then the keeper and its child, found by their command lines; the sign again once they are gone. */
 async function stopBoard(isQuiet, passed) {
   mkdirSync(join(HERE, 'data'), { recursive: true })
@@ -158,8 +167,7 @@ async function stopBoard(isQuiet, passed) {
   sign()
   let keepers = []
   try {
-    const listed = await listNodeProcesses()
-    keepers = keepersOf(listed.processes, HERE, port, { isDemo })
+    keepers = await keepersToStop({ port, isDemo })
   } catch (error) {
     console.error(`The board's processes could not be listed: ${error instanceof Error ? error.message : String(error)}`)
     return 1
