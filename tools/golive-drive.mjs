@@ -1,9 +1,10 @@
 // The long proof of the go-live line's runner (part B's last check, 7): the driver of test/work/goliveDrive.mjs over many seeds with
 // longer orders of events, through the queue (`node tools/one-at-a-time.mjs yield:<label> -- node tools/golive-drive.mjs 1 300 24`).
 //
-//   node tools/golive-drive.mjs <seedFrom> <seedTo> [events] [atOnce]
+//   node tools/golive-drive.mjs <seedFrom> <seedTo> [events] [atOnce] [all|settled]
 //
 // Prints the counts, the problems by seed, and exits 1 when any seed had one. Made-up repositories only, in a temp folder of its own.
+// 'settled' (goliveDrive.mjs): every landing ends with its line, so nothing a lost landing would mask is missed.
 import '../src/gitEnv.mjs' // first (F125)
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,7 +12,7 @@ import { join } from 'node:path'
 
 import { driveSeed, makeTemplate } from '../test/work/goliveDrive.mjs'
 
-const [from, to, events = '24', atOnce = '4'] = process.argv.slice(2)
+const [from, to, events = '24', atOnce = '4', profile = 'all'] = process.argv.slice(2)
 if (!/^\d+$/.test(from ?? '') || !/^\d+$/.test(to ?? '')) {
   console.log('node tools/golive-drive.mjs <seedFrom> <seedTo> [events] [atOnce]')
   process.exit(2)
@@ -28,7 +29,7 @@ async function worker() {
   while (seeds.length > 0) {
     const seed = seeds.shift()
     try {
-      const { problems, counts, log, looks } = await driveSeed(seed, { template, root, events: Number(events), quietLooks: 80 })
+      const { problems, counts, log, looks } = await driveSeed(seed, { template, root, events: Number(events), quietLooks: 80, profile })
       for (const [name, value] of Object.entries(counts)) totals[name] = (totals[name] ?? 0) + value
       totals.looks = (totals.looks ?? 0) + looks
       if (problems.length > 0) failed.push({ seed, problems, tail: log.slice(-40) })

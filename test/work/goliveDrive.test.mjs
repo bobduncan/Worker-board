@@ -10,8 +10,11 @@ import test, { after, before, describe } from 'node:test'
 
 import { driveSeed, makeTemplate } from './goliveDrive.mjs'
 
-/** The seeds: fixed, so a red run is the same run again. Each seed is its own folder, so they run at once. */
-export const SEEDS = [3, 16, 32, 44]
+/**
+ * The seeds: fixed, so a red run is the same run again. Each seed is its own folder, so they run at once. The 'settled' ones end every
+ * landing with its line, so a fix pushed while a head lands and a stall (faults 3 and 4 of the last check) are never masked by a lost landing.
+ */
+export const SEEDS = [[3, 'all'], [16, 'all'], [32, 'all'], [44, 'all'], [7, 'settled'], [21, 'settled']]
 let root = null
 let template = null
 before(async () => {
@@ -21,11 +24,11 @@ before(async () => {
 after(async () => { if (root !== null) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {}) })
 
 describe('the driver, at once', { concurrency: true }, () => {
-  for (const seed of SEEDS) {
-    test(`seed ${seed}: only approved heads start, nothing is lost, every approved item lands, the builder's folder is never touched`, { timeout: 180_000 }, async () => {
-      const { problems, counts, log, looks } = await driveSeed(seed, { template, root, events: 10, quietLooks: 60 })
+  for (const [seed, profile] of SEEDS) {
+    test(`seed ${seed} (${profile}): only approved heads start, nothing is lost, every approved item lands, the builder's folder is never touched`, { timeout: 180_000 }, async () => {
+      const { problems, counts, log, looks } = await driveSeed(seed, { template, root, events: 10, quietLooks: 60, profile })
+      // (Whether every approved item started is one of the driver's own checks: a seed that records no covering go starts nothing, rightly.)
       assert.deepEqual(problems, [], `seed ${seed} (${looks} looks, ${JSON.stringify(counts)}):\n${log.slice(-60).join('\n')}`)
-      assert.ok(counts.started >= 1, `seed ${seed}: at least one start in ${looks} looks: ${JSON.stringify(counts)}`)
     })
   }
 })

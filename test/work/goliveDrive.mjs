@@ -64,7 +64,10 @@ export async function makeTemplate(root) {
  * One seeded run: `{ problems, counts, log }`. `events`: how many random events (each followed by one or two looks); `quietLooks`: how
  * many looks at most after the faults stop; `verbose` keeps the whole log. The copy of the template is made under `root` and removed.
  */
-export async function driveSeed(seed, { template, root, events = 16, quietLooks = 80 }) {
+export async function driveSeed(seed, { template, root, events = 16, quietLooks = 80, profile = 'all' }) {
+  // `profile` 'settled': every landing ends with its own line, the lock is there from the start and no crash follows a start, so a lost
+  // landing (fault 1) never masks what comes after one (faults 3 and 4 of the last check: a fix pushed while a head lands, a stall).
+  const settled = profile === 'settled'
   let x = (seed * 2654435761) >>> 0 || 1
   const rnd = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296 }
   const pick = list => list[Math.floor(rnd() * list.length)]
@@ -222,7 +225,7 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
   async function endLanding(kind = null) {
     if (land === null) return
     const l = land
-    const kinds = ['landed', 'landed', 'landed', 'slot-busy', 'could-not-check', 'could-not-check', 'own-gate', 'pc-fault', 'noline-dead', 'noline-dead', 'noline-landed', 'rolled-back', 'rollback-failed']
+    const kinds = ['landed', 'landed', 'landed', 'slot-busy', 'could-not-check', 'could-not-check', 'own-gate', 'pc-fault', 'rolled-back', ...(settled ? ['landed'] : ['noline-dead', 'noline-dead', 'noline-landed', 'rollback-failed'])]
     let k = kind ?? pick(kinds)
     await run('x', ['fetch', '-q', 'origin'], a)
     const mainHead = await oHead('main')
@@ -267,10 +270,10 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     } finally {
       moving = false
       // The driver's own change of the builder's folder or a branch (also one made in the middle of a look) is never the runner's.
-      if (settled !== null) await settled()
+      if (resnapshot !== null) await resnapshot()
     }
   }
-  let settled = null
+  let resnapshot = null
   const never = () => new Promise(() => {})
   const git = async (args, { cwd } = {}) => {
     if (dead) return never()
@@ -324,11 +327,11 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     startChecks.push({ branch, head: /^[0-9a-f]{40}$/.test(String(head ?? '')) ? head : null, at: lookN })
     const pid = ++pidN
     alive.add(pid)
-    land = { step: st.id, branch, by, head: String(head ?? ''), pid, lockFrom: rnd() < 0.8 ? lookN : rnd() < 0.75 ? lookN + 2 : Infinity }
+    land = { step: st.id, branch, by, head: String(head ?? ''), pid, lockFrom: settled || rnd() < 0.8 ? lookN : rnd() < 0.75 ? lookN + 2 : Infinity }
     st.startedHead = String(head ?? '')
     say(`STARTED ${branch} ${String(head).slice(0, 7)}`)
     count('started')
-    if (faults.on && rnd() < 0.06) { dead = true; say('CRASH right after the start'); crash.f() }
+    if (faults.on && !settled && rnd() < 0.06) { dead = true; say('CRASH right after the start'); crash.f() }
     return pid
   }
   const holder = () => (land !== null && lookN >= land.lockFrom ? { by: land.by, branch: land.branch, pid: land.pid, ageMs: 1000 } : otherLock)
@@ -436,7 +439,7 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     return out
   }
   const settleBefore = async () => { folderBefore = await folderState(); refsBefore = await boardRefs() }
-  settled = settleBefore
+  resnapshot = settleBefore
   if (rnd() < 0.8) for (let at = 0; at < 4; at += 1) await ext.go()
   if (rnd() < 0.6) await ext.main()
   for (const s of steps.values()) await putIn(s)
