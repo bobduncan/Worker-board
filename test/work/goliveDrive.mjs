@@ -246,13 +246,18 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
       else if (name === 'pause' && !paused && rnd() < 0.6) return
       else if (name === 'low' && level === 'full' && rnd() < 0.6) return
       else await ext[name]()
-    } finally { moving = false }
+    } finally {
+      moving = false
+      // The driver's own change of the builder's folder or a branch (also one made in the middle of a look) is never the runner's.
+      if (settled !== null) await settled()
+    }
   }
+  let settled = null
   const never = () => new Promise(() => {})
   const git = async (args, { cwd } = {}) => {
     if (dead) return never()
     const cmd = args[0]
-    if (faults.on && rnd() < 0.02) await doEvent(pick(['bcommit', 'bmerge', 'wcommit', 'wpush', 'main', 'main', 'force', 'go', 'withdraw', 'pause', 'hold', 'out']))
+    if (faults.on && rnd() < 0.02) { eventInLook = true; await doEvent(pick(['bcommit', 'bmerge', 'wcommit', 'wpush', 'main', 'main', 'force', 'go', 'withdraw', 'pause', 'hold', 'out'])) }
     if (faults.on && rnd() < 0.004) { dead = true; say(`CRASH before git ${cmd}`); crash.f(); return never() }
     if (faults.on && cmd === 'ls-remote') {
       const r = rnd()
@@ -338,7 +343,8 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
       say(`RETURNED ${body.id}: ${body.why}`)
       const o = await oHead(s.branch)
       if (/gone from origin/.test(body.why)) {
-        if (o !== null) bad('returned-wrongly', `${body.id} returned as gone, but origin has it`)
+        // (An event in the middle of this look may have brought the branch back after the runner read origin: no fault of the runner's.)
+        if (o !== null && !eventInLook) bad('returned-wrongly', `${body.id} returned as gone, but origin has it`)
         if (paused || L.itemFor(await line(), body.id)?.held) bad('returned-wrongly', `${body.id} returned as gone while paused or held`)
         const lh = landedHeads.filter(one => one.branch === s.branch).at(-1)
         if (lh && lh.head === s.startedHead) bad('returned-wrongly', `${body.id} returned as gone although ${lh.head.slice(0, 7)} is on main`)
@@ -368,9 +374,11 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     const who = (await run('x', ['log', '--format=%an', `${h}..${head}`, '^refs/remotes/origin/main'], board)).out.split('\n').filter(Boolean)
     return who.every(one => one === 'runner')
   }
+  let eventInLook = false
   const look = async () => {
     clock += 30_000
     lookN += 1
+    eventInLook = false
     const crashed = new Promise(resolve => { crash.f = () => resolve({ did: 'CRASH' }) })
     let out
     try { out = await Promise.race([runner.pass(), crashed]) } catch (error) { out = { did: 'threw', why: error.message } }
@@ -391,8 +399,9 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
       const k = L.itemFor(l, s.id)
       if (k !== null && k.held && !s.heldSeen) {
         s.heldSeen = true
-        // Fault 4: a hold for could-not-check needs two of them on the same change; one on another head counts for nothing.
-        if (k.unchecked !== undefined) {
+        // Fault 4: the line's own hold for could-not-check (`uncheckedTold`; Main's hold is another thing) needs two of them on the same
+        // change; one on another head counts for nothing.
+        if (k.uncheckedTold === true) {
           let same = 0
           for (const h of s.ccHeads) if (await sameChange(h, k.head)) same += 1
           if (same < 2) bad('fault4-held-early', `${s.id} held after ${same} could-not-check of its head ${k.head.slice(0, 7)} (${s.ccHeads.length} in all)`)
@@ -409,6 +418,7 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     return out
   }
   const settleBefore = async () => { folderBefore = await folderState(); refsBefore = await boardRefs() }
+  settled = settleBefore
   if (rnd() < 0.8) for (let at = 0; at < 4; at += 1) await ext.go()
   if (rnd() < 0.6) await ext.main()
   for (const s of steps.values()) await putIn(s)

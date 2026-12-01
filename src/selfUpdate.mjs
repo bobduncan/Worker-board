@@ -27,7 +27,7 @@ export const ACTIVE_KEPT_MS = 90_000
 export const PERSON_BUSY = 'the person is busy on the page'
 
 import { sinceMs, valueOf } from './work/item.mjs'
-import { isReport } from './work/reportLines.mjs'
+import { isHandedIn } from './work/reportLines.mjs'
 
 const list = names => {
   const unique = [...new Set(names)].filter(name => typeof name === 'string' && name !== '')
@@ -104,11 +104,12 @@ export function activePages({ keptMs = ACTIVE_KEPT_MS } = {}) {
 export function reportedNotLogged({ items = [], now, loggedAt = new Map() }) {
   const names = new Set()
   for (const item of items) {
-    // P3 (chat 1's re-check): a step in the go-live line was reported too (reportLines.mjs isReport, the one rule): its clear is owed the same.
+    // P3 (chat 1's re-check) and B1642: a step put in the go-live line was handed in too (reportLines.mjs isHandedIn: a move to review or into the
+    // line by its worker, never the landing's own move to review): its clear is owed the same.
     if (valueOf(item, 'Kind') !== 'step' || !['review', 'in line'].includes(valueOf(item, 'State'))) continue
     const owner = valueOf(item, 'Owner')
     if (owner === null) continue
-    const line = (item.sections?.get('History') ?? []).findLast(one => isReport(one))
+    const line = (item.sections?.get('History') ?? []).findLast(one => isHandedIn(one))
     const stamp = /^- (\d{4}-\d\d-\d\d \d\d:\d\d)/.exec(line ?? '')
     const at = stamp === null ? Number.NaN : sinceMs(stamp[1])
     if (!Number.isFinite(at) || now - at >= REPORTED_BLOCKS_MS) continue
