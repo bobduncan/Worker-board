@@ -17,13 +17,15 @@ const SCRIPT = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8')
 /**
  * Every Refuse of land.ps1, by the start of its words, and the stage it names: 'own-merge' and 'slot-busy' fixed, 'gate' the two gate
  * refusals whose stage is their verdict's cause (own-gate for failing tests, pc-fault for anything else), 'stopped' (one check) the kind
- * that landing.mjs stop-kind gives (could-not-check or own-gate), 'could-not-check' fixed, none the default pc-fault.
+ * that landing.mjs stop-kind gives (could-not-check or own-gate), 'could-not-check' fixed, 'repo-fault' fixed (the shared git config, Test-RepoConfig), none the default pc-fault.
  */
 const SITES = [
   ["$missing", null], ['"$missing (the gate worktree', null], ['"the PC\'s list of boards', null], ['"no trial copy of the main checkout', null], ["'node is not on the PATH'", null],
   ['"$What is not a git checkout', null], ['"$What is not clean', null], ['"the trial copy $dir is not a git checkout', null], ['"the trial copy $dir is on', null],
   ['"the trial copy $dir has no remote', null], ['"the trial copy $dir is at', null], ['"the check for a debugger could not run', null], ['"the check for a debugger gave no answer', null],
   ['$inspection.refusal', null], ['"the board on $($board.port) was started without its keeper', null], ['"the main checkout $mainDir is not a git checkout', null],
+  ['"the repository\'s shared git config was not found', 'repo-fault'], ['"the repository\'s shared git config cannot be read', 'repo-fault'],
+  ['"the repository\'s shared git config could not be checked', 'repo-fault'], ['"the repository\'s shared git config is not as agreed', 'repo-fault'],
   ['"the main checkout is on', null], ['"there is no branch $Branch', null], ['"$Branch moved during the gate', null],
   ["'main moved during the gate: merge and land again'", 'own-merge'], ['"merge main into $Branch first"', 'own-merge'],
   ['"main could not be compared with', null], ['"nothing to land', null], ['"the landing lock is not ours any more', null],
@@ -43,7 +45,7 @@ const SITES = [
 function refusals(text) {
   return text.split('\n').flatMap((line, index) => [...line.matchAll(/(?<![\w-])Refuse (?!\[)(.+?)(?:\s*\}\s*)?$/g)].map(found => {
     const call = found[1]
-    const stage = /\s'(own-merge|slot-busy|own-gate|could-not-check)'$/.exec(call)?.[1] ?? (/ \(\[string\]\$(?:said\.json|Next)\.kind\)$/.test(call) ? 'stopped' : null) ?? (/\$\(if \((?:\$\w+\.json\.cause -eq 'tests'|\$ownAlone)\) \{ 'own-gate' \} else \{ 'pc-fault' \}\)$/.test(call) ? 'gate' : null)
+    const stage = /\s'(own-merge|slot-busy|own-gate|could-not-check|repo-fault)'$/.exec(call)?.[1] ?? (/ \(\[string\]\$(?:said\.json|Next)\.kind\)$/.test(call) ? 'stopped' : null) ?? (/\$\(if \((?:\$\w+\.json\.cause -eq 'tests'|\$ownAlone)\) \{ 'own-gate' \} else \{ 'pc-fault' \}\)$/.test(call) ? 'gate' : null)
     return { line: index + 1, call, stage }
   })).filter(one => !one.call.startsWith('([string]'))
 }
@@ -116,6 +118,7 @@ test('a landing line\'s kind comes from its result and stage alone, never its wo
     [{ result: 'refused', stage: 'slot-busy' }, 'slot-busy'],
     [{ result: 'refused', stage: 'own-gate' }, 'own-gate'],
     [{ result: 'refused', stage: 'own-merge' }, 'own-merge'],
+    [{ result: 'refused', stage: 'repo-fault' }, 'repo-fault'],
     [{ result: 'refused', stage: 'could-not-check' }, 'could-not-check'],
     [{ result: 'refused', stage: 'pc-fault' }, 'pc-fault'],
     [{ result: 'refused', stage: null }, 'pc-fault'],
@@ -124,7 +127,7 @@ test('a landing line\'s kind comes from its result and stage alone, never its wo
     [{}, 'pc-fault'],
   ]
   for (const [given, kind] of table) assert.equal(landingKind(given), kind, JSON.stringify(given))
-  assert.deepEqual(KINDS, ['landed', 'slot-busy', 'own-gate', 'own-merge', 'could-not-check', 'rolled-back', 'rollback-failed', 'pc-fault'])
+  assert.deepEqual(KINDS, ['landed', 'slot-busy', 'own-gate', 'own-merge', 'could-not-check', 'rolled-back', 'rollback-failed', 'repo-fault', 'pc-fault'])
   const words = 'the gate failed on 1111: x; rerun alone: test/a.test.mjs failed again (the test run stalled (stalled: no test output for 5 min))'
   assert.equal(JSON.parse(landingLine({ at: 'A', by: 'b', branch: 'c', head: 'h', before: 'b', result: 'refused', why: words })).kind, 'pc-fault', 'the words never make it own-gate')
   assert.equal(JSON.parse(landingLine({ at: 'A', by: 'b', branch: 'c', head: 'h', before: 'b', result: 'refused', stage: 'own-gate', why: 'x' })).kind, 'own-gate')

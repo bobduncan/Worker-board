@@ -10854,3 +10854,26 @@ commits have it), made-up commits on one branch, and seven branches. Nothing was
 each git command its folder with `git -C <folder>` or `--git-dir`. Never run `git config` in a task folder of a real repository: its
 worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.
 On 2026-11-21 a review helper set `user.name p` and `user.email p@x` in such a folder. The board's commits most likely carry that name since then.
+
+## The go-live checks the shared git config (2026-12-01)
+
+The board's checkout and all its task folders share one git config. Twice a test or a helper changed it without anyone seeing it: an
+author on 2026-11-21, and `core.bare = true` with a test's author on 2026-12-01 (F125). So land.ps1 reads that one file first (`Test-RepoConfig`),
+before anything that uses the repository: the branch sweep, for one, pushes to its origin. It only reads.
+
+- **It stops on** (src/landing.mjs `repoFaults`): `core.bare` that is not false, any `core.worktree`, an `origin` that is not exactly the
+  agreed one (more than one url, or another push url, too), and an author that is not the agreed one. One line names each fault with its right
+  value and says that chat 1 repairs it. A url is said without what stands before its @.
+- **The agreed values** are `gitCheck` in the main board's config.json, outside git, so they change without a go-live:
+  `"gitCheck": { "origin": "<url>", "author": "name <email>" }`. The author `"none"` means that the shared config has no name and no
+  email. A value that is missing or wrong stops the landing as well: with a default, nobody would see that the check does nothing.
+  Chat 1 sets them, after the person's answer on the author; they must be there before this check goes live.
+- **Origins are compared** without `.git` or `/` at the end and in any letter case of the scheme and the host. The path's case counts, and so
+  does a user name before the host.
+- **Its own kind**, `repo-fault`: never the change's fault. The go-live line takes it as a fault of the PC or the repository.
+- **Other boards:** only land.ps1 reads `gitCheck`, so a board that lands nothing itself never needs it. It is a key of this PC (`PC_KEYS`): the
+  carry tool leaves each PC its own, and a board with a data home does not name it as ignored. A second PC that lands needs its own.
+- **Not covered:** the author that the global config or a worktree's own settings give, files that the config includes, a url that `insteadOf`
+  changes, and the trial copy's config.
+
+Tests: test/landRepoConfig.test.mjs (the rule, and land.ps1 itself on made-up repositories). landWorld.mjs has agreed values for all other landings.

@@ -23,7 +23,7 @@ export const GONE_MS = 20 * 60_000
 /**
  * A landings line is read by its `kind` alone (src/landing.mjs landingKind, written by land.ps1), never by its words: landed lands;
  * own-gate returns the step; rolled-back returns it AND counts a fault (never merged with main again: main holds its revert);
- * rollback-failed returns it and stops the line at once; slot-busy tries again at once; own-merge, pc-fault, an unknown kind or a line
+ * rollback-failed returns it and stops the line at once; slot-busy tries again at once; own-merge, repo-fault, pc-fault, an unknown kind or a line
  * without one (written before the field) is a fault (the backoff, three in a row stop the line).
  */
 export const RETURNS = ['own-gate', 'rolled-back', 'rollback-failed']
