@@ -1527,8 +1527,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   **helper** (the report's `agents` true) still changes files, so it holds Safe, and the card says "Worker 2 (background
   helper runs)"; a **command** alone (`agents` false) leaves its chat still and holds nothing: "Worker 1 (background
   command runs)", and the details say that an app restart ends it; where the board is not told which (`unknown`: a Workers
-  mod that sends no `agents` (every mod until the one that does is live), or a chat read from its transcript), or not by the
-  chat's word now, it may be a helper, so it holds Safe as "background
+  mod that does not say it, an older one or one that does not know (B1648, *Whether a helper runs* under *What is
+  reported*), or a chat read from its transcript), or not by the chat's word now, it may be a helper, so it holds Safe as "background
   work", never as working (principle 3). An asleep chat's background work ended with its process. A lane the board
   cannot read still counts as working (B1611), and Resume all's reading of background work is unchanged (`showsWork`).
   *Only the chat's word now counts* (chat 1's review): a command's end starts a turn by itself, which the board does not
@@ -5256,6 +5256,25 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   - **What failing would look like:** a worker reads "Stopped", or a chat idle with nothing in the background, while a command
     called before a load still runs; or a chat says background for up to 45 minutes after such a command ended. **Not proven
     live:** no load is made on purpose, so the tests are its proof.
+- **Whether a helper runs (B1648, `agents`)** is never in the record: one may start or end between two copies, so the first
+  report asks the engine's list anew (a late one leaves it out), and `since` stays. While a turn is doubted it is left out
+  too: so in an idle chat for about the first 10 minutes after a load, or until its own next turn ends. Only a workflow
+  is in the record, as no list names it: `isHelper` marks its task (a task without the mark, as in a record of 0.40.0, is a
+  command or a Monitor). It is a call that may start background work too, so the rules of B1647 hold for it: a
+  workflow whose call ran at the load counts as a guess, and while that call is not read yet `agents` is left out,
+  also after the 10 minutes in which the call itself counts. **Its note may be in no row:** the app keeps a note that
+  came into a running turn as an attachment (both real ones), so after a load such an end is not seen. The task
+  then stays until its limit: 45 minutes or 6 hours, as any task taken over or guessed.
+  - **When that limit drops a workflow with no end heard**, it may still run, so the mod never says false after that
+    (`dropBackground`, `droppedHelpers`): `agents` is left out until its end's note, a TaskStop, a /clear or a new
+    process. A load does not end this: the record keeps the dropped ids (`dropped`), also with no task left; an end that was
+    heard before the record was read counts, and the rows are read once for a note between the copies. A dropped id is not
+    counted again. The time that ran out is no end of it. For a command or a Monitor it is, as before.
+  - **This changes `agents` alone** (chat 1's rule). Beside a command the report stays `background: true`, so Safe is held as
+    "background work". **With nothing else running it says `background: false`, as before: the chat reads free, and Safe can
+    come while that workflow may still run.** If it were held on, the board would refuse the very clear that ends this.
+    A chat that is never cleared (the main chat, a partner) keeps leaving `agents` out until that end or a new process, also
+    when the workflow ended unheard long ago.
 - **A host that refuses or is late decides nothing.** No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
   late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a
@@ -5289,7 +5308,8 @@ twice), the takes that make such a line stale, the ids typed, the run stamped on
 two was never told typed), the words beside the next prompt, who the chat is.
 
 **What a load still loses, at a cost** (each only after a call that ran at the load, so rare; then as before B1647: the task is
-not counted, once the 10 or 45 minutes of "it may run" are over): its call had its result before an unsure start read the rows (the
+not counted, once the 10 or 45 minutes of "it may run" are over; B1648: if it was a workflow, `agents` may then say false beside a
+command while it runs): its call had its result before an unsure start read the rows (the
 host answered late), or that one read failed; a compaction took its row before any ping read it; the load came in the few milliseconds between the start of the call's hook and
 the write of its record; the load of 0.40.0 itself, as 0.39.0
 named no calls. And a task whose end came into a running turn unheard, or whose Monitor's note had no status, counts its whole 45
@@ -5700,13 +5720,37 @@ timers. Now each chat says it (principle 3, know don't guess).
 - **What is reported** (the Workers mod 0.19.0): `busy` from a turn's start, `idle` at its end, `asking` while a
   question to the person (the app's form, AskUserQuestion) is open, each with since when. Idle carries `background:
   true` while background work of the chat still runs: the shells and monitors it started (the mod keeps their task ids
-  from its own tool calls; a TaskStop and the app's note that a task ended take one out) and the subagents it started
-  (`$.agent.list`; B1612: with `agents`, whether one of these runs, left out when the app does not answer; the board
+  from its own tool calls; a TaskStop and the app's note that a task ended take one out), the workflows it started (B1648,
+  kept the same way) and its subagents (`$.agent.list`), with `agents` beside it (*Whether a helper runs*, below; the board
   keeps it over a restart, and only Pause all reads it); since 0.25.1 no Stop hook is behind it (the app's guard skips the classic hooks on a work login). Its
   end wakes the chat with a turn of its own, whose end says it again. A turn that ends while the form is open stays
   asking until the answer: then busy, or idle when no turn runs. A turn cut short (Esc, an API error) changes no id:
   what the chat started and the app has not said ended stands. When its session ends (not a /clear) it reports
   `ended` once. Model and effort are not reported: the app's record of the chat stays the one place for them.
+- **Whether a helper runs** (B1648, 2026-12-01, the mod's part of B1612; the person, 2026-11-30: "A the mod says when a
+  helper runs"). An idle report with `background: true` also says `agents`: **true** while a helper of the chat runs, **false**
+  when only commands and monitors do. No other report has it (board.ts `reportOf`).
+  - *A helper* is a subagent that the engine's list names as pending, running or waiting (`agentsRunning`, the one rule: the
+    clear and the compaction go by it too, `busyWhy`), or a **workflow**. The list leaves a workflow's agents out (the
+    API types of Claude Code 2.1.330), so a workflow is kept like a background command, by the `taskId` of its result
+    (`startsHelper`, `helperIds`), until its end's note or a TaskStop. Without that, `agents` would be false beside a
+    command while the workflow's agents work, and alone the chat would read as free. A result with an `error` started nothing.
+  - *Left out* where the mod does not know, as a wrong "false" lets Safe come while a helper still writes (left out, the board
+    takes it as one that may run): the list failed, or gave no answer within a second; after a load, while it is not sure
+    what runs, a turn may still run, a call that ran at the load is not read yet, or the host has not answered; and after a
+    dropped workflow ("A load of the mod inside a running chat"). Every ping asks again.
+  - *The list is now read beside a command too*, and for a second at most, so no idle report waits for a slow one. With
+    nothing else known a late list means that a helper may run: `background: true` until the next ping (before, the report
+    waited for it). A turn that begins meanwhile stays busy.
+  - *A change of `agents` alone* is told at once and keeps `since`: the chat has been idle for as long as before (before, the
+    mod compared only the state and `background`, so a helper that ended beside a command would have held Safe for good).
+  - *Limits.* Both real workflows (2026-11-23) ended in the turn that started them, with their note in that turn (the mod
+    hears it as a prompt), so a workflow that runs on in an idle chat is tested with a made-up case only. One that was
+    already running when 0.41.0 came is not known: older versions noted none.
+  - *What failing would look like:* "safe to restart" while a subagent or a workflow still works; a chat that reads Free while
+    its workflow runs; or a chat with only a command that holds a pause as "background work" or a helper that is long gone
+    (right only after a load, and after a dropped workflow). Tests: `mods/workers/hooks/reload.test.ts` (B1648) for the
+    bodies the mod sends, and `test/pauseBanner.test.mjs` from the same bodies (`bodies.ts`, one copy) to the card and Safe.
 - **When:** at once on every change (`POST /api/bridge/report`, not awaited: no turn waits on the board), and with
   every take, the mod's 5-second ping (`report` in its body). While a clear is on its way the take is skipped and the
   report alone goes at every ping, so a clear that takes long does not turn the chat unknown; the idle of the turn's

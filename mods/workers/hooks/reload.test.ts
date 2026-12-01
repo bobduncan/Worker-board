@@ -7,6 +7,7 @@ import type { Engine, MockClock } from 'claude-code/testing'
 import type { FsEntry, On } from 'claude-code'
 
 import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY } from './board'
+import { BODIES } from './bodies'
 import { chatText, parseChat } from './chats'
 import { backgroundIn, beginOf, callsOpen, endedTasks, isCallOpen, parseKept, seqAhead } from './kept'
 
@@ -2200,16 +2201,6 @@ describe('0.38.1: what else a load would lose goes on, and nothing is typed twic
 
 describe('B1648: the report says whether a helper runs', () => {
   type Part = Record<string, unknown>
-  // The bodies the mod sends, without their numbers and the word. bodies:start (test/pauseBanner.test.mjs reads these very lines and sends the same to the board.)
-  const BODIES = {
-    command: { state: 'idle', background: true, agents: false },
-    helper: { state: 'idle', background: true, agents: true },
-    notKnown: { state: 'idle', background: true },
-    nothing: { state: 'idle', background: false },
-    busy: { state: 'busy', background: false },
-    asking: { state: 'asking', background: false },
-  }
-  // bodies:end
   /** A report as it went out, without its numbers and its word. */
   const bodyOf = (report: unknown): unknown => {
     const { since: _since, run: _run, seq: _seq, word: _word, turn: _turn, ...body } = report as Part
@@ -2779,7 +2770,7 @@ describe('B1648: the report says whether a helper runs', () => {
 describe('0.38.1: the record and the conversation\'s rows, read by themselves', () => {
   const RECORD = {
     copy: 2, run: 5, seq: 1000, tickets: 1, typedRun: 'r', isMarked: true, report: { state: 'idle', since: 5, background: true }, word: 'w1', wordTurn: 4,
-    background: [{ id: 'bgate1', ends: null, isLimit: false }, { id: 'mgate1', ends: 99, isLimit: true }], unsureUntil: 70, isTurnDoubted: false, turn: { since: 3, isTold: false, asked: true, reported: true, step: 'B12', more: false, entered: ['w1'] },
+    background: [{ id: 'bgate1', ends: null, isLimit: false }, { id: 'mgate1', ends: 99, isLimit: true }, { id: 'wflow1', ends: 98, isLimit: true, isHelper: true }], dropped: ['wflow2'], unsureUntil: 70, isTurnDoubted: false, turn: { since: 3, isTold: false, asked: true, reported: true, step: 'B12', more: false, entered: ['w1'] },
     forms: 1, asks: [{ id: 'Q7', text: 'Which port?' }], popups: ['Q9'], last: { answer: 'a', asked: false, ended: null, step: null },
     start: ['s'], blockAsks: ['Q1'], blockLeft: [], typed: ['w1'], held: null, waiting: null,
     takes: { count: 1, steps: [['B13', 1]], envelopes: [] }, isClearLate: true,
@@ -2802,6 +2793,12 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
     for (const calls of [null, 'x', [], {}, { open: [{ id: 5, ends: null }], until: null }, { open: [{ id: '', ends: null }], until: null }, { open: [{ id: 'toolu_a' }], until: null }, { open: [], until: 'soon' }, { open: [] }]) {
       expect(parseKept({ ...RECORD, calls }), JSON.stringify(calls)).toBe(null)
     }
+    // B1648: a record of 0.40.0 has no dropped helpers and no mark on a task, and is whole; a damaged part of either is not believed.
+    expect(parseKept({ ...RECORD, dropped: undefined })?.dropped).toEqual([])
+    for (const dropped of ['x', {}, [5], [''], ['no id']]) expect(parseKept({ ...RECORD, dropped }), JSON.stringify(dropped)).toBe(null)
+    for (const isHelper of [false, 'x', 1, null]) expect(parseKept({ ...RECORD, background: [{ id: 'wflow1', ends: null, isLimit: false, isHelper }] })).toBe(null)
+    // Whether a helper runs is asked anew, never read.
+    expect('agents' in (parseKept({ ...RECORD, report: { ...RECORD.report, agents: false } })?.report ?? { agents: 1 })).toBe(false)
     expect(parseKept(null)).toBe(null)
     expect(parseKept([])).toBe(null)
   })
@@ -2859,15 +2856,22 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
     expect(backgroundIn([
       call('Bash', {}, { backgroundTaskId: 'one111' }), call('Monitor', {}, { taskId: 'mon222', timeoutMs: 90 * MIN }), call('Monitor', {}, { taskId: 'mon333', timeoutMs: 0, persistent: true }),
     ] as never).open).toEqual([{ id: 'one111', mostMs: null }, { id: 'mon222', mostMs: 30 * MIN }, { id: 'mon333', mostMs: 30 * MIN }])
+    // B1648: a workflow is a helper (by its id, else by its answer's words), with no time of its own.
+    const flow = { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow' }
+    expect(backgroundIn([
+      call('Workflow', {}, flow), { role: 'assistant', toolUses: [{ tool: 'Workflow', input: {}, text: 'Workflow launched in background. Task ID: w67fppi8o\nSummary: Judges' }] },
+      call('Workflow', {}, { ...flow, taskId: 'wbad1', error: 'SyntaxError' }), { role: 'assistant', toolUses: [{ tool: 'Workflow', input: {}, text: 'No run has the task_id wbad2', isError: true }] },
+    ] as never).open).toEqual([{ id: 'w2wzispue', mostMs: null, isHelper: true }, { id: 'w67fppi8o', mostMs: null, isHelper: true }])
+    expect(backgroundIn([call('Workflow', {}, flow), call('TaskStop', { task_id: 'w2wzispue' }, 'stopped')] as never)).toEqual({ open: [], ended: ['w2wzispue'] })
   })
 
   test('the rows name the call of each task, and the calls that may start one and still run', () => {
     const use = (tool: string, id: string, more: object = {}): unknown => ({ role: 'assistant', toolUses: [{ tool, tool_use_id: id, input: {}, ...more }] })
     expect(backgroundIn([use('Bash', 'toolu_a', { result: MOVED })] as never).open).toEqual([{ id: 'blong1', mostMs: null, call: 'toolu_a' }])
     expect(callsOpen([
-      use('Bash', 'toolu_old'), { role: 'user', text: 'go' }, use('Bash', 'toolu_a'), use('PowerShell', 'toolu_b'), use('Monitor', 'toolu_c'), use('Read', 'toolu_d'),
+      use('Bash', 'toolu_old'), { role: 'user', text: 'go' }, use('Bash', 'toolu_a'), use('PowerShell', 'toolu_b'), use('Monitor', 'toolu_c'), use('Workflow', 'toolu_w'), use('Read', 'toolu_d'),
       use('Bash', 'toolu_e', { text: '' }), use('Bash', 'toolu_f', { isError: true }), use('Bash', 'toolu_g', { result: {} }),
-    ] as never).sort()).toEqual(['toolu_a', 'toolu_b', 'toolu_c'])
+    ] as never).sort()).toEqual(['toolu_a', 'toolu_b', 'toolu_c', 'toolu_w'])
     expect(callsOpen([])).toEqual([])
   })
 
