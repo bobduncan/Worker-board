@@ -10980,7 +10980,10 @@ needs the line "fail N". `tools/test.mjs --guards` through a link gave no output
 
 - **The rule** is `startedDirectly` in one-at-a-time.mjs, the same as in the game's copy: the real paths of argv[1] and of the file (in
   lowercase on Windows) match: started. They differ, or argv[1] is not found, while `import.meta.main` is true (`--entry-url`): an error. Otherwise: an import.
-  Any other failure to read either path, or not finding the file's own: an error, with one line. No argv[1]: an import.
+  Any other failure to read either path, or not finding the file's own: an import when `import.meta.main` is false, else (true, or a Node
+  without it) an error, with one line. No argv[1]: an import.
+- **An import never ends the program that imports it.** server.mjs, src/awakeClock.mjs and tools/landing.mjs import the queue tool, and each
+  import reads both paths. A read that fails for a moment (EACCES, EPERM, EBUSY, EMFILE) must not end the live board or one of its threads.
 - **tools/test.mjs uses that function with its own `self` and `main`.** Both belong to the file that asks. With the queue tool's, a normal
   start would be taken for an import and end with 0.
 - **Left:** the other tools and server.mjs still have their own comparison (B1689 gives them one helper with this rule). The queue tool keeps its own,

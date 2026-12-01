@@ -89,7 +89,8 @@
 //   until nothing runs. A run makes its slot's lock with `taking`, looks again, and starts only once its lock says it decided.
 // - F120 (2026-12-01): started itself or only imported (startedDirectly): the real paths of argv[1] and of this file (in lowercase on
 //   Windows) match: started. They differ, or argv[1] is not found, while `import.meta.main` is true: an error. Otherwise: an import.
-//   Any other failure to read either path, or not finding this file's own: an error. Never an end with 0 and nothing started.
+//   A path that cannot be read otherwise, or this file's own that is not found: an import when `import.meta.main` is false (an import
+//   never ends the program that imports it, such as the live board), else an error. Never a start that ends with 0 and starts nothing.
 // - F125 (2026-12-01): the command gets no variable that names a git repository (GIT_PLACE): a git in it would work there.
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
@@ -1482,17 +1483,24 @@ export function holdPlace({ at, watch = null, until = null, lock = null, maxMs =
  * with 0 (a whole check was "green" in 15 s without one test). argv[1] that is no file (`-e` with a word, standard input, a worker
  * made from text) is an import. The rule (chat 1): the paths match: started. `import.meta.main` is true but they differ, or argv[1]
  * is not found (`--entry-url`): an error. Otherwise: an import. Any other failure to read either path, or not finding this file's
- * own, is an error too. `import.meta.main` is only the safety net: a Node without it has undefined there.
+ * own: an import when `import.meta.main` is false, else (true, or a Node without it) an error. The live board imports this file
+ * while it runs, so a path held for a moment (a virus scanner) must never end it: an import never ends the program that imports it.
  */
 export function startedDirectly({ argv1 = process.argv[1], self = fileURLToPath(import.meta.url), main = import.meta.main, real = realpathSync } = {}) {
   if (!argv1) return false
   const whole = (one) => (process.platform === 'win32' ? real(one).toLowerCase() : real(one))
-  const own = whole(self)
+  let own
   let typed = null
   try {
-    typed = whole(path.resolve(argv1))
+    own = whole(self)
+    try {
+      typed = whole(path.resolve(argv1))
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error
+    if (main === false) return false
+    throw error
   }
   if (typed === own) return true
   if (main === true) throw new Error(`started as ${argv1}, which is ${typed === null ? 'no file path' : 'another file'}; start it by its path`)

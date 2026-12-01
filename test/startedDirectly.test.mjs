@@ -111,24 +111,36 @@ test("the go-live's place holder (--hold-place) holds its place, started through
   }
 })
 
-test('an unreadable path, its own or the typed one, ends each tool with an error and one clear line', { timeout: 60000 }, () => {
-  for (const [file, more] of [TOOLS['one-at-a-time.mjs'], TOOLS['test.mjs']]) {
-    // tools/test.mjs asks by the same function, after the queue tool that it imports has asked for itself (two looks).
-    for (const call of file === QUEUE ? [1, 2] : [3, 4]) {
-      const broken = join(real, 'broken.mjs')
-      writeFileSync(broken, `import fs from 'node:fs'
+/** A script, loaded first, in which the read number `call` of a path by the queue tool's function fails; it notes that in the file FAILED. */
+function failingRead(call) {
+  const broken = join(real, 'broken.mjs')
+  writeFileSync(broken, `import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 const was = fs.realpathSync
 let calls = 0
 fs.realpathSync = Object.assign((...args) => {
-  if (/one-at-a-time[.]mjs:[0-9]/.test(new Error('who calls').stack) && ++calls === ${call}) throw Object.assign(new Error('EACCES: not now'), { code: 'EACCES' })
+  if (/one-at-a-time[.]mjs:[0-9]/.test(new Error('who calls').stack) && ++calls === ${call}) {
+    fs.appendFileSync(process.env.FAILED, 'x')
+    throw Object.assign(new Error('EBUSY: not now'), { code: 'EBUSY' })
+  }
   return was(...args)
 }, was)
 syncBuiltinESMExports()
 `)
-      const out = run(['--import', pathToFileURL(broken).href, join(real, file), ...more])
-      assert.deepEqual([out.status, out.ran], [1, false], `${file}, look ${call}: ${out.out}${out.err}`)
-      assert.ok(out.err.includes(`${file === QUEUE ? 'one-at-a-time' : 'tools/test.mjs'}: cannot tell whether it was started itself, so nothing was started: EACCES: not now`), out.err)
+  return ['--import', pathToFileURL(broken).href]
+}
+const newFailed = () => join(scratch, `failed-${++counter}.txt`)
+/** The reads of one load of a tool: its own path and argv[1]. tools/test.mjs asks after the queue tool, which it imports, has. */
+const READS = { [QUEUE]: [1, 2], [RUNNER]: [1, 2, 3, 4] }
+
+test('an unreadable path, its own or the typed one, ends each tool that was started itself with an error and one clear line', { timeout: 60000 }, () => {
+  for (const [file, more] of [TOOLS['one-at-a-time.mjs'], TOOLS['test.mjs']]) {
+    // The last two reads are the started tool's own.
+    for (const call of READS[file].slice(-2)) {
+      const FAILED = newFailed()
+      const out = run([...failingRead(call), join(real, file), ...more], { env: { FAILED } })
+      assert.deepEqual([out.status, out.ran, existsSync(FAILED)], [1, false, true], `${file}, read ${call}: ${out.out}${out.err}`)
+      assert.equal(out.err.trim(), `${file === QUEUE ? 'one-at-a-time' : 'tools/test.mjs'}: cannot tell whether it was started itself, so nothing was started: EBUSY: not now`)
     }
   }
 })
@@ -159,6 +171,20 @@ test('an import starts nothing and gives no error: by a script (also through the
   assert.equal(startedDirectly(), false, 'this test file imports it')
 })
 
+test('an import never ends the program that imports it: each read of a path may fail, in a script and in a worker thread', { timeout: 120000 }, () => {
+  for (const [file, reads] of Object.entries(READS)) {
+    writeFileSync(join(real, 'importer.mjs'), `await import(${JSON.stringify(pathToFileURL(join(real, file)).href)}); console.log('loaded')`)
+    writeFileSync(join(real, 'file-worker.mjs'), "import { Worker } from 'node:worker_threads'\nnew Worker(new URL('./importer.mjs', import.meta.url)).on('exit', code => console.log('the thread ended with ' + code + ', the program goes on'))")
+    for (const call of reads) {
+      for (const [how, script, says] of [['a script', 'importer.mjs', 'loaded'], ['a worker thread', 'file-worker.mjs', 'loaded\nthe thread ended with 0, the program goes on']]) {
+        const FAILED = newFailed()
+        const out = run([...failingRead(call), script], { env: { FAILED } })
+        assert.deepEqual([out.status, out.out.trim().replaceAll('\r\n', '\n'), out.err, out.ran, existsSync(FAILED)], [0, says, '', false, true], `${file}, ${how}, read ${call}`)
+      }
+    }
+  }
+})
+
 test('the rule itself: the paths match: started; Node says it is the main file and they differ or argv[1] is not found: an error; else an import', () => {
   const self = join(real, QUEUE)
   const typed = join(real, 'nothing.mjs')
@@ -175,6 +201,10 @@ test('the rule itself: the paths match: started; Node says it is the main file a
     for (const main of [false, null]) assert.equal(startedDirectly({ argv1: typed, self, main, real: real_ }), false)
     assert.throws(() => startedDirectly({ argv1: typed, self, main: true, real: real_ }), /which is (?:another file|no file path); start it by its path/)
   }
-  for (const code of ['EACCES', 'EPERM', 'ELOOP']) assert.throws(() => startedDirectly({ argv1: typed, self, main: false, real: fails(code, typed) }), new RegExp(code))
-  for (const code of ['ENOENT', 'EACCES']) assert.throws(() => startedDirectly({ argv1: typed, self, main: false, real: fails(code, self) }), new RegExp(code))
+  // A path that cannot be read: an import goes on; true, and a Node that does not say (null), are an error.
+  const unread = [...['EACCES', 'EPERM', 'EBUSY', 'EMFILE', 'ELOOP'].flatMap(code => [[code, typed], [code, self]]), ['ENOENT', self]]
+  for (const [code, at] of unread) {
+    assert.equal(startedDirectly({ argv1: typed, self, main: false, real: fails(code, at) }), false, `${code}: an import`)
+    for (const main of [true, null]) assert.throws(() => startedDirectly({ argv1: typed, self, main, real: fails(code, at) }), new RegExp(code), `${code}, ${main}`)
+  }
 })
