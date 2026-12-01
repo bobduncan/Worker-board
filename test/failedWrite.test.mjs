@@ -24,7 +24,9 @@ import { readDeliveredFile, readStore, writeStore } from '../src/work/store.mjs'
 const MIN = 60_000
 const AT = new Date(2026, 10, 30, 10, 0).getTime()
 const KEEP = { messageMs: 10 * MIN, answerMs: 48 * 60 * MIN, pause: null }
-const SERVER = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8')
+const SERVER = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8').replaceAll('
+', '
+')
 const AsyncFunction = (async () => {}).constructor
 
 /** A store on a folder of its own; `block` makes every write of its outbox fail, `free` ends that, `restart` is a new board on it. */
