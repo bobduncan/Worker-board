@@ -431,7 +431,7 @@ function partnerAsk(view) {
  * again under a new key, three in all, and waits as long as its wait lasts (work/unaskedWord.mjs says it, for the delivery too); B1118: likewise when a task made for an answered ask point leaves it for the person again (the work API's `qa-task`, no word to the partner, no 30 minutes of
  * waiting: the maker is idempotent, so the check path and this rule in one minute make one). A board whose settings name no partner
  * (`hasPartner` false) has no step that waits for a check, and makes none. B1634: while a named partner's chat is missing from the
- * list (`partner` null) a task is made all the same; only the one word to it waits until it is back. Clearing needs no partner: an
+ * list (`partner` null) a task is made all the same; only the word to it is not made until it is back. Clearing needs no partner: an
  * open QA task whose step is no longer in review (done, dropped, gone) is dropped, with why, so no worker checks a closed step; so is one nobody took (refined or given) whose step
  * waits for something else than a check (the person's answer, an open fix); and one a worker holds (taken or in progress) whose
  * step has a result check line newer than the take, the check filed but the task not closed (the board's close failed): ended
@@ -488,12 +488,12 @@ function unchecked(view) {
 }
 
 /**
- * B1103: the one word to the partner for a step whose checks twice waited for the person with no ask filed or named (resultCheck.mjs
+ * B1103: the word to the partner for a step whose checks twice waited for the person with no ask filed or named (resultCheck.mjs
  * `reviewWaitOf` kind 'unasked'): file the ask under the step, or name the open ask that already asks it; never ask the person twice.
  */
 const unaskedWords = (id, wait) => wait.answered === true ? answeredWords(id, wait) : `${id}'s result check waits for the person on ${wait.points === 1 ? '1 ask point' : `${wait.points} ask points`}, but its checkers filed no ask and named none, twice: the board makes no more Quality Assurance tasks for it. When an open ask (of ${id} or its goal) already asks the person, name it: work note of ${id} "its ask points are carried by Q<n>". Otherwise file the ask: work ask of ${id}, kind look, with its check's evidence. Never ask the person twice.`
 /**
- * B1118: the one word to the partner for a step whose check again, made because its ask point was answered, left an ask point for
+ * B1118: the word to the partner for a step whose check again, made because its ask point was answered, left an ask point for
  * the person naming an ask answered by its line (resultCheck.mjs `reviewWaitOf` kind 'unasked' with `answered`): the answer stands;
  * never ask the person again.
  */
