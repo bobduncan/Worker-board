@@ -305,3 +305,15 @@ for (const blocking of [false, true]) {
     assert.deepEqual(await g.hour(), [])
   }, { autopilot: false }))
 }
+
+test('the board stopped on a step (its own words used up): an ask that stops holding counts as a new start, so one word goes', () => garden(async g => {
+  const id = await g.make({ open: true })
+  // Three of the board's own words arrived about the block as it stood, and the gate stopped on it.
+  for (const n of [1, 2, 3]) g.outbox.push({ id: `old${n}`, at: g.now, to: 'Advisor', command: 'refine', about: id, round: 3, board: true, before: `old-key-${n}`, text: `refine step\nStep: ${id}\nRound: 3`, state: 'delivered', deliveredAt: g.now, ask: null, step: null, title: null, version: null, verdict: null })
+  g.pass(MIN)
+  assert.deepEqual(await g.hour(), [], 'stopped')
+  await g.decide(id)
+  g.pass(MIN)
+  await g.words(id)
+  assert.deepEqual(await g.hour(), [id], 'the hold starts the count again: one word')
+}))
