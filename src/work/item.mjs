@@ -104,9 +104,19 @@ export function parseItem(text) {
   return { head, sections, problem }
 }
 
-/** An item as its file's text: the head, a blank line, each section with a blank line between, a final newline. */
-export function serializeItem({ head, sections = new Map() }) {
-  const parts = [[...head].map(([key, value]) => `${key}: ${value}`).join('\n')]
+/** Every way a text may end a line: what a chat sends may hold any of them, also inside an entry of a list. */
+export const LINE_ENDS = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/
+
+/**
+ * An item as its file's text: the head, a blank line, each section with a blank line between, a final newline. B1682 (a worker's note
+ * made itself the main chat's with a "## History" in its text): no words become the board's own record, whatever call brought them.
+ * A head value and a History line stay one line, and a line that would start a section ("## ") gets a space before it. A file that
+ * was read never has such a line, so it is written as it was.
+ */
+export function serializeItem({ head, sections: given = new Map() }) {
+  const inOne = value => String(value).split(LINE_ENDS).join(' ')
+  const sections = new Map([...given].map(([name, lines]) => [name, lines.map(one => (name === 'History' ? inOne(one) : String(one)).replace(/^## /gm, ' ## '))]))
+  const parts = [[...head].map(([key, value]) => `${key}: ${inOne(value)}`).join('\n')]
   for (const [name, lines] of sections) {
     const kept = [...lines]
     while (kept.length > 0 && kept.at(-1).trim() === '') kept.pop()

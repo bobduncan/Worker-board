@@ -8002,48 +8002,74 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    the Advisor is set to Opus high.
 8. Not in it: refines (they stay with the Advisor), the Architect role, removing the helper code, changing what a check looks at.
 9. **The notes meant for the checker (B1682; `src/work/checkNotes.mjs`, PURE).** Main filed chat 1's word that 37% was fine where
-   two points of B1577 said 60% (N2783 on the step, N2784 on its check task B1673), 23 minutes before the task was taken. The
-   checker's `work next` showed neither, it failed the 60% (2026-12-01 08:21), and the board made a fix nobody needed (B1678).
-   One rule now holds for the note, the task, the check, the fix and the next check of the step:
+   B1577 said 60% (N2783 on the step, N2784 on its check task B1673), 23 minutes before the task was taken. The checker's `work
+   next` showed neither, it failed the 60% (2026-12-01 08:21), and the board made a fix nobody needed (B1678). One rule now holds
+   for the note, the task, the check, the fix and the next check of the step:
    - **Who.** Only a note by the main chat or the partner changes a point, and it names the point. The role is the one the caller
      had when the note was filed. The board keeps it in the note's first History line (`notedWords`, "noted (role: main)"), so a
      chat that is gone or renamed changes nothing later, and a name in the text never counts. The helper and the Product owner file
      notes as a worker and an owner, which change nothing. It is no key of the head, so an older board still reads the note. A
-     line of a note's text that would start a section ("## History", "## Changes") gets a space before it (`makeNote`), so no text
-     writes the board's own record: without that, a worker's note could have made itself Main's. A
-     note without a role (an older one, or the board's own) is for information only.
+     note without a role (an older one, the board's own, or one whose file has a problem) is for information only.
+   - **No text becomes the board's own record.** While building this, a worker's note made itself Main's with a "## History" in its
+     text (the review found the same in a list's entry). `serializeItem` (item.mjs), which writes every item, keeps a head value
+     and a History line in one line and puts a space before a line that would start a section; a file that was read is written as it
+     was. `lines()` (api.mjs) ends a line at every kind of line end (`LINE_ENDS`), also inside an entry of a list. So an entry of
+     `what`, `questions`, `options` or `decided` with a line end in it is now two entries, as in a string (no stored point had one
+     on 2026-12-01). In the check task each line of a note's own starts with "  > ", which no line of the board's does.
    - **How** (`readChanges`, `changesSection`, api.mjs `pointChanges`). Two lines for each point: "Changes point: <its first
-     words>", then "Now: <what counts instead>". The words are compared by letters and digits only, must be the start of exactly
-     one agreed point ("Not in it" lines left out; of several, the one that is those words whole), and may leave out a fix's "Makes
-     pass:". When that fails, or a "Now:" is missing, nothing is filed and the points are listed. A change of a step or a task that
-     ended is refused too. The note keeps the tied points and new words under `## Changes`, and nothing reads its own lines again.
+     words>", then "Now: <what counts instead>". When a point is not clear or a "Now:" is missing, nothing is filed and the points
+     are listed. A change of a step or a task that ended is refused too. The note keeps the tied points and new words under
+     `## Changes`, and nothing reads its own lines again.
+   - **Which point a text names** (`pointNamed`): one function for the note, the check, the fix and the parent's next check. It
+     compares the text with all the step's different points ("Not in it" lines left out), with and without "Makes pass:", and with
+     the new words of each changed point as another name for it. Only letters and digits count, without the ids at the end. A text
+     names a point when both start with the same 5 words, when it starts with the whole of a shorter point, or when it is the
+     point's first words; new words of under 5 words must be the whole text. The longest shared start wins. When several share as
+     much, only one that is the text whole decides; else the text is refused with those points listed. (The first version
+     compared a line with the changed points only: on the real store the id on another point passed for 140 pairs of points in 54
+     steps, while the changed one failed by its old words.)
+   - **Which lines a change covers** (`pairsOf`). The point and all its copies. In a fix as the board made it (no "refined is
+     ready"), also the fail texts that stand with it: the fix's lines are pairs, a fail text and under it the point it makes pass.
+     `fixLines` writes them, `pairsOf` beside it reads them by their order alone, as a fail text may start with "Makes pass:" too
+     (B1678). Such a fail text only says what was wrong, so it is never changed itself: the refusal names its point. When the lines
+     are no such pairs throughout (an older form, a file edited by hand), and in a fix that was refined, each line is a point of its
+     own, as in any other step. Chat 1 decided this on 2026-12-01, from the 156 real fixes with "Makes pass:" lines: all 136 that
+     were never refined are such pairs; in the 20 refined ones the line above a "Makes pass:" line is mostly the partner's own work.
+   - **Known limit: a refined fix that says the old words in two lines needs two changes.** The note's answer gives each changed
+     point in full with its new words. As a hint that changes nothing it also lists the points no change covers that have at
+     least four of the changed point's words (four letters or more, common ones left out) and at least half of the words of the one
+     with fewer (`alikePoints`: 433 of 6,348 real points would get one, most often a single line).
    - **Until when.** `## Changes` also keeps how often the points had been agreed (`agreedTimes`, the step's "refined is ready"
      lines; 0 for a fix, whose points come with it). A change counts while that count is the same, so a change from before the
      report counts and a new `refined` ends it. A count and not a time, because both stand to the minute. Of one point, the newest
      change counts. A note about any check task of the step counts for the step.
-   - **The task** (`noteLines` in `qaWords`). First the changes that count, with the note's other lines as the reason, then "For
-     information only, these change no point": the step's notes since its newest report (its minute counts) and the task's own,
-     the newest first, each with its author and time, and why when it speaks of a change. Left out: the board's copies of a
-     report (`Via: report`) and its recaps. A note is shown whole up to 2000 characters, all of them together up to 6000; any other
-     is named with its file.
+   - **The task** (`notesShown` in `qaWords`). First the changes that count, each with its fail texts, where a fix's points got
+     their words from when a note on another step gave them (`cameFrom`), and the notes' other lines as the reason. Then the agreed
+     points, the standard and the board's other lines, and then "For information only, these change no point": the step's notes
+     since its newest report (its minute counts) and the task's own, the newest first, each with its author and time, and why when
+     it speaks of a change, closed by a line of the board's own. Left out: the board's copies of a report (`Via: report`) and its
+     recaps. A note is shown whole up to 2000 characters, all of them together up to 6000; any other is named with its file.
    - **The check** (`followNotes`). One rule reads the ids in the brackets that end a point, for asks and notes (`namedIds`,
-     `namedAskIds`, `namedNoteIds`). A point that names a note must start with the first 5 words of the point that note changes, or
-     of its new words (`changeAt`; a shorter one whole). So a note that changes two points needs two points that name it. Anything
-     else is refused with the reason, and so is a check in which no point names a change that counts. Nothing is written then.
-     A fix's own point may end with a note's id: a copy of it names nothing. `## Checked` keeps "Followed: N2783 (Main): <new words>"
-     and History "; followed N2783 (Main)". The board's own filing of the person's answers repeats the last check, its Followed
-     lines too, and is never refused for a note (a change filed while the person had the ask is not looked at).
-   - **The fix and its parent.** `parentPointsOf` gives a changed point by its new words and the note's id, and a failed point that
-     names the note is that point, whatever its place in the list. A fix of a fix keeps those words. The parent closes as
-     before, and a later check of it shows and needs the same changes. A change filed of a step with an open fix says in its
-     answer that the fix has points of its own: the fix's check goes by those.
+     `namedAskIds`, `namedNoteIds`). A note's id stands only on a line that names a line its change covers. Every line that names a
+     covered line ends with the ids of all its changes, a second line or a copy too, and each covered line has one for each time it
+     stands. A line that may be a covered line or another is refused. Nothing is written then, and the refusal gives the lines and
+     the changes. A fix's own point may end with a note's id: a copy of it names nothing. A check of a step with no change, whose
+     points name no note, is not looked at. `## Checked` keeps "Followed: N2783 (Main): <new words>" and History "; followed N2783
+     (Main)". The board's own filing of the person's answers repeats the last check, its Followed lines too, and is never refused
+     for a note (a change filed while the person had the ask is not looked at).
+   - **The fix and its parent.** Where changes count, `parentPointsOf` first takes a failed point as the line it names. A covered
+     line, a fail text too, gives its point by the new words and the note's id; a changed line of a refined fix gives its own new
+     words, never the next line's. A fix of a fix keeps those words. The parent closes as before, and a later check of it shows and
+     needs its own changes. A change never reaches another step by itself: filed on a step with an open fix, its answer says that
+     the fix has points of its own; filed on a fix, it names each step up the chain that is in review with the same point.
    - **What failing would look like.** A check task with a "Changes point:" of the main chat or the partner under "For information
      only" and no reason beside it; a step whose newest check names no note though its `## Changes` still counts (but for the
      board's own filing); a fix whose "Makes pass" line has words that a note had replaced; a checker refused over the same note
-     again and again (its step then waits for its check: `review-stuck`); or a fix like B1678 that the main chat drops as needless.
+     again and again (its step then waits for its check: `review-stuck`); a never-refined fix whose fail text can be changed (its
+     lines were not read as pairs); or a fix like B1678 that the main chat drops as needless.
    - Not in it: the builder's self-check, the person's words (the task shows those already), notes of a goal, the mod (no new
      field). A note for information that comes after the take is shown only at the next `work next`: the main chat messages an
-     urgent one. Tests: `test/work/checkNotes.test.mjs` (B1577's points and N2783's words).
+     urgent one. Tests: `test/work/checkNotes.test.mjs` (B1577's points and N2783's words, and the review's sequences).
 
 ## Two rounds, then another way (B752, 2026-10-28)
 

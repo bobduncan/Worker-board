@@ -3,13 +3,14 @@
 // (the evidence picture, every agreed point pass, fail or ask, the score). It reads only the step's own points and its
 // standard; nothing of the project's work is named here.
 
-import { followedBy, namedIds, newPoint } from './checkNotes.mjs'
+import { changeOfLine, namedIds, newPoint, pointNamed, wordsIn } from './checkNotes.mjs'
 import { agreedPoints, askFiledMs, madeAtMs, openBlockersOf, owedPoints, sinceMs, valueOf } from './item.mjs'
 import { linksOf } from './links.mjs'
 import { isHandedIn, isReport, wordsOf } from './reportLines.mjs'
 import { standardOf } from './standard.mjs'
 
 export { agreedPoints, owedPoints } from './item.mjs'
+export { ANOTHER_WAY } from './checkNotes.mjs'
 
 const VERDICTS = ['pass', 'fail', 'ask']
 /** How many points a check or a self-check keeps (the most a step ever had is 31; every agreed point is owed, so the cap stays well above). */
@@ -515,8 +516,6 @@ export function chainTries(id, items) {
 
 /** B664: a chain that had this many tries gets no patch of the same way: its next fix waits for the partner's other way. */
 export const TRIES_BEFORE_ANOTHER_WAY = 2
-/** B664: the line an open fix of a long chain carries, and the line the partner's other way starts its what with. */
-export const ANOTHER_WAY = 'Two rounds, then another way: the partner refines it another way'
 /** B1042 (X152): "Tried before:", or a short part before the colon ("Tried before, bridges:"; at most 40 characters, one line). */
 const TRIED_BEFORE = /\bTried before\b[^:\n]{0,40}:/i
 
@@ -1042,9 +1041,6 @@ export function fixOutcomeOf(id, items) {
 }
 
 const MAKES_PASS = /^Makes pass:\s*/i
-// Words too common to tie a checked point to an agreed one.
-const COMMON = new Set(['with', 'that', 'this', 'from', 'when', 'each', 'every', 'they', 'them', 'their', 'have', 'into', 'only', 'once', 'then', 'than', 'what', 'which', 'does', 'there', 'step', 'still', 'stays', 'more'])
-const wordsIn = text => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter(one => !COMMON.has(one)))
 
 /** The section of a step's agreed points. */
 const POINTS = 'What we build'
@@ -1117,8 +1113,9 @@ export function withKeptLabel(item) {
  * A fix of a fix names the first step's point, not the words of an earlier fail: a fix's fail text stands with its
  * "Makes pass" line, which counts; a fix made before B526 has none, and its fail text is followed up the chain of
  * `Fix of` through the checks that made it (`items`, the store's steps by id).
- * B1682: a point a note changed (`changesOf(step)`, the changes that count: checkNotes.mjs) comes back by its new words with the
- * note's id (`newPoint`), so a fix is never held to the old ones; a failed point that names that note is that point.
+ * B1682: where changes of the step's points count (`changesOf(step)`, checkNotes.mjs), a failed point is first the line it names
+ * (`pointNamed`, the check's own match). A line that a change covers comes back by its new words with the note's id (`newPoint`), and
+ * so does the next line it leads to, so a fix is never held to the old ones. Without a change nothing differs.
  */
 export function parentPointsOf(origin, points, failed, items = null, { depth = 0, changesOf = () => [] } = {}) {
   const raw = agreedPoints(origin)
@@ -1154,9 +1151,11 @@ export function parentPointsOf(origin, points, failed, items = null, { depth = 0
     return change === undefined ? all[place] : newPoint(change)
   }
   return failed.map(one => {
-    const followed = followedBy(one.text, changes)
-    const place = followed === null ? placeOf(one) : raw.indexOf(followed.point)
+    const named = changes.length === 0 ? undefined : pointNamed(one.text, origin, changes)?.point
+    const place = named === undefined ? placeOf(one) : raw.indexOf(named)
     if (place < 0) return fallback
+    const change = changeOfLine(raw[place], origin, changes)
+    if (change !== null) return newPoint(change)
     if (!isFix) return pointAt(place)
     if (MAKES_PASS.test(raw[place])) return pointAt(place)
     if (MAKES_PASS.test(raw[place + 1] ?? '')) return pointAt(place + 1)
