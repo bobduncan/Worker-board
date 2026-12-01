@@ -42,6 +42,7 @@ import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
 import { leakedWords } from '../browsers.mjs'
 import { advisorStillWaitText, advisorWaitText, offBetween } from '../../stepStatus.mjs'
 import { wordsHoldOf } from '../../work/wordsHold.mjs'
+import { MAX_WORKERS_RANGE } from '../../boardSettings.mjs'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -899,6 +900,25 @@ function oldHoldFix({ key, id, text, by, partner, prefix, outbox, noted, isModGo
   return isPartners ? { do: 'wake', chat: partner, id, text, quiet: true } : { do: 'send', text }
 }
 
+/**
+ * A check that no worker may do (the hand-out's own `nobodyMay`, never worked out here), for NOBODY_MS: the main chat is told once per
+ * check and limit. Nothing while the person pauses or a limit is full (the time then starts again; the key stays, so it's never told twice).
+ */
+export const NOBODY_MS = 10 * MIN
+function nobodyMayCheck(view, { seen = new Map(), observed = [] } = {}) {
+  const { isHeld, isFull } = factsOf(view)
+  if (isHeld || isFull) return []
+  return (view.nobody ?? []).flatMap(one => {
+    const watch = `nobody ${one.id}`
+    if (!observed.includes(watch)) observed.push(watch)
+    if (view.now - (seen.get(watch) ?? view.now) < NOBODY_MS) return []
+    const text = `no worker may do ${one.id}, the check of ${one.checks}: ${one.workers.join(', ')} helped build it, and "Workers at most" (${one.limit}) lets the board start no other`
+    // Above the panel's highest limit the person can't raise it: only their own check of the step is left.
+    const way = one.needed > MAX_WORKERS_RANGE[1] ? `Ask the person (kind do, of ${one.id}) to check ${one.checks} themselves and mark it done (the panel's highest limit, ${MAX_WORKERS_RANGE[1]}, is not enough)` : `Ask the person (kind do, of ${one.id}) to set "Workers at most" to ${one.needed}, or to check ${one.checks} and mark it done`
+    return [finding('nobody-may-check', `nobody-may-check ${one.id} ${one.limit}`, one.id, text, { do: 'send', text: `${text}. ${way}` })]
+  })
+}
+
 export const REPAIR_RULES = [
   { id: 'blocked', kind: 'repair', says: 'a step blocked by one done, dropped or in review, or by one the store does not hold', check: blocked, countsBy: 'key' },
   { id: 'owner-gone', kind: 'repair', says: 'a step held by, or pinned to, a chat no longer in the list', check: ownerGone },
@@ -917,6 +937,7 @@ export const REPAIR_RULES = [
   { id: 'faults-gone', kind: 'repair', says: 'a step in review whose check failed only on a branch or worktree left, now gone, or a branch on origin now merged', check: faultsGone, skips: faultsGoneSkips },
   { id: 'none-ready', kind: 'repair', says: 'the focus goal has work, none can be handed out, and a worker is free for 10 running minutes: told to the main chat once per cause and to the partner once per free spell', check: noneReady, countsBy: 'key' },
   { id: 'old-hold', kind: 'repair', says: 'a step held in words for every 48 h of the board\'s running time with no new words: whoever set it is asked once: one word to the partner (its own hold) or one note to the main chat per 48 h, and a word that did not arrive becomes a note to the main chat (the person\'s own hold nothing)', check: oldHold, countsBy: 'key' },
+  { id: 'nobody-may-check', kind: 'repair', says: 'a check that every worker the board may use is barred from, while it may start no other: told to the main chat once', check: nobodyMayCheck },
   { id: 'worktrees', kind: 'repair', says: 'a leftover worktree, or an empty folder one left in the project folder', check: worktrees },
   { id: 'browsers', kind: 'repair', says: 'a headless test browser in the temp folder whose starter is gone, over 30 min old or over 2 cores for 5 min', check: browsers, skips: browsersSkips },
 ]
@@ -957,7 +978,7 @@ export const CHECKS = REPAIR_RULES.map(rule => ({ key: rule.id, words: rule.says
  * runner has seen what only counts once it has lasted (an owner missing from the list, the helper not running); what
  * is seen now is added to `observed` (an array), so the runner keeps it and forgets the rest.
  */
-export function findStuck({ items = new Map(), lanes = [], partner = null, hasPartner = true, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], recaps = [], seen = new Map(), observed = [] }) {
-  const view = { items, lanes, partner, hasPartner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, recaps }
+export function findStuck({ items = new Map(), lanes = [], partner = null, hasPartner = true, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], nobody = [], recaps = [], seen = new Map(), observed = [] }) {
+  const view = { items, lanes, partner, hasPartner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, nobody, recaps }
   return REPAIR_RULES.filter(rule => rule.id !== 'worktrees' && rule.id !== 'browsers').flatMap(rule => rule.check(view, { seen, observed }))
 }
