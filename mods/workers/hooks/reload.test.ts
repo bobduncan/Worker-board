@@ -2271,6 +2271,13 @@ describe('B1648: the report says whether a helper runs', () => {
     await rest()
   }
 
+  /** The same with what the mod does once a typed /clear has run: the card moves, so its pings report again with no turn needed. */
+  const typedClear = async ($: Engine, w: World): Promise<void> => {
+    await clear($, w)
+    await $.command.run({ command: 'clear', args: '', origin: { kind: 'composer' } } as never)
+    await rest()
+  }
+
   // ---- first: a note that comes into a running turn is heard
   test('a note that comes into a running turn is heard: what ended is no background work at the turn\'s end', async ($, on) => {
     const { w } = stand(on, fresh())
@@ -2617,9 +2624,9 @@ describe('B1648: the report says whether a helper runs', () => {
     })
     await clock.advance(60_000)
     const from = w.reports.length
-    await clear($, w)
+    await typedClear($, w)
     expect(recordTasks(w)).toEqual([{ id: FLOW, ends: 1_060_000 + 360 * MIN, isLimit: true, isHelper: true }])
-    await pass(clock, 5_000)
+    await pass(clock, 10_000)
     expect(bodies(w, from)).toEqual([BODIES.helper])
     await turn($, 'fresh', () => bash($))
     expect(body(w)).toEqual(BODIES.helper)
