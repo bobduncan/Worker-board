@@ -708,27 +708,32 @@ function giveWaySteps({ lock, ticket, command, run, gate, came }) {
 test('P4, the real case: a gate that comes while a yield: run holds the slot gets it within one poll; the run\'s whole tree stops, it waits at the back and starts over later', async (t) => {
   const lock = newLock()
   const marks = join(scratch, `marks-${++counter}.txt`)
-  // A poll of two seconds, so "within one poll" stands out from a process start and a taskkill on a loaded PC.
-  const slow = { HEAVY_RUN_POLL_MS: '2000', ...settle }
+  // F123: a poll of 12 s, so both look every 3 s: the gate has the slot after about 6 s, and the other 6 s of the limit (one whole poll)
+  // are for a loaded PC, where every step takes longer (up to 5 s more was measured; with a poll of 2 s and 4 s, 7 of 15 starts failed).
+  const poll = 12000
+  const slow = { HEAVY_RUN_POLL_MS: String(poll), ...settle }
   const run = start(lock, 'yield:p4-mutants', startsOver(marks), slow)
   await until(() => startsOf(marks).length === 1, 'the yield run\'s command running')
   const [first] = startsOf(marks)
+  // The yield run counts its looks from its command's start, so the gate joins right after that: as right after a look. A yield run that
+  // looked only every whole poll would stop no sooner than 12 s after its start; the gate's look at 9 s is then always too early.
   const gate = start(lock, 'gate', node('setTimeout(() => console.log(Date.now()), 800)'), { ...slow, HEAVY_RUN_FIRST: '1' })
-  // The gate came when its ticket is in the queue (its own process start is no part of the wait).
-  await until(() => existsSync(`${lock}.queue`) && readdirSync(`${lock}.queue`).length > 0, 'the gate\'s ticket in the queue')
-  const came = Date.now()
-  const stepsDone = giveWaySteps({ lock, ticket: join(`${lock}.queue`, readdirSync(`${lock}.queue`)[0]), command: first, run, gate, came })
+  // The gate came at the time its ticket's name says (its own process start is no part of the wait).
+  const ticket = await until(() => existsSync(`${lock}.queue`) && readdirSync(`${lock}.queue`).find(name => name.endsWith('.json')), 'the gate\'s ticket in the queue')
+  const came = Number(ticket.slice(0, 15))
+  const after = came - Date.parse(JSON.parse(readFileSync(lock, 'utf8')).startedAt)
+  const stepsDone = giveWaySteps({ lock, ticket: join(`${lock}.queue`, ticket), command: first, run, gate, came })
   let took
   let steps
   try {
-    await until(() => /gate runs now/.test(gate.err), 'the gate taking the slot')
+    await until(() => /gate runs now/.test(gate.err), 'the gate taking the slot', 30000)
     took = Date.now() - came
   } finally {
     steps = stepsDone()
-    t.diagnostic(`the steps after the gate's ticket came: ${steps}`)
+    t.diagnostic(`the steps after the gate's ticket came (${after} ms after the run took its slot): ${steps}`)
   }
-  t.diagnostic(`the gate took the slot ${took} ms after its ticket came (poll 2000 ms)`)
-  assert.ok(took < 4000, `the gate takes the slot at its first look after the one it came with (${took} ms; ${steps})`)
+  t.diagnostic(`the gate took the slot ${took} ms after its ticket came (poll ${poll} ms)`)
+  assert.ok(took < poll, `the gate takes the slot within one poll (${took} ms of ${poll}; ${steps})`)
   assert.match(run.err, /one-at-a-time: yield:p4-mutants gives way to a gate \(its command starts over at its next turn\)/)
   assert.equal(pidRunsNow(first), false, 'the command that gave way no longer runs (its whole tree was stopped)')
   // While the gate runs, the run waits in the settle room (chat 1's deadlock of 2026-11-28: never in the queue, not the idle room), its
