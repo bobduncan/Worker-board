@@ -1,8 +1,7 @@
 // One check of all tests for every go-live (2026-11-30, the person's yes): tools/test.mjs --gate runs every test file. Only
 // landScriptFull.test.mjs, which tests the go-live code, is left out when that code did not change, but for its daily run
 // (src/goliveFiles.mjs).
-import './noGitEnv.mjs'
-
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'

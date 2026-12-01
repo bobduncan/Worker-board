@@ -7,6 +7,7 @@
 // Defaults: the lag recorder's file in this checkout's data/perf, the queue's run log beside the lock in the temp folder
 // (HEAVY_RUN_LOCK, else <tmp>/one-heavy-run.lock), this checkout's data/landings.jsonl. The worktrees are git's list for this checkout;
 // each one's tools/one-at-a-time.mjs is read for the slots it allows.
+import '../src/gitEnv.mjs' // first (F125)
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

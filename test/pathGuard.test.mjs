@@ -5,8 +5,7 @@
 // naming it; a line that is gone fails until it is taken out of the list, so the list only shrinks. P3 and the switch-on round
 // empty it.
 
-import './noGitEnv.mjs'
-
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'

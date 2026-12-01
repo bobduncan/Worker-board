@@ -4,8 +4,6 @@
 // their contracts here; the board checks are fakes too. Git runs with GIT_CONFIG_NOSYSTEM and a temp global config, HOME and
 // USERPROFILE in the temp folder; nothing reaches a real remote, the live store or the real Drive.
 
-import './noGitEnv.mjs'
-
 import assert from 'node:assert/strict'
 import test, { after, describe } from 'node:test'
 import { mkdtemp, mkdir, readFile, writeFile, rm, stat, readdir, utimes, copyFile, access } from 'node:fs/promises'

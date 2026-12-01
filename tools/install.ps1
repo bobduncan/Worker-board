@@ -17,10 +17,13 @@
 #                             asked (or, where nobody types, its default taken)
 #
 # It runs in a scope of its own and never closes the window. The one thing it leaves in your PowerShell: a program
-# winget installs is added to this window's PATH, so it is found at once.
+# winget installs is added to this window's PATH, so it is found at once. If this window has variables that name a git repository
+# (GIT_DIR and the like), it takes them out of it.
 
 & {
   $ErrorActionPreference = 'Stop'
+  # F125: before any git: no variable that names another repository (the list of src/gitEnv.mjs, which says why).
+  Get-ChildItem Env: | Where-Object { $_.Name -match '^(?:GIT_DIR|GIT_WORK_TREE|GIT_IMPLICIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_PREFIX|GIT_NAMESPACE|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_SHALLOW_FILE|GIT_GRAFT_FILE|GIT_NO_REPLACE_OBJECTS|GIT_REPLACE_REF_BASE|GIT_CONFIG|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_(?:KEY|VALUE)_\d+)$' } | ForEach-Object { Remove-Item -LiteralPath "Env:\$($_.Name)" }
   $NODE_MAJOR = 24
   $REPO = 'https://github.com/bobduncan/Worker-board.git'
   $CLAUDE_DOWNLOAD = 'https://claude.ai/download'

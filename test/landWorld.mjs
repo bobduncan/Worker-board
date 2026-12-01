@@ -8,8 +8,7 @@
 // landing, one refusal before anything changes, the rollback with one revert, and the checks of the script's text);
 // test/landScriptFull.test.mjs holds every other real run, for a go-live that changes the go-live code, and once a day
 // (src/goliveFiles.mjs).
-import './noGitEnv.mjs'
-
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'

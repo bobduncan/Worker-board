@@ -21,7 +21,7 @@ export const RUNNER_FILES = [
 /** The one test file that not every go-live runs, and the files that could make it fail (its own always counts). */
 export const LAND_TEST = 'test/landScriptFull.test.mjs'
 export const LAND_GLOBS = [
-  ...RUNNER_FILES, 'fixtures/land/**', 'test/landWorld.mjs', 'test/noGitEnv.mjs', 'test/runTree.mjs', 'tools/remove-task-folder.mjs', 'src/goliveExcused.mjs',
+  ...RUNNER_FILES, 'fixtures/land/**', 'test/landWorld.mjs', 'test/runTree.mjs', 'tools/remove-task-folder.mjs', 'src/goliveExcused.mjs',
 ]
 /**
  * A glob as a regular expression over a path with "/": `**` any folders (also none), `*` within one folder, `?` one character. PURE.

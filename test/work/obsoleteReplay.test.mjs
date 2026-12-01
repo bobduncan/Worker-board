@@ -4,8 +4,6 @@
 // check's evidence names the commits that built each step, and the close ends where the person's hand did. It reads the
 // project's own store beside the board, so it is skipped where there is none (a copy of the board, another PC).
 
-import '../noGitEnv.mjs'
-
 import assert from 'node:assert/strict'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'

@@ -31,6 +31,7 @@
 // landScriptFull.test.mjs when the go-live code did not change (src/goliveFiles.mjs; its daily run goes by itself, after the rest:
 // src/goliveDaily.mjs). Its first lines say so. It replaced S9's light check, which chose the slow files to run. Before
 // the run it times small program starts, and after it says how long the run took (src/pcSpeed.mjs).
+import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -38,7 +39,6 @@ import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
-import { clearGitPlace } from '../src/gitEnv.mjs'
 import { quietTime } from '../src/runStop.mjs'
 import { endings } from '../src/testEvents.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
@@ -385,8 +385,6 @@ export function runTests({
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  // F125: nor does any git here, or any test, work on a repository that the environment names.
-  clearGitPlace()
   const { priority, gate, guards, stopped, files } = cliOf(process.argv.slice(2))
   // One check: where land.ps1 wants the reporter's lines of this run. Out of the environment: a test that starts a run has its own.
   const eventsFile = process.env.GOLIVE_EVENTS || null

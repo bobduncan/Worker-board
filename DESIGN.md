@@ -10799,18 +10799,25 @@ one test could read its history. The other board tests it ran make repositories 
 branches went into the real one: `core.bare = true` in the shared config (git failed in the live checkout), a test's author name (two real
 commits have it), made-up commits on one branch, and seven branches. Nothing was lost, and main and GitHub's main were not touched.
 
-- **The list** is src/gitEnv.mjs: all that `git rev-parse --local-env-vars` names, GIT_NAMESPACE, and the settings that GIT_CONFIG_COUNT
-  counts. GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM stay: tests use them to keep away from the person's own settings.
-  tools/one-at-a-time.mjs has its own copy, because it is also copied into the game; a test compares the two.
-- **The tests:** test/noGitEnv.mjs takes these variables out of the test process, and so out of all it starts (a test board too). It is
-  the first import of every file of test/ that starts git. test/gitEnvGuard.test.mjs, one of the guards, fails a file that starts git without
-  it. It looks for a start, not for the word. It does not see git behind another program (PowerShell, a board).
-- **The run tools:** tools/test.mjs takes them out of its own environment before it starts anything, and one-at-a-time.mjs gives its command none of them.
-- **Left:** a test file that starts no git itself, run directly (`node --test`) with such a variable, can still reach git through the
-  board's own code or a board it starts. So can a program a queued command starts after it set one itself.
-- **Proof** (test/gitEnv.test.mjs): a made-up second repository that the environment names stays byte for byte the same (settings, branches, index, logs, objects),
-  for a test file, for both run tools and for five ways to name it. Each way also has a control without the helper, which must change it.
-  A board a test starts gets none of the variables. No test names a real repository.
+- **src/gitEnv.mjs** has the list, and an import of it takes those variables out of the process, and so out of all it starts. No git call
+  changed. The list is all that `git rev-parse --local-env-vars` names, GIT_NAMESPACE, and the settings that GIT_CONFIG_COUNT counts (nothing
+  here sets one, also not for safe.directory). GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM stay: tests use them to keep away from the
+  person's own settings. GIT_CEILING_DIRECTORIES stays: it only limits the search. A call that needs such a variable gives it to that
+  call alone (src/carry/git.mjs: `ls-remote` with GIT_CONFIG_PARAMETERS).
+- **The rule:** every file that starts git imports it first: in src, tools, the files at the top and the helpers of test/. server.mjs and
+  start-board.mjs always do, so every board, also one a test starts, is covered, with all it starts. A test file that starts git must reach it
+  through some import, because imports run before its own code; most do, through src/work/worktrees.mjs.
+- **The run tools:** tools/test.mjs imports it. one-at-a-time.mjs gives its command none of the variables. It has its own copy of the
+  list, because it is also copied into the game. **land.ps1 and install.ps1** take them out at their start. install.ps1 runs in the
+  person's own PowerShell window, so it takes them out of that window.
+- **The guard** (test/gitEnvGuard.test.mjs, in test/guard-files.json) checks src, tools, test and the top files, and the PowerShell scripts of tools/, by a
+  start of git, not by the word. It does not see a program name in a variable, git behind another program, a dynamic import, code in a
+  string, fixtures/ (the made-up board of landWorld.mjs gets its environment from the test), or a script elsewhere. Nothing here stops a
+  process that sets such a variable after its imports, for itself or for a program that does not import the file.
+- **Proof** (test/gitEnv.test.mjs): a made-up second repository that the environment names stays byte for byte the same (settings,
+  branches, index, logs, objects). The cases: a test file (five ways to name it), the three git runners of src, a board that a test starts,
+  both run tools, and the start of land.ps1 and install.ps1. Each but the run tools has a control without the import or the line, which must
+  change it (for the run tools, see the mutants). No test names a real repository.
 
 **The rule for scripts, review briefs and scratch work:** never set GIT_DIR or another GIT_* variable that names a repository; give
 each git command its folder with `git -C <folder>` or `--git-dir`. Never run `git config` in a task folder of a real repository: its

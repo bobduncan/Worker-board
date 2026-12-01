@@ -6,8 +6,6 @@
 // its own (B319), the project's CLAUDE.md and briefings, an icon on the desktop and in the Start menu, and the board
 // started. Made-up projects in a temporary folder only; no real icon is made and no board is started here.
 
-import './noGitEnv.mjs'
-
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'

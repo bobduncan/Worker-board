@@ -3,8 +3,7 @@
 // its parts. Only server.mjs imports `src/supervisor/index.mjs`; no file outside the folder imports anything deeper.
 // Tests may (they test the parts).
 
-import '../noGitEnv.mjs'
-
+import '../../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'

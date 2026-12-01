@@ -5,8 +5,6 @@
 // one PowerShell listing per run; its rules ran ~240 ms in one block. Here: the children start from a thread (src/spawnThread.mjs), the
 // rules run one per turn of the loop, sync's parts are blocks of the job 'sync' in the marks, and the stall log names them.
 
-import './noGitEnv.mjs'
-
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'

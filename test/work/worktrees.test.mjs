@@ -4,8 +4,6 @@
 // and its remote, worktrees of finished and unfinished work, an empty leftover folder and a junction (a symlink off
 // Windows), which must never be followed. Made-up names only.
 
-import '../noGitEnv.mjs'
-
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'

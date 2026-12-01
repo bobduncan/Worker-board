@@ -1,7 +1,6 @@
 // F99: the Workers mod reads the branch of each folder from the checkout's own files, with no program (hooks/folders.ts `branchAt`).
 // Here those files are real ones, written by git, and every answer is held against git's own.
-import './noGitEnv.mjs'
-
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
