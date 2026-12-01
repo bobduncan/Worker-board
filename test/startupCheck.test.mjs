@@ -423,7 +423,7 @@ test('task 5: new runs within the debounce make ONE app-restart check; none whil
   assert.equal(checker.newRun(AT_2125 + 5000), true, 'a report after it does')
 })
 
-/** B1674: the most CPU time of the loop one check on the fixtures may use (the measured numbers are in the comment below). */
+/** B1674: the most CPU time of the loop one check on the fixtures may use (a check uses 0 to 47 ms, beside a go-live's other tests too). */
 const CHECK_CPU_MS = 700
 /** B1674: a check that has not ended after this long never will (only a fault gets here): the case says so instead of hanging. */
 const NEVER_MS = 30_000

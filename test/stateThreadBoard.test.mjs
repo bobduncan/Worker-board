@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -286,16 +286,17 @@ test('B1598, the 17:23 case of 11-28: eight turn ends at once while a build of 1
   const { board, project, work, base } = await boardWith(t, {
     WORKER_BOARD_BUILD_BLOCK_MS: String(BUILD_MS), WORKER_BOARD_TOKEN: TOKEN, WORKER_BOARD_SENT_LOG: sentLog, WORKER_BOARD_PARTS_LOG: partsLog,
   }, { workers: WORKERS, steps: STEPS })
-  // A build that begins now: one build runs at a time, so the next one handed to the thread has its whole BUILD_MS ahead.
-  const handed = async () => (await readTextForWait(sentLog)).split('\n').filter(Boolean).length
-  const before = await handed()
-  const note = await work('Lead', { action: 'note', to: 'main', text: 'a write, so the next read builds anew' }).done
-  assert.equal(note.status, 200, JSON.stringify(note.body))
+  // A build that just began: the copy writes a line to WORKER_BOARD_SENT_LOG as it hands a build to the thread, which holds it
+  // BUILD_MS, so within a second of a line that build has 9 s left. The page's read that starts one may wait for it: it is not awaited.
+  let isReading = false
   await until(async () => {
-    if (await handed() > before) return true
-    await pageState(base)
+    if (Date.now() - (await stat(sentLog)).mtimeMs < 1_000) return true
+    if (!isReading) {
+      isReading = true
+      void pageState(base).catch(() => {}).finally(() => { isReading = false })
+    }
     return false
-  }, 'a build that begins')
+  }, 'a build that just began')
   const sentAt = Date.now()
   // The eight workers end their turns within a second (at 17:23 the eight came within 17 s and waited 6 to 21 s each, one decision
   // after another, each on whole rebuilds).

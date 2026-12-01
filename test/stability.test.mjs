@@ -507,14 +507,15 @@ test('a pass whose files cannot be read says so and returns null; the loop goes 
 
 /** B1674: the days of history the files hold: at 35 the faults cost far more than the right code, whose cost hardly grows. */
 const HELD_DAYS = 35
-/** B1674: the most CPU time one turn of the loop may use in a pass (the measured numbers are in the comment below). */
+/** B1674: the most CPU time one turn of the loop may use in a pass (right code: 16 to 32 ms; the faults: 219 ms at least). */
 const PASS_TURN_MS = 110
 
 // B1674: this case took the loop's longest delay by the clock, limit 50 ms, and failed 7 of 244 go-live checks (61.4 to 347.9 ms) and
 // none of the 4 run again alone. On a busy PC a free loop waits as long as that, and with 7 days of history the fault (a whole file
 // read at once) was held only 64 to 92 ms, so no limit on the clock told the two apart. Now: the CPU time of the loop's own thread
 // in one turn (loopCpu.mjs), with HELD_DAYS of history. What failing looks like: "one turn of the loop worked for <n> ms", when a
-// pass reads a file whole, or in chunks of many MB, and parses it in one turn.
+// pass reads a file whole, or in chunks of many MB, and parses it in one turn. Measured, alone and beside a go-live's other tests: the
+// right code 16 to 32 ms; the three big files read whole 234 to 438 ms, one chunk of 16 MB 219 to 437 ms.
 test('with a 35-day history file no turn of the event loop works long in the whole pass', async context => {
   const dir = await mkdtemp(join(tmpdir(), 'stability-hold-'))
   try {

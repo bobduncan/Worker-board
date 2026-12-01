@@ -40,7 +40,7 @@ test('a backlog of 40 MB is read in one scan, every answer in it counted',async(
   assert.equal(summary.coverage.pendingBytes,0)
 }))
 
-// B1674: the most CPU time one turn of the loop may use while the backlog is read (the measured numbers are in the comment below).
+// B1674: the most CPU time one turn of the loop may use while the backlog is read (right code: 16 ms; the fault: 265 ms at least).
 const SCAN_TURN_MS=130
 // Point 2: the board keeps answering: no turn of its loop works long while 64 MB are read.
 // Mutant (the backlog read in one buffer and every line of it parsed at once): one turn of hundreds of ms.
@@ -48,7 +48,8 @@ const SCAN_TURN_MS=130
 // ms); its own mutant passed (gaps of 98 to 127 ms). Now: the CPU time of the loop's own thread in one turn (loopCpu.mjs), and lines
 // of some 400 bytes (were 64 KB), so the mutant has far more of them to parse. What failing looks like: "one turn of the loop worked for <n>
 // ms", when a scan reads much more than a chunk of 1 MB at a time, or parses every line. The number of turns proves nothing.
-// One buffer with today's filter (only the answers parsed) passes: it costs too little to tell apart safely (78 ms, alone).
+// One buffer with today's filter (only the answers parsed) passes: it costs too little to tell apart safely (62 to 78 ms). Measured,
+// alone and beside a go-live's other tests: the right code 16 ms, the mutant 265 to 375 ms.
 test('while a 64 MB backlog is read, no turn of the board\'s loop works long',async t=>place(async({root,transcripts})=>{
   await backlog(join(transcripts,'advisor.jsonl'),64,30,128)
   // The clock is the fixture's day (2026-11-05): with the real clock the 7-day summary had left its answers behind by 2026-11-13.
