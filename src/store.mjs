@@ -16,6 +16,7 @@ import { AGAIN_AFTER_MS, TRIES, passesBySelf } from './work/passing.mjs'
 import { heldMs } from './work/pause.mjs'
 import { appendLines, writeAtomic, writeUnflushed } from './write.mjs'
 import { isSetRefused } from './work/effort.mjs'
+import { unaskedWaitOf } from './work/unaskedWord.mjs'
 
 /**
  * B1160 (verifier 4, 5, 7): a worker's set word the app refused (it does not run a plugin's own set call in auto mode) is never tried
@@ -70,7 +71,9 @@ const isPlain = message => (message.command ?? null) === null || message.command
 // holds no step not yet reported, or the limit reset (src/work/outboxSweep.mjs).
 // B1071 (X2): the person's stop or remove by code waits STOP_HANDS_MS for the board to carry it out (the outbox sweep settles it
 // once its worker stopped), then the main chat may take it: it is kept that long and a plain word's keep after it.
-export const keepMs = (message, keep) => (isAnswer(message) || isLimitStopWord(message.command) ? Infinity
+// B1669: an "unasked" word waits as long as its step does (work/workLines.mjs closes it then): late, it could no longer be taken,
+// and would keep every other of its wait from going (work/unaskedWord.mjs).
+export const keepMs = (message, keep) => (isAnswer(message) || isLimitStopWord(message.command) || unaskedWaitOf(message.syncKey) !== null ? Infinity
   : isTaskStopWord(message) ? STOP_HANDS_MS + keep.messageMs
   // F17 check 2: a wake's carry word waits for the scheduled courier's next run (25 min and more, F59 review 6); src/wakeCarry.mjs `carryCloses` closes it.
   // F63: a side word to a side chat (work/sideWord.mjs `SIDE_WORD`) too: its hand window is running time, restarted when a limit comes

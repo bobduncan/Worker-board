@@ -409,7 +409,7 @@ test('words from a chat whose name holds ": " hold the ask, its hold ends by its
   const said = await g.call('Review: lamp colours', { action: 'words', id, text: ['The lamps are brass now.'], where: 'Review: lamp colours, 10:00' }, { as: 'side' })
   assert.equal(said.ok, true, said.why)
   assert.deepEqual(said.result.held, [ask])
-  assert.match((await g.item(ask)).sections.get('History').at(-1), /Review: lamp colours: held: the person's words at/)
+  assert.match((await g.item(ask)).sections.get('History').at(-1), /Review lamp colours: held: the person's words at/)
   const freed = (await g.step(id)).refined.freed
   assert.deepEqual(freed.map(one => one.id), [ask])
   assert.equal(Date.parse(freed[0].since.replace(' ', 'T')), heldAt - (heldAt % MIN))

@@ -28,6 +28,7 @@ import { heldLine } from './names.mjs'
 import { stamp } from './migrate.mjs'
 import { PAUSE_FILE, parsePause } from './pause.mjs'
 import { PARTNER_FILE, parsePartnerAnswers } from './partnerAnswers.mjs'
+import { writerName } from './reportLines.mjs'
 import { CLEARED_FILE, parseAutopilotCleared } from './autopilotCleared.mjs'
 import { OBSOLETE_FILE, parseObsolete } from './obsolete.mjs'
 
@@ -370,7 +371,7 @@ async function claimId(dir, letter, fs) {
 /** The item with one more History line: `- <date time> <who>: <what>`. */
 export function appendHistory(item, who, what, now) {
   const sections = new Map(item.sections)
-  sections.set('History', [...(sections.get('History') ?? []), `- ${stamp(now)} ${who}: ${what}`])
+  sections.set('History', [...(sections.get('History') ?? []), `- ${stamp(now)} ${writerName(who)}: ${what}`])
   return { ...item, head: new Map(item.head), sections }
 }
 

@@ -412,7 +412,8 @@ export const EVALUATE_AGAIN_MS = 30 * 60_000
 
 /**
  * B528: the goals whose word goes to the partner again now: an open goal with "Evaluation asked" whose last `evaluate`
- * word about it in the outbox (else the time "Evaluation asked" says) is `EVALUATE_AGAIN_MS` old. A word the chat could
+ * word about it in the outbox (else the time "Evaluation asked" says) is `EVALUATE_AGAIN_MS` old. B1669: never before that long
+ * after "Evaluation asked": between that line and its word, the last word is an earlier evaluation's, which sent a second one. A word the chat could
  * not type (failed, expired) counts as sent then: the ask is kept, and the next word goes at the same pace. B791: not while
  * an open ask of the goal titled "Rebuild G<n>" waits for the person (`asks` the store's items); once it closed, 30 minutes after.
  */
@@ -427,7 +428,7 @@ export function evaluationsDue(nodes, outbox, now, asks) {
     const asked = sinceMs(node.evaluationAsked)
     // The pick (answered, withdrawn) of the rebuild counts as a word: the partner first gets the person's answer.
     const closed = rebuilds.map(one => historyOf(one).at(-1)?.[1]).filter(Boolean).map(sinceMs).filter(Number.isFinite)
-    const since = Math.max(last?.at ?? asked, ...closed)
+    const since = Math.max(last?.at ?? asked, ...(Number.isFinite(asked) ? [asked] : []), ...closed)
     if (Number.isFinite(since) && now - since >= EVALUATE_AGAIN_MS) due.push(node)
   }
   return due
