@@ -23,7 +23,8 @@ import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
 import { lineIsOn } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { goAt, goFileOf, goFor, readGos, withGo, withWithdrawn, writeGos } from '../../src/work/goliveGo.mjs'
-import { recordGo } from '../../tools/go.mjs'
+import { lockGos, recordGo } from '../../tools/go.mjs'
+import { lockPidOf, STALE_LOCK_MS } from '../../src/landing.mjs'
 import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, START_GRACE_MS, awakeMsOf, awakeRecordOf, goWaitedMs, itemFor, landingResult, landingsOf, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { overlapIn } from '../../src/work/guards.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
@@ -1476,6 +1477,57 @@ test('go: tools/go.mjs records a go for a head that is on origin, refuses one th
   } finally {
     await rm(dataDir, { recursive: true, force: true })
   }
+})
+
+test('review 7: tools/go.mjs does the ls-remote first and changes the file under a lock: two gos at once both stand, a withdrawal that ends during a go\'s ls-remote stands, a torn file is refused and left', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'golive-gos-'))
+  try {
+    const slow = ms => async branch => { await new Promise(done => setTimeout(done, ms)); return { code: 0, out: `${hex(branch === 'x' ? 1 : 2)}\trefs/heads/${branch}`, err: '' } }
+    // (a) Two gos recorded at the same time: both in the file.
+    const both = await Promise.all([recordGo({ branch: 'x', head: hex(1), by: 'chat 1', now: NOW, dataDir, lsRemote: slow(150) }), recordGo({ branch: 'y', head: hex(2), by: 'chat 1', now: NOW + 1, dataDir, lsRemote: slow(50) })])
+    assert.deepEqual(both.map(one => one.code), [0, 0], both.map(one => one.line).join(' | '))
+    assert.deepEqual((await readGos(goFileOf(dataDir))).gos.map(one => one.branch).sort(), ['x', 'y'])
+    // (b) A withdrawal of x that ends while y's ls-remote still runs: x stays taken back after y's write.
+    const [back, go] = await Promise.all([recordGo({ branch: 'x', head: hex(1), by: 'chat 1', withdraw: true, now: NOW + 2, dataDir }), recordGo({ branch: 'y', head: hex(2), by: 'chat 1', now: NOW + 3, dataDir, lsRemote: slow(200) })])
+    assert.deepEqual([back.code, go.code], [0, 0], `${back.line} | ${go.line}`)
+    const after = await readGos(goFileOf(dataDir))
+    assert.equal(goFor(after, 'x'), null, 'x stays taken back')
+    assert.equal(goFor(after, 'y')?.at, NOW + 3)
+    // (c) A torn file: refused with its words, left as it is.
+    await writeFile(goFileOf(dataDir), '{"gos": [')
+    const torn = await recordGo({ branch: 'y', head: hex(2), by: 'chat 1', now: NOW + 4, dataDir, lsRemote: slow(1) })
+    assert.deepEqual([torn.code, /torn .*nothing was changed/.test(torn.line)], [1, true], torn.line)
+    assert.equal(await readFile(goFileOf(dataDir), 'utf8'), '{"gos": [', 'left as it is')
+    // A file of another shape: refused too. A missing file alone is empty.
+    await writeFile(goFileOf(dataDir), '{"go": 1}')
+    assert.equal((await recordGo({ branch: 'y', head: hex(2), by: 'chat 1', now: NOW + 5, dataDir, lsRemote: slow(1) })).code, 1)
+    await rm(goFileOf(dataDir))
+    assert.equal((await recordGo({ branch: 'y', head: hex(2), by: 'chat 1', now: NOW + 6, dataDir, lsRemote: slow(1) })).code, 0)
+    // The lock: a second taker waits; a stale lock (a run that died) is taken over; the lock is given back.
+    const first = await lockGos(goFileOf(dataDir))
+    assert.equal(typeof first.release, 'function')
+    const waited = await lockGos(goFileOf(dataDir), { tries: 3, waitMs: 10 })
+    assert.match(waited.error, /another run of go\.mjs holds the gos file/)
+    const stale = await lockGos(goFileOf(dataDir), { now: () => Date.now() + 60_000, tries: 2, waitMs: 1 })
+    assert.equal(typeof stale.release, 'function', 'a lock older than LOCK_STALE_MS is taken over')
+    await stale.release()
+    await first.release().catch(() => {})
+  } finally {
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('review 9: a landing lock not refreshed for STALE_LOCK_MS stands for no pid (a dead landing\'s pid may be another program\'s after a restart), so the line never waits 4 hours on it', () => {
+  const runs = pid => pid === 4242
+  const item = { step: 'B1', branch: 'b1-x', head: hex(1), state: 'landing', pid: 4242, startedAt: NOW }
+  const fresh = { by: 'x', branch: 'b1-x', pid: 4242, ageMs: 60_000 }
+  const old = { ...fresh, ageMs: STALE_LOCK_MS }
+  assert.equal(lockPidOf(fresh), 4242)
+  assert.equal(lockPidOf(old), null, 'the same rule as lockBusy: stale is nobody\'s')
+  assert.equal(lockPidOf(null), null)
+  assert.equal(lockPidOf({ ...fresh, pid: null }), null)
+  assert.equal(landingResult(item, [], { now: NOW + START_GRACE_MS + 1, runs, lockPid: lockPidOf(fresh) }), null, 'a live lock with the pid: landing')
+  assert.deepEqual(landingResult(item, [], { now: NOW + START_GRACE_MS + 1, runs, lockPid: lockPidOf(old) }), { kind: 'gone' }, 'an old lock with the reused pid: gone, not landing')
 })
 
 test('could-not-check (one-check): the item goes back once, first, with no fault counted; the second time it is held, Main is told once with the open files, and the others go on', async () => {

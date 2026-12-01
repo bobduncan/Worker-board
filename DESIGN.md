@@ -10719,3 +10719,39 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
 
 Tests: test/away.test.mjs, test/awayKeepers.test.mjs, test/awayLimiter.test.mjs, test/awayRound2.test.mjs, test/awayReview.test.mjs (the core
 review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (with the number of test runs). No test starts a keeper.
+
+## Part B of the go-live line, the review's fixes (2026-12-01, chat 1's core review of adfb90ef)
+
+**The one rule: a go is no hold.** An item of the line has three things that are kept apart (src/work/goliveLine.mjs, goliveRunner.mjs):
+- `held`: a hold by Main or the person (`line-hold`, theirs alone) or a second could-not-check. No go ever changes it; `line-hold off` ends
+  only it. An item still waiting for chat 1's go stays where it is, and the answer says so.
+- The go: ONE function says whether an item may land now (`mayLand`): waiting, not held, the line not stopped, its step in line by its own
+  file, and a go that stands for the branch (goliveGo.mjs `goFor`: the newest decision for the branch, a go or a withdrawal) covering the
+  exact head that would land (`goCoverage`). `pick` uses it, and so does the last look before land.ps1, always, also for an item with no
+  stored go at all.
+- `waitsGo`, `waitsGoSince`, `goWhy` and `goHead` only tell the status and review-held what to show; no decision reads them. The runner
+  writes their History lines with `line-said` (a server action that changes no hold).
+
+**goCoverage on real git** (review 1): main is fetched first and its own commits are left out of the listing (`rev-list --parents go..head
+^refs/remotes/origin/main`); every remaining commit must be a merge with a parent on origin/main whose re-merge (`show --remerge-diff`, read
+in full: the files with a diff, DESIGN.md apart, and the "remerge CONFLICT" lines a modify/delete conflict kept by hand leaves) names
+nothing. Review 4: a withdrawal takes back every standing go of the branch, and a head whose later go was taken back is refused even where
+an older go would cover it (`takenBackAfter`). Tests: test/work/goliveGit.test.mjs on small real repositories (main moved by plain commits
+and by merges, two merges in a row, a side branch, an older main in the board's checkout, a merge resolved by hand, a modify/delete kept
+either way, mergeMain's push and conflict), test/work/goliveLine.test.mjs with the fake git whose answers are git's.
+
+**The order before land.ps1** (review 5): the merge, then goCoverage's fetches, then ONE last look with no network after it (`lastLook`):
+the item, the line, the step's own file, the go (still the same record), the pause, the mode, the lock, and the board's `refs/heads/<branch>`
+at the merged head; then land.ps1. **The pushed heads** (review 8): every head the runner pushed itself is kept on the item (`pushed`) until
+it leaves the line; `pushing` is only the push under way, so a push that fails later never returns the step as "moved on origin".
+**The lock's pid** (review 9): `lockPidOf` uses lockBusy's rule, a lock not refreshed for STALE_LOCK_MS stands for no pid; a landing seen
+running again loses its gone mark. **The awake clock** (review 6): the record of sleeps is the board's own off stretches (the history's
+gap lines, afterSleep.mjs `gapsNow`), one record for the runner (the landing's age against the cap) and the state (the go waits), so it
+holds over a restart and a night; a pass that only took long writes no gap. **tools/go.mjs** (review 7): the ls-remote first, then the
+file read, changed and written under `golive-gos.json.lock`; only a missing file is empty, a torn or busy one is refused and left.
+**The server** (review 10): a `work line` call without `branch` means the step's own Branch (read fresh, git asked for it), and the API
+gets the gos file, so an item with a go at its exact head says so from its entry; test/lineServerBoard.test.mjs runs it through the server.
+
+**What `failing` looks like** on a step that comes back from the line: the Returned field's "failing: <files>" is the landing line's own
+list when red files were run again (idea 2), else the gate log's red files, else F89's guard output beside the gate log.
+
