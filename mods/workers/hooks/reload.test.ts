@@ -2436,7 +2436,7 @@ describe('B1648: the report says whether a helper runs', () => {
     })
   }
 
-  test('a turn that begins while a slow list is read, at a turn\'s end or at a ping, stays busy', async ($, on) => {
+  test('a turn that begins while a slow list is read at a turn\'s end stays busy', async ($, on) => {
     const { w, clock } = stand(on, fresh())
     await started($)
     await $.turn.start({ text: 'go', turnId: 't1' })
@@ -2456,12 +2456,22 @@ describe('B1648: the report says whether a helper runs', () => {
     await $.turn.complete({ ...ENDED, turnId: 't2' })
     await pass(clock, 5_000)
     expect(body(w)).toEqual(BODIES.command)
-    // At a ping.
+  })
+
+  test('a turn that begins while a slow list is read at a ping stays busy', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await turn($, 't1', () => bash($))
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.command)
+    // The clock stops at the ping itself, so its wait of a second still runs when the turn begins.
+    const from = w.reports.length
     w.agentsHold = new Promise<void>(() => {})
     await clock.advance(5_000)
     await rest()
+    expect(bodies(w, from)).not.toContainEqual(BODIES.notKnown)
     const at = w.reports.length
-    await $.turn.start({ text: 'more', turnId: 't3' })
+    await $.turn.start({ text: 'more', turnId: 't2' })
     await rest()
     await clock.advance(1_000)
     await rest()
