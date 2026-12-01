@@ -47,11 +47,12 @@ import { plainName } from './src/work/names.mjs'
 import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
+import { endAwayAtShutdown, keepers, leftoverFile } from './src/away.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, namesPartner, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
 import { fixHomeFile, homeFilesNow } from './src/homeFiles.mjs'
-import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, localFile, picturesOf, resolveStored, retroFolderOf, retroSkillOf, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
+import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsFolderOf, dataOf, keepAwakeDirOf, localFile, picturesOf, resolveStored, retroFolderOf, retroSkillOf, routineFolderOf, storedOfWholePath, wordsPath } from './src/projectPaths.mjs'
 import { REFERENCE_BYTES, ideasFolder, referencesFolder, checkDesign, designActivity, designState, picturesActivity, inTurn, parseDesignSettings, promptFor } from './src/design.mjs'
 import { bugsState, fileBug, waitingFolder } from './src/bugs.mjs'
 import { ideasFile, ideasOver, placeReferences } from './src/ideas.mjs'
@@ -3010,6 +3011,8 @@ async function main(args) {
   // from the CPU limiter's own listings and a probe child that sleeps between its seconds.
   const lagProbe = heavyMode === null ? null : probeChild()
   let lag = null
+  // The Away switch's keepers (the person's keeper pair): the mode-writer board only; they start through the hidden PowerShell helper.
+  const awayKeepers = heavyMode === null ? null : keepers({ dir: keepAwakeDirOf(config, HERE), run: script => powershell(script, '', 30_000), leftover: leftoverFile(join(HERE, 'data', 'away-keepers.json')) })
   const cpu = isDemo || historyFrom !== undefined || config.project === '' ? null : cpuLimiter({
     file: join(HERE, 'data', 'cpu.json'),
     fallback: isShowOnly ? 'full' : config.cpuLimit,
@@ -3020,13 +3023,23 @@ async function main(args) {
     // B440: the parent is the keeper only when there is one (it talks to the board); otherwise it may be a chat.
     spare: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
     log: line => console.log(line),
-    onLevel: state => heavyMode?.level(state),
+    onLevel: state => {
+      heavyMode?.level(state)
+      awayKeepers?.sync(state.away, null)
+    },
     note: () => coreMapNote,
+    awayNote: () => awayKeepers?.note() ?? null,
+    awayInfo: () => awayKeepers?.info() ?? null,
+    awayHere: awayKeepers !== null,
+    listFor: () => awayKeepers?.wantsListing() ?? false,
     fence: () => workMask,
     heavyFence: () => heavyMask,
     testSlots: () => queueSlots(),
     project: config.project,
-    onList: listing => lag?.hear(listing),
+    onList: listing => {
+      lag?.hear(listing)
+      awayKeepers?.sync(listing.away, listing)
+    },
     seenFile: heavyMode === null ? null : join(HERE, 'data', 'cpu-seen.json'),
     births: transcriptBirths,
   })
@@ -3807,6 +3820,7 @@ async function main(args) {
     console.log(`Shut down: ${shutdown.isNow ? 'at once, on the person\'s word' : pause?.isSafe === true ? 'every chat ended its turn' : 'the wait for the chats ended'}; the board stops and stays down until it is started again (npm run resume, or its icon).`)
     const inTime = await settleWithin([reconciling, ...runningChecks.values()], RESTART_WAIT_MS)
     if (!inTime) console.log('Shut down: the board did not wait longer than 10 s for its running work.')
+    await endAwayAtShutdown({ cpu, keepers: awayKeepers, settle: settleWithin, ms: RESTART_WAIT_MS, log: line => console.log(line) })
     await reportsSave?.flush()
     await workCalls.flush()
     await tracer?.flush()
@@ -4050,7 +4064,7 @@ async function main(args) {
       return setupAction(setupFile, body, { config, checks: providerChecks, now: clock() })
     }),
     ...retroActions(),
-    cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, or it shows the history of another board.' } : cpu.set(body?.level, body?.who ?? null)),
+    cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, or it shows the history of another board.' } : body?.away !== undefined && body?.level !== undefined ? { ok: false, status: 400, why: 'Send level or away, not both.' } : body?.away !== undefined ? cpu.away({ on: body.away, until: body.until, weekStopAt: body.weekStopAt }, body?.who ?? null) : cpu.set(body?.level, body?.who ?? null)),
     // T5.2 A6b: the person's click on a home file's line; the board never writes these by itself.
     homeFile: async body => {
       if (isDemo || isShowOnly || dataOf(config) === null) return { ok: false, status: 409, why: 'This board keeps no home files: its data is in the project folder.' }
