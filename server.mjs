@@ -103,6 +103,7 @@ import { goalsToFree, rethinkHolds } from './src/work/rethink.mjs'
 import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
+import { guardWaiting, runWaiting } from './src/guardWaiting.mjs'
 import { productPlanFile, readMove } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
@@ -1483,11 +1484,18 @@ async function main(args) {
    * of one of its asks: when a part trips (B752: its second failed check without real progress, else its third, since
    * Go, else since its first refined step) the partner is switched to Opus at max and asked for the fundamental
    * evaluation at once, with what was tried: no model question to the person (the person, 2026-10-28).
+   * B1669: with the partner's chat missing (the settings name one) it can't ask it, so the goal is kept until the chat is back
+   * (`waitingGuards`, run by evaluateAgainNow); until then nothing ran the guard again before another failed check or answer. A
+   * board whose settings name no partner keeps none. Answers true when it ran to its end.
    */
+  const waitingGuards = guardWaiting({ file: join(HERE, 'data', 'guard-waiting.json') })
   const guardNow = async id => {
-    if (!writesMap || workDir === null || id === null) return
+    if (!writesMap || workDir === null || id === null) return false
     const state = await readState()
-    if ((state.advisor ?? null) === null) return
+    if ((state.advisor ?? null) === null) {
+      if (namesPartner(config)) await waitingGuards.keep(id)
+      return false
+    }
     // B446: a store it cannot read fails the guard's loop (shown and logged) instead of counting no attempt.
     const items = async () => [...(await readStore(workDir)).items.values()]
     // The review of 2026-10-24: an ask from before B752 that stood open is withdrawn outside the goal map's turn
@@ -1498,17 +1506,21 @@ async function main(args) {
       withdrawAsk: async (ask, why) => withdrawGuardAsk(ask, why),
     })
     if (!done.ok) throw new Error(done.why ?? `the goal guard of ${id} failed`)
-    if (done.words === null) return
+    if (done.words === null) return true
     await partnerModeNow(state, (mode, yes) => `the goal guard: ${id} keeps failing its checks: a fundamental evaluation on ${PARTNER_MODES[mode].label}${mode === 'fable' ? `, the person's yes on ${yes}` : ''}`)
     await toPartner(done.words, {}, state)
+    return true
   }
   /**
    * B528: while an evaluation runs and has not ended, its word goes to the partner again every 30 minutes (src/focus.mjs
    * `evaluationsAgain`), so a word that did not arrive (refused, expired, lost) never leaves it waiting unseen. Not while
-   * the person pauses.
+   * the person pauses. B1669: first the guard runs for each goal kept while the partner's chat was missing (guardNow), on a loop
+   * of its own: a failure there (its file can't be read) stops no evaluation from being asked again. Only for those goals, never
+   * for every open one: failed checks from before a Go count again once the person's No reopens the how (src/guardWaiting.mjs).
    */
   const evaluateAgainNow = async state => {
     if (!writesMap || workDir === null || (state.advisor ?? null) === null || isHolding(state.pause)) return
+    await loops.run('guard-waiting', () => runWaiting(waitingGuards, id => loops.run('guard', () => guardNow(id))))
     // 2026-10-24: a guard whose ask to the person stands: its answer starts the evaluation, also one the board missed.
     for (const id of await guardsAsking({ goalsFile: projectFile(config, 'goals') })) await loops.run('guard', () => guardNow(id))
     // 2026-10-24: Fable never stays on: a partner the board set on Fable goes back once no evaluation with the person's yes
