@@ -580,7 +580,7 @@ test('the cap counts from the last answer, the last return or the last closed as
   assert.equal(refineStop(await g.step(id), g.outbox), null)
 }))
 
-test('the cap is the same wherever it is read: the gate, the page\'s row and the partner\'s list', () => garden(async g => {
+test('the cap is the same wherever it is read: the gate, the page\'s row, the step\'s status and the partner\'s list', () => garden(async g => {
   const id = await g.make()
   await g.byHand(id, text => text.replace(/^State: .*$/m, 'State: new').replace(/^Refined: ready$/m, 'Refined: open').replace('; ready):', '):'))
   g.pass(50 * MIN)
@@ -590,12 +590,12 @@ test('the cap is the same wherever it is read: the gate, the page\'s row and the
     g.outbox = [1, 2, 3].map(n => ({ id: `t${n}`, to: 'Advisor', command: 'refine', about: id, round: 9, board: true, before, state: 'delivered', at: START + n * MIN, deliveredAt: START + n * MIN }))
     const items = (await g.read()).items
     const step = await g.step(id)
-    return [refineStop(step, g.outbox) !== null, step.refineState === 'stopped', step.refineStopped !== null, refineWaitOf(items, items.get(id), g.outbox) === null]
+    return [refineStop(step, g.outbox) !== null, step.refineState === 'stopped', step.refineStopped !== null, step.stepStatus.where === 'stopped', refineWaitOf(items, items.get(id), g.outbox) === null]
   }
-  assert.deepEqual(await seen(), [true, true, true, true])
+  assert.deepEqual(await seen(), [true, true, true, true, true])
   const ask = await g.ask('Lead', id, { kind: 'do' })
   await g.do('Lead', { action: 'withdraw', id: ask, why: 'settled' })
-  assert.deepEqual(await seen(), [false, false, false, false])
+  assert.deepEqual(await seen(), [false, false, false, false, false])
 }))
 
 test('a fix\'s word goes again after an hour, three times at most, also when its return or a closed ask fell in the minute of its first', () => garden(async g => {
@@ -652,11 +652,12 @@ test('the gate\'s table: queued, fix, answer, then back (whatever its number), t
     step('B13', { refined: block({ ready: true, asks: [{ id: 'Q1', title: 'Which?', answer: 'A' }] }), item: answered }),
     step('B402', { item: { fixOf: 'B5' } }),
     step('B14', { status: 'queued' }),
-    // Ready with nothing new, worked on, the person's, and an old new step: none.
+    // Ready with nothing new, worked on, the person's, finished, and an old new step: none.
     step('B15', { refined: block({ ready: true }), item: { state: 'refined' } }),
     step('B16', { status: 'progress', refined: block(), item: { state: 'in progress' } }),
     step('B17', { status: 'you', refined: block(), item: { state: 'refined' } }),
     step('B18', { item: { state: 'new' } }),
+    step('B19', { status: 'done', refined: block(), item: { state: 'refined' } }),
   ] }] }
   const kept = { since: 293, queuedBefore: [], waiting: [] }
   assert.deepEqual(refineQueue(state, [], kept, START).map(one => [one.step.id, one.why]),
