@@ -13,7 +13,7 @@ import test from 'node:test'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { refinedKey } from '../src/backlog.mjs'
 import { parseConfig } from '../src/config.mjs'
-import { refineQueue, refineStop, refineWhenDue } from '../src/refineGate.mjs'
+import { JUST_WRITTEN_MS, justWrittenUntil, refineQueue, refineStop, refineWhenDue } from '../src/refineGate.mjs'
 import { checkSay } from '../src/say.mjs'
 import { buildState } from '../src/state.mjs'
 import { memoryStore } from '../src/store.mjs'
@@ -854,6 +854,14 @@ for (const [second, at] of [[0, 360], [30, 330], [59, 310]]) {
     assert.deepEqual(await g.day(), [])
   }))
 }
+
+test('the wait starts at the newest round, not where it is made ready; without one, none', () => {
+  const until = (...history) => justWrittenUntil({ refined: {}, item: { history } })
+  const end = at => Date.parse(at) + MIN - 1 + JUST_WRITTEN_MS
+  assert.equal(until('2026-11-30 09:00 Advisor: refined, round 1', '2026-11-30 09:20 Advisor: refined is ready'), end('2026-11-30T09:00'))
+  assert.equal(until('2026-11-30 09:00 Advisor: refined, round 1', '2026-11-30 09:20 Advisor: refined, round 2'), end('2026-11-30T09:20'))
+  assert.equal(until('2026-11-30 09:00 Worker 1: made by the result check of B2', '2026-11-30 09:20 Advisor: refined is ready'), null)
+})
 
 test('just written by another chat than the partner: it waits too', () => garden(async g => {
   for (const by of ['Advisor 2', 'Lead']) {
