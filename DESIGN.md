@@ -5745,9 +5745,12 @@ timers. Now each chat says it (principle 3, know don't guess).
     (`startsHelper`, `helperIds`), until its end's note or a TaskStop, also over a /clear. Without that, `agents` would be false beside a
     command while the workflow's agents work, and alone the chat would read as free. A result with an `error` started nothing.
   - *A TaskStop* is the end of any task, live and in the rows, only when it worked, or when the app answers that the task is
-    over ("is not running", with status completed, failed or killed, or "No task found"; about one real call in fifty).
-    One rule, `stoppedTask`: a refused call (this mod's own word in a pause is a real row like that), another failure or
-    no answer yet ends nothing. Before, after a load, such a refused call ended a workflow that still ran.
+    over. That answer starts with one of two texts (Claude Code 2.1.330) and names the id that was asked for: "Task <id> is
+    not running (status: completed)" (or failed, or killed) or "No task found with ID: <id>"; 12 of 635 real calls got
+    one. Without them a TaskStop could not end a task whose end nobody heard, and the board would keep refusing the
+    chat's clear. One rule, `stoppedTask`: a refused call (this mod's own word in a pause is a real row like that), any
+    other text, status (paused) or id, or no answer yet ends nothing. When a later app changes the texts, the cost is a
+    needless "true", never a wrong "false". Before, after a load, such a refused call ended a workflow that still ran.
   - *Left out* where the mod does not know, as a wrong "false" lets Safe come while a helper still writes (left out, the board
     takes it as one that may run): the list failed, or gave no answer within a second; after a load, while it is not sure
     what runs, a turn may still run, a call that ran at the load is not read yet, or the host has not answered; and after a
