@@ -5,9 +5,9 @@
 //     real folder where the junction was, so rmdir cannot remove it) | board-queued-then-pass (F14: waits in the one-at-a-time queue
 //     for 2.5 s, then runs now and passes) | board-hang-after-start <pid file> (F14: runs now, starts a child that writes its pid there,
 //     then hangs) | board-hang-after-noisy-start <pid file> (the same, with 64 KB of output right after the runs-now line)
-//     | compare <plan> <file> (a test that also fails on main: see below) | real <tools/test.mjs> <file> (F132: the real tool)
+//     | compare <plan> <file> (a test that also fails on main: see below)
 //     | board-hang-open | board-stall-open | board-pass-own | board-fail-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { getPriority } from 'node:os'
 import { join } from 'node:path'
@@ -90,12 +90,6 @@ else if (mode === 'compare') {
     if (does.length > 0) console.log(`✖ failing tests:\n${does.map(name => `\ntest at ${to.replace(/\//g, '\\')}:12:1\n✖ ${name} (2ms)\n  ${late(name) ? "'test timed out after 5ms'" : 'AssertionError: no'}\n`).join('')}`)
     process.exitCode = does.length > 0 ? 1 : 0
   }
-}
-// F132: the real tools/test.mjs (`from`) on one real file (`to`), without the variable by which node skips every test file inside a test run
-// (code 0 and no summary). A real go-live is started by no test run, so it never has that variable. It ends its whole tree by itself.
-else if (mode === 'real') {
-  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
-  process.exitCode = spawnSync(process.execPath, [from, to, asked], { stdio: 'inherit', windowsHide: true, env }).status ?? 1
 }
 // One check: a main run that has the go-live script's own test in it, as tools/test.mjs --gate says it for a change of what that tests.
 else if (mode === 'board-pass-own') {

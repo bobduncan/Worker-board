@@ -511,7 +511,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       'src/alpha.mjs': 'export const value = () => new Promise(done => setTimeout(done, 2500, 2))\n',
       'src/beta.mjs': "export const value = async () => { throw new Error('timed out waiting for the board') }\n",
     })
-    world.compare({ gateFile: `${world.gate('real')} "${join(ROOT, 'tools', 'test.mjs')}" {file} --priority=normal` })
+    world.compare({ gateFile: `"${process.execPath}" "${join(ROOT, 'tools', 'test.mjs')}" {file} --priority=normal` })
     for (const [name, red, words] of [
       ['alpha', ALPHA, "on main 'X' only timed out or got cancelled; failing: 'old', 'X'"],
       ['beta', BETA, "on main 'Y' failed only with words of a time limit, so nobody can tell whether that was its test or a slow PC; failing: 'old', 'Y'"],
