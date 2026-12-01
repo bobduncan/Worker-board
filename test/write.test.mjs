@@ -137,6 +137,22 @@ test('readKept: a file there that cannot be read, or not kept aside, is named as
   assert.equal(await readFile(file, 'utf8'), '{"B7":1')
 })
 
+test('B1677: readKept parses with the parse it is given, once, on the text without its byte-order mark; a parse that throws sets the file aside', async t => {
+  const dir = await tempDir(t)
+  const now = new Date(2026, 11, 1, 9, 0, 0).getTime()
+  const file = join(dir, 'sync.json')
+  await writeFile(file, '﻿{"noted":["a"]}')
+  const given = []
+  const answer = { parsed: 'by the given parse' }
+  assert.deepEqual(await readKept(file, now, undefined, { parse: text => { given.push(text); return answer } }), { value: answer, setAside: null, unread: null })
+  assert.deepEqual(given, ['{"noted":["a"]}'])
+  // The board's kept() times its parse this way (sync's part syncRead): a parse that throws is a torn file, as with JSON.parse.
+  const read = await readKept(file, now, undefined, { parse: () => { throw new SyntaxError('torn') } })
+  assert.deepEqual(read, { value: null, setAside: `${file}.broken-20261201-090000`, unread: null })
+  assert.equal(await readFile(read.setAside, 'utf8'), '﻿{"noted":["a"]}')
+  await rm(read.setAside)
+})
+
 test('writeAtomic flushes the new file to disk before it puts it in place', async t => {
   const dir = await tempDir(t)
   const steps = []

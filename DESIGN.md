@@ -8551,7 +8551,12 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   2 s, showed no part and no delay of 1 to 2 s.
 - **The wiring in one place** (B1638, src/supervisor/syncPorts.mjs): the run's reads as the board wires them (its git and process
   listing through the children's thread, the kept store, the marks, the two files), one function server.mjs calls. Until then it
-  stood in server.mjs, and a copy with all of it undone passed every test.
+  stood in server.mjs, and a copy with all of it undone passed every test. B1677: the function's own default thread is tested as it
+  is (B1638's tests gave a thread of their own, so a default put back to the loop passed): over a real repository, Node's
+  diagnostics channel `child_process` (it tells only of children the loop's own thread starts) hears none of sync's git or its
+  listing, and hears each with the loop's runner as the control. No clock and no stand-in, so a busy PC cannot fail it. The timing
+  of the two files' JSON (`syncRead`) is tested on a real board with sync.json there, and readKept's use of the `parse` it is given in
+  `test/write.test.mjs`.
 - **The store as the board keeps it** (src/work/read.mjs `keptItemsOf`): sync reads the keeper's store (read anew after every write's
   reset, and at least every 30 s), never its `last()` from before a write; a keeper that cannot read falls back to a whole read.
 - Pinned by `test/syncOffLoop.test.mjs` (the 20:18:43 case; the thread's answers as the loop's; the fallback and a thread that ends; one
