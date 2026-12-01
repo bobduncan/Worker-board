@@ -69,8 +69,8 @@ const lockText = (over = {}) => JSON.stringify({ pid: process.pid, label: 'someo
 const node = (code) => ['node', '-e', code]
 const quick = node("console.log('ran')")
 
-/** A command that runs until the file `flag` is there. */
-const untilFlag = (flag) => [...node("const f = process.argv[1]; (function look() { if (require('fs').existsSync(f)) return; setTimeout(look, 20) })()"), flag]
+/** A command that runs until the file `flag` is there; also until its folder is gone, or for 2 minutes, so it never stays behind. */
+const untilFlag = (flag) => [...node("const { existsSync } = require('fs'); const f = process.argv[1]; const end = Date.now() + 120000; (function look() { if (existsSync(f) || !existsSync(require('path').dirname(f)) || Date.now() > end) return; setTimeout(look, 20) })()"), flag]
 
 /**
  * Starts a run that beats every 200 ms, and answers the lock as its run decided and after two beats, and how the run ended. Its command
@@ -83,6 +83,7 @@ async function beating() {
   const flag = join(scratch, `beating-${++counter}`)
   const run = start(lock, 'beating', untilFlag(flag), { HEAVY_RUN_BEAT_MS: '200' })
   const beats = []
+  let ended = null
   let text = 'not there yet'
   const look = () => {
     try {
@@ -101,10 +102,14 @@ async function beating() {
       await new Promise((done) => setTimeout(done, 20))
     }
   } finally {
-    // Also when it failed: the command never stays behind.
+    // Also when it failed: the run has ended before the file's own end, which removes the folder with the flag. Two commands that had not
+    // looked yet stayed behind for a night, and kept their test file from ending (2026-12-01).
     writeFileSync(flag, '')
+    let timer = null
+    ended = await Promise.race([run.done, new Promise((done) => { timer = setTimeout(() => done({ code: 'not ended in 15 s' }), 15_000) })])
+    clearTimeout(timer)
   }
-  return { lock, beats, ended: await run.done }
+  return { lock, beats, ended }
 }
 
 function fixture(name, text) {
