@@ -7848,7 +7848,16 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    person's pick; no follow-up of anyone. `match` and the work API's `give` never give it to a chat in its `Not by` (a pin
    neither); an idle builder holds back no new worker for it (`workerStart`). "Never given to" is the stored `Not by` joined with
    the builders of the step and of its fix chain as the store has them now (`barredFrom`): the ready entry's `notBy`, `match`, the
-   `give`, the holder's `work checked` and the person's pin (refused, naming why) all read that. A task nobody took is held (and the
+   `give`, the holder's `work checked` and the person's pin (refused, naming why) all read that.
+   B1299 (B1286 reported "No change: B1279 built all of this"; its check B1298 barred only B1286's builder and went to Worker 3,
+   who built B1279, and passed it): the steps a no-change report names count as builders too (`namedBuildersOf`, joined in
+   `checkBarredOf`, which both `barredFrom` and a new task's stored `Not by` read). For the step and each step of its fix chain
+   whose newest report (`newestReportOf`: the last "Reported (again) by" line of its Context, also what the recap card's Change
+   reads) says no change (check.mjs `noChangeOf`, on the words before the report's "Details:"), every `B<n>` of the reason adds
+   the builders of that step and of its fix chain. One level only (a named step's own no-change reason is not followed); the step
+   itself, the reporting step and an id not in the store add no one; so do a report with a change and a reason that names no
+   step. Failing looks like B1298 again: a check task whose worker built the step a no-change report names (test
+   `test/work/qaNoChangeBuilders.test.mjs`, the live shape). Not in it: barring the root's builder from a fix's check. A task nobody took is held (and the
    repair drops it) while its step waits for something else than a check (the person's answer, an open fix). A rename also
    renames the chats in an open task's `Not by`.
 4. **Doing it** (roles/worker.md, "A Quality Assurance task"): the worker takes it without a branch, checks the step itself and

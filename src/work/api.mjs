@@ -35,7 +35,7 @@ import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
 import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
-import { barredFrom, buildersWithFixes, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
+import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, newestReportOf, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
@@ -2778,7 +2778,7 @@ const targetOf = item => {
 }
 /** B883: what a reported step gives the person: its report's "Change:" words, else its Summary; null for neither. */
 function changeOf(item) {
-  const reported = (item.sections.get('Context') ?? []).filter(one => /^\s*Reported by\b/.test(one)).at(-1) ?? ''
+  const reported = newestReportOf(item)
   const change = reported.match(/\bChange:\s*(.+?)(?:\s+Details:|$)/)?.[1] ?? (item.sections.get('Summary') ?? []).join(' ')
   const words = line(change, 400)
   return words === '' ? null : words
@@ -3873,6 +3873,8 @@ async function qaStep(checked, w, { why, warnings, personSaid = null } = {}) {
   const activity = valueOf(checked, 'Activity')
   const goal = valueOf(checked, 'Goal')
   const builders = buildersWithFixes(checked, read.items)
+  // B1299: the stored Not by also names the builders of the steps a no-change report names (qaTask.mjs `checkBarredOf`).
+  const barred = checkBarredOf(checked, read.items)
   const model = parseModel(qaModelEffort(checked).model).line
   const effort = parseEffort(qaModelEffort(checked).effort).line
   const reason = why === undefined ? checkWhy(checked, read.items) : why
@@ -3894,7 +3896,7 @@ async function qaStep(checked, w, { why, warnings, personSaid = null } = {}) {
   const item = said(ordered({
     head: new Map([['Id', id], ['Kind', 'step'], ['Title', qaTitle(checkedId, valueOf(checked, 'Title'))], ['State', 'refined'],
       ...(activity === null ? [] : [['Activity', activity]]), ...(goal === null ? [] : [['Goal', goal]]), ['Since', stamp(w.now)], ['Checks', checkedId],
-      ...(builders.length === 0 ? [] : [['Not by', builders.join(', ')]]), ['Refined', 'ready']]),
+      ...(barred.length === 0 ? [] : [['Not by', barred.join(', ')]]), ['Refined', 'ready']]),
     sections: new Map([
       ['Context', [...context.map(one => `  ${one}`), REFINED_MARK]],
       ['Summary', [summary]],
