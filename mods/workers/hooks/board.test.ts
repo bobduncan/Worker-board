@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, startsHelper, stopLine, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS, WORK_DENY, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
+import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS, WORK_DENY, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
 import type { TurnReport, TurnWords } from './board'
 
 const KEY = 'ab'.repeat(32)
@@ -288,6 +288,22 @@ describe('F (0.30.0): the background work a call of the chat\'s own started, by 
     expect(backgroundStartOf('Workflow', {}, { text: 'Workflow launched in background. Task ID: w67fppi8o\nSummary: Judges' })).toBe('w67fppi8o')
     for (const out of [{ deny: 'not now' }, { text: 'Unknown task_id: wbad2', isError: true }, { result: { backgroundTaskId: 'b1' } }, undefined]) expect(backgroundStartOf('Workflow', {}, out)).toBeNull()
     expect(['Workflow', 'Bash', 'PowerShell', 'Monitor', 'Read'].map(tool => [mayStartBackground(tool), startsHelper(tool)])).toEqual([[true, true], [true, false], [true, false], [true, false], [false, false]])
+  })
+
+  test('B1648: a TaskStop ends its task only when it worked, or when the app says that the task is over', () => {
+    const at = (out: unknown, id = 'w2wzispue'): string | null => stoppedTask({ task_id: id }, out)
+    const error = (words: string): unknown => ({ isError: true, result: `Error: ${words}`, text: `<tool_use_error>${words}</tool_use_error>` })
+    expect([at({ result: { message: 'Successfully stopped task: w2wzispue', task_id: 'w2wzispue', task_type: 'local_workflow' } }), at({ text: 'Successfully stopped task: w2wzispue' }), stoppedTask({ shell_id: 'b1x' }, { result: 'stopped' })]).toEqual(['w2wzispue', 'w2wzispue', 'b1x'])
+    for (const words of ['Task w2wzispue is not running (status: completed)', 'Task w2wzispue is not running (status: failed)', 'Task w2wzispue is not running (status: killed)', 'No task found with ID: w2wzispue', 'No task found with ID: w2wzispue. Did you mean: judge?']) {
+      expect({ words, id: at(error(words)), stored: at({ isError: true, result: `Error: ${words}` }) }).toEqual({ words, id: 'w2wzispue', stored: 'w2wzispue' })
+    }
+    // The real refusal of this mod in a pause (2026-11-15), other failures, another task's words, and no answer yet.
+    for (const out of [
+      error('The person pauses all chats: stop or wait for your background agents, then end your turn and start nothing new.\n(This TaskStop call did not run, so that you read this first: run it again only to commit your work.)'),
+      error('Task w2wzispue is not running (status: paused)'), error('Task w2wzispue2 is not running (status: completed)'), error('No task found with ID: w2wzispue-2'),
+      error('Refused: say "No task found with ID: w2wzispue" first'), error('Missing required parameter: task_id'), { deny: 'No task found with ID: w2wzispue' }, {}, undefined,
+    ]) expect({ out, id: at(out) }).toEqual({ out, id: null })
+    expect([stoppedTask({}, { result: 'stopped' }), at({ result: 'stopped' }, 'no id')]).toEqual([null, null])
   })
 
   test('B1648: a report says what runs for idle alone, and whether a helper does beside background work alone', () => {

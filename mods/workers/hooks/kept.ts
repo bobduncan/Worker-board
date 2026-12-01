@@ -2,7 +2,7 @@
 // own rows say of background work. No engine here.
 import type { BoardRole, ChatRole } from '../types'
 
-import { MONITOR_MOST_MS, NO_OUTCOME, TASK_ID, backgroundStartOf, mayStartBackground, monitorEndsAt, parseEnvelope, startsHelper } from './board'
+import { MONITOR_MOST_MS, NO_OUTCOME, TASK_ID, backgroundStartOf, mayStartBackground, monitorEndsAt, parseEnvelope, startsHelper, stoppedTask } from './board'
 import type { Envelope, Outcome, TurnContext, TurnReport } from './board'
 import { roleFrom } from './chats'
 
@@ -177,10 +177,10 @@ export type OpenTask = { id: string; mostMs: number | null; call: unknown; isHel
 
 /**
  * What the conversation's own rows say of background work: the tasks started and not ended (`open`), and those that ended, by
- * the rules the mod notes a call and a note by (`backgroundStartOf`, `endedTasks`, TaskStop). An open task of theirs is a guess,
+ * the rules the mod notes a call and a note by (`backgroundStartOf`, `endedTasks`, `stoppedTask`). An open task of theirs is a guess,
  * never more: the rows may reach back before this process, and they are the conversation's user and assistant rows alone. A note
  * that came into a running turn is kept by the app as an attachment, in no row here (about one note in four), and a Monitor's may
- * carry no status: both tasks read as open (B1648: both real workflows do, each ended in the turn that started it). Which open ones count: all of them at an unsure start (register.tsx `beginAnew`), else
+ * carry no status: both tasks read as open (B1648: so do the two real workflows of 2026-11-23, which ended in the turn that started them). Which open ones count: all of them at an unsure start (register.tsx `beginAnew`), else
  * only those of a call that ran at the load (B1647, `readGap`): the end of one an earlier call started may be in no row.
  */
 export function backgroundIn(rows: readonly SeenRow[]): { open: OpenTask[]; ended: string[] } {
@@ -193,8 +193,10 @@ export function backgroundIn(rows: readonly SeenRow[]): { open: OpenTask[]; ende
   for (const row of rows) {
     for (const use of row.toolUses ?? []) {
       const input = isRecord(use.input) ? use.input : {}
-      if (use.tool === 'TaskStop') end(String(input.task_id ?? input.shell_id ?? ''))
-      else {
+      if (use.tool === 'TaskStop') {
+        const id = stoppedTask(input, use)
+        if (id !== null) end(id)
+      } else {
         const id = backgroundStartOf(String(use.tool ?? ''), input, { result: use.result, text: use.text })
         // The longest a Monitor runs: its own time, or the app's most when it gives none (a persistent one).
         if (id !== null && !ended.has(id)) open.set(id, { id, call: use.tool_use_id, mostMs: use.tool === 'Monitor' ? monitorEndsAt({ result: use.result }, 0) ?? MONITOR_MOST_MS : null, ...(startsHelper(String(use.tool)) ? { isHelper: true } : {}) })

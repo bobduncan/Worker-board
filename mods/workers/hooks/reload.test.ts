@@ -48,6 +48,8 @@ type World = Left & {
   agentsFail: boolean
   /** What a Workflow call answers. */
   workflow: unknown
+  /** What a TaskStop answers. */
+  stop: unknown
   /** Holds the engine's list of subagents; every wait of the mod's own (a stalled app: the clock's bounds do not come). */
   agentsHold: Promise<void> | null
   sleepHold: Promise<void> | null
@@ -131,7 +133,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   }
   const w: World = {
     ...copyOf(from), id: 'units', reports: [], worked: [], answers: {}, typed: [], order: [], told: [], waiting: [], handover: null,
-    agents: [], agentsFail: false, workflow: { result: { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow' } }, agentsHold: null, sleepHold: null, rows: null, rowsHold: null, reads: [], wholeFails: false, callHold: null, began: [], pauseHold: null, wrote: [], stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], ...over,
+    agents: [], agentsFail: false, stop: { result: 'stopped' }, workflow: { result: { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow' } }, agentsHold: null, sleepHold: null, rows: null, rowsHold: null, reads: [], wholeFails: false, callHold: null, began: [], pauseHold: null, wrote: [], stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], ...over,
   }
   on('session.root', () => ({ value: ROOT }))
   on('session.id', () => ({ value: w.id }))
@@ -263,7 +265,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     if (w.callHold !== null) await w.callHold
     return w.workflow as never
   })
-  on('tool.call', { tool: 'TaskStop' }, () => ({ result: 'stopped' }) as never)
+  on('tool.call', { tool: 'TaskStop' }, () => w.stop as never)
   on('tool.call', { tool: 'Read' }, () => ({ result: 'text' }) as never)
   on('tool.call', { tool: 'Write' }, async () => {
     if (w.formHold !== null) await w.formHold
@@ -2452,17 +2454,51 @@ describe('B1648: the report says whether a helper runs', () => {
     expect(bodies(w, at)).toEqual([BODIES.busy])
   })
 
-  // ---- a workflow (made up: neither real one ran on after its turn)
-  test('a workflow alone holds the chat as a helper, until the note of its end', async ($, on) => {
+  test('a list that is late at a ping moves nothing: "nothing runs" stays, so does what runs, idle since as long; it is left out until the next', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    const ping = async (): Promise<unknown> => {
+      const { since: before } = w.reports.at(-1) ?? {}
+      w.agentsHold = new Promise<void>(() => {})
+      await clock.advance(5_000)
+      await clock.advance(1_000)
+      await rest()
+      const late = body(w)
+      expect(since(w)).toBe(before)
+      w.agentsHold = null
+      await pass(clock, 5_000)
+      expect(since(w)).toBe(before)
+      return [late, body(w)]
+    }
+    await turn($, 't1')
+    await clock.advance(60_000)
+    const from = w.reports.length
+    expect(await ping()).toEqual([BODIES.nothing, BODIES.nothing])
+    expect(bodies(w, from)).toEqual([BODIES.nothing])
+    w.agents = ['a1']
+    await turn($, 't2')
+    expect(await ping()).toEqual([BODIES.notKnown, BODIES.helper])
+    w.agents = []
+    await turn($, 't3', () => bash($))
+    expect(await ping()).toEqual([BODIES.notKnown, BODIES.command])
+  })
+
+  // ---- a workflow (made up, but for the first)
+  test('the real workflow wmjd0xbci of 2026-11-10 ran on for 22 minutes in an idle chat, also over two turns: a helper until its note, a prompt of its own', async ($, on) => {
     const { w, clock } = stand(on, fresh())
     await started($)
     const from = w.reports.length
-    await turn($, 't1', () => flow($))
-    await pass(clock, 60_000)
-    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.helper])
-    await $.prompt.submit(workflowNote(FLOW) as never)
-    await pass(clock, 5_000)
-    expect(body(w)).toEqual(BODIES.nothing)
+    // 22:13:37 its start, 22:13:40 its turn's end; a turn ended at 22:21:40, the next ran from 22:35:11 to 22:35:33; 22:35:36 its note.
+    await turn($, 't1', () => flow($, 'wmjd0xbci', w))
+    await clock.run(8 * MIN)
+    await turn($, 't2')
+    await clock.run(13 * MIN + 31_000)
+    await turn($, 't3')
+    await pass(clock, 3_000)
+    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.helper, BODIES.busy, BODIES.helper, BODIES.busy, BODIES.helper])
+    await $.prompt.submit(workflowNote('wmjd0xbci') as never)
+    await turn($, 't4')
+    expect(bodies(w, from).slice(-2)).toEqual([BODIES.busy, BODIES.nothing])
   })
 
   test('a workflow beside a command: "true" until its end (a note or a TaskStop), then "false", idle since as long', async ($, on) => {
@@ -2497,6 +2533,96 @@ describe('B1648: the report says whether a helper runs', () => {
     await turn($, 't2', () => $.tool.call({ tool: 'Workflow', tool_use_id: 'toolu_flow', name: 'judges', agentId: 'a1' } as never).catch(() => null))
     expect(body(w)).toEqual(BODIES.nothing)
   })
+
+  // ---- a TaskStop that was refused, or failed
+  const PAUSE = { 'pause-state': { state: 'pausing', since: 1, forChat: { mustStop: true, holds: [] }, resumeList: [] } }
+  const REFUSED = '<tool_use_error>The person pauses all chats: stop or wait for your background agents, then end your turn and start nothing new.\n(This TaskStop call did not run, so that you read this first: run it again only to commit your work.)</tool_use_error>'
+  const notRunning = (status: string): Part => ({ result: `Error: Task ${FLOW} is not running (status: ${status})`, text: `<tool_use_error>Task ${FLOW} is not running (status: ${status})</tool_use_error>`, isError: true })
+  test('a TaskStop that is refused or fails ends no workflow; the app\'s word that it is over does', async ($, on) => {
+    const { w } = stand(on, fresh())
+    await started($)
+    await turn($, 't1', async () => {
+      await bash($)
+      await flow($)
+    })
+    for (const answer of [{ deny: 'not allowed' }, { result: 'Error: timed out', text: '<tool_use_error>timed out</tool_use_error>', isError: true }, notRunning('paused')]) {
+      w.stop = answer
+      await turn($, 't2', () => stop($, FLOW).catch(() => null))
+      expect({ answer, body: body(w) }).toEqual({ answer, body: BODIES.helper })
+    }
+    w.stop = notRunning('completed')
+    await turn($, 't3', () => stop($, FLOW).catch(() => null))
+    expect(body(w)).toEqual(BODIES.command)
+  })
+  copies('a TaskStop that this mod refuses in a pause ends no workflow, also when its row is read after a load', async ($, { w }) => {
+    await turn($, 't1', async () => {
+      await bash($)
+      await flow($)
+    })
+    w.answers = PAUSE
+    await $.turn.start({ text: 'go', turnId: 't2' })
+    const out = await stop($, FLOW) as { deny?: string }
+    expect(String(out.deny)).toContain('This TaskStop call did not run')
+    await $.turn.complete({ ...ENDED, turnId: 't2' })
+    await rest()
+    expect(body(w)).toEqual(BODIES.helper)
+  }, async ($, { w, clock }) => {
+    await started($)
+    await pass(clock, 5_000)
+    expect(w.reads.length).toBeGreaterThan(0)
+    await ownTurn($)
+    expect({ body: body(w), tasks: recordTasks(w).map(one => one.id) }).toEqual({ body: BODIES.helper, tasks: ['bgate1', FLOW] })
+  }, { after: { rows: [
+    { role: 'user', text: 'go', toolUses: [] },
+    { role: 'assistant', text: '', toolUses: [{ tool: 'TaskStop', tool_use_id: 'toolu_stop', input: { task_id: FLOW }, result: REFUSED.replace('<tool_use_error>', 'Error: ').replace('</tool_use_error>', ''), text: REFUSED, isError: true }] },
+    { role: 'assistant', text: 'Paused.', toolUses: [] },
+  ] } })
+
+  // ---- over a /clear: the app lets a workflow run on
+  test('over a /clear a workflow that runs stays a helper (its command goes), alone and beside a new command, until its note in the new conversation', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await turn($, 't1', async () => {
+      await bash($)
+      await flow($)
+    })
+    await clock.advance(60_000)
+    const from = w.reports.length
+    await clear($, w)
+    expect(recordTasks(w)).toEqual([{ id: FLOW, ends: 1_060_000 + 360 * MIN, isLimit: true, isHelper: true }])
+    await pass(clock, 5_000)
+    expect(bodies(w, from)).toEqual([BODIES.helper])
+    await turn($, 'fresh', () => bash($))
+    expect(body(w)).toEqual(BODIES.helper)
+    await $.prompt.submit(workflowNote(FLOW) as never)
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.command)
+  })
+  test('... but for six hours at most: then it is dropped, and "false" is not said beside a command', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await turn($, 't1', () => flow($))
+    await clear($, w)
+    await turn($, 'fresh', () => bash($))
+    await clock.run(359 * MIN)
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.helper, dropped: [] })
+    await clock.run(2 * MIN)
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.notKnown, dropped: [FLOW] })
+  })
+  chain('... one with an end time of ours from a load keeps it, also in the record for the next copy', [
+    { play: async $ => turn($, 't1', () => flow($)) },
+    { play: async ($, { w, clock }) => {
+      await started($)
+      await clock.run(30 * MIN)
+      await clear($, w)
+      expect(recordTasks(w)).toEqual([{ id: FLOW, ends: 1_000_000 + 360 * MIN, isLimit: true, isHelper: true }])
+    } },
+    { over: () => ({ ...ask(), id: 'units2' }), play: async ($, { w }) => {
+      await started($)
+      await turn($, 'fresh', () => bash($))
+      expect(body(w)).toEqual(BODIES.helper)
+    } },
+  ])
 
   // ---- over a load
   const command: Play = async $ => turn($, 't1', () => bash($))
@@ -2727,6 +2853,36 @@ describe('B1648: the report says whether a helper runs', () => {
     await turn($, 'fresh', () => bash($))
     expect({ body: body(at.w), dropped: dropped(at.w) }).toEqual({ body: BODIES.command, dropped: [] })
   } }])
+  for (const [when, before, ends] of [['never', [], false], ['before that /clear', [true], true], ['after that /clear', [false], true]] as const) {
+    chain(`over a /clear before a late host answer, the workflow of the record stays a helper (its command goes); its end heard: ${when}`, [
+      { play: both },
+      { over: silent, play: async ($, at) => {
+        const { w, clock } = at
+        await silentStart($, at)
+        if (before[0] === true) await $.prompt.submit(workflowNote(FLOW) as never)
+        await clear($, w)
+        if (before[0] === false) await $.prompt.submit(workflowNote(FLOW) as never)
+        await answer(w)
+        expect(recordTasks(w)).toMatchObject(ends ? [] : [{ id: FLOW, isLimit: true, isHelper: true }])
+        expect(recordTasks(w).length).toBe(ends ? 0 : 1)
+        await turn($, 'fresh', () => bash($))
+        expect(body(w)).toEqual(ends ? BODIES.command : BODIES.helper)
+        if (ends) return
+        await $.prompt.submit(workflowNote(FLOW) as never)
+        await pass(clock, 5_000)
+        expect(body(w)).toEqual(BODIES.command)
+      } },
+    ])
+  }
+  chain('a dropped workflow stays left out after a refused TaskStop, until the app\'s word that it is over', [...drop(DROPS[1] as (typeof DROPS)[number]), { over: ask, play: async ($, { w }) => {
+    await started($)
+    w.stop = { deny: 'not allowed' }
+    await turn($, 'stop', () => stop($, FLOW).catch(() => null))
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.notKnown, dropped: [FLOW] })
+    w.stop = notRunning('completed')
+    await turn($, 'again', () => stop($, FLOW).catch(() => null))
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.command, dropped: [] })
+  } }])
   chain('... until a new process', [...dropNow, { between: gone, play: async ($, { w }) => {
     await started($)
     await turn($, 'fresh', () => bash($))
@@ -2878,6 +3034,9 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
       call('Bash', {}, { stdout: 'running in background with ID: not444' }),
       call('Read', {}, { backgroundTaskId: 'not555' }),
       call('TaskStop', { task_id: 'two222' }, 'stopped'),
+      // B1648: this mod's own refusal in a pause (a real row), and a call with no answer yet, ended nothing.
+      { role: 'assistant', text: '', toolUses: [{ tool: 'TaskStop', input: { task_id: 'mon333' }, isError: true, text: '<tool_use_error>The person pauses all chats: end your turn.\n(This TaskStop call did not run, so that you read this first.)</tool_use_error>' }] },
+      call('TaskStop', { task_id: 'mon333' }),
       { role: 'user', text: '<task-notification><task-id>one111</task-id><status>completed</status></task-notification>' },
       // An answer that only speaks of a note ends nothing.
       { role: 'assistant', text: '<task-notification><task-id>mon333</task-id><status>completed</status></task-notification>', toolUses: [] },

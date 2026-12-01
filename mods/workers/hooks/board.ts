@@ -326,6 +326,19 @@ export function backgroundStartOf(tool: string, input: { run_in_background?: unk
 }
 
 /**
+ * B1648: the id of the task that a TaskStop call shows to be over, or null. The call stopped it, or the app says itself that it is
+ * over: it is not running (completed, failed or killed), or the app knows no such task. A call that was refused (this mod's own word
+ * in a pause too), failed in another way or has no answer yet ended nothing.
+ */
+export function stoppedTask(input: { task_id?: unknown; shell_id?: unknown }, out: unknown): string | null {
+  const id = String(input.task_id ?? input.shell_id ?? '')
+  if (!TASK_ID.test(id) || !isRecord(out) || out.deny !== undefined) return null
+  if (out.isError !== true) return out.result === undefined && out.text === undefined ? null : id
+  const isOver = new RegExp(`^(?:<tool_use_error>)?(?:Error: )?(?:No task found with ID: ${id}(?![\\w-])|Task ${id} is not running \\(status: (?:completed|failed|killed)\\))`)
+  return isOver.test(String(out.text ?? out.result)) ? id : null
+}
+
+/**
  * The board as its file names it; null when the file names none. Only a board on this machine is asked: the address
  * must be `http://127.0.0.1:<port>`, whatever the file says.
  */

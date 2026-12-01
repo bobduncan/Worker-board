@@ -81,7 +81,7 @@ into your chat, are in `protocol.md` beside this file: keep to them, or the boar
   from the store. So before you report, everything your next step needs stands
   in the store: your checkpoint (`work step` with `commit` and `next`), the report itself (what the user gets now,
   where the work is), and every question for the user as an ask (`work ask`). A question left only in your answer's
-  words keeps you from being cleared, and so does a subagent or background command still running when your turn ends
+  words keeps you from being cleared, and so does a subagent, workflow or background command still running when your turn ends
   (one you stopped with TaskStop no longer counts, B930; B739: after your report, while you hold no step and your background work has run on for 11 minutes, the board types you one line about it, once: `B<n> is reported; your background work still runs:
   stop it or wait for it, then end your turn`; do that, and your next task's hand-over can clear you).
 - Write to the user as the project's `CLAUDE.md` says, when it has one, else as the board's `examples/CLAUDE.md` says (a

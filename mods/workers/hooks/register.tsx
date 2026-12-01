@@ -7,7 +7,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, FsEntry, Register, Timer } from 'claude-code'
 
 import type { BoardRole, BoardStatus, ChatFile, ChatList, ChatRole, ChatRow, ChatsView, FolderRow, FoldersView } from '../types'
-import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOST, contextForTake, restoredDropped, takeWordsOf, typedWordsKey, MOST_CHARS, MOST_STAGES, NO_OUTCOME, GAVE_WAY_WHY, TAKEN_ALREADY_WHY, heldLineVerdict, isTurnOrPromptWhy, NO_TURN_WORDS, REPORT_PATH, REQUEST_HEADER, TAKE_PATH, TASK_ID, TYPED_PATH, WHOAMI_PATH, WORK_ACTIONS, WORK_PATH, backgroundStartOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, pendingClearKey, boardStarts, isPaused, parseBoard, parseHandover, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, shownName, startsHelper, stopLine, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
+import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOST, contextForTake, restoredDropped, takeWordsOf, typedWordsKey, MOST_CHARS, MOST_STAGES, NO_OUTCOME, GAVE_WAY_WHY, TAKEN_ALREADY_WHY, heldLineVerdict, isTurnOrPromptWhy, NO_TURN_WORDS, REPORT_PATH, REQUEST_HEADER, TAKE_PATH, TASK_ID, TYPED_PATH, WHOAMI_PATH, WORK_ACTIONS, WORK_PATH, backgroundStartOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, pendingClearKey, boardStarts, isPaused, parseBoard, parseHandover, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, shownName, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
 import type { Board, BoardStart, ClearStage, Envelope, Handover, Outcome, PauseState, PauseWhere, PendingClear, Running, StopAsk, TurnContext, TurnReport, TurnWords, TypedWord, Whoami } from './board'
 import {
   BEAT_MS, CHATS_DIR, LEFT_MAX_SIZE, LEFT_TEXT, LIST_FILE, afterTurn, atTurnStart, chatNote, clearWhy, clearedStart, compactKeep, compactWhy, chatText, chatsSummary, fileName,
@@ -2683,7 +2683,7 @@ async function backgroundAgain($: EngineInterface): Promise<void> {
     await readGapInTime($, isIdle())
     // Asked again after each wait: a turn may have begun while the rows or the list of agents were read.
     if (!isIdle()) return
-    const running = await backgroundNow($)
+    const running = await backgroundNow($, { ifLate: turnReport.background })
     if (isIdle()) await setReport($, 'idle', running)
   } catch {
     // read again at the next ping
@@ -2851,7 +2851,8 @@ const backgroundIds = new Set<string>()
 const helperIds = new Set<string>()
 /**
  * B1648: the helpers that a limit of ours took off the list with no end heard (`dropBackground`): they may still run, so the report
- * says nothing of helpers (`agents`) until the end's note, a TaskStop, a /clear or a new process. Never a command or a Monitor.
+ * says nothing of helpers (`agents`) until the end's note, a TaskStop (`stoppedTask`), a /clear or a new process. Never a command or
+ * a Monitor.
  */
 const droppedHelpers = new Set<string>()
 /** The review of 0.30.0: when each Monitor of `backgroundIds` ends by its deadline (board.ts `monitorEndsAt`); a persistent one is not here. */
@@ -2861,8 +2862,8 @@ const backgroundEnds = new Map<string, number>()
 function noteBackground(e: { tool?: unknown; run_in_background?: unknown; task_id?: unknown; shell_id?: unknown }, out: unknown, now: number | null): void {
   const tool = String(e.tool ?? '')
   if (tool === 'TaskStop') {
-    const id = String(e.task_id ?? e.shell_id ?? '')
-    if (TASK_ID.test(id)) endBackground(id)
+    const id = stoppedTask(e, out)
+    if (id !== null) endBackground(id)
     return
   }
   // F (0.30.0): by the result's own id (board.ts `backgroundStartOf`): a background command or a Monitor, also one the app
@@ -2898,6 +2899,21 @@ function endBackground(id: string): void {
   if (!isDecided || gapCalls.size > 0) endsHeard.add(id)
 }
 
+/**
+ * B1648: the conversation after a /clear has started no background work, but the app lets a workflow run on over it, and it still
+ * changes files: the helpers that run stay, with an end time of ours (`isLimit`), as their end may not be heard any more. All else goes.
+ */
+function clearBackground(): void {
+  for (const id of [...backgroundIds]) {
+    if (!helperIds.has(id)) leaveBackground(id)
+    else if (!backgroundEnds.has(id)) {
+      backgroundEnds.set(id, Math.max(takenOverAt, clockSeen ?? 0) + TAKEN_MOST_MS)
+      limitedIds.add(id)
+    }
+  }
+  droppedHelpers.clear()
+}
+
 /** B1648: a background task whose time is over with no end heard: a command's or a Monitor's counts as its end, a helper's never. */
 function dropBackground(id: string): void {
   if (!helperIds.has(id)) return endBackground(id)
@@ -2923,7 +2939,8 @@ function countGuess({ id, mostMs, isHelper }: OpenTask, now: number): boolean {
  * `unsureUntil`; B1647 a call that ran at the load and whose result is not read yet, until `callsUntil`).
  * B1648: `agents`, whether a helper is among it: a subagent of the engine's list, or a workflow (`helperIds`). The list is read every
  * time, also beside a command, but waited for KEPT_READ_MS at most, so no idle report waits for a slow one. Not there in time, a
- * subagent may run (background), and the next ping asks again. `agents` is left out, as "false" could let a pause say "safe to
+ * subagent may run (`ifLate`), and the next ping asks again. At a ping it is as the last report said: no subagent starts while the
+ * chat is idle, so a late list moves no `since` and turns no "nothing runs" into "it may". `agents` is left out, as "false" could let a pause say "safe to
  * restart" too early:
  * - the list failed or was late;
  * - not sure what runs: `unsureUntil`, a turn that may still run (`isTurnDoubted`), a call that ran at the load and may have started a
@@ -2932,7 +2949,7 @@ function countGuess({ id, mostMs, isHelper }: OpenTask, now: number): boolean {
  * What failing would look like: "safe to restart" while a subagent or a workflow still works, or a chat with only a command that
  * holds a pause as "background work" (once the 10 minutes after a load are over).
  */
-async function backgroundNow($: EngineInterface, isDeciding = false): Promise<Running> {
+async function backgroundNow($: EngineInterface, { isDeciding = false, ifLate = true } = {}): Promise<Running> {
   // Read first: all the rest is taken as it stands after the wait.
   const list = await withinTime($, agentsRunning($).then(count => ({ count })), KEPT_READ_MS)
   let isCallUnread = false
@@ -2944,7 +2961,7 @@ async function backgroundNow($: EngineInterface, isDeciding = false): Promise<Ru
     isCallUnread = gapCalls.size > 0 && (callsUntil === null || now < callsUntil)
   }
   const running = list === null ? null : list.count
-  const background = backgroundIds.size > 0 || unsureUntil !== null || isCallUnread || list === null || (running ?? 0) > 0
+  const background = backgroundIds.size > 0 || unsureUntil !== null || isCallUnread || (list === null ? ifLate : (running ?? 0) > 0)
   const isSure = unsureUntil === null && !isTurnDoubted && gapCalls.size === 0 && droppedHelpers.size === 0 && (isDecided || isDeciding)
   return running === null || !isSure ? { background } : { background, agents: running > 0 || helperIds.size > 0 }
 }
@@ -3317,8 +3334,9 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
   // Its own turn, or a /clear, came after everything the record says of a turn, a question and what was not sure.
   const isNewer = early.turn || early.clear
   if (!isNewer) turnWords = { ...turnWords, word: kept.word, turn: kept.wordTurn }
-  for (const one of early.clear ? [] : kept.background) {
-    if (endsHeard.has(one.id)) continue
+  for (const one of kept.background) {
+    // B1648: a /clear before the answer leaves the helpers that run, as any /clear (`clearBackground`).
+    if (endsHeard.has(one.id) || (early.clear && !one.isHelper)) continue
     backgroundIds.add(one.id)
     backgroundEnds.set(one.id, one.ends ?? now + TAKEN_MOST_MS)
     if (one.ends === null || one.isLimit) limitedIds.add(one.id)
@@ -3405,7 +3423,7 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
 /** The report as everything stands now, told at once; its time is the kept report's while that says the same, or this copy's own. */
 async function tellNow($: EngineInterface, kept: KeptCopy['report'] | null, now: number): Promise<void> {
   // Not told in time whether a subagent runs: it may, until the next ping. Read again after the wait: a turn may have begun.
-  const running = isInTurn || openForms > 0 ? null : await withinTime($, backgroundNow($, true), KEPT_READ_MS)
+  const running = isInTurn || openForms > 0 ? null : await withinTime($, backgroundNow($, { isDeciding: true }), KEPT_READ_MS)
   const told = reportOf(openForms > 0 ? 'asking' : isInTurn ? 'busy' : 'idle', now, running ?? { background: true })
   const isSame = (one: KeptCopy['report'] | null): boolean => one !== null && one.state === told.state && one.background === told.background
   const before = (isTakenOver || early.turn) && isSame(turnReport) ? turnReport : isSame(kept) ? kept : null
@@ -4837,17 +4855,13 @@ export const register: Register = on => {
       void keepTypedWords($)
       // F (0.30.0): the conversation after a /clear has started no background work: the count starts at 0 again (a shell of the old
       // one may run on, and its note come into the new one: 2 of 723 notes did; it is no work of this conversation's). 0.38.1: for
-      // the next copy too, so a load after the clear brings nothing of the old conversation back.
-      backgroundIds.clear()
-      helperIds.clear()
-      droppedHelpers.clear()
-      backgroundEnds.clear()
-      limitedIds.clear()
-      foundIds.clear()
+      // the next copy too, so a load after the clear brings nothing of the old conversation back. B1648: but for a helper that runs.
+      clearBackground()
       // B1647: nor does the result of a call made before it count.
       runningCalls.clear()
       gapCalls.clear()
-      endsHeard.clear()
+      // B1648: before the host's answer its record may still name a helper whose end was heard.
+      if (isDecided) endsHeard.clear()
       callsUntil = null
       unsureUntil = null
       early.clear = true
