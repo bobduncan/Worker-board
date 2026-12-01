@@ -278,7 +278,7 @@ const hangs = name => `import { renameSync, writeFileSync } from 'node:fs'\nwrit
  * The watchdog's clock stands still until every hanging file is there and `began(lines)` is true, so nothing here waits for a time.
  * `{ code, text, eventsFile }`, what the run printed and where its lines are.
  */
-async function stoppedLate(dir, files, { first, rest = false, began = () => true }) {
+async function stoppedLate(dir, files, { first, rest = false, began = () => true, cores = 8 }) {
   for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body)
   const eventsFile = join(dir, 'events.jsonl')
   const linesSoFar = () => (existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '')
@@ -307,7 +307,7 @@ async function stoppedLate(dir, files, { first, rest = false, began = () => true
   const out = { write: (chunk) => { text += String(chunk) } }
   try {
     // No list of boards, so nothing but that is ended (stopInside).
-    const code = await runTests({ files: Object.keys(files), cores: 8, start, setPriority: () => {}, stallMs: 1000, watchMs: 20, now, out, err: out, cwd: dir, env: { WORKER_BOARD_HOME: join(dir, 'no-boards') }, eventsFile })
+    const code = await runTests({ files: Object.keys(files), cores, start, setPriority: () => {}, stallMs: 1000, watchMs: 20, now, out, err: out, cwd: dir, env: { WORKER_BOARD_HOME: join(dir, 'no-boards') }, eventsFile })
     return { code, text, eventsFile }
   } finally {
     clearInterval(watch)
@@ -324,14 +324,16 @@ async function stoppedLate(dir, files, { first, rest = false, began = () => true
 // F135 (B422's go-live, 2026-12-01): the stop ends a hanging file, and node's runner goes on to its summary before it is ended itself. Mutants: a run
 // that stalled says which files failed as a whole, what was open is read after the stop again, nothing is written down right before the stop.
 test("F135, the real run: node's runner still writes its whole summary after the watchdog's stop, and all that counts is the stop: no file failed as a whole, the file that hung was open, and its change's own hang is its fault", { timeout: 60_000, skip: WINDOWS }, () => inFolder(async (dir) => {
-  const [ENDED, HUNG] = ['a-ended.test.mjs', 'b-hung.test.mjs']
-  const { code, text, eventsFile } = await stoppedLate(dir, { [ENDED]: "import test from 'node:test'\ntest('a', () => { process.exit(3) })\n", [HUNG]: hangs(HUNG) },
-    { first: HUNG, began: lines => ownFailures(lines).length > 0 })
+  // One file at a time: the third starts only after the stop, so it was never open.
+  const [ENDED, HUNG, NEXT] = ['a-ended.test.mjs', 'b-hung.test.mjs', 'c-next.test.mjs']
+  const { code, text, eventsFile } = await stoppedLate(dir, { [ENDED]: "import test from 'node:test'\ntest('a', () => { process.exit(3) })\n", [HUNG]: hangs(HUNG), [NEXT]: "import test from 'node:test'\ntest('next', () => {})\n" },
+    { first: HUNG, began: lines => ownFailures(lines).length > 0, cores: 2 })
   const lines = readFileSync(eventsFile, 'utf8')
   const verdict = gateVerdict(text, 'board', code)
   // The race is there: its words come after the stop's, its lines are whole, and by them nothing is open.
   assert.match(text.slice(text.indexOf('\nstalled: ')), /^ℹ fail 2$/m)
   assert.deepEqual([readRun(lines).whole, openFiles(lines), ownFailures(lines).map(one => one.why)], [true, [], ['end']])
+  assert.equal(startedFiles(lines).some(one => one.endsWith(NEXT)), true, 'it started, after the stop')
   assert.deepEqual([code, verdict.stop, verdict.files], [1, 'stall', undefined])
   assert.match(verdict.why, /files still open: b-hung\.test\.mjs \(at its top level\)/)
   assert.doesNotMatch(text, /failed as a whole/)
@@ -406,7 +408,7 @@ test('F135: at a look, what was open then counts, with every file that started s
   const line = (...args) => eventLine(dir, ...args)
   const before = line('start', 'a.mjs') + line('start', 'b.mjs') + line('start', 'b.mjs', 'hangs') + line('start', 'done.mjs') + line('end', 'done.mjs')
   // Several end between two looks, and others start and end: one by itself, one by the stop, nobody can tell which.
-  const after = line('end', 'a.mjs') + line('start', 'c.mjs') + line('start', 'c.mjs', 'one') + line('end', 'b.mjs') + line('end', 'c.mjs') + line('start', 'd.mjs') + line('start', 'a.mjs', 'again')
+  const after = line('end', 'a.mjs') + line('start', 'c.mjs') + line('start', 'c.mjs', 'one') + line('end', 'b.mjs') + line('end', 'c.mjs') + line('start', 'd.mjs') + line('start', 'a.mjs', 'again') + line('start', 'b.mjs')
   writeFileSync(`${file}.quiet`, '300000')
   const keep = (stopping, at = 1_000_000, lines = before) => {
     writeFileSync(file, lines)
@@ -429,7 +431,7 @@ test('F135: at a look, what was open then counts, with every file that started s
   rmSync(`${file}.open`)
   for (const lines of ['', before.slice(0, 20)]) writeOpen(file, Buffer.from(lines), { stopping: true, everyMs: 30_000 })
   assert.deepEqual([existsSync(`${file}.open`), existsSync(`${file}.open.new`)], [false, false])
-  assert.deepEqual(startedFiles(`${before}{"at":"st\nnull\n7\n{"at":"start","file":7,"test":null}\n{"at":"start","file":"x"}\n${after}`).map(one => one.split(/[\\/]/).at(-1)), ['a.mjs', 'b.mjs', 'done.mjs', 'x', 'c.mjs', 'd.mjs'])
+  assert.deepEqual(startedFiles(`${before}{"at":"st\nnull\n7\n{"at":"start","file":7,"test":null}\n{"at":"start","file":"x"}\n${line('end', 'only ended.mjs')}${line('start', 'only a test.mjs', 'one')}${after}`).map(one => one.split(/[\\/]/).at(-1)), ['a.mjs', 'b.mjs', 'done.mjs', 'x', 'c.mjs', 'd.mjs'])
   assert.deepEqual(startedFiles(undefined), [])
 }))
 

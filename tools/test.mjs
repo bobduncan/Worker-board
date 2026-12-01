@@ -215,7 +215,7 @@ export function writeOpen(eventsFile, lines, { stopping, everyMs, at = Date.now(
 function writtenOpen(eventsFile, lines) {
   try {
     const one = JSON.parse(readFileSync(`${eventsFile}.open`, 'utf8'))
-    const files = Array.isArray(one.open) && one.open.every(each => typeof each?.file === 'string' && Array.isArray(each.tests))
+    const files = one.open.every(each => typeof each?.file === 'string' && Array.isArray(each.tests))
     const whole = files && Number.isFinite(one.at) && Number.isFinite(one.everyMs) && one.everyMs > 0 && typeof one.stopping === 'boolean' && Number.isInteger(one.bytes) && one.bytes > 0
     return whole && hashOf(lines.subarray(0, one.bytes)) === one.hash ? one : null
   } catch {
