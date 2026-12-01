@@ -368,7 +368,8 @@ test('a click\'s answer has the number that counts now and why: Away on and off,
   for (const [normal, own] of [[1, 3], [3, 1], [2, 2], [2, null]]) {
     const world = await pc({ settings: { testSlots: normal, ...(own === null ? {} : { testSlotsAway: own }) } })
     try {
-      const board = await world.boot()
+      // A long wait: a right answer comes as soon as its write has ended, also on a busy PC.
+      const board = await world.boot({ answerWaitMs: 60_000 })
       for (const [name, click, [number, why]] of CLICKS(normal, own)) {
         const before = board.lists.count
         const answer = await click(board)
@@ -394,7 +395,10 @@ test('a write of the mode file that fails or hangs never fails a click or holds 
         let write = writeAtomic
         const board = await world.boot({ write: (...args) => write(...args), answerWaitMs: 100 })
         if (first !== null) await first(board)
+        // Its answer waits 100 ms at most here: the first click's write must have ended before the next one is refused.
+        await board.writer.beat()
         const queue = world.counts()
+        assert.equal(queue, first === null ? 1 : 3)
         write = refuse
         const answer = await click(board)
         const what = `${name}, the write ${how}`
