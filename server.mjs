@@ -98,12 +98,12 @@ import { parseGoals } from './src/goals.mjs'
 import { activityFor, askToStep, missingToSteps, stepMadeFrom } from './src/goalSteps.mjs'
 import { PLAN_MOVES, planDecide } from './src/planMoves.mjs'
 import { checkSend, roundPage, rowsOf as rowsOfDemo, stampOf, withRound, wordsOfRound } from './src/demoFeedback.mjs'
-import { FOCUS_DRAFTS, FOCUS_MOVES, backupDue, demoAgain, evaluationsAgain, evaluationsMode, evaluationsRunning, focusAllDone, focusMove, goalChecked, goalReopened, guardGoal, guardsAsking, partDropRefusal, rethinkTalkWords, startEvaluation, undoLine } from './src/focus.mjs'
+import { FOCUS_DRAFTS, FOCUS_MOVES, backupDue, demoAgain, evaluationsAgain, evaluationsMode, evaluationsRunning, focusAllDone, focusMove, goalChecked, goalReopened, guardGoal, guardTrips, guardsAsking, partDropRefusal, rethinkTalkWords, startEvaluation, undoLine } from './src/focus.mjs'
 import { goalsToFree, rethinkHolds } from './src/work/rethink.mjs'
 import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
-import { guardWaiting, runWaiting } from './src/guardWaiting.mjs'
+import { guardWaiting, keepTripped, runWaiting } from './src/guardWaiting.mjs'
 import { productPlanFile, readMove } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
@@ -1484,20 +1484,21 @@ async function main(args) {
    * of one of its asks: when a part trips (B752: its second failed check without real progress, else its third, since
    * Go, else since its first refined step) the partner is switched to Opus at max and asked for the fundamental
    * evaluation at once, with what was tried: no model question to the person (the person, 2026-10-28).
-   * B1669: with the partner's chat missing (the settings name one) it can't ask it, so the goal is kept until the chat is back
-   * (`waitingGuards`, run by evaluateAgainNow); until then nothing ran the guard again before another failed check or answer. A
-   * board whose settings name no partner keeps none. Answers true when it ran to its end.
+   * B1669: with the partner's chat missing (the settings name one) it can't ask it, so a goal that trips the guard now is kept until
+   * the chat is back (`waitingGuards`, run by evaluateAgainNow); until then nothing ran the guard again before another failed check
+   * or answer. One whose map or store can't be read is kept too. A board whose settings name no partner keeps none. Answers true
+   * when it ran to its end.
    */
   const waitingGuards = guardWaiting({ file: join(HERE, 'data', 'guard-waiting.json') })
   const guardNow = async id => {
     if (!writesMap || workDir === null || id === null) return false
     const state = await readState()
-    if ((state.advisor ?? null) === null) {
-      if (namesPartner(config)) await waitingGuards.keep(id)
-      return false
-    }
     // B446: a store it cannot read fails the guard's loop (shown and logged) instead of counting no attempt.
     const items = async () => [...(await readStore(workDir)).items.values()]
+    if ((state.advisor ?? null) === null) {
+      if (namesPartner(config)) await keepTripped(waitingGuards, id, () => guardTrips(id, { goalsFile: projectFile(config, 'goals'), items }))
+      return false
+    }
     // The review of 2026-10-24: an ask from before B752 that stood open is withdrawn outside the goal map's turn
     // (src/focus.mjs `guardGoal`), reading the store anew at each step.
     const done = await guardGoal(id, {

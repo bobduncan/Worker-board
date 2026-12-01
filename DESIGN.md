@@ -11031,6 +11031,9 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
   - It stands as long as its wait does: `reviewWaitOf` says kind `unasked` with the same `since` (`workLines.mjs` `workLineWhy`).
     Once that ends (its ask is filed or named, the step left review, a new check), it is dropped with why. It is never late
     for its chat (`store.mjs` `keepMs`): after `answerKeepHours` it could not be taken, and would have kept every other from going.
+    It holds back only the other words of its own wait. While the wait lasts and the chat never takes it, it stays: the health
+    summary marks the step late, and `undelivered` names the word. It ends when it is taken, when its wait ends, or when the
+    settings name another partner.
   - A word that ended without arriving (dropped, expired, failed for good) is not counted as sent. While the wait is the same and
     the chat is in the list, another goes under its own key, at the next run. That includes one dropped before B1669. While one
     waits, and once one arrived (taken, delivered, copied), none goes. At most `UNASKED_TRIES` (3) words go per wait; a new wait
@@ -11038,11 +11041,18 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
   - One place says so: `src/work/unaskedWord.mjs` `nextUnasked`. The rule asks it for the key, and `sendOnce` asks it again in its
     turn, with the outbox as it is then, so two runs at once send one word. Before another goes, `sendOnce` closes the words that
     could still arrive: one that failed (`revive` sends it again once its chat is replaced), and one that waits for a chat that
-    is no longer the partner. A copy that went by itself (`retriedAs`) stands for its word.
+    is no longer the partner. A copy that went by itself (`retriedAs`) stands for its word. Not covered, as it is rare: that
+    close can't be written to the disk, the next word goes, the board restarts, and the chat is replaced within a day of the
+    failure. The failed word then goes again beside the new one.
+  - The third word that goes for one step within a day makes the incident of `repair-repeats`. Its subject is the step, and its
+    evidence ends with the word's key (the wait). It comes when that word is sent, whether it arrives or not. The check tasks that
+    `unchecked` makes for the step that day count too. Three words spread over more than a day make none.
   - Every other word of the sync check keeps its 30 minutes and its key that is sent once.
 - **The goal guard** (B359). It runs only after a failed check or an answer, and stopped when the partner's chat was missing.
   `evaluateAgainNow` then looked only at evaluations already asked for, so the goal's own never started before another failed check
-  or answer. Now, when the settings name a partner (`namesPartner`) whose chat is missing, `guardNow` keeps the goal's id.
+  or answer. Now, when the settings name a partner (`namesPartner`) whose chat is missing, `guardNow` keeps the goal's id if
+  the goal trips the guard at that moment: `guardTrips` (`src/focus.mjs`) asks `needsEvaluation`, the guard's own rule, with the
+  goal map and the store as they are then. If one of them can't be read, the goal is kept too, and the loop `guard` shows the error.
   - **The file**: `data/guard-waiting.json` in the board's folder, `{ "goals": ["G3"] }`, each goal once (`src/guardWaiting.mjs`). A
     restart keeps it. A board whose settings name no partner keeps none.
   - Once the chat is back and the person does not pause, the look of `evaluateAgainNow` runs `guardNow` for each kept goal. The
@@ -11051,11 +11061,13 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
   - A goal leaves the file only after a run that worked. After an error, or when the chat went missing again meanwhile, it stays
     for the next look. A file that can't be read never counts as empty: it stays as it is, and the loop `guard-waiting` shows
     as failing. The goals that could not be written wait in memory: they run all the same, and are written once the file can be.
-  - Only the kept goals are looked at, never every open one. Three failed checks from before a Go don't trip a goal, but once the
-    person's No reopens its how, they do. A look at every goal would start an evaluation right after that No.
+  - Only the kept goals are looked at, never every open one, and a failed check that trips nothing keeps no goal. Three failed
+    checks from before a Go don't trip a goal, but once the person's No reopens its how, they do. A look at every goal, or at one
+    kept without tripping, would start an evaluation right after that No.
 - **Failing would look like**: a step that reads "its checker filed no ask point" (or "its checker left an answered ask for the
   person") while no word of its wait waits or arrived and fewer than three went; two that arrived for one wait; a goal that trips
   the guard with no `Evaluation asked`, minutes after the chat is back; "The goal guards that waited for the partner's chat failing
-  since ..." at the top of the page. No rule watches the first three; the health summary marks such a step late after 30 minutes.
+  since ..." at the top of the page. No rule watches the first three themselves; the health summary marks such a step late after
+  30 minutes, and `repair-repeats` speaks up at a third word within a day.
 - **Tests**: `test/supervisor/unaskedWord.test.mjs` (over time, with the outbox on disk and restarts), `test/guardWaiting.test.mjs` (the
   file) and `test/guardWaitingBoard.test.mjs` (the goal guard on a running board).

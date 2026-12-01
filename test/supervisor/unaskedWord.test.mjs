@@ -13,7 +13,8 @@ import test from 'node:test'
 import { workWords } from '../../src/say.mjs'
 import { fileStore, isLate } from '../../src/store.mjs'
 import { oddLines } from '../../src/supervisor/health.mjs'
-import { findStuck } from '../../src/supervisor/rules/repair.mjs'
+import { syncRunner } from '../../src/supervisor/loop.mjs'
+import { REPAIR_RULES, findStuck } from '../../src/supervisor/rules/repair.mjs'
 import { WATCH_RULES, reviewLateOf } from '../../src/supervisor/rules/watch.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
 import { deliverWork, sendOnce } from '../../src/work/deliver.mjs'
@@ -277,6 +278,31 @@ for (const kind of KINDS) {
     assert.equal(b.words().length, 3)
   })
 }
+
+test('the third word of one wait in a day makes the incident of repair-repeats, with its step and its wait; the second does not', async t => {
+  for (const kind of KINDS) {
+    const b = await board(t, kind.items())
+    let clock = kind.due
+    const runner = syncRunner({
+      state: async () => ({ chats: [], advisor: PARTNER, hasPartner: true, chatPrefix: '', limits: {}, pause: null, today: [] }),
+      items: async () => b.items, outbox: () => b.outbox.outbox(), refused: () => [], apply: async () => ({ ok: true }),
+      wake: one => b.wake(one.key, clock, { chat: one.chat, id: one.id, text: one.text }),
+      noted: { load: async () => [], save: async () => {} }, now: () => clock,
+    }, REPAIR_RULES, WATCH_RULES)
+    for (const n of [1, 2, 3]) {
+      const repeats = (await runner.run()).findings.filter(one => one.rule === 'repair-repeats')
+      assert.deepEqual(b.words().at(-1), [keyOf(kind, n), 'waiting'])
+      assert.deepEqual(repeats.map(one => [one.subject, one.text]), n < 3 ? [] : [['B7', 'The board repaired the same 3 times in a day: unchecked for B7']])
+      if (n === 3) assert.ok(repeats[0].evidence.endsWith(`: ${keyOf(kind, 3)}`), repeats[0].evidence)
+      await b.take(clock + MIN)
+      await b.outbox.settle('Partner', { failed: [`m${n}`], why: { [`m${n}`]: 'the prompt box was full' } }, clock + MIN)
+      clock += 3 * MIN
+    }
+    // After the third failed too it still stands, and no fourth goes.
+    const last = (await runner.run()).findings.filter(one => one.rule === 'repair-repeats')
+    assert.deepEqual([b.words().map(one => one[1]), last.map(one => one.subject)], [['dropped', 'dropped', 'failed'], ['B7']])
+  }
+})
 
 test('a failed word that goes again as a new one never comes back by itself: its chat replaced, one word arrives', async t => {
   const b = await board(t, PLAIN.items())

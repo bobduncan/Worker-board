@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { guardGoal } from '../src/focus.mjs'
-import { guardWaiting, runWaiting } from '../src/guardWaiting.mjs'
+import { guardGoal, guardTrips } from '../src/focus.mjs'
+import { guardWaiting, keepTripped, runWaiting } from '../src/guardWaiting.mjs'
 
 async function folder(t) {
   const dir = await mkdtemp(join(tmpdir(), 'guard-waiting-'))
@@ -113,6 +113,21 @@ test('a goal that could not be written is written at the next look, and one that
   isFull = false
   await runWaiting(goals, run(true))
   assert.deepEqual([ran, await onFile(file)], [['G1', 'G2'], []])
+})
+
+test('a goal is kept when it trips the guard, and when its map or store can\'t be read; that error is thrown', async t => {
+  const file = await folder(t)
+  const goals = guardWaiting({ file })
+  const goalsFile = `${file}.md`
+  const failed = ['10:00', '11:00'].map(at => `    Rechecked (2026-10-19 ${at}, Partner): failed · 1 of 2 points pass · gap: nobody came · evidence none`)
+  const goal = (id, lines, state = '~') => [`- [${state}] ${id} Lamps`, '    Done when: ten visitors', '    How agreed: 2026-10-18 11:00', ...lines]
+  await writeFile(goalsFile, ['# Goals', 'Last id: G9', '', ...goal('G1', failed), ...goal('G2', failed.slice(1)), ...goal('G3', failed, 'x'), ...goal('G4', [...failed, '    Evaluation asked: 2026-10-19 12:00']), ''].join('\n'))
+  const keep = (id, more = {}) => keepTripped(goals, id, () => guardTrips(id, { goalsFile, items: async () => [], ...more }))
+  for (const id of ['G1', 'G2', 'G3', 'G4', 'G5']) await keep(id)
+  assert.deepEqual(await onFile(file), ['G1'], 'not one that does not trip, is done, has its evaluation or is not in the map')
+  await assert.rejects(keep('G2', { items: async () => { throw new Error('the store can\'t be read') } }), /the store can't be read/)
+  await assert.rejects(keep('G5', { fs: { readFile: async () => { throw Object.assign(new Error('EBUSY: the map'), { code: 'EBUSY' }) } } }), /EBUSY: the map/)
+  assert.deepEqual(await onFile(file), ['G1', 'G2', 'G5'])
 })
 
 test('the guard run twice at once for one goal: one evaluation and one word', async t => {

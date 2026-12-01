@@ -16,9 +16,10 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
+import { guardTrips } from '../src/focus.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { stamp } from '../src/work/migrate.mjs'
-import { writeStore } from '../src/work/store.mjs'
+import { readStore, writeStore } from '../src/work/store.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -207,11 +208,12 @@ test('the partner\'s chat is missing while goals trip the guard: kept once each,
       goal('G4', ['B4', 'B5', 'B7']), // two steps fail
       goal('G5', [], [rechecked(ago(60))]), // done by the time the chat is back
       goal('G6', ['B10']), // its fix passed by then
-      goal('G7'), // its first failure: it trips nothing
+      goal('G7'), // its first failure trips nothing, its second does
+      goal('G8'), // its only failure trips nothing
     ],
     items: [
       tried('B1', 'G1'), ...reviewed('B2', 'G1', 'B3'), look('Q1', 'G2'), tried('B4', 'G4'), ...reviewed('B5', 'G4', 'B6'), ...reviewed('B7', 'G4', 'B8'),
-      look('Q2', 'G5'), ...reviewed('B10', 'G6', 'B11', [`- ${ago(60)} Planter: result check failed: ${FAIL}`]), look('Q3', 'G7'),
+      look('Q2', 'G5'), ...reviewed('B10', 'G6', 'B11', [`- ${ago(60)} Planter: result check failed: ${FAIL}`]), look('Q3', 'G7'), look('Q4', 'G7'), look('Q5', 'G8'),
     ],
   })
   await g.seen(false)
@@ -227,8 +229,11 @@ test('the partner\'s chat is missing while goals trip the guard: kept once each,
   await g.seen(true)
   await g.keeps(['G3'])
 
+  // The guards run in the order of their calls: once G1 is kept, the first failures of G7 and G8 were looked at.
+  for (const id of ['Q3', 'Q5']) await g.no(id)
   await g.fails('B2')
-  for (const id of ['Q1', 'Q2', 'Q3']) await g.no(id)
+  await g.keeps(['G1', 'G3'])
+  for (const id of ['Q1', 'Q2', 'Q4']) await g.no(id)
   await Promise.all(['B5', 'B7'].map(g.fails))
   await g.fails('B10')
   const all = ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7']
@@ -245,7 +250,7 @@ test('the partner\'s chat is missing while goals trip the guard: kept once each,
   assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, all], 'nothing starts while the person pauses')
   assert.equal((await g.person('/api/work', { action: 'resume-all' })).status, 200)
 
-  const each = ['G1', 'G2', 'G3', 'G4']
+  const each = ['G1', 'G2', 'G3', 'G4', 'G7']
   await g.keeps([])
   assert.deepEqual(await g.evaluations(), [each, each])
   await refreshes()
@@ -254,8 +259,8 @@ test('the partner\'s chat is missing while goals trip the guard: kept once each,
 
 test('a restart while the chat is missing, a run that fails, a file that can\'t be read, and a new failure as the chat returns: one evaluation and one word each', { timeout: 300_000 }, async t => {
   const g = await garden(t, {
-    goals: [goal('G1', ['B1', 'B2']), goal('G2', [], [rechecked(ago(60))]), goal('G3', [], [rechecked(ago(60))])],
-    items: [tried('B1', 'G1'), ...reviewed('B2', 'G1', 'B3'), look('Q1', 'G2'), look('Q2', 'G2'), look('Q3', 'G3')],
+    goals: [goal('G1', ['B1', 'B2']), goal('G2', [], [rechecked(ago(60))]), goal('G3', [], [rechecked(ago(60))]), goal('G4')],
+    items: [tried('B1', 'G1'), ...reviewed('B2', 'G1', 'B3'), look('Q1', 'G2'), look('Q2', 'G2'), look('Q3', 'G3'), look('Q4', 'G4')],
   })
   await g.seen(false)
   await g.archive(true)
@@ -280,9 +285,18 @@ test('a restart while the chat is missing, a run that fails, a file that can\'t 
   assert.deepEqual(await g.evaluations(), NONE)
   await g.seen(true)
 
+  // A failure that can't be judged (the goal map can't be read) keeps its goal and shows; it trips nothing once it can be read.
+  await rename(g.map, `${g.map}.away`)
+  await mkdir(g.map)
+  await g.no('Q4')
+  await g.keeps(['G1', 'G4'])
+  assert.ok((await g.failing()).includes('guard'))
+  await rmdir(g.map)
+  await rename(`${g.map}.away`, g.map)
+
   // The chat returns as another look of G2 gets its no: G2 is kept for the first, and the second runs the guard itself.
   await g.no('Q1')
-  await g.keeps(['G1', 'G2'])
+  await g.keeps(['G1', 'G2', 'G4'])
   await g.put(false)
   await Promise.all([g.seen(false), g.no('Q2')])
   await g.keeps([])
@@ -311,21 +325,31 @@ test('a board whose settings name no partner keeps no goal', { timeout: 300_000 
   assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, null])
 })
 
-test('with no goal kept, the person\'s No reopens a how with three failed checks from before its Go: nothing starts at any look', { timeout: 300_000 }, async t => {
-  const g = await garden(t, {
-    goals: [goal('G1', ['B1'], ['2026-10-16 09:00', '2026-10-16 10:00', '2026-10-16 11:00'].map(rechecked))], focus: 'G1',
-    items: [item({ Id: 'B1', Kind: 'step', Title: 'Light the paths', State: 'done', Refined: 'ready', Activity: 'Lamps', Goal: 'G1', Since: '2026-10-19 09:00' }, { History: ['- 2026-10-15 09:00 Advisor: made', '- 2026-10-15 09:30 Advisor: refined'] })],
+for (const isMissing of [false, true]) {
+  test(`the person's No reopens a how with three failed checks from before its Go${isMissing ? ', after a failure that tripped nothing while the chat was missing, and in a pause' : ''}: nothing starts at any look`, { timeout: 300_000 }, async t => {
+    const g = await garden(t, {
+      goals: [goal('G1', ['B1'], ['2026-10-16 09:00', '2026-10-16 10:00', '2026-10-16 11:00'].map(rechecked))], focus: 'G1',
+      items: [
+        item({ Id: 'B1', Kind: 'step', Title: 'Light the paths', State: 'done', Refined: 'ready', Activity: 'Lamps', Goal: 'G1', Since: '2026-10-19 09:00' }, { History: ['- 2026-10-15 09:00 Advisor: made', '- 2026-10-15 09:30 Advisor: refined'] }),
+        look('Q1', 'G1'),
+      ],
+    })
+    await g.seen(false)
+    if (isMissing) {
+      await g.archive(true)
+      await g.no('Q1')
+      await refreshes()
+      assert.equal(await g.waiting(), null, 'its first failure since the Go is not kept')
+      assert.equal((await g.person('/api/work', { action: 'pause-all' })).status, 200)
+      await g.archive(false)
+    }
+    await refreshes()
+    const said = await g.person('/api/goals', { command: 'vibe-there-no', id: 'G1', text: 'the paths are still dark' })
+    assert.equal(said.status, 200, said.text)
+    assert.doesNotMatch(await readFile(g.map, 'utf8'), /How agreed/)
+    assert.equal(await guardTrips('G1', { goalsFile: g.map, items: async () => [...(await readStore(dirname(g.step('B1')))).items.values()] }), true, 'it trips the guard now')
+    if (isMissing) assert.equal((await g.person('/api/work', { action: 'resume-all' })).status, 200)
+    await refreshes()
+    assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, null])
   })
-  await g.seen(false)
-  await refreshes()
-  const said = await g.person('/api/goals', { command: 'vibe-there-no', id: 'G1', text: 'the paths are still dark' })
-  assert.equal(said.status, 200, said.text)
-  const map = await readFile(g.map, 'utf8')
-  assert.doesNotMatch(map, /How agreed/)
-  const { needsEvaluation } = await import('../src/goalGuard.mjs')
-  const { parseGoals } = await import('../src/goals.mjs')
-  const { readStore } = await import('../src/work/store.mjs')
-  assert.equal(needsEvaluation(parseGoals(map).byId.get('G1'), [...(await readStore(dirname(g.step('B1')))).items.values()]), true, 'it trips the guard now')
-  await refreshes()
-  assert.deepEqual([await g.evaluations(), await g.waiting()], [NONE, null])
-})
+}

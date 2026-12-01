@@ -1,12 +1,12 @@
 // B1669: the goals whose goal guard waits for the partner's chat. The guard (server.mjs `guardNow`) runs after a failed check and
 // after an answer, and starts the partner's evaluation of a goal that keeps failing. With the partner's chat missing from the app's
 // list (the settings name one, config.mjs `namesPartner`) it has nobody to ask, and until then it stopped there: no evaluation started
-// before another check failed or another ask was answered, which could be never. Now the goal's id is kept in a small file of the
-// board's own (`data/guard-waiting.json`, `{ "goals": ["G3"] }`), once per goal and over a restart, and the look that asks
-// evaluations again (`evaluateAgainNow`: the chat is there, the person does not pause) runs the guard for each. The guard decides
-// anew then, so nothing starts for a goal that is done, trips no more or has its evaluation. Only a goal whose guard could not run is
-// looked at, never every open goal: after the person's No reopens a how, failed checks from before its Go count again and would
-// start an evaluation by themselves.
+// before another check failed or another ask was answered, which could be never. Now a goal that trips the guard at that moment
+// (`keepTripped`) is kept in a small file of the board's own (`data/guard-waiting.json`, `{ "goals": ["G3"] }`), once per goal and
+// over a restart. The look that asks evaluations again (`evaluateAgainNow`: the chat is there, the person does not pause) runs the
+// guard for each. The guard decides anew then, so nothing starts for a goal that is done, trips no more or has its evaluation. Only
+// such a goal is looked at, never every open one, nor one whose failed check tripped nothing: after the person's No reopens a how,
+// failed checks from before its Go count again, and a look would start an evaluation right after that No.
 //
 // What failing would look like: a goal that trips the guard, with no "Evaluation asked" line, minutes after the partner's chat is
 // back. The look's own failures show on the page as "the goal guards that waited for the partner's chat failing since ...".
@@ -83,6 +83,20 @@ export function guardWaiting({ file, read = () => readFile(file, 'utf8'), write 
       if (before.includes(id)) await put(before.filter(one => one !== id))
     }),
   }
+}
+
+/**
+ * The guard of goal `id` could not run: keeps it when it trips now (`trips()`, focus.mjs `guardTrips`). When that can't be told (the
+ * goal map or the store can't be read) it is kept too, so nothing is lost, and the error is thrown, for the loop's record.
+ */
+export async function keepTripped(goals, id, trips) {
+  let failed = null
+  const isTripped = await trips().catch(error => {
+    failed = error
+    return true
+  })
+  if (isTripped) await goals.keep(id)
+  if (failed !== null) throw failed
 }
 
 /**
