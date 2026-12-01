@@ -6,42 +6,59 @@
 // Prints the counts, the problems by seed, and exits 1 when any seed had one. Made-up repositories only, in a temp folder of its own.
 // 'settled' (goliveDrive.mjs): every landing ends with its line, so nothing a lost landing would mask is missed.
 import '../src/gitEnv.mjs' // first (F125)
-import { mkdtemp, rm } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { driveSeed, makeTemplate } from '../test/work/goliveDrive.mjs'
 
-const [from, to, events = '24', atOnce = '4', profile = 'all'] = process.argv.slice(2)
+const [from, to, events = '24', atOnce = '4', profile = 'all', results = ''] = process.argv.slice(2)
 if (!/^\d+$/.test(from ?? '') || !/^\d+$/.test(to ?? '')) {
-  console.log('node tools/golive-drive.mjs <seedFrom> <seedTo> [events] [atOnce]')
+  console.log('node tools/golive-drive.mjs <seedFrom> <seedTo> [events] [atOnce] [all|settled] [results file]')
   process.exit(2)
+}
+// The results file (a JSON line per seed) makes the run resumable: a queued run that gave way to a go-live goes on with the seeds not
+// in it yet, and the report at the end reads every seed from it.
+const kept = new Map()
+if (results !== '') {
+  const text = await readFile(results, 'utf8').catch(() => '')
+  for (const line of text.split('\n').filter(Boolean)) { try { const one = JSON.parse(line); kept.set(one.seed, one) } catch { /* a torn line is run again */ } }
 }
 const root = await mkdtemp(join(tmpdir(), 'golive-drive-long-'))
 const template = await makeTemplate(root)
 const t0 = Date.now()
 const seeds = []
-for (let seed = Number(from); seed <= Number(to); seed += 1) seeds.push(seed)
+for (let seed = Number(from); seed <= Number(to); seed += 1) if (!kept.has(seed)) seeds.push(seed)
+if (kept.size > 0) console.log(`${kept.size} seeds already in ${results}; ${seeds.length} to run`)
 const totals = {}
 const failed = []
 let done = 0
+const record = async one => {
+  kept.set(one.seed, one)
+  if (results !== '') await appendFile(results, `${JSON.stringify(one)}\n`)
+}
 async function worker() {
   while (seeds.length > 0) {
     const seed = seeds.shift()
     try {
       const { problems, counts, log, looks } = await driveSeed(seed, { template, root, events: Number(events), quietLooks: 80, profile })
-      for (const [name, value] of Object.entries(counts)) totals[name] = (totals[name] ?? 0) + value
-      totals.looks = (totals.looks ?? 0) + looks
-      if (problems.length > 0) failed.push({ seed, problems, tail: log.slice(-40) })
+      await record({ seed, problems, counts, looks, tail: problems.length > 0 ? log.slice(-40) : [] })
     } catch (error) {
-      failed.push({ seed, problems: [`driver: ${error?.stack?.split('\n').slice(0, 3).join(' | ') ?? error}`], tail: [] })
+      await record({ seed, problems: [`driver: ${error?.stack?.split('\n').slice(0, 3).join(' | ') ?? error}`], counts: {}, looks: 0, tail: [] })
     }
     done += 1
-    if (done % 25 === 0) console.log(`${done} seeds, ${Math.round((Date.now() - t0) / 1000)} s, ${failed.length} with problems`)
+    if (done % 25 === 0) console.log(`${done} seeds, ${Math.round((Date.now() - t0) / 1000)} s`)
   }
 }
 await Promise.all(Array.from({ length: Math.max(1, Number(atOnce) || 1) }, worker))
-console.log(`seeds ${from}-${to}, ${events} events each: ${Math.round((Date.now() - t0) / 1000)} s`)
+for (let seed = Number(from); seed <= Number(to); seed += 1) {
+  const one = kept.get(seed)
+  if (one === undefined) continue
+  for (const [name, value] of Object.entries(one.counts ?? {})) totals[name] = (totals[name] ?? 0) + value
+  totals.looks = (totals.looks ?? 0) + (one.looks ?? 0)
+  if (one.problems.length > 0) failed.push(one)
+}
+console.log(`seeds ${from}-${to}, ${events} events each (${profile}): ${Math.round((Date.now() - t0) / 1000)} s this run`)
 console.log(JSON.stringify(totals))
 for (const one of failed) {
   console.log(`\nseed ${one.seed}:`)

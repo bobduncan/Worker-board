@@ -11065,12 +11065,8 @@ before it is compared or saved. tools/go.mjs changes the gos file under a lock t
 a stale lock is checked again right before it is taken over, a run removes only its own lock, and a failed release still answers
 "recorded". The real-git tests of it all: test/work/goliveGit.test.mjs.
 
-**land.ps1 -Head (part B's last check, 2026-12-01, fault 2).** `tools/land.ps1 <branch> -Head <full sha>` lands exactly that commit: both
-readiness checks (Test-Ready before and after the gate) use it in place of the main checkout's `refs/heads/<branch>`, so the local branch
-decides nothing. It must be the full 40-character hash of a commit the main checkout has, or the run is refused before anything changes.
-The go-live line passes the head chat 1 approved (the runner no longer moves the local branch with update-ref); a chat may pass it by hand.
-The clean-up after the landing is as before: a local branch not fully on main, or open in a folder, is kept; origin's branch goes only when
-its head there is on main. Without -Head everything is as before (test/landScript.test.mjs, with and without -Head).
+**land.ps1 -Head and the line (fault 2).** The runner passes the merged head it approved to land.ps1 (`-Head`, live since 4e8f4806: "Going
+live: tools/land.ps1") and never moves the main checkout's local branch (no update-ref); `startLand` refuses to start without a full head.
 
 **Part B's last check (2026-12-01, chat 1's review of 7e4d78a4): five faults in the order of events.** (1) A lost landing settles:
 `landingResult` answers `{ kind: 'running' }` for a landing that runs, and only that clears a gone mark; null (gone and marked, the 20
