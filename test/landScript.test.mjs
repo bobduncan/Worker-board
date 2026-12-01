@@ -61,10 +61,10 @@ describe('the real runs, at once', { concurrency: true }, () => {
     assert.ok(out.includes('branch feat: kept on origin: not on the remote; removed locally'), ran.out)
   })
 
-  test('-Head (part B): the given commit lands, not the local branch\'s head; a local commit made meanwhile stays off main and keeps the branch', LONG, async t => {
+  test('-Head: the given commit lands, not the local branch\'s head; a local commit made meanwhile stays off main and keeps the branch', LONG, async t => {
     const world = await makeWorld(t, { live: true })
     const approved = world.branch('feat')
-    // The builder's folder moved the local branch past the approved head (an unpushed commit): the line lands the approved head alone.
+    // The builder's folder moved the local branch past the approved head (an unpushed commit): only the approved head lands.
     git(world.main, 'switch', '-q', 'feat')
     writeFileSync(join(world.main, 'later.txt'), 'a commit after the go\n')
     git(world.main, 'add', '-A')
@@ -72,10 +72,10 @@ describe('the real runs, at once', { concurrency: true }, () => {
     const later = git(world.main, 'rev-parse', 'HEAD')
     git(world.main, 'switch', '-q', 'main')
     await world.boards()
-    const ran = await world.land('feat', '-By', 'go-live line - B1 - w', '-Head', approved.toUpperCase())
+    const ran = await world.land('feat', '-By', 'chat 3', '-Head', approved.toUpperCase())
     assert.equal(ran.status, 0, ran.out)
     const out = lines(ran.out)
-    assert.match(out.at(-1), /^landed: feat by go-live line - B1 - w$/)
+    assert.match(out.at(-1), /^landed: feat by chat 3$/)
     assert.ok(out.some(line => line === `before ${world.before.slice(0, 7)} -> after ${approved.slice(0, 7)} (trial ${approved.slice(0, 7)})`), ran.out)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), approved, 'main is at the approved head, not the local branch\'s')
     assert.equal(git(world.remote, 'rev-parse', 'main'), approved)
@@ -90,10 +90,10 @@ describe('the real runs, at once', { concurrency: true }, () => {
     assert.match(log, new RegExp(`landing of feat \\(${approved}\\)`), 'the gate ran on the approved head')
   })
 
-  test('-Head (part B): a short hash, a commit the main checkout does not have, an empty and a blank value are refused before anything changes', LONG, async t => {
+  test('-Head: a short hash, a commit the main checkout does not have, an empty and a blank value are refused before anything changes', LONG, async t => {
     const world = await makeWorld(t)
     const head = world.branch('feat')
-    // A later local commit on the branch: an empty -Head must never land it (chat 1's read of -Head: an empty value from a fault in the runner).
+    // A later local commit on the branch: an empty -Head must never land it (an empty value from a fault in a caller).
     git(world.main, 'switch', '-q', 'feat')
     writeFileSync(join(world.main, 'later.txt'), 'a commit after the go\n')
     git(world.main, 'add', '-A')
