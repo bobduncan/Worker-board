@@ -3257,7 +3257,7 @@ async function lineOut(body, w) {
   if (!done.ok) return done
   await updateLine(w.lineFile, kept => withoutItem(kept, named.id))
   if (builder !== null) await makeNote(w, builder, [returnedWord(named.id, why)], named.id)
-  return changed(item, `${named.id} is out of the go-live line (${why}): first in the hand-out, to ${builder ?? 'a free worker'} when free.`, { returned: { id: named.id, builder, why }, wake: roundBackWake(item, w) })
+  return changed(item, `${named.id} is out of the go-live line (${why}): first in the hand-out, to ${builder ?? 'a free worker'} when free.`, { returned: { id: named.id, builder, why } })
 }
 
 /** P3: the main chat or the person lets a line go on that stopped after its faults (its faults counted from none). */
@@ -3320,7 +3320,7 @@ async function lineReturned(body, w) {
   const done = await save(item, found.text, w)
   if (!done.ok) return done
   if (builder !== null) await makeNote(w, builder, [returnedWord(id, why)], id)
-  return changed(item, `${id}: returned by the go-live line (${why}).`, { returned: { id, builder, why }, wake: roundBackWake(item, w) })
+  return changed(item, `${id}: returned by the go-live line (${why}).`, { returned: { id, builder, why } })
 }
 
 /**
@@ -3377,7 +3377,7 @@ function lastReport(item) {
 }
 
 /** The actions of a chat's work call whose `wake`s the server sends after its answer (server.mjs `bridgeWorkOnce`). */
-export const WAKES_AFTER = new Set(['partner-answer', 'escalate', 'words', 'line-out'])
+export const WAKES_AFTER = new Set(['partner-answer', 'escalate', 'words'])
 
 const CUT_LINE = / server: result cut: (\d+) characters\b/
 /** 2026-10-25: `{ cut }`, how many characters the step's last report had before the board cut it at its limit; `{}` when it was not cut. */
@@ -4913,17 +4913,6 @@ function howBlock(body, goal, w, standard = null, effort = null, model = null) {
     ...what,
   ].map(one => `  ${one}`)
   return { ok: true, sections: [['Summary', [summary]], ...(picture === '' ? [] : [['Picture', [picture]]]), ['What we build', what], ['Refined', block]] }
-}
-
-/**
- * B1629 (chat 1's review): a step the go-live line gives back with its refine round still open is not ready, so nobody is handed
- * it, and `refined` was refused while it was in the line: the partner is woken to call it now. Null without an open round or partner.
- */
-function roundBackWake(item, w) {
-  const partner = (w.chats ?? []).find(chat => w.roleOf?.(chat) === 'advisor') ?? null
-  if (partner === null || valueOf(item, 'Refined') !== 'open') return null
-  const id = valueOf(item, 'Id')
-  return { to: partner, id, kind: 'round-back', line: `${id} is back from the line and its round ${roundOf(item)} is open: call refined` }
 }
 
 /** B1629: the states of a step its worker reported, until it is done: in review, and in the go-live line (a flow may have none). */

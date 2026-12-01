@@ -1,7 +1,7 @@
 // B1629 with the go-live line (P3), by the real calls (`work line`, the board's refresh, `line-landed`, `line-returned`, `line-out`):
 // the record of the owed result check stands once per hand-in and holds whatever the step's text says at the landing; a step in the
-// line is not refined, and one that comes back with its round open wakes the partner (chat 1's review, points 5 to 7: the holder is
-// shown every point its self-check asks for). Made-up samples only.
+// line is not refined, and one that comes back with its round open gets the refine gate's word, once (B1659; B1629's own word is gone);
+// the holder is shown every point its self-check asks for (chat 1's review, points 5 to 7). Made-up samples only.
 
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -9,7 +9,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { answer, typed } from '../../fixtures/lines.mjs'
+import { parseConfig } from '../../src/config.mjs'
 import { lineApply } from '../../src/goliveRunner.mjs'
+import { refineWhenDue } from '../../src/refineGate.mjs'
+import { buildState } from '../../src/state.mjs'
 import { WAKES_AFTER } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { lineFileOf, readLine } from '../../src/work/goliveLine.mjs'
@@ -18,7 +22,6 @@ import { valueOf } from '../../src/work/item.mjs'
 import { reconcile } from '../../src/work/reconcile.mjs'
 import { owesResultCheck } from '../../src/work/resultCheck.mjs'
 import { readStore, share } from '../../src/work/store.mjs'
-import { workLineWhy } from '../../src/work/workLines.mjs'
 import { LAMP, NOW, ROLES, fresh, item, items, openQa, remove } from '../qaKit.mjs'
 import { queueFor } from '../queueFor.mjs'
 
@@ -148,45 +151,65 @@ test('a step that went in the line before the record gets one as it lands', () =
   assert.deepEqual((await said(store, id)).slice(-2), [OWES, 'server: check pending'])
 }))
 
-test('back from the line with its round open: the partner is woken to call refined, and the step is ready after it', () => withLine(async store => {
+/** The refine gate's word at a look of the board on this store, put in `outbox`; null for none. */
+async function gateWord(store, outbox, now) {
+  const chats = Object.keys(ROLES)
+  const app = name => JSON.stringify({ title: `Garden - ${name}`, sessionId: `local_${name}`, cliSessionId: `cli-${name}`, cwd: 'C:\\garden', isArchived: false, createdAt: NOW, lastActivityAt: NOW, lastAssistantUuid: 'u-1' })
+  const rested = { text: [typed(NOW - 30 * MIN, 'Lamps'), answer(NOW - 29 * MIN, 'Done.')].join('\n'), isCut: false, modifiedAt: NOW }
+  const raw = {
+    listText: '{"prefix":"Garden - ","main":"Keeper"}', appChatTexts: chats.map(app), tails: Object.fromEntries(chats.map(name => [`cli-${name}`, rested])),
+    planLineTexts: {}, work: { ok: true, dir: store.dir, ...(await readStore(store.dir)) }, adviceText: null, folders: null, askTexts: [], pictureLists: {},
+  }
+  const config = { ...parseConfig('{}', {}), project: 'C:\\garden', advisor: 'Partner' }
+  const board = buildState(raw, { lines: [], outbox, runs: [], now, config })
+  // A step from before the board refined by itself (`since`) gets it too.
+  const due = refineWhenDue(board, outbox, { since: 999, queuedBefore: ['B1'], waiting: [] }, now).refine
+  if (due !== null) outbox.push({ id: `w${outbox.length}`, at: now, ...due, state: 'delivered', deliveredAt: now })
+  return due
+}
+
+test('back from the line with its round open: no word of the call\'s own, one of the refine gate\'s, and the step is ready after refined', () => withLine(async store => {
   for (const way of ['line-returned', 'line-out']) {
+    const outbox = []
     const id = await atWork(store, { ...LAMP_NONE, title: `Light the lamps (${way})` })
     ok(await store.partner({ action: 'refine', id, summary: 'The gate too.' }))
     ok(await lineUp(store, id))
     assert.equal((await store.partner({ action: 'refined', id, what: ['a lamp at the gate'], size: '1 h' })).status, 409)
     const back = way === 'line-returned' ? await returned(store, id) : ok(await store.keeper({ action: 'line-out', id }))
-    assert.deepEqual(back.result.wake, { to: 'Partner', id, kind: 'round-back', line: `${id} is back from the line and its round 2 is open: call refined` }, way)
+    assert.deepEqual(Object.keys(back.result).filter(key => /^wake/.test(key)), [], way)
+    const word = await gateWord(store, outbox, NOW + 5 * MIN)
+    assert.deepEqual([word?.to, word?.about, word?.why, word?.round], ['Partner', id, 'back', 3], way)
+    assert.match(word.text, /\nRound 2 is open: call refined; write a new round only if something changed\.$/)
+    for (const minutes of [6, 40, 24 * 60]) assert.equal(await gateWord(store, outbox, NOW + minutes * MIN), null, `${way}, ${minutes} min`)
     const ready = async () => isReady(await item(store.dir, id), { store: { items: await items(store.dir) } })
     assert.deepEqual([await state(store, id), await ready()], ['refined', false])
-    // The word matters until the round is ready (the outbox's judge).
-    const word = { command: 'work', kind: 'round-back', to: 'Partner', about: id, at: NOW }
-    assert.equal(workLineWhy(word, await items(store.dir)), null)
     ok(await store.partner({ action: 'refined', id, what: ['a lamp at the gate'], size: '1 h' }))
     assert.equal(await ready(), true, way)
-    assert.equal(workLineWhy(word, await items(store.dir)), `${id}'s round is ready`)
-    await give(store, id)
-    assert.equal(workLineWhy(word, await items(store.dir)), `${id} is in progress now, not back on the list`)
-    assert.equal(workLineWhy(word, new Map()), `${id} is gone`)
+    assert.equal(await gateWord(store, outbox, NOW + 25 * 60 * MIN), null, way)
+    ok(await store.keeper({ action: 'drop', id, why: 'the next way' }))
   }
-  // No round open: nobody is woken.
+  // No round open: no word.
   const plain = await atWork(store, { ...LAMP_NONE, title: 'Light the gate' })
   ok(await lineUp(store, plain))
-  assert.equal((await returned(store, plain)).result.wake, null)
+  assert.deepEqual(Object.keys((await returned(store, plain)).result).filter(key => /^wake/.test(key)), [])
+  assert.equal(await gateWord(store, [], NOW + 26 * 60 * MIN), null)
 }))
 
-test('the word goes out: the line\'s runner sends its wakes after a call that went through, the main chat\'s line-out after its answer', async () => {
+test('the line\'s runner makes its call and drops the kept reads, and sends and waits for nothing', async () => {
   const calls = []
-  const apply = answer => lineApply({ workAction: async (body, as) => { calls.push([body.action, as]); return answer }, reset: () => calls.push('reset'), wake: async done => calls.push(['wake', done.result.wake]) })
+  const apply = answer => lineApply({ workAction: async (body, as) => { calls.push([body.action, as]); return answer }, reset: () => calls.push('reset'), wake: async () => calls.push('wake') })
+  // Also when an answer names a chat to wake: no answer of the line's calls does.
   const done = { ok: true, result: { wake: { to: 'Partner' } } }
   assert.equal(await apply(done)({ action: 'line-returned' }), done)
-  assert.deepEqual(calls.splice(0), [['line-returned', 'server'], 'reset', ['wake', { to: 'Partner' }]])
+  assert.deepEqual(calls.splice(0), [['line-returned', 'server'], 'reset'])
   const refused = { ok: false, why: 'not in the go-live line' }
   assert.equal(await apply(refused)({ action: 'line-returned' }), refused)
   assert.deepEqual(calls, [['line-returned', 'server']])
-  assert.deepEqual([...WAKES_AFTER].sort(), ['escalate', 'line-out', 'partner-answer', 'words'])
+  assert.deepEqual([...WAKES_AFTER].sort(), ['escalate', 'partner-answer', 'words'])
   const server = await readFile(new URL('../../server.mjs', import.meta.url), 'utf8')
   assert.match(server, /if \(WAKES_AFTER\.has\(body\?\.action\)\) afterAnswer\(.*sendWakes\(done\)/)
-  assert.match(server, /apply: lineApply\(\{[\s\S]{0,300}wake: done => loops\.run\('golive-wake', \(\) => sendWakes\(done\)\)/)
+  const wired = server.match(/apply: lineApply\(\{[\s\S]*?\n {6}\}\),/)?.[0] ?? ''
+  assert.match(wired, /workAction,\s+reset: \(\) => \{\s+work\.reset\?\.\(\)\s+readState\.reset\(\)\s+\},\s+\}\),$/)
 })
 
 test('a round open on a long step: "work next shows them all" is true, its holder sees every point it must tick', () => withLine(async store => {

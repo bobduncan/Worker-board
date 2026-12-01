@@ -243,13 +243,14 @@ export function stepStatusOf(step, ctx = {}) {
         const ids = asks.map(ask => valueOf(ask, 'Id'))
         return withLine(status('partner', 'Waits for your partner', `waits for your partner: ${ids.join(', ')}`, 'partner', { ...base, why: ids.join(', '), toAdvisor: false, held: false, where: 'partner' }))
       }
-      const where = refineStateOf({ refined: refinedOfItem(items, step) })
+      const refined = refinedOfItem(items, step)
+      const where = refineStateOf({ refined })
       if (where === 'answers') return refine('its refine waits for your answers', 'answers')
       const about = wordsAbout(id, { outbox, byAbout, asks: [] })
       // B312: the board's own rounds reached their cap without a new answer since: the refine gate stopped on it.
       const last = about.at(-1)
       const lastSent = last === undefined || !Number.isFinite(last.at) || !Number.isFinite(now) ? '' : ` (last sent ${sinceClock(last.at, now)})`
-      const stop = refineStop({ id, item: { history: step.sections?.get('History') ?? [] } }, about.filter(one => one.command === 'refine'))
+      const stop = refineStop({ id, refined, item: { history: step.sections?.get('History') ?? [] } }, about.filter(one => one.command === 'refine'))
       if (stop !== null) {
         const rounds = `${stop.rounds} round${stop.rounds === 1 ? '' : 's'}`
         return refine(`its refine stopped after ${rounds}: no word in flight${lastSent}`, 'stopped', { lastSent: last?.at ?? null, stop: refineStopLineOf(id, rounds, { step, held }) })
