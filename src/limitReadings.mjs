@@ -29,7 +29,7 @@ export function readingsKeeper(read) {
 }
 
 /**
- * B1707 (chat 1's review of 8929fb65): the write back after a state build, for one `loops.run('limit-readings', …)`: it throws the
+ * B1707 (chat 1's review of 8929fb65): the write back after a state build, for one `loops.run('limit-readings', ...)`: it throws the
  * look's read error (so the failure shows, and nothing is written over the kept file), writes `now` when it differs from what was
  * read, and otherwise does nothing; it counts as working only after a read that worked.
  */
