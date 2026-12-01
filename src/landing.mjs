@@ -169,6 +169,7 @@ export function gatePassed(output, kind = 'board', exitCode = undefined) {
   if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: kind === 'board' && loadOnly(output) ? 'pc' : 'tests' }
   if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}`, cause: 'pc' }
   // F117 (2026-12-01, found by chat 4 by reading): no slow PC is known to do this, so it is the tests' failure. A skipped test counts as one.
+  // Not for the mod: its test run itself fails a test file without tests ("it declares no test(): nothing ran", " 1 fail", code 1).
   if (kind === 'board' && lines.some(line => /^(?:ℹ|#) tests 0\s*$/.test(line))) return { ok: false, why: 'the summary says tests 0', cause: 'tests' }
   return { ok: true, why: null }
 }

@@ -270,6 +270,7 @@ const WHOLE_WHY = {
   late: 'an error after its test, or after all its tests',
   end: 'its process ended by a signal, or with another code than a failed test has',
   early: 'its process ended before its tests did (it sent no summary of its own)',
+  none: 'it sent no test of its own (it has none, or only groups without any, or its process ended before it sent one)',
 }
 /**
  * F117 (2026-12-01): what a run says, after its summary, of the test files that failed as a whole, with each file as node's own list has
@@ -380,7 +381,8 @@ export function runTests({
       clearInterval(watch)
       awake.read()
       if (awake.slept() > 0) out.write(`\nthe PC slept ${Math.max(1, Math.round(awake.slept() / 60000))} min during this run: the stall watchdog left that out\n`)
-      // F117: node calls a file green when its process ended with 0 before its tests did, and hides a file's own failure after a failed case.
+      // F117: node calls a file green when its process ended with 0 before its tests did, or when it sent no test at all, and hides a file's
+      // own failure after a failed case.
       const failed = stalled ? [] : ownFailures(linesSoFar())
       if (failed.length > 0) out.write(`\n${wholeLines(failed, cwd).join('\n')}\n`)
       // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.

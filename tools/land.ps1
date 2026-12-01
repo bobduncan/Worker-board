@@ -18,7 +18,9 @@
 #     board, the PC's list of boards cannot be read or names no trial copy (-NoTrial lands the main board alone).
 #  2. The gate: `npm test` (and, when the branch touches mods/workers/, the app's `claude.exe plugin test .`) on the exact head in
 #     a temporary worktree with a junction to the main checkout's node_modules, with NO_COLOR=1; the run's own summary line must
-#     say fail 0. The output goes to data/landings/<time>-<branch>.log; a refusal names the failing test files. A full run that
+#     say fail 0, and not tests 0. No test file may have failed as a whole (F117): an error after its tests (late), its process ended
+#     by a signal or with another code (end), or before its tests did (early), or it sent no test of its own (none); the log says which,
+#     after the summary. The output goes to data/landings/<time>-<branch>.log; a refusal names the failing test files. A full run that
 #     fails gets each failing test file run again alone, one at a time (the live-board tests flake under load). One that fails again
 #     alone runs on main's current code too, in a worktree of its own: when each case that failed also fails there, it is not this
 #     change's fault; else it gets one last try on the change (src/compareWithMain.mjs decides, and says what is never compared). The

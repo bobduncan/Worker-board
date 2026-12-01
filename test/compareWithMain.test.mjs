@@ -129,7 +129,7 @@ test("a rerun alone that cannot be compared gets the last try at once, without a
   for (const [alone, why] of [
     [red([A], { run: { ended: false } }), 'the rerun alone did not end by itself'],
     [{ ok: false, cause: 'tests', run: null }, 'the rerun alone did not end by itself'],
-    [red([A], { run: { fileFailed: true } }), 'the rerun alone failed outside any case (the file could not be loaded, or its process ended early)'],
+    [red([A], { run: { fileFailed: true } }), 'the rerun alone failed outside any case (it could not be loaded, its process ended early, it had an error after its tests, or it sent no test)'],
     [red([]), 'the rerun alone names no failing case'],
     [red([A], { tests: null }), 'the rerun alone does not say how many tests it ran'],
   ]) {

@@ -21,8 +21,8 @@ export function endings(text) {
 
 /**
  * F117: the test files that failed as a whole though node's own list of failures may not say so, from the reporter's lines: `[{ file, why }]`,
- * `why` `late` (an error after its test or after all of them), `end` (its process ended by a signal or with another code) or `early` (before
- * its tests did). PURE.
+ * `why` `late` (an error after its test or after all of them), `end` (its process ended by a signal or with another code), `early` (before
+ * its tests did) or `none` (it sent no test of its own). PURE.
  */
 export function ownFailures(text) {
   const found = []
@@ -45,7 +45,8 @@ export function ownFailures(text) {
  * - `cases`: the cases that failed, each as its full name: the names of the groups around it, then its own (`['group', 'case']`). One
  *   that failed twice under the same full name is there twice.
  * - `late`: for each of `cases`, in the same order, whether it only timed out or was cancelled.
- * - `fileFailed`: a file itself failed, outside any case (it could not be loaded, or its process ended early).
+ * - `fileFailed`: a file itself failed, outside any case (it could not be loaded, its process ended early, it had an error after its tests, or it
+ *   sent no test).
  * - `elsewhere`: for a run of the test file `file` alone: something failed in another file too. node gives a case the file that calls
  *   test(), so one that a helper defines has the helper's. The path is matched by its end ("/" or "\"), so a repository path finds
  *   the reporter's whole path. Without `file` always false.

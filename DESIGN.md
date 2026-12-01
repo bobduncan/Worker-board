@@ -8766,7 +8766,8 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   beside a chat's tests) and, only when the branch touches `mods/workers/`,
   `claude.exe plugin test .` in its `mods/workers` (the app's own command-line program under its data folder, never the desktop
   app: none found is a refusal), with `NO_COLOR=1` and no `FORCE_COLOR`; since 2026-11-30 through the queue, at the gate's place. It passes only on the run's own summary line (`src/landing.mjs`,
-  `gatePassed`, colour codes stripped first): `ℹ fail 0` (the mod: ` 0 fail`) at the start of a line, every summary 0, the command's exit code 0; a missing
+  `gatePassed`, colour codes stripped first): `ℹ fail 0` (the mod: ` 0 fail`) at the start of a line, every summary 0, the command's exit code 0; a run that says it ran 0 tests
+  or that a test file failed as a whole is a failure too (F117, "A file's own failure" below); a missing
   summary is a failure, and "fail 0" inside a test's name is none (a grep under `set -e` once let a red merge through). The
   run's output goes to `data/landings/<time>-<branch>.log`, which a refusal names, with the failing test files. **A run that
   fails under load** (2026-11-07: row-words was refused twice by live-board tests that pass alone, different sets each time; two
@@ -9950,7 +9951,7 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
   failures leaves out, and `late` when it only timed out, also on a limit of its own (the text of its error, by gateVerdict's
   `LOAD_FAILURE`), or was cancelled. Such an own limit still counts as done in the `end` line. A file that failed outside any case (it could not be
-  loaded, or its process ended early) gets one with no case.
+  loaded, its process ended early, it had an error after its tests, or it sent no test) gets one with no case.
   A group that failed only for a case in it and a todo get none; a failed hook and the cases it cancelled do. When the run ends by
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
   the log, whose readers would take it for part of a failure. The daily run's step and the comparison with main use it.
@@ -9970,12 +9971,44 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
 
   So the reporter writes a line with no case, once for a file, in three more situations: that diagnostic; an end with a signal or a code
   other than 1; and, when the whole run ends, a file that began tests but sent no summary of its own (not at the file's end, as node may
-  hold back what a file sent). A test has begun once it is taken up (`test:dequeue`). Its `test:start` comes only with its result, and an early
-  end can cut that off: a file whose first test passed and whose second then called `process.exit(0)` at once sent no result at all. A file that starts no test, or skips all of them, gets none. In a main run only a file that really ended
-  early gets such a line, and it changes nothing there: the other readers of these lines (the open files of a stall or a stop, the
-  files' times with P4's list, how long nothing has ended) pass it over, and a run's failed files come from its log. `process.exit(0)` in a
-  file whose tests had all passed is still green in a main run, as before. A newer Node must show the table again before the rules
+  hold back what a file sent). A test or group has begun once it is put in node's queue or taken up (`test:enqueue`, `test:dequeue`). Its `test:start` comes only with its result, and an early
+  end can cut that off: a file whose first test passed and whose second then called `process.exit(0)` at once sent no result at all. The other readers of these lines (the open files of a stall or a stop, the
+  files' times with P4's list, how long nothing has ended) pass it over. A newer Node must show the table again before the rules
   count on it: the test runs these cases for real.
+
+  **F117: the main run goes by them too** (2026-12-01; before, `process.exit(0)` halfway was green there, and the tests after it never ran).
+  Each such line says `why`. A failure that node tells itself has none, and node's own list names that file.
+
+  | `why` | What the file did | What tools/test.mjs says of it |
+  |---|---|---|
+  | `late` | an error after its test, or after all its tests | "an error after its test, or after all its tests" |
+  | `end` | its process ended by a signal, or with a code other than 1 | "its process ended by a signal, or with another code than a failed test has" |
+  | `early` | its process ended in another way, after a test or group had begun and before its summary | "its process ended before its tests did (it sent no summary of its own)" |
+  | `none` | it sent no test of its own | "it sent no test of its own (it has none, or only groups without any, or its process ended before it sent one)" |
+
+  - **`none`** (chat 1's rule): node calls a file without tests green, and one whose process ended with 0 before it sent anything looks the
+    same. (With 1 node itself calls it failed.) A test counts once it is put in node's queue (`test:enqueue`), also when it is skipped or todo. Never by `test:dequeue`: for one that
+    had to wait, its `type` is that of what it is in (Node 24.19.0), so a second group says "test". A group does not count:
+    an empty one has no tests, and node never sees the cases of a skipped one, so a file with only skipped groups is `none` as well (skip the
+    cases instead). Nor does a test that a helper defines: node gives it the helper's file. The run of all 702 files at 2b785060
+    had no such file, so there is no list of exceptions. A file that ever needs one has to be named with its reason.
+  - **A run that can leave cases out** names no file as `none`: one with `--test-name-pattern`, `--test-skip-pattern`, `--test-only` or
+    `--experimental-test-tag-filter` on node's command line (`leavesCasesOut` in the reporter, the one rule; `--test-shard` leaves out whole
+    files, and those never start). A filter in NODE_OPTIONS does not count: it could make a go-live green with hardly any test, so
+    there the files it empties are named. None of land.ps1's command lines has a filter (a test reads them).
+  - **What follows.** After its summary the run says "test files that failed as a whole: N", then each file as node's list would name it, with
+    the words above, and it ends with 1 (a stalled run says nothing of it). `gatePassed` reads that line only after the last summary, as a test
+    may print the words. It is the tests' failure (`tests`), also beside cases that only timed out. So the go-live runs each such
+    file again alone, as any failed one. If that run says it again, the file failed outside any case: main is not asked and
+    can excuse nothing, whatever it would say. It gets the last try, and then it is refused and named (`own-gate`).
+
+  **A run of 0 tests** (F117; chat 4 found by reading that only "fail N" was read) is never green: "the summary says tests 0", in any of
+  the run's summaries. It is the tests' failure when its command ended with 0, as no slow PC is known to cause it, else the PC's. A skipped
+  test counts as a test. It covers what `none` does not see, such as a run that says 0 tests without such a line. It names no file:
+  the main run is refused, a file alone gets its last try and is then refused, main's run excuses nothing, the daily run has no
+  verdict (it is tried again), and the guards get their note, which gives the verdict's own reason. (A guard file that failed as a whole
+  is named, so it refuses there, as a failed one does.) The mod check has no such rule, as it needs none: `claude plugin test` itself
+  fails a test file without tests ("it declares no test(): nothing ran", ` 0 pass`, ` 1 fail`, code 1; a real run with claude 2.1.330).
 - **A run that is stopped** (src/runStop.mjs `stopKind`; land.ps1 asks it with tools/landing.mjs `stop-kind`). It hung (no output for
   15 minutes) or its time was up. Either says "could not check: the PC was slow or a test hung" with the files still open
   (`could-not-check`), never "the change failed". It is `own-gate` only when the change touches every file still open and the run hung:
