@@ -798,6 +798,51 @@ test('a hung write that ends while a reload reads the outbox: the word does not 
   }
 })
 
+test('a hung write that ends while a reload reads the outbox, its word still waiting: a close after the reload is the last on file', async t => {
+  const one = await outboxOf(t)
+  const word = one.word('late')
+  one.hang()
+  const said = one.store.sayKept([word])
+  one.pass(KEPT_HUNG_MS)
+  await said
+  assert.equal(await one.store.writeKept(), 1)
+  await one.hung[0].put()
+  one.readOutbox = async read => {
+    const text = await read()
+    // The word's new write is under way as the reload goes on.
+    one.hang()
+    one.hung[0].end()
+    await settled()
+    return text
+  }
+  await one.store.reload()
+  one.readOutbox = null
+  assert.equal(await one.store.close(word.id, 'dropped', 'its step moved on', AT), true)
+  await one.hung[1].put()
+  one.hung[1].end()
+  await settled()
+  await one.store.writeKept()
+  await one.restart()
+  assert.deepEqual(one.store.outbox().map(each => each.state), ['dropped'])
+  assert.deepEqual(await one.take(), [])
+})
+
+test('a kept word that is written while a reload reads the outbox stays', async t => {
+  const one = await outboxOf(t)
+  one.fail()
+  await one.store.sayKept([one.word('kept')])
+  one.readOutbox = async read => {
+    const text = await read()
+    assert.equal(await one.store.writeKept(), 1)
+    return text
+  }
+  await one.store.reload()
+  one.readOutbox = null
+  assert.deepEqual(one.store.outbox().map(word => word.text), ['kept'])
+  assert.deepEqual(await one.take(), ['kept'])
+  await one.nothingLeft()
+})
+
 test('a reload still shows what another process wrote of a hung write\'s word', async t => {
   const one = await outboxOf(t)
   one.hang()
