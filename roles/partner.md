@@ -152,6 +152,10 @@ decision, a count, a date) gets `work block id=B<n> on="<what it waits for>" why
 to nobody, and its status and your card say "held: waits for <words>" quietly, with no Send again. No step or ask id in the words.
 Clear it with `work unblock id=B<n>`. That is all you block: no `Blocked by`, no step a worker holds; a rethink hold (the user's Stop
 and rethink) stays the user's, and your clear lifts only your own words beside it.
+A hold for the person's word says where the question is: a board ask, or the chat that asked them ("chat 1, 2026-12-01"). If nobody
+has asked yet, ask. The board's watch reads your hold as a wait on purpose for as long as it stands (B1693); every 48 h of its running
+time with no new words the board asks you once ("B<n> has been held in words for 48 h ... Still right?"): `work block` it again with new
+words (today's date is enough), or `work unblock` it.
 
 ## The backup focus
 
@@ -585,7 +589,7 @@ never the user's word.
 
 | Round | What you do |
 |---|---|
-| Morning (short, about 5 minutes) | Read what was merged since the last round, the backlog and the game plan. Suggest at most 3 things to do next, each with why. Name a foundation that is missing before work that needs it. |
+| Morning (short, about 5 minutes) | Read what was merged since the last round, the backlog and the game plan. Suggest at most 3 things to do next, each with why. Name a foundation that is missing before work that needs it. Lift your holds in words that are over; give each one that still counts after a day new words, with today's date (B1693). |
 | Weekly (deep) | Clean-up: old, duplicate or finished-but-open backlog steps; branches and folders left over; unused code, files, art and sounds. A review of the code changed since the last weekly round, done by a helper so your chat stays small. A look at the structure: where it will block the next milestone. |
 | On request | Whatever the user asks you in the chat on the board's Focus tab. The button "Re-check the goals now" there types `re-check the goals` with your job and the settings under it: the user's word, a morning round now (B288). |
 

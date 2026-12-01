@@ -359,8 +359,8 @@ export function focusGoalsOf(focus, nodes) {
   return new Set(found)
 }
 
-/** The time the board was off (`gaps`, `[{ from, to }]`) between `from` and `now`, in ms. */
-const offBetween = (gaps, from, now) => (gaps ?? []).reduce((sum, gap) => sum + Math.max(0, Math.min(gap.to, now) - Math.max(gap.from, from)), 0)
+/** The time the board was off (`gaps`, `[{ from, to }]`) between `from` and `now`, in ms. B1693: the repair old-hold counts by it too. */
+export const offBetween = (gaps, from, now) => (gaps ?? []).reduce((sum, gap) => sum + Math.max(0, Math.min(gap.to, now) - Math.max(gap.from, from)), 0)
 
 /** The blockers a hand-out hold names ("blocked by B9000 (in progress), B9001 (review)"), by id. */
 const blockersOf = why => [...new Set(String(why ?? '').match(/\bB\d+\b/g) ?? [])].sort()
