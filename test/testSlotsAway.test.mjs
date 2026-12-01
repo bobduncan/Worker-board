@@ -488,6 +488,7 @@ test('why a number counts: Away\'s own with its end, or the normal one while Awa
   }
   assert.equal(why(config, mode({ level: 'low', away: undefined }), 1, { level: 'full', away: null }), null)
   assert.equal(why({ testSlots: 2 }, mode({ away: undefined, slots: { full: 2 } }), 2, { level: 'full', away: { since: null, until: null } }), null, 'on now, off in the file')
+  assert.equal(why(config, mode({ away: { since: null, until: null } }), 3, { level: 'full', away: null }), null, 'off now, on without times in the file')
 })
 
 test('the server: the writer asks for the number at each write, both settings are written at once and refused elsewhere, and the page gets why', async () => {
@@ -554,6 +555,9 @@ test('the ⚙ panel: Away\'s own number with − and +, "Same as normal", and wh
     assert.equal(page.find(step(1)).disabled, true)
     await page.click(SAME)
     assert.deepEqual(same(), ['2', 'true', true])
+    const sent = page.sent('/api/settings').length
+    await page.click(SAME)
+    assert.equal(page.sent('/api/settings').length, sent, 'it is so already: nothing is sent')
     await page.click(step(-1))
     assert.deepEqual([...same(), page.find(step(-1)).disabled], ['1', 'false', false, true])
     assert.deepEqual(page.sent('/api/settings').map(one => one.body), [3, null, 1].map(value => ({ key: 'testSlotsAway', value })))
