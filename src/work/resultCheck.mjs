@@ -140,7 +140,7 @@ function handedInAtMs(item) {
  * the board closed both unchecked): the board's ONE rule for whether a step in review owes a result check. Its report fixed that
  * from the points and the Standard of that moment and wrote it in History (`reportOwes`); no edit after it, by a call or by hand,
  * changes the answer. Whether an owed check is over is each reader's own question, as before: a passed check (`resultCheckOf`),
- * its fix done (`fixesThrough`), the person's tick or Accept (the step is done), or a board with no partner (guards.mjs).
+ * its fix done (`fixesThrough`), the person's tick or Accept (the step is done), or a board whose settings name no partner (guards.mjs).
  * A step reported before this record owes one when its points or Standard ask for it, when a check task of it is still open
  * (one made before its last report serves that report too: api.mjs `qaStep`), or when one was made for it since its last report,
  * whatever became of that task (both times are to the minute: a task of the report's own minute counts).
