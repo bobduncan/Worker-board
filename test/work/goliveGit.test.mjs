@@ -342,7 +342,7 @@ const gitBut = ({ when, then, run = true }) => async (args, options) => {
 }
 const history = one => one.sections.get('History') ?? []
 const originHeadOf = async (board, branch = 'b') => (await git(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: board })).out.split(/\s+/)[0]
-const TAKES = /takes the head origin has for b now: [0-9a-f]{8} \(was [0-9a-f]{8}\); a go on it lands it/
+const TAKES = /takes the head origin has for b now: [0-9a-f]{8} \(was [0-9a-f]{8}[^)]*\); a go on it lands it/
 
 test('chat 1\'s read 1, real git: go on H0, the merge M1 pushed, a pause stops the start; the go taken back and a new one given on origin\'s head M1: the item lands from M1', async t => {
   const { author, board } = await repos(t)
@@ -457,6 +457,14 @@ test('the one fact, real git: the merge\'s push reached origin but its answer wa
   assert.notEqual(m1, h0, 'origin took the merge')
   const kept = (await readLine(lineFileOf(data))).items[0]
   assert.deepEqual([kept.state, kept.head, kept.pushing], ['waiting', h0, m1], 'the head is still h0: nothing was recorded after the lost answer')
+  // Chat 1's read of the one-fact head, 3: the next look takes the merge as the head, but the fault's wait stays: the new head is the line's own.
+  clock.now += 30_000
+  const soon = await runner.pass()
+  assert.deepEqual([soon.did, started.length], ['none', 0], soon.why)
+  assert.match(soon.why, /tried again after its fault/)
+  const took = (await readLine(lineFileOf(data))).items[0]
+  assert.deepEqual([took.head, took.pushing, Number.isFinite(took.retryAt)], [m1, undefined, true], 'the head taken, the wait kept')
+  assert.ok(history(await item(store.dir, id)).some(one => /the line's own merge, whose answer was lost/.test(one)))
   clock.now += 3 * 60_000
   const second = await runner.pass()
   assert.deepEqual([second.did, started.length, pushes], ['started', 1, 1], second.why)
@@ -575,5 +583,44 @@ test('the one fact, real git: given back for a conflict, the builder resolves it
   const second = await runner.pass()
   assert.deepEqual([second.did, started.length], ['started', 1], second.why)
   assert.deepEqual([(await readLine(lineFileOf(data))).items[0].head, valueOf(await item(store.dir, id), 'State')], [h1, 'in line'])
+})
+
+test('real git, small check 4: an octopus merge, a conflict kept by hand in a quoted (accented) name, and a rename of DESIGN.md are not covered', async t => {
+  const { author, board } = await repos(t)
+  // (a) The octopus: b merges two side branches at once.
+  const h0 = await branchOf(author, 'b')
+  await branchOf(author, 's1')
+  await branchOf(author, 's2')
+  await must(['checkout', '-q', 'b'], author)
+  await must(['merge', '--no-edit', '-q', 's1', 's2'], author)
+  await must(['push', '-q', 'origin', 'b'], author)
+  const octopus = await goCoverage({ branch: 'b', head: await headOf(author) }, go(h0), { git, boardDir: board })
+  assert.equal(octopus.covered, false)
+  assert.match(octopus.why, /has 3 parents, not a merge of main alone/)
+  // (b) café.md added on both sides with other words: the merge keeps one by hand.
+  const c0 = await branchOf(author, 'c', 'docs/caf\u00e9.md')
+  await mainMoves(author, 'docs/caf\u00e9.md', 'main\'s words\n')
+  await must(['checkout', '-q', 'c'], author)
+  await must(['fetch', '-q', 'origin'], author)
+  assert.notEqual((await git(['merge', '--no-edit', '-q', 'origin/main'], { cwd: author })).code, 0, 'the add/add conflict')
+  await commit(author, 'docs/caf\u00e9.md', 'both\n', 'c: merge main by hand')
+  await must(['push', '-q', 'origin', 'c'], author)
+  const quoted = await goCoverage({ branch: 'c', head: await headOf(author) }, { ...go(c0), branch: 'c' }, { git, boardDir: board })
+  assert.equal(quoted.covered, false)
+  assert.match(quoted.why, /resolved by hand in docs\/caf\u00e9\.md$/, quoted.why)
+  // (c) DESIGN.md renamed in the merge: a delete and an add, not a plain change.
+  const d0 = await branchOf(author, 'd', 'DESIGN.md')
+  await mainMoves(author, 'DESIGN.md', '# design\nmain\'s line\n')
+  await must(['checkout', '-q', 'd'], author)
+  await must(['fetch', '-q', 'origin'], author)
+  const merging = await git(['merge', '--no-edit', '-q', 'origin/main'], { cwd: author })
+  if (merging.code === 0) await must(['reset', '-q', '--soft', 'HEAD~1'], author)
+  await must(['rm', '-q', '--cached', 'DESIGN.md'], author)
+  await rm(join(author, 'DESIGN.md'), { force: true })
+  await commit(author, 'DESIGN-2.md', '# design, renamed\n', 'd: merge main, DESIGN.md renamed')
+  await must(['push', '-q', 'origin', 'd'], author)
+  const renamed = await goCoverage({ branch: 'd', head: await headOf(author) }, { ...go(d0), branch: 'd' }, { git, boardDir: board })
+  assert.equal(renamed.covered, false)
+  assert.match(renamed.why, /resolved by hand in .*DESIGN/, renamed.why)
 })
 

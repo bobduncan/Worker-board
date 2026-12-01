@@ -58,7 +58,7 @@ const lower = value => text(value).toLowerCase()
 function itemOf(raw) {
   if (raw === null || typeof raw !== 'object' || !/^B\d+$/.test(text(raw.step)) || text(raw.branch) === '' || !/^[0-9a-f]{7,40}$/i.test(text(raw.head))) return null
   const one = { step: text(raw.step), branch: text(raw.branch), head: text(raw.head).toLowerCase(), by: text(raw.by), at: Number.isFinite(raw.at) ? raw.at : null, go: text(raw.go), result: text(raw.result), held: raw.held === true, state: STATES.includes(raw.state) ? raw.state : 'waiting' }
-  // Chat 1's go kept on the board (goliveGo.mjs): `waitsGo` while the item is held for a go; `goHead` the head of the go that covers it.
+  // Chat 1's go kept on the board (goliveGo.mjs): `waitsGo` while no recorded go covers the head it lands (the one rule: shown, no hold); `goHead` the head of the go that covers it.
   if (raw.waitsGo === true) one.waitsGo = true
   if (Number.isFinite(raw.waitsGoSince)) one.waitsGoSince = raw.waitsGoSince
   if (/^[0-9a-f]{7,40}$/i.test(text(raw.goHead))) one.goHead = text(raw.goHead).toLowerCase()
@@ -76,6 +76,8 @@ function itemOf(raw) {
   if (typeof raw.merged === 'string' && raw.merged !== '') one.merged = raw.merged
   if (Number.isFinite(raw.whole)) one.whole = raw.whole
   if (Number.isFinite(raw.retryAt)) one.retryAt = raw.retryAt
+  // The one fact: its branch was missing from origin's answer at the last look; gone in two looks in a row goes back (goliveRunner.mjs).
+  if (raw.goneOrigin === true) one.goneOrigin = true
   if (Number.isFinite(raw.counted)) one.counted = raw.counted
   if (typeof raw.pushing === 'string' && /^[0-9a-f]{40}$/i.test(raw.pushing)) one.pushing = raw.pushing.toLowerCase()
   // Review 8: every head the runner pushed itself, kept until the item leaves the line.
@@ -121,7 +123,7 @@ export function withItem(line, item) {
   return { ...line, items: [...line.items, { held: false, state: 'waiting', ...item }] }
 }
 /** What an item's earlier entry leaves behind: cleared when the step goes in again with another head. */
-const LEFTOVERS = ['pushed', 'pushing', 'goHead', 'goWhy', 'waitsGo', 'waitsGoSince', 'goBackTold', 'retryAt', 'lastError', 'unchecked', 'uncheckedTold', 'pid', 'startedAt', 'goneAt', 'counted']
+const LEFTOVERS = ['pushed', 'pushing', 'goHead', 'goWhy', 'waitsGo', 'waitsGoSince', 'goBackTold', 'retryAt', 'lastError', 'unchecked', 'uncheckedTold', 'pid', 'startedAt', 'goneAt', 'goneOrigin', 'counted']
 /**
  * The one fact (chat 1's small check, 2026-12-01): the head an item lands is the head ORIGIN has for its branch. The look reads it once
  * for every waiting item (goliveRunner.mjs `originHeads`) and writes it on the item (`head`, with one History line when it changed), so

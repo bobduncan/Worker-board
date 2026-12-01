@@ -10869,6 +10869,27 @@ was about (branch, head, go, origin/main's head), and a running landing is settl
 **What `failing` looks like** on a step that comes back from the line: the Returned field's "failing: <files>" is the landing line's own
 list when red files were run again (idea 2), else the gate log's red files, else F89's guard output beside the gate log.
 
+**The one fact (chat 1's small check of ed7b05ab, 2026-12-01): the head an item lands is the head origin has for its branch.** Every look
+reads origin's heads once, in one `ls-remote` naming main and every waiting branch (goliveRunner.mjs `originHeads`); an answer without
+main, or none, means origin was not read: nothing changes and nothing starts. Every waiting item takes that head (`takeOriginHeads`):
+the runner's own merge, a push whose answer was lost and a builder's new commit are one case, said in one History line ("takes the
+head origin has for <branch> now: ..."); a new commit is taken over, never given back; the go must cover exactly that head (`goCoverage`:
+the go's head, or clean merges of main on it). `pushing` and `pushed` decide nothing (kept for `landedOnMain`; cleared when the step goes
+in again with another head). `mergeMain` merges from origin's head and must find the item's head there: elsewhere is a move during the
+look, nothing is merged, the next look takes it (`again`); the pushed merge is recorded as the item's head right after the push, before
+`update-ref`. A branch missing from origin's answer goes back only when it is missing in two looks in a row, never while the line is
+stopped or paused or the item is held; one whose head is already on main is landed all the same. A fault's wait is cleared for a
+builder's commit and kept for the line's own merge. A landing without its pid on the item (the pid's write failed, or the board stopped
+right after land.ps1 started) is found by the lock's -By (`lockPidFor`: `lineBy(item)`, fresh lock), never marked gone. The start is
+written ('landing', no pid) before the last look and goes back to 'waiting' on a no; the line file is written beside itself and moved
+in place, its temp removed on a failure. A coverage answer git cannot give is counted per step (held items left out) and shown with the
+step id and git's words from the fourth look (`warn`, the `golive-coverage` loop); only a failed `ls-remote` or fetch of main concerns the
+whole line. `byHandOf` refuses whatever is not known clean: exactly two parents, names from `--name-status -z --no-renames`, only a
+plain change of DESIGN.md allowed. A go reason is cut to one form of at most 300 characters (the first three files and "and N more")
+before it is compared or saved. tools/go.mjs changes the gos file under a lock that names its owner: EPERM, EACCES and EBUSY mean busy,
+a stale lock is checked again right before it is taken over, a run removes only its own lock, and a failed release still answers
+"recorded". The real-git tests of it all: test/work/goliveGit.test.mjs.
+
 ## F125: a test never reaches a real git repository (2026-12-01)
 
 A git that finds GIT_DIR (or GIT_INDEX_FILE and the like) in its environment works on that repository, whatever folder it was started

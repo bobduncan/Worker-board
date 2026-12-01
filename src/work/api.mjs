@@ -3120,7 +3120,8 @@ async function lineUp(body, w) {
   const head = line(body.head ?? body.commit, 60).toLowerCase()
   if (!/^[0-9a-f]{7,40}$/.test(head)) return refuse(400, `Name the head of ${branch} you pushed in "head" (its commit hash, 7 to 40 characters).`)
   // Chat 1's go kept on the board (goliveGo.mjs, its core review of the combo): the worker's own words of the go are kept when given, but
-  // decide nothing: the item waits, held, until a recorded go covers its head (below, and the runner's `settleGos` for a go that comes later).
+  // decide nothing: the item waits, NOT held (the one rule: a go is no hold), until a recorded go covers the head origin has for the branch
+  // (below, and the runner's `settleGos` for a go that comes later).
   const go = line(body.go ?? body.text, 300)
   if (go !== '' && !GO_TIME.test(go)) return refuse(400, `"go" quotes chat 1's go with its time ("go for ${id} · 15:24"), or is left out: the board waits for chat 1's recorded go.`)
   // Chat 1's core review of the combo (2026-11-30): a step still blocked, or waiting for something, lands after that, never ahead of it (a

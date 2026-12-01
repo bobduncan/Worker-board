@@ -9,8 +9,10 @@
 // Part B's review (2026-12-01), 7: the ls-remote comes FIRST; then the file is read, changed and written under a lock shared by every
 // run (`golive-gos.json.lock`), so two runs side by side lose nothing and a withdrawal that ends during another run's ls-remote stands.
 // Only a missing file is empty: a torn file, or one that cannot be read now, is refused with its words and left as it is.
+import '../src/gitEnv.mjs' // first (F125)
 import { execFile } from 'node:child_process'
-import { mkdir, rm, stat } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -34,19 +36,49 @@ function options(args) {
 
 const git = (args, cwd) => new Promise(done => execFile('git', args, { cwd, windowsHide: true, encoding: 'utf8', timeout: 30_000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out: String(out ?? '').trim(), err: String(err ?? '').trim() })))
 
-/** The lock of the gos file taken (a folder, made by one run alone), or an error after the wait; `release()` gives it back. */
-export async function lockGos(file, { now = Date.now, staleMs = LOCK_STALE_MS, tries = 60, waitMs = 100 } = {}) {
+/** What makes a lock busy and not an error: it is there (EEXIST), or Windows holds it for a moment (EPERM, EACCES, EBUSY, ENOTEMPTY). */
+const BUSY = ['EEXIST', 'EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY']
+/** The lock's files, as a seam for the tests. */
+export const LOCK_FILES = { mkdir, writeFile, readFile, rm, stat }
+/**
+ * The lock of the gos file taken (a folder, made by one run alone, with an `owner` file naming this run), or an error after the wait;
+ * `release()` gives it back: only its own (a lock another run took over after a stale check is left to that run), true when it did.
+ * Chat 1's small check (2026-12-01), 6: EPERM, EACCES and EBUSY are busy, not errors; a stale lock is checked again right before it is
+ * taken over (its owner and age as they are NOW), so a lock just renewed or taken by another run is never removed.
+ */
+export async function lockGos(file, { now = Date.now, staleMs = LOCK_STALE_MS, tries = 60, waitMs = 100, owner = `${process.pid}-${randomBytes(4).toString('hex')}`, fs = LOCK_FILES } = {}) {
   const lock = `${file}.lock`
+  const mark = join(lock, 'owner')
+  const ownerOf = () => fs.readFile(mark, 'utf8').then(one => one.trim(), () => null)
+  const ageOf = () => fs.stat(lock).then(one => now() - one.mtimeMs, () => null)
+  const release = async () => {
+    if (await ownerOf() !== owner) return false
+    await fs.rm(lock, { recursive: true, force: true })
+    return true
+  }
   for (let tried = 0; tried < tries; tried += 1) {
     try {
-      await mkdir(lock)
-      return { release: () => rm(lock, { recursive: true, force: true }) }
+      await fs.mkdir(lock)
     } catch (error) {
-      if (error?.code !== 'EEXIST') return { error: `the gos file's lock could not be taken (${error?.code ?? error?.message})` }
-      const age = await stat(lock).then(one => now() - one.mtimeMs, () => 0)
-      if (age > staleMs) { await rm(lock, { recursive: true, force: true }).catch(() => {}); continue }
+      if (!BUSY.includes(error?.code)) return { error: `the gos file's lock could not be taken (${error?.code ?? error?.message})` }
+      const age = await ageOf()
+      const who = await ownerOf()
+      if (age !== null && age > staleMs) {
+        // The fresh check: the same owner, still stale, right before the takeover.
+        const [ageNow, whoNow] = [await ageOf(), await ownerOf()]
+        if (ageNow !== null && ageNow > staleMs && whoNow === who) await fs.rm(lock, { recursive: true, force: true }).catch(() => {})
+        continue
+      }
       await new Promise(done => setTimeout(done, waitMs))
+      continue
     }
+    try {
+      await fs.writeFile(mark, owner)
+    } catch (error) {
+      await fs.rm(lock, { recursive: true, force: true }).catch(() => {})
+      return { error: `the gos file's lock could not be marked (${error?.code ?? error?.message})` }
+    }
+    return { release, owner }
   }
   return { error: 'another run of go.mjs holds the gos file: try again in a moment' }
 }
@@ -80,9 +112,10 @@ export async function recordGo({ branch, head, by, step = null, withdraw = false
       return { ok: true, code: 0, line: `the go for ${branch} at ${head.slice(0, 8)} is taken back by ${by} (every standing go of ${branch} with it); an item of the line that waited on it waits again` }
     }
     await writeGos(file, withGo(gos, { branch, head: remote, by, at: now, step }))
-    return { ok: true, code: 0, line: `go recorded: ${branch} at ${remote.slice(0, 8)} by ${by}${step ? ` for ${step}` : ''}; the line lands it (that head, or clean merges of main on it) as soon as it is its turn` }
+    return { ok: true, code: 0, line: `go recorded: ${branch} at ${remote.slice(0, 8)} by ${by}${step ? ` for ${step}` : ''}; the line lands the head origin has for ${branch} as soon as it is its turn, while that is this head or a clean merge of main on it (a new commit needs a new go)` }
   } finally {
-    await taken.release()
+    // A release that fails (Windows holding the folder) changes nothing of what was recorded: the lock goes stale and is taken over.
+    await taken.release().catch(() => {})
   }
 }
 
