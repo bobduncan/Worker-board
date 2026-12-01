@@ -127,7 +127,7 @@ import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/code
 import { OWNER_JOB, OWNER_ROLE, ownerFirst, ownerStartWords, talkPartnerOf } from './src/talkPartner.mjs'
 import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
 import { HANDS_GONE_MS, OPEN_CHECK_MS, OPEN_FIRST_MS, chatToOpen, handsGone, isFolder, isProgram, newestSender, openChat } from './src/opener.mjs'
-import { BOARD_KEY, SLOW_START_WHY, WAKE_JOB, WORDS_LINE, claim as claimWake, isSlowStart, outcomeOf as wakeOutcomeOf, emptyWakes, handMayTakeOver, inFirstTurn, isWakeOnItsWay, launchPlan, takeLine, wakeCarriedTake, failedToSend as wakeFailedToSend, givenBack as wakeGivenBack, handTried, carrierWords, carryAfterSilent, carryPlan, heard as wakeHeard, heardClaim as wakeHeardClaim, newSpell, nextPath as wakeNextPath, nobodyRunsSpell, pass as wakeVerdicts, pathsOf as wakePathsOf, reopenLanesOf, noteRun as wakeNoteRun, personAgain, readWakes, reopenSpells as wakeReopen, rowOf as wakeRow, sent as wakeSent, spellOf, triedWords, turnEnded as wakeTurnEnded, wakeJobId, wakeNeeds, wakesSaver } from './src/wake.mjs'
+import { BOARD_KEY, SLOW_START_WHY, WAKE_JOB, WORDS_LINE, claim as claimWake, isSlowStart, outcomeOf as wakeOutcomeOf, emptyWakes, handMayTakeOver, inFirstTurn, isWakeOnItsWay, launchPlan, takeLine, wakeCarriedTake, failedToSend as wakeFailedToSend, givenBack as wakeGivenBack, handTried, carrierWords, carryAfterSilent, carryPlan, heard as wakeHeard, heardClaim as wakeHeardClaim, newSpell, nextPath as wakeNextPath, nobodyRunsSpell, pass as wakeVerdicts, pathsOf as wakePathsOf, reopenLanesOf, noteRun as wakeNoteRun, personAgain, readWakes, reopenSpells as wakeReopen, rowOf as wakeRow, sent as wakeSent, spellOf, triedWords, turnEnded as wakeTurnEnded, verdictMsOf, wakeJobId, wakeNeeds, wakesSaver } from './src/wake.mjs'
 import { wakeIdsOf } from './src/ownChat.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, isSendThatWent, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
@@ -3487,11 +3487,13 @@ async function main(args) {
     const looked = await wakeLook(given)
     if (isWakeLook(looked, { startedAt, unknownAfterMs: unknownAfterMs() })) wakeLooked = true
   }
+  /** F115: the verdict window (the real one unless a board copy under test shortens it; wake.mjs `verdictMsOf`). */
+  const wakeVerdictMs = verdictMsOf(process.env.WORKER_BOARD_WAKE_VERDICT_MS)
   /** One wake pass, on the state it answers. */
   const wakeLook = async given => {
     const now = clock()
     let changed = false
-    for (const { chat, attempt } of wakeVerdicts(wakes, now)) {
+    for (const { chat, attempt } of wakeVerdicts(wakes, now, { verdictMs: wakeVerdictMs })) {
       sayVerdict(chat, attempt)
       changed = true
     }

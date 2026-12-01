@@ -14,13 +14,20 @@ import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
 import { foldOutbox } from '../src/store.mjs'
-import { SLOW_START_WHY } from '../src/wake.mjs'
+import { SLOW_START_WHY, WAKE_VERDICT_MS, verdictMsOf } from '../src/wake.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
 const NOW = Date.now()
 const MIN = 60_000
 const SPELL = NOW - 40 * MIN
+/**
+ * F115: the dead-chat case's verdict window (WORKER_BOARD_WAKE_VERDICT_MS on its board copy only): the real 2 minutes made the file take 190 s in
+ * a go-live. 5 s keeps every order of the real board: the courier's call (the next line of the case) comes well inside it, the wake pass that
+ * judges runs within OPEN_CHECK_MS after it, and the launch follows the verdict as before. The first case keeps the real window: its wake's
+ * own report must beat the clock, as on a real board.
+ */
+const VERDICT_MS = 5_000
 /** The app's answer as the live hands brought it on 2026-11-25..27 (the session id and the project's name replaced). */
 const SLOW_ANSWER = 'Message not delivered to session local_w2 ("Game - Worker 2"): "that session gave no sign of starting on it within 20s (it may be waiting for approval there, or still starting)". (delivery: undelivered; message_id: 00000000-0000-4000-8000-000000000001)'
 /** The page's word to wake Worker 2 (a B577 wake word): a hand's job. */
@@ -75,7 +82,7 @@ const W2 = '2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b'
 /** An answer of the person waiting for Worker 2: a wake need that stands until the chat takes it (wake.mjs `wakeNeeds`, case 5). */
 const ANSWER_WORD = { id: 'answer0000000001', at: NOW - MIN, to: 'Worker 2', ask: 'chat:Worker 2', text: 'Yes, go on.', state: 'waiting' }
 
-async function boardWith(t, { lines = [WAKE_WORD] } = {}) {
+async function boardWith(t, { lines = [WAKE_WORD], env = {} } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'board-outcomes-'))
   const started = []
   t.after(async () => {
@@ -102,7 +109,7 @@ async function boardWith(t, { lines = [WAKE_WORD] } = {}) {
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'outcomes', refreshSeconds: 5, project, port, gamePort: 7340, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
   const launchFile = join(dir, 'launches.jsonl')
-  const { out } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: '0', WORKER_BOARD_OPEN_STUB: launchFile })
+  const { out } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: '0', WORKER_BOARD_OPEN_STUB: launchFile, ...env })
   const base = `http://127.0.0.1:${port}`
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   const call = (path, body) => fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key, 'X-Workers-Mod': '0.27.1' }, body: JSON.stringify(body) })
@@ -172,10 +179,10 @@ test('P2.1 wired: the hand\'s slow answer is a sent wake on the board, the chat\
   await until(async () => Number.isFinite((await record()).courierAt), 'and in the record\'s file (a second later)')
 })
 
-test('a dead chat (chat 1\'s decision 1, wired): the slow answer is judged by the clock after 2 minutes, its outcome line says failed, and the launch follows at once, no carry word', { timeout: 300_000 }, async t => {
+test('a dead chat (chat 1\'s decision 1, wired): the slow answer is judged by the clock after the verdict window, its outcome line says failed, and the launch follows at once, no carry word', { timeout: 300_000 }, async t => {
   // The need is the person's answer waiting for Worker 2 (the page's wake word of the first case is delivered with the slow answer, as with a
   // hand's ok: then nothing waits for the chat and no launch is due). The hand's job is the record's wake job for Worker 2.
-  const { json, claim, outcomes, launches, words, record } = await boardWith(t, { lines: [ANSWER_WORD] })
+  const { json, claim, outcomes, launches, words, record } = await boardWith(t, { lines: [ANSWER_WORD], env: { WORKER_BOARD_WAKE_VERDICT_MS: String(VERDICT_MS) } })
   let jobs = []
   await until(async () => {
     jobs = (await claim()).filter(job => job.chat === 'Worker 2')
@@ -186,14 +193,21 @@ test('a dead chat (chat 1\'s decision 1, wired): the slow answer is judged by th
   await json('/api/bridge/hands-done', { chat: 'Worker 1', session: 'w1-id', results: [{ id: jobs[0].id, ok: false, why: SLOW_ANSWER }] })
   // The courier calls before the verdict: a silent send would now earn its carry word (B1279); the slow one must not.
   await json('/api/bridge/wakes-due', {})
-  // Worker 2 never reports. The pass runs once a minute: the verdict comes within about three minutes of the answer.
-  await until(async () => (await outcomes()).some(one => one.outcome === 'failed'), 'the failed outcome line', 200_000)
+  // Worker 2 never reports. The pass runs once a minute (OPEN_CHECK_MS): the verdict comes within about a minute after the window.
+  await until(async () => (await outcomes()).some(one => one.outcome === 'failed'), 'the failed outcome line', 120_000)
   const [line] = (await outcomes()).filter(one => one.outcome === 'failed')
   assert.deepEqual([line.chat, line.path, line.by, line.slow, line.why], ['Worker 2', 'message', 'Worker 1', true, 'no report within 2 minutes of the message'])
-  assert.ok(line.afterMs >= 2 * MIN - 1000 && line.at >= answered + 2 * MIN - 1000, JSON.stringify(line))
+  assert.ok(line.afterMs >= VERDICT_MS - 1000 && line.at >= answered + VERDICT_MS - 1000, JSON.stringify(line))
   // The launch follows (the stub records it), and no carry word is written for Worker 2.
   await until(async () => (await launches()).some(one => one.chat === 'Worker 2'), 'the launch of the dead chat', 90_000)
   assert.deepEqual((await words()).filter(one => one.command === 'wake-carry' && one.about === 'Worker 2'), [], 'no carry word after a slow silence')
   await until(async () => (await record()).wakes?.['Worker 2']?.at(-1)?.attempts.some(one => one.path === 'launch'), 'the launch in the record')
   assert.equal((await outcomes()).length, 1, 'the launch has no verdict yet: one line')
+})
+
+test('F115: the test-only window counts only as a whole number over 0; anything else leaves the real 2 minutes (the live board sets nothing)', () => {
+  assert.equal(WAKE_VERDICT_MS, 2 * MIN)
+  assert.equal(verdictMsOf(String(VERDICT_MS)), VERDICT_MS)
+  assert.equal(verdictMsOf('1'), 1)
+  for (const wrong of [undefined, '', '0', '-5000', 'abc', '5000.5', '5e3x', ' ', 'Infinity', 'NaN']) assert.equal(verdictMsOf(wrong), WAKE_VERDICT_MS, JSON.stringify(wrong))
 })
