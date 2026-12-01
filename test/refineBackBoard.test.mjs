@@ -141,12 +141,12 @@ async function garden(t, { state = 'refined' } = {}) {
       await writeFile(join(work, 'B5.md'), step('refined'))
       await g.call()
     },
-    /** A work call of a chat, after which the board reads the store anew (a hand edit shows only within half a minute). */
     /** A work call of the partner's. */
     partner: async body => {
       const reply = await bridge('work', { chat: 'Advisor', session: 'advisor-id', id: 'B5', ...body })
       assert.equal(reply.status, 200, await reply.text())
     },
+    /** A work call of a chat, after which the board reads the store anew (a hand edit shows only within half a minute). */
     call: () => bridge('work', { chat: 'Main', session: 'main-id', action: 'note', to: 'you', text: 'The lamps came.' }).then(reply => reply.text(), () => null),
     archive: isArchived => writeFile(appFile('Advisor'), appChat('Advisor', isArchived)),
     state: async () => {
