@@ -126,16 +126,23 @@ function droppedOf(value) {
   return { title, at, why: why.join(' · ') }
 }
 
+/** B358: the verdicts a re-check's line can carry; B422: any other is 'unknown'. */
+const RECHECK_VERDICTS = ['passed', 'failed', 'waits for you']
+
 /**
  * B358: a re-check's line, "Rechecked (<date time>, <who>): passed · 3 of 3 points pass · evidence <path>" (or
- * "failed · ... · gap: <points>", "waits for you · ... · for you: <points>"): `{ at, by, verdict, summary, gap, evidence }`.
+ * "failed · ... · gap: <points>", "waits for you · ... · for you: <points>"): `{ at, by, verdict, summary, gap, evidence }`, the
+ * verdict one of RECHECK_VERDICTS or 'unknown' (B422).
  */
 function recheckOf(text) {
   const [, inside = '', value = ''] = text.match(/^Rechecked\s*\(([^)]*)\):\s*(.*)$/) ?? []
   const [at = '', by = ''] = inside.split(',').map(one => one.trim())
   const parts = value.split(' · ').map(one => one.trim())
   const named = start => parts.find(one => one.startsWith(start))?.slice(start.length).trim() ?? null
-  const verdict = ['passed', 'failed', 'waits for you'].includes(parts[0]) ? parts[0] : 'failed'
+  // B422 (place 10 of docs/robustness-2026-10.md): the verdict is the first part, trimmed and in any case ("Passed" by hand is
+  // passed). Any other word, an empty one too, is 'unknown': never failed, never passed, never an attempt for the goal guard.
+  const said = parts[0].replace(/\s+/g, ' ').toLowerCase()
+  const verdict = RECHECK_VERDICTS.includes(said) ? said : 'unknown'
   return { at, by, verdict, summary: parts.find(one => /\bpoints? pass\b/.test(one)) ?? '', gap: named('gap:') ?? named('for you:'), evidence: named('evidence') }
 }
 

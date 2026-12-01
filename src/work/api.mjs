@@ -67,7 +67,7 @@ import { routingAction } from './routing/api.mjs'
 import { CHANGES, GOAL_MAP, OFF_VIEW, PERSON, READS, ROLES, SERVER } from './actions.mjs'
 import { writeView } from './view.mjs'
 import { rowWordsOf, rowWordsText } from './rowWords.mjs'
-import { groupOfStep } from '../goalGuard.mjs'
+import { cutWords, groupOfStep } from '../goalGuard.mjs'
 import { HOLD_MINUTES, HOLD_ROUTE, heldAsksDue, heldFrom, holdHistory, holdLine, isHeld, notRecheckedLine, saysStillStands, stillStandsLine, wasReleased } from './askHold.mjs'
 import { offMsOf } from './handoverBoard.mjs'
 import { HOLDABLE, WITH_WORKER, heldBy, rethinkHolds, rethinkLine, rethinkWords, withHold, withoutHoldOf } from './rethink.mjs'
@@ -112,6 +112,8 @@ const STEP_ID = /^B\d+$/
 const CLOSED_STEP = ['done', 'dropped']
 const ANY_ID = /^(?:[A-Z]\d+|L-[0-9a-f]{8})$/
 const ONLY_IDS = /^B\d+(?:(?:\s*,\s*|\s+and\s+)B\d+)*$/
+/** B358, B422: the most characters a goal's re-check keeps of its gap or its "for you" points, the "…" of a cut among them. */
+export const RECHECK_GAP_CHARS = 400
 const TEXT_CHARS = 4000
 const LINE_CHARS = 300
 /** B856: in the text or picture of a new step, this becomes the step's own id (the Bugs tab names its pictures by it). */
@@ -3806,8 +3808,8 @@ async function goalCheck(body, w) {
   const judged = points.filter(one => one.verdict === 'ask').map(one => one.text)
   const summary = `${points.filter(one => one.verdict === 'pass').length} of ${points.length} points pass${score === '' ? '' : `, score ${score}`}`
   const verdict = failed.length > 0 ? 'failed' : judged.length > 0 ? 'waits for you' : 'passed'
-  // The review: the gap is cut, never the evidence after it.
-  const tail = failed.length > 0 ? ` · gap: ${failed.join('; ').slice(0, 400)}` : judged.length > 0 ? ` · for you: ${judged.join('; ').slice(0, 400)}` : ''
+  // The review: the gap is cut, never the evidence after it. B422: with a visible mark, never through a character (goalGuard.mjs `cutWords`).
+  const tail = failed.length > 0 ? ` · gap: ${cutWords(failed.join('; '), RECHECK_GAP_CHARS)}` : judged.length > 0 ? ` · for you: ${cutWords(judged.join('; '), RECHECK_GAP_CHARS)}` : ''
   const done = await w.goalChecked({ id, verdict, line: `${verdict} · ${summary}${tail} · evidence ${evidence}`, by: w.who })
   if (!done.ok) return done
   const { ticked, title, attempts, why, doneWhen } = done.result

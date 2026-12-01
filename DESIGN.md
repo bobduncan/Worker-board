@@ -3667,6 +3667,18 @@ automatically create follow up steps".
    asked or an overturn; a point's " · " and a long gap no longer break the line.
 7. The second review: the page keeps the overturn's confirm for its second click (the dot and the menu); No to "Did we reach
    the goal?" takes an open re-check back too, so a later pass cannot tick it; a take-back is no change Undo takes back.
+8. B422 (place 10 of docs/robustness-2026-10.md): the verdict stays the first part of the line, no token in the brackets: it
+   already stands first, and a second form would mean reading both. `recheckOf` reads it trimmed and in any case ("Passed" by hand is
+   passed); any other word, an empty one too, is `unknown`: never failed, never passed, never an attempt. Every reader
+   leaves it out the same way: the goal guard's attempts (`goalAttempts`), the run's rounds (`roundOf`), the focus's
+   attempts, a new re-check's attempts and the overturn's why ("after a re-check whose outcome is unknown"). The page shows
+   it as unknown ("re-check outcome unknown", the run's card "The re-check's outcome is unknown"). The gap and "for you" are
+   cut at `RECHECK_GAP_CHARS` (400) with "…" within it, never through a character (`cutWords`, goalGuard.mjs, the goal's one
+   cut). Failing would look like a hand-edited "Passed" counted as an attempt, or a goal tripping its guard on lines that
+   name no failure.
+   Not changed: the rebuild ask is still found by its title, "Rebuild G<n>" at its start (`rebuildAsksOf`, rethinkFocus.mjs).
+   Every rebuild ask the partner filed since 2026-10-25 begins so; a field set by the board for any ask of the goal while it
+   is evaluated would be a guess, and a real field needs the Workers mod (chat 1, 2026-12-01).
 
 ## The goal's steps beside the map (B383)
 
@@ -11287,6 +11299,31 @@ in one commit.
   words before, after and between real reports, and every real report line of 2026-12-01 (`fixtures/report-lines.txt`, the names
   are stand-ins: 1,277 moves to review, 105 "reported again", 9 "check asked again").
 
+## F131: a long `yield:` job keeps its results (2026-12-01, chat 2; chat 1's plan and decisions)
+
+A go-live stops a `yield:` run, and its command starts over: a job of 40 minutes that is stopped at 35 lost 35. Some scripts kept their
+results in ways of their own. `tools/pieces.mjs` is the one way: a job gives it a control and a list of pieces, and the pieces that had
+ended are kept. Its header is the manual (a whole job, what counts, what it does not do); roles/worker.md says when to use it.
+
+- **Never a wrong result is the rule; a lost one only costs time.** A result is saved only with an answer (`answerOf`: `gatePassed`,
+  src/landing.mjs, is the one rule) and counts only for exactly the same commit, script texts, list of pieces and text of pieces.mjs and
+  src/landing.mjs, in a clean worktree. Those two are the whole judge: landing.mjs imports only node's own modules (a test says when not). All else runs again and says why. The unchanged control runs first at every start. A kept result always says so.
+- **A piece's changes to files** (a mutant) are the helper's own: it knows their bytes from before and after. What a kill left is put back
+  first, only with the same commit and every file exactly as it was or as the piece made it, else nothing is touched and nothing runs.
+- **A start after a kill loads its modules while the kill's changes are still there.** With such pieces pieces.mjs itself may not be in that
+  worktree (a changed src/landing.mjs would judge every piece), nor may a piece change a file the script names. What the script imports
+  without naming it is not seen.
+- **A go-live lets jobs start again before it moves the board's checkout** (land.ps1 ends its hand-off, then merges). A job that loads the
+  helper just then could have the old rule in memory and the new text on disk, and save its results under the new one. So it is refused when
+  one of the two files was written after its process began. A change later is harmless: the identity is of what was loaded.
+- **Whole or nothing:** each file is written as a new one, flushed and moved into place. **Two starts at once:** a named pipe per worktree
+  and per results folder, which Windows frees when its process ends; so no lock file that a kill leaves.
+- **A time limit** counts as an answer only for tests the job names, when the run ended by itself and nothing else failed ("caught by a time limit").
+- **Known limits:** a failure whose own words say "cancelled" or "timed out" counts as the PC's (gatePassed), so it is no answer; a change of node, the packages or the PC is not seen (use a new results folder); a piece that hangs needs a limit
+  of its own that ends its whole process tree, as what is left could change the worktree during the next piece (spawnSync's timeout and
+  maxBuffer end only the first process, TEST_TIMEOUT_MS only fails a test; TEST_STALL_MS ends the whole tree of tools/test.mjs); what a piece itself writes stays; only the bytes of files that pieces change are compared, for the rest git's word counts.
+- **Failing would look like:** a kept result after a change that mattered; a worktree left with a mutant in it and no line about it.
+- **Tests:** `test/pieces.test.mjs`, with real kills at each of the ten points of a piece, two starts at once, and real runs of `node --test`.
 ## What was missed while the partner's chat was gone (B1669, chat 1's review of B1634, 2026-11-30)
 
 Two things were lost for good when the partner's chat could not take them: archived for a restart, in a long turn, or the person
