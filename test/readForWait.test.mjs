@@ -63,6 +63,21 @@ test('B1655: a folder in the file\'s place fails the wait at once with its own e
   assert.ok(Date.now() - started < 1000)
 })
 
+test('B1655 (chat 1): a read Windows holds for a moment (EBUSY) is tried again; one held for longer fails with its code', async t => {
+  const dir = await tempDir(t, 'wait-read-')
+  const file = join(dir, 'reports.json')
+  await writeFile(file, JSON.stringify({ reports: { Digger: { state: 'idle' } } }))
+  const busy = code => Object.assign(new Error(`${code}: held`), { code })
+  let calls = 0
+  const heldOnce = (...args) => (++calls === 1 ? Promise.reject(busy('EBUSY')) : readFile(...args))
+  assert.equal(await until(async () => (await readJsonForWait(file, heldOnce))?.reports?.Digger?.state === 'idle', 'the report'), true)
+  assert.equal(calls, 2, 'one retry, then the text')
+  calls = 0
+  assert.equal(await readTextForWait(file, heldOnce), JSON.stringify({ reports: { Digger: { state: 'idle' } } }))
+  const heldLong = () => Promise.reject(busy('EPERM'))
+  await assert.rejects(until(async () => (await readJsonForWait(file, heldLong)) !== undefined, 'the report'), { code: 'EPERM' })
+})
+
 test('B1655: a file that never comes ends with the wait\'s words', async t => {
   const dir = await tempDir(t, 'wait-read-')
   await assert.rejects(until(async () => (await readJsonForWait(join(dir, 'never.json'))) !== undefined, 'the old session read to its end', 500), /^Error: Not within 0\.5 s: the old session read to its end$/)
