@@ -5620,6 +5620,13 @@ async function main(args) {
           dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
           now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
         }),
+        // B1693 (chat 1's review): old-hold's failed words closed as dropped before its note to Main; false when one could not be (taken or
+        // sent again meanwhile): the rule decides anew at its next look.
+        closeWords: async (ids, why) => {
+          for (const id of ids) if (!(await store.close(id, 'dropped', why, clock()))) return false
+          readState.reset()
+          return true
+        },
         clean: one => cleanLeftover(one),
         // Leaked headless browsers (2026-11-13): the close of one (its tree, each process while its creation time holds; the tool's own folder); Windows only, and only on
         // the PC's first board (chat 1's review: three boards on this PC would each close the same browser and split the leak count), the

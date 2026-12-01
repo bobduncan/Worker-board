@@ -155,7 +155,8 @@ and rethink) stays the user's, and your clear lifts only your own words beside i
 A hold for the person's word says where the question is: a board ask, or the chat that asked them ("chat 1, 2026-12-01"). If nobody
 has asked yet, ask. The board's watch reads your hold as a wait on purpose for as long as it stands (B1693); every 48 h of its running
 time with no new words the board asks you once ("B<n> has been held in words for 48 h ... Still right?"): `work block` it again with new
-words (today's date is enough), or `work unblock` it.
+words (today's date is enough), or `work unblock` it. One word to you or one note to Main per 48 running hours: a word that does not
+reach you becomes a note to Main instead.
 
 ## The backup focus
 

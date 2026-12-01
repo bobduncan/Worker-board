@@ -842,8 +842,13 @@ function stepMoves(view, id, visited) {
   const state = stateOf(step)
   if (MOVING.includes(state)) return true
   if (state === 'refined') return refinedMoves(view, id, visited)
-  // B1693: no list shows a new step's hold, so its own hold in words is read the same way; a new step without one stands still.
-  if (state === 'new') return isWordsHold(step)
+  // B1693: no list shows a new step's hold, so its own hold in words is read the same way; a new step without one stands still. Chat 1's
+  // review, point 3: its own open blockers still count, read as holdMoves reads them (each with its own copy of `visited`), so a block
+  // by a step that stands still, or a loop, is not hidden behind the words.
+  if (state === 'new') {
+    const blockers = openBlockersOf(step, view.items)
+    return isWordsHold(step) && (blockers.length === 0 || holdMoves(view, `blocked by ${blockers.join(', ')}`, visited))
+  }
   if (state !== 'review') return false
   const chain = chainWaitOf(id, view.items, view.held, view.now, view.recaps)
   if (chain === null) return false

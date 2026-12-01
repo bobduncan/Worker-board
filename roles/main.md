@@ -428,7 +428,8 @@ with `work unblock id=B<n>`. A rethink hold (the user's Stop and rethink) is not
 B1693: such a hold is a wait on purpose for the board's watch, for as long as it stands. Every 48 h of the board's running time it stands
 with no new words, the repair old-hold notes it to you ("B<n> has been held in words for 48 h ... Still right?"): give it new words if it
 still counts (`work block` again, today's date is enough; the same words change nothing), else `work unblock` it. A note for the
-partner's own hold comes to you only while its chat is missing or its Workers mod is unloaded.
+partner's own hold comes to you when its chat is missing or its Workers mod is unloaded, or when the board's word to it did not arrive
+("(the word to <partner> did not arrive)"): one word to the partner or one note to you per 48 running hours, never both.
 A note "focus goal G<n> has work, none can be handed out: B<n> <its status>" (the repair `none-ready`, P7 of the one wait system,
 2026-11-10) says a worker has been free for 10 running minutes while every step of the focus goal waits: act on its cause (a step the
 hand-out holds: its blocker, its standard's foundation, the user's pick). A refine is the board's refine gate's to send, never yours

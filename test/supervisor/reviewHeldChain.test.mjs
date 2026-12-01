@@ -117,3 +117,15 @@ test('the health summary counts such a chain as held, and does not call it late'
   // The control: without its "held:" line both lines carry the "!".
   for (const one of lines(made('G9', { lines: [] }))) assert.match(one, /^- ! /, one)
 })
+
+test('chat 1\'s review, point 3: a new blocker held in words does not hide its own block by a step that stands still, nor a loop', () => {
+  const held = { state: 'new', refined: 'open' }
+  // B3 new and held in words, also blocked by B4: new without a hold (stands still), or held in words too (moves), or a loop with B2.
+  assert.deepEqual(cases(made('G1', { ...held, also: 'B4', more: [B4()] })), ['review-held B1'])
+  const moving = B4({ 'Waits for': 'a date' })
+  moving.sections.set('History', [line(H, 'a date')])
+  assert.deepEqual(cases(made('G1', { ...held, also: 'B4', more: [moving] })), [])
+  assert.deepEqual(cases(made('G1', { ...held, also: 'B2' })), ['review-held B1'])
+  // A blocker done or dropped no longer counts.
+  assert.deepEqual(cases(made('G1', { ...held, also: 'B4', more: [B4({ State: 'done' })] })), [])
+})
