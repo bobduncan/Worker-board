@@ -14,7 +14,11 @@ import { driveSeed, makeTemplate } from './goliveDrive.mjs'
  * The seeds: fixed, so a red run is the same run again. Each seed is its own folder, so they run at once. The 'settled' ones end every
  * landing with its line, so a fix pushed while a head lands and a stall (faults 3 and 4 of the last check) are never masked by a lost landing.
  */
-export const SEEDS = [[3, 'all'], [16, 'all'], [32, 'all'], [44, 'all'], [7, 'settled'], [21, 'settled']]
+// Chosen by what they find on 7e4d78a4 (the head of chat 1's last check) at these 10 events: seed 41 (full) finds faults 1 and 2 (a landing
+// never settled; no head to land.ps1, the local branch moved under the builder's folder), seed 58 (settled) fault 3 (a fix pushed while the
+// head landed, lost). Faults 4 and 5 have their own tests, red there; the long runs (tools/golive-drive.mjs) find 4 too (seeds 34 settled,
+// 58 full with fault 1 corrected) and 5 (seeds 3 and 41 at 12 events).
+export const SEEDS = [[41, 'all'], [58, 'settled']]
 let root = null
 let template = null
 before(async () => {
