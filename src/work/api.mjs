@@ -599,7 +599,7 @@ function flowCtx(w, changed = [], free = []) {
     const owner = valueOf(item, 'Owner')
     if (owner !== null && freeNames.some(name => plain(name, w.prefix) === plain(owner, w.prefix))) freeChats.add(owner)
   }
-  // B356: `hasPartner` false (the board names no partner chat): no result check can be made, the board's own check closes.
+  // B356: `hasPartner` false (the settings name no partner, B1634: config.mjs `namesPartner`, whatever the list of chats shows): no result check can be made, the board's own check closes.
   return { store: { items }, freeChats, now: w.now, overlaps: w.overlaps ?? (() => null), hasPartner: w.hasPartner !== false, prefix: w.prefix ?? '' }
 }
 
@@ -3519,7 +3519,7 @@ async function check(body, w) {
 /**
  * T9.1.1: a step waits for its result check: its Quality Assurance task is made, or the open one is found (qaStep).
  * `{ qa: <the task's id> }`; `{ qaWhy }` when it could not be made (the supervisor's repair makes it at its next run);
- * null on a board with no partner (its own check closes the step, `hasPartner`).
+ * null on a board whose settings name no partner (its own check closes the step, `hasPartner`); made also while its chat is missing (B1634).
  */
 async function qaAsk(step, w, more = {}) {
   if (w.hasPartner === false) return null

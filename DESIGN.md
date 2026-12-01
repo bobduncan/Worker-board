@@ -3357,8 +3357,16 @@ worker for another try, until the attempts stall; only then the person's call, w
    that (item 11).
 2. The flow's guard "the check passed and no ask of kind look is open" means both checks for such a step: the board's
    own (its last "check passed", not pending) and the result check (its last "result check passed"). The flow file
-   names the same guard, so the project's own flow.json needs no change. A board that names no partner chat makes no
-   result check (`hasPartner`): its own check closes a step, as before.
+   names the same guard, so the project's own flow.json needs no change. A board whose settings name no partner
+   makes no result check (`hasPartner`): its own check closes a step, as before. B1634: the settings alone say so
+   (config.mjs `namesPartner`, the one rule: `advisor` left out is "Advisor", `"advisor": ""` names none), never whether the
+   chat is in the app's list now. Until then one refresh with the partner's chat missing (archived for a restart, renamed, its
+   app file unreadable) closed every step in review whose own check had passed. The reconcile call (state.mjs), the work API
+   (server.mjs, so also `qaAsk`), the repair `unchecked` (the state's `hasPartner`, in the view) and a goal's tick (B358,
+   server.mjs) all take it from there.
+   `state.advisor` is the chat's card, null while it is missing: only who can be told or woken now goes by that, so an ask
+   routed to a missing partner still goes to the person at once. Failing would look like a step that owes a result check going
+   review → done with no "result check passed", fix done, tick or Accept, on a board whose settings name a partner.
 3. Once the board's own check passed and no result check stands yet, the server types `check step` (Step, Built by,
    the job) to the partner (`checkStepWords`), and wakes it through the main chat when its chat does not run. A
    "Check again" that passes asks again while none stands.
@@ -3404,7 +3412,7 @@ worker for another try, until the attempts stall; only then the person's call, w
     words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
     nor do points written into a step that owed none.
     An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
-    with no partner. A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
+    whose settings name no partner (B1634: never one whose chat is only missing from the list). A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
     owed; a report while a refine round is open counts the last agreed points, which are still there.
     Every reader asks it: the guard of review → done (guards.mjs), the recap of a step that went done (`recapOnDone`), the
     check task made after the board's check (`check`), what a step in review waits for (`reviewWaitOf`, and with it the
@@ -3420,10 +3428,12 @@ Part 4 of G11's how (agreed 2026-10-18 21:21). The person, 20:56: "before we can
 the goal needs to be done if its actually complete"; 21:18: "verifying its actually reached and otherwise
 automatically create follow up steps".
 
-1. A tick on the Goals part (the server routes `state` done there while a partner is on the board) and Yes to "Did we reach
+1. A tick on the Goals part (the server routes `state` done there when the settings name a partner, `namesPartner`) and Yes to "Did we reach
    the goal?" ask the partner for the goal's re-check (src/focus.mjs `goalDone`, `askRecheck`): `Recheck asked:
    <date time>` under the goal, once, and the word `goal re-check:` (the goal, its Done when and goal definition, the job). A goal
-   without a Done when is refused (B354). Without a partner on the board the Goals part ticks as before.
+   without a Done when is refused (B354). B1634: while the named partner's chat is missing from the
+   app's list, the tick (its second click too) is refused (409: its chat is not in the app's list now) and the goal stays as it
+   is. Only on a board whose settings name no partner the Goals part ticks at once, as before.
 2. The partner's helper re-checks it and the partner files `work checked G<n>` (src/work/api.mjs `goalCheck`): every
    Done when point and goal definition line pass, fail or ask, the evidence picture, the score. The board writes `Rechecked
    (<date time>, <who>): <passed|failed|waits for you> · <n> of <m> points pass · gap: ... · evidence <path>` under the
@@ -7705,7 +7715,8 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
 2. **When it is made**: where the board used to type `check step` to the Advisor: the board's own check of a report passed and
    the step needs a result check (`check`), a fix's check left the step it fixes in review (`closeFixed`), a person's answer to an
    ask point the board cannot read (`refileCheck`), and the supervisor's repair `unchecked` for any step that waits for its check
-   with no task (the work action `qa-task`, the board's own; no 30-minute wait). A board with no partner chat makes none. A step
+   with no task (the work action `qa-task`, the board's own; no 30-minute wait). A board whose settings name no partner makes none; a named partner whose chat is
+   missing from the app's list now changes nothing (B1634). A step
    whose check waits for the person (`ask:` points) waits for the person, not for a check, from the check line until the worker
    that checked has filed its ask (`reviewWaitOf`, UNCHECKED_MS = 30 minutes; after that, with still no ask of the step filed
    since the line, it waits for a check again, so nothing wedges): the repair makes no second task in between.
@@ -7744,7 +7755,8 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    checked. The worker that checks may ask the person under the step (`isCheckerOf`): its ask goes to the person, never to the partner first
    (`routesToPartner`, `byChecker`). A failed point still makes the fix step, which later gets its own task. A task whose check
    was filed but whose close failed is ended by the board (`qa-end`, the repair `unchecked`: a result check line newer than the take).
-5. **The supervisor**: `unchecked` makes the missing task (only with a partner chat) and drops an open task whose step left review
+5. **The supervisor**: `unchecked` makes the missing task (only when the settings name a partner; B1634: also while its chat is
+   missing, when its one word `unasked` waits until the chat is back and then goes once) and drops an open task whose step left review
    or is not due (the board drops its own task: the flow lets the person and the main chat drop a step, so the work API drops a QA
    task for the board as the person would, its History naming `server`; with or without a partner), and ends one a worker holds
    whose check was filed (`qa-end`); it does nothing while the person pauses. `review-stuck` counts from the task and clears a task
@@ -8381,10 +8393,14 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
   the PC's CPU, its busiest programs then (`pcTop`: two process listings 3 s apart on a slow call, at most every 2 minutes) and where
   the state is built.
 - Pinned by `test/stateThread.test.mjs` (the same state as the loop's; the loop free while a build holds its thread 1.5 s, held by
-  the same build in the loop; the fallback for a thread that throws, ends, cannot copy or hangs, said once), `test/stateThreadBoard
-  .test.mjs` (the 19:50 and 19:55 cases through a copy of the board: while a build of 6 s runs, a note and a pause-state answer within
-  1 s, the turn end awaits its build (since B1598 it is decided from the kept state and does not), the trace shows the calls taken
-  at once and the loop never held over 1 s),
+  the same build in the loop; the fallback for a thread that throws, ends, cannot copy or hangs, said once). B1644: "free" is judged
+  without the clock, as a busy PC gave a free loop gaps of 586 to 2397 ms (three go-live checks of 2026-11-30, limit 500 ms): the
+  build ends only once it saw the loop's timer tick 10 times (a loop that waits for it never ticks: "the loop's timer ticked only 0
+  times", after 30 s), and the loop's own CPU time stays under 700 ms ("the loop worked for 1500 ms while the thread built"). A loop
+  that only sleeps for a fixed time passes both. `test/stateThreadBoard.test.mjs` (the 19:50 and 19:55 cases through a copy of the
+  board: while a build of 10 s runs, a note answers and a next is taken within 7.5 s (a held call waits 8.5 s at least, F88; was a 6 s build and
+  1 s limits), the turn end awaits its build (since B1598 it is decided from the kept state and does not), the trace shows the
+  calls taken at once and the loop never held 7.5 s or more; a held call fails as "the loop was held <n> ms"),
   `test/appChatsCache.test.mjs` and `test/boardSlowCause.test.mjs` (the live calls of 19:50 to 19:55). Left for later steps (chat 1):
   fewer rebuilds, the decide without a whole rebuild (B1496), the O(n²) fix scans of a build.
 
@@ -10110,6 +10126,53 @@ mods/workers (the mod check, one check of 2026-11-30) is read the same way; `gat
 last pass keys the branch as it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
 
+## P2.1: failed wakes as one case (2026-11-27, chat 3, the part "Repeating incidents fixed at the root, failed wakes first")
+
+Of the 262 incidents 73 named a wake, in four shapes. Two still stood, and both were the board's own reading, not the app's failure.
+Design note: `.claude/plans/2026-11-27-p2-failed-wakes-design.md`.
+
+- The app's send answers "not delivered: that session gave no sign of starting on it within 20s" for a chat whose process must first start;
+  the chat came up 40-60 s after every such message (nine of the ten message failures of 11-25..11-27; the lane log: Worker 4 "failed"
+  14:03:22, working 14:04:15 with no launch; the Advisor's launch of 09:49:42 "woke" it one second later). The board's `failedToSend`
+  turned the answer into a verdict at once, against the procedure's own rule (a verdict only from the chat's report), filed "the message did
+  not go", launched needlessly and credited the launch. Now (src/wake.mjs `isSlowStart`, `SLOW_START_WHY`): such an answer is a SENT
+  message (`sentAt` the answer's time, `slow` on the attempt, kept in the file); `heard` gives woke on the report, `pass` fails it after
+  WAKE_VERDICT_MS as any sent message, and only then `nextPath` gives the carry word (B1279) and the launch, as before. The page says
+  "waking · message sent HH:MM by X (the app took longer than 20 s to start it)". The Workers mod is unchanged (no rollout).
+- Nothing runs that could wake a chat (no hand, no courier on the signed-in account, or the app closed): the board filed one "could not
+  wake" per chat and "nobody answers" (X242-X249, X252-X257: six incidents twice). Now one rule, `wake-nothing-runs` (rules/watch.mjs), once a
+  day, while no hand answers (`wakeNoHands`) and the courier has not called within COURIER_ALIVE_MS (`wakeCourierAt`, the record's
+  `courierAt` through the state and the view): its text names the courier's last call and the fix the person can do (NOTHING_RUNS_DO: open
+  the Scheduled section in the Claude app and turn on the courier task of the signed-in account). While it stands, `wake-failed` says
+  nothing of a launch-only failure (a courier's carried word counts as none of a hand's) and `nobody-answers-wakes` nothing at all.
+- Proof the person can see (chat 1's addition): every verdict writes one line to data/wake-outcomes.jsonl (`outcomeOf`: at, chat, spell,
+  path, by, carry, outcome arrived/failed, slow, afterMs, why), on the board that delivers only; the retrospective's script
+  `.claude/overview/delivery-review/scripts/wakes/a.mjs` counts the wakes that arrived or failed and the launches that worked.
+
+The hands route (server.mjs `handsDone`) settles a wake word whose failed result was the slow answer as typed, not failed: the word went, and
+it is that hand's send that went (B1271's lift), as the hand's ok is.
+
+Chat 1's core review (2026-11-27): (1) after a slow answer with no report in the two minutes the launch goes at once: no B1279 carry word, since
+the app itself said the chat did not start on the message. The two concepts live once, in wakeCarry.mjs: a hand's send that WENT
+(`isSendThatWent`: the hand's ok or the slow answer; it lifts the refusal mark and settles the word as typed, also when the answer comes after
+the chat already reported) and a send that went SILENT (`isSilentSend`: went, no report, never the slow answer; it earns B1279's carry word). (2) `wake-nothing-runs` fires on no single snapshot: the courier must be silent for its window and ten minutes more by its
+own call time, or, when it never called this board, the board must have run that long (NOTHING_RUNS_GRACE_MS); the Do stands first in the
+title and names both causes (open the app; if it is open, turn on the courier task of the signed-in account); a chat with no attempt at all is
+no launch-only failure (its own finding stands). (3) The finding's evidence is one line. (4) A chat that woke by itself (`heard`'s `self`: a carried word
+nobody held yet) is the outcome `self`, never an arrival; a hand's message whose ok is still on the way, or a word a carrier holds, is an
+arrival; the retrospective's script counts `self` apart. (b) The one incident counts its quiet from the later of the courier's last call and
+the board's start, and names the day of a call that is not today's.
+(6) VERDICTS is the one list of an attempt's verdicts. Tests: test/wakeRecorded.test.mjs (the launch after a slow silence, a plain silent send
+still carried, self wakes), test/supervisor/wakeNothingRuns.test.mjs (the grace by the courier's time and the board's start, the Do, the
+evidence, the unreachable chat; the wiring from the record's courierAt through the state to the view and the rule), test/wakeOutcomesBoard.test.mjs
+(a dead chat on a running board: the failed outcome line by the clock and the launch that follows, no carry word; the hand's send fact);
+8 more mutants red.
+
+Tests: test/wakeRecorded.test.mjs (the recorded Advisor, Main and Worker 4 cases, Worker 4 altered to never report, a launch that works,
+the refusal and "not found" shapes, the file), test/supervisor/wakeNothingRuns.test.mjs (the 11-25 case, the courier alive or stale, a
+hand's own failure beside it, the start-up check's chats), test/wakeOutcomesBoard.test.mjs (chat 1's review: the wiring on a running board,
+a hand's slow answer through the hands route to the outcome line, the page's words, the word settled as delivered, the courier's call in
+the state and the file); 16 + 5 mutants red.
 ## P1: the builder checks its own result first (2026-11-28, chat 3, the delivery review's proposal 1)
 
 The review (`.claude/plans/2026-11-26-delivery-review.md`): 35% of steps failed their first result check, mostly near misses (median
