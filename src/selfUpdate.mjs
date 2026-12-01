@@ -26,8 +26,8 @@ export const ACTIVE_KEPT_MS = 90_000
 /** The blocker's words while the person is busy on the page. */
 export const PERSON_BUSY = 'the person is busy on the page'
 
-import { REPORTED } from './clearOwed.mjs'
 import { sinceMs, valueOf } from './work/item.mjs'
+import { isReport } from './work/reportLines.mjs'
 
 const list = names => {
   const unique = [...new Set(names)].filter(name => typeof name === 'string' && name !== '')
@@ -97,16 +97,18 @@ export function activePages({ keptMs = ACTIVE_KEPT_MS } = {}) {
 /**
  * B512: the chats whose step moved to review less than REPORTED_BLOCKS_MS ago and whose conversation was not kept as a log
  * since (`loggedAt`: chat name to the time its log was asked for). Between a report's check passing and the log, a restart
- * would fail the log and the chat would be compacted, not cleared. `items` are the store's items.
+ * would fail the log and the chat would be compacted, not cleared. `items` are the store's items. The report is the step's newest
+ * report line (reportLines.mjs `isReport`): were free words to count (B1642), each checkpoint on a step in review would hold the
+ * board's own update for two minutes, with "just reported a step" as its why.
  */
 export function reportedNotLogged({ items = [], now, loggedAt = new Map() }) {
   const names = new Set()
   for (const item of items) {
-    // P3 (chat 1's re-check): a step in the go-live line was reported too (clearOwed.mjs REPORTED, the one rule): its clear is owed the same.
+    // P3 (chat 1's re-check): a step in the go-live line was reported too (reportLines.mjs isReport, the one rule): its clear is owed the same.
     if (valueOf(item, 'Kind') !== 'step' || !['review', 'in line'].includes(valueOf(item, 'State'))) continue
     const owner = valueOf(item, 'Owner')
     if (owner === null) continue
-    const line = (item.sections?.get('History') ?? []).findLast(one => REPORTED.test(one))
+    const line = (item.sections?.get('History') ?? []).findLast(one => isReport(one))
     const stamp = /^- (\d{4}-\d\d-\d\d \d\d:\d\d)/.exec(line ?? '')
     const at = stamp === null ? Number.NaN : sinceMs(stamp[1])
     if (!Number.isFinite(at) || now - at >= REPORTED_BLOCKS_MS) continue

@@ -1,7 +1,8 @@
 // B1659, end to end on running boards (copies on made-up projects in temporary folders), by the board's own loop: a step on the
 // ready list with its round open gets the refine gate's word later and exactly once through what lost B1629's direct word: a
 // restart of the board before the word and one after it, a state read that fails, an outbox write that fails, the partner missing
-// from the list of chats and then back, and the person's pause, also a long one. Made-up names only.
+// from the list of chats and then back, and the person's pause, also a long one. B1691: and looks between the two calls that
+// write a round send none. Made-up names only.
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -140,6 +141,11 @@ async function garden(t, { state = 'refined' } = {}) {
       await writeFile(join(work, 'B5.md'), step('refined'))
       await g.call()
     },
+    /** A work call of the partner's. */
+    partner: async body => {
+      const reply = await bridge('work', { chat: 'Advisor', session: 'advisor-id', id: 'B5', ...body })
+      assert.equal(reply.status, 200, await reply.text())
+    },
     /** A work call of a chat, after which the board reads the store anew (a hand edit shows only within half a minute). */
     call: () => bridge('work', { chat: 'Main', session: 'main-id', action: 'note', to: 'you', text: 'The lamps came.' }).then(reply => reply.text(), () => null),
     archive: isArchived => writeFile(appFile('Advisor'), appChat('Advisor', isArchived)),
@@ -198,6 +204,27 @@ describe('back with its round open: the word comes later, and exactly once', { c
     await g.looks()
     assert.equal((await g.words()).length, 1, 'taken, and after a restart')
     assert.deepEqual(await g.take(), [])
+  })
+
+  test('B1691: looks between the two calls that write a round, and after them, send no word', { timeout: 300_000 }, async t => {
+    const g = await garden(t)
+    const ready = step('refined', `  Refined (round 2, by Advisor, ${stamp(NOW - 2 * HOUR)}; ready):`).replace('\nRefined: open\n', '\nRefined: ready\n')
+    assert.match(ready, /\nRefined: ready\n/)
+    await g.put(join(g.work, 'B5.md'), ready)
+    await g.start()
+    await g.looks()
+    assert.deepEqual(await g.words(), [], 'ready')
+    await g.partner({ action: 'refine', summary: 'A lamp at the pond and one at the gate.', size: '1 h' })
+    await g.looks()
+    const shown = (await g.state()).backlog.flatMap(activity => activity.steps).find(one => one.id === 'B5')
+    assert.deepEqual([shown.refined.round, shown.refined.ready], [3, false], 'the board saw the round open')
+    assert.deepEqual(await g.words(), [], 'between the two calls')
+    await g.partner({ action: 'refined', what: ['a lamp at the pond', 'a lamp at the gate'], standard: 'none (no look)' })
+    await g.looks()
+    assert.deepEqual([await g.words(), await g.take()], [[], []], 'after them')
+    // The gate does look: the step with an open round that was not just written gets its word.
+    await g.comesBack()
+    isTheWord(await g.first())
   })
 
   test('a state read that fails as the step comes back', { timeout: 300_000 }, async t => {

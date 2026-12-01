@@ -60,7 +60,7 @@ import { isJudging } from './work/judgeWord.mjs'
 import { OWNER_LABEL, OWNER_SETTING, talkPartnerOf } from './talkPartner.mjs'
 import { enforcementReadiness } from './work/routing/capabilities.mjs'
 import { readyArgsOf } from './work/readyNow.mjs'
-import { firstLook, refineQueue, refineStop } from './refineGate.mjs'
+import { firstLook, refineQueue, refineStop, withAdvisor } from './refineGate.mjs'
 import { contextOfStep, flowOfStep, itemOfStep, itemsOf, reviewWaitOfStep, storeBacklog } from './work/read.mjs'
 import { withLinks } from './work/links.mjs'
 import { cannotWakeWhy, newestSpells, noticeOf, nobodyRunsSpell, nothingWaitsFor, owedChatsOf, pathsOf, spellOf, failedAtOf, ranSince, statusOf as wakeStatusOf, wakeNeeds, wakeOf, wakeWords, wakeableOf } from './wake.mjs'
@@ -3300,11 +3300,14 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // (the same words the Supervisor's rule none-ready sends Main and the partner; never the person's).
   // The review: causes someone has are left out (`skip`): a fix a rebuild ask holds (the refine gate skips it, goalGuard.mjs) and a
   // step in the refine gate's line (src/refineGate.mjs `refineQueue`, from its kept first look: it asks the Advisor in turn).
+  // B1691: also a step that the Advisor has (`withAdvisor`): its round was only just written (the gate keeps it out of its line for
+  // 5 minutes), or its refine word is open.
   const skip = new Map()
   if (workOk) {
     for (const [id, hold] of Object.entries(built.rebuildHolds ?? {})) if ((hold?.ask ?? null) !== null) skip.set(id, `the person's pick on ${hold.ask} holds it (rebuild)`)
     const look = firstLook(refineKept, built)
     for (const one of look === null ? [] : refineQueue(built, stepWords, look, now)) if (!skip.has(one.step.id)) skip.set(one.step.id, `in the refine gate's line (${one.why})`)
+    for (const { id, why } of look === null ? [] : withAdvisor(built, look, now)) if (!skip.has(id)) skip.set(id, why)
   }
   built.noWork = !workOk ? null : noneReadyOf({
     items: itemsById, focus: goalMap?.focus ?? null, goals: goalMap?.nodes ?? [], ready: reconciled?.ready?.ready ?? null, held: reconciled?.ready?.held ?? null,

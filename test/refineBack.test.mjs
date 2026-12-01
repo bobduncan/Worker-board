@@ -13,7 +13,8 @@ import test from 'node:test'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { refinedKey } from '../src/backlog.mjs'
 import { parseConfig } from '../src/config.mjs'
-import { refineQueue, refineStop, refineWhenDue } from '../src/refineGate.mjs'
+import { JUST_WRITTEN_MS, justWrittenUntil, refineQueue, refineStop, refineWhenDue } from '../src/refineGate.mjs'
+import { checkSay } from '../src/say.mjs'
 import { buildState } from '../src/state.mjs'
 import { memoryStore } from '../src/store.mjs'
 import { workApi } from '../src/work/api.mjs'
@@ -38,6 +39,8 @@ const config = { ...parseConfig('{}', {}), project: PROJECT }
 const HEAD = '1'.repeat(40)
 const COMMIT = 'a1b2c3d4'
 const ROLES = { Lead: 'main', 'Worker 1': 'worker', 'Worker 2': 'worker', Advisor: 'advisor' }
+/** A partner's second chat: it may write rounds, but is none of the board's lanes here. */
+const roleOf = chat => (chat === 'Advisor 2' ? 'advisor' : ROLES[chat] ?? null)
 const ok = done => {
   assert.equal(done.ok, true, done.why)
   return done.result
@@ -67,7 +70,7 @@ async function garden(work) {
   const g = {
     dir, now: START + MIN, outbox: [], cards: {}, closed: [], chats: Object.keys(ROLES), kept: { since: 2, queuedBefore: [], waiting: [] },
     call: (chat, body, more = {}) => workApi(chat === 'server' || chat === 'person' ? body : { chat, ...body }, {
-      dir, now: g.now, prefix: 'Garden - ', roleOf: one => ROLES[one] ?? null, freeChats: new Set(['Worker 1', 'Worker 2']), chats: Object.keys(ROLES),
+      dir, now: g.now, prefix: 'Garden - ', roleOf, freeChats: new Set(['Worker 1', 'Worker 2']), chats: Object.keys(ROLES),
       lineFile: lineFileOf(data), lineGit: async () => ({ remoteHead: HEAD, worktrees: [] }), isPushed: async () => true, kinds: [],
       ...(chat === 'server' || chat === 'person' ? { as: chat } : {}), ...more,
     }),
@@ -81,9 +84,12 @@ async function garden(work) {
       seen: { shown: Object.fromEntries(g.chats.map(name => [name, g.now - 5 * SEC])), other: {} }, now: g.now, config,
     }),
     step: async id => stepOf(await g.state(), id),
-    /** One look of the gate: its word goes into the outbox; null for none. */
+    /** One look of the gate: its word goes into the outbox; null for none. B1691: it is the first of the gate's line while no refine is open. */
     look: async () => {
-      const due = refineWhenDue(await g.state(), g.outbox, g.kept, g.now).refine
+      const state = await g.state()
+      const due = refineWhenDue(state, g.outbox, g.kept, g.now).refine
+      const isOpen = state.backlog.some(activity => activity.steps.some(step => step.refineAsk?.isOpen === true))
+      assert.equal(due?.about, isOpen ? undefined : refineQueue(state, g.outbox, g.kept, g.now)[0]?.step.id, 'the line and the word agree')
       if (due === null) return null
       const word = { id: `w${g.outbox.length + 1}`, at: g.now, ...due, state: 'waiting' }
       g.outbox.push(word)
@@ -757,8 +763,244 @@ test('the word names the open round, keeps the line about answers and feedback t
   // A step not refined yet: its word is the same as before.
   const { id: fresh } = await g.do('Lead', { action: 'new', title: 'Light the pond', activity: 'Lamps', text: 'A lamp at the pond.' })
   await g.open(fresh)
+  // B1691: its round was just written: no word for it yet.
+  g.pass(6 * MIN)
   g.outbox = []
   await g.byHand(id, text => text.replace(/^State: .*$/m, 'State: done'))
   g.kept = { ...g.kept, since: 2 }
   assert.equal((await g.look()).text, `refine step\nStep: ${fresh} Light the pond\nRound: 2\nThe answers and feedback are written in the step's refine block.`)
+}))
+
+// B1691: no word for a round that was only just written
+// The partner writes a round with two calls, refine and refined, some seconds apart. A look between them (or after them, from a
+// state read between them) found the round open and sent a word for it: 28 of the 38 words for round 2 or later from 20 November
+// to 1 December 2026. What failing looks like: a word between the two calls or after them, none (or two) for a round left open,
+// or an answer, a return or a closed ask after the round that waits too.
+
+/** The clock goes on to second `second` of the next whole minute. */
+const toSecond = (g, second) => { g.now = (Math.floor(g.now / MIN) + 1) * MIN + second * SEC }
+/** Looks every 10 s for 10 minutes, then a day of them, each word typed at once: `[about, seconds since the start]` of each word. */
+async function leftOpen(g) {
+  const from = g.now
+  const sent = []
+  while (g.now - from < 10 * MIN) {
+    const about = await g.lookTyped()
+    if (about !== null) sent.push([about, (g.now - from) / SEC])
+    g.pass(10 * SEC)
+  }
+  return [...sent, ...(await g.day()).map(about => [about, 'later'])]
+}
+/** The step's round is written by `by`, with looks before and after `refined`, also from a state read between the two: no word. */
+async function roundWithLooks(g, id, { by = 'Advisor', second = 30 } = {}) {
+  const sent = g.outbox.length
+  toSecond(g, second)
+  await g.do(by, { action: 'refine', id, summary: 'The gate as well.', size: '1 h' })
+  assert.equal(await g.look(), null, 'at once')
+  const between = await g.state()
+  g.pass(58 * SEC)
+  assert.equal(await g.look(), null, 'between the two calls')
+  await g.do(by, { action: 'refined', id, what: ['a lamp at the gate'], standard: 'none (no look)' })
+  assert.equal(await g.look(), null, 'after refined')
+  for (const later of [0, 6, 30]) {
+    assert.equal(refineWhenDue(between, g.outbox, g.kept, g.now + later * SEC).refine, null, `${later} s after refined, from a state read between the two calls`)
+    assert.deepEqual(refineQueue(between, g.outbox, g.kept, g.now + later * SEC), [])
+  }
+  assert.equal(g.outbox.length, sent)
+}
+/** A new step, above the gate's first look, with its first word typed. */
+async function newStep(g) {
+  const { id } = await g.do('Lead', { action: 'new', title: 'Light the pond', activity: 'Lamps', text: 'Warm light.' })
+  const word = await g.look()
+  assert.deepEqual([word?.about, word?.round, word?.why], [id, 1, 'new'])
+  g.typed(word)
+  return id
+}
+
+for (const [way, comesBack] of Object.entries(WAYS)) {
+  /** Back with its round open, and its word typed. */
+  const back = async g => {
+    const id = await g.make()
+    await g.take(id)
+    g.pass(5 * MIN)
+    await g.open(id)
+    await comesBack(g, id)
+    // The return came after the round, in its own minute or the next: its word goes at once.
+    assert.equal(await g.lookTyped(), id)
+    g.pass(20 * MIN)
+    return id
+  }
+  test(`just written, back by ${way}: no word between the two calls and none after them`, () => garden(async g => {
+    const id = await back(g)
+    await roundWithLooks(g, id)
+    assert.deepEqual(await g.day(), [])
+  }))
+
+  test(`just written, back by ${way}: a round left open gets exactly one word, after the 5 minutes`, () => garden(async g => {
+    const id = await back(g)
+    toSecond(g, 0)
+    await g.open(id)
+    assert.deepEqual(await leftOpen(g), [[id, 360]])
+  }))
+}
+
+// The 5 minutes count from the end of the round's minute; a look comes every 10 s.
+for (const [second, at] of [[0, 360], [30, 330], [59, 310]]) {
+  test(`just written, a new step at second ${second}: none around the two calls; left open, one word after ${at} s`, () => garden(async g => {
+    const id = await newStep(g)
+    toSecond(g, second)
+    await g.open(id)
+    assert.deepEqual(await leftOpen(g), [[id, at]])
+    await roundWithLooks(g, id, { second })
+    assert.deepEqual(await g.day(), [])
+  }))
+}
+
+test('the wait starts at the newest round, not where it is made ready; without one, none', () => {
+  const until = (...history) => justWrittenUntil({ refined: {}, item: { history } })
+  const end = at => Date.parse(at) + MIN - 1 + JUST_WRITTEN_MS
+  assert.equal(until('2026-11-30 09:00 Advisor: refined, round 1', '2026-11-30 09:20 Advisor: refined is ready'), end('2026-11-30T09:00'))
+  assert.equal(until('2026-11-30 09:00 Advisor: refined, round 1', '2026-11-30 09:20 Advisor: refined, round 2'), end('2026-11-30T09:20'))
+  assert.equal(until('2026-11-30 09:00 Worker 1: made by the result check of B2', '2026-11-30 09:20 Advisor: refined is ready'), null)
+})
+
+test('a round stamped an hour ahead (the PC\'s clock was set back) holds no word: it goes at once, once; at the start of its own minute it waits', () => garden(async g => {
+  const id = await newStep(g)
+  toSecond(g, 0)
+  const now = g.now
+  g.now = now + HOUR
+  await g.open(id)
+  g.now = now
+  assert.deepEqual(await leftOpen(g), [[id, 0]], 'at once, and none as the clock passes the round\'s minute')
+  const other = await newStep(g)
+  toSecond(g, 0)
+  await g.open(other)
+  assert.equal(new Date(g.now).getSeconds() + new Date(g.now).getMilliseconds(), 0, 'the very start of the minute')
+  assert.equal(await g.look(), null)
+}))
+
+test('just written by another chat than the partner: it waits too', () => garden(async g => {
+  for (const by of ['Advisor 2', 'Lead']) {
+    // Ready once by the partner: only its first time on the ready list is the partner's alone (flow.json).
+    const id = await g.make()
+    await roundWithLooks(g, id, { by })
+    toSecond(g, 0)
+    await g.do(by, { action: 'refine', id, summary: 'The gate too.', size: '1 h' })
+    assert.deepEqual(await leftOpen(g), [[id, 360]], by)
+    await g.byHand(id, text => text.replace(/^State: .*$/m, 'State: done'))
+  }
+}))
+
+test('just written, then an answer: its word goes at once, also in the round\'s own minute', () => garden(async g => {
+  for (const pass of [5 * SEC, 2 * MIN]) {
+    const id = await newStep(g)
+    toSecond(g, 10)
+    await g.open(id)
+    assert.equal(await g.look(), null, 'just written')
+    const ask = await g.ask('Lead', id)
+    g.pass(pass)
+    assert.equal(await g.look(), null, 'its ask is open')
+    await g.do('person', { action: 'answer', id: ask, text: 'B Thick' })
+    assert.equal(await g.lookTyped(), id, `${pass / SEC} s later`)
+    assert.deepEqual(await g.day(), [])
+    await g.byHand(id, text => text.replace(/^State: .*$/m, 'State: done'))
+  }
+}))
+
+test('just written with a question, then its answer: the word goes at once', () => garden(async g => {
+  const id = await newStep(g)
+  toSecond(g, 10)
+  await g.do('Advisor', { action: 'refine', id, summary: 'The gate?', size: '1 h', questions: ['Thin or thick glass? Advised: yes, thick'] })
+  assert.equal(await g.look(), null, 'its question is open')
+  g.pass(5 * SEC)
+  await g.do('person', { action: 'answer', id: newestAsk((await g.read()).items, id), text: 'yes' })
+  assert.equal(await g.lookTyped(), id)
+  assert.deepEqual(await g.day(), [])
+}))
+
+test('just written, then back on the ready list: its word goes at once, also in the round\'s own minute', () => garden(async g => {
+  for (const pass of [5 * SEC, 2 * MIN]) {
+    const id = await g.make()
+    await g.take(id)
+    toSecond(g, 10)
+    await g.open(id)
+    g.pass(pass)
+    assert.equal(await g.look(), null, 'worked on')
+    await WAYS['a give-back'](g, id)
+    assert.equal(await g.lookTyped(), id, `${pass / SEC} s later`)
+    assert.deepEqual(await g.day(), [])
+    await g.byHand(id, text => text.replace(/^State: .*$/m, 'State: done'))
+  }
+}))
+
+test('just written, then an ask under it withdrawn: at once in a later minute; one withdrawn in the round\'s own minute counts as before it', () => garden(async g => {
+  const withdrawn = async pass => {
+    const id = await newStep(g)
+    toSecond(g, 0)
+    await g.open(id)
+    const ask = await g.ask('Lead', id, { kind: 'do' })
+    g.pass(pass)
+    await g.do('Lead', { action: 'withdraw', id: ask, why: 'settled' })
+    return id
+  }
+  const later = await withdrawn(MIN)
+  assert.equal(await g.lookTyped(), later, 'in the next minute')
+  assert.deepEqual(await g.day(), [])
+  await g.byHand(later, text => text.replace(/^State: .*$/m, 'State: done'))
+  const same = await withdrawn(50 * SEC)
+  assert.deepEqual(await leftOpen(g), [[same, 310]], 'in the same minute: the round\'s 6 minutes, 50 s of them gone')
+}))
+
+test('just written, and the round withdraws its own earlier question: nothing happened after it', () => garden(async g => {
+  const id = await newStep(g)
+  await g.do('Advisor', { action: 'refine', id, summary: 'The gate?', size: '1 h', questions: ['Thin or thick glass? Advised: yes, thick'] })
+  assert.equal(await g.look(), null, 'its question is open')
+  g.pass(3 * MIN)
+  await roundWithLooks(g, id)
+  assert.deepEqual(await g.day(), [])
+}))
+
+test('a fix the board made open gets its first word at once and its hourly ones after; its own round waits like any other', () => garden(async g => {
+  const { id } = await g.do('Lead', { action: 'new', title: 'Fix the lamps', activity: 'Lamps', text: 'They flicker.' })
+  toSecond(g, 0)
+  // As a failed check writes a third try: a block, but no line in the History that says a round was written.
+  const stampNow = '2026-11-30 09:02'
+  await g.byHand(id, text => text.replace(/^(Since: .*)$/m, '$1\nFix of: B2\nRefined: open')
+    .replace('\n## History\n', `\n## Refined\n  Refined (${stampNow}; open; from the result check of B2 by Worker 2):\n  Summary: Fix what the check found.\n  What we build:\n  - the lamps stay on\n\n## History\n`))
+  assert.equal(g.now, Date.parse(stampNow.replace(' ', 'T')), 'the block is of this minute')
+  const word = await g.look()
+  assert.deepEqual([word?.about, word?.why], [id, 'fix'])
+  g.typed(word)
+  g.pass(59 * MIN)
+  assert.equal(await g.look(), null)
+  g.pass(MIN)
+  assert.equal(await g.lookTyped(), id, 'an hour later')
+  g.pass(20 * MIN)
+  await g.open(id)
+  assert.equal(await g.look(), null, 'its own round, just written')
+  g.pass(6 * MIN)
+  assert.equal(await g.lookTyped(), id)
+}))
+
+test('while a round is just written, another step\'s word goes, and the person\'s own Refine of the step too', () => garden(async g => {
+  const id = await newStep(g)
+  await g.open(id)
+  assert.equal(await g.look(), null)
+  const { id: other } = await g.do('Lead', { action: 'new', title: 'Light the gate', activity: 'Lamps', text: 'Warm light.' })
+  const word = await g.look()
+  assert.deepEqual([word?.about, word?.why], [other, 'new'])
+  const mine = checkSay({ to: 'Advisor', command: 'refine', step: id }, await g.state(), 4000)
+  assert.deepEqual([mine.ok, mine.message?.about, mine.message?.round], [true, id, 2])
+  // Their word stands as any word about the block: the board sends none beside it, also after the 5 minutes.
+  g.outbox = [g.outbox[0], { ...mine.message, id: 'w-mine', at: g.now, state: 'delivered', deliveredAt: g.now }]
+  await g.byHand(other, text => text.replace(/^State: .*$/m, 'State: done'))
+  assert.deepEqual(await g.day(), [])
+}))
+
+test('rounds that were made ready use up none of the three tries', () => garden(async g => {
+  const id = await newStep(g)
+  for (let n = 0; n < 4; n += 1) await roundWithLooks(g, id)
+  assert.deepEqual([g.outbox.length, refineStop(await g.step(id), g.outbox)], [1, null])
+  toSecond(g, 0)
+  await g.open(id)
+  assert.deepEqual(await leftOpen(g), [[id, 360]])
 }))

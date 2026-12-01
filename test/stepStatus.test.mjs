@@ -72,7 +72,7 @@ const GOALS = ['Last id: G60', 'Focus: G60', '', '- [~] G60 Every map painted wh
 const app = name => JSON.stringify({ title: `Studio · ${name}`, sessionId: `local_${name}`, cliSessionId: `cli-${name}`, cwd: 'C:\\anywhere', isArchived: false, createdAt: 1, lastActivityAt: NOW - MIN, lastAssistantUuid: 'u' })
 
 /** The board's state at `now` with the two real steps (and `more`), the plan with K6, the goal map with focus G60 and `outbox`. */
-function stateWith({ now = NOW, outbox = [], words = null, more = [], lines = [], reports = null, goalRecap = null, pause = null, chats = ['Lead', 'Worker 1', 'Advisor'], noWorkSeen = null, b1030 = B1030() } = {}) {
+function stateWith({ now = NOW, outbox = [], words = null, more = [], lines = [], reports = null, goalRecap = null, pause = null, chats = ['Lead', 'Worker 1', 'Advisor'], noWorkSeen = null, refineKept = null, b1030 = B1030() } = {}) {
   const work = storeFromText('## Look\n', { now: now - 60 * MIN })
   for (const one of [B1096(), b1030, ...more]) {
     work.items.set(valueOf(one, 'Id'), one)
@@ -82,7 +82,7 @@ function stateWith({ now = NOW, outbox = [], words = null, more = [], lines = []
   return buildState({
     listText: '{"prefix":"Studio · ","main":"Lead"}', appChatTexts: chats.map(app), tails: {}, planLineTexts: {}, adviceText: null, folders: null,
     askTexts: [], pictureLists: {}, work, goalsText: GOALS, productPlanText: PLAN, ...(goalRecap === null ? {} : { goalRecap }),
-  }, { lines, outbox, ...(words === null ? {} : { words }), runs: [], now, noWorkSeen, ...(reports === null ? {} : { reports: new Map(reports), board: { startedAt: now - 120 * MIN, offSince: null } }), config: { ...parseConfig('{"advisor":"Advisor"}', {}), project: 'C:\\anywhere', productPlan: 'docs/product-plan.md' } })
+  }, { lines, outbox, ...(words === null ? {} : { words }), runs: [], now, noWorkSeen, refineKept, ...(reports === null ? {} : { reports: new Map(reports), board: { startedAt: now - 120 * MIN, offSince: null } }), config: { ...parseConfig('{"advisor":"Advisor"}', {}), project: 'C:\\anywhere', productPlan: 'docs/product-plan.md' } })
 }
 /** B1030's words, as its status says them since the review: no word in flight, with when the last one went. */
 const B1030_NO_WORD = 'refine open: no word in flight (last sent 4 Nov 23:20)'
@@ -669,6 +669,34 @@ test('14c. refine-stop-tone (chat 1, 2026-11-11): a new step with a hold in word
   const queueOf = item => refineQueue(stateWith({ more: [item] }), [], { since: 1035, queuedBefore: [], waiting: [] }, NOW).map(one => one.step.id)
   assert.equal(queueOf(fresh()).includes('B1040'), true, 'a new step with no hold is asked')
   assert.equal(queueOf(fresh(["Waits for: chat 1's decision after the 3-day stability count (Fri 11-13)"])).includes('B1040'), false, 'held: no round')
+})
+
+test('14d. B1691: a step whose round was only just written is no cause of none-ready; after its 5 minutes the gate\'s line covers it, then its word', () => {
+  const step = (id, state, extra = [], { ready = false } = {}) => parseItem([`Id: ${id}`, 'Kind: step', `Title: A new map ${id}`, `State: ${state}`, 'Activity: Look', 'Goal: G60', 'Since: 2026-11-10 09:00',
+    ...extra, `Refined: ${ready ? 'ready' : 'open'}`, '', '## Refined', `  Refined (round 2, by Advisor, 2026-11-10 21:30${ready ? '; ready' : ''}):`, '  Summary: A painted map.', '  Size: about 3 h', '',
+    '## History', '- 2026-11-10 09:00 Main: made', '- 2026-11-10 21:30 Advisor: refined, round 2', ...(ready ? ['- 2026-11-10 21:30 Advisor: refined is ready'] : []), ''].join('\n'))
+  const report = (name, since) => [name, { state: 'idle', since, background: false, run: 1, seq: 1, at: NOW, session: `cli-${name}`, mod: '0.19.0', busyAt: null }]
+  const signal = (now, outbox = []) => {
+    const reports = [report('Lead', NOW - 30 * MIN), report('Worker 1', NOW - 30 * MIN), report('Advisor', NOW - 30 * MIN)].map(([name, one]) => [name, { ...one, at: now - 5_000 }])
+    // A step that is back on the list, a new one, one with a hold in words (the gate never asks for it), and one that is ready but held.
+    const more = [step('B1201', 'refined'), step('B1202', 'new'), step('B1203', 'new', ['Waits for: the plate of the old maps']),
+      step('B1204', 'refined', ['Waits for: the plate of the new maps'], { ready: true })]
+    const { noWork } = stateWith({ now, outbox, more, reports, refineKept: { since: 1201, queuedBefore: [], waiting: [] } })
+    return { causes: noWork.causes.map(one => one.id), left: Object.fromEntries(noWork.left.map(one => [one.id, one.why])) }
+  }
+  const held = ['B1096', 'B1203', 'B1204']
+  for (const later of [1_000, 5 * MIN]) {
+    assert.deepEqual(signal(NOW + later), { causes: held, left: { B1201: 'its round was just written', B1202: 'its round was just written' } }, `${later} ms`)
+  }
+  assert.deepEqual(signal(NOW + 6 * MIN), { causes: held, left: { B1201: "in the refine gate's line (back)", B1202: "in the refine gate's line (new)" } })
+  const sent = ['B1201', 'B1202'].map(id => ({ id: `w-${id}`, to: 'Advisor', command: 'refine', about: id, round: 3, board: true, at: NOW + 6 * MIN, state: 'waiting' }))
+  assert.deepEqual(signal(NOW + 7 * MIN, sent), { causes: held, left: { B1201: 'a word to the Advisor is in flight', B1202: 'a word to the Advisor is in flight' } })
+  // An open word leaves the step out for a time only: half an hour after it arrived, with nothing written, it is a cause again.
+  const arrived = sent.map(one => ({ ...one, state: 'delivered', deliveredAt: one.at }))
+  assert.equal(signal(NOW + 35 * MIN, arrived).left.B1201, 'a word to the Advisor is in flight')
+  assert.equal(signal(NOW + 36 * MIN, arrived).causes.includes('B1201'), true)
+  // Nor does one that nobody takes: half an hour after it was sent.
+  assert.equal(signal(NOW + 36 * MIN, sent).causes.includes('B1201'), true)
 })
 
 test('15. the none-ready episode: worker A busy while B stays free is the same episode (no second partner word, no second note per cause); the signal gone and back is a new one', async () => {

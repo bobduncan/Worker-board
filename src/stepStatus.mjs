@@ -393,7 +393,8 @@ export function causeClassOf(one) {
 
 /**
  * Why a cause is left out of the signal (someone already has it), or null: a word to the Advisor in flight or held, a refine
- * that waits for the person's answers or for the partner's, a refine the gate stopped on or has in its line (`skip`), a rebuild
+ * that waits for the person's answers or for the partner's, a refine the gate stopped on or has in its line (`skip`), a step the
+ * Advisor has (B1691, `skip`: its round was only just written, or its refine word is open, also on the ready list), a rebuild
  * hold (`skip`), a step held by a blocker that someone has.
  */
 export function leftOutWhy(one, { items, skip }) {

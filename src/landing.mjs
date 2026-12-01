@@ -131,11 +131,17 @@ export const loadOnly = output => {
   return failures.length > 0 && failures.every(one => LOAD_FAILURE.test(one))
 }
 
+/** A run's own summary line, with its number of failed tests ("ℹ fail N", "# fail N" in tap, " N fail" for the mod's). */
+const summaryLine = kind => (kind === 'mod' ? /^\s*(\d+) fail\s*$/ : /^(?:ℹ|#) fail (\d+)\s*$/)
+
 /** `gatePassed`, and for a run that did not pass the failing test files it names (`files`, only when it names some). */
 export function gateVerdict(output, kind = 'board', exitCode = undefined) {
   const verdict = gatePassed(output, kind, exitCode)
   // F39: a run that was stopped names no files to run again alone: a rerun of the open ones would prove nothing (the refusal stands).
-  const files = verdict.ok || verdict.stop !== undefined ? [] : failingFiles(output)
+  // F117, the core review: neither does one without its summary, whatever its tool wrote. It was cut off, so most of its files may never
+  // have run, and a green rerun of those it names would make the whole run count as passed.
+  const cut = !stripAnsi(output).split(/\r?\n/).some(line => summaryLine(kind).test(line))
+  const files = verdict.ok || verdict.stop !== undefined || cut ? [] : failingFiles(output)
   return files.length > 0 ? { ...verdict, files } : verdict
 }
 
@@ -144,7 +150,7 @@ export function gateVerdict(output, kind = 'board', exitCode = undefined) {
  * at the start of a line: "ℹ fail N" (the board's tests; "# fail N" in the tap reporter) or " N fail" (the mod's). A name
  * of a test that says "fail 0" is no summary; a nested run's summary is indented; a missing summary is a failure (a grep
  * under `set -e` once let a red merge through). Every summary of the run must say 0, and the command must have ended
- * with 0 when `exitCode` is given. A run that was stopped also has `stop`: `limit` (its time was up), `stall` (no output for too
+ * with 0 when `exitCode` is given. A run that says it ran 0 tests (F117) proves nothing, so it never passes. A run that was stopped also has `stop`: `limit` (its time was up), `stall` (no output for too
  * long) or `queue` (it never got its slot).
  */
 export function gatePassed(output, kind = 'board', exitCode = undefined) {
@@ -158,15 +164,24 @@ export function gatePassed(output, kind = 'board', exitCode = undefined) {
   // F39, the re-check: the same for a run the one-at-a-time helper stopped at its cap (its results are cut off as well).
   const capped = /^one-at-a-time: .+ ran longer than \d+ minutes and was stopped\s*$/m.exec(stripAnsi(output))
   if (capped !== null) return { ok: false, why: `the test run was stopped at its cap (${capped[0].trim()})`, stop: 'limit', cause: 'pc' }
-  const pattern = kind === 'mod' ? /^\s*(\d+) fail\s*$/ : /^(?:ℹ|#) fail (\d+)\s*$/
+  const pattern = summaryLine(kind)
   const fails = stripAnsi(output).split(/\r?\n/).map(line => pattern.exec(line)?.[1]).filter(found => found !== undefined).map(Number)
+  // F117: test files that failed as a whole, as tools/test.mjs wholeLines says them after the run's summary (a test may print the words
+  // before it). They are the tests' failure, also beside cases that only timed out, and also when the summary says fail 0.
+  const lines = stripAnsi(output).split(/\r?\n/)
+  const after = lines.slice(lines.findLastIndex(line => pattern.test(line)) + 1)
+  const whole = kind === 'board' ? Number(after.map(line => /^test files that failed as a whole: (\d+)\s*$/.exec(line)?.[1]).find(one => one !== undefined) ?? 0) : 0
   if (fails.length === 0) return { ok: false, why: `no summary line in the output (a line "${kind === 'mod' ? 'N fail' : 'fail N'}" is missing)`, cause: 'pc' }
   const bad = fails.find(count => count !== 0)
   // P3 (chat 1's third look): `cause` 'tests' only when the run's own summary counts failing tests; every other failure (stopped,
   // stalled, capped, no summary, an exit code over a summary of fail 0) is the PC's ('pc'), never the change's. Chat 1's third check (2):
   // a run whose every failure is a timeout or a cancellation (loadOnly) is the PC's too: about one in four of those landed unchanged later.
+  if (whole > 0) return { ok: false, why: `${bad === undefined ? '' : `the summary says fail ${bad}; `}${whole} test file(s) failed as a whole`, cause: 'tests' }
   if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: kind === 'board' && loadOnly(output) ? 'pc' : 'tests' }
   if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}`, cause: 'pc' }
+  // F117 (2026-12-01, found by chat 4 by reading): no slow PC is known to do this, so it is the tests' failure. A skipped test counts as one.
+  // Not for the mod: its test run itself fails a test file without tests ("it declares no test(): nothing ran", " 1 fail", code 1).
+  if (kind === 'board' && lines.some(line => /^(?:ℹ|#) tests 0\s*$/.test(line))) return { ok: false, why: 'the summary says tests 0', cause: 'tests' }
   return { ok: true, why: null }
 }
 

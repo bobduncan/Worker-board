@@ -804,7 +804,9 @@ Do the same for those. B1659: and for a step that came back to the ready list (p
 line) and waits for you: an answer is not folded in, or its round is still open. The word then says "Round 2 is open: call
 refined; write a new round only if something changed" (its `Round:` line names the next round): call `refined` with the
 points as they stand, or nobody is handed it. It comes once no question under the step is open, and once more as a question
-under it closes. Read the step (`work list`, its record in the work store) and what it touches; a step on the
+under it closes. B1691: no such word of the board's comes for 5 minutes after you wrote a round, so you can call `refined` after `refine`
+without being asked in between. Leave the round open and one word comes at most about 7 minutes after it, or at the next look when something
+happens after it (an answer, a question under the step that closes, the step coming back). The person's own Refine always comes at once. Read the step (`work list`, its record in the work store) and what it touches; a step on the
 worker board itself is refined to the board's design principles (`PRINCIPLES.md` in the board's folder), and its
 "What we build" names the incidents that would show it failing; a step that changes what the page shows also names its
 before/after picture and only what was asked for on the page (principle 16, a clean page). The refine reply shows the person's earlier words on the row: name each in what we build, or say why it no longer holds; a step made with `of` is a try in a chain, so its what names `Tried before:` (the Supervisor's chain-long rule reads it). Then write its refine block with the work tool, the only change you make: `work refine B<id>` with `summary`, `picture`, `goal`,

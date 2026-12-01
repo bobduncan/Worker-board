@@ -156,9 +156,42 @@ test('F89, chat 1\'s core review, real: land.ps1\'s own guard stage: green is on
     assert.match(red.log, /^guards: 1 file\(s\) red in \d+ s: test[\\/]b\.test\.mjs/m)
     // No verdict: a command that ends without a summary (the PC, a cut). A note, and the gate goes on (a mutant that refuses dies here).
     const none = runStage({ work, command: 'node -e "process.exit(1)"' })
-    assert.match(none.out, /^SAY: note: the guard tests gave no verdict in \d+ s \(no summary\): the gate runs them with the rest\r?$/m, none.out)
+    assert.match(none.out, /^SAY: note: the guard tests gave no verdict in \d+ s \(no summary line in the output .*\): the gate runs them with the rest\r?$/m, none.out)
     assert.match(none.out, /^NO REFUSAL\r?$/m)
     assert.match(none.log, /^guards: no verdict in \d+ s: no summary/m)
+    // Its errors are told too, after the reason. Mutants: only its errors, or only the reason.
+    const said = runStage({ work, command: 'node -e "console.error(7); process.exit(1)"' })
+    assert.match(said.out, /^SAY: note: the guard tests gave no verdict in \d+ s \(no summary line in the output .*; its errors begin with: 7\): the gate runs them with the rest\r?$/m, said.out)
+    // F117: a run of 0 tests is never green. One that names no file is a note with that reason, and the gate runs the files with the rest.
+    writeFileSync(join(work, 'zero.mjs'), "console.log('# tests 0\\n# suites 1\\n# pass 0\\n# fail 0')\n")
+    const zero = runStage({ work, command: 'node zero.mjs' })
+    assert.match(zero.out, /^SAY: note: the guard tests gave no verdict in \d+ s \(the summary says tests 0\): the gate runs them with the rest\r?$/m, zero.out)
+    assert.match(zero.out, /^NO REFUSAL\r?$/m)
+    assert.match(zero.log, /^guards: no verdict in \d+ s: the summary says tests 0/m)
+    // The core review: a run that was cut off names no file, whatever it lists, so it is a note. A made-up one, then a real one: a file ends badly, and
+    // the next one ends the runner once that file's process is gone: its own parent, and only while that still is the run with this very file.
+    writeFileSync(join(work, 'cut.mjs'), "console.log('test files that failed as a whole: 1\\ntest at test/a.test.mjs:1:1\\nx test/a.test.mjs')\nprocess.exit(1)\n")
+    writeFileSync(join(work, 'test', 'ends.test.mjs'), "import { writeFileSync } from 'node:fs'\nimport test from 'node:test'\ntest('a', () => { writeFileSync('ends-ended', ''); process.exit(3) })\n")
+    writeFileSync(join(work, 'test', 'cuts.test.mjs'), [
+      "import { execFileSync } from 'node:child_process'",
+      "import { existsSync } from 'node:fs'",
+      "for (let looks = 0; looks < 400 && !existsSync('ends-ended'); looks += 1) await new Promise(done => setTimeout(done, 50))",
+      'await new Promise(done => setTimeout(done, 1000))',
+      "const parent = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${process.ppid}').CommandLine`], { encoding: 'utf8', windowsHide: true })",
+      "if (existsSync('ends-ended') && parent.includes('--test') && parent.includes('cuts.test.mjs')) process.kill(process.ppid, 'SIGKILL')",
+      'process.exit(0)', '',
+    ].join('\n'))
+    writeFileSync(join(work, 'test', 'guard-files.json'), JSON.stringify({ files: ['test/ends.test.mjs', 'test/cuts.test.mjs'] }))
+    // Both are run before either is looked at, so a failure shows what each of them did.
+    const cuts = ['node cut.mjs', guards].map(command => runStage({ work, command }))
+    const asNote = cut => [cut.out.includes('SAY: note: the guard tests gave no verdict in '), cut.out.includes('(no summary line in the output '), /^NO REFUSAL/m.test(cut.out)]
+    assert.deepEqual(cuts.map(asNote), [[true, true, true], [true, true, true]], cuts.map(cut => cut.out).join('-----'))
+    // A guard file that sends no test of its own is named, so it refuses as a failed one does, also beside a green one.
+    writeFileSync(join(work, 'test', 'empty.test.mjs'), "import { describe } from 'node:test'\ndescribe('a group', () => {})\n")
+    writeFileSync(join(work, 'test', 'guard-files.json'), JSON.stringify({ files: ['test/a.test.mjs', 'test/empty.test.mjs'] }))
+    const empty = runStage({ work, command: guards })
+    assert.match(empty.out, /^REFUSED \[own-gate\]: the guard tests failed on abc1234 in \d+ s, before the test slot: test[\\/]empty\.test\.mjs \(run /m, empty.out)
+    assert.match(empty.log, /^guards: 1 file\(s\) red in \d+ s: test[\\/]empty\.test\.mjs/m)
     // No list in the worktree (a branch before F89): nothing at all.
     rmSync(join(work, 'test', 'guard-files.json'))
     const without = runStage({ work, command: guards })
