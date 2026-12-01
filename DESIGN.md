@@ -41,7 +41,8 @@ time and the coverage anew. Five summaries 416 ms → 2 ms on the live ledger (t
 - *Writes stay quick.* The ledger keeps its shape and its 50 000 events, so no migration: on a copy of the live 21 MB
   file a write is ~60 ms to text plus ~33 ms to disk, once per scan that changed something.
 The check: `tools/spending-count.mjs` counts every answer from the transcripts; on 2026-11-05 the 7-day numbers per
-chat matched the collector run fresh to 0% (tests: test/work/spendingEveryChat.test.mjs).
+chat matched the collector run fresh to 0% (tests: test/work/spendingEveryChat.test.mjs; B1674: "the board answers" is judged
+by the CPU time of one turn of its loop, under 130 ms, not by the clock).
 **Round 4 (2026-11-05, the lead's final check).** (a) The read budget (5 s) starts after discovery; a read-out session
 whose transcript and subagents folder are both gone is not walked, one whose transcript or folder is newer than its mark
 (`readOutAt`) is, and ~100 more a scan in rotation (`readOutCursor`). (b) The events the 50 000 cap drops are folded into
@@ -5043,7 +5044,7 @@ own: the Supervisor does not file incidents from them.
   last pass may be hours old: the board was off). The page's details give such a day its note. The
   backfill marks past days the same way (off time from the history; pause time only from the first line of the actions log). A line
   with no `measured` field is measured. On 2026-11-08 (paused all day, board off until 22:13): 1337 min paused, 1334 off, not measured.
-- Tests: `test/stability.test.mjs` (the minute, each kind of intervention with its mutant, the own-pause rule, alarms, the midnight close), `test/work/actionsLog.test.mjs`, `test/stabilityPage.test.mjs`, `test/stabilityBackfill.test.mjs`
+- Tests: `test/stability.test.mjs` (the minute, each kind of intervention with its mutant, the own-pause rule, alarms, the midnight close; B1674: with 35 days of history no turn of the loop works over 110 ms, by its CPU time, not the clock), `test/work/actionsLog.test.mjs`, `test/stabilityPage.test.mjs`, `test/stabilityBackfill.test.mjs`
   (the lines marked backfilled with idle null, a closed line never rewritten, `--out` leaves the data folder alone).
 
 ## The supervisor's incident cards (2026-10-24)
@@ -7046,7 +7047,9 @@ One cause, one alarm: the evening of 2026-11-05 (the account switch) filed six a
 **Triggers and the page.** At the board's start (once the first state is readable), on `POST /api/check` (the Overview's "Check
 everything", page token and Origin like `/api/restart`, answers `{ running: true }` at once), and on a new `run` id in a chat's report: that
 id is a SESSION start (the mod's `reportRun`), so any chat starting counts, as for G1; one check follows after a 10 s debounce for
-all that report within it (a check is ~100 ms on the fixtures and its fixes are idempotent: a second check right after changes nothing).
+all that report within it (a check is ~100 ms on the fixtures and its fixes are idempotent: a second check right after changes nothing;
+B1674: its test judges "quick" without the clock: the check waits for none of its time limits, reads each source once, closes the
+incidents in one call and uses under 700 ms of the loop's CPU time, where it uses 0 to 31).
 `state.check = { at, trigger, running, total, reachable, line, tone, fixed, elsewhere, restartNeeded, nowhere, tooSlow }`. The page
 (`#check-row`): a loader and "Checking 7 chats…" while it runs, then the line with its time and the button; amber only for a line that asks the
 person for something; during the check of a board start the wake notice is not drawn and a chat whose wake failed reads "Checking".
@@ -8432,7 +8435,9 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
   without the clock, as a busy PC gave a free loop gaps of 586 to 2397 ms (three go-live checks of 2026-11-30, limit 500 ms): the
   build ends only once it saw the loop's timer tick 10 times (a loop that waits for it never ticks: "the loop's timer ticked only 0
   times", after 30 s), and the loop's own CPU time stays under 700 ms ("the loop worked for 1500 ms while the thread built"). A loop
-  that only sleeps for a fixed time passes both. `test/stateThreadBoard.test.mjs` (the 19:50 and 19:55 cases through a copy of the
+  that only sleeps for a fixed time passes both. B1674: the fallback's builds have no time limit in their test (its 1 s took a thread
+  that only started late on a busy PC for a hung one); a build that never ends fails after 30 s as "never ended". The CPU time is
+  read by `test/loopCpu.mjs`, also for stability, spending and the start-up check. `test/stateThreadBoard.test.mjs` (the 19:50 and 19:55 cases through a copy of the
   board: while a build of 10 s runs, a note answers and a next is taken within 7.5 s (a held call waits 8.5 s at least, F88; was a 6 s build and
   1 s limits), the turn end awaits its build (since B1598 it is decided from the kept state and does not), the trace shows the
   calls taken at once and the loop never held 7.5 s or more; a held call fails as "the loop was held <n> ms"),
@@ -8531,8 +8536,9 @@ the decision.
 - Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from
   `buildState`: a step made ready since is given, one given to another chat since is not given twice, a report since owes its clear,
   a peer whose turn began since is no free peer, a pause started since holds, the four reasons for a whole read),
-  `test/stateThreadBoard.test.mjs` (the 17:23 case through a copy of the board whose every build takes 6 s: eight turn ends within a
-  second each answered within 2 s, three ready steps given to three workers once each, every decision `kept`; the 19:50 turn end no
+  `test/stateThreadBoard.test.mjs` (the 17:23 case through a copy of the board whose every build takes 10 s: a build begins, then eight
+  turn ends within a second are all answered before any build ends (B1674: by that order, not within 2 s; "was answered after a
+  build that ended <n> ms before it" is an answer that waited for one), three ready steps given to three workers once each, every decision `kept`; the 19:50 turn end no
   longer waits for a build; a worker that told the main chat it paused is decided after a whole read and given nothing; kept facts
   that fail are decided again after a whole read) and `test/boardSlowCause.test.mjs` (the 17:23 lines; B1631: the proof hour's seven
   calls, each second they are in the window and in the incident's record; a burst within its limit). Mutants: the ready list, the owed clear, the
