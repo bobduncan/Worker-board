@@ -19,6 +19,7 @@ import { answer, assistant, tool, toolResult, typed } from '../fixtures/lines.mj
 import { parseItem } from '../src/work/item.mjs'
 import { migrateBacklog, stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { readTextForWait, writtenAtForWait } from './readForWait.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -234,7 +235,7 @@ test('the 19:50 and 19:55 cases: while a build of 10 s runs in its thread, other
   // long while they ran, and the build ran in its thread.
   let traced = []
   await until(async () => {
-    traced = (await readFile(join(board, 'data', 'call-trace.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    traced = (await readTextForWait(join(board, 'data', 'call-trace.jsonl'))).split('\n').filter(Boolean).map(line => JSON.parse(line))
     return [note.request, next.request].every(request => traced.some(one => one.request === request))
   }, 'the trace of the note and the next')
   for (const request of [note.request, next.request]) {
@@ -269,24 +270,44 @@ test('chat 1\'s check: a hung thread (16 s, its hang limit 8 s) holds nobody: ca
   assert.ok(again.ms < STUCK_MS - 2_000, `the turn end after the hang waited ${again.ms} ms`)
 })
 
-test('B1598, the 17:23 case of 11-28: eight turn ends at once while each build takes 6 s are each answered within 2 s, and no step goes twice', { timeout: 400_000 }, async t => {
+// B1598's case; B1674: each answer had to come within 2 s, and one go-live check failed on it on a busy PC (2728 ms), not when it ran
+// again alone. What the 2 s caught beside `decideWhy` is an answer that waits for a build some other way: a decision that reads the
+// state anew and still says `kept`, or a give whose own write is followed by a whole read (the work API's `advance`, part of the 17:23
+// case). Now that is proven by order: a build begins before the first turn end is sent, and all eight answers come before any build
+// ends (the copy writes each build's end to WORKER_BOARD_PARTS_LOG). A build holds its thread BUILD_MS, so an answer that waits for
+// the running build, or for a new one, comes after a build's end. What failing looks like: "was answered after a build that ended
+// <n> ms before it".
+test('B1598, the 17:23 case of 11-28: eight turn ends at once while a build of 10 s runs are all answered before it ends, and no step goes twice', { timeout: 400_000 }, async t => {
+  const logs = await mkdtemp(join(tmpdir(), 'board-builds-'))
+  t.after(() => rm(logs, { recursive: true, force: true }))
+  const [sentLog, partsLog] = ['sent.jsonl', 'parts.jsonl'].map(name => join(logs, name))
   const WORKERS = Array.from({ length: 8 }, (_, index) => `Worker ${index + 1}`)
   const STEPS = ['B801', 'B802', 'B803']
-  const { board, project, work } = await boardWith(t, { WORKER_BOARD_BUILD_BLOCK_MS: String(BUILD_MS) }, { workers: WORKERS, steps: STEPS })
+  const { board, project, work, base } = await boardWith(t, {
+    WORKER_BOARD_BUILD_BLOCK_MS: String(BUILD_MS), WORKER_BOARD_TOKEN: TOKEN, WORKER_BOARD_SENT_LOG: sentLog, WORKER_BOARD_PARTS_LOG: partsLog,
+  }, { workers: WORKERS, steps: STEPS })
+  // A build that just began: the copy writes a line to WORKER_BOARD_SENT_LOG as it hands a build to the thread, which holds it
+  // BUILD_MS, so within a second of a line that build has 9 s left. The page's read that starts one may wait for it: it is not awaited.
+  let isReading = false
+  await until(async () => {
+    if (Date.now() - await writtenAtForWait(sentLog) < 1_000) return true
+    if (!isReading) {
+      isReading = true
+      void pageState(base).catch(() => {}).finally(() => { isReading = false })
+    }
+    return false
+  }, 'a build that just began')
+  const sentAt = Date.now()
   // The eight workers end their turns within a second (at 17:23 the eight came within 17 s and waited 6 to 21 s each, one decision
   // after another, each on whole rebuilds).
   const calls = []
   for (const name of WORKERS) {
-    const from = Date.now()
     const call = work(name, { action: 'turn-ended', since: Date.now() - MIN })
-    calls.push({ name, request: call.request, done: call.done.then(answered => ({ answered, ms: Date.now() - from })) })
+    calls.push({ name, request: call.request, done: call.done.then(answered => ({ answered, at: Date.now() })) })
     await pause(100)
   }
   const answers = await Promise.all(calls.map(one => one.done))
-  for (const [index, { answered, ms }] of answers.entries()) {
-    assert.equal(answered.status, 200, `${WORKERS[index]}: ${JSON.stringify(answered.body)}`)
-    assert.ok(ms < 2_000, `${WORKERS[index]}'s turn end was answered after ${ms} ms`)
-  }
+  for (const [index, { answered }] of answers.entries()) assert.equal(answered.status, 200, `${WORKERS[index]}: ${JSON.stringify(answered.body)}`)
   // The same decisions as before: the three ready steps go to three workers, each once; no worker gets two.
   const given = answers.map(({ answered }) => answered.body?.handover?.envelope?.step ?? null).filter(step => step !== null)
   assert.deepEqual([...given].sort(), STEPS)
@@ -300,12 +321,19 @@ test('B1598, the 17:23 case of 11-28: eight turn ends at once while each build t
   // The call trace names how each decision read the state: from the kept state, no whole read in the answer.
   let traced = []
   await until(async () => {
-    traced = (await readFile(join(board, 'data', 'call-trace.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    traced = (await readTextForWait(join(board, 'data', 'call-trace.jsonl'))).split('\n').filter(Boolean).map(line => JSON.parse(line))
     return calls.every(one => traced.some(line => line.request === one.request))
   }, 'the trace of the eight turn ends')
   for (const one of calls) {
     const line = traced.findLast(each => each.request === one.request)
     assert.equal(line.decideWhy, 'kept', `${one.name}: ${JSON.stringify(line)}`)
+  }
+  // The order. The trace comes up to 2 s after the last answer, so the end of every build that ended before that answer is written.
+  const ends = (await readTextForWait(partsLog)).split('\n').filter(Boolean).map(line => JSON.parse(line).to).filter(to => Number.isFinite(to) && to >= sentAt)
+  t.diagnostic(`17:23 case: the last answer ${Math.max(...answers.map(one => one.at)) - sentAt} ms after the first send, the first end of a build after it ${ends.length === 0 ? 'not yet' : `${Math.min(...ends) - sentAt} ms`}`)
+  for (const [index, { at }] of answers.entries()) {
+    const end = ends.find(to => to <= at)
+    assert.equal(end, undefined, `${WORKERS[index]}'s turn end was answered after a build that ended ${at - end} ms before it`)
   }
 })
 
@@ -313,7 +341,7 @@ test('B1598, the 17:23 case of 11-28: eight turn ends at once while each build t
 async function tracedOf(board, request) {
   let line = null
   await until(async () => {
-    const traced = (await readFile(join(board, 'data', 'call-trace.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(one => JSON.parse(one))
+    const traced = (await readTextForWait(join(board, 'data', 'call-trace.jsonl'))).split('\n').filter(Boolean).map(one => JSON.parse(one))
     line = traced.findLast(one => one.request === request) ?? null
     return line !== null
   }, `the trace of ${request}`)

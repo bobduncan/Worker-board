@@ -38,7 +38,8 @@ const UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 'review']
 const HELD = ['taken', 'in progress', 'waiting on you', 'review']
 const ODD_STATES = ['unknown', 'off', 'interrupted', 'suspended']
 // P3 × F74 (chat 1's core review of the combo): when a worker's step ended for it: clearOwed.mjs endedByOf, the one rule (its report, its
-// move into the go-live line, or the board's put-down of its step naming it; never the landing's own "in line → review").
+// move into the go-live line, or the board's put-down of its step naming it; never the landing's own "in line → review"). B1642: what a
+// report is comes from work/reportLines.mjs, never a pattern here. Were free words to count, "last report" would name a checkpoint's time.
 
 const pad = n => String(n).padStart(2, '0')
 const clockOf = ms => (Number.isFinite(ms) ? `${pad(new Date(ms).getHours())}:${pad(new Date(ms).getMinutes())}` : 'not known')

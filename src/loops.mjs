@@ -26,6 +26,8 @@ export const LOOP_WORDS = {
   guard: 'the goal guard',
   // B528: an evaluation that has not ended, asked of the partner again.
   'evaluate-again': 'asking an evaluation again',
+  // B1669: the goals whose guard could not run while the partner's chat was missing (src/guardWaiting.mjs).
+  'guard-waiting': 'the goal guards that waited for the partner\'s chat',
   'goal-demo': 'asking the partner for the goal demo',
   // T17.1: a next try of the recap's round that turned done, told to the partner.
   'recap-round': 'telling the partner a next try of the recap is done',
@@ -68,6 +70,8 @@ export const LOOP_WORDS = {
   'self-update': 'starting the new version by itself',
   // T13 part 4: the board opens a chat when none runs and work waits for one.
   opener: 'opening a chat when none runs',
+  // B1668: the words no sender sends again whose write failed, written again at each look (store.mjs `writeKept`).
+  'kept-words': 'saving the words for the chats',
   // B1502: the read of the board's state in the background after a chat's first calls following its clear.
   'state-revalidate': 'reading the board again after a chat\'s clear',
 }

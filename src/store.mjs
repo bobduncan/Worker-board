@@ -8,6 +8,7 @@ import { join } from 'node:path'
 
 import { takeStop } from './boardSelf.mjs'
 import { changes, GAP_MS, isCameDown, lastByChat, parseHistory, startGap } from './history.mjs'
+import { hhmm } from './clicks.mjs'
 import { STOP_HANDS_MS, isTaskStopWord } from './hands.mjs'
 import { isLimitStopWord, waitsLong } from './say.mjs'
 import { isStoppedWhy } from './stopped.mjs'
@@ -15,6 +16,7 @@ import { AGAIN_AFTER_MS, TRIES, passesBySelf } from './work/passing.mjs'
 import { heldMs } from './work/pause.mjs'
 import { appendLines, writeAtomic, writeUnflushed } from './write.mjs'
 import { isSetRefused } from './work/effort.mjs'
+import { unaskedWaitOf } from './work/unaskedWord.mjs'
 
 /**
  * B1160 (verifier 4, 5, 7): a worker's set word the app refused (it does not run a plugin's own set call in auto mode) is never tried
@@ -69,7 +71,9 @@ const isPlain = message => (message.command ?? null) === null || message.command
 // holds no step not yet reported, or the limit reset (src/work/outboxSweep.mjs).
 // B1071 (X2): the person's stop or remove by code waits STOP_HANDS_MS for the board to carry it out (the outbox sweep settles it
 // once its worker stopped), then the main chat may take it: it is kept that long and a plain word's keep after it.
-export const keepMs = (message, keep) => (isAnswer(message) || isLimitStopWord(message.command) ? Infinity
+// B1669: an "unasked" word waits as long as its step does (work/workLines.mjs closes it then): late, it could no longer be taken,
+// and would keep every other of its wait from going (work/unaskedWord.mjs).
+export const keepMs = (message, keep) => (isAnswer(message) || isLimitStopWord(message.command) || unaskedWaitOf(message.syncKey) !== null ? Infinity
   : isTaskStopWord(message) ? STOP_HANDS_MS + keep.messageMs
   // F17 check 2: a wake's carry word waits for the scheduled courier's next run (25 min and more, F59 review 6); src/wakeCarry.mjs `carryCloses` closes it.
   // F63: a side word to a side chat (work/sideWord.mjs `SIDE_WORD`) too: its hand window is running time, restarted when a limit comes
@@ -131,8 +135,155 @@ export function outboxNow(messages, now, keep, shownMs = 12 * 60 * 60_000) {
 
 export { startGap }
 
-function storeOver(lines, messages, alive, write) {
+/** B1668: nobody waits longer than this for a write of the kept words. The write goes on, and counts when it ends well before it hangs. */
+export const KEPT_WRITE_MS = 5000
+/** B1668: a write of the kept words that takes this long hangs: only then may a new one start beside it. */
+export const KEPT_HUNG_MS = 60_000
+/** B1668: at most this many hung ones at a time: each holds one of node's four file threads. */
+export const KEPT_WRITES_OPEN = 2
+/** B1668: the store's clock. `after(ms, run)` runs `run` once and answers what cancels it; a test makes its own. */
+const CLOCK = {
+  now: Date.now,
+  after: (ms, run) => {
+    const timer = setTimeout(run, ms)
+    return () => clearTimeout(timer)
+  },
+}
+
+function storeOver(lines, messages, alive, write, clock = CLOCK) {
   let aliveAt = alive
+  /**
+   * B1668: the words in the outbox that are not on file yet, by id: being written, or kept to be written again. Nobody
+   * can take them.
+   */
+  const unwritten = new Map()
+  /** B1668: by a new word's id, the word it stands for (`settle`, `retryFailed`, `revive`), while the new word is not on file. */
+  const standsFor = new Map()
+  /** B1668: the ids of the kept ones: written by `writeKept` until they are on file. */
+  const kept = new Set()
+  const isWritten = message => !unwritten.has(message.id)
+  const hold = words => {
+    messages.push(...words)
+    for (const word of words) unwritten.set(word.id, word)
+  }
+  const letGo = id => {
+    kept.delete(id)
+    unwritten.delete(id)
+    standsFor.delete(id)
+  }
+  /** The lines that put the unwritten word `id` on file, as they are now: the word it stands for goes first. */
+  const linesOf = id => (standsFor.has(id) ? [standsFor.get(id), unwritten.get(id)] : [unwritten.get(id)])
+  const textOf = id => JSON.stringify(linesOf(id))
+  /**
+   * B1668: puts `words` in the outbox, then writes them after `first`. When the write fails, all of them leave the outbox
+   * again and the caller gets the error.
+   */
+  const add = async (words, first = []) => {
+    hold(words)
+    try {
+      await write.outbox([...first, ...words])
+    } catch (error) {
+      for (const word of words) {
+        const at = messages.findIndex(one => one.id === word.id)
+        if (at >= 0) messages.splice(at, 1)
+      }
+      throw error
+    } finally {
+      for (const word of words) letGo(word.id)
+    }
+  }
+  /**
+   * B1668: the copies of words that go again (`[[word, copy]]`): each word names its copy in `retriedAs`. When the write
+   * fails, the copies are gone and no word names one, so each word can be tried again.
+   */
+  const addCopies = async pairs => {
+    if (pairs.length === 0) return
+    for (const [word, copy] of pairs) {
+      word.retriedAs = copy.id
+      standsFor.set(copy.id, word)
+    }
+    try {
+      await add(pairs.map(([, copy]) => copy), pairs.map(([word, copy]) => ({ id: word.id, retriedAs: copy.id })))
+    } catch (error) {
+      for (const [word] of pairs) delete word.retriedAs
+      throw error
+    }
+  }
+  /** B1668: the write of the kept words that runs now, or null; `open` the hung ones (KEPT_HUNG_MS) that have not ended. */
+  let running = null
+  const open = new Set()
+  /** The one write that starts when the running one is over, shared by every call that waits for it. */
+  let next = null
+  const stillWriting = since => new Error(`still writing since ${hhmm(since)}`)
+  /**
+   * B1668: a hung write ended, well or not: its lines may stand after newer ones in the file. So each of its
+   * words is written once more, as it is now. Until then it counts as not on file.
+   */
+  const endedLate = turn => {
+    open.delete(turn)
+    for (const [id, { word, of }] of turn.held) {
+      const nowOf = one => messages.find(message => message.id === one.id) ?? one
+      if (!unwritten.has(id)) {
+        unwritten.set(id, nowOf(word))
+        if (of !== undefined) standsFor.set(id, nowOf(of))
+      }
+      kept.add(id)
+      running?.again.add(id)
+    }
+    soon().catch(() => {})
+  }
+  /**
+   * B1668: starts one write of every kept word, each as it is now. `result` is the number that is on file with it: it
+   * fails when the write fails, or at KEPT_WRITE_MS, when nobody waits any longer. The write stays the running one, so no
+   * other starts beside it, and when it ends well its words are on file. `over` is when the next may start: at its end, or
+   * once it hangs (KEPT_HUNG_MS). A word that changed during the write stays kept.
+   */
+  const begin = () => {
+    if (open.size >= KEPT_WRITES_OPEN) return { result: Promise.reject(stillWriting(Math.min(...[...open].map(turn => turn.since)))) }
+    const ids = [...kept]
+    const before = new Map(ids.map(id => [id, textOf(id)]))
+    const turn = { since: clock.now(), again: new Set(), held: new Map(ids.map(id => [id, { word: unwritten.get(id), of: standsFor.get(id) }])) }
+    running = turn
+    let over
+    turn.over = new Promise(done => { over = done })
+    turn.result = new Promise((done, fail) => {
+      const isLate = () => open.has(turn)
+      const end = () => {
+        for (const cancel of cancels) cancel()
+        running = null
+        over()
+      }
+      const cancels = [
+        clock.after(KEPT_WRITE_MS, () => fail(stillWriting(turn.since))),
+        clock.after(KEPT_HUNG_MS, () => {
+          open.add(turn)
+          running = null
+          over()
+        }),
+      ]
+      write.outbox(ids.flatMap(linesOf)).then(() => {
+        if (isLate()) return endedLate(turn)
+        const written = ids.filter(id => kept.has(id) && !turn.again.has(id) && textOf(id) === before.get(id))
+        for (const id of written) letGo(id)
+        end()
+        return done(written.length)
+      }, error => {
+        if (isLate()) return endedLate(turn)
+        end()
+        return fail(error)
+      })
+    })
+    return turn
+  }
+  /** B1668: a write that starts after this call: at once, or when the running one is over. All calls that wait share one. */
+  const soon = () => {
+    if (running === null && next === null) return kept.size === 0 ? Promise.resolve(0) : begin().result
+    next ??= (running?.over ?? Promise.resolve()).then(() => {
+      next = null
+      return kept.size === 0 ? 0 : begin().result
+    })
+    return next
+  }
   return {
     lines: () => lines,
     outbox: () => messages,
@@ -150,23 +301,62 @@ function storeOver(lines, messages, alive, write) {
     aliveRead(at) {
       if (Number.isFinite(at)) aliveAt = at
     },
+    /**
+     * Puts a word in the outbox, then writes it. It is in the outbox before anything is awaited, so a look beside this one
+     * makes no second word (B812), but nobody can take it until it is on file (B1668). When the write fails, the word
+     * leaves the outbox and the caller gets the error: the word that is sent again is then the only one. A caller that
+     * never sends again uses `sayKept`.
+     */
     async say(message) {
-      messages.push(message)
-      await write.outbox([message])
+      await add([message])
     },
-    /** B812: several words at once: all in the outbox before anything is awaited (say.mjs `sayStopWords`), then written. */
+    /** B812: several words at once (say.mjs `sayStopWords`), as `say`, in one write. B1668: when it fails, all of them leave. */
     async sayAll(added) {
-      messages.push(...added)
-      await write.outbox(added)
+      await add(added)
     },
+    /**
+     * B1668: for a caller that never sends again, as its own work is done (an answer, a word to the partner). A word whose
+     * write fails stays in the outbox, so no rule makes another, but nobody can take it until it is on file: `writeKept`
+     * writes it again at each look. It never throws. A board that restarts before that has lost the word.
+     */
+    async sayKept(added) {
+      hold(added)
+      for (const word of added) kept.add(word.id)
+      // Not written, or not in time: the next look goes on with it, and its loop shows the failure.
+      let cancel = () => {}
+      const limit = new Promise(done => { cancel = clock.after(KEPT_WRITE_MS, done) })
+      await Promise.race([soon().catch(() => {}), limit])
+      cancel()
+    },
+    /**
+     * B1668: a look's write of the kept words, each as it is by now: one that was closed is written closed, so it is never
+     * handed out, also after a restart. One that changes during the write is written once more. It starts one only when
+     * none runs, and waits for the one that runs. It throws when that one fails, or is still writing KEPT_WRITE_MS after
+     * it began ("still writing since 12:40"): a look never waits longer. A new write starts beside it only once it hangs
+     * (KEPT_HUNG_MS). The number that is on file now.
+     */
+    async writeKept() {
+      if (running === null && next === null && kept.size === 0) return 0
+      return (running ?? (next === null ? begin() : { result: next })).result
+    },
+    /**
+     * B1668: whether a word is on file. For the ways a word leaves the board without a take: the task stop word (`tell`)
+     * and a carry word the courier asks for (server.mjs `wakesDue`).
+     */
+    isWritten,
+    /** B1668: whether this process knows more of a word than the file: it is not on file, or a word not on file stands for it. */
+    isAhead: message => !isWritten(message) || [...standsFor.values()].some(one => one.id === message.id),
+    /** B1668: whether a kept write that runs or hangs holds a word: its line in the file may be that write's, older than here. */
+    isInKeptWrite: message => [running, ...open].some(turn => turn?.held.has(message.id) === true),
     /**
      * Hands out what waits for one chat, for the mod to type there. Every message is marked taken at once, before
      * anything is awaited, so two takes never hand out the same one; and it is written down before it is handed
-     * out, so it is never typed twice. A take that cannot be written down hands out nothing. The review of Pause 2:
+     * out, so it is never typed twice. A take that cannot be written down hands out nothing. B1668: nor does it hand out
+     * a word that is not on file yet: that write may still fail, and then its sender sends it again. The review of Pause 2:
      * `only`, when given, says which may go now (while the person pauses, the board's own "resume"); the rest wait.
      */
     async take(to, now, keep, only = () => true) {
-      const taken = messages.filter(message => message.to === to && message.state === 'waiting' && !isLate(message, now, keep) && !isInDoubt(message, now) && only(message))
+      const taken = messages.filter(message => message.to === to && message.state === 'waiting' && isWritten(message) && !isLate(message, now, keep) && !isInDoubt(message, now) && only(message))
       // B880: a word a hand gave back names no hand once its chat takes it (the log keeps the last `takenBy`, so it is cleared).
       const hadHand = new Set(taken.filter(message => typeof message.takenBy === 'string').map(message => message.id))
       // F23's re-check, B: a word held for a gone link that its chat takes is no longer held (`linkHeldAt` cleared).
@@ -191,13 +381,13 @@ function storeOver(lines, messages, alive, write) {
     /**
      * B753: hands out the words that are a hand's to send (`isHand`, src/hands.mjs `isHandWord`), whoever they are
      * addressed to, for the chat `by` whose Workers mod sends them by code: marked taken at once and written down, as a
-     * take, so two hands never send one. `back(ids)` puts a word the hand cannot send back to waiting.
+     * take, so two hands never send one; never one that is not on file yet (B1668). `back(ids)` puts a word the hand cannot send back to waiting.
      * B880: `back(ids, from)` writes down which hand gave it back (`backFrom`), so its late answer (`deliveredLate`) still counts.
      * B891: `back(ids, from, now, doubt)`: the words of `doubt` (their call gave no answer: it may have acted) wait in doubt from
      * `now` (`isInDoubt`); the rest are free at once.
      */
     async takeHands(by, now, keep, isHand) {
-      const taken = messages.filter(message => message.state === 'waiting' && !isLate(message, now, keep) && !isInDoubt(message, now) && isHand(message))
+      const taken = messages.filter(message => message.state === 'waiting' && isWritten(message) && !isLate(message, now, keep) && !isInDoubt(message, now) && isHand(message))
       // B880: `handTakenAt` marks the take as a hand's (src/hands.mjs `isHandTaken`).
       for (const message of taken) Object.assign(message, { state: 'taken', takenAt: now, takenBy: by, handTakenAt: now })
       try {
@@ -273,7 +463,7 @@ function storeOver(lines, messages, alive, write) {
       // B1071 (review): the time the board handed a task stop word to its worker (its mod tells it at its next tool call), once;
       // only a turn that ends after it settles the word (hands.mjs `stopStep`).
       const message = messages.find(one => one.id === id)
-      if (message === undefined || message.state !== 'waiting' || Number.isFinite(message.toldAt)) return false
+      if (message === undefined || message.state !== 'waiting' || !isWritten(message) || Number.isFinite(message.toldAt)) return false
       message.toldAt = now
       await write.outbox([{ id, toldAt: now }])
       return true
@@ -311,21 +501,18 @@ function storeOver(lines, messages, alive, write) {
      * `retriedAs`): the Workers mod types an id once per process. Not again: a word the mod refused for good (`final`, too
      * long or empty), a work line (src/work/deliver.mjs sends its own), and a word that failed before `failedAt` was kept.
      * B813: nor one whose why never passes by itself (a scheduled task not found): it is named at once (work/passing.mjs).
+     * B1668: when the write fails, the new words are gone and the failed ones can be tried again (`addCopies`).
      */
     async retryFailed(now, keep, { afterMs = AGAIN_AFTER_MS, tries = TRIES, newId = () => randomBytes(8).toString('hex') } = {}) {
       const again = messages.filter(message => message.state === 'failed' && Number.isFinite(message.failedAt) && message.final !== true
         && passesBySelf(message.why) && message.command !== 'work' && message.command !== 'handover' && !isRefusedSet(message) && message.retriedAs === undefined && (message.tries ?? 1) < tries
         && now - message.failedAt >= afterMs && !isLate(message, now, keep))
-      const sent = []
-      for (const message of again) {
+      const pairs = again.map(message => {
         const { takenAt, takenBy, handTakenAt, backFrom, doubtAt, handChat, failedAt, why, retriedAs, failedSession, stoppedAt, stoppedSession, ...rest } = message
-        const copy = { ...rest, id: newId(), state: 'waiting', retryOf: message.id }
-        message.retriedAs = copy.id
-        messages.push(copy)
-        sent.push(copy)
-      }
-      if (sent.length > 0) await write.outbox([...again.map(message => ({ id: message.id, retriedAs: message.retriedAs })), ...sent])
-      return sent.map(message => message.id)
+        return [message, { ...rest, id: newId(), state: 'waiting', retryOf: message.id }]
+      })
+      await addCopies(pairs)
+      return pairs.map(([, copy]) => copy.id)
     },
     /** B285: changes a message the board holds (a held queue ask let go or dropped), written down like the others. */
     async update(id, fields) {
@@ -343,7 +530,10 @@ function storeOver(lines, messages, alive, write) {
      * why one was not typed, `refused` the ids it refused for good (too long, no text): those are never tried again.
      * B577: `session` is the chat's session that took them (`failedSession` on a word that failed). A word the app
      * dropped because that session was stopped spends no try: it goes again at once as a new word (the mod types an id
-     * once per process), which waits while that session stays stopped (src/stopped.mjs).
+     * once per process), which waits while that session stays stopped (src/stopped.mjs). B1668: the mod reports only
+     * once, so when the write fails, the new word is kept from then (as `sayKept` keeps one) and written again together
+     * with the word it stands for. The caller still gets the error. During its write the new word is not kept yet, so no
+     * look writes it beside this.
      */
     async settle(to, { typed = [], failed = [], why = {}, refused = [], session = null }, now, { newId = () => randomBytes(8).toString('hex') } = {}) {
       const changed = []
@@ -356,19 +546,32 @@ function storeOver(lines, messages, alive, write) {
           const copy = { ...rest, id: newId(), state: 'waiting', retryOf: message.id, stoppedAt: now, ...(session === null ? {} : { stoppedSession: session }) }
           // Not "failed": nothing failed for good, and the word that stands for it waits.
           changed.push(Object.assign(message, { state: 'stopped', failedAt: now, tries: message.tries ?? 0, why: why[message.id], retriedAs: copy.id }))
-          again.push(copy)
+          again.push([message, copy])
         } else if (failed.includes(message.id) || refused.includes(message.id)) {
           changed.push(Object.assign(message, { state: 'failed', failedAt: now, tries: (message.tries ?? 0) + 1,
             ...(typeof why[message.id] === 'string' ? { why: why[message.id] } : {}), ...(refused.includes(message.id) ? { final: true } : {}),
             ...(session === null ? {} : { failedSession: session }) }))
         }
       }
-      messages.push(...again)
+      const copies = again.map(([, copy]) => copy)
+      hold(copies)
+      for (const [message, copy] of again) standsFor.set(copy.id, message)
       if (changed.length > 0) {
-        await write.outbox([...changed.map(({ id, state, deliveredAt, failedAt, tries, why: reason, final, failedSession, retriedAs }) => ({ id, state,
-          ...(deliveredAt === undefined ? {} : { deliveredAt }), ...(failedAt === undefined ? {} : { failedAt, tries }),
-          ...(reason === undefined ? {} : { why: reason }), ...(final === undefined ? {} : { final }),
-          ...(failedSession === undefined ? {} : { failedSession }), ...(state === 'stopped' ? { retriedAs } : {}) })), ...again])
+        const before = new Map(copies.map(copy => [copy.id, textOf(copy.id)]))
+        try {
+          await write.outbox([...changed.map(({ id, state, deliveredAt, failedAt, tries, why: reason, final, failedSession, retriedAs }) => ({ id, state,
+            ...(deliveredAt === undefined ? {} : { deliveredAt }), ...(failedAt === undefined ? {} : { failedAt, tries }),
+            ...(reason === undefined ? {} : { why: reason }), ...(final === undefined ? {} : { final }),
+            ...(failedSession === undefined ? {} : { failedSession }), ...(state === 'stopped' ? { retriedAs } : {}) })), ...copies])
+          // One that changed meanwhile is written once more, as it is now.
+          for (const { id } of copies) {
+            if (textOf(id) === before.get(id)) letGo(id)
+            else kept.add(id)
+          }
+        } catch (error) {
+          for (const { id } of copies) kept.add(id)
+          throw error
+        }
       }
       return changed.length
     },
@@ -376,23 +579,20 @@ function storeOver(lines, messages, alive, write) {
      * B577: a chat replaced under the same name (the old session gone, a new one on the board under that name; a chat
      * cleared is one too): the words that failed for its old session in the last `dayMs` and were not tried again go to
      * the new one as new words, each with its age (`take`). `sessions` maps a chat's name to the session the board shows
-     * for it. What no longer matters among them the outbox sweep closes, as any waiting word. The ids sent.
+     * for it. What no longer matters among them the outbox sweep closes, as any waiting word. B1668: a failed write
+     * leaves no new word, as in `retryFailed`. The ids sent.
      */
     async revive(sessions, now, keep, { dayMs = 24 * 60 * 60_000, newId = () => randomBytes(8).toString('hex') } = {}) {
       // T8.5: an envelope never goes again by itself: a failed one is its worker's held state (src/work/handover.mjs).
       const again = messages.filter(message => message.state === 'failed' && message.final !== true && message.retriedAs === undefined && message.command !== 'handover' && !isRefusedSet(message)
         && typeof message.failedSession === 'string' && typeof sessions.get(message.to) === 'string' && sessions.get(message.to) !== message.failedSession
         && Number.isFinite(message.failedAt) && now - message.failedAt < dayMs && !isLate(message, now, keep))
-      const sent = []
-      for (const message of again) {
+      const pairs = again.map(message => {
         const { takenAt, takenBy, handTakenAt, backFrom, doubtAt, handChat, failedAt, why, retriedAs, failedSession, stoppedAt, stoppedSession, ...rest } = message
-        const copy = { ...rest, id: newId(), state: 'waiting', retryOf: message.id, revivedFor: sessions.get(message.to) }
-        message.retriedAs = copy.id
-        messages.push(copy)
-        sent.push(copy)
-      }
-      if (sent.length > 0) await write.outbox([...again.map(message => ({ id: message.id, retriedAs: message.retriedAs })), ...sent])
-      return sent.map(message => message.id)
+        return [message, { ...rest, id: newId(), state: 'waiting', retryOf: message.id, revivedFor: sessions.get(message.to) }]
+      })
+      await addCopies(pairs)
+      return pairs.map(([, copy]) => copy.id)
     },
   }
 }
@@ -424,9 +624,10 @@ async function read(file) {
 
 /**
  * The store over the files in `dir`. It marks the time the board was off as a gap. `start` (signals change 5): how this
- * board was started, `hand` or `keeper`, for the gap line.
+ * board was started, `hand` or `keeper`, for the gap line. B1668: a test gives its own `append` (of the outbox),
+ * `reading` (around a reload's read of the outbox) and `time`.
  */
-export async function fileStore(dir, now, { start = null } = {}) {
+export async function fileStore(dir, now, { start = null, append = appendLines, reading = run => run(), time = CLOCK } = {}) {
   await mkdir(dir, { recursive: true })
   const files = { history: join(dir, 'history.jsonl'), outbox: join(dir, 'outbox.jsonl'), alive: join(dir, 'alive.json'), stop: join(dir, 'stop.json') }
   const lines = parseHistory(await read(files.history))
@@ -441,8 +642,8 @@ export async function fileStore(dir, now, { start = null } = {}) {
     history: added => appendLines(files.history, jsonLines(added)),
     // B934: the board's heartbeat: no flush.
     alive: at => writeUnflushed(files.alive, JSON.stringify({ at })),
-    outbox: changed => appendLines(files.outbox, jsonLines(changed)),
-  })
+    outbox: changed => append(files.outbox, jsonLines(changed)),
+  }, time)
   // Signals change 1: why the board ended last (data/stop.json), taken once: the file is removed at this start.
   const gap = startGap(lines, aliveAt, now, takeStop(files.stop), start)
   if (gap !== null) await store.record([gap])
@@ -457,7 +658,17 @@ export async function fileStore(dir, now, { start = null } = {}) {
      */
     async reload() {
       lines.splice(0, lines.length, ...parseHistory(await read(files.history)))
-      store.outbox().splice(0, store.outbox().length, ...foldOutbox(await read(files.outbox)))
+      // B1668: what this process knows more of than the file stays as it is here (a word being written or kept, the word such a one
+      // stands for), as it was before this read or is after it, and so does a word said meanwhile. And one that a kept write held
+      // before the read, when it is no longer waiting here but the file says so: that line can be the write's, from before.
+      // Not every word of such a write: after one that never ends, this process would never see what the one with the loops wrote.
+      const onFile = new Set(store.outbox().filter(message => !store.isAhead(message)).map(message => message.id))
+      const inWrite = new Set(store.outbox().filter(store.isInKeptWrite).map(message => message.id))
+      const found = foldOutbox(await reading(() => read(files.outbox)))
+      const waits = new Set(found.filter(message => message.state === 'waiting').map(message => message.id))
+      const isOlder = message => inWrite.has(message.id) && message.state !== 'waiting' && waits.has(message.id)
+      const own = store.outbox().filter(message => !onFile.has(message.id) || store.isAhead(message) || isOlder(message))
+      store.outbox().splice(0, store.outbox().length, ...found.filter(message => !own.some(one => one.id === message.id)), ...own)
       // B529: and when it last ran, so the first look of the one that takes over sees no gap the other did not have
       try {
         store.aliveRead(JSON.parse(await read(files.alive)).at)

@@ -31,6 +31,7 @@
 // landScriptFull.test.mjs when the go-live code did not change (src/goliveFiles.mjs; its daily run goes by itself, after the rest:
 // src/goliveDaily.mjs). Its first lines say so. It replaced S9's light check, which chose the slow files to run. Before
 // the run it times small program starts, and after it says how long the run took (src/pcSpeed.mjs).
+import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -39,9 +40,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
 import { quietTime } from '../src/runStop.mjs'
-import { endings } from '../src/testEvents.mjs'
+import { WHOLE_WHY, endings, ownFailures, readRun } from '../src/testEvents.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
+import { startedDirectly } from './one-at-a-time.mjs'
 
 /** Half the cores, at least one. */
 export function halfTheCores(cores) {
@@ -266,6 +268,17 @@ export function stopTree(child) {
 }
 
 /**
+ * F117 (2026-12-01): what a run says, after its summary, of the test files that failed as a whole, with each file as node's own list has
+ * it, so a go-live runs it again alone (src/landing.mjs failingFiles); gatePassed reads the first line. PURE.
+ */
+export function wholeLines(failed, cwd) {
+  return [`test files that failed as a whole: ${failed.length}`, ...failed.flatMap(({ file, why }) => {
+    const name = relative(cwd, resolve(cwd, file))
+    return [`test at ${name}:1:1`, `✖ ${name}`, `  ${WHOLE_WHY[why] ?? why}`]
+  })]
+}
+
+/**
  * Runs node --test on `files` at `priority` (below normal unless asked), on half of `cores`; resolves to its exit code. `start`,
  * `setPriority` and `getPriority` are child_process.spawn, os.setPriority and os.getPriority (the tests give stand-ins). F39:
  * `timeoutMs` is node --test's per-test timeout, `stallMs` how long the run may write nothing before it is ended, `watchMs` how
@@ -363,6 +376,11 @@ export function runTests({
       clearInterval(watch)
       awake.read()
       if (awake.slept() > 0) out.write(`\nthe PC slept ${Math.max(1, Math.round(awake.slept() / 60000))} min during this run: the stall watchdog left that out\n`)
+      // F117: node calls a file green when its process ended with 0 before its tests did, or when it sent no test at all, and hides a file's
+      // own failure after a failed case. Only of a run that ended by itself: one that stalled or was cut off names no file (the core review).
+      const said = linesSoFar()
+      const failed = readRun(said).ended ? ownFailures(said) : []
+      if (failed.length > 0) out.write(`\n${wholeLines(failed, cwd).join('\n')}\n`)
       // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
       try {
         out.write(`\n${timeLines(fileTimes(readFileSync(events, 'utf8'), cwd), changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
@@ -375,7 +393,7 @@ export function runTests({
         // a file still held: the temporary folder stays
       }
       if (lastLine !== null) out.write(`${lastLine(awake.read())}\n`)
-      resolve(stalled ? 1 : code)
+      resolve(stalled || (code === 0 && failed.length > 0) ? 1 : code)
     }
     child.on('error', () => done(1))
     // F39, review 10: on 'close' when the output is piped, so the tail of the run (its summary) is written before it counts.
@@ -383,7 +401,16 @@ export function runTests({
   })
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// F120: through a folder link, this run started no test and ended with 0. The queue tool's rule, with this file's own two values:
+// with that tool's, a normal start would be taken for an import.
+let direct = false
+try {
+  direct = startedDirectly({ self: fileURLToPath(import.meta.url), main: import.meta.main })
+} catch (error) {
+  process.stderr.write(`tools/test.mjs: cannot tell whether it was started itself, so nothing was started: ${error.message}\n`)
+  process.exit(1)
+}
+if (direct) {
   const { priority, gate, guards, stopped, files } = cliOf(process.argv.slice(2))
   // One check: where land.ps1 wants the reporter's lines of this run. Out of the environment: a test that starts a run has its own.
   const eventsFile = process.env.GOLIVE_EVENTS || null

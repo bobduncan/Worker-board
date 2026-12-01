@@ -226,8 +226,8 @@ export async function endAwayAtShutdown({ cpu, keepers: pair, settle, ms, log = 
     return
   }
   if (cpu.view().away === null) return
-  // The switch tells the keepers once its save ended or failed, well before the end of its pass (a listing may take 20 s). The second
-  // call is done once every call before it is, the one that writes the stop file among them.
+  // The switch tells the keepers before its save and its pass (a listing may take 20 s). The second call is done once every call before
+  // it is, the one that writes the stop file among them.
   await settle([cpu.away({ on: false }, 'Shut down').catch(() => {})], ms / 3)
   if (!(await settle([pair.sync(null, null)], ms / 3))) log('Shut down: Away was switched off, but the end of its keepers was not confirmed in time; they may keep the PC awake until their own time.')
   else if (pair.stopRefused()) log('Shut down: Away was switched off, but its keepers\' stop file could not be written: they keep the PC awake until their own time.')

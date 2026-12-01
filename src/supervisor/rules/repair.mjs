@@ -33,8 +33,10 @@ import { PARTNER_AGAIN_MS, isPartnerAskWord, isRoutedToPartner, partnerAskWords 
 import { afterPause, isHolding } from '../../work/pause.mjs'
 import { refineWaitOf } from '../../work/refineWait.mjs'
 import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
+import { isReportOrAsked } from '../../work/reportLines.mjs'
 import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
+import { nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
 import { leakedWords } from '../browsers.mjs'
@@ -424,11 +426,12 @@ function partnerAsk(view) {
  * fix was done or its ask point answered, or its checker never filed the ask point it owed, UNCHECKED_MS after its check) and has
  * no open Quality Assurance task: the board makes one at once. B1103 (X163): at most once after a check that waited with no ask
  * filed or named: when the check of a task made for that waits so again (kind 'unasked'), no task is made; the step reads "its
- * checker filed no ask point" and the partner gets one word (once per wait, the outbox keeps its key) to file the ask or name the
- * open one that carries it; B1118: likewise when a task made for an answered ask point leaves it for the person again (the work API's `qa-task`, no word to the partner, no 30 minutes of
+ * checker filed no ask point" and the partner gets one word to file the ask or name the open one that carries it. B1669: one word
+ * that arrives per wait (the same step and start); until then a dropped word counted as sent. One that ended without arriving goes
+ * again under a new key, three in all, and waits as long as its wait lasts (work/unaskedWord.mjs says it, for the delivery too); B1118: likewise when a task made for an answered ask point leaves it for the person again (the work API's `qa-task`, no word to the partner, no 30 minutes of
  * waiting: the maker is idempotent, so the check path and this rule in one minute make one). A board whose settings name no partner
  * (`hasPartner` false) has no step that waits for a check, and makes none. B1634: while a named partner's chat is missing from the
- * list (`partner` null) a task is made all the same; only the one word to it waits until it is back. Clearing needs no partner: an
+ * list (`partner` null) a task is made all the same; only the word to it is not made until it is back. Clearing needs no partner: an
  * open QA task whose step is no longer in review (done, dropped, gone) is dropped, with why, so no worker checks a closed step; so is one nobody took (refined or given) whose step
  * waits for something else than a check (the person's answer, an open fix); and one a worker holds (taken or in progress) whose
  * step has a result check line newer than the take, the check filed but the task not closed (the board's close failed): ended
@@ -450,10 +453,11 @@ function unchecked(view) {
       if (wait?.kind === 'unasked') {
         // B1634: not made while the partner's chat is missing, so it goes, once, when the chat is back.
         if (partner === null) continue
-        const key = `unasked ${id} ${stamp(wait.since)}`
+        // B1669: none while one of this wait waits, or once one arrived; one that ended without arriving goes again, three in all.
+        const next = nextUnasked(unaskedKey(id, stamp(wait.since)), view.outbox ?? [], partner.name)
         // F9's review, round 3: through wakeOr: no word to a partner whose Workers mod was unloaded.
-        const fix = (view.outbox ?? []).some(message => message.syncKey === key) ? null : wakeOr(key, { do: 'wake', chat: partner.name, id, text: unaskedWords(id, wait) }, null)
-        if (fix !== null) found.push(finding('unchecked', key, id, `${id} ${wait.text} twice: no new QA task; ${partner.name} is asked to file or name it`, fix))
+        const fix = next === null ? null : wakeOr(next.key, { do: 'wake', chat: partner.name, id, text: unaskedWords(id, wait) }, null)
+        if (fix !== null) found.push(finding('unchecked', next.key, id, `${id} ${wait.text} twice: no new QA task; ${partner.name} is asked to file or name it`, fix))
         continue
       }
       if (wait?.kind !== 'check' || openQaTaskOf(byId, id) !== null) continue
@@ -484,12 +488,12 @@ function unchecked(view) {
 }
 
 /**
- * B1103: the one word to the partner for a step whose checks twice waited for the person with no ask filed or named (resultCheck.mjs
+ * B1103: the word to the partner for a step whose checks twice waited for the person with no ask filed or named (resultCheck.mjs
  * `reviewWaitOf` kind 'unasked'): file the ask under the step, or name the open ask that already asks it; never ask the person twice.
  */
 const unaskedWords = (id, wait) => wait.answered === true ? answeredWords(id, wait) : `${id}'s result check waits for the person on ${wait.points === 1 ? '1 ask point' : `${wait.points} ask points`}, but its checkers filed no ask and named none, twice: the board makes no more Quality Assurance tasks for it. When an open ask (of ${id} or its goal) already asks the person, name it: work note of ${id} "its ask points are carried by Q<n>". Otherwise file the ask: work ask of ${id}, kind look, with its check's evidence. Never ask the person twice.`
 /**
- * B1118: the one word to the partner for a step whose check again, made because its ask point was answered, left an ask point for
+ * B1118: the word to the partner for a step whose check again, made because its ask point was answered, left an ask point for
  * the person naming an ask answered by its line (resultCheck.mjs `reviewWaitOf` kind 'unasked' with `answered`): the answer stands;
  * never ask the person again.
  */
@@ -732,8 +736,6 @@ function mergedNow(view) {
 const LOCAL_FAULT = /^the branch (\S+) is still there$/
 const REMOTE_FAULT = /^the branch (\S+) is still on (\S+) of (\S+)$/
 const TREE_FAULT = /^the worktree (.+?) is still (?:on \S+|there):/
-/** P2: the History lines that end a failed check's case: a report, a person's "Check again" (the check after them is theirs). */
-const REPORTED_LINE = / → review\b|: reported again\b|: check asked again\b/
 /** P2: the board's own re-run by this rule (api.mjs `recheckBase` with `again`), and the minutes after a board start in which it looks at nothing. */
 const AGAIN_RUN = /\bserver: check run again by the board\b/
 export const FAULTS_GONE_START_MS = 5 * MIN
@@ -745,7 +747,9 @@ const slashedPath = path => String(path).replace(/\\/g, '/').replace(/\/+$/, '')
  * every repository), a worktree left (no repository lists it), a branch left on origin with commits of its own (gone from
  * origin, or now on origin's base). The view's `branches` (check.mjs `faultsNow`). Once per failed check (its key names the
  * check's minute; the re-run's own line ends the case). Not while the step's check runs (`live.checking`, or its last line is
- * "check pending"), nor after a report that came after the failed check; not in the first minutes after a board start nor while a
+ * "check pending"), nor after a report or a person's "Check again" that came after the failed check (reportLines.mjs
+ * `isReportOrAsked`: the check after them is theirs; were free words to count, B1642, a checkpoint after the failed check would keep
+ * the step unchecked until its worker reports again); not in the first minutes after a board start nor while a
  * landing runs (`skips`: the landing's sweep and the person's pushes are under way). A git that did not answer, a fault it
  * cannot test (a folder, a base off its remote, work not merged) or one still standing: nothing. A check that fails again is
  * written as "check run again by the board: failed: ..." (api.mjs `check`): the report-check-twice rule and the hand-over's
@@ -764,7 +768,7 @@ function faultsGone(view) {
     const last = checks.at(-1)
     if (last === undefined || last.hit[2] !== 'failed') continue
     const after = history.slice(last.index + 1)
-    if (after.some(line => REPORTED_LINE.test(line) || AGAIN_RUN.test(line))) continue
+    if (after.some(line => isReportOrAsked(line) || AGAIN_RUN.test(line))) continue
     const faults = String(last.hit[3] ?? '').split('; ').map(one => one.trim().replace(/^back:\s*/, '')).filter(one => one !== '' && !one.startsWith('work in '))
     if (faults.length === 0) continue
     const said = []

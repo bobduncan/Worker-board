@@ -1,6 +1,7 @@
 // Source 5: the game's working folders, from git. Only commands that read: `worktree list`, `status`,
 // `rev-list --count` and `log -1` (when the last commit was made, its short name and its first line). Nothing here commits, switches, merges, fetches or pushes.
 
+import './gitEnv.mjs' // first (F125)
 import { runHere } from './spawnThread.mjs'
 
 const GIT_SECONDS = 5

@@ -3,9 +3,15 @@
 // it names; the outbox sweep's whyClosed (outboxSweep.mjs) gives the health summary and rule 8 the same answer. Until
 // B589 only a waiting line was judged: one the chat could not type stayed failed, and was named, after its step was done.
 
+import { stamp } from './migrate.mjs'
 import { OLD_CHECK_WHY } from './qaTask.mjs'
+import { reviewWaitOf } from './resultCheck.mjs'
+import { unaskedKey, unaskedWaitOf } from './unaskedWord.mjs'
 
-/** B465, the review: a line of the board's sync check holds at most this long; the check decides anew after it. */
+/**
+ * B465, the review: a line of the board's sync check holds at most this long; the check decides anew after it. B1669: not its
+ * "unasked" word, which holds as long as its step waits the same way (`workLineWhy`).
+ */
 export const SYNC_LINE_MS = 30 * 60_000
 
 const plain = (name, prefix = '') => {
@@ -87,6 +93,8 @@ export const ASSET_WORD_AFTER_MS = 60_000
 /**
  * Why a work line no longer matters ("B567 is done", "B522 left review"), or null while it does. `items`: the work store's
  * items by id; `prefix`: the chats' titles' start; `now`; `assets` (B949): the asset requests by id, for the asset words.
+ * B1669: the "unasked" word (unaskedWord.mjs) matters exactly while its step waits the way it was made for: `reviewWaitOf`
+ * kind 'unasked', since the same minute. It has no 30 minutes: after them it was dropped, and the partner never asked.
  */
 export function workLineWhy(message, items, { prefix = '', now = Date.now(), assets } = {}) {
   const id = message.about
@@ -108,6 +116,12 @@ export function workLineWhy(message, items, { prefix = '', now = Date.now(), ass
     if (/^unchecked /.test(String(message.syncKey ?? ''))) return OLD_CHECK_WHY
     const isStep = value(item, 'Kind') === 'step'
     if (item === undefined) return gone
+    const unasked = unaskedWaitOf(message.syncKey)
+    if (unasked !== null) {
+      if (['done', 'dropped'].includes(state)) return `${id} is ${state}`
+      const wait = reviewWaitOf(item, items, null, now)
+      return wait?.kind === 'unasked' && unaskedKey(id, stamp(wait.since)) === unasked ? null : `${id} no longer waits for its ask point`
+    }
     // T9.4: the words that ask the Advisor again hold while its refine is still to write (the step new), or its incident still with it.
     const again = /^(refine|incident)-again /.exec(String(message.syncKey ?? ''))?.[1] ?? null
     if (again === 'refine' ? state !== 'new' : again === 'incident' ? state !== 'with the supervisor' : isStep ? ['done', 'dropped'].includes(state) : state !== 'open') return `${id} is ${state}`
@@ -125,12 +139,6 @@ export function workLineWhy(message, items, { prefix = '', now = Date.now(), ass
     // The recheck: the word that a task's line was held twice holds while the task is still on the list (refined).
     if (item === undefined) return gone
     return state === 'refined' ? null : `${id} is ${state} now, not on the list`
-  }
-  if (message.kind === 'round-back') {
-    // B1629: the partner's word that a step is back from the go-live line with its round open holds until that round is ready.
-    if (item === undefined) return gone
-    if (state !== 'refined') return `${id} is ${state} now, not back on the list`
-    return value(item, 'Refined') === 'open' ? null : `${id}'s round is ready`
   }
   if (message.kind === 'fix-held') {
     // The review: the word that a fix's standard holds it holds while the fix is still refined, not queued.

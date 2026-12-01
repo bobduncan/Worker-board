@@ -358,9 +358,15 @@ export function isRefined(refined) {
 /**
  * B309: a refine block with the asks under its step that count as its questions now (`stepAsks`, work/stepAsks.mjs)
  * as `asks: [{ id, title, answer }]`; the block as it is when there are none, so its key stays.
+ * B1659: and with the asks under the step that closed (`closedAsks`, work/stepAsks.mjs `closedAsksOf`) as
+ * `closed: [{ id, since }]`, so its key (`refinedKey`) changes as one closes and the refine gate asks once more. B1666: and with
+ * the open asks that stopped holding the step (`freedAsks`, `freedAsksOf`) as `freed: [{ id, since }]`, the same way. Every reader
+ * of a block passes both: two readings of one block with another key read a word about it as answered.
  */
-export function withAsks(refined, stepAsks) {
-  return refined === null || !Array.isArray(stepAsks) || stepAsks.length === 0 ? refined : { ...refined, asks: stepAsks }
+export function withAsks(refined, stepAsks, closedAsks, freedAsks) {
+  if (refined === null) return refined
+  const has = list => Array.isArray(list) && list.length > 0
+  return { ...refined, ...(has(stepAsks) ? { asks: stepAsks } : {}), ...(has(closedAsks) ? { closed: closedAsks } : {}), ...(has(freedAsks) ? { freed: freedAsks } : {}) }
 }
 
 /**
@@ -446,8 +452,8 @@ export function queue(backlog, { underWay = new Set(), pinned = new Map() } = {}
     .sort((a, b) => Number(b.isFix === true) - Number(a.isFix === true))
     // B293: its refine block apart, as on the Backlog tab, so its window draws it the same way.
     .map(step => {
-      const { id, text, title, worker, branch, after, minutes, notes, stepAsks, isFix } = step
-      return { id, text, title, worker: isPinned(step) ? pinned.get(id) : worker, branch, after, minutes, notes: noteSections(withoutRefined(notes)), refined: withAsks(refinedOf(notes), stepAsks), ...(isFix === true ? { isFix: true } : {}), ...(isPinned(step) ? { isPinned: true } : {}) }
+      const { id, text, title, worker, branch, after, minutes, notes, stepAsks, closedAsks, freedAsks, isFix } = step
+      return { id, text, title, worker: isPinned(step) ? pinned.get(id) : worker, branch, after, minutes, notes: noteSections(withoutRefined(notes)), refined: withAsks(refinedOf(notes), stepAsks, closedAsks, freedAsks), ...(isFix === true ? { isFix: true } : {}), ...(isPinned(step) ? { isPinned: true } : {}) }
     })
 }
 
@@ -476,12 +482,24 @@ export function openWork(backlog) {
     open(activity).filter(step => !step.isYou).map(({ text, worker, branch }) => ({ text, activity: activity.name, worker, branch })))
 }
 
+/** B1659: the store's states of a step that nobody holds and that waits for its refine or for a worker. */
+const WITH_NOBODY = ['new', 'refined']
+
+/**
+ * Whether somebody works on a step: it names its own branch, or a chat's card names it (`underWay`). B1659: never while the
+ * work store holds it as new or refined (`storeState`, work/read.mjs): a step that came back to the ready list keeps its
+ * branch, and the card of a worker that stopped or was closed, or the main chat's, may still name it. Read as under way, it
+ * got no refine word (B1533, B1149: src/refineGate.mjs), and a word about it never counted as open (work/askOpen.mjs).
+ */
+const isUnderWay = (step, underWay) => !WITH_NOBODY.includes(step.storeState) && (step.ownBranch !== null || (step.id !== null && underWay.has(step.id)))
+
 /**
  * The whole backlog, for the Coordinate tab: every activity, the person's focus first, with each of its steps and
  * where the step stands (`status`): `done` (ticked), `you` (only the person can do it), `progress` (it names its own
  * branch, or a worker is on it right now), `queued` (it waits to be started, see `queue`), or `open` (none of
  * these). `key` names a step within the backlog: its id, or its place for a step from before the ids. `underWay`
  * holds the ids of the steps the workers say they are on, or were handed: a check or a merge has no branch to name.
+ * B1659: a step the work store holds as new or refined is never `progress` (`isUnderWay`).
  */
 export function overview(backlog, { underWay = new Set() } = {}) {
   const listed = backlog.activities.map((activity, place) => {
@@ -499,11 +517,11 @@ export function overview(backlog, { underWay = new Set() } = {}) {
         minutes: step.minutes,
         after: step.after,
         notes: noteSections(withoutRefined(step.notes)),
-        // B309: with the asks under it that count as its questions.
-        refined: withAsks(refinedOf(step.notes), step.stepAsks),
+        // B309: with the asks under it that count as its questions; B1659: and those that closed.
+        refined: withAsks(refinedOf(step.notes), step.stepAsks, step.closedAsks, step.freedAsks),
         // Fix first: a board fix, shown with its chip and first in its group.
         ...(step.isFix === true ? { isFix: true } : {}),
-        status: step.isDone ? 'done' : step.isYou ? 'you' : step.ownBranch !== null || (step.id !== null && underWay.has(step.id)) ? 'progress' : isQueued(step) ? 'queued' : 'open',
+        status: step.isDone ? 'done' : step.isYou ? 'you' : isUnderWay(step, underWay) ? 'progress' : isQueued(step) ? 'queued' : 'open',
       })),
     }
   })

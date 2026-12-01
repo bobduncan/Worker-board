@@ -133,6 +133,8 @@ export const DEFAULTS = {
    * a measurement run alone.
    */
   testSlots: 1,
+  /** Away part 3: the same while Away is on and its end has not passed (this PC's). Null: not set, so `testSlots` counts then too. */
+  testSlotsAway: null,
   /** An estimate older than this is shown as old. */
   estimateOldMinutes: 15,
   /** How far the timeline looks back from now, and at least how far ahead: the person plans with what comes. */
@@ -501,6 +503,7 @@ export function parseConfig(text, env) {
   // Redesign Part 2: the hand-out's settings; one that is not right is left at its default (maxWorkers: 5).
   if (Number.isInteger(raw.maxWorkers) && raw.maxWorkers >= 1) config.maxWorkers = raw.maxWorkers
   if (isTestSlots(raw.testSlots)) config.testSlots = raw.testSlots
+  if (isTestSlots(raw.testSlotsAway)) config.testSlotsAway = raw.testSlotsAway
   if (Number.isFinite(raw.followUpMinutes) && raw.followUpMinutes >= 0) config.followUpMinutes = raw.followUpMinutes
   // T8.5: any other value keeps the default. Step 6: an old config.json's takeWithinMinutes and heldGiveMinutes are ignored.
   if (raw.handover === 'sequence' || raw.handover === 'timers') config.handover = raw.handover
@@ -609,7 +612,8 @@ export function configProblem(fileText) {
   if (has('cpuLimit') && cpuLevelOf(raw.cpuLimit) === null) return wrong('cpuLimit', '"full" or "low"')
   if (has('keepAwakeDir') && typeof raw.keepAwakeDir !== 'string') return wrong('keepAwakeDir', 'a folder path, or "" for ~/.claude/keep-awake')
   if (has('appAccount') && !(typeof raw.appAccount === 'string' && (raw.appAccount.trim() === '' || ACCOUNT.test(raw.appAccount.trim())))) return wrong('appAccount', 'the id of a Claude account folder (8-4-4-4-12 letters and digits), or ""')
-  if (has('testSlots') && !isTestSlots(raw.testSlots)) return wrong('testSlots', `a whole number from ${TEST_SLOTS_RANGE[0]} to ${TEST_SLOTS_RANGE[1]}`)
+  // Null is what testSlotsAway is when it is not set, so it is no fault there.
+  for (const key of ['testSlots', 'testSlotsAway']) if (has(key) && !isTestSlots(raw[key]) && !(key === 'testSlotsAway' && raw[key] === null)) return wrong(key, `a whole number from ${TEST_SLOTS_RANGE[0]} to ${TEST_SLOTS_RANGE[1]}`)
   if (has('browsersRule') && typeof raw.browsersRule !== 'boolean') return wrong('browsersRule', 'true or false')
   if (has('heavyModeWriter') && typeof raw.heavyModeWriter !== 'boolean') return wrong('heavyModeWriter', 'true or false')
   if (has('baseBranch') && !(typeof raw.baseBranch === 'string' && BRANCH.test(raw.baseBranch.trim()))) return wrong('baseBranch', 'a branch name such as "main"')
@@ -745,9 +749,9 @@ export class BrokenConfig extends Error {}
  * T5.2 P4: the keys that belong to this PC, kept in config.json once the project has a board-settings.json (paths on this PC, its ports, its
  * Codex, its pictures home); every other key is the project's, in settings.json.
  */
-export const PC_KEYS = Object.freeze(['project', 'gameRepo', 'appSessions', 'transcripts', 'usageHistory', 'port', 'gamePort', 'codex', 'soundLibrary', 'chatHome', 'data', 'pc', 'label', 'sync', 'picturesHome', 'appAccount', 'browsersRule', 'heavyModeWriter', 'testSlots'])
+export const PC_KEYS = Object.freeze(['project', 'gameRepo', 'appSessions', 'transcripts', 'usageHistory', 'port', 'gamePort', 'codex', 'soundLibrary', 'chatHome', 'data', 'pc', 'label', 'sync', 'picturesHome', 'appAccount', 'browsersRule', 'heavyModeWriter', 'testSlots', 'testSlotsAway', 'keepAwakeDir'])
 
-/** Test-slots: the numbers `testSlots` takes (config.json and the ⚙ panel). */
+/** Test-slots: the numbers `testSlots` and `testSlotsAway` take (config.json and the ⚙ panel). */
 export const TEST_SLOTS_RANGE = Object.freeze([1, 3])
 export const isTestSlots = value => Number.isInteger(value) && value >= TEST_SLOTS_RANGE[0] && value <= TEST_SLOTS_RANGE[1]
 

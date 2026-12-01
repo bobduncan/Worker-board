@@ -127,7 +127,7 @@ evaluation starts a new round, and the Focus page's "Open now" shows the blocks 
 
 3. **Go.** `how: go`, `Goal: G<n> <title>`: the user agreed the how. Make its steps now, one or more per part:
    - `work new` with a title (5 to 10 words, a verb first), the activity it belongs to, `goal` G<n>, and its text:
-     a line of description, "Requirements:", "Touches: ...", and "Context:" with the goal definition and the user's words from the
+     a line of description, "Requirements:", "Touches: ..." (each file with its repository, "my-repo src/x.mjs" or "my-repo/src/x.mjs": one file, B1665; no hours or words after a repository), and "Context:" with the goal definition and the user's words from the
      thread;
    - each is made refined at once: give `work new` also `summary`, `what` (the goal definition and the how are the answers),
      and `size` and `picture` where they help, `standard` for a step that makes a thing of a kind of work ("Refine
@@ -799,9 +799,14 @@ Never pass it to the person.
 
 The board types `refine step`, `Step: B<id> <title>` and `Round: <n>` into your chat when the user clicks "Refine" in
 a step's window: it is their word. It also types it by itself, one step at a time (B285, the user: every step is
-refined before it goes to a worker): once for every new step, for a step queued before it was refined (from before
-the redesign's Part 2), and once more when the user's answers wait to be folded in.
-Do the same for those. Read the step (`work list`, its record in the work store) and what it touches; a step on the
+refined before it goes to a worker): once for every new step, and once more when the user's answers wait to be folded in.
+Do the same for those. B1659: and for a step that came back to the ready list (put down, given back, or out of the go-live
+line) and waits for you: an answer is not folded in, or its round is still open. The word then says "Round 2 is open: call
+refined; write a new round only if something changed" (its `Round:` line names the next round): call `refined` with the
+points as they stand, or nobody is handed it. It comes once no question under the step is open that holds it (B1666), and once more as a question
+under it closes or stops holding it (held for the person's words, or kept for the recap). B1691: no such word of the board's comes for 5 minutes after you wrote a round, so you can call `refined` after `refine`
+without being asked in between. Leave the round open and one word comes at most about 7 minutes after it, or at the next look when something
+happens after it (an answer, a question under the step that closes, the step coming back). The person's own Refine always comes at once. Read the step (`work list`, its record in the work store) and what it touches; a step on the
 worker board itself is refined to the board's design principles (`PRINCIPLES.md` in the board's folder), and its
 "What we build" names the incidents that would show it failing; a step that changes what the page shows also names its
 before/after picture and only what was asked for on the page (principle 16, a clean page). The refine reply shows the person's earlier words on the row: name each in what we build, or say why it no longer holds; a step made with `of` is a try in a chain, so its what names `Tried before:` (the Supervisor's chain-long rule reads it). Then write its refine block with the work tool, the only change you make: `work refine B<id>` with `summary`, `picture`, `goal`,
@@ -813,8 +818,8 @@ summary. that doesnt read like it was in progress text"), in two stages (below).
 
 **Never refine a step in review** (B1629; B1582 and B1567, 2026-11-30: a refine for one changed point closed both unchecked).
 Its result check reads the points it was built and reported to, so `refine` and `refined` refuse (409) a step in review, or in
-the go-live line, and nothing is written. A step that the line gives back with its round open is typed to you ("B9 is back
-from the line and its round 2 is open: call refined"): call `refined`, or nobody is handed it. To change what the check should look at, write the change in a work note of the
+the go-live line, and nothing is written. A step that the line gives back with its round open comes to you as a `refine step`
+that names the round ("Round 2 is open: call refined ...", above): call `refined`, or nobody is handed it. To change what the check should look at, write the change in a work note of the
 step (`work note`, `to` main, `of` B<id>) and tell the worker that holds its check task, or, while the step waits for its
 fix, the one at that fix; the refusal names the call and the chat. Work that the agreed
 points do not ask for is a new step. An answer of the user's to a question of such a step stays on it ("Your words"); say
@@ -881,7 +886,7 @@ the feedback. It reads as the finished description, not as a talk:
 
 - Only a block whose first line says `; ready` counts as refined: the board puts the step on its list only then. A block in the
   older form (Problem, Goal, rounds) is not refined: rewrite it in this form at its next round.
-- Every ask under the step (`Of: B<id>`, also one its worker filed) counts as one of its questions (B309): `refined` waits until each is answered, and a round the board sends after one was answered asks you to fold its answer in.
+- Every ask under the step (`Of: B<id>`, also one its worker filed) counts as one of its questions (B309): `refined` waits until each is answered (B1666: but not one held for the person's words, a look kept for the recap or a how's decision; a how's decision never holds `refined` or the gate, but one you mark blocking still holds the hand-out), and a round the board sends after one was answered asks you to fold its answer in.
 - **Picture**: what we build, in most cases: a mock-up, the options side by side, or a sketch of the flow; make one
   when there is none yet. Left out only when there is nothing to see: `Picture: none (<why, in a few words>)`. Keep
   the path and what it shows on one line.

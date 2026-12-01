@@ -87,15 +87,28 @@
 //   the queue only the runs the order puts before it start. Two runs of one checkout, or of the same work
 //   outside one (workOf), never go at once, and an idle run still waits
 //   until nothing runs. A run makes its slot's lock with `taking`, looks again, and starts only once its lock says it decided.
+// - F120 (2026-12-01): started itself or only imported (startedDirectly): the real paths of argv[1] and of this file (in lowercase on
+//   Windows) match: started. They differ, or argv[1] is not found, while `import.meta.main` is true: an error. Otherwise: an import.
+//   A path that cannot be read otherwise, or this file's own that is not found: an import when `import.meta.main` is false (an import
+//   never ends the program that imports it, such as the live board), else an error. Never a start that ends with 0 and starts nothing.
+// - F125 (2026-12-01): the command gets no variable that names a git repository (GIT_PLACE): a git in it would work there.
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, statSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { appendFileSync, existsSync, statSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 export const LOCK_NAME = 'one-heavy-run.lock'
+/** F125: the variables that say which repository git works on. The board's src/gitEnv.mjs has the same list, and says why; a test there compares them. */
+export const GIT_PLACE = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_NAMESPACE',
+  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_REPLACE_REF_BASE',
+  'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',
+]
+/** Whether `name` is one of them, in any letter case, or a setting GIT_CONFIG_COUNT counts. */
+export const isGitPlace = (name) => GIT_PLACE.includes(name.toUpperCase()) || /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/i.test(name)
 /** F39: the age rule for a lock without a beat (an older copy's): above land.ps1's gate clock (gateMinutes, 60). */
 export const MAX_AGE_MS = 75 * 60 * 1000
 /** F39: how often the holder beats, and how old its beat may be before the lock is stale. */
@@ -1298,7 +1311,8 @@ export async function runOneAtATime({
         forceExit = () => resolve(signalExit(signalled))
         // P4 (nit of the core review): nor HEAVY_RUN_YIELD or the caller's mark: the runs the command starts are its own. P4 follow-up: nor
         // HEAVY_RUN_CAME_AT (a rerun's tests would queue their own runs at the gate's place, as the 11-27 fence leaked).
-        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, ...plain } = env
+        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, ...kept } = env
+        const plain = Object.fromEntries(Object.entries(kept).filter(([name]) => !isGitPlace(name)))
         // S5: the fence's priority; a run under another keeps the one it was born with (an idle fence is never lifted).
         const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : null
         child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
@@ -1463,7 +1477,44 @@ export function holdPlace({ at, watch = null, until = null, lock = null, maxMs =
   })
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === '--hold-place') {
+/**
+ * Whether this file itself was started (an import starts nothing). F120: by the real paths, as Node gives an imported file's own path
+ * with every folder link resolved and argv[1] as typed: through a junction the two differed, so the tool started nothing and ended
+ * with 0 (a whole check was "green" in 15 s without one test). argv[1] that is no file (`-e` with a word, standard input, a worker
+ * made from text) is an import. The rule (chat 1): the paths match: started. `import.meta.main` is true but they differ, or argv[1]
+ * is not found (`--entry-url`): an error. Otherwise: an import. Any other failure to read either path, or not finding this file's
+ * own: an import when `import.meta.main` is false, else (true, or a Node without it) an error. The live board imports this file
+ * while it runs, so a path held for a moment (a virus scanner) must never end it: an import never ends the program that imports it.
+ */
+export function startedDirectly({ argv1 = process.argv[1], self = fileURLToPath(import.meta.url), main = import.meta.main, real = realpathSync } = {}) {
+  if (!argv1) return false
+  const whole = (one) => (process.platform === 'win32' ? real(one).toLowerCase() : real(one))
+  let own
+  let typed = null
+  try {
+    own = whole(self)
+    try {
+      typed = whole(path.resolve(argv1))
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+  } catch (error) {
+    if (main === false) return false
+    throw error
+  }
+  if (typed === own) return true
+  if (main === true) throw new Error(`started as ${argv1}, which is ${typed === null ? 'no file path' : 'another file'}; start it by its path`)
+  return false
+}
+
+let direct = false
+try {
+  direct = startedDirectly()
+} catch (error) {
+  process.stderr.write(`one-at-a-time: cannot tell whether it was started itself, so nothing was started: ${error.message}\n`)
+  process.exit(1)
+}
+if (direct && process.argv[2] === '--hold-place') {
   // node tools/one-at-a-time.mjs --hold-place <ms> [--watch <pid>] [--until <file>] [--lock <landing lock>] [--max-ms <ms>]   (land.ps1's)
   const argv = process.argv.slice(2)
   const after = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined)
@@ -1475,7 +1526,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   const maxMs = Number(after('--max-ms'))
   holdPlace({ at, watch: Number.isInteger(watch) && watch > 0 ? watch : null, until: after('--until') ?? null, lock: after('--lock') || null, maxMs: Number.isFinite(maxMs) && maxMs > 0 ? maxMs : null }).then(() => process.exit(0))
-} else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+} else if (direct) {
   const [label, dashes, ...command] = process.argv.slice(2)
   if (!label || dashes !== '--' || command.length === 0) {
     process.stderr.write('Usage: node tools/one-at-a-time.mjs <label> -- <command and its arguments>\n')

@@ -20,7 +20,7 @@ import { GIVE_GUARD, flowHandsOut, mayMove } from './flow.mjs'
 import { isPlacedBefore } from './handOut.mjs'
 import { handedBackOf } from '../clearOwed.mjs'
 import { blockersOpen, CLEARED, overlapsIn, touchesOf, waitIds, waitWords } from './guards.mjs'
-import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, askFiledMs, fixFirst, isFix, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
+import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, askFiledMs, fixFirst, isFix, newestReportOf, reportsOf, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
 import { isAlike, joinTarget, stepOfAsk } from './askPlace.mjs'
 import { askStepOf } from './askStep.mjs'
 import { forYouAsks } from '../forYouGrammar.mjs'
@@ -35,9 +35,10 @@ import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
 import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
-import { barredFrom, buildersWithFixes, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
+import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
+import { isReport, isReportOrAsked } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
 import { kindsNamed, noneForLook, parseStandard, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
@@ -48,7 +49,7 @@ import { KEPT_WORDS, MOVED_WORDS, NON_BLOCKING_WORDS, REOPENED_WORDS, SHOWN_MS, 
 import { checkWords, isLate, obsoletePointsOf, openItemsOf } from './obsolete.mjs'
 import { NOTE_LINE, PARTNER_ANSWER_MS, isDecidedForYou, isRoutedToPartner, routesToPartner, takenBackWords } from './partnerAnswers.mjs'
 import { noteCameDownWords, stillTrueLeaves, stillTrueStep } from './stillTrueRules.mjs'
-import { ASKS_NOTHING_WHY, isInNoBlock, HANDED_KEPT_WORDS, KEPT_LOOK_WORDS, PLACED_BY_LINK, RECAP_GOES_ON, REFINE_BACK_WORDS, SENT_BACK, TOOK_ADVICE, adviceAnswerOf, asksNothingOf, autopilotRoute, dropsStep, earlierCardWords, handOverOf, handedOnKeptWords, isRecapVerdictAsk, isTakenBack, refineStaysPersonsOf, earlierOfCard, focusRecapPathOf, isAutopilotRouted, isBoardRoutedPerson, isExplicitPerson, isKeptLook, isOfRecapGoal, linksRecap, recapClosesAsk, recapGoneWords, recapRowNumberOf, recapVerdictWords, refineAdviceOf, routedAt, routedWords, rowNumberOfTitle, shortAnswer } from './autopilot.mjs'
+import { ASKS_NOTHING_WHY, isInNoBlock, HANDED_KEPT_WORDS, KEPT_LOOK_WORDS, PLACED_BY_LINK, RECAP_GOES_ON, REFINE_BACK_WORDS, SENT_BACK, TOOK_ADVICE, adviceAnswerOf, asksNothingOf, autopilotRoute, dropsStep, earlierCardWords, handOverOf, handedOnKeptWords, isRecapVerdictAsk, isTakenBack, putUnderWords, refineStaysPersonsOf, earlierOfCard, focusRecapPathOf, isAutopilotRouted, isBoardRoutedPerson, isExplicitPerson, isKeptLook, isOfRecapGoal, linksRecap, recapClosesAsk, recapGoneWords, recapRowNumberOf, recapVerdictWords, refineAdviceOf, routedAt, routedWords, rowNumberOfTitle, shortAnswer } from './autopilot.mjs'
 import { HELD, afterPause, checkpointLine, isHolding, pauseAnswer, pauseFacts, stampSecond } from './pause.mjs'
 import { LANDING_ASK_WHY, landingAskOf } from './landingAsk.mjs'
 import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
@@ -386,11 +387,13 @@ async function next(body, w) {
   return { ok: true, result: { ...found.result, text, ...(routed.ids.length === 0 ? {} : { routed: routed.ids }), ...(notes.ids.length === 0 ? {} : { notes: notes.ids, changed: true }) } }
 }
 
-const REPORT_LINE = / → review\b|: reported again\b/
 const HISTORY_STAMP = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)\s/
-/** When the step was last reported (ms): the minute of its newest move to review or "reported again" in History; NaN for none. */
+/**
+ * When the step was last reported (ms): the minute of its newest report line (reportLines.mjs `isReport`); NaN for none. Were free
+ * words to count (B1642), a checkpoint on an older step would make `work next` repeat that step's warnings as the newest report's.
+ */
 const reportedAtMs = item => {
-  const last = (item.sections.get('History') ?? []).map(String).findLast(one => REPORT_LINE.test(one))
+  const last = (item.sections.get('History') ?? []).map(String).findLast(one => isReport(one))
   return last === undefined ? Number.NaN : sinceMs(HISTORY_STAMP.exec(last.trim())?.[1])
 }
 
@@ -2117,7 +2120,7 @@ async function routeAsk(id, to, w, card = null, step = null, { said = null, plac
   if (card !== null) item.sections.set('Route', [card])
   if (said !== null) item = appendHistory(item, said.by, said.words, w.now)
   item = appendHistory(item, 'server', routedWords(to), w.now)
-  if (isPlaced) item = appendHistory(item, 'server', `autopilot: put under ${step}, ${placed ?? "which the goal's recap names"}`, w.now)
+  if (isPlaced) item = appendHistory(item, 'server', putUnderWords(step, placed ?? "which the goal's recap names"), w.now)
   if (to === 'recap' && valueOf(item, 'Blocking') === 'yes') item = appendHistory(put(item, 'Blocking', 'no'), 'server', RECAP_GOES_ON, w.now)
   item = ordered(item)
   const of = valueOf(item, 'Of')
@@ -2778,7 +2781,7 @@ const targetOf = item => {
 }
 /** B883: what a reported step gives the person: its report's "Change:" words, else its Summary; null for neither. */
 function changeOf(item) {
-  const reported = (item.sections.get('Context') ?? []).filter(one => /^\s*Reported by\b/.test(one)).at(-1) ?? ''
+  const reported = newestReportOf(item)?.result ?? ''
   const change = reported.match(/\bChange:\s*(.+?)(?:\s+Details:|$)/)?.[1] ?? (item.sections.get('Summary') ?? []).join(' ')
   const words = line(change, 400)
   return words === '' ? null : words
@@ -3217,7 +3220,7 @@ async function lineOut(body, w) {
   if (!done.ok) return done
   await updateLine(w.lineFile, kept => withoutItem(kept, named.id))
   if (builder !== null) await makeNote(w, builder, [returnedWord(named.id, why)], named.id)
-  return changed(item, `${named.id} is out of the go-live line (${why}): first in the hand-out, to ${builder ?? 'a free worker'} when free.`, { returned: { id: named.id, builder, why }, wake: roundBackWake(item, w) })
+  return changed(item, `${named.id} is out of the go-live line (${why}): first in the hand-out, to ${builder ?? 'a free worker'} when free.`, { returned: { id: named.id, builder, why } })
 }
 
 /** P3: the main chat or the person lets a line go on that stopped after its faults (its faults counted from none). */
@@ -3280,7 +3283,7 @@ async function lineReturned(body, w) {
   const done = await save(item, found.text, w)
   if (!done.ok) return done
   if (builder !== null) await makeNote(w, builder, [returnedWord(id, why)], id)
-  return changed(item, `${id}: returned by the go-live line (${why}).`, { returned: { id, builder, why }, wake: roundBackWake(item, w) })
+  return changed(item, `${id}: returned by the go-live line (${why}).`, { returned: { id, builder, why } })
 }
 
 /**
@@ -3329,21 +3332,23 @@ async function resumeParked(reported, w) {
   return resumed
 }
 
-const REPORTED = /^Reported (?:again )?by .+? on \d{4}-\d\d-\d\d at \d\d:\d\d: (.*?)(?: \(merged ([^()\s]+)\))?$/
-/** B304: what the step's reports said: the last result, and the last merged commit named ('' for none). */
+/** B304: what the step's reports said (item.mjs `reportsOf`): the last result, and the last merged commit named ('' for none). */
 function lastReport(item) {
-  const reports = (item.sections.get('Context') ?? []).map(one => one.trim().match(REPORTED)).filter(Boolean)
-  return { result: reports.at(-1)?.[1] ?? '', merged: reports.findLast(one => one[2] !== undefined)?.[2] ?? '', ...cutField(item) }
+  const reports = reportsOf(item)
+  return { result: reports.at(-1)?.result ?? '', merged: reports.findLast(one => one.merged !== null)?.merged ?? '', ...cutField(item) }
 }
 
 /** The actions of a chat's work call whose `wake`s the server sends after its answer (server.mjs `bridgeWorkOnce`). */
-export const WAKES_AFTER = new Set(['partner-answer', 'escalate', 'words', 'line-out'])
+export const WAKES_AFTER = new Set(['partner-answer', 'escalate', 'words'])
 
 const CUT_LINE = / server: result cut: (\d+) characters\b/
-/** 2026-10-25: `{ cut }`, how many characters the step's last report had before the board cut it at its limit; `{}` when it was not cut. */
+/**
+ * 2026-10-25: `{ cut }`, how many characters the step's last report (reportLines.mjs `isReport`) had before the board cut it at its
+ * limit; `{}` when it was not cut. Were free words to count (B1642), a checkpoint after the cut would hide it from a check run again.
+ */
 function cutField(item) {
   const history = (item.sections.get('History') ?? []).map(String)
-  const from = history.findLastIndex(one => / → review\b|: reported again\b/.test(one))
+  const from = history.findLastIndex(one => isReport(one))
   const found = history.slice(from + 1).map(one => CUT_LINE.exec(one)).filter(Boolean).at(-1)
   return found === undefined ? {} : { cut: Number(found[1]) }
 }
@@ -3369,10 +3374,11 @@ const CHECK_LINE = /^- (\d{4}-\d\d-\d\d \d\d:\d\d) server: check (passed|failed|
 /** B404: how often a stuck check is run again after one report; then it waits for the person's Check again. */
 export const STUCK_RETRIES = 3
 const RUN_AGAIN = / server: check run again: it stood on check pending\b/
-const REPORTED_LINE = / → review\b|: reported again\b|: check asked again\b/
 /**
  * B404: the steps in review whose board check has stood on "check pending" for more than STUCK_CHECK_MS (a restart
- * seconds after a report ends the check that ran), by id. `skip`: the ids whose check runs now.
+ * seconds after a report ends the check that ran), by id. `skip`: the ids whose check runs now. Its runs again are counted from the
+ * last report or "Check again" (reportLines.mjs `isReportOrAsked`): were free words to count (B1642), each checkpoint would start
+ * the count anew, and a check that never ends would run again past STUCK_RETRIES.
  */
 export function stuckChecks(items, now, skip = new Set()) {
   return [...items].filter(item => valueOf(item, 'Kind') === 'step' && stateOf(item) === 'review' && !skip.has(valueOf(item, 'Id')))
@@ -3382,7 +3388,7 @@ export function stuckChecks(items, now, skip = new Set()) {
       const last = lines.map(one => CHECK_LINE.exec(one) ?? (one.includes(` server: ${AGAIN_START}`) ? [one, one.slice(2, 18), 'pending'] : one.includes(` server: ${AGAIN_FAILED}`) ? [one, one.slice(2, 18), 'failed'] : null)).filter(Boolean).at(-1)
       if (last === undefined || last[2] !== 'pending' || !(now - sinceMs(last[1]) > STUCK_CHECK_MS)) return false
       const history = (item.sections.get('History') ?? []).map(String)
-      const from = history.findLastIndex(one => REPORTED_LINE.test(one))
+      const from = history.findLastIndex(one => isReportOrAsked(one))
       return history.slice(from + 1).filter(one => RUN_AGAIN.test(one)).length < STUCK_RETRIES
     }).map(item => valueOf(item, 'Id')).sort(byId)
 }
@@ -3873,6 +3879,8 @@ async function qaStep(checked, w, { why, warnings, personSaid = null } = {}) {
   const activity = valueOf(checked, 'Activity')
   const goal = valueOf(checked, 'Goal')
   const builders = buildersWithFixes(checked, read.items)
+  // B1299: the stored Not by also names the builders of the steps a no-change report names (qaTask.mjs `checkBarredOf`).
+  const barred = checkBarredOf(checked, read.items)
   const model = parseModel(qaModelEffort(checked).model).line
   const effort = parseEffort(qaModelEffort(checked).effort).line
   const reason = why === undefined ? checkWhy(checked, read.items) : why
@@ -3894,7 +3902,7 @@ async function qaStep(checked, w, { why, warnings, personSaid = null } = {}) {
   const item = said(ordered({
     head: new Map([['Id', id], ['Kind', 'step'], ['Title', qaTitle(checkedId, valueOf(checked, 'Title'))], ['State', 'refined'],
       ...(activity === null ? [] : [['Activity', activity]]), ...(goal === null ? [] : [['Goal', goal]]), ['Since', stamp(w.now)], ['Checks', checkedId],
-      ...(builders.length === 0 ? [] : [['Not by', builders.join(', ')]]), ['Refined', 'ready']]),
+      ...(barred.length === 0 ? [] : [['Not by', barred.join(', ')]]), ['Refined', 'ready']]),
     sections: new Map([
       ['Context', [...context.map(one => `  ${one}`), REFINED_MARK]],
       ['Summary', [summary]],
@@ -4873,17 +4881,6 @@ function howBlock(body, goal, w, standard = null, effort = null, model = null) {
     ...what,
   ].map(one => `  ${one}`)
   return { ok: true, sections: [['Summary', [summary]], ...(picture === '' ? [] : [['Picture', [picture]]]), ['What we build', what], ['Refined', block]] }
-}
-
-/**
- * B1629 (chat 1's review): a step the go-live line gives back with its refine round still open is not ready, so nobody is handed
- * it, and `refined` was refused while it was in the line: the partner is woken to call it now. Null without an open round or partner.
- */
-function roundBackWake(item, w) {
-  const partner = (w.chats ?? []).find(chat => w.roleOf?.(chat) === 'advisor') ?? null
-  if (partner === null || valueOf(item, 'Refined') !== 'open') return null
-  const id = valueOf(item, 'Id')
-  return { to: partner, id, kind: 'round-back', line: `${id} is back from the line and its round ${roundOf(item)} is open: call refined` }
 }
 
 /** B1629: the states of a step its worker reported, until it is done: in review, and in the go-live line (a flow may have none). */

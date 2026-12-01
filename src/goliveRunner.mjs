@@ -11,6 +11,7 @@
 // conflict returns a step; a fault (any other refusal, a rollback, git that did not answer, a landing that ended without a line) keeps
 // the item first and tries again later, and three in a row stop the line with a note to Main.
 
+import './gitEnv.mjs' // first (F125)
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -26,16 +27,14 @@ import { ROLLBACK_FAILED_WORDS, itemFor, landingOf, landingResult, landingsOf, l
 export const LINE_EVERY_MS = 30_000
 
 /**
- * The runner's `apply`: the work API as the board (`workAction`); after a change the board's kept reads are dropped (`reset`), and
- * (B1629) the chats its answer wakes are told (`wake`, server.mjs `sendWakes` as a loop of its own): a step that comes back from the
- * line with its refine round open wakes the partner. A refused call resets and wakes nothing.
+ * The runner's `apply`: the work API as the board (`workAction`); after a change the board's kept reads are dropped (`reset`),
+ * which waits for nothing. B1659: it sends no word and reads no state, so a read that hangs never holds the line: no answer of
+ * the line's calls names a chat to wake (a step back with its round open gets the refine gate's word, src/refineGate.mjs). A
+ * refused call drops nothing.
  */
-export const lineApply = ({ workAction, reset, wake }) => async body => {
+export const lineApply = ({ workAction, reset }) => async body => {
   const done = await workAction(body, 'server')
-  if (done.ok) {
-    reset()
-    await wake(done)
-  }
+  if (done.ok) reset()
   return done
 }
 
@@ -216,7 +215,12 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
   const file = lineFileOf(dataDir)
   let running = null
 
-  const failingOf = async gateLog => {
+  /**
+   * The files that refused a go-live. Its landing line has them when red files were run again (none, when something else refused it after
+   * that); the gate log names every file that was ever red, also one that then passed or was excused. Else those of the log.
+   */
+  const failingOf = async ({ line, gateLog }) => {
+    if (Array.isArray(line?.failing)) return line.failing
     if (typeof gateLog !== 'string' || gateLog === '') return []
     const text = await readLog(gateLog)
     return typeof text === 'string' ? failingFiles(text) : []
@@ -281,7 +285,7 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
     }
     if (result.kind === 'landed') return landed(item, result.line.after ?? item.head, result.line.at)
     if (result.rollback === true) return rolledBack(item, result)
-    if (result.kind === 'returned') return giveBack(item, { why: result.why, gateLog: result.gateLog, failing: await failingOf(result.gateLog) })
+    if (result.kind === 'returned') return giveBack(item, { why: result.why, gateLog: result.gateLog, failing: await failingOf(result) })
     // A landing that ended with no line may have landed all the same: origin/main holds its head, kept.
     if (result.line === null) {
       const onMain = await landedOnMain(item, { git, boardDir })

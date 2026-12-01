@@ -20,6 +20,7 @@
 // files, and `/api/game` starts a branch's game, so both are refused unless they come from the board's own page
 // (see `mayUse` and `maySend`).
 
+import './src/gitEnv.mjs' // first (F125)
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
@@ -40,7 +41,7 @@ import { landedWaitOf } from './src/work/landedWait.mjs'
 import { chatLogKeeper, isReadOut, leftSubjects } from './src/chatLogs.mjs'
 import { backgroundOf } from './src/chatReport.mjs'
 import { findCodex, makePicture } from './src/codex.mjs'
-import { checkSetting, panelSettings, rebuildsApproved, settingChanged, TEST_SLOTS_ELSEWHERE, testSlotsOf } from './src/boardSettings.mjs'
+import { checkSetting, panelSettings, rebuildsApproved, settingChanged, settingNow, TEST_SLOTS_ELSEWHERE, TEST_SLOTS_KEYS, testSlotsNow, testSlotsWhy } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf, notesToMain } from './src/work/lists.mjs'
 import { plainName } from './src/work/names.mjs'
@@ -97,11 +98,12 @@ import { parseGoals } from './src/goals.mjs'
 import { activityFor, askToStep, missingToSteps, stepMadeFrom } from './src/goalSteps.mjs'
 import { PLAN_MOVES, planDecide } from './src/planMoves.mjs'
 import { checkSend, roundPage, rowsOf as rowsOfDemo, stampOf, withRound, wordsOfRound } from './src/demoFeedback.mjs'
-import { FOCUS_DRAFTS, FOCUS_MOVES, backupDue, demoAgain, evaluationsAgain, evaluationsMode, evaluationsRunning, focusAllDone, focusMove, goalChecked, goalReopened, guardGoal, guardsAsking, partDropRefusal, rethinkTalkWords, startEvaluation, undoLine } from './src/focus.mjs'
+import { FOCUS_DRAFTS, FOCUS_MOVES, backupDue, demoAgain, evaluationsAgain, evaluationsMode, evaluationsRunning, focusAllDone, focusMove, goalChecked, goalReopened, guardGoal, guardTrips, guardsAsking, partDropRefusal, rethinkTalkWords, startEvaluation, undoLine } from './src/focus.mjs'
 import { goalsToFree, rethinkHolds } from './src/work/rethink.mjs'
 import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
+import { guardWaiting, keepTripped, lookAtWaiting } from './src/guardWaiting.mjs'
 import { productPlanFile, readMove } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
@@ -1130,7 +1132,8 @@ async function main(args) {
     work: workWriters,
     branchesNow,
     now: clock(),
-    say: sent => store.say(sent),
+    // B1668: the step is ticked by then, so nothing sends this word again.
+    say: sent => store.sayKept([sent]),
     newId: () => randomBytes(8).toString('hex'),
   })
 
@@ -1280,8 +1283,8 @@ async function main(args) {
     const main = state.restart?.main ?? null
     if (back !== null && main !== null) {
       const words = partnerEffortWords({ to: main, partner: state.advisor.name, session: state.advisor.appSession ?? null, mode: 'usual', why: back, forModel: setsRefusedOf(store.outbox(), clock()) })
-      // B1274: it waits, also without the Workers mod (the copy-paste mode is gone).
-      await store.say({ id: randomBytes(8).toString('hex'), at: clock(), ...words, state: 'waiting' })
+      // B1274: it waits, also without the Workers mod (the copy-paste mode is gone). B1668: kept: the goal map is written by then.
+      await store.sayKept([{ id: randomBytes(8).toString('hex'), at: clock(), ...words, state: 'waiting' }])
     }
     return toPartner(done.words, done.result, state)
   }
@@ -1294,7 +1297,8 @@ async function main(args) {
     const main = state.restart?.main ?? null
     if (main === null || (state.advisor ?? null) === null || (state.advisor.effort?.mode ?? 'usual') === mode) return
     const words = partnerEffortWords({ to: main, partner: state.advisor.name, session: state.advisor.appSession ?? null, mode, why, yes, forModel: setsRefusedOf(store.outbox(), clock()) })
-    await store.say({ id: randomBytes(8).toString('hex'), at: clock(), ...words, state: 'waiting' })
+    // B1668: kept: what it goes with (an evaluation's start or end) is written by then.
+    await store.sayKept([{ id: randomBytes(8).toString('hex'), at: clock(), ...words, state: 'waiting' }])
   }
   /**
    * 2026-10-24: the partner's mode while the guard's evaluations run (src/focus.mjs `evaluationsMode`): Fable only when
@@ -1378,7 +1382,8 @@ async function main(args) {
       await linkUnderGoal(goal, step)
     }
     const message = recommendYesAnswer({ rec: checked.rec, step, id: randomBytes(8).toString('hex'), now: clock() })
-    await store.say(message)
+    // B1668: kept: the step is made by then, and a second yes would make another.
+    await store.sayKept([message])
     readState.reset()
     return { ok: true, message }
   }
@@ -1479,13 +1484,21 @@ async function main(args) {
    * of one of its asks: when a part trips (B752: its second failed check without real progress, else its third, since
    * Go, else since its first refined step) the partner is switched to Opus at max and asked for the fundamental
    * evaluation at once, with what was tried: no model question to the person (the person, 2026-10-28).
+   * B1669: with the partner's chat missing (the settings name one) it can't ask it, so a goal that trips the guard now is kept until
+   * the chat is back (`waitingGuards`, run by waitingGuardsNow); until then nothing ran the guard again before another failed check
+   * or answer. One whose map or store can't be read is kept too. A board whose settings name no partner keeps none. Answers true
+   * when it ran to its end.
    */
+  const waitingGuards = guardWaiting({ file: join(HERE, 'data', 'guard-waiting.json') })
   const guardNow = async id => {
-    if (!writesMap || workDir === null || id === null) return
+    if (!writesMap || workDir === null || id === null) return false
     const state = await readState()
-    if ((state.advisor ?? null) === null) return
     // B446: a store it cannot read fails the guard's loop (shown and logged) instead of counting no attempt.
     const items = async () => [...(await readStore(workDir)).items.values()]
+    if ((state.advisor ?? null) === null) {
+      if (namesPartner(config)) await keepTripped(waitingGuards, id, () => guardTrips(id, { goalsFile: projectFile(config, 'goals'), items }))
+      return false
+    }
     // The review of 2026-10-24: an ask from before B752 that stood open is withdrawn outside the goal map's turn
     // (src/focus.mjs `guardGoal`), reading the store anew at each step.
     const done = await guardGoal(id, {
@@ -1494,14 +1507,15 @@ async function main(args) {
       withdrawAsk: async (ask, why) => withdrawGuardAsk(ask, why),
     })
     if (!done.ok) throw new Error(done.why ?? `the goal guard of ${id} failed`)
-    if (done.words === null) return
+    if (done.words === null) return true
     await partnerModeNow(state, (mode, yes) => `the goal guard: ${id} keeps failing its checks: a fundamental evaluation on ${PARTNER_MODES[mode].label}${mode === 'fable' ? `, the person's yes on ${yes}` : ''}`)
     await toPartner(done.words, {}, state)
+    return true
   }
   /**
    * B528: while an evaluation runs and has not ended, its word goes to the partner again every 30 minutes (src/focus.mjs
    * `evaluationsAgain`), so a word that did not arrive (refused, expired, lost) never leaves it waiting unseen. Not while
-   * the person pauses.
+   * the person pauses. B1669: the goals kept while the partner's chat was missing are waitingGuardsNow's, after this one.
    */
   const evaluateAgainNow = async state => {
     if (!writesMap || workDir === null || (state.advisor ?? null) === null || isHolding(state.pause)) return
@@ -1521,6 +1535,16 @@ async function main(args) {
     if (again.length === 0) return
     await partnerModeNow(state, mode => `the goal guard: the evaluation of ${again.map(words => words.about).join(', ')} has not ended (${PARTNER_MODES[mode].label})`)
     for (const words of again) await toPartner(words, {}, state)
+  }
+  /**
+   * B1669: at every pass, the goals kept while the partner's chat was missing (guardNow): the guard runs for each once the chat is
+   * back and the person does not pause. Before that, a goal whose write failed is written again, so a restart keeps it. Nobody
+   * waits for it (`lookAtWaiting`), so a file that hangs holds no pass. Only for those goals, never for every open one: failed
+   * checks from before a Go count again once the person's No reopens the how (src/guardWaiting.mjs). A closing board starts none.
+   */
+  const waitingGuardsNow = state => {
+    if (!writesMap || workDir === null || isClosing) return
+    lookAtWaiting({ goals: waitingGuards, loops, canRun: (state.advisor ?? null) !== null && !isHolding(state.pause), run: guardNow })
   }
   /**
    * B677: every part of the focus goal is done and it has no Demo line: the word `goal demo:` goes to the partner once, then
@@ -1602,7 +1626,7 @@ async function main(args) {
     for (const wake of done.result.wakes ?? []) await sendWakes({ ok: true, result: { wake } })
     const advisor = state.advisor?.name ?? null
     for (const one of done.result.refines ?? []) {
-      if (advisor !== null && sayNow !== null) await sayNow({ to: advisor, command: 'refine', step: one.step, isAuto: true })
+      if (advisor !== null && sayNow !== null) await sayNow({ to: advisor, command: 'refine', step: one.step, isAuto: true }, { isOnce: true })
     }
     await mainAsksNow(await readState(), done.result.mainAsks ?? [])
     return done
@@ -1753,10 +1777,13 @@ async function main(args) {
     demoTurn = turn.then(() => undefined, error => { console.error(`The goal demo's feedback failed: ${error?.message ?? error}`) })
     return turn
   }
-  /** Focus 2: the person's word to the partner into the outbox (B1274: it waits, also without the Workers mod); a partner not running is woken. */
+  /**
+   * Focus 2: the person's word to the partner into the outbox (B1274: it waits, also without the Workers mod); a partner not running is
+   * woken. B1668: kept when it can't be written: what it tells of (a move, feedback, an evaluation) is on file by then.
+   */
   const toPartner = async (words, result, state) => {
     const message = { id: randomBytes(8).toString('hex'), at: clock(), ...words, state: 'waiting' }
-    await store.say(message)
+    await store.sayKept([message])
     readState.reset()
     // Signals change 4: a partner that does not run is woken by the wake procedure (src/wake.mjs), no start word.
     return { ok: true, result: { ...result, said: message.id } }
@@ -1813,7 +1840,8 @@ async function main(args) {
         const id = randomBytes(8).toString('hex')
         const attempt = personAgain(wakes, { chat, spell, path: 'message', by: carrier?.name ?? COURIER, jobId: id, now, runBefore: reports?.get(chat)?.run ?? null, carry: carrier === null ? 'courier' : 'model' })
         if (attempt === false) return { ok: false, status: 409, why: `A wake of ${chat} is on its way already.` }
-        await store.say(carryWord({ id, at: now, need: { chat, spell, appSession: wakeIdsOf(lane).appSession, text: WORDS_LINE }, carrier: carrier?.name ?? null }))
+        // B1668: kept: the attempt stands in the wake record by then, so a second press is refused.
+        await store.sayKept([carryWord({ id, at: now, need: { chat, spell, appSession: wakeIdsOf(lane).appSession, text: WORDS_LINE }, carrier: carrier?.name ?? null })])
         wakesChanged()
         console.log(`Wake: the person asked to wake ${chat} again at ${timeOf(now)}: through ${carrierWords(attempt.by)}.`)
         return { ok: true, message: { command: 'wake-again', chat, path: 'message' } }
@@ -1928,7 +1956,8 @@ async function main(args) {
    * B299: the chats an action on the store wakes (`wake`, `wakeOwner`): the chat that asked, with the answer to its ask
    * (bridge.mjs, as the person's answer reads), and the owner of the step the answer frees. Partner answers (2026-10-19):
    * also from the work tool (the partner's answer), and a line of its own (`line`: the person took a partner's answer
-   * back). Only to a chat the board shows (B1274: the words wait, also without the Workers mod). Whether a word went.
+   * back). Only to a chat the board shows (B1274: the words wait, also without the Workers mod). B1668: a word that can't be written is
+   * kept and counts as gone (the answer is on file, so nothing sends it again). Whether a word went.
    */
   const sendWakes = async done => (await sendWakesWith(done)).said
   /** The same, with whether a word went (`said`): the asset queue's `tell` tells again at its next pass when none did (the A245 case). */
@@ -1938,16 +1967,19 @@ async function main(args) {
     // The state is read once per call and reset once after the last word (the person's words on a goal wake several chats at once: a
     // read and a reset per word made each of them wait for a whole new reading of the board).
     const state = wakes.length === 0 || isShowOnly ? null : await readState()
-    let said = false
+    // B1668: all in one go, so a write that hangs holds the caller once, not once for each word.
+    const said = []
     for (const wake of state === null ? [] : wakes) {
       const shown = shownChats(state).some(chat => chat.name === wake.to)
       if (!shown) continue
       const words = typeof wake.line === 'string' ? { ...workWords(wake.to, wake.id, wake.line), kind: wake.kind ?? 'taken-back' } : answerWords(wake)
-      await store.say({ id: randomBytes(8).toString('hex'), at: clock(), ...words, state: 'waiting' })
-      said = true
+      said.push({ id: randomBytes(8).toString('hex'), at: clock(), ...words, state: 'waiting' })
     }
-    if (said) readState.reset()
-    return { said }
+    if (said.length > 0) {
+      await store.sayKept(said)
+      readState.reset()
+    }
+    return { said: said.length > 0 }
   }
   /** What the API goes by: who is who in the list of chats, who is free, where the view goes. */
   // B736 (X89): `kept`, the state the board has however old, for a read that must answer at once (work health).
@@ -2985,7 +3017,7 @@ async function main(args) {
   // (`heavyModeWriter: true`, chat 1's review): at start, on every level change and as a beat on every CPU pass; removed on a
   // clean stop. Only that board reads the core map (once per PC, cached also when there is none). No map: no file, and the
   // queue keeps today's behaviour; the CPU line says so as information.
-  const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, slots: () => testSlotsOf(config), run: fn => loops.run('cpu-mode', fn) }) : null
+  const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, slots: ({ away, at }) => testSlotsNow(config, away, at).slots, run: fn => loops.run('cpu-mode', fn) }) : null
   let coreMapNote = null
   // Test-slots: how many heavy runs the queue lets go at once now, by the queue tool's own rule, for the CPU line.
   let queueSlots = () => null
@@ -3024,8 +3056,9 @@ async function main(args) {
     spare: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
     log: line => console.log(line),
     onLevel: state => {
-      heavyMode?.level(state)
+      const written = heavyMode?.level(state)
       awayKeepers?.sync(state.away, null)
+      return written
     },
     note: () => coreMapNote,
     awayNote: () => awayKeepers?.note() ?? null,
@@ -3035,6 +3068,7 @@ async function main(args) {
     fence: () => workMask,
     heavyFence: () => heavyMask,
     testSlots: () => queueSlots(),
+    testSlotsWhy: (counts, now) => testSlotsWhy(config, heavyMode?.written(), counts, now),
     project: config.project,
     onList: listing => {
       lag?.hear(listing)
@@ -3086,7 +3120,6 @@ async function main(args) {
           work.reset?.()
           readState.reset()
         },
-        wake: done => loops.run('golive-wake', () => sendWakes(done)),
       }),
     })
     const lookAtLine = () => {
@@ -3468,7 +3501,8 @@ async function main(args) {
       }
       if (words.length > 0) {
         changed = true
-        await store.sayAll(words)
+        // B1668: kept: their attempts stand in the wake record by then, one for each spell.
+        await store.sayKept(words)
       }
       for (const word of words) console.log(`Wake: ${carrying.noHands === true ? 'no chat\'s hands run' : 'the app refuses the hands\' sends'}: the message to ${word.about} goes through ${carrierWords(word.to)} at ${timeOf(now)}.`)
     } else if (carrying === null && !isHolding(state.pause)) {
@@ -3480,7 +3514,7 @@ async function main(args) {
         const words = carryPlan(wakes, { needs, lanes: carriersOf(state), main: state.restart?.main ?? null, now, newId: () => randomBytes(8).toString('hex'), runOf: chat => reports?.get(chat)?.run ?? null, outbox: store.outbox(), courierAlive: courierAlive(lastCourierAt, now) })
         if (words.length > 0) {
           changed = true
-          await store.sayAll(words)
+          await store.sayKept(words)
         }
         for (const word of words) console.log(`Wake: the hand's message to ${word.about} brought no report: it goes again through ${carrierWords(word.to)} at ${timeOf(now)}.`)
       }
@@ -3725,7 +3759,6 @@ async function main(args) {
     // Partner answers (2026-10-19): the partner's answer wakes the chat that asked, as the person's answer on the page does.
     // And the partner's hand-over of a look that Autopilot keeps for the recap: the worker its blocking ask held goes on (`wake`).
     // board-fast-answer: the wake of the chat the answer frees goes after the answer (the wake path itself is unchanged).
-    // B1629: and the partner when the main chat takes a step out of the go-live line with its round open (api.mjs `WAKES_AFTER`).
     if (WAKES_AFTER.has(body?.action)) afterAnswer(() => loops.run('wake-after-answer', () => sendWakes(done)))
     // T8.5: a worker on the sequence: its turn end is the trigger. The board decides once and answers the envelope (or, while
     // its set is on its way, that it comes with a take); the mod clears only when an envelope says so. No pull line.
@@ -3975,7 +4008,7 @@ async function main(args) {
       const checked = checkSetting(body)
       if (!checked.ok) return checked
       if (historyFrom !== undefined) return { ok: false, status: 409, why: SETTINGS_WHY_NOT }
-      if (checked.key === 'testSlots' && heavyMode === null) return { ok: false, status: 409, why: TEST_SLOTS_ELSEWHERE }
+      if (TEST_SLOTS_KEYS.includes(checked.key) && heavyMode === null) return { ok: false, status: 409, why: TEST_SLOTS_ELSEWHERE }
       if (!isDemo) {
         // T5.2 P4: into the project's board-settings.json when it has one (this PC's keys still into config.json).
         const file = settingFileFor(config, join(HERE, 'config.json'), checked.key)
@@ -3993,9 +4026,8 @@ async function main(args) {
         }
       }
       if (checked.key === 'routingMode') config.routing = parseRoutingPolicy({ ...(config.routing?.policy ?? {}), mode: checked.value })
-      else config[checked.key] = checked.value
       // Test-slots: into the queue's mode file at once, so a waiting run reads it at its next look.
-      if (checked.key === 'testSlots') await heavyMode.beat()
+      else await settingNow(config, checked.key, checked.value, () => heavyMode.beat())
       readState.reset()
       // Autopilot (2026-10-31): switched on, the open asks are routed at once; switched off, nothing is routed back by itself.
       // 2026-11-02 (the person: "if autopilot is turned on, the outstanding, needing for attentions get reevaluated and possible
@@ -4169,7 +4201,8 @@ async function main(args) {
       const path = await keepTalkPicture(pictureHome(), bytes, kind, clock(), config.pictureRoots[0])
       return path === null ? { ok: false, status: 409, why: 'Too many pictures in this minute: wait a minute.' } : { ok: true, result: { path } }
     },
-    say: sayNow = async body => {
+    // B1668: `isOnce` (the board's own calls, never the page's): the caller never sends this word again, so one that can't be written is kept.
+    say: sayNow = async (body, { isOnce = false } = {}) => {
       // Reactive board, brief P4a: a plain word of the page (the talk's Send, Talk to Main, the re-check) that carries a click id
       // is queued once: the same id again answers the first word and queues no second. Its one line goes to the actions log.
       const click = clickIdOf(body)
@@ -4250,7 +4283,7 @@ async function main(args) {
         const isOff = message.command === 'remove' && (state.chats ?? []).some(lane => lane.name === message.about && lane.isRunning === false)
         if (isNew || isOff) message = { ...message, byCode: true }
       }
-      await store.say(message)
+      await (isOnce ? store.sayKept([message]) : store.say(message))
       // Sent to a chat that is not running: signals change 4, the wake procedure wakes it (src/wake.mjs), no start word.
       // What was sent shows at once.
       readState.reset()
@@ -4449,7 +4482,7 @@ async function main(args) {
         // T13 part 4, change 4: and the wake's minute at once (a launch when no chat runs; the hands wake the rest).
         void loops.run('opener', () => wakePass(state))
         const main = resumeTypeTo(state)
-        const typed = main === null ? null : await sayNow({ to: main, command: 'resume' })
+        const typed = main === null ? null : await sayNow({ to: main, command: 'resume' }, { isOnce: true })
         return { ok: true, result: { ...done.result, typed: typed?.ok === true } }
       }
       // Focus 3, the review: and the owner of the step the answer frees, when another chat asked (`wakeOwner`).
@@ -4536,8 +4569,8 @@ async function main(args) {
       // B738: the chats the board shows as not running: the mod's list words them the same ("Not running"), from this one verdict.
       // T13 part 3: not an asleep chat: free, or resuming by itself, as the board's page says.
       const off = ((await readState()).chats ?? []).filter(lane => !lane.isLeftover && lane.isRunning === false && lane.asleep !== true).map(lane => lane.name)
-      // B769: a stop or remove of this worker the board carries out by code: its mod tells it at its next tool call.
-      const stopping = store.outbox().findLast(message => isTaskStopWord(message) && message.about === checked.chat && message.state === 'waiting')
+      // B769: a stop or remove of this worker the board carries out by code: its mod tells it at its next tool call. B1668: once it is on file.
+      const stopping = store.outbox().findLast(message => isTaskStopWord(message) && message.about === checked.chat && message.state === 'waiting' && store.isWritten(message))
       const stop = stopping === undefined ? {} : { stop: { id: stopping.id, kind: stopping.command, task: stopTaskOf(stopping) } }
       // B1071 (review): the time it was first handed to the worker, so a turn that ends after it settles it (stopStep).
       if (stopping !== undefined && stopping.command === 'stop' && await store.tell(stopping.id, clock())) readState.reset()
@@ -4795,7 +4828,8 @@ async function main(args) {
           continue
         }
         // Checked and taken in one step (no await between): a take of its carrier in the meantime finds it taken.
-        if (word.state !== 'waiting') continue
+        // B1668: only once it is on file, as with a take: else neither it nor its attempt is touched, and a later call gets it.
+        if (word.state !== 'waiting' || !store.isWritten(word)) continue
         const marking = store.update(word.id, { state: 'taken', takenBy: COURIER, takenAt: now })
         // Verifier 3, 4: handed to the courier is sent: its run sends at once, and the target's report may come before its wakes-sent; the
         // verdict's minutes count from now (no launch inside them).
@@ -5203,6 +5237,8 @@ async function main(args) {
         readState.reset()
         return
       }
+      // B1668: the words no sender sends again and that could not be written are written again; until then nobody can take them.
+      await loops.run('kept-words', () => store.writeKept())
       const state = await readState()
       await tick(store, state, clock())
       // B446: a loop of its own: its failure shows and is logged, and the look goes on.
@@ -5402,7 +5438,7 @@ async function main(args) {
         const retype = isShowOnly ? null : resumeRetypeTo(state)
         if (retype !== null && sayNow !== null && !retyped.has(`${retype} ${state.pause.since}`)) {
           retyped.add(`${retype} ${state.pause.since}`)
-          const typed = await sayNow({ to: retype, command: 'resume' })
+          const typed = await sayNow({ to: retype, command: 'resume' }, { isOnce: true })
           if (typed?.ok === true) readState.reset()
         }
         // B360: a recap left alone for its 24 hours approves itself and moves to the closed items. B404: on its own, so
@@ -5495,6 +5531,8 @@ async function main(args) {
         })
         // B528: an evaluation that has not ended is asked of the partner again; on its own, so a failure stops no delivery.
         await loops.run('evaluate-again', () => evaluateAgainNow(state))
+        // B1669: the goals whose guard waits for the partner's chat; after the evaluations asked again, and never waited for.
+        waitingGuardsNow(state)
         // Stop and rethink: the holds of a rethink whose evaluation ended are freed.
         await loops.run('rethink-free', () => rethinkFreeNow(state))
         // B677: the goal demo asked of the partner once every part of the focus is done.

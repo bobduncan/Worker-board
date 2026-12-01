@@ -16,6 +16,7 @@ import { isHolding } from './pause.mjs'
 import { isFailedForGood, sweepOutbox } from './outboxSweep.mjs'
 import { assetsFolderOf, listAssets } from '../assets.mjs'
 import { SYNC_LINE_MS, assetResends, workLineWhy } from './workLines.mjs'
+import { nextUnasked, unaskedWaitOf } from './unaskedWord.mjs'
 import { PARTNER_AGAIN_MS, isPartnerAskWord, partnerAskWords } from './partnerAnswers.mjs'
 import { AGAIN_MS, effortWords, goesAgain, isMootChanged, isSetRefused, lastWord, sameTarget } from './effort.mjs'
 import { RESTART_AGAIN_MS, RESTART_COMMAND, restartWords } from './modRollout.mjs'
@@ -73,7 +74,8 @@ const isUntaken = (message, now, keep) => message !== undefined && ((message.sta
  * Sends `words` (a message's parts, say.mjs) once per `key`; once more when the first expired untaken (`keep`, the
  * outbox's times). Checked and recorded in one turn per store: the line is put into the outbox first (signals change 4: a
  * chat that is not running is woken by the wake procedure, src/wake.mjs), the key is written after. The message, or
- * null when it is not sent (sent before, or the outbox could not take it).
+ * null when it is not sent (sent before, or the outbox could not write it: B1668, then neither the line nor its key is
+ * left, and the next call sends the only one).
  */
 /**
  * Whether the plan's set word `one` is held this refresh: no main chat, or the newest word for the chat (`last`; `mine()` all of its words)
@@ -98,8 +100,14 @@ export function sendOnce({ dir, key, words, outbox, state, now, maxChars, newId,
       const sent = latestOf(outbox.outbox(), before.message)
       if ((before.again ?? 0) >= 1 || keep === undefined || !isUntaken(sent, now, keep)) return null
     }
+    // B1669: an "unasked" word goes only as the next of its wait, by the outbox as it is now (unaskedWord.mjs, as the rule asks it).
+    const unasked = unaskedWaitOf(words.syncKey)
+    const next = unasked === null ? null : nextUnasked(unasked, outbox.outbox(), words.to)
+    if (unasked !== null && next?.key !== words.syncKey) return null
     const message = { id: newId(), at: now, ...words, state: 'waiting' }
     try {
+      // One that can't be closed any more was taken meanwhile: it arrives, so none goes.
+      for (const id of next?.close ?? []) if (!await outbox.close(id, 'dropped', 'another word goes for it', now)) return null
       await outbox.say(message)
     } catch {
       return null
@@ -195,8 +203,9 @@ async function withdrawStale({ dir, assetsDir, outbox, prefix, fs, now = Date.no
   for (const message of lines) {
     const why = workLineWhy(message, items, { prefix, now, assets })
     if (why === null) continue
-    await outbox.update(message.id, { state: 'dropped', why, closedAt: now })
-    gone.push(message)
+    // B1669: `close` looks at its state again: a word its chat took while the store was read stays taken. As 'dropped' it would
+    // count as one that never arrived (unaskedWord.mjs), and another would go.
+    if (await outbox.close(message.id, 'dropped', why, now)) gone.push(message)
   }
   for (const message of gone) {
     const start = outbox.outbox().find(one => one.id === message.wake && one.state === 'waiting')

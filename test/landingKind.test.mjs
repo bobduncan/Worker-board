@@ -25,14 +25,16 @@ const SITES = [
   ['"the trial copy $dir has no remote', null], ['"the trial copy $dir is at', null], ['"the check for a debugger could not run', null], ['"the check for a debugger gave no answer', null],
   ['$inspection.refusal', null], ['"the board on $($board.port) was started without its keeper', null], ['"the main checkout $mainDir is not a git checkout', null],
   ['"the main checkout is on', null], ['"there is no branch $Branch', null], ['"$Branch moved during the gate', null],
+  // -Head (2026-12-01): the exact commit that lands; not a full hash (or empty), or not in the main checkout.
+  ['"-Head must be the full commit hash', null], ['"-Head $(Short $script:wantHead) is not a commit in the main checkout', null],
   ["'main moved during the gate: merge and land again'", 'own-merge'], ['"merge main into $Branch first"', 'own-merge'],
   ['"main could not be compared with', null], ['"nothing to land', null], ['"the landing lock is not ours any more', null],
-  ['"the gate cannot start: $nodeModules', null], ['"the gate cannot start: git worktree add failed', null], ['"the gate cannot start: the node_modules junction', null],
+  ['"the gate cannot start: $nodeModules', null], ['"the gate cannot start: $notMade', null],
   // F89 (chat 2): the guard tests before the test slot; their red is the change's own (chat 3's merge of P3, 2026-11-30).
   ['"the guard tests failed on $Head in $span s, before the test slot', 'own-gate'],
   // One check (chat 2): a run of the gate that was stopped.
   ['"the gate cannot start: git cannot tell what the branch changes', null],
-  ['"${What}: $($Checked.json.why); its open files could not be read', 'could-not-check'], ['"${What}: $($Checked.json.why); $($said.json.why) (see', 'stopped'],
+  ['"${What}: $($Next.why) (see', 'stopped'], ['"${What}: $($Checked.json.why); its open files could not be read', 'could-not-check'], ['"${What}: $($Checked.json.why); $($said.json.why) (see', 'stopped'],
   ['"the gate\'s result could not be read', null], ['"the gate failed on ${failedOn}: $why (see', null],
   ['"the gate failed on ${failedOn}: $why; $($againAlone -join', 'gate'], ['"the mod gate cannot run', null], ['"the mod gate\'s result could not be read', null],
   ['"the mod gate failed on', 'gate'], ['$script:teardownWhy', null], ['"the landing lock could not be taken', null], ["$took.json.why", 'slot-busy'],
@@ -43,7 +45,7 @@ const SITES = [
 function refusals(text) {
   return text.split('\n').flatMap((line, index) => [...line.matchAll(/(?<![\w-])Refuse (?!\[)(.+?)(?:\s*\}\s*)?$/g)].map(found => {
     const call = found[1]
-    const stage = /\s'(own-merge|slot-busy|own-gate|could-not-check)'$/.exec(call)?.[1] ?? (/ \(\[string\]\$said\.json\.kind\)$/.test(call) ? 'stopped' : null) ?? (/\$\(if \((?:\$\w+\.json\.cause -eq 'tests'|\$ownAlone)\) \{ 'own-gate' \} else \{ 'pc-fault' \}\)$/.test(call) ? 'gate' : null)
+    const stage = /\s'(own-merge|slot-busy|own-gate|could-not-check)'$/.exec(call)?.[1] ?? (/ \(\[string\]\$(?:said\.json|Next)\.kind\)$/.test(call) ? 'stopped' : null) ?? (/\$\(if \((?:\$\w+\.json\.cause -eq 'tests'|\$ownAlone)\) \{ 'own-gate' \} else \{ 'pc-fault' \}\)$/.test(call) ? 'gate' : null)
     return { line: index + 1, call, stage }
   })).filter(one => !one.call.startsWith('([string]'))
 }
@@ -70,11 +72,12 @@ test('third check 1: land.ps1 reruns the failing files alone while each that fai
   const loop = SCRIPT.slice(from, to)
   assert.doesNotMatch(loop, /Refuse /, 'no refusal inside the loop: a PC failure goes on to the next file')
   assert.equal([...loop.matchAll(/\bbreak\b/g)].length, 1, 'the one break: after an own failure')
-  // One check: a rerun that was stopped ends them at once (Deny-Stopped).
-  const [stopped, unread] = ["if ((Get-Said $alone.json 'stop') -in 'stall', 'limit') { Deny-Stopped ", 'if ($null -eq $alone.json) {'].map(part => loop.indexOf(part))
-  assert.ok(stopped > 0 && stopped < unread, 'in this order')
-  assert.match(loop, /if \(\$null -eq \$alone\.json\) \{ \$againAlone \+= "the rerun alone \$aloneAt of \$file could not be read: \$\(\$alone\.err\)"; continue \}/)
-  assert.match(loop, /\$againAlone \+= "rerun alone \$\{aloneAt\}: \$file failed again \(\$\(\$alone\.json\.why\)\)"\n {10}if \(\$alone\.json\.cause -eq 'tests'\) \{ \$ownAlone = \$true; break \}/)
+  // One check: a run that was stopped ends them at once (Deny-Stopped), as the decision says (src/compareWithMain.mjs nextStep).
+  const [stopped, refused] = ['if ($null -ne $stoppedRun) { Deny-Stopped ', "elseif ($found.step -eq 'refused') {"].map(part => loop.indexOf(part))
+  assert.ok(stopped > 0 && stopped < refused, 'in this order')
+  // With the folder the run was in and rerun-step's answer, whose words and kind stand when the verdict got lost (test/runStop.test.mjs).
+  assert.match(loop, /\n {8}if \(\$null -ne \$stoppedRun\) \{ Deny-Stopped \$stoppedAs\[\$stoppedRun\] 'rerun' .*\.checked .*\.events \$file .*\.folder \$next\.json \}\n/)
+  assert.match(loop, /\n {10}if \(\$next\.json\.kind -eq 'own-gate'\) \{ \$ownAlone = \$true; break \}\n {8}\} else \{ \$againAlone \+= "what comes after the rerun alone \$aloneAt of \$file could not be read: \$\(\$next\.err\)" \}/)
   const before = SCRIPT.slice(SCRIPT.lastIndexOf('      $againAlone = @()\n', from), from)
   assert.match(before, /^ {6}\$againAlone = @\(\)\n {6}\$ownAlone = \$false\n/)
   assert.doesNotMatch(before.slice(before.indexOf('$false\n') + 7), /\$againAlone|\$ownAlone/)
@@ -148,7 +151,9 @@ test('the gate verdict\'s cause: tests only when the run\'s own summary counts f
   ]) {
     assert.equal(gatePassed(output, 'board', 1).stop, stop, output)
     const verdict = gateVerdict(`${output}\n✖ failing tests:\n\ntest at test/a.test.mjs:1:1\n`, 'board', 1)
-    assert.deepEqual([verdict.stop, verdict.files], [stop, stop === undefined ? ['test/a.test.mjs'] : undefined], 'a run that was stopped names no files to run again alone')
+    // F117, the core review: neither does one without its summary, as it was cut off. Mutant: it names them.
+    const files = /^ℹ fail \d+$/m.test(output) ? ['test/a.test.mjs'] : undefined
+    assert.deepEqual([verdict.stop, verdict.files], [stop, files], `a run that was stopped, or has no summary, names no files to run again alone: ${output}`)
   }
   assert.equal(gatePassed(pass, 'board', 1).cause, 'pc', 'an exit code over a summary of fail 0')
   assert.equal(gatePassed(pass, 'board', 0).cause, undefined, 'a pass has no cause')

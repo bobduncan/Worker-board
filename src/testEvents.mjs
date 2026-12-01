@@ -19,18 +19,49 @@ export function endings(text) {
   return count
 }
 
+/** F117: why a test file failed as a whole, in words (ownFailures). */
+export const WHOLE_WHY = Object.freeze({
+  late: 'an error after its test, or after all its tests',
+  end: 'its process ended by a signal, or with another code than a failed test has',
+  early: 'its process ended before its tests did (it sent no summary of its own)',
+  none: 'it sent no test of its own (it has none, or only groups without any, or its process ended before it sent one)',
+})
+
 /**
- * What a run did to `file` (or, without one, to all its files), from its reporter's lines `text` (one JSON line each; a line cut off by
- * a stop is passed over): `{ ended, tests, cases, fileFailed }`.
+ * F117: the test files that failed as a whole though node's own list of failures may not say so, from the reporter's lines: `[{ file, why }]`,
+ * `why` `late` (an error after its test or after all of them), `end` (its process ended by a signal or with another code), `early` (before
+ * its tests did) or `none` (it sent no test of its own). PURE.
+ */
+export function ownFailures(text) {
+  const found = []
+  for (const line of String(text ?? '').split('\n')) {
+    try {
+      const one = JSON.parse(line)
+      if (one?.at === 'fail' && one.case === null && typeof one.why === 'string') found.push({ file: String(one.file), why: one.why })
+    } catch {
+      // a line that is still being written, or that a stop cut off
+    }
+  }
+  return found
+}
+
+/**
+ * What a run did, from its reporter's lines `text` (one JSON line each; a line cut off by a stop is passed over):
+ * `{ ended, tests, cases, late, fileFailed, elsewhere }`.
  * - `ended`: the run ended by itself (its summary line is there, the last thing node --test says); a stalled, stopped or killed run did not.
- * - `tests`: how many tests it ran, by that summary (null without one; the whole run's, so it says something of `file` in a run of it alone).
+ * - `tests`: how many tests it ran, by that summary (null without one).
  * - `cases`: the cases that failed, each as its full name: the names of the groups around it, then its own (`['group', 'case']`). One
  *   that failed twice under the same full name is there twice.
- * - `fileFailed`: the file itself failed, outside any case (it could not be loaded, or its process ended early).
- * `file` is matched by its path's end ("/" or "\"), so a repository path finds the reporter's whole path. PURE.
+ * - `late`: for each of `cases`, in the same order, whether it only timed out or was cancelled.
+ * - `fileFailed`: a file itself failed, outside any case (it could not be loaded, its process ended early, it had an error after its tests, or it
+ *   sent no test).
+ * - `elsewhere`: for a run of the test file `file` alone: something failed in another file too. node gives a case the file that calls
+ *   test(), so one that a helper defines has the helper's. The path is matched by its end ("/" or "\"), so a repository path finds
+ *   the reporter's whole path. Without `file` always false.
+ * PURE.
  */
 export function readRun(text, file = null) {
-  const run = { ended: false, tests: null, cases: [], fileFailed: false }
+  const run = { ended: false, tests: null, cases: [], late: [], fileFailed: false, elsewhere: false }
   const path = one => String(one).replace(/\\/g, '/').toLowerCase()
   const wanted = file === null ? null : path(file).replace(/^\.?\//, '')
   for (const line of String(text ?? '').split('\n')) {
@@ -45,9 +76,11 @@ export function readRun(text, file = null) {
       run.tests = Number.isInteger(one.tests) ? one.tests : null
     }
     if (one?.at !== 'fail') continue
-    if (wanted !== null && path(one.file) !== wanted && !path(one.file).endsWith(`/${wanted}`)) continue
-    if (Array.isArray(one.case)) run.cases.push(one.case.map(String))
-    else run.fileFailed = true
+    if (wanted !== null && path(one.file) !== wanted && !path(one.file).endsWith(`/${wanted}`)) run.elsewhere = true
+    if (Array.isArray(one.case)) {
+      run.cases.push(one.case.map(String))
+      run.late.push(one.late === true)
+    } else run.fileFailed = true
   }
   return run
 }

@@ -5,7 +5,7 @@
 // a go-live that changes the go-live code, and once a day (src/goliveFiles.mjs).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { describe } from 'node:test'
 
@@ -48,7 +48,7 @@ describe('the real runs, at once', { concurrency: true }, () => {
     assert.equal(written.length, 1)
     const [line] = written
     // P3: `kind` (src/landing.mjs landingKind) stands after result: landed here.
-    assert.deepEqual(Object.keys(line), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'kind', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check', 'stop', 'daily'])
+    assert.deepEqual(Object.keys(line), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'kind', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check', 'stop', 'daily', 'excused', 'lastTry', 'failing'])
     assert.deepEqual(line.check, { starts: { of: 12, failed: 1, medianMs: 22, highestMs: 274 }, level: 'full', mainMin: 9.4, slow: true }, 'how fast the PC was (One check)')
     assert.match(ran.out, /note: the PC was slow: the main run took 9\.4 min awake/, 'a warning, never a refusal')
     assert.deepEqual([line.by, line.branch, line.head, line.before, line.after, line.trial, line.result, line.kind, line.why, line.cold], ['chat 3', 'feat', head, world.before, head, head, 'landed', 'landed', null, false])
@@ -59,6 +59,68 @@ describe('the real runs, at once', { concurrency: true }, () => {
     assert.equal(git(world.main, 'branch', '--list', 'feat'), '', 'the local branch is removed')
     assert.deepEqual(line.branches, { swept: [], kept: [], landed: { remote: 'kept: not on the remote', local: 'removed' } })
     assert.ok(out.includes('branch feat: kept on origin: not on the remote; removed locally'), ran.out)
+  })
+
+  test('-Head: the given commit lands, not the local branch\'s head; a local commit made meanwhile stays off main and keeps the branch', LONG, async t => {
+    const world = await makeWorld(t, { live: true })
+    const approved = world.branch('feat')
+    // The builder's folder moved the local branch past the approved head (an unpushed commit): only the approved head lands.
+    git(world.main, 'switch', '-q', 'feat')
+    writeFileSync(join(world.main, 'later.txt'), 'a commit after the go\n')
+    git(world.main, 'add', '-A')
+    git(world.main, 'commit', '-q', '-m', 'a commit after the go')
+    const later = git(world.main, 'rev-parse', 'HEAD')
+    git(world.main, 'switch', '-q', 'main')
+    await world.boards()
+    const ran = await world.land('feat', '-By', 'chat 3', '-Head', approved.toUpperCase())
+    assert.equal(ran.status, 0, ran.out)
+    const out = lines(ran.out)
+    assert.match(out.at(-1), /^landed: feat by chat 3$/)
+    assert.ok(out.some(line => line === `before ${world.before.slice(0, 7)} -> after ${approved.slice(0, 7)} (trial ${approved.slice(0, 7)})`), ran.out)
+    assert.equal(git(world.main, 'rev-parse', 'HEAD'), approved, 'main is at the approved head, not the local branch\'s')
+    assert.equal(git(world.remote, 'rev-parse', 'main'), approved)
+    assert.equal(git(world.trial, 'rev-parse', 'HEAD'), approved)
+    assert.equal(git(world.main, 'rev-parse', 'refs/heads/feat'), later, 'the local branch is untouched')
+    const [line] = world.landings()
+    assert.deepEqual([line.head, line.after, line.result], [approved, approved, 'landed'])
+    // The clean-up keeps the local branch: its later commit is not on main.
+    assert.deepEqual(line.branches.landed, { remote: 'kept: not on the remote', local: 'kept: not fully merged into main' })
+    assertCleanedUp(world)
+    const log = readFileSync(line.gateLog, 'utf8')
+    assert.match(log, new RegExp(`landing of feat \\(${approved}\\)`), 'the gate ran on the approved head')
+  })
+
+  test('-Head: a short hash, a commit the main checkout does not have, an empty and a blank value are refused before anything changes', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    // A later local commit on the branch: an empty -Head must never land it (an empty value from a fault in a caller).
+    git(world.main, 'switch', '-q', 'feat')
+    writeFileSync(join(world.main, 'later.txt'), 'a commit after the go\n')
+    git(world.main, 'add', '-A')
+    git(world.main, 'commit', '-q', '-m', 'a commit after the go')
+    const later = git(world.main, 'rev-parse', 'HEAD')
+    git(world.main, 'switch', '-q', 'main')
+    await world.boards()
+    const was = await Promise.all(world.ports.map(boardState))
+    const short = await world.land('feat', '-Head', head.slice(0, 7))
+    assert.equal(short.status, 1)
+    assert.equal(lines(short.out).at(-1), `refused: -Head must be the full commit hash (40 hex characters) of a commit in the main checkout: got '${head.slice(0, 7)}'`)
+    const unknown = await world.land('feat', '-Head', 'f'.repeat(40))
+    assert.equal(unknown.status, 1)
+    assert.equal(lines(unknown.out).at(-1), 'refused: -Head fffffff is not a commit in the main checkout: fetch feat first')
+    const empty = await world.land('feat', '-Head', '')
+    assert.equal(empty.status, 1, empty.out)
+    assert.equal(lines(empty.out).at(-1), "refused: -Head must be the full commit hash (40 hex characters) of a commit in the main checkout: got ''")
+    const blank = await world.land('feat', '-Head', '   ')
+    assert.equal(blank.status, 1, blank.out)
+    assert.equal(lines(blank.out).at(-1), "refused: -Head must be the full commit hash (40 hex characters) of a commit in the main checkout: got '   '")
+    assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
+    assert.equal(git(world.remote, 'rev-parse', 'main'), world.before)
+    assert.equal(git(world.main, 'rev-parse', 'refs/heads/feat'), later, 'the local branch is untouched')
+    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was, 'nothing restarted')
+    assert.equal(existsSync(join(world.data, 'landings')), false, 'no gate ran')
+    assertCleanedUp(world)
+    assert.deepEqual(world.landings().map(one => [one.result, one.kind, one.head]), Array(4).fill(['refused', 'pc-fault', null]))
   })
 
   test('a branch that does not contain main is refused before anything changes: main, the remote and the boards stay as they were', LONG, async t => {
