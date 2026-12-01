@@ -131,11 +131,16 @@ export async function makeWorld(t, { live = false } = {}) {
   writeFileSync(world.processesFile, '[]')
   writeFileSync(world.connectionsFile, '[]')
 
+  // What the script's check of the shared git config goes by (gitCheck of a board's config.json).
+  world.agreedFile = join(root, 'agreed.json')
+  world.agree = gitCheck => writeFileSync(world.agreedFile, JSON.stringify({ port: 1, gitCheck }))
+  world.agree({ origin: world.remote, author: 'Land Test <land@test.invalid>' })
+
   world.gate = mode => `node "${join(FIXTURES, 'gate.mjs')}" ${mode}`
   /** Writes the script's settings (the PowerShell run reads them); `changes` replace the defaults. */
   world.config = (changes = {}) => {
     const settings = {
-      main: world.main, boards: [{ dir: world.main, port: world.ports[0] }, { dir: world.trial, port: world.ports[1] }], remote: 'origin', trialRemote: 'local',
+      main: world.main, agreedConfig: world.agreedFile, boards: [{ dir: world.main, port: world.ports[0] }, { dir: world.trial, port: world.ports[1] }], remote: 'origin', trialRemote: 'local',
       gateBoard: world.gate('board-pass'), gateMod: world.gate('mod-pass'), gateFile: `${world.gate('board-fail')} {file}`, gateDaily: `${world.gate('board-pass')} {file}`, tempRoot: world.tmp, nodeModules: join(world.main, 'node_modules'), nodeModulesMarker: 'marker.txt',
       comeBackSeconds: 20, pollMs: 200, lockStaleMinutes: 15, ...(live ? {} : { processesFile: world.processesFile, connectionsFile: world.connectionsFile }), ...changes,
     }

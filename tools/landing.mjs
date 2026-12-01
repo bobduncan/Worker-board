@@ -18,6 +18,7 @@
 //   node tools/landing.mjs lock-refresh --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave> [--phase land]
 //   node tools/landing.mjs lock-release --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave>
 //   node tools/landing.mjs inspect --boards <json> --processes <json> --connections <json>
+//   node tools/landing.mjs repo-check --settings <what git config --list --null printed> --agreed <the board's config.json>
 //   node tools/landing.mjs log-line --file <data/landings.jsonl> --fields <json> [--stop <json>] [--daily <json>] [--reruns <rerun-step's --notes>]
 //
 // A json file may start with a byte-order mark (Windows PowerShell writes one) and may hold one object where a list is meant,
@@ -31,7 +32,7 @@ import { caseNames, excusedNote, neverCompared, nextStep, runResult } from '../s
 import { dailyDue, dailyOf, ownDaily } from '../src/goliveDaily.mjs'
 import { asRepoPath, pathsOf } from '../src/goliveFiles.mjs'
 import { guardFiles } from '../src/guardFiles.mjs'
-import { STALE_LOCK_MS, asciiJson, checkOf, pidRuns, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
+import { STALE_LOCK_MS, asciiJson, checkOf, pidRuns, gateVerdict, gitSettings, inspectorDecision, landingLine, refreshLock, releaseLock, repoFaults, takeLock } from '../src/landing.mjs'
 import { stopKind } from '../src/runStop.mjs'
 
 const MIN = 60_000
@@ -117,6 +118,12 @@ export function command(name, args) {
     const result = gateVerdict(readText(need(given, 'file')), kind, exit)
     say(result)
     return result.ok ? 0 : 1
+  }
+  if (name === 'repo-check') {
+    // A config.json that is not there or cannot be read has no agreed values: that is a fault, never a pass.
+    const faults = repoFaults({ settings: gitSettings(readFileSync(need(given, 'settings'), 'utf8')), agreed: readObject(need(given, 'agreed'))?.gitCheck })
+    say({ ok: faults.length === 0, why: faults.join('; ').replace(/\s+/g, ' ') })
+    return 0
   }
   if (name === 'check-of') {
     say(checkOf(readText(need(given, 'file'))))
@@ -226,7 +233,7 @@ export function command(name, args) {
     process.stdout.write(`${line}\n`)
     return 0
   }
-  throw new Error(`a wrong call: the command ${name} is not one of gate-check, check-of, daily-due, daily-own, daily-run, stop-kind, run-result, rerun-step, awake-gap, lock-take, lock-refresh, lock-release, inspect, log-line`)
+  throw new Error(`a wrong call: the command ${name} is not one of gate-check, check-of, daily-due, daily-own, daily-run, stop-kind, run-result, rerun-step, awake-gap, lock-take, lock-refresh, lock-release, inspect, repo-check, log-line`)
 }
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

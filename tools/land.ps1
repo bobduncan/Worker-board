@@ -305,6 +305,8 @@ function Initialize-Settings {
   } else {
     $script:boards = @(Get-DefaultBoards $script:mainDir $script:trialRemote)
   }
+  # The agreed values of the check below (gitCheck); a setting for the tests.
+  $script:agreedFile = Get-Full (Get-Setting 'agreedConfig' (Join-Path $script:mainDir 'config.json'))
   $script:gateBoardCommand = [string](Get-Setting 'gateBoard' 'npm test -- --gate')
   $script:gateModCommand = [string](Get-Setting 'gateMod' '')
   $script:gateFileCommand = [string](Get-Setting 'gateFile' 'node tools/one-at-a-time.mjs rerun -- node tools/test.mjs --priority=below-normal {file}')
@@ -449,6 +451,23 @@ function Restart-BoardCold($Board, [object[]]$Old) {
   foreach ($one in @($mine | Where-Object { $_.role -eq 'keeper' })) { Stop-Process -Id $one.pid -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Milliseconds 300
   foreach ($one in @($mine | Where-Object { $_.role -eq 'child' })) { Stop-Process -Id $one.pid -Force -ErrorAction SilentlyContinue }
+}
+
+# ---- the repository's shared git config -----------------------------------------------------------------------------------
+# On 2026-12-01 tests had written core.bare = true and a test's author into it. Read only, and before all else that uses the repository
+# (the branch sweep pushes to origin): only that one file, against config.json's gitCheck (src/landing.mjs repoFaults). A value that is
+# missing or wrong stops the landing; there is no default. Never the change's fault (kind repo-fault).
+function Test-RepoConfig {
+  $end = 'Chat 1 repairs it (nothing was changed)'
+  $common = Invoke-Git $mainDir @('rev-parse', '--path-format=absolute', '--git-common-dir') 60
+  if ($common.code -ne 0) { Refuse "the repository's shared git config was not found: $(Git-Line $common). $end" 'repo-fault' }
+  $listed = Invoke-Native 'git' @('config', '--file', (Join-Path $common.out 'config'), '--list', '--null') '' 60
+  if ($listed.code -ne 0) { Refuse "the repository's shared git config cannot be read: $(Git-Line $listed). $end" 'repo-fault' }
+  $file = Join-Path $script:work 'git-config.txt'
+  Write-Utf8 $file $listed.out
+  $checked = Invoke-Landing @('repo-check', '--settings', $file, '--agreed', $agreedFile)
+  if ($null -eq $checked.json) { Refuse "the repository's shared git config could not be checked: $($checked.err) $($checked.out). $end" 'repo-fault' }
+  if (-not $checked.json.ok) { Refuse "the repository's shared git config is not as agreed: $($checked.json.why). $end" 'repo-fault' }
 }
 
 # ---- git, the debugger check, the trial copy --------------------------------------------------------------------------
@@ -1585,6 +1604,8 @@ function Invoke-Run {
     $script:printOnly = $true
     return
   }
+  # The repository first: what follows pushes to its origin.
+  Test-RepoConfig
   # 0. The main checkout's node_modules is whole: every gate links to it, and one emptied by mistake must be seen here, not as 48
   # failing page tests ten minutes later.
   $missing = Get-NodeModulesWhy 'at the start of the landing'

@@ -48,17 +48,77 @@ export const RESULTS = ['landed', 'refused', 'rolled-back', 'rollback-failed']
  * slot-busy (another landing holds the lock), own-gate (a test file of the change failed again alone, or the mod gate's tests failed),
  * own-merge (the branch does not contain main), could-not-check (one check: a test run of the gate hung or ran out of time, so nobody
  * can say whether the change is good; the line's `stop` has which run and its open files), rolled-back, rollback-failed (main or a board
- * may be broken), pc-fault (everything else).
+ * may be broken), repo-fault (the repository's shared git config is not as agreed, see repoFaults: never the change's), pc-fault
+ * (everything else).
  */
-export const KINDS = ['landed', 'slot-busy', 'own-gate', 'own-merge', 'could-not-check', 'rolled-back', 'rollback-failed', 'pc-fault']
+export const KINDS = ['landed', 'slot-busy', 'own-gate', 'own-merge', 'could-not-check', 'rolled-back', 'rollback-failed', 'repo-fault', 'pc-fault']
 /** The stages land.ps1's `Refuse` names that are kinds of their own (any other stage, or none, is `pc-fault`). */
-const STAGES = ['slot-busy', 'own-gate', 'own-merge', 'could-not-check']
+const STAGES = ['slot-busy', 'own-gate', 'own-merge', 'could-not-check', 'repo-fault']
 /** A landing line's `kind` from its `result` and the `stage` land.ps1's refusal named (`Refuse <why> <stage>`). Never from `why`. */
 export function landingKind({ result, stage = null } = {}) {
   if (result === 'landed') return 'landed'
   if (result === 'rolled-back') return 'rolled-back'
   if (result === 'rollback-failed') return 'rollback-failed'
   return result === 'refused' && STAGES.includes(stage) ? stage : 'pc-fault'
+}
+
+/** What `git config --list --null` printed, as a Map of each key (in lowercase but for a name in its middle) to all its values, in their order. */
+export function gitSettings(words) {
+  const found = new Map()
+  for (const one of String(words ?? '').split('\0')) {
+    if (one.trim() === '') continue
+    // A key on its own line with no "=" is true.
+    const at = one.indexOf('\n')
+    const key = (at < 0 ? one : one.slice(0, at)).trim()
+    found.set(key, [...(found.get(key) ?? []), at < 0 ? 'true' : one.slice(at + 1)])
+  }
+  return found
+}
+
+/** An origin as it is compared: the same with or without ".git" or "/" at its end, and in any letter case of its host (a path's case counts). */
+export function originKey(url) {
+  const short = String(url).trim().replaceAll('\\', '/').replace(/\/+$/, '').replace(/\.git$/, '').replace(/\/+$/, '')
+  const host = /^([a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?)([^/]*)(.*)$/i.exec(short)
+  if (host !== null) return `${host[1].replace(/^[^:]*/, scheme => scheme.toLowerCase())}${host[2].toLowerCase()}${host[3]}`
+  // git@host:path; one letter before the colon is a drive.
+  const ssh = /^([^@/:\s]+@)?([^@/:\s]{2,})(:.*)$/.exec(short)
+  return ssh === null ? short : `${ssh[1] ?? ''}${ssh[2].toLowerCase()}${ssh[3]}`
+}
+/** A url in words: never what stands before its @ (it may be a password). */
+const urlWords = url => String(url).replace(/(:\/\/)[^@/]*@/, '$1...@')
+
+/**
+ * What is wrong with the repository's shared git config, one short part per fault, each with its right value; [] when it is as agreed.
+ * On 2026-12-01 tests had written core.bare = true, and an author of theirs, into it. `settings` is gitSettings of that one file, so the
+ * PC's global config and a worktree's own count for nothing here. `agreed` is `gitCheck` of the board's config.json: `{ origin, author }`,
+ * the author as "name <email>", or "none" for a config that must have no name and no email. A value that is missing or wrong is a
+ * fault itself, with no default: with one, nobody would see that the check does nothing.
+ */
+export function repoFaults({ settings, agreed }) {
+  const last = key => settings.get(key)?.at(-1) ?? null
+  const faults = []
+  const bare = last('core.bare')
+  // git's own words for false; any other value is no "false" that can be trusted.
+  if (bare !== null && !['false', 'no', 'off', '0', ''].includes(bare.trim().toLowerCase())) faults.push(`core.bare is ${bare}: it must be false`)
+  if (settings.has('core.worktree')) faults.push(`core.worktree is ${last('core.worktree')}: it must not be there`)
+  const isObject = typeof agreed === 'object' && agreed !== null && !Array.isArray(agreed)
+  const text = name => (isObject && typeof agreed[name] === 'string' && agreed[name].trim() !== '' ? agreed[name].trim() : null)
+  const origin = text('origin')
+  if (origin === null) faults.push('config.json has no gitCheck.origin: the url of the board\'s own repository must be there')
+  else {
+    const urls = settings.get('remote.origin.url') ?? []
+    if (urls.length !== 1 || originKey(urls[0]) !== originKey(origin)) faults.push(`origin is ${urls.length === 0 ? 'not set' : urls.map(urlWords).join(' and ')}: it must be ${urlWords(origin)}`)
+    const others = (settings.get('remote.origin.pushurl') ?? []).filter(url => originKey(url) !== originKey(origin))
+    if (others.length > 0) faults.push(`origin pushes to ${others.map(urlWords).join(' and ')}: it must push to ${urlWords(origin)}`)
+  }
+  const author = text('author')
+  const parts = author === null ? null : /^([^<>]*[^<>\s])\s*<([^<>\s]+)>$/.exec(author)
+  const [name, email] = [last('user.name'), last('user.email')]
+  const now = name === null && email === null ? 'not set' : `${name ?? '(no name)'} <${email ?? 'no email'}>`
+  if (author === null) faults.push('config.json has no gitCheck.author: it must be "name <email>" or "none"')
+  else if (author !== 'none' && parts === null) faults.push(`gitCheck.author in config.json is "${author}": it must be "name <email>" or "none"`)
+  else if (author === 'none' ? name !== null || email !== null : name !== parts[1] || email !== parts[2]) faults.push(`the author is ${now}: it must be ${author === 'none' ? 'not set (no user.name and no user.email)' : author}`)
+  return faults
 }
 
 const pad = number => String(number).padStart(2, '0')
