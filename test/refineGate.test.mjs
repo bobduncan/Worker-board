@@ -1,5 +1,5 @@
 // B285: every step is refined before it goes to a worker. The board sends a step to the Advisor by itself, one at a
-// time, as the Refine button does: a step queued before it was refined (from before redesign Part 2), a new step once,
+// time, as the Refine button does: a step queued before it was refined (B1659: only where no store holds its state), a new step once,
 // and a step whose answers wait to be folded in. Redesign Part 2 (2026-10-25): the person's queue ask and the word to
 // the main chat once a step it queued is refined are gone: a refined task goes on the board's ready list by itself. The person, on G17: "every item on the backlog
 // automatically Before it gets put in the queue. if main wants to put it in the queue automatically/directly, refine
@@ -84,6 +84,8 @@ function build({ outbox = [], backlogText = BACKLOG, chats = CHATS } = {}) {
 
 /** What the board keeps between looks (refineGate.mjs `firstLook`). */
 const gate = (since, queuedBefore = [], waiting = []) => ({ since, queuedBefore, waiting })
+/** B1659: the same board where no store holds a step's state: the gate goes by the status alone. */
+const unstored = state => ({ ...state, backlog: state.backlog.map(activity => ({ ...activity, steps: activity.steps.map(step => ({ ...step, item: null })) })) })
 const stepOf = (state, id) => state.backlog.flatMap(activity => activity.steps).find(step => step.id === id)
 const BASE = { ask: null, step: null, title: null, version: null, verdict: null }
 const refineSent = (at, about, more = {}) => ({ id: `r${at}${about}`, at, ...BASE, to: 'Advisor', command: 'refine', about, round: 1, text: `refine step\nStep: ${about}\nRound: 1`, state: 'delivered', deliveredAt: at + 5000, ...more })
@@ -164,8 +166,10 @@ test('the person\'s queue word is refused; one held on the board from before is 
   assert.equal(stepOf(build({ outbox: [held] }), 'B10').queueAsk, undefined)
 })
 
-test('a step the main chat queued before it was refined is refined next', () => {
-  const due = refineWhenDue(build(), [], gate(30), NOW)
+test('B1659: a step the store holds as queued gets no word; one that reads queued where no store holds its state is refined next', () => {
+  assert.deepEqual([stepOf(build(), 'B15').status, stepOf(build(), 'B15').item.state], ['queued', 'queued'])
+  assert.equal(refineWhenDue(build(), [], gate(30), NOW).refine, null)
+  const due = refineWhenDue(unstored(build()), [], gate(30), NOW)
   assert.deepEqual([due.refine?.about, due.refine?.why], ['B15', 'queued'])
 })
 
@@ -222,7 +226,7 @@ test('the board stops after three asks that arrived, and after three that did no
 })
 
 test('a step the main chat queued while not refined is refined; the main chat is told nothing once it is (it hands out nothing)', () => {
-  const first = refineWhenDue(build(), [], gate(30), NOW)
+  const first = refineWhenDue(unstored(build()), [], gate(30), NOW)
   assert.deepEqual([first.refine?.about, first.notice, first.kept.waiting], ['B15', null, []])
   const due = refineWhenDue(build({ backlogText: withBlock('B15', ready) }), [], first.kept, NOW)
   assert.equal(due.notice, null)
@@ -253,16 +257,18 @@ test('where refining began: the highest step, and the steps queued then unrefine
 
 test('the refine queue: every step the board will ask next, in its order; the first is the pick of refineWhenDue', () => {
   // B15 was queued before it was refined; B11, B12, B14 and B20 are new above 10 and need a round (B19 is refined, B13 waits for the person).
-  const queue = since => refineQueue(build(), [], gate(since), NOW).map(one => [one.step.id, one.why])
+  // B15 reads queued: in it only where no store holds its state (B1659).
+  const queue = since => refineQueue(unstored(build()), [], gate(since), NOW).map(one => [one.step.id, one.why])
+  assert.deepEqual(refineQueue(build(), [], gate(10), NOW).map(one => [one.step.id, one.why]), queue(10).slice(1))
   assert.deepEqual(queue(10), [['B15', 'queued'], ['B11', 'new'], ['B12', 'new'], ['B14', 'new'], ['B20', 'new']])
   assert.deepEqual(queue(19), [['B15', 'queued'], ['B20', 'new']])
   assert.deepEqual(queue(30), [['B15', 'queued']])
-  for (const since of [10, 19, 30]) assert.equal(refineWhenDue(build(), [], gate(since), NOW).refine?.about, queue(since)[0][0], `the pick at ${since}`)
+  for (const since of [10, 19, 30]) assert.equal(refineWhenDue(unstored(build()), [], gate(since), NOW).refine?.about, queue(since)[0][0], `the pick at ${since}`)
   // Asked and not refined yet: it is no longer next; one that did not arrive is next again.
   const asked = refineSent(NOW - 2 * MIN, 'B15')
-  assert.deepEqual(refineQueue(build({ outbox: [asked] }), [asked], gate(19), NOW).map(one => one.step.id), ['B20'])
+  assert.deepEqual(refineQueue(unstored(build({ outbox: [asked] })), [asked], gate(19), NOW).map(one => one.step.id), ['B20'])
   const failed = refineSent(NOW - 2 * HOUR, 'B15', { state: 'failed' })
-  assert.deepEqual(refineQueue(build({ outbox: [failed] }), [failed], gate(19), NOW).map(one => one.step.id), ['B15', 'B20'])
+  assert.deepEqual(refineQueue(unstored(build({ outbox: [failed] })), [failed], gate(19), NOW).map(one => one.step.id), ['B15', 'B20'])
   // Nothing is next once every step is refined or the person's; a board without an Advisor asks nobody.
   assert.deepEqual(refineQueue(build({ backlogText: ticked('B10', 'B11', 'B12', 'B14', 'B15', 'B20') }), [], gate(10), NOW), [])
   assert.deepEqual(refineQueue(build({ chats: ['Lead', 'Worker 1'] }), [], gate(10), NOW), [])

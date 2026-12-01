@@ -503,10 +503,11 @@ their own label, "Agreed points from the last round (round 2 is open; the report
 one, before anything is written, so no question is made or withdrawn; the refusal names the way to say a change: a work
 note of the step, to main, and whom to tell (`checkerWords`): the worker that holds its check task, or, when it waits for
 its fix and so gets no check task, the one at its last open fix (its checker, else its builder); in the line also "If the line
-gives it back, call refined then". A step that comes back from the line (`line-returned`, `line-out`) with its round open
-wakes the partner ("B9 is back from the line and its round 2 is open: call refined", `roundBackWake`, the outbox word's kind
-`round-back`), as it is not ready until then; the server sends it after the line runner's call (`lineApply`) and the main
-chat's (`WAKES_AFTER`), and the word is dropped once the round is ready or the step moved on. The person's own answers are not refused. Tests:
+gives it back, call refined then". A step that comes back from the line (`line-returned`, `line-out`) with its round open is
+not ready until then: it gets the refine gate's word as any step on the ready list that waits for the partner (B1659, "Refined
+before a queue" below). The word of its own that B1629 sent with those two calls is gone: it came while an ask was still open,
+was lost for good when its one send failed, and the line's runner waited for it. `lineApply` makes the call and drops the kept
+reads, and waits for nothing. The person's own answers are not refused. Tests:
 `test/work/owedCheck.test.mjs`, `test/work/owedLine.test.mjs` (the go-live line, by its real calls).
 
 **The question first, every option with its picture (2026-10-31).** The person, on the window of B893 (a refine question
@@ -550,15 +551,15 @@ older form, also answered or accepted, is not refined; `src/backlog.mjs`, `isRef
 block).
 At every look the board that delivers does by itself (`src/refineGate.mjs`), only while no refine is open, the person's
 neither: it sends one step to the Advisor in the Refine button's words, first a step the person asked to queue, then
-a step the main chat queued before it was refined, then (B312) a step, also an old one, the person answered on after
+a step the main chat queued before it was refined (B1659: only where no store holds its state), then (B312) a step, also an old one, the person answered on after
 its block was last written (an ask under it, its refine questions, or accepting the refine, by the step's History),
-then a new step (above the highest one on the backlog at its first
+then (B1659) a step on the ready list that waits for the Advisor, also an old one (`back`, below), then a new step (above the highest one on the backlog at its first
 look, kept in `data/refine-gate.json`), each until it is ready: once with no block, and once more each time its block
 stands answered and not ready (an ask remembers the block it was about, `before`); never the person's steps, finished
 ones or steps in progress, and never a block with questions open, which waits for the person's answers. The board's
-own asks stop at three per step that arrived and three that did not, with 15 minutes after one that did not; B312:
-only the rounds sent since the person last answered on the step count (`refineStop`), so a new answer gets its fold
-round. Seen live 2026-10-18: the person answered Q31 under B35 at 13:01, the Advisor's card said "Your answers on B35
+own asks stop at three per step that arrived and three that did not, with 15 minutes after one that did not (B1659: a dropped
+word is one that did not); B312: only the rounds since the person last answered on the step count (`refineStop`), so a new
+answer gets its fold round; B1659: or since its last return or its last closed ask, whichever is newest. Seen live 2026-10-18: the person answered Q31 under B35 at 13:01, the Advisor's card said "Your answers on B35
 wait for it", and nothing was sent, as B35 was an old step not about to be queued. A step the board stopped on has
 the refine state `stopped`: the Advisor's card says, in a quiet colour (a stop is never the person's move: an open question to
 them reads "waits for your answers" instead), "B35: refine held · <the hold>" with no button when the step has a Waits for or
@@ -572,6 +573,57 @@ is finished, queued or gone. Without an Advisor nothing is held. A step the main
 are about to be queued, not all at once; the steps that were queued already at the first look go as before (kept
 with `since` as `queuedBefore`), so a board that starts refining does not send the whole queue to the Advisor.
 Without a Workers mod nothing of this runs.
+
+**Every step on the ready list that waits for the partner gets its word (B1659).** Seen live: B1533 (2026-11-30: put down at
+21:22, the minute its blocking decide was answered) and B1149 (2026-11-16: given back at 10:52, its decide answered at 10:30,
+refined only at 12:44) came back to the ready list with an answer not folded in, and no word went. Two causes: `overview`
+(`src/backlog.mjs`) called a step under way (`progress`) when it kept its Branch or a chat's card named it (a stopped or
+closed worker's, or the main chat's), and the gate skips those; and `refineAsk` (`src/work/askOpen.mjs`) reads the same
+status, so a word about such a step never held the gate. Now the status goes by the store: a step that is new or refined
+there is never `progress`, whatever its Branch or a card says (`isUnderWay`; `storeState`, `src/work/read.mjs`). Finished
+steps, the person's own, every other state and a board without a store stay as they were. The page reads the same status, so
+its "In progress" chip and filter and the warning before a step is closed no longer say that somebody works on such a step.
+- **Which steps, and when.** However a step came back (`line-returned`, `line-out`, a give-back, a put-down): one word when
+  its round is open, or when it is ready and a decide or a look (or a do answered with a no) was answered since; none while
+  an ask under it is open, and none when it is ready with nothing new. In the gate's table `back` (the store says refined,
+  whatever the step's number) comes after `answer` and before `new`: finished work waits behind it.
+- **One more word as an ask closes.** The block's key (`refinedKey`) also holds the asks under the step that closed, each with
+  its id and the minute it closed (`closedAsksOf`, `src/work/stepAsks.mjs`, as `refined.closed`), so once one is answered or
+  withdrawn the block is asked about once more. Not the refine's own questions (`Via: refine`) nor a how's decisions. `withAsks`
+  adds them, and every reading of a block passes them (`overview`, `queue`, `refinedOfItem`): a reading without them has
+  another key, so a word about the block reads as answered at once. Without a closed ask the key is as it was.
+- **Only a step that is new or refined** gets a word, in every row of the gate's table (`queued` too): any other stored state
+  gets none, also without a Branch or a card, where its status reads open or queued. Without a stored state the status decides.
+- **A waiting word is dropped** once its step is refined in the store and its block is ready with nothing to fold in (the
+  outbox sweep, also as the partner's chat takes its words; "B9 is ready now, with nothing to fold in"), and not asked again.
+  Only the board's own words (`board`): the person's own Refine of a ready step stays.
+- **A dropped word goes again**, as one that failed does: after 15 minutes, counted with those that did not arrive. Until then
+  it counted as sent for ever. One that a newer word replaced counts as sent while that one stands, from that one's time, so
+  it never goes again beside it.
+- **The cap** counts from the newest of the person's last answer, the step's last return (its newest "→ refined" line that is
+  not from new or queued) and its last closed ask (`countsFrom`): B1619 had used its three, so coming back it would have got
+  none. Those times are to the minute, so each word keeps what it counted from (`countsFrom` on the word): one sent in the
+  minute of such an event counts only if it went after it. The gate, the step's status (`src/stepStatus.mjs`) and the
+  partner's list (`refineWaitOf`) pass the same block to `refineStop`, so they agree.
+- **The word names the open round** (`refineWords`): "Round 2 is open: call refined; write a new round only if something
+  changed", for a step that is refined in the store with its round open; without an answer, feedback or accept in the block,
+  the line that speaks of them is left out. Its `Round:` line and `round` stay the next round's: `isBlockWritten`, the outbox
+  sweep, the Advisor's card and its list go by that number, and with the open round's the word would count as answered at once.
+- **Nothing is sent once.** The gate works each word out from the store and the outbox at every look, so one that was missed
+  (a restart, a failed state read, the partner missing from the list, a pause) goes at a later look, once. A word whose
+  outbox write fails stands in memory and still goes; when the board restarts before it is typed, the gate sends it again.
+  Typed and then restarted before anything was written, it can go twice, as any word of the board can.
+- **What failing would look like.** A step whose status reads "held: its refine is not ready" (its round is open) or "held:
+  waits for the partner to fold in the answer to Q9" (ready, with an answer to fold in: B1533 and B1149) for longer than the
+  words before it take (half an hour each), with no ask open under it, no refine word since it came back or its last ask
+  closed, and the board not stopped on it: the gate missed it. A refined step's status never says the cap: it shows in the
+  Refine list ("stopped") and on the Advisor's card (`refineStopped`). Two refine words on their way at once, or two delivered for one
+  step with nothing changed between them (no block, no closed ask, no failed or dropped word; a fix's hourly word aside): a
+  reading of the block has another key, or a status another rule. A go-live line whose item stays "landing" after its
+  landing ended: its runner waits for something again.
+Tests: `test/refineBack.test.mjs` (the two cases, every way back by its real call, every way an ask closes, the key, the cap),
+`test/refineBackBoard.test.mjs` (restarts, failed reads and writes, a missing partner and pauses, on the board's real loop),
+`test/work/owedLine.test.mjs` and `test/work/goliveLine.test.mjs` (the line's calls and its runner).
 
 **A step's asks are its refine questions (B309).** Seen live on 2026-10-18: the board sent the Advisor a fold round for
 a step whose block listed no questions of its own while two asks under it, filed by its worker, were still open. Every
@@ -2259,6 +2311,25 @@ showed while the two asks were open; both came with the answers.
 - Refused for a done or dropped step, for any other chat, and for a line in which `touchesOf` reads no path (it would
   switch the overlap guard off for that step). The guard is unchanged: the next hand-out reads the new line.
 - Not in it: Touches changes by workers or the partner, or a check of Touches against a step's real files.
+
+## One file in two spellings (B1665)
+
+- How a line is read (guards.mjs `touchesOf`): parts split on commas, semicolons and "and"; a part's first word names a
+  repository when it has a hyphen and a path follows ("worker-board src/x.mjs"), for the rest of the line; a part's path is
+  its first word with a slash or a file extension (a lone word only when it is all there is); a number ("About 2.5 h") is
+  no path; a bare test folder is left out.
+- Two spellings name one file: "worker-board src/x.mjs" and "worker-board/src/x.mjs". Until B1665 the rule took them for
+  two (live 2026-11-30: B1634 beside B1619, B1643, B1650 and B1659, none held back). Now a path has two readings: as
+  `touchesOf` reads it, and with its first part as the repository when that looks like one ("worker-board/src" →
+  worker-board, "src"; a repository named again at the path's start goes). Two touches overlap when a reading of one
+  covers a reading of the other; the first reading keeps every overlap found before. A folder covers what is in it in
+  both spellings; a repository alone ("worker-board") covers every path that names it, never a path with no repository;
+  a path with no repository still matches any.
+- Failing would look like: two workers on one file at once, while one step's Touches use the other spelling; or a step
+  held "waits: same files as B<n>" on a number. The hold's words name the paths as each line wrote them.
+- Not in it: a repository whose name has no hyphen ("board src/x.mjs" is read as "src/x.mjs" and does not match
+  "board/src/x.mjs"), and a lone word after a repository, which still counts as a folder ("art-inbox only"): such lines
+  get corrected with `work touches`.
 
 ## A chat renamed keeps its work (B313)
 

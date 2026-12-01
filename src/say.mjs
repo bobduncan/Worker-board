@@ -282,7 +282,9 @@ export function planWords(command, { to, id, words = null, job, written = false,
 /**
  * B233: the word that asks the Advisor to refine a step of the backlog: say the problem the step solves or its goal,
  * and ask what it needs to know, as the step's refine block (roles/partner.md, "Refine a step"). `round` is the round
- * it writes; from round 2 on, the person's answers and feedback stand in the block already.
+ * it writes; from round 2 on, the person's answers and feedback stand in the block already. B1659: of a step on the ready
+ * list whose round is still open, the word names that round (`openRoundWords`); its `Round:` line and its `round` stay the
+ * next round's: a word is answered once its round is written (work/refineWait.mjs `isBlockWritten`), and the open one is.
  */
 export const refineWords = (to, step, round) => ({
   to, ask: null, step: null, title: null, version: null, verdict: null, command: 'refine', about: step.id, round,
@@ -292,8 +294,14 @@ export const refineWords = (to, step, round) => ({
     ? `\nThe person answered ${answeredAsks(step).join(', ')} under the step: fold the answers in${step.refined?.ready === true ? '' : ', with what the refine block holds'}.`
     : step.refined?.ready === true
       ? '\nThe step is ready: check it again against the backlog and the goals.'
-      : '\nThe answers and feedback are written in the step\'s refine block.'}${anotherWayWords(step)}`,
+      : isRoundOpen(step) && !hasWords(step.refined) ? '' : '\nThe answers and feedback are written in the step\'s refine block.'}${openRoundWords(step)}${anotherWayWords(step)}`,
 })
+
+/** B1659: whether a step is on the ready list (refined in the store) with its refine round still open: `refined` makes it ready. */
+const isRoundOpen = step => step.item?.state === 'refined' && (step.refined ?? null) !== null && step.refined.ready !== true
+const openRoundWords = step => (isRoundOpen(step) ? `\nRound ${step.refined.round} is open: call refined; write a new round only if something changed.` : '')
+/** B1659: whether the block holds words of the person's (an answer, feedback, an accept): each new round starts without them. */
+const hasWords = refined => refined.questions.some(question => question.answer !== null) || refined.feedback.length > 0 || refined.accepted !== null
 
 /**
  * B664: the open fix of a chain with two tries behind it: the word says to refine it another way (roles/partner.md, "Two
