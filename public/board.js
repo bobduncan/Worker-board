@@ -712,7 +712,9 @@ function drawModNote(state) {
  */
 function cpuView(cpu, pending = null) {
   if (cpu === null || cpu === undefined) return null
-  const level = pending ?? cpu.level
+  // The Away switch is no level: a click on it is pending as 'away' and shows the opposite of what is on.
+  const level = pending === null || pending === 'away' ? cpu.level : pending
+  const awayOn = pending === 'away' ? !(cpu.away ?? null) : (cpu.away ?? null) !== null
   if (cpu.available !== true) return { level: null, disabled: true, label: 'CPU for Claude: not available here', count: '', title: 'The board sets the CPU for Claude on Windows only.', note: null }
   const processes = n => `${n} process${n === 1 ? '' : 'es'}`
   // S4 (F69's open part): who set the level and when, once the board knows it.
@@ -720,12 +722,47 @@ function cpuView(cpu, pending = null) {
   const today = at !== null && at.toDateString() === new Date().toDateString()
   const day = at === null || today ? '' : `${at.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} `
   const set = pending === null && at !== null && typeof cpu.who === 'string' && cpu.who !== '' ? ` · set ${day}${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')} by ${cpu.who}` : ''
+  // Away: full power and the PC kept awake, until the chosen time or until Away is switched off.
+  const two = n => String(n).padStart(2, '0')
+  const until = cpu.away?.until
+  const endAt = Number.isFinite(until) ? new Date(until) : null
+  const endDay = endAt === null || endAt.toDateString() === new Date().toDateString() ? '' : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][endAt.getDay()]} ${endAt.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][endAt.getMonth()]} `
+  // While the keepers' note is up nobody knows that the PC stays awake, so the line does not say it.
+  const isNoted = typeof cpu.awayNote === 'string' && cpu.awayNote !== ''
+  const awayLine = `Away: full power${isNoted ? '' : ', the PC stays awake'} ${endAt === null ? 'until you switch Away off' : `until ${endDay}${two(endAt.getHours())}:${two(endAt.getMinutes())}`}`
+  // A chat's keeper pair after the person switched Away off: plain information in this quiet line, never the problem banner.
+  const info = !awayOn && typeof cpu.awayInfo === 'string' && cpu.awayInfo !== '' ? ` · ${cpu.awayInfo}` : ''
   // Test-slots: how many test runs the queue lets go at once now.
   const slots = !Number.isInteger(cpu.testSlots) ? '' : ` · ${cpu.testSlots === 1 ? 'one test run at a time' : `up to ${cpu.testSlots} test runs at once`}`
-  const count = pending !== null ? '' : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${slots}${set}`
+  const count = pending !== null ? '' : (awayOn && level === 'full' ? `${awayLine}${slots}` : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${slots}${set}${info}`)
   const map = typeof cpu.coreMap === 'string' && cpu.coreMap !== '' ? ` ${cpu.coreMap}` : ''
   const title = `${level === 'full' ? 'Claude runs at full power.' : `Applies to everything the project started, the board included: ${processes(cpu.count)} now.`}${map}`
-  return { level, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
+  return { level, away: awayOn, awayNote: typeof cpu.awayNote === 'string' && cpu.awayNote !== '' ? cpu.awayNote : null, awayAvailable: cpu.awayAvailable === true, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: [typeof cpu.fault === 'string' ? cpu.fault : '', cpu.unsaved === true ? 'The CPU choice is on, but not saved yet: the board tries again at each refresh. Until then, a board start brings the old choice back.' : ''].filter(Boolean).join(' ') || null }
+}
+/**
+ * What the until box holds on a redraw (every poll): what the person is typing while the box has focus or was edited since the last
+ * draw; else, while Away is on, the time it runs until, or nothing when it has no end; else what is in it. While Away is off, a past
+ * time is never emptied silently.
+ */
+function awayUntilValue(away, until, current, now, { focused = false, edited = false } = {}) {
+  if (focused || edited) return current
+  const two = n => String(n).padStart(2, '0')
+  if (away === true) {
+    if (!Number.isFinite(until)) return ''
+    const at = new Date(until)
+    return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`
+  }
+  return current
+}
+
+/**
+ * The one-line refusal beside the until box when its time has passed (or is now), or when it is half filled in (`incomplete`: the
+ * browser then gives '' as for an empty box, and Away went on with no end); else null. An empty box is no until.
+ */
+function awayUntilRefusal(text, now, incomplete = false) {
+  if (incomplete) return 'Fill in the date and the time, or empty the box.'
+  if (text === '' || new Date(text).getTime() > now) return null
+  return 'That time has passed: pick a later one or empty the box.'
 }
 // cpu:end
 
@@ -830,7 +867,8 @@ function drawCpu(state) {
   box.hidden = shown === null
   const note = $('cpu-note')
   const problem = problems.get('cpu') ?? null
-  const noteText = problem ?? shown?.note ?? null
+  // The keepers' note (a start or an end that failed) shows whatever the Away state is.
+  const noteText = [problem ?? shown?.note ?? null, shown?.awayNote ?? null].filter(one => one !== null).join(' ') || null
   note.hidden = noteText === null
   if (noteText !== null) note.textContent = noteText
   drawSettings(state, shown)
@@ -839,11 +877,22 @@ function drawCpu(state) {
   $('cpu-count').textContent = shown.count
   box.title = shown.title
   for (const button of box.querySelectorAll('[data-cpu]')) {
-    const isOn = button.dataset.cpu === shown.level
+    const isOn = button.dataset.cpu === 'away' ? shown.away === true : button.dataset.cpu === shown.level
     button.classList.toggle('is-on', isOn)
     button.setAttribute('aria-pressed', String(isOn))
     button.disabled = shown.disabled
-    button.hidden = state.cpu.available !== true
+    button.hidden = state.cpu.available !== true || (button.dataset.cpu === 'away' && shown.awayAvailable !== true)
+  }
+  // The optional until time beside Away: shows the one that is on, and is read at the click on Away.
+  const untilBox = $('cpu-away-until')
+  if (untilBox !== null) {
+    untilBox.hidden = state.cpu.available !== true || shown.awayAvailable !== true
+    untilBox.disabled = shown.disabled || shown.away === true
+    // Written only when it differs: a half-typed datetime-local reads '' and writing it again wipes the typed fields (chat 1).
+    // What is really on, not a click on its way: the time just chosen stays in the box when that click fails.
+    const next = awayUntilValue((state.cpu.away ?? null) !== null, shown.until, untilBox.value, Date.now(), { focused: document.activeElement === untilBox, edited: untilEdited })
+    if (untilBox.value !== next) untilBox.value = next
+    untilEdited = false
   }
 }
 
@@ -1094,20 +1143,44 @@ $('settings').addEventListener('keydown', event => {
 
 /** The level being sent, lit at once. */
 let cpuPending = null
+/** The until box was typed in since the last draw: the next draw leaves its text alone. */
+let untilEdited = false
+$('cpu-away-until')?.addEventListener('input', () => {
+  untilEdited = true
+  const refusal = $('cpu-away-refusal')
+  if (refusal !== null) refusal.hidden = true
+})
 
 $('cpu').addEventListener('click', async event => {
   const button = event.target.closest('[data-cpu]')
-  if (button === null || board === null || sending.has('cpu') || board.cpu?.level === button.dataset.cpu) return
+  const isAway = button !== null && button.dataset.cpu === 'away'
+  if (button === null || board === null || sending.has('cpu') || (!isAway && board.cpu?.level === button.dataset.cpu)) return
+  // Away on with a time that has passed: say so beside the box and send nothing.
+  const refusal = isAway && (board.cpu?.away ?? null) === null ? awayUntilRefusal($('cpu-away-until')?.value ?? '', Date.now(), $('cpu-away-until')?.validity?.badInput === true) : null
+  const refusalBox = $('cpu-away-refusal')
+  if (refusalBox !== null) {
+    refusalBox.hidden = refusal === null
+    refusalBox.textContent = refusal ?? ''
+  }
+  if (refusal !== null) return
   cpuPending = button.dataset.cpu
+  // Away sends the opposite of what is on, with the optional until time (a local time from the box).
+  const on = (board.cpu?.away ?? null) !== null
+  const untilText = $('cpu-away-until')?.value ?? ''
+  const until = untilText === '' ? null : new Date(untilText).getTime()
+  const body = isAway ? { away: !on, ...(!on && Number.isFinite(until) ? { until } : {}) } : { level: cpuPending }
   sending.add('cpu')
   problems.delete('cpu')
   drawCpu(board)
   try {
-    const answer = await fetch('/api/cpu', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': TOKEN }, body: JSON.stringify({ level: cpuPending }) })
+    const answer = await fetch('/api/cpu', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': TOKEN }, body: JSON.stringify(body) })
     if (!answer.ok) throw new Error((await answer.text()).trim() || `refused (${answer.status})`)
     board.cpu = await answer.json()
   } catch (error) {
-    problems.set('cpu', `CPU for Claude not changed: ${error instanceof Error ? error.message : 'the board did not answer'}`)
+    const words = error instanceof Error ? error.message : 'the board did not answer'
+    // Switched but not saved: the board's own state says so, until it is saved.
+    if (words.startsWith('Switched, ')) void read()
+    else problems.set('cpu', `CPU for Claude not changed: ${words}`)
   } finally {
     sending.delete('cpu')
     cpuPending = null
@@ -2395,28 +2468,38 @@ function pausedLanes(chats, pause) {
 
 /**
  * Pause truth item 1 (2026-11-05, the person's real pause: the cards said Paused, the day bars drew the same chats as
- * orange "Stopped"): the day bars read the chats `pausedLanes` made suspended by the pause, the one decision, never a second
- * copy of its rule. The part of such a chat's `interrupted` spans from the pause's start on is drawn `suspended` (the
- * quiet purple of a pause); what came before the pause stays as it was. Plain data in, a copy out.
+ * orange "Stopped"): in the person's pause a day bar shows what the row and the card said. B1646 (2026-11-30): the board kept it with
+ * each part: a part with the mark (`paused`, history.mjs: the chat's status was Paused then, by `statusOf`, the one reading) is drawn
+ * `suspended` (the quiet purple of a pause) whatever its state, the chat's status now or the pause on record, so it stays so in a later
+ * turn, over a reload or a restart, after the resume and in a later pause. A part without it keeps the rule before: in the pause's
+ * window, `free` and `interrupted` of a chat whose status now is Paused (of every chat once the pause is over) are drawn `suspended`,
+ * `working` stays working; that covers older lines, the time up to the board's first look after the press, and an unexpected stop.
+ * Such a part follows the chat's status now, so it can change during the pause (Stopped, Paused once the chat is, Stopped again in a
+ * later turn). `suspended` parts that follow on each other with one task, marked or not, are one bar. Plain data in, a copy out.
  */
 function pausedToday(today, chats, pause) {
   if (!Array.isArray(today) || !Array.isArray(chats)) return today
   const window = pauseWindowOf(pause)
-  if (window === null) return today
   // While the pause stands, the lanes whose card says Paused (laneStatus: free and interrupted ones under the person's pause);
   // in a pause that is over, every lane: the person's pause held them all, and history kept them as free or interrupted.
-  const isOver = pause.state !== 'pausing'
-  const names = new Set(chats.filter(lane => isOver || laneStatus(lane)?.key === 'paused').map(lane => lane.name))
-  const draw = piece => ['interrupted', 'free'].includes(piece.state)
+  const isOver = pause?.state !== 'pausing'
+  const names = new Set(window === null ? [] : chats.filter(lane => isOver || laneStatus(lane)?.key === 'paused').map(lane => lane.name))
+  const isDrawn = (chat, piece) => names.has(chat) && ['interrupted', 'free'].includes(piece.state) && piece.to > window.from && piece.from < window.to
   return today.map(lane => {
-    if (!names.has(lane.chat)) return lane
     const spans = []
+    let drawn = null
+    const drawPaused = piece => {
+      if (drawn !== null && drawn === spans.at(-1) && drawn.to === piece.from && drawn.task === piece.task) { drawn.to = piece.to; return }
+      drawn = { ...piece, state: 'suspended' }
+      spans.push(drawn)
+    }
     for (const piece of lane.spans) {
-      if (!draw(piece) || piece.to <= window.from || piece.from >= window.to) { spans.push(piece); continue }
+      if (piece.paused === true || piece.state === 'suspended') { drawPaused(piece); continue }
+      if (!isDrawn(lane.chat, piece)) { spans.push(piece); continue }
       const from = Math.max(piece.from, window.from)
       const to = Math.min(piece.to, window.to)
       if (piece.from < from) spans.push({ ...piece, to: from })
-      spans.push({ ...piece, from, to, state: 'suspended' })
+      drawPaused({ ...piece, from, to })
       if (to < piece.to) spans.push({ ...piece, from: to })
     }
     return { ...lane, spans }

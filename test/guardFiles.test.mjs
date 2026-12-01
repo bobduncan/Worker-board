@@ -2,13 +2,14 @@
 // tools/test.mjs --guards; land.ps1 runs that command before it queues for the test slot, and roles/worker.md names it.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { GUARD_LIST, guardFiles } from '../src/guardFiles.mjs'
+import { isGuardLog, runningLanding } from '../src/landing.mjs'
 import { cliOf } from '../tools/test.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -101,9 +102,9 @@ test('F89: one rule, one place: land.ps1 runs `node tools/test.mjs --guards` bef
  * F89, chat 1's core review: runs land.ps1's own Invoke-GuardStage (with its own Invoke-Native, Invoke-Landing, ConvertTo-Arg and
  * Stop-Tree) in PowerShell, Refuse and Say standing in: what it wrote to the gate log, and whether it refused (and as what).
  */
-function runStage({ work, command, seconds = 120 }) {
+function runStage({ work, command, seconds = 120, name = 'gate.log' }) {
   const land = read('tools/land.ps1')
-  const gateLog = join(work, 'gate.log')
+  const gateLog = join(work, name)
   writeFileSync(gateLog, 'gate log\r\n')
   const harness = join(work, 'stage.ps1')
   writeFileSync(harness, [
@@ -129,9 +130,18 @@ test('F89, chat 1\'s core review, real: land.ps1\'s own guard stage: green is on
     writeFileSync(join(work, 'test', 'b.test.mjs'), "import test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('b breaks its rule', () => assert.equal(1, 2))\n")
     const guards = `node "${TEST_TOOL}" --guards`
     writeFileSync(join(work, 'test', 'guard-files.json'), JSON.stringify({ files: ['test/a.test.mjs'] }))
-    const green = runStage({ work, command: guards })
+    // B1662: a gate log named as land.ps1 names one (`<stamp>-<branch>.log`), so the guard log's real name is read below.
+    const green = runStage({ work, command: guards, name: '20261130-204012-b1629-owed-check-stays.log' })
     assert.match(green.out, /^NO REFUSAL\r?$/m, green.out)
-    assert.match(green.log, /^guards: green in \d+ s \(their output: .*gate\.log\.guards\.log\)\r?$/m)
+    assert.match(green.log, /^guards: green in \d+ s \(their output: .*b1629-owed-check-stays\.log\.guards\.log\)\r?$/m)
+    // B1662: the file land.ps1's own guard stage wrote is a guard log, and beside its ended go-live's gate log no go-live runs.
+    const written = readdirSync(work).filter(one => one.startsWith('20261130-204012-') && one !== basename(green.gateLog))
+    assert.deepEqual(written.map(isGuardLog), [true], written.join(', '))
+    const data = join(work, 'data')
+    mkdirSync(join(data, 'landings'), { recursive: true })
+    for (const one of [basename(green.gateLog), ...written]) copyFileSync(join(work, one), join(data, 'landings', one))
+    writeFileSync(join(data, 'landings.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), by: 'Worker 1', branch: 'b1629-owed-check-stays', result: 'landed', gateLog: green.gateLog })}\n`)
+    assert.equal(runningLanding({ dir: data }), null, 'the guard log is no running go-live')
     assert.doesNotMatch(green.log, /ℹ (tests|pass|fail)/, 'no summary of the guard run in the gate log')
     assert.match(readFileSync(`${green.gateLog}.guards.log`, 'utf8'), /ℹ fail 0/, 'it stands in its own file')
     // A full run that wrote no summary after it, exit 0 or 1: the gate's verdict still refuses (the guard's summary is not there).

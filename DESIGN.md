@@ -1540,7 +1540,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   starts hears of the pause only while the board runs. *The chat's row* says the same as the card: under the pause a
   lane held by background work that the card counts as still with a command reads Paused, "background command runs"
   (`statusOf`'s `pausedBackground`, from `pause.chats`); a lane that works for its pictures or waits for the partner
-  keeps its row, as before. Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
+  keeps its row, as before. *The day bar* follows that status too, as it was at the time (B1646, *Pause truth*, item 1): the
+  history keeps it as a mark, and the bar has no rule of its own for helpers or commands. Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
   is a background command of the chat that runs it, and a PC restart cuts it off halfway, so it holds Safe on its own
   (chat 1's point): by its lock (`landing.mjs` `goLiveNow`, read by the server for every state as `goLive`), not by the
   chat's background work, so it depends on no mod. Its check counts as its landing does; a stale lock, or one whose
@@ -1661,7 +1662,7 @@ Decided on 2026-10-12:
 |---|---|---|
 | Readers | Turn each source into plain data: the app's chats, the workers' plan lines, the transcripts' tails, the backlog, the working folders. The formats are in `BRIEF.md` under "Sources" | the files only |
 | State | Decides per chat: working, waiting for you, free, unknown (the table in `BRIEF.md`). The transcript decides whether a chat is busy; a worker's own line never does | readers |
-| History | Once a minute, records what changed per chat in `data/history.jsonl`. Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
+| History | Once a minute, records what changed per chat in `data/history.jsonl` (in the person's pause also whether its status was Paused, B1646). Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
 | Server | `127.0.0.1:4310`, serves the page, `GET /api/state`, and the chat box's endpoints. Node, no dependencies | all above |
 | Page | Workers, For you, Queue, Working folders, Today, Advice, and the chat dock. Asks for the state every 30 seconds | server |
 | Bridge | Delivers what is typed on the board into the main chat. Lives in the existing `workers` mod (called `folder-branches` until 0.26.0) | server, the mod |
@@ -5936,7 +5937,8 @@ decides on, **status** is what the pill shows.
   helper's, the supervisor's and the Product owner's cards, and `counts` is one number per status (`countsOf`: the keys
   working, waiting, checking, handing, offered, held, noanswer, paused, restarting, stopped, free, asleep, off, unknown).
   Nothing in `reportedOf`, `runningOf`, `decide`, `idleWorkers`, `reconcile`, the rules or `say.mjs` reads the status (a test
-  holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map).
+  holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map). In the
+  person's pause it keeps beside it that the status was Paused (`paused: true`, B1646, *Pause truth*, item 1); only the day bar reads it.
 - **The statuses, the first that holds wins.** 1 **Working**: a fresh report says busy (also background work after a reported
   step, and a wait for the partner; the why says which). A fresh busy report beats a pause note read from a lagging
   transcript; only the app's own stop line and the person's pause keep `Paused` over it. 2 **Waiting for you**: a fresh report
@@ -8091,8 +8093,10 @@ part P1 (rev 2, three reviews folded in); built by chat 3.
   (workLines.mjs). No start, wake or hand-over code changed. Tests: `test/landedWait.test.mjs`, `test/landedWaitBoard.test.mjs`.
 - **The double hold guard**: the hand-over's decision gives no step back whose branch a landing is running for now (`landing`:
   src/landing.mjs `runningLanding`, the landing lock's branch while the lock is younger than its stale limit, else the newest gate log
-  `data/landings/<stamp>-<branch>.log` younger than 90 minutes that no landings line names yet, since the script takes the lock only
-  AFTER the gate; server.mjs passes it to BOTH paths, the turn-end `decideFor` and the periodic `handoverPass`): B1081's land.ps1 was
+  `data/landings/<stamp>-<branch>.log` younger than 90 minutes that no landings line names yet, for a lock that cannot be used (torn,
+  stale, unreadable; since F39 the script takes it BEFORE the gate and beats during it). The go-live's guard log beside it
+  (`<gate log>.guards.log`, `isGuardLog`, B1662) is no gate log: it once read as a running go-live for 90 minutes after its go-live
+  ended. server.mjs passes it to BOTH paths, the turn-end `decideFor` and the periodic `handoverPass`): B1081's land.ps1 was
   Worker 4's while the board handed the step to Worker 5. The "go on" line still goes. And a landed line for the step's branch
   (`landedLines`, `landings` in the facts) is the holder's progress, so no give-back fires right after the release. The log names
   a branch cleaned (land.ps1: every other character is "-"), so the guard compares both sides as the log would name them
@@ -9194,10 +9198,46 @@ The person's real pause (Pause all since 2026-11-04 23:36, the PC slept until 08
 things that were not so. Tests: `test/pauseTruth.test.mjs`, with the real state of that day as its fixture
 (`test/fixtures/pause-2026-11-05/state-4310-trimmed.json`).
 
-1. **The day bars follow the cards** (`public/board.js` `pausedToday`, next to `pausedLanes`). While pausing, the chats `pausedLanes`
-   shows as Paused have the `interrupted` part of their day bar from the pause's start on drawn `suspended` (the quiet purple of a
-   pause, never the orange of attention); a stop before the pause stays a stop. One decision (`pausedLanes`), read by both. Mutant:
-   the call left out kills `item 1: the day bars ...`.
+1. **The day bars follow the cards** (`public/board.js` `pausedToday`). A part of a day bar in the person's pause is drawn `suspended`
+   (the quiet purple of a pause, never the orange of attention) where the row and the card said Paused; a stop before the pause stays
+   a stop. Mutant: the call left out kills `item 1: the day bars ...`. **B1646 (2026-11-30):** which part that is, the board keeps as
+   it happens, as a chat's status later says nothing of its status then (the 18:11 and 20:20 pauses of 2026-11-29: a chat with only
+   a background command is kept "working", as its turn is, and a part drawn Paused went back to Stopped or Free in a later turn).
+   - *The mark:* while `pause.state` is `pausing`, the line of a chat whose status is Paused (`statusOf`, with `pausedBackground` from
+     the pause's chats: the one reading, the row's and the card's) has `paused: true`; its `state` stays what it was. `changes` adds a
+     line when the mark changes, `today` puts it on the part and never joins two parts that differ in it, and `pausedToday` draws a
+     marked part Paused whatever the status now or the pause on record. So it stays so in a later turn, over a page reload or a board
+     restart (after a gap the chat is kept afresh, mark and all), after the resume and in a later pause.
+   - *A line only for the mark* is the chat's line before with its new `at`, the mark set or taken off, and `markOnly: true`, never a
+     fresh line: a renewed time left in it would change `estimateSaidAt`. **Every new reader of the history's lines must decide
+     whether to skip them** (`history.mjs` `isMarkOnly`), and is added here. The readers, each the same with and without them
+     (tests compare them, and the whole state):
+     - *Skip them:* `say.mjs` `spawnWhenAlone` (a worker's line after the ask means a worker was there; this one does not) and
+       `stability.mjs` `interventionsOf` (it reads only the end of the file, where the copy would give a chat a state before).
+     - *Read them for the mark:* `lastByChat` and `changes` (what is kept already), `today` (the bars' parts: `pausedToday` on the page,
+       and the Supervisor's view: `statesSince` goes on over parts that follow on each other, the rule `stale-checkpoint` adds them up).
+     - *Read them and get the same:* `taskFacts`, `notWorkedBetween` and `notWorkedCounter` (the parts add up), `estimateSaidAt` and
+       `taskOf`'s line before (the copy says the same), `gapsOf`, `startGap` and `tick` (after a gap a chat's first line is never one
+       of these; `startGap` reads the last line's time only where alive.json has none, and the board did run then). `parseHistory`
+       keeps them; `tools/stability-backfill.mjs` reads through `stability.mjs`.
+     A board from before B1646 reads them too, the same but for the two that skip them: it may ask for workers once more, or count
+     one more start by hand for a day. After a rollback during a pause a mark can stay past the resume, until the chat's next line,
+     a gap or the new board's first look: the older board does not take it off, and draws no mark; the new one then draws that part.
+   - *The status names* stand in `src/statusNames.mjs`, without imports (`chatStatus.mjs` passes them on): `history.mjs` is loaded by
+     the watcher that starts boards (`tools/watch-boards.mjs`), which must start also while another module does not load (a test).
+   - *A part without the mark* keeps the review's rule below (`free` and `interrupted` by the status now, every chat's once the pause
+     is over; `working` stays working): older lines, the time up to the first look, and an unexpected stop. It follows the chat's
+     status now, so it can change during the pause: an unexpected stop is Stopped, is drawn Paused once the chat's status is, and
+     is Stopped again in a later turn; once the pause is over it is Paused.
+   - *One bar:* Paused parts that follow on each other with one task are drawn as one, marked or not (a limit's or a parked
+     step's bar that runs across a pause too).
+   - *Once a minute:* a change shows at the board's next look, like every other change of the bar: a pause's first minute can still
+     show working, and the mark of a chat whose state does not change ends at the first look after the resume (that look's one line
+     without the mark). With no pause there is no mark and no extra line.
+   - *Not in it:* such a command's time still counts as worked in its step's time left (the kept state is "working").
+   - *It fails when* a bar in a pause shows working where the row said Paused (or Paused where it said Working), a Paused part turns
+     back later, a mark stands on parts after a resume, or the history has `paused` or `markOnly` lines with no pause before them.
+     Tests and mutants: `test/pauseBar.test.mjs`.
 2. **Card times are not the app restart's** (`src/state.mjs` `lastEntryAt`, `estimateSaidAt`). The restart appends a `cost-state` line to
    every transcript (file time 08:15) and the Workers mod rewrites every card with its old plan (`at` 08:15). *Last activity* is the
    newest transcript entry's own time (the file's time only when no entry has one). A card's *said N left* is the oldest line of the
@@ -9249,7 +9289,7 @@ live data is read, no chat can be typed to. Before = main's `public/` (`git arch
 
 ### Pause truth: review (an independent review of the branch)
 
-- **Day bars (item 1, review 1 and 10):** `pausedToday` decides by the card's own status (`laneStatus(lane).key === 'paused'`), so free chats under
+- **Day bars (item 1, review 1 and 10; since B1646 only for a part without the mark):** `pausedToday` decides by the card's own status (`laneStatus(lane).key === 'paused'`), so free chats under
   the pause are Paused bars too; `free` and `interrupted` spans are split at the pause's window. `pauseWindowOf(pause)`: pausing `[since, ∞)`, resuming
   `[pausedSince, since]`, running `[pausedSince, resumedSince]` (pause.mjs `pauseFacts` carries both times); in a pause that is over every lane's
   free/interrupted spans inside the window stay Paused. Only the last pause is on record.
@@ -10338,7 +10378,7 @@ only showed in the full gate's result after the slot's wait and the whole run.
 - roles/worker.md names the same command for a builder before land.ps1, and no guard file (test/guardFiles.test.mjs checks that
   neither land.ps1 nor the note holds a second copy of the list).
 - Chat 1's core review: the stage is land.ps1's Invoke-GuardStage. The guard run's output goes to a file of its own next to the gate
-  log (`<gate log>.guards.log`) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
+  log (`<gate log>.guards.log`; src/landing.mjs `isGuardLog` keeps it from counting as a running go-live, B1662) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
   verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
@@ -10517,3 +10557,45 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
 
 Tests: test/testSlots.test.mjs (setting, writer, panel, CPU line), test/testSlotsQueue.test.mjs (real runs, the real old copy 6e18ab56, hung
 and paused processes), test/aheadOfMixes.test.mjs (any mix), test/testRun.test.mjs (files at once), test/slotsCompare.test.mjs (the measurement).
+
+## The Away switch, parts 1 and 2 (2026-11-29, chat 4; reviewed until 2026-11-30)
+
+The person, 2026-11-29: "yes while im away you can run all the tests you want but this is not sustainable. using board only. no way to say
+im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the switch and the PC kept awake. The rest follows.
+
+- **The switch** (`away()` of `cpuLimiter`, `POST /api/cpu` with `{ away, until }`) is no third level: it stands beside Full. Switched on
+  from Low it sets Full, with the same restore passes, and a test run that goes gets its own fence back (tested with one and three runs,
+  also when Away ends meanwhile). **Low ends Away**; Full leaves it as it is. It runs only on the PC's first board (the mode writer).
+- **Its time** is optional, at most 7 days ahead, rounded up to a whole minute; at that time Away ends by itself. Without one it goes on until
+  it is switched off. A half-filled box is refused at the click (`validity.badInput`: the browser gives '' for it, as for an empty box, so
+  Away went on with no end). With Away on and no end the box is empty.
+- **Kept** in `data/cpu.json` beside the level, so a restart keeps it, and written into the mode file with `slots` beside it. It changes no
+  number of test runs (its own number comes after 2 at once is measured). A kept one that cannot stand (with Low, past its time, over 7 days,
+  a board without keepers) is dropped.
+- **One read** (`readKept`): the level, its time, who and Away come from one text, tried again while Windows holds the file. Only a file that
+  is not there, or broken, means "no Away". On any other error the pass ends and the next one reads it again; until then nothing is told,
+  so a file held for a moment at a board start never ends the keepers. The board's own Normal priority (F24) is begun before
+  that read, and neither waits for the other: what is kept is told at once, and the pass goes on when both are done. A click
+  in that time changes nothing and gets the error. A slow first read never undoes a click made meanwhile.
+- **One rule for every change** (`changed`: a click, Low, the time, a kept one that is dropped): it is told and applied whether or not it
+  could be saved. What is not saved is tried again at each pass (`unsaved`), and the page says so until it is. The click gets an error only when
+  it is still not saved after its own pass, never because a pass failed (its own, or one it waited for: it still runs its own). **Left:** a board that ends before any pass could save starts with the old choice; the page
+  says that too.
+- **The keepers** (src/away.mjs) are a pair of the board's own (`-Name away`, its own stop file), started through WMI and ended only by that
+  stop file, never killed; a pair a chat started is never touched. `keepAwakeDir` is always a whole path (`keepAwakeDirOf`): WMI works from
+  another folder than the board, which looks whether the scripts are there.
+- **Only a listing that shows the pair proves that the PC stays awake.** The note "The keepers did not start: the PC may sleep." stands from a
+  refused start. "The board does not see its keepers running: the PC may sleep." stands once no listing has shown the pair for 2 minutes
+  (`NOT_SHOWN_MS`: a start WMI took that ended at once, or listings that keep failing while the pair may well run). Each goes only with a listing that shows the pair. While any note of the keepers is up, the line does not say that the PC
+  stays awake.
+- **Shut down** (the person's button, `endAwayAtShutdown`) switches Away off and waits for the stop file, for up to 10 s. That file is
+  written with the usual tries (`again`). The board's log says it when they all failed, or when the wait was too short. When
+  cpu.json could not be read since the start, it is read once more (a third of the wait). When that does not work either, the log says that
+  Away could not be read, and no stop file is written: without a listing nobody knows that a pair runs, and a file that is left
+  could end a later one. Nothing else in the board could end the keepers once it is closed for good (with no end they
+  run for up to 24 hours). A restart, a go-live and a crash never end Away. **Left:** after any of these lines in the log the keepers can stay
+  until their own time. The wait can be too short when a start of the keepers (WMI, up to 30 s) is still on its way: the stop file is
+  only written after it, and the board may have ended by then.
+
+Tests: test/away.test.mjs, test/awayKeepers.test.mjs, test/awayLimiter.test.mjs, test/awayRound2.test.mjs, test/awayReview.test.mjs (the core
+review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (with the number of test runs). No test starts a keeper.
