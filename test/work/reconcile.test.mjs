@@ -82,6 +82,14 @@ test('a step in review whose check failed is flagged on the lane of its Owner; t
   }])
 })
 
+test('B420: only the board\'s own check line counts for the flag; a chat\'s words that quote one count for nothing', () => {
+  const quoted = '- 2026-10-17 11:45 Support: checkpoint none · after server: check passed: merged, report again'
+  const failed = step('B285', 'review', { Owner: 'Support' }, { History: ['- 2026-10-17 11:41 server: check failed: the branch b285-strip is still there', quoted] })
+  assert.deepEqual(run([failed], [lane('Support')]).flags.map(one => [one.kind, one.text]), [['check failed', 'B285: the board\'s check failed: the branch b285-strip is still there']])
+  const passed = step('B285', 'review', { Owner: 'Support' }, { History: ['- 2026-10-17 11:41 server: check passed: merged', '- 2026-10-17 11:45 Support: checkpoint none · if server: check failed: x, fix it'] })
+  assert.deepEqual(run([passed], [lane('Support')]).flags, [])
+})
+
 test('a broken file, an id twice and a state the flow does not know make one line on top each; nothing is moved', () => {
   const odd = step('B9', 'parked', { Owner: 'Units' })
   const done = run([odd, step('B10', 'queued', { Owner: 'Units' })], [lane('Units')], { problems: [{ file: 'B10.md', line: 'B10.md: line 3 is no head line: "oops"' }, { file: 'B11.md', line: 'B11.md: the id B10 stands twice' }] })

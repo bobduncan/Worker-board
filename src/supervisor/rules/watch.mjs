@@ -27,6 +27,7 @@ import { EFFORTS, chatEffort, effortOf, effortSaid, familyOf, modelOf } from '..
 import { chainTries, chainWaitOf, noTriedBefore, reviewWaitOf, unblockedOf, waitsForPerson } from '../../work/resultCheck.mjs'
 import { madeAtMs, openQaTaskOf, qaStandOf } from '../../work/qaTask.mjs'
 import { isWordingOnly } from '../../work/recapWords.mjs'
+import { boardCheckOf } from '../../work/reportLines.mjs'
 import { BAN_WHY_MARK, CLEAR_ONLY_CLOSED_WHY, CLEAR_ONLY_TAKEN_WHY, NET_MS, STATES, UNANSWERED_WHY, clearOutcomesOf, envelopesOf } from '../../work/handover.mjs'
 import { readingAgeMinutes } from '../../limits.mjs'
 import { OTHER_ACCOUNT_TAIL, RESTART_WHY } from '../../ownChat.mjs'
@@ -672,8 +673,9 @@ const STAMP = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/
 function reportCheckTwice(view) {
   const found = []
   for (const item of stepsOf(view).filter(one => !['done', 'dropped'].includes(stateOf(one)))) {
-    const checks = (item.sections?.get('History') ?? []).filter(line => /\bserver: check (?:passed|failed)\b/.test(line))
-    const lastPass = checks.findLastIndex(line => /\bserver: check passed\b/.test(line))
+    // B420: the board's own check lines only (reportLines.mjs `boardCheckOf`), never words that quote one further on in a line.
+    const checks = (item.sections?.get('History') ?? []).filter(line => boardCheckOf(line) !== null)
+    const lastPass = checks.findLastIndex(line => boardCheckOf(line) === 'passed')
     const failed = checks.slice(lastPass + 1).filter(line => !isWordingOnly(line.match(/server: check failed(?::\s*(.*))?$/)?.[1]))
     if (failed.length < 2) continue
     const since = sinceMs(failed[1].match(STAMP)?.[1])

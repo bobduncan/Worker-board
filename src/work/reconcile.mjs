@@ -17,6 +17,7 @@ import { REST_GUARD, REST_MS, flowRests, openAskIds, restsFree } from './parked.
 import { givenBackOf } from './holderTimers.mjs'
 import { isKeptLook } from './keptLook.mjs'
 import { NOT_MERGED, backWordsOf } from './resultCheck.mjs'
+import { boardCheckOf } from './reportLines.mjs'
 
 /** The states in which a step is its Owner's work now. */
 const HOLDS = ['taken', 'in progress', 'waiting on you']
@@ -222,7 +223,8 @@ export function reconcile({ store, flow = store.flow, lanes = [], now, times, pr
   // A step in review whose check failed: flagged on its Owner's lane. T8.5 step 6: its worker is told by the hand-over's
   // "back to you" envelope at its first turn's end (handover.mjs `decide`, rule 3), not here.
   for (const item of ok.filter(one => stateOf(one) === 'review')) {
-    const checks = (item.sections.get('History') ?? []).filter(line => /\bserver: check (?:passed|failed)\b/.test(line))
+    // B420: the board's own check lines only (reportLines.mjs `boardCheckOf`), never words that quote one further on in a line.
+    const checks = (item.sections.get('History') ?? []).filter(line => boardCheckOf(line) !== null)
     const failed = checks.at(-1)?.match(/^- (\S+ \S+) server: check failed(?::\s*(.*))?$/)
     if (failed === undefined || failed === null) continue
     const id = valueOf(item, 'Id')

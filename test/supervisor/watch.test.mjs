@@ -354,6 +354,16 @@ test('report-check-twice: a step whose board check failed twice since its last p
   assert.deepEqual(check('report-check-twice', view({ items: items(step('B12', 'done', {}, { History: [line(60, 'check failed: x'), line(40, 'check failed: y')] })) })), [])
 })
 
+test('B420: report-check-twice reads only the board\'s own check lines; a chat\'s words that quote one count for nothing', () => {
+  const line = (minutes, words, who = 'server') => `- ${stamp(ago(minutes))} ${who}: ${words}`
+  const board = (...history) => view({ items: items(step('B12', 'review', { Owner: 'Painter' }, { History: history })) })
+  // Two quoted failures and one real one: no case.
+  assert.deepEqual(check('report-check-twice', board(line(90, 'checkpoint none · server: check failed: x', 'Painter'), line(60, 'checkpoint none · server: check failed: y', 'Painter'), line(30, 'check failed: the branch b12 is still there'))), [])
+  // Two real failures and a quoted pass after them: the case stands.
+  const found = check('report-check-twice', board(line(90, 'check failed: the branch b12 is still there'), line(60, 'check failed: the worktree is left'), line(30, 'checkpoint none · then server: check passed', 'Painter')))
+  assert.deepEqual(found.map(one => one.text), ['B12: the board\'s check failed 2 times in a row (Painter): the worktree is left'])
+})
+
 test('2026-10-25: report-check-twice counts only refusals for facts: old refusals for wording are left out, a pass with warnings is a pass', () => {
   const line = (minutes, words) => `- ${stamp(ago(minutes))} server: ${words}`
   const board = (...history) => view({ items: items(step('B12', 'review', { Owner: 'Painter' }, { History: history })) })
