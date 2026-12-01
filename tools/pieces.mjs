@@ -1,7 +1,7 @@
 // F131 (2026-12-01): a long `yield:` job that keeps its results. A go-live stops such a run, and its command starts over; with this its
 // script starts over too, but the pieces that had ended are kept. A job is its own small script:
 //   import { answerOf, runPieces } from '<board>/tools/pieces.mjs'
-//   const tests = () => answerOf(spawnSync(process.execPath, ['tools/test.mjs', 'test/a.test.mjs'], { cwd: folder, encoding: 'utf8', ... }))
+//   const tests = () => answerOf(spawnSync(process.execPath, ['tools/test.mjs', 'test/a.test.mjs'], { cwd: folder, encoding: 'utf8', windowsHide: true, timeout: 600_000, ... }))
 //   const { code } = await runPieces({ folder, results, script: import.meta.filename, control: tests,
 //     pieces: [{ name: 'no check', changes: [{ file: 'src/a.mjs', from: 'if (a)', to: 'if (true)' }], run: () => { const got = tests(); return { ...got, ok: !got.ok } } }] })
 //   process.exitCode = code
@@ -9,13 +9,15 @@
 // other file it reads. A piece's run (and the control) gives `{ answer, ok, text, limit }`: whether it has an answer at all, whether that is
 // right, its words, and whether a test's own time limit gave it (answerOf says when). Anything else, also an error, is no answer.
 // - A result is saved only with an answer, whole (a new file, moved into place), and counts only for exactly the same commit, script texts,
-//   list of pieces (names and changes, in their order) and text of this file, in a clean worktree. Otherwise its piece runs again, and it says why.
+//   list of pieces (names and changes, in their order) and text of this file and src/landing.mjs (the rule for what an answer is), in a clean
+//   worktree. Otherwise its piece runs again, and it says why.
 // - The control runs first at every start, on the unchanged files. Unless it is right, nothing counts and nothing else runs.
 // - `changes` are made before a piece runs and put back after it, to the byte. What a killed start left is put back first, only if the
 //   commit is the same and every file is exactly as it was or as that start changed it; else it is left alone and nothing runs. With such
 //   pieces a worktree that is not clean is refused; without them the job runs, but keeps and saves nothing.
 // - A start after a kill has loaded its modules before it can put anything back. So with such pieces this file may not be in that worktree
 //   (use the board's own), nor may a piece change a file in `script`: both are refused. Name each module of the worktree that the script imports.
+//   A go-live lets jobs start again before it moves the board's checkout, so a job is refused when one of those two files changed after it began.
 // - Commit, worktree, script and the files that pieces change must be as at the start, before each piece and before its result is saved. If
 //   not, the job stops there. When putting back after a piece fails, it ends with an error, and the note of the changes stays for the next start.
 // - Two starts at once in one worktree, or with one results folder: the second one stops. Windows frees the lock (a named pipe) by itself.
@@ -25,7 +27,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { basename, join, relative, resolve } from 'node:path'
 import { setTimeout as nap } from 'node:timers/promises'
@@ -34,8 +36,12 @@ import { promisify } from 'node:util'
 import { failuresOf, gatePassed, stripAnsi } from '../src/landing.mjs'
 
 const hash = text => createHash('sha256').update(text).digest('hex')
-const HELPER = hash(readFileSync(import.meta.filename))
-const DIFFERENT = { commit: 'another commit', script: 'another script', list: 'another list of pieces', helper: 'another version of pieces.mjs' }
+/** What judges a result. src/landing.mjs imports only node's own modules; another import there must be added here as well (a test says when). */
+const RULES = [import.meta.filename, join(import.meta.dirname, '..', 'src', 'landing.mjs')]
+const HELPER = hash(JSON.stringify(RULES.map(one => readFileSync(one, 'utf8'))))
+/** One that was written after this process began: it may have loaded the text of before it, and HELPER has the one of after. */
+const CHANGED = RULES.find(one => statSync(one).mtimeMs >= performance.timeOrigin)
+const DIFFERENT = { commit: 'another commit', script: 'another script', list: 'another list of pieces', helper: 'another version of pieces.mjs or src/landing.mjs' }
 const inside = (folder, file) => !/^(?:\.\.(?:[\\/]|$)|[a-z]:)/i.test(relative(folder, file))
 
 /** Writes `bytes` in `results` and moves them to `file`: a kill leaves the old file or the new one, never half of one. `written`: a test's seam. */
@@ -166,6 +172,7 @@ export function savedResult(file, name, of) {
  * before anything runs, when it may not start. `at`: the tests' seam, called at each point of a piece.
  */
 export async function runPieces({ folder: given, results: saves, script, control, pieces, say = console.log, at = () => {} }) {
+  if (CHANGED !== undefined) throw new Error(`${basename(CHANGED)} changed while this job started (a go-live): start it again`)
   const scripts = [script].flat()
   const names = pieces.map(one => one.name)
   if (names.length === 0 || names.some(name => typeof name !== 'string' || name === '') || new Set(names).size !== names.length) throw new Error('each piece needs a name of its own')

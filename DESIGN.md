@@ -11091,17 +11091,20 @@ results in ways of their own. `tools/pieces.mjs` is the one way: a job gives it 
 ended are kept. Its header is the manual (a whole job, what counts, what it does not do); roles/worker.md says when to use it.
 
 - **Never a wrong result is the rule; a lost one only costs time.** A result is saved only with an answer (`answerOf`: `gatePassed`,
-  src/landing.mjs, is the one rule) and counts only for exactly the same commit, script texts, list of pieces and text of pieces.mjs itself,
-  in a clean worktree. All else runs again and says why. The unchanged control runs first at every start. A kept result always says so.
+  src/landing.mjs, is the one rule) and counts only for exactly the same commit, script texts, list of pieces and text of pieces.mjs and
+  src/landing.mjs, in a clean worktree. Those two are the whole judge: landing.mjs imports only node's own modules (a test says when not). All else runs again and says why. The unchanged control runs first at every start. A kept result always says so.
 - **A piece's changes to files** (a mutant) are the helper's own: it knows their bytes from before and after. What a kill left is put back
   first, only with the same commit and every file exactly as it was or as the piece made it, else nothing is touched and nothing runs.
 - **A start after a kill loads its modules while the kill's changes are still there.** With such pieces pieces.mjs itself may not be in that
   worktree (a changed src/landing.mjs would judge every piece), nor may a piece change a file the script names. What the script imports
   without naming it is not seen.
+- **A go-live lets jobs start again before it moves the board's checkout** (land.ps1 ends its hand-off, then merges). A job that loads the
+  helper just then could have the old rule in memory and the new text on disk, and save its results under the new one. So it is refused when
+  one of the two files was written after its process began. A change later is harmless: the identity is of what was loaded.
 - **Whole or nothing:** each file is written as a new one, flushed and moved into place. **Two starts at once:** a named pipe per worktree
   and per results folder, which Windows frees when its process ends; so no lock file that a kill leaves.
 - **A time limit** counts as an answer only for tests the job names, when the run ended by itself and nothing else failed ("caught by a time limit").
-- **Known limits:** a change of node, the packages or the PC is not seen (use a new results folder); a piece that hangs needs its own time
+- **Known limits:** a failure whose own words say "cancelled" or "timed out" counts as the PC's (gatePassed), so it is no answer; a change of node, the packages or the PC is not seen (use a new results folder); a piece that hangs needs its own time
   limit; what a piece itself writes stays; only the bytes of files that pieces change are compared, for the rest git's word counts.
 - **Failing would look like:** a kept result after a change that mattered; a worktree left with a mutant in it and no line about it.
 - **Tests:** `test/pieces.test.mjs`, with real kills at each of the ten points of a piece, two starts at once, and real runs of `node --test`.

@@ -122,6 +122,7 @@ test('with the commit, the script, what it reads or the list of pieces different
     ['a piece more', '1 (another list of pieces)', () => pieces.push({ ...good('two'), changes: [change] })],
     ['the order', '2 (another list of pieces)', () => pieces.reverse()],
     ['what a piece changes', '2 (another list of pieces)', () => { pieces.find(one => one.name === 'two').changes = [{ ...change, to: 'a = 5' }] }],
+    ['the name of another piece', '1 (another list of pieces)', () => { pieces.find(one => one.name === 'one').name = 'first' }],
     ['a piece less', '1 (another list of pieces)', () => pieces.pop()],
   ]) {
     await different()
@@ -144,7 +145,77 @@ test('a result of another version of the helper does not count', async (t) => {
   }
   const second = await start(w, { pieces })
   assert.deepEqual(second.ran, ['control', 'one'])
-  assert.match(second.text, /another version of pieces\.mjs/)
+  assert.match(second.text, /another version of pieces\.mjs or src\/landing\.mjs/)
+})
+
+/** A copy of the helper and of what it imports, in a folder of its own (a board's checkout), and a job there that runs in a process of its own. */
+function ownHelper(w) {
+  const top = join(w.root, 'board')
+  const helper = join(import.meta.dirname, '..')
+  for (const file of ['tools/pieces.mjs', 'src/landing.mjs', 'src/gitEnv.mjs']) {
+    mkdirSync(join(top, file, '..'), { recursive: true })
+    cpSync(join(helper, file), join(top, file))
+  }
+  const run = async (before = '') => {
+    writeFileSync(w.script, `import { writeFileSync } from 'node:fs'
+${before}
+const { runPieces } = await import(${JSON.stringify(pathToFileURL(join(top, 'tools', 'pieces.mjs')).href)})
+const ran = []
+const yes = name => () => { ran.push(name); return { answer: true, ok: true, text: name } }
+const out = await runPieces({ folder: ${JSON.stringify(w.repo)}, results: ${JSON.stringify(w.results)}, script: ${JSON.stringify(join(w.root, 'list.json'))}, control: yes('control'), pieces: [{ name: 'one', run: yes('one') }] })
+console.log('ran: ' + ran.join(' '))
+process.exitCode = out.code
+`)
+    return runProgram(process.execPath, [w.script], { timeout: 30_000 })
+  }
+  writeFileSync(join(w.root, 'list.json'), '[]')
+  return { top, run }
+}
+
+test('a result judged by another src/landing.mjs or another pieces.mjs does not count: its piece runs again, and it says why', async (t) => {
+  const w = world(t)
+  const { top, run } = ownHelper(w)
+  const ran = async () => {
+    const { stdout, stderr } = await run()
+    return [/^ran: (.*)$/m.exec(stdout)?.[1] ?? `${stdout}${stderr}`, stdout.includes('not used: 1 (another version of pieces.mjs or src/landing.mjs): those pieces run again')]
+  }
+  assert.deepEqual(await ran(), ['control one', false])
+  assert.deepEqual(await ran(), ['control', false], 'the same texts: it is kept')
+  for (const file of ['src/landing.mjs', 'tools/pieces.mjs']) {
+    writeFileSync(join(top, file), `${readFileSync(join(top, file), 'utf8')}// another rule\n`)
+    assert.deepEqual(await ran(), ['control one', true], file)
+    assert.deepEqual(await ran(), ['control', false], `${file}: what it then saved counts`)
+  }
+})
+
+test('with a rule file that changed while the job started it is refused, before the control and before anything is put back', async (t) => {
+  const w = world(t)
+  const { top, run } = ownHelper(w)
+  await killed(w, 'ran')
+  const left = () => [readFileSync(join(w.repo, 'a.txt'), 'utf8'), readFileSync(join(w.repo, 'mixed.txt'), 'latin1'), ...readdirSync(w.results).sort()]
+  const was = left()
+  assert.ok(was[0].includes('a = 8') && was.includes('changing.note'), 'a killed start left its change')
+  for (const file of ['src/landing.mjs', 'tools/pieces.mjs']) {
+    const path = JSON.stringify(join(top, file))
+    const { status, stdout, stderr } = await run(`import { readFileSync } from 'node:fs'\nwriteFileSync(${path}, readFileSync(${path}))`)
+    assert.notEqual(status, 0, file)
+    assert.match(stderr, new RegExp(`Error: ${file.replace(/^.*\//, '')} changed while this job started \\(a go-live\\): start it again`))
+    assert.equal(stdout, '', `${file}: it says and runs nothing`)
+    assert.deepEqual(left(), was, `${file}: nothing is put back`)
+  }
+  const next = await run()
+  assert.match(next.stdout, /^put back what a start that was stopped had changed: a\.txt, mixed\.txt$/m)
+  assert.match(next.stdout, /^ran: control one$/m, 'the next one starts')
+  assert.equal(await git(w.repo, 'status', '--porcelain'), '')
+})
+
+test('src/landing.mjs, which judges the answers, imports only modules of node itself', () => {
+  // Another import would be part of the rule that says what an answer is: then it must be in RULES (tools/pieces.mjs) as well.
+  const text = readFileSync(join(import.meta.dirname, '..', 'src', 'landing.mjs'), 'utf8')
+  const imports = [...text.matchAll(/^\s*(?:import|export)\s+(?:[^'"`;=(]*?\sfrom\s+)?['"]([^'"]+)['"]/gm)].map(one => one[1])
+  assert.doesNotMatch(text, /\b(?:import|require|createRequire)\s*\(/)
+  assert.ok(imports.length > 0)
+  assert.deepEqual(imports.filter(one => !one.startsWith('node:')), [])
 })
 
 test('a worktree that is not clean: nothing is kept or saved, and it says why; the saved results count again when it is clean', async (t) => {
@@ -341,18 +412,19 @@ test('a piece that changes files has its changes while it runs and only then, to
   assert.deepEqual((await start(w, { pieces })).ran, ['control'])
 })
 
-for (const [what, changes] of [
-  ['not there', [{ file: 'a.txt', from: 'nowhere', to: 'x' }]],
-  ['there twice', [{ file: 'a.txt', from: 'let', to: 'x' }]],
-  ['the same as what it becomes', [{ file: 'a.txt', from: 'a = 1', to: 'a = 1' }]],
-  ['in a file that is not there', [{ file: 'none.txt', from: 'a', to: 'b' }]],
-  ['in a file outside the worktree', [{ file: '../job.mjs', from: 'job', to: 'x' }]],
+for (const [what, changes, words] of [
+  ['not there', [{ file: 'a.txt', from: 'nowhere', to: 'x' }], /two: its text is 0 times in a\.txt/],
+  ['there twice', [{ file: 'a.txt', from: 'let', to: 'x' }], /two: its text is 2 times in a\.txt/],
+  ['the same as what it becomes', [{ file: 'a.txt', from: 'a = 1', to: 'a = 1' }], /two: a change that changes nothing in a\.txt/],
+  ['in a file that is not there', [{ file: 'none.txt', from: 'a', to: 'b' }], /two: none\.txt is not a file in the worktree/],
+  ['in a file outside the worktree', [{ file: '../outside.txt', from: 'out', to: 'in' }], /two: \.\.\/outside\.txt is not a file in the worktree/],
 ]) {
   test(`a change whose text is ${what} is refused before anything runs`, async (t) => {
     const w = world(t)
-    await assert.rejects(() => start(w, { control: () => assert.fail('the control must not run'), pieces: [good('one'), { ...good('two'), changes }] }), /two/)
+    writeFileSync(join(w.root, 'outside.txt'), 'outside')
+    await assert.rejects(() => start(w, { control: () => assert.fail('the control must not run'), pieces: [good('one'), { ...good('two'), changes }] }), words)
     assert.equal(await git(w.repo, 'status', '--porcelain'), '')
-    assert.equal(readFileSync(w.script, 'utf8'), '// the job\n')
+    assert.equal(readFileSync(join(w.root, 'outside.txt'), 'utf8'), 'outside')
   })
 }
 
