@@ -4,14 +4,15 @@
 //   node tools/landing.mjs gate-check --kind board|mod --file <gate log> [--exit <code>]
 //   node tools/landing.mjs check-of --file <gate log, before any rerun>   (One check: the PC's speed and the main run's time)
 //   node tools/landing.mjs daily-due --log <data/landings.jsonl> --changed <paths>   (One check: whether this go-live makes the daily run)
-//   node tools/landing.mjs daily-own --day <YYYY-MM-DD> --file <gate log> --out <json>
+//   node tools/landing.mjs daily-own --day <YYYY-MM-DD> --file <gate log> [--reruns <rerun-step's --notes>] --out <json>
 //   node tools/landing.mjs daily-run --day <YYYY-MM-DD> --file <its own log> --exit <code> [--events <lines>] [--stopped <json>] --out <json>
 //   node tools/landing.mjs stop-kind --run main|rerun|mod --by stall|limit --changed <paths> --stopped <json> [--test <the rerun's file>] --out <json>
 //     (--changed: one path a line; --stopped: what tools/test.mjs --stopped said; the --out file goes into the landings line)
 //   node tools/landing.mjs run-result --test <file> --file <that run's own log> --exit <code> --events <lines> --stopped <json> --changed <paths> --out <json>
-//   node tools/landing.mjs run-result --error <why it could not be made> --out <json>   (one run as src/compareWithMain.mjs takes it)
+//   node tools/landing.mjs run-result --error <why it could not be made> --out <json>   (one run as src/compareWithMain.mjs takes it; it
+//     also says gate-check's own verdict of that log, which is not kept)
 //   node tools/landing.mjs rerun-step --test <file> --changed <paths> --root <gate worktree> --commit <main's> --notes <json> --alone <json>
-//     [--main <json>] [--last <json>]   (what comes next for a red file; --notes is kept for the landings line: { excused, lastTry })
+//     [--main <json>] [--last <json>]   (what comes next for a red file; --notes is kept for the landings line: { excused, lastTry, failing })
 //   node tools/landing.mjs awake-gap --beat <ms between looks>   (F95: the test queue's sleep threshold, for land.ps1's clocks)
 //   node tools/landing.mjs lock-take --file <lock> --by <chat> --branch <branch> --pid <pid> [--stale-minutes 15] [--check-pid yes]
 //   node tools/landing.mjs lock-refresh --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave> [--phase land]
@@ -28,7 +29,7 @@ import { fileURLToPath } from 'node:url'
 
 import { caseNames, excusedNote, neverCompared, nextStep, runResult } from '../src/compareWithMain.mjs'
 import { dailyDue, dailyOf, ownDaily } from '../src/goliveDaily.mjs'
-import { asRepoPath } from '../src/goliveFiles.mjs'
+import { asRepoPath, pathsOf } from '../src/goliveFiles.mjs'
 import { guardFiles } from '../src/guardFiles.mjs'
 import { STALE_LOCK_MS, asciiJson, checkOf, pidRuns, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
 import { stopKind } from '../src/runStop.mjs'
@@ -77,10 +78,10 @@ function readObject(file) {
   }
 }
 
-/** The change's paths, one a line; null when the file is not there (then nobody can tell what the change touches). */
+/** The change's paths (pathsOf); null when the file is not there or pathsOf cannot tell (then nobody can tell what the change touches). */
 function readPaths(file) {
   try {
-    return readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split('\n').map(line => line.trim()).filter(Boolean)
+    return pathsOf(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
   } catch {
     return null
   }
@@ -128,7 +129,7 @@ export function command(name, args) {
   if (name === 'daily-own' || name === 'daily-run') {
     const log = need(given, 'file')
     const [day, out, output] = [need(given, 'day'), need(given, 'out'), readText(log)]
-    const daily = name === 'daily-own' ? ownDaily({ day, output }) : dailyOf({
+    const daily = name === 'daily-own' ? ownDaily({ day, output, excused: readObject(given.reruns)?.excused }) : dailyOf({
       day, output, log, verdict: gateVerdict(output, 'board', Number(need(given, 'exit'))),
       events: given.events === undefined ? '' : readText(given.events), open: readStopped(given.stopped).open,
     })
@@ -148,16 +149,20 @@ export function command(name, args) {
   }
   if (name === 'run-result') {
     const out = need(given, 'out')
-    const of = () => {
-      const test = need(given, 'test')
-      return runResult({
-        verdict: gateVerdict(readText(need(given, 'file')), 'board', Number(need(given, 'exit'))), events: readText(need(given, 'events')), file: asRepoPath(test),
-        open: openOf(readStopped(need(given, 'stopped')).open, test), changed: readPaths(need(given, 'changed')),
-      })
+    if (given.error !== undefined) {
+      const result = { ok: false, error: given.error }
+      writeFileSync(out, JSON.stringify(result))
+      say(result)
+      return 0
     }
-    const result = given.error === undefined ? of() : { ok: false, error: given.error }
+    const test = need(given, 'test')
+    const verdict = gateVerdict(readText(need(given, 'file')), 'board', Number(need(given, 'exit')))
+    const result = runResult({
+      verdict, events: readText(need(given, 'events')), file: asRepoPath(test),
+      open: openOf(readStopped(need(given, 'stopped')).open, test), changed: readPaths(need(given, 'changed')),
+    })
     writeFileSync(out, JSON.stringify(result))
-    say(result)
+    say({ ...result, verdict })
     return 0
   }
   if (name === 'rerun-step') {
@@ -167,9 +172,11 @@ export function command(name, args) {
     for (const one of ['main', 'last']) if (given[one] !== undefined) runs[one] = readObject(given[one]) ?? unread
     const next = nextStep({ never: neverCompared({ file, changed: readPaths(need(given, 'changed')), guards: readGuards(need(given, 'root')) }), ...runs })
     const tried = runs.last !== undefined
-    if (next.step === 'excused' || tried) {
-      const kept = readObject(notes) ?? { excused: [], lastTry: [] }
+    // Every red file once its answer is final, so the landings line can tell "run again, none refused" from "nothing was run again".
+    if (!['run-main', 'last-try'].includes(next.step)) {
+      const kept = readObject(notes) ?? { excused: [], lastTry: [], failing: [] }
       if (next.step === 'excused') kept.excused.push({ file, cases: next.cases, main })
+      if (next.step === 'refused') kept.failing.push(file)
       if (tried) kept.lastTry.push({ file, ok: next.step === 'pass' })
       writeFileSync(notes, JSON.stringify(kept))
     }
@@ -212,8 +219,8 @@ export function command(name, args) {
   }
   if (name === 'log-line') {
     const file = need(given, 'file')
-    const { excused, lastTry } = readObject(given.reruns) ?? {}
-    const line = landingLine({ ...JSON.parse(readText(need(given, 'fields'))), stop: readObject(given.stop), daily: readObject(given.daily), excused, lastTry })
+    const { excused, lastTry, failing } = readObject(given.reruns) ?? {}
+    const line = landingLine({ ...JSON.parse(readText(need(given, 'fields'))), stop: readObject(given.stop), daily: readObject(given.daily), excused, lastTry, failing })
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, `${line}\n`)
     process.stdout.write(`${line}\n`)

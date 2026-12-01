@@ -48,7 +48,7 @@ describe('the real runs, at once', { concurrency: true }, () => {
     assert.equal(written.length, 1)
     const [line] = written
     // P3: `kind` (src/landing.mjs landingKind) stands after result: landed here.
-    assert.deepEqual(Object.keys(line), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'kind', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check', 'stop', 'daily', 'excused', 'lastTry'])
+    assert.deepEqual(Object.keys(line), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'kind', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check', 'stop', 'daily', 'excused', 'lastTry', 'failing'])
     assert.deepEqual(line.check, { starts: { of: 12, failed: 1, medianMs: 22, highestMs: 274 }, level: 'full', mainMin: 9.4, slow: true }, 'how fast the PC was (One check)')
     assert.match(ran.out, /note: the PC was slow: the main run took 9\.4 min awake/, 'a warning, never a refusal')
     assert.deepEqual([line.by, line.branch, line.head, line.before, line.after, line.trial, line.result, line.kind, line.why, line.cold], ['chat 3', 'feat', head, world.before, head, head, 'landed', 'landed', null, false])

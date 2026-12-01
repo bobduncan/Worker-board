@@ -2,7 +2,7 @@
 // what is never excused. test/testEvents.test.mjs has the real runs the failed cases come from.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join, posix } from 'node:path'
 import test from 'node:test'
@@ -13,14 +13,21 @@ import { LAND_GLOBS, RUNNER_FILES, testFiles } from '../src/goliveFiles.mjs'
 import { guardFiles } from '../src/guardFiles.mjs'
 import { gateVerdict } from '../src/landing.mjs'
 import { stopKind } from '../src/runStop.mjs'
+import { removeDir } from './tempDir.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const FILE = 'test/x.test.mjs'
 const A = ['group', 'a']
 const B = ['group', 'b']
-/** A run that failed `cases` of `tests` and ended by itself; `over` changes the result, `run` what the reporter wrote. */
-const red = (cases, { tests = 10, run = {}, ...over } = {}) => ({ ok: false, stop: null, ownOpen: false, cause: 'tests', run: { ended: true, tests, cases, fileFailed: false, ...run }, ...over })
-const GREEN = { ok: true, stop: null, run: { ended: true, tests: 10, cases: [], fileFailed: false } }
+/**
+ * A run that failed `cases` of `tests` and ended by itself; `late` is those of them that timed out or were cancelled (by their place).
+ * `over` changes the result, `run` what the reporter wrote.
+ */
+const red = (cases, { tests = 10, late = [], run = {}, ...over } = {}) => ({
+  ok: false, stop: null, ownOpen: false, cause: 'tests',
+  run: { ended: true, tests, cases, late: cases.map((_, at) => late.includes(at)), fileFailed: false, elsewhere: false, ...run }, ...over,
+})
+const GREEN = { ok: true, stop: null, run: { ended: true, tests: 10, cases: [], late: [], fileFailed: false, elsewhere: false } }
 const stepOf = input => nextStep(input).step
 
 // Mutants: a green rerun compared too, no run on main, one shared case is enough, the last try skipped or given twice, its red passes,
@@ -64,6 +71,36 @@ test('a case is its full name with the groups around it, and one that failed twi
   assert.equal(same([A, A], [A]), false)
   assert.equal(same([A, A], [A, B, A]), true)
   assert.equal(same([A], [A, A]), true)
+})
+
+// The core review: on a slow PC a case that timed out on main says nothing of main's code (gateVerdict's `cause`, the reporter's `late`). Mutants: the
+// causes not looked at, looked at the other way round, both `pc` not compared; a late case on main stands for any, or for none; one that
+// failed on main stands for no late one; a failed case takes the place of a late one first; the words.
+test('a run on main that failed only for the PC excuses no failure of the tests, and a case that timed out or was cancelled there only one that did here too; what failed for real on main excuses either', () => {
+  const pc = { cause: 'pc' }
+  const only = nextStep({ alone: red([A]), main: red([A], pc) })
+  assert.deepEqual([only.step, only.why], ['last-try', "it could not be compared with main: main's run failed only for the PC (timeouts or cancelled tests)"])
+  assert.equal(stepOf({ alone: red([A], pc), main: red([A], pc) }), 'excused', 'one that always times out, here and there')
+  assert.equal(stepOf({ alone: red([A], pc), main: red([A]) }), 'excused', 'it fails for real on main')
+  // Mixed runs: both failed for their tests too.
+  const same = (alone, main) => sameFailures({ alone: red(...alone), main: red(...main) })
+  const C = ['c']
+  assert.deepEqual(same([[A, C]], [[A, C], { late: [0] }]), { same: false, why: "on main 'group > a' only timed out or was cancelled" })
+  assert.equal(same([[A, C], { late: [0] }], [[A, C], { late: [0] }]).same, true)
+  assert.equal(same([[A, C], { late: [0] }], [[A, C]]).same, true)
+  // The same name twice: each stands for one, and the one that failed for real is not spent on the late one.
+  assert.equal(same([[A, A], { late: [0] }], [[A, A], { late: [1] }]).same, true)
+  assert.equal(same([[A, A]], [[A, A], { late: [1] }]).same, false)
+  assert.match(same([[A, B]], [[B]]).why, /^main does not fail 'group > a' \(it fails 'group > b'\)$/)
+})
+
+// The core review: a helper may define a case, and its failure has the helper's path. Mutants: those failures left out, or compared.
+test('a failure from another file than the test file cannot be compared, in either run', () => {
+  const elsewhere = { run: { elsewhere: true } }
+  for (const [input, why] of [
+    [{ alone: red([A], elsewhere) }, 'not compared with main: the rerun alone failed in another file too (a helper that defines a test)'],
+    [{ alone: red([A]), main: red([A], elsewhere) }, "it could not be compared with main: main's run failed in another file too (a helper that defines a test)"],
+  ]) assert.deepEqual([nextStep(input).step, nextStep(input).why], ['last-try', why])
 })
 
 // Mutants: main's run made all the same, each of these compared after all, refused at once, or the refusal without the reason.
@@ -157,14 +194,18 @@ test('an answer because a run was stopped says which one, and its kind is the on
   }
 })
 
-// Mutants: limit not read as the time, ownOpen after a limit, or with another open file, another file's cases, the cause left out, a green
+// Mutants: limit not read as the time, ownOpen after a limit, or with another open file, another file's cases left out, the cause left out, a green
 // run red.
-test('a run as nextStep takes it: its verdict, what its reporter wrote of this file, and whether it hung in the change\'s own files only', () => {
+test('a run as nextStep takes it: its verdict, what its reporter wrote, and whether it hung in the change\'s own files only', () => {
   const verdict = (over = {}) => ({ ok: false, why: 'x', cause: 'pc', ...over })
-  const fail = (file, name) => JSON.stringify({ at: 'fail', file: `C:\\land-gate-0a\\${file.replace('/', '\\')}`, case: ['group', name] })
-  const events = [fail(FILE, 'a'), fail('test/other.test.mjs', 'b'), JSON.stringify({ at: 'summary', tests: 7 })].join('\n')
+  const fail = (file, name, over) => JSON.stringify({ at: 'fail', file: `C:\\land-gate-0a\\${file.replace('/', '\\')}`, case: ['group', name], ...over })
+  const lines = [fail(FILE, 'a'), fail(FILE, 'b', { late: true }), JSON.stringify({ at: 'summary', tests: 7 })]
+  const events = lines.join('\n')
   const result = (over = {}) => runResult({ verdict: verdict({ cause: 'tests' }), events, file: FILE, open: [], changed: [], ...over })
-  assert.deepEqual(result(), { ok: false, cause: 'tests', stop: null, ownOpen: false, run: { ended: true, tests: 7, cases: [A], fileFailed: false } })
+  const run = { ended: true, tests: 7, cases: [A, B], late: [false, true], fileFailed: false, elsewhere: false }
+  assert.deepEqual(result(), { ok: false, cause: 'tests', stop: null, ownOpen: false, run })
+  const helper = result({ events: [fail('test/helper.mjs', 'c'), ...lines].join('\n') }).run
+  assert.deepEqual(helper, { ...run, cases: [['group', 'c'], A, B], late: [false, false, true], elsewhere: true }, 'every failure counts, and one from elsewhere is told')
   assert.deepEqual([result({ verdict: { ok: true, why: null } }).ok, result({ verdict: { ok: true, why: null } }).cause], [true, null])
   const stops = ['limit', 'stall', 'queue'].map(stop => result({ verdict: verdict({ stop }), open: [FILE], changed: [FILE] }))
   assert.deepEqual(stops.map(one => [one.stop, one.ownOpen]), [['time', false], ['stall', true], ['queue', false]])
@@ -175,7 +216,7 @@ test('a run as nextStep takes it: its verdict, what its reporter wrote of this f
 
 // The real commands land.ps1 asks. Mutants: a note before the answer is final, no note, a note that takes the place of the one before, the last
 // try's result left out or turned, another commit, the guard list or the change not read, an unread run that throws, the error not kept.
-test("the real commands: run-result writes a run, rerun-step answers with nextStep's words, and what the landings line needs is kept for every file", { timeout: 60_000 }, () => {
+test("the real commands: run-result writes a run, rerun-step answers with nextStep's words, and what the landings line needs is kept for every file", { timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(os.tmpdir(), 'compare-main-'))
   try {
     const at = name => join(dir, name)
@@ -194,31 +235,52 @@ test("the real commands: run-result writes a run, rerun-step answers with nextSt
       const events = write(`${name}.jsonl`, [...cases.map(failed), JSON.stringify({ at: 'summary', tests: 3 })].join('\n'))
       const ran = ask('run-result', '--test', FILE, '--file', log, '--exit', exit, '--events', events, '--stopped', at('none.json'), '--changed', changed, '--out', at(`${name}.json`))
       assert.equal(ran.status, 0, ran.err)
-      assert.deepEqual(JSON.parse(readFileSync(at(`${name}.json`), 'utf8')), ran.said)
+      const { verdict, ...kept } = ran.said
+      assert.deepEqual(JSON.parse(readFileSync(at(`${name}.json`), 'utf8')), kept)
+      assert.deepEqual(verdict, gateVerdict(readFileSync(log, 'utf8'), 'board', Number(exit)), "gate-check's own words, so the run is judged once")
       return at(`${name}.json`)
     }
     const alone = result('alone', logs.red, '1', 'a')
-    assert.deepEqual(JSON.parse(readFileSync(alone, 'utf8')).run, { ended: true, tests: 3, cases: [A], fileFailed: false })
+    assert.deepEqual(JSON.parse(readFileSync(alone, 'utf8')).run, { ended: true, tests: 3, cases: [A], late: [false], fileFailed: false, elsewhere: false })
     const notes = at('notes.json')
     const commit = 'abcdef0123456789abcdef0123456789abcdef01'
     const step = (file, ...runs) => ask('rerun-step', '--test', file, '--changed', changed, '--root', ROOT, '--commit', commit, '--notes', notes, ...runs)
     const kept = () => JSON.parse(readFileSync(notes, 'utf8'))
     assert.deepEqual(step(FILE, '--alone', alone).said, { step: 'run-main', why: 'it failed again alone', cases: [A], kind: null, names: "'group > a'", note: null })
     assert.equal(existsSync(notes), false, 'nothing is final yet')
+    // A name that git quotes, though its quotes for other letters are off: nobody can tell what the change touches.
+    write('changed.txt', 'src/wake.mjs\n"fixtures/a\\"b.json"\n')
+    assert.match(step('test/q.test.mjs', '--alone', alone).said.why, /the change could not be read$/)
+    rmSync(notes)
+    write('changed.txt', 'src/wake.mjs\r\n')
     const onMain = result('main', logs.red, '1', 'a', 'b')
     const excused = step('test\\x.test.mjs', '--alone', alone, '--main', onMain).said
     assert.deepEqual([excused.step, excused.note], ['excused', `not this change's fault: ${FILE}: 'group > a' also fails on main abcdef01`])
-    assert.deepEqual(kept(), { excused: [{ file: FILE, cases: [A], main: commit }], lastTry: [] })
+    assert.deepEqual(kept(), { excused: [{ file: FILE, cases: [A], main: commit }], lastTry: [], failing: [] })
     const passes = result('mainGreen', logs.green, '0')
     assert.equal(step('test/y.test.mjs', '--alone', alone, '--main', passes).said.step, 'last-try')
     assert.deepEqual(kept().lastTry, [])
     assert.equal(step('test/y.test.mjs', '--alone', alone, '--main', passes, '--last', result('lastGreen', logs.green, '0')).said.step, 'pass')
     assert.equal(step('test/z.test.mjs', '--alone', alone, '--main', passes, '--last', result('lastRed', logs.red, '1', 'a')).said.step, 'refused')
-    assert.deepEqual(kept(), { excused: [{ file: FILE, cases: [A], main: commit }], lastTry: [{ file: 'test/y.test.mjs', ok: true }, { file: 'test/z.test.mjs', ok: false }] })
+    assert.deepEqual(kept(), { excused: [{ file: FILE, cases: [A], main: commit }], lastTry: [{ file: 'test/y.test.mjs', ok: true }, { file: 'test/z.test.mjs', ok: false }], failing: ['test/z.test.mjs'] })
+    // Refused without a last try, and passed alone.
+    write('changed.txt', 'test/w.test.mjs\n')
+    assert.equal(step('test/w.test.mjs', '--alone', alone).said.step, 'refused')
+    write('changed.txt', 'src/wake.mjs\r\n')
+    assert.equal(step('test/v.test.mjs', '--alone', passes).said.step, 'pass')
+    assert.deepEqual([kept().failing, kept().lastTry.length, kept().excused.length], [['test/z.test.mjs', 'test/w.test.mjs'], 2, 1])
     // Main's worktree could not be made, and a result that nobody can read.
     assert.equal(ask('run-result', '--error', "main's worktree could not be made: disk full", '--out', at('error.json')).status, 0)
     assert.match(step(FILE, '--alone', alone, '--main', at('error.json')).said.why, /main's worktree could not be made: disk full$/)
     assert.deepEqual([step(FILE, '--alone', at('gone.json')).said].map(one => [one.step, one.why]), [['last-try', 'not compared with main: its result could not be read']])
+    // A run whose result nobody can read never counts as green, as the rerun, on main or in the last try; nor does one that stopped.
+    const gone = ['--last', at('gone.json')]
+    assert.deepEqual([step(FILE, '--alone', at('gone.json'), ...gone).said.step, step(FILE, '--alone', alone, '--main', passes, ...gone).said.step], ['refused', 'refused'])
+    assert.deepEqual([step(FILE, '--alone', alone, '--main', at('gone.json')).said].map(one => [one.step, one.why]), [['last-try', 'it could not be compared with main: its result could not be read']])
+    const halted = write('halted.log', 'ℹ fail 0\nthe gate ran longer than 20 minutes after it got its slot and was stopped\n')
+    for (const runs of [['--alone', result('halted', halted, '0')], ['--alone', alone, '--main', passes, '--last', result('haltedLast', halted, '0')]]) {
+      assert.deepEqual([step(FILE, ...runs).said.step, step(FILE, ...runs).said.kind], ['could-not-check', 'could-not-check'])
+    }
     // Never compared: the guard list of --root, and the change.
     const guard = guardFiles(ROOT)[0]
     assert.match(step(guard, '--alone', alone).said.why, /it is a guard test$/)
@@ -232,13 +294,13 @@ test("the real commands: run-result writes a run, rerun-step answers with nextSt
     assert.equal(gateVerdict(readFileSync(logs.red, 'utf8'), 'board', 1).cause, 'tests', 'the made-up log reads as a run that failed its tests')
     assert.equal(ask('rerun-step', '--test', FILE).status, 2, 'a wrong call')
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    await removeDir(dir)
   }
 })
 
 // A log that could not be removed (the run before still holds it) would be gone on with: main's red run would then count as the last
 // try's. Mutants: one log for all runs, one events file for all runs, one result for all runs.
-test("land.ps1's own Invoke-FileRun: each run has its own log, reporter's lines and result, also when the log of the run before could not be removed", { timeout: 60_000, skip: process.platform !== 'win32' && 'land.ps1 is a Windows PowerShell script' }, () => {
+test("land.ps1's own Invoke-FileRun: each run has its own log, reporter's lines and result, also when the log of the run before could not be removed", { timeout: 60_000, skip: process.platform !== 'win32' && 'land.ps1 is a Windows PowerShell script' }, async () => {
   const dir = mkdtempSync(join(os.tmpdir(), 'compare-run-'))
   try {
     const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
@@ -268,13 +330,13 @@ test("land.ps1's own Invoke-FileRun: each run has its own log, reporter's lines 
     const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
     assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ['alone', 'main', 'last'].map(one => `${one}, ${one}, run-1-${one}.json`), ran.stdout + ran.stderr)
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    await removeDir(dir)
   }
 })
 
 // git deletes through a junction in a worktree it removes (2026-11-07). Mutants: the junction counts as made only after mklink said so, git removes
 // the worktree first, the why of mklink lost.
-test("land.ps1's own checkouts: a junction whose making timed out may be there all the same, so it goes before git removes the worktree", { timeout: 60_000, skip: process.platform !== 'win32' && 'land.ps1 is a Windows PowerShell script' }, () => {
+test("land.ps1's own checkouts: a junction whose making timed out may be there all the same, so it goes before git removes the worktree", { timeout: 60_000, skip: process.platform !== 'win32' && 'land.ps1 is a Windows PowerShell script' }, async () => {
   const dir = mkdtempSync(join(os.tmpdir(), 'compare-link-'))
   try {
     const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
@@ -322,7 +384,7 @@ test("land.ps1's own checkouts: a junction whose making timed out may be there a
   } finally {
     // Should the test fail, the link goes alone first: never a recursive delete through it.
     for (const name of readdirSync(dir).filter(one => one.startsWith('land-gate-') && !one.endsWith('.owner'))) spawnSync('cmd.exe', ['/d', '/c', 'rmdir', join(dir, name, 'node_modules')], { windowsHide: true })
-    rmSync(dir, { recursive: true, force: true })
+    await removeDir(dir)
   }
 })
 

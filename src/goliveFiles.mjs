@@ -21,7 +21,7 @@ export const RUNNER_FILES = [
 /** The one test file that not every go-live runs, and the files that could make it fail (its own always counts). */
 export const LAND_TEST = 'test/landScriptFull.test.mjs'
 export const LAND_GLOBS = [
-  ...RUNNER_FILES, 'fixtures/land/**', 'test/landWorld.mjs', 'test/runTree.mjs', 'tools/remove-task-folder.mjs',
+  ...RUNNER_FILES, 'fixtures/land/**', 'test/landWorld.mjs', 'test/runTree.mjs', 'tools/remove-task-folder.mjs', 'src/goliveExcused.mjs',
 ]
 /**
  * A glob as a regular expression over a path with "/": `**` any folders (also none), `*` within one folder, `?` one character. PURE.
@@ -84,14 +84,23 @@ export function testFiles(root) {
 }
 
 /**
+ * The paths `git diff --name-only` printed, one a line. null when git put one in quotes: land.ps1 and changedFiles turn those off for
+ * other letters (core.quotepath), so the name has a special character, and nobody can tell which file it is. PURE.
+ */
+export function pathsOf(text) {
+  const paths = text.split('\n').map(line => line.trim()).filter(Boolean)
+  return paths.some(one => one.startsWith('"')) ? null : paths
+}
+
+/**
  * The files a go-live's change touches: what the branch changed since it left main (`git diff --name-only --no-renames <base>...HEAD`,
- * the base main's head, else origin/main; a renamed file names its old path and its new one). null when git cannot tell. `git` runs
- * git in the worktree (stdout, or null when it fails).
+ * the base main's head, else origin/main; a renamed file names its old path and its new one). null when git, or its answer, cannot tell.
+ * `git` runs git in the worktree (stdout, or null when it fails).
  */
 export function changedFiles(git, bases = ['refs/heads/main', 'origin/main']) {
   for (const base of bases) {
-    const out = git(['diff', '--name-only', '--no-renames', `${base}...HEAD`])
-    if (out !== null) return out.split('\n').map(line => line.trim()).filter(Boolean)
+    const out = git(['-c', 'core.quotepath=off', 'diff', '--name-only', '--no-renames', `${base}...HEAD`])
+    if (out !== null) return pathsOf(out)
   }
   return null
 }

@@ -360,6 +360,30 @@ test('the real script: the reruns alone share one limit: each gets what the ones
   assert.deepEqual(gatePassed(words, 'board', -1), { ok: false, why: words, stop: 'limit', cause: 'pc' })
 }))
 
+// The core review: rerun-step knows of the stop from the kept file, but the words of the call that judged the run may be lost. Mutants: they are
+// needed all the same (it ends as an unexpected error), another kind, rerun-step's words left out.
+test("land.ps1's own Deny-Stopped: without what judged the run, the refusal has rerun-step's own words and kind", { timeout: 60_000, skip: process.platform !== 'win32' }, () => inFolder((dir) => {
+  const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
+  const from = land.indexOf('function Deny-Stopped(')
+  const harness = join(dir, 'deny.ps1')
+  writeFileSync(harness, [
+    "$ErrorActionPreference = 'Stop'",
+    'Set-StrictMode -Version 2.0',
+    land.slice(from, land.indexOf('\n}\n', from) + 3),
+    "$script:gateTemp = 'G'; $script:gateLog = 'the log'; $script:work = 'W'; $script:changedFile = 'C'; $script:stopFile = ''",
+    'function Refuse([string]$Why, [string]$Stage) { "$Stage, $Why" | Out-Host; throw "refused" }',
+    'function Save-Stopped([string]$Events, [string]$Folder) { "read" | Out-Host }',
+    'function Invoke-Landing([string[]]$Ask) { "asked" | Out-Host; return @{ code = 2; json = $null; err = "" } }',
+    "$next = New-Object PSObject -Property @{ why = \"main's run was stopped: the time for the reruns was up\"; kind = 'could-not-check' }",
+    "try { Deny-Stopped 'the run of x on main abc was stopped' 'rerun' @{ json = $null; err = 'e' } 'E' 'x' 'M' $next } catch { \"ended: $($_.Exception.Message)\" | Out-Host }",
+  ].join('\r\n'))
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+  const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
+  assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
+    "could-not-check, the run of x on main abc was stopped: main's run was stopped: the time for the reruns was up (see the log)", 'ended: refused',
+  ], ran.stdout + ran.stderr)
+}))
+
 // Mutants: each number changed, at either place, and a number of its own in Initialize-Settings.
 test('the real script: its limits are 20, 20, 10 and 20 minutes and 120 for the slot, each written once; only a test\'s -Config says another', { timeout: 60_000, skip: process.platform !== 'win32' }, () => inFolder((dir) => {
   const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')

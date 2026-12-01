@@ -32,7 +32,7 @@ const SITES = [
   ['"the guard tests failed on $Head in $span s, before the test slot', 'own-gate'],
   // One check (chat 2): a run of the gate that was stopped.
   ['"the gate cannot start: git cannot tell what the branch changes', null],
-  ['"${What}: $($Checked.json.why); its open files could not be read', 'could-not-check'], ['"${What}: $($Checked.json.why); $($said.json.why) (see', 'stopped'],
+  ['"${What}: $($Next.why) (see', 'stopped'], ['"${What}: $($Checked.json.why); its open files could not be read', 'could-not-check'], ['"${What}: $($Checked.json.why); $($said.json.why) (see', 'stopped'],
   ['"the gate\'s result could not be read', null], ['"the gate failed on ${failedOn}: $why (see', null],
   ['"the gate failed on ${failedOn}: $why; $($againAlone -join', 'gate'], ['"the mod gate cannot run', null], ['"the mod gate\'s result could not be read', null],
   ['"the mod gate failed on', 'gate'], ['$script:teardownWhy', null], ['"the landing lock could not be taken', null], ["$took.json.why", 'slot-busy'],
@@ -43,7 +43,7 @@ const SITES = [
 function refusals(text) {
   return text.split('\n').flatMap((line, index) => [...line.matchAll(/(?<![\w-])Refuse (?!\[)(.+?)(?:\s*\}\s*)?$/g)].map(found => {
     const call = found[1]
-    const stage = /\s'(own-merge|slot-busy|own-gate|could-not-check)'$/.exec(call)?.[1] ?? (/ \(\[string\]\$said\.json\.kind\)$/.test(call) ? 'stopped' : null) ?? (/\$\(if \((?:\$\w+\.json\.cause -eq 'tests'|\$ownAlone)\) \{ 'own-gate' \} else \{ 'pc-fault' \}\)$/.test(call) ? 'gate' : null)
+    const stage = /\s'(own-merge|slot-busy|own-gate|could-not-check)'$/.exec(call)?.[1] ?? (/ \(\[string\]\$(?:said\.json|Next)\.kind\)$/.test(call) ? 'stopped' : null) ?? (/\$\(if \((?:\$\w+\.json\.cause -eq 'tests'|\$ownAlone)\) \{ 'own-gate' \} else \{ 'pc-fault' \}\)$/.test(call) ? 'gate' : null)
     return { line: index + 1, call, stage }
   })).filter(one => !one.call.startsWith('([string]'))
 }

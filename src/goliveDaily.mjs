@@ -58,9 +58,12 @@ export function dailyDue({ text, changed, now = Date.now() }) {
 
 /**
  * The daily result of a go-live whose own change touches what LAND_TEST tests and whose gate passed: green, as the file was in that gate
- * and counted. null when the main run did not run it after all (its log, `output`, has no such line). PURE.
+ * and passed. null when it did not: the main run did not run it after all (its log, `output`, has no such line), or it failed and was
+ * excused as it fails on main too (`excused`, rerun-step's notes; its fix step comes from there). The day is still without a verdict
+ * then, so the next go-live runs it by itself. PURE.
  */
-export function ownDaily({ day, output }) {
+export function ownDaily({ day, output, excused = [] }) {
+  if (excused.some(one => one?.file === LAND_TEST)) return null
   if (!String(output).split(/\r?\n/).some(line => line.startsWith(`go-live check: runs ${LAND_TEST} (`))) return null
   return { day, file: LAND_TEST, own: true, result: 'green', why: null, cases: [], open: [], log: null }
 }
@@ -75,7 +78,7 @@ export function dailyOf({ day, output, verdict, events = '', open = [], log = nu
   if (verdict.ok) return { ...daily, result: 'green', why: null, open: [] }
   const failed = [...String(output).matchAll(/^(?:ℹ|#) fail (\d+)\s*$/gm)].some(one => Number(one[1]) > 0)
   if (verdict.stop !== undefined || !failed) return daily
-  return { ...daily, result: 'red', cases: readRun(events, LAND_TEST).cases, open: [] }
+  return { ...daily, result: 'red', cases: readRun(events).cases, open: [] }
 }
 
 /** A go-live further back than this files no step any more (a lost record would otherwise file old ones again). */
@@ -85,12 +88,14 @@ const NAME_CHARS = 1000
 /** A failed case in a step's text, on one line: its full name in quotes. An open step that has these words already says it. */
 export const caseLine = parts => `'${[parts].flat().join(' > ').replace(/\s+/g, ' ').trim().slice(0, NAME_CHARS)}'`
 
+/** The titles of the red steps: the daily run's, but never of one that gave no verdict, and those of the tests that also fail on main. */
+const RED_TITLE = /^(?:Daily check: \S+ failed$|Also fails on main: )/
 /**
- * Which open steps already say a red (src/redStep.mjs `covers`): one whose title fits, that names its file and each of its failed cases
- * (`names`, as caseLine writes them). One in review never does: its fix may be live, and then this red shows that it did not hold. The
- * daily run and the tests that also fail on main (src/goliveExcused.mjs) go by the same rule.
+ * Which open steps already say a red (src/redStep.mjs `covers`): a red step of either kind that names its file and each of its failed
+ * cases (`names`, as caseLine writes them), so one fault gets one step. One in review never does: its fix may be live, and then this
+ * red shows that it did not hold. The daily run and the tests that also fail on main (src/goliveExcused.mjs) go by this rule.
  */
-export const redCovers = (title, names) => ({ title, names, closed: ['review'] })
+export const redCovers = names => ({ title: RED_TITLE, names, closed: ['review'] })
 /** A go-live in the words of a step, from its landings line. */
 export const goliveOf = one => `the go-live of ${one.branch} (${String(one.head ?? '').slice(0, 8)}) at ${one.at}`
 
@@ -106,7 +111,7 @@ export function dailyOwed(text, now = Date.now()) {
   const owed = lines.filter(one => one.daily.result === 'red' && one.daily.own !== true).map((one) => {
     const cases = (Array.isArray(one.daily.cases) ? one.daily.cases : []).map(caseLine)
     return {
-      key: `red ${one.daily.day}`, files: [LAND_TEST], covers: redCovers(/^Daily check: \S+ failed$/, cases),
+      key: `red ${one.daily.day}`, files: [LAND_TEST], covers: redCovers(cases),
       step: () => ({
         title: `Daily check: ${LAND_TEST} failed`,
         text: [

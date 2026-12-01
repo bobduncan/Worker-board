@@ -47,6 +47,7 @@ function notComparable(one, whose) {
   if (one.stop !== null && one.stop !== undefined) return `${whose} was stopped`
   if (one.run?.ended !== true) return `${whose} did not end by itself`
   if (one.run.fileFailed) return `${whose} failed outside any case (the file could not be loaded, or its process ended early)`
+  if (one.run.elsewhere) return `${whose} failed in another file too (a helper that defines a test)`
   if (one.run.cases.length === 0) return `${whose} names no failing case`
   return Number.isInteger(one.run.tests) ? null : `${whose} does not say how many tests it ran`
 }
@@ -56,7 +57,11 @@ function notComparable(one, whose) {
  * `{ same: true }`, or `{ same: false, why }` when main passes, fails other cases only, or cannot be compared. A case is its full name,
  * the groups around it too, never its error text. One that failed twice under the same full name must fail at least as often on main.
  * A rerun that ran fewer tests than main's run cannot be compared (chat 1): a change that makes tests disappear could hide behind an
- * old failure. PURE.
+ * old failure.
+ * What only timed out or was cancelled says nothing of the code (the core review: a slow PC during main's run must not excuse a real
+ * failure). So a run on main that failed only for the PC (its `cause`) is not compared with a rerun that failed for its tests. In any
+ * other two runs such a case on main (`late`) stands only for one that did the same here; one that failed for real on main stands for
+ * either. PURE.
  */
 export function sameFailures({ alone, main }) {
   if (main.ok === true) return { same: false, why: 'it passes on main' }
@@ -65,14 +70,24 @@ export function sameFailures({ alone, main }) {
   if (alone.run.tests < main.run.tests) {
     return { same: false, why: `it could not be compared with main: the rerun alone ran ${alone.run.tests} test(s), main's run ${main.run.tests}` }
   }
+  if (alone.cause === 'tests' && main.cause !== 'tests') {
+    return { same: false, why: "it could not be compared with main: main's run failed only for the PC (timeouts or cancelled tests)" }
+  }
   // A name may hold any character, so the parts are compared as JSON, never joined.
-  const left = main.run.cases.map(one => JSON.stringify(one))
-  const onlyHere = alone.run.cases.filter((one) => {
-    const at = left.indexOf(JSON.stringify(one))
+  const failuresOf = run => run.cases.map((parts, at) => ({ parts, name: JSON.stringify(parts), late: run.late[at] }))
+  const left = failuresOf(main.run)
+  const takes = (name, late) => {
+    const at = left.findIndex(one => one.name === name && one.late === late)
     if (at >= 0) left.splice(at, 1)
-    return at < 0
-  })
-  return onlyHere.length === 0 ? { same: true } : { same: false, why: `main does not fail ${caseNames(onlyHere)} (it fails ${caseNames(main.run.cases)})` }
+    return at >= 0
+  }
+  // Those that failed for real go first, so a late one never takes what one of them needs.
+  const here = failuresOf(alone.run).sort((a, b) => Number(a.late) - Number(b.late))
+  const onlyHere = here.filter(one => !takes(one.name, one.late) && !(one.late && takes(one.name, false)))
+  if (onlyHere.length === 0) return { same: true }
+  const lateThere = onlyHere.filter(one => left.some(other => other.name === one.name))
+  if (lateThere.length > 0) return { same: false, why: `on main ${caseNames(lateThere.map(one => one.parts))} only timed out or was cancelled` }
+  return { same: false, why: `main does not fail ${caseNames(onlyHere.map(one => one.parts))} (it fails ${caseNames(main.run.cases)})` }
 }
 
 /**

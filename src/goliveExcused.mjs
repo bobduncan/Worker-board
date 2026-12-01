@@ -14,7 +14,7 @@ export function excusedOwed(text, now = Date.now()) {
     .filter(excused => typeof excused?.file === 'string').map(({ file, cases, main }) => {
       const names = (Array.isArray(cases) ? cases : []).map(caseLine)
       return {
-        key: `excused ${one.at} ${file}`, files: [file], covers: redCovers(/^Also fails on main: /, names),
+        key: `excused ${one.at} ${file}`, files: [file], covers: redCovers(names),
         step: () => ({
           title: `Also fails on main: ${file}`,
           text: [

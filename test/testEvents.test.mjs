@@ -7,20 +7,20 @@ import os from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { readRun } from '../src/testEvents.mjs'
+import { endings, readRun } from '../src/testEvents.mjs'
 import openFilesReporter from '../tools/openFilesReporter.mjs'
 import { fileTimes, openFiles } from '../tools/test.mjs'
 
 const REPORTER = new URL('../tools/openFilesReporter.mjs', import.meta.url).href
 
-/** Runs `files` (name → text) for real through the reporter, in a folder of their own: `{ text, status }`, the reporter's lines. */
-function play(files) {
+/** Runs `files` (name → text; only those in `tests`) for real through the reporter, in a folder of their own: `{ text, status }`, the reporter's lines. */
+function play(files, tests = Object.keys(files)) {
   const dir = mkdtempSync(join(os.tmpdir(), 'test-events-'))
   try {
     mkdirSync(join(dir, 'test'))
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, 'test', name), text)
     const { NODE_TEST_CONTEXT: _context, ...env } = process.env
-    const ran = spawnSync(process.execPath, ['--test', `--test-reporter=${REPORTER}`, '--test-reporter-destination=events.jsonl', ...Object.keys(files).map(name => `test/${name}`)], { cwd: dir, encoding: 'utf8', windowsHide: true, env })
+    const ran = spawnSync(process.execPath, ['--test', `--test-reporter=${REPORTER}`, '--test-reporter-destination=events.jsonl', ...tests.map(name => `test/${name}`)], { cwd: dir, encoding: 'utf8', windowsHide: true, env })
     return { status: ran.status, text: readFileSync(join(dir, 'events.jsonl'), 'utf8') }
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
@@ -51,12 +51,14 @@ test('the real run: a failed case has its full name, also the same name in two g
     ['twice'], ['twice'], ['hooked', 'never ran'], ['hooked'],
   ]
   const run = readRun(text, 'test/a.test.mjs')
-  assert.deepEqual(run.cases, a)
-  assert.deepEqual([run.ended, run.fileFailed], [true, false])
-  assert.deepEqual(readRun(text, String.raw`test\b.test.mjs`).cases, [['group b', 'same name']])
-  assert.deepEqual(readRun(text).cases, [...a, ['group b', 'same name']], 'without a file: all of them')
-  assert.deepEqual(readRun(text, 'other/a.test.mjs').cases, [], 'another file of that name')
-  assert.deepEqual(readRun(text, 'a.test.mjs').cases, a)
+  assert.deepEqual(run.cases, [...a, ['group b', 'same name']], 'every failed case of the run')
+  assert.deepEqual(run.late, run.cases.map(one => one.at(-1) === 'never ran'), 'cancelled, as its hook failed')
+  assert.deepEqual([run.ended, run.fileFailed, run.elsewhere], [true, false, true], 'another file failed too')
+  // Alone, the run has no other file; a file is known by the end of its path.
+  const alone = play({ 'b.test.mjs': `${HEAD}describe('group b', () => { it('same name', bad) })\n` }).text
+  for (const name of ['test/b.test.mjs', String.raw`test\b.test.mjs`, './TEST/b.test.mjs', 'b.test.mjs']) assert.equal(readRun(alone, name).elsewhere, false, name)
+  for (const name of ['other/b.test.mjs', 'test/a.test.mjs', 'xb.test.mjs']) assert.equal(readRun(alone, name).elsewhere, true, name)
+  assert.equal(readRun(text).elsewhere, false, 'without a file: none is another')
   // The whole run's count, not one file's: 12 tests in a, 1 in b.
   assert.equal(run.tests, 13)
   assert.equal(text.split('\n').filter(line => line.includes('"at":"summary"')).length, 1)
@@ -73,7 +75,7 @@ test('the groups are kept apart per file, also when the events of two files come
   const events = [start(a, 0, 'group a'), start(b, 0, 'group b'), start(a, 1, 'case'), fail(a, 'case'), start(b, 1, 'case'), fail(b, 'case')]
   let text = ''
   for await (const line of openFilesReporter(events)) text += line
-  assert.deepEqual([readRun(text, 'test/a.test.mjs').cases, readRun(text, 'test/b.test.mjs').cases], [[['group a', 'case']], [['group b', 'case']]])
+  assert.deepEqual(readRun(text).cases, [['group a', 'case'], ['group b', 'case']])
 })
 
 // Mutants: the file's own failure named as a case, or left out; a green run not ended.
@@ -83,17 +85,90 @@ test('the real run: a file that cannot be loaded, and one whose process ends ear
   const crash = play({ 'crash.test.mjs': `${HEAD}test('fails first', bad)\ntest('then the process ends', () => { process.exit(3) })\ntest('never runs', () => {})\n` })
   const crashed = readRun(crash.text, 'test/crash.test.mjs')
   assert.deepEqual([crash.status, crashed.ended, crashed.fileFailed], [1, true, true])
+  assert.equal(crash.text.split('\n').filter(line => line.includes('"case":null')).length, 1, 'told once, though node may say it too')
   assert.equal(crashed.cases.some(one => one.at(-1).endsWith('crash.test.mjs')), false)
   const green = play({ 'green.test.mjs': `${HEAD}test('passes', () => {})\n` })
-  assert.deepEqual([green.status, readRun(green.text, 'test/green.test.mjs')], [0, { ended: true, tests: 1, cases: [], fileFailed: false }])
+  assert.deepEqual([green.status, readRun(green.text, 'test/green.test.mjs')], [0, { ended: true, tests: 1, cases: [], late: [], fileFailed: false, elsewhere: false }])
+})
+
+// The core review: once a case has failed, node sends no failure of the file itself, whatever becomes of its process. On Windows a kill and
+// process.exit(1) end with the same code as a failed test, and process.exit(0) with none at all; only the file's own summary tells them
+// apart. Mutants: each of the three rules left out (late words, exit code, no summary), each of the two late words, the missing summary
+// looked at for each file's end or in a run with a file without tests, a test that began known only by its start, the file told twice.
+test('the real run: an error after its test, after all tests, and a process that ends early or with another code are the file\'s own failure, also after a case that had failed before; a plain failed case is not', () => {
+  const OLD = `${HEAD}const wait = ms => new Promise(done => setTimeout(done, ms))\ntest('old', bad)\n`
+  const ends = how => `${OLD}test('b', async () => { await wait(300); ${how} })\ntest('c', () => {})\n`
+  for (const [name, text, failed] of [
+    ['a plain failure', `${OLD}test('b', () => {})\n`, false],
+    ['a timer that throws', `${OLD}test('b', () => { setTimeout(() => { throw new Error('late') }, 20) })\ntest('c', () => wait(300))\n`, true],
+    ['a throw after all tests', `${OLD}setTimeout(() => { throw new Error('after all') }, 300)\n`, true],
+    ['exit 3', ends('process.exit(3)'), true],
+    ['exit 1', ends('process.exit(1)'), true],
+    ['exit 0', ends('process.exit(0)'), true],
+    ['a kill', ends("process.kill(process.pid, 'SIGKILL')"), true],
+    ['another code after its summary', `${OLD}process.on('exit', () => process.reallyExit(5))\n`, true],
+  ]) {
+    const { text: lines } = play({ 'x.test.mjs': text })
+    const run = readRun(lines, 'test/x.test.mjs')
+    assert.deepEqual([run.ended, run.cases, run.fileFailed, run.elsewhere], [true, [['old']], failed, false], `${name}: ${lines}`)
+    assert.equal(lines.split('\n').filter(line => line.includes('"case":null')).length, failed ? 1 : 0, `${name}, once: ${lines}`)
+  }
+  // Several files at once, as in a main run: one ends early after its tests passed, one fails, one only passes, and the others start no test (an empty
+  // file, one whose tests a condition leaves out) or skip all of theirs. Only the first has failed itself.
+  const many = play({
+    'early.test.mjs': `${HEAD}test('a', () => new Promise(done => setTimeout(done, 300)))\ntest('b', () => { process.exit(0) })\ntest('c', () => {})\n`,
+    'plain.test.mjs': `${OLD}test('slow', () => wait(600))\n`, 'green.test.mjs': `${HEAD}test('passes', () => {})\n`, 'none.test.mjs': 'export {}\n',
+    'left-out.test.mjs': `${HEAD}if (process.env.NO_SUCH_THING) test('never', () => {})\n`,
+    'skipped.test.mjs': "import test, { describe, it } from 'node:test'\ntest('one', { skip: 'not here' }, () => {})\ndescribe.skip('two', () => { it('x', () => {}) })\n",
+  }).text
+  const own = many.split('\n').filter(line => line.includes('"case":null')).map(line => JSON.parse(line).file)
+  assert.deepEqual(own.map(file => file.split(/[\\/]/).at(-1)), ['early.test.mjs'], many)
+  // The other readers of a main run's lines (the open files for a stall or a stop, the files' times with P4's list, how far the run is) make the
+  // same of them without such a line.
+  const rest = many.split('\n').filter(line => !line.includes('"case":null')).join('\n')
+  for (const read of [openFiles, fileTimes, endings]) {
+    assert.deepEqual(read(many), read(rest), read.name)
+    assert.deepEqual(read(many.slice(0, many.length / 2)), read(many.slice(0, many.length / 2).split('\n').filter(line => !line.includes('"case":null')).join('\n')), `${read.name}, half way`)
+  }
+})
+
+// A signal, which Windows never reports, and what only made-up events can mix. Mutants: the signal not looked at, an exit code of 1 told, words of a
+// test's own diagnostic taken for node's.
+test('a file that a signal ended has failed itself; an exit code of 1 alone, and a diagnostic with other words, say nothing', async () => {
+  const file = 'C:\\gate\\test\\x.test.mjs'
+  const at = (type, data) => ({ type, data: { file, nesting: 0, ...data } })
+  const end = error => at('test:complete', { name: 'test\\x.test.mjs', details: { error: { failureType: 'subtestsFailed', ...error } } })
+  const play = async (...events) => {
+    let text = ''
+    for await (const line of openFilesReporter([at('test:start', { name: 'old' }), at('test:fail', { name: 'old', details: { error: { failureType: 'testCodeFailure' } } }), at('test:summary', {}), ...events, { type: 'test:summary', data: { counts: { tests: 1 } } }])) text += line
+    return readRun(text, 'test/x.test.mjs').fileFailed
+  }
+  assert.equal(await play(end({ exitCode: null, signal: 'SIGKILL' })), true)
+  assert.equal(await play(end({ exitCode: 1, signal: null })), false)
+  assert.equal(await play(end({})), false)
+  assert.equal(await play(at('test:diagnostic', { message: 'a test that says: asynchronous activity after the test ended' }), end({ exitCode: 1, signal: null })), false)
+})
+
+// Mutants: a timeout or a cancelled case not marked, every failed one marked, the mark not read.
+test('the real run: a case that timed out is marked late (as is a cancelled one, above); one that failed is not', () => {
+  const { text } = play({ 'late.test.mjs': `${HEAD}test('fails', bad)\ntest('times out', { timeout: 40 }, () => new Promise(done => setTimeout(done, 400)))\n` })
+  const { cases, late } = readRun(text, 'test/late.test.mjs')
+  assert.deepEqual([cases, late], [[['fails'], ['times out']], [false, true]])
+})
+
+// The core review: node gives a case the file that calls test(). Mutants: the case left out, or its file taken for the test file.
+test('the real run: a case that a helper defines counts, and its run failed in another file too', () => {
+  const { text } = play({ 'x.test.mjs': `${HEAD}import { shared } from './helper.mjs'\ntest('own', bad)\nshared(bad)\n`, 'helper.mjs': "import test from 'node:test'\nexport const shared = bad => test('from the helper', bad)\n" }, ['x.test.mjs'])
+  const run = readRun(text, 'test/x.test.mjs')
+  assert.deepEqual([run.cases, run.elsewhere, run.fileFailed], [[['own'], ['from the helper']], true, false])
 })
 
 // Mutants: a run with no summary counts as ended, a line cut off ends the reading, a count that is no number.
 test('a run that did not end by itself has no summary line, so it did not end and has no count, whatever it says; a line cut off by the stop is passed over', () => {
   const fail = JSON.stringify({ at: 'fail', file: String.raw`C:\gate\test\work\x.test.mjs`, case: ['group', 'case'] })
-  const none = { ended: false, tests: null, cases: [], fileFailed: false }
+  const none = { ended: false, tests: null, cases: [], late: [], fileFailed: false, elsewhere: false }
   assert.deepEqual(readRun(''), none)
   assert.deepEqual(readRun(undefined), none)
-  assert.deepEqual(readRun(`${JSON.stringify({ at: 'start', file: 'x', test: null })}\n${fail}\n{"at":"summary","te`, 'test/work/x.test.mjs'), { ...none, cases: [['group', 'case']] })
-  assert.deepEqual(readRun(`{"at":"fa\n${fail}\nnull\n7\n{"at":"summary","tests":"3"}\n`, './TEST/work/X.test.mjs'), { ...none, ended: true, cases: [['group', 'case']] })
+  assert.deepEqual(readRun(`${JSON.stringify({ at: 'start', file: 'x', test: null })}\n${fail}\n{"at":"summary","te`, 'test/work/x.test.mjs'), { ...none, cases: [['group', 'case']], late: [false] })
+  assert.deepEqual(readRun(`{"at":"fa\n${fail}\nnull\n7\n{"at":"summary","tests":"3"}\n`, './TEST/work/X.test.mjs'), { ...none, ended: true, cases: [['group', 'case']], late: [false] })
 })

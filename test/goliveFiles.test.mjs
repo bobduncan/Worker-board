@@ -10,7 +10,8 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { checkOf } from '../src/landing.mjs'
-import { LAND_GLOBS, LAND_TEST, changedFiles, globToRegExp, goliveFiles, landTestWhy, testFiles } from '../src/goliveFiles.mjs'
+import { LAND_GLOBS, LAND_TEST, changedFiles, globToRegExp, goliveFiles, landTestWhy, pathsOf, testFiles } from '../src/goliveFiles.mjs'
+import { removeDir } from './tempDir.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 
@@ -68,8 +69,32 @@ test('the change is read against refs/heads/main with --no-renames (a renamed fi
   const asked = []
   const git = args => { asked.push(args.join(' ')); return asked.length === 1 ? null : 'src/old.mjs\nsrc/new.mjs\n' }
   assert.deepEqual(changedFiles(git), ['src/old.mjs', 'src/new.mjs'])
-  assert.deepEqual(asked, ['diff --name-only --no-renames refs/heads/main...HEAD', 'diff --name-only --no-renames origin/main...HEAD'])
+  assert.deepEqual(asked, ['refs/heads/main', 'origin/main'].map(base => `-c core.quotepath=off diff --name-only --no-renames ${base}...HEAD`))
   assert.equal(changedFiles(() => null), null)
+})
+
+// The core review. Mutants: git's quotes left on, a path it still quotes taken as it is, or passed over.
+test('real git: a name with another letter comes as it is, and a name git still quotes means that nobody can tell', async () => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'golive-quoted-'))
+  try {
+    const git = args => {
+      const ran = spawnSync('git', ['-C', dir, '-c', 'user.name=T', '-c', 'user.email=t@t.invalid', ...args], { encoding: 'utf8', windowsHide: true })
+      return ran.status === 0 ? ran.stdout : null
+    }
+    git(['init', '-q', '-b', 'main'])
+    git(['commit', '-q', '--allow-empty', '-m', 'main'])
+    git(['switch', '-q', '-c', 'feat'])
+    mkdirSync(join(dir, 'fixtures'))
+    writeFileSync(join(dir, 'fixtures', 'café.json'), '{}')
+    git(['add', '-A'])
+    assert.notEqual(git(['commit', '-q', '-m', 'feat']), null)
+    assert.deepEqual(changedFiles(git), ['fixtures/café.json'])
+    assert.match(git(['diff', '--name-only', 'main...HEAD']), /^"fixtures/, 'as git says it by itself')
+  } finally {
+    await removeDir(dir)
+  }
+  assert.deepEqual(pathsOf('a.mjs\r\n\n fixtures/é.json \n'), ['a.mjs', 'fixtures/é.json'])
+  assert.equal(pathsOf('a.mjs\n"fixtures/a\\tb.json"\n'), null)
 })
 
 // The old land.ps1 runs the very same call (`npm test -- --gate`) for this branch's own go-live.
