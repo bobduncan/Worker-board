@@ -549,6 +549,7 @@ test('F132: a failure is sure only with both a place and a hash in their own for
   const of = over => kindsOf(readRun(`${JSON.stringify({ at: 'fail', run: 'r', file: 'x', case: ['a'], ...over })}\n`))
   for (const place of ['1:2', '10:5 < 20:3 < 4:44']) assert.deepEqual(of({ place, same }), ['sure'])
   assert.deepEqual(readRun(`${JSON.stringify({ at: 'fail', run: 'r', file: 'x', case: ['a'], place: '1:2', same })}\n`).marks, [{ place: '1:2', same }])
+  assert.deepEqual(readRun(`${JSON.stringify({ at: 'fail', run: 'r', file: 'x', case: ['a'], late: true, place: '1:2', same })}\n`).marks, [null], 'a late one has no mark')
   assert.deepEqual([of({ late: true }), of({ late: true, place: '1:2', same }), of({ late: true, unsure: 'limit' }), of({ unsure: 'limit' }), of({ unsure: 'limit', place: '1:2', same })], [['late'], ['late'], ['late'], ['limit'], ['limit']])
   for (const over of [
     {}, { place: '1:2' }, { same }, { place: '', same }, { place: '1:2 <', same }, { place: '1:2,3:4', same }, { place: 'x 1:2', same }, { place: ['1:2'], same }, { place: 1, same },

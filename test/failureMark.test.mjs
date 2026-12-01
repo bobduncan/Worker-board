@@ -33,6 +33,9 @@ test('each condition of a sure failure: an assertion by its type, code and name,
     ['words of a time limit in its message', failed({ message: 'the page timed out' }), {}, 'limit'],
     ['words of a time limit in a value', failed({ actual: 'it was cancelled' }), {}, 'limit'],
     ['words of a time limit in its cause', failed({ cause: { message: 'a TimeoutError' } }), {}, 'limit'],
+    ['words of a time limit as a name', failed({ actual: { cancelled: 1 } }), {}, 'limit'], ['as the name of a symbol', failed({ actual: { [Symbol('timed out')]: 1 } }), {}, 'limit'],
+    ['in a map', failed({ actual: new Map([['a', 'timed out']]) }), {}, 'limit'], ['as a key in a map', failed({ actual: new Map([['timed out', 1]]) }), {}, 'limit'],
+    ['in a set', failed({ actual: new Set(['timed out']) }), {}, 'limit'], ['in the pattern it looked for', failed({ expected: /timed out/ }), {}, 'limit'],
     ['skipped, with a reason', failed(), { skip: 'not here' }, 'skipped'], ['skipped', failed(), { skip: true }, 'skipped'], ['skipped, in a way of its own', failed(), { skip: '' }, 'skipped'],
     ['no error', undefined, { details: {} }, 'other'], ['no details', undefined, { details: undefined }, 'other'],
   ]) assert.deepEqual(mark(cause, over), { unsure: why }, what)
@@ -69,6 +72,7 @@ test('its place is every frame of the test file itself, from the first one to th
     ['the runner only before it', { frames: [RUNNER, at('10:5')] }],
     ['cut off at ten frames', { frames: Array.from({ length: 10 }, () => at('9:64', FILE, 'down ')) }],
     ['the runner only by name', { frames: [at('10:5'), at('1:1', 'C:\\gate one\\node-internal\\test_runner\\test.mjs')] }],
+    ['more frames than are read', { frames: [at('10:5'), ...Array(250).fill(node), RUNNER] }],
     ['a frame that is too long to read', { frames: [at('7:31'), `    at ${'x'.repeat(5000)} (${pathToFileURL(FILE).href}:5:3)`, RUNNER] }],
     ['another stack than its message', { stack: `AssertionError [ERR_ASSERTION]: other words\n${at('10:5')}\n${RUNNER}` }],
     ['no stack', { stack: undefined }], ['a stack that is no text', { stack: 7 }],
@@ -78,6 +82,8 @@ test('its place is every frame of the test file itself, from the first one to th
   // What looks like a frame in the message is none.
   assert.equal(placeOf({ message: `it said:\n${at('1:1')}\n${RUNNER}\nthe end` }).place, '10:5')
   assert.deepEqual(mark(failed(), { file: undefined }), { unsure: 'place' })
+  // An error of its own while it is read: never out of it.
+  assert.deepEqual(placeOf({ frames: [at('10:5'), '    at x (file:///C:/a%2Fb.mjs:1:1)', RUNNER] }), { unsure: 'unreadable' })
 })
 
 // Mutants: the message, operator, actual or expected left out of the hash, a key that is missing counted as undefined, the stack or another key in it.
@@ -98,6 +104,7 @@ test('its hash is of the whole message, operator and both values, as node passed
   for (const value of [undefined, null, '', 0, -0, NaN, true, 10n, [], {}, [, 1], new Map(), new Set([[]]), /a/g, new Date(NaN), Buffer.from('x'), new Float64Array(2), Object.create(null)]) {
     // Each side has a copy of its own process's value. (The value itself may be kept in another form than its copy: an empty list is.)
     const copy = () => deserialize(serialize(value))
+    assert.match(same({ actual: copy() }) ?? 'none', /^[0-9a-f]{64}$/, `sure: ${typeof value} ${String(Object.prototype.toString.call(value))}`)
     assert.equal(same({ actual: copy() }), same({ actual: copy() }), `the same: ${typeof value} ${String(Object.prototype.toString.call(value))}`)
   }
   const circle = () => {
@@ -105,6 +112,7 @@ test('its hash is of the whole message, operator and both values, as node passed
     one.self = one
     return one
   }
+  assert.match(same({ actual: circle() }) ?? 'none', /^[0-9a-f]{64}$/)
   assert.equal(same({ actual: circle() }), same({ actual: circle() }))
   for (const name of ['operator', 'actual', 'expected']) assert.deepEqual(mark(without(failed(), name)), { unsure: 'values' }, name)
   assert.equal(mark(failed({ actual: undefined })).unsure, undefined, 'a value that is there and is undefined')
@@ -129,10 +137,10 @@ test('nothing in an error is run, and one that is too big, too deep or made by a
     ['a getter', { get a() { return run() } }], ['a getter in a list', [Object.defineProperty({}, 'x', { get: run })]], ['a hidden getter', Object.defineProperty({}, 'x', { get: run, enumerable: false })],
     ['a getter by a symbol', { get [Symbol('x')]() { return run() } }], ['a proxy', trap], ['a proxy in a map', new Map([['a', trap]])], ['a proxy as a key', new Map([[trap, 1]])], ['a proxy in a set', new Set([trap])],
     ['a proxy as a prototype', Object.create(trap)], ['a function', run], ['a function inside', { a: { run } }], ['a symbol', Symbol('x')], ['an own class', new Own()],
-    ['its own inspect', { [Symbol.for('nodejs.util.inspect.custom')]: run }], ['its own toString', { toString: run }], ['a promise', Promise.resolve(1)], ['a real error', new Error('real')], ['a boxed text', Object('text')],
+    ['its own inspect', { [Symbol.for('nodejs.util.inspect.custom')]: run }], ['its own toString', { toString: run }], ['a promise', Promise.resolve(1)], ['a real error', new Error('real')], ['a real error whose stack is only data', Object.defineProperty(new Error('real'), 'stack', { value: 'Error: real' })], ['a boxed text', Object('text')],
     ['a long text', 'x'.repeat(2_000_000)], ['many texts', Array.from({ length: 9000 }, (_, n) => `${n}`.padEnd(100))], ['a long name', { ['x'.repeat(2_000_000)]: 1 }],
     ['a long name by a symbol', { [Symbol('x'.repeat(2_000_000))]: 1 }], ['a long list', Array.from({ length: 100_000 }, () => 0)], ['a long empty list', new Array(4_000_000_000)], ['many keys', Object.fromEntries(Array.from({ length: 50_000 }, (_, n) => [n, n]))],
-    ['a big map', new Map(Array.from({ length: 50_000 }, (_, n) => [n, n]))], ['a big set', new Set(Array(50_000).keys())], ['many bytes', new Uint8Array(1_000_000)], ['a long pattern', new RegExp('x'.repeat(1_100_000))],
+    ['a big map', new Map(Array.from({ length: 50_000 }, (_, n) => [n, n]))], ['a big set', new Set(Array(50_000).keys())], ['many bytes', new Uint8Array(1_000_000)], ['many lists of bytes', Array.from({ length: 4 }, () => new Uint8Array(40_000))], ['a long pattern', new RegExp('x'.repeat(1_100_000))],
     ['a huge number', 1n << 1_000_000n], ['a huge number below 0', -(1n << 1_000_000n)], ['101 deep', deep(101)], ['30,000 deep', deep(30_000)], ['deep in lists', JSON.parse(`${'['.repeat(5000)}${']'.repeat(5000)}`)],
   ]) {
     for (const [where, cause] of [['as the actual value', failed({ actual: value })], ['as its cause', failed({ cause: value })], ['as the error itself', value]]) {

@@ -179,6 +179,7 @@ test('F132: what main cannot excuse is said of each case in plain words: another
     assert.equal(same([[A], { unsure: { 0: why } }], [[A]]).why, `here 'group > a' failed ${said}, so nobody can tell whether it is main's failure`)
     assert.equal(same([[A], { unsure: { 0: why } }], [[A], { unsure: { 0: why } }]).why, `'group > a' failed ${said}, here and on main, so main excuses nothing`)
   }
+  assert.equal(same([[A]], [[A], { unsure: { 0: 'a reason of later' } }]).why, `on main 'group > a' failed ${words.unreadable}, so nobody can tell whether it is the same failure`)
   const LESS = "main has the same failure of 'group > a' less often"
   for (const [alone, main, why] of [
     [[[A]], [[A], { marks: { 0: mark('11:5') } }], "on main 'group > a' failed in another place"],
