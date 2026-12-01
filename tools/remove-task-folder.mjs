@@ -10,6 +10,7 @@
 // holderWords): no second copy of that code. A folder that is no worktree gets its links taken away and is left for the
 // caller to remove (it holds none now, so rm -rf is safe).
 
+import '../src/gitEnv.mjs' // first (F125)
 import { execFile } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'

@@ -33,6 +33,7 @@
 // no keeper of this folder starts one (src/keeperStart.mjs `runsAlready`). PowerShell and netstat run hidden (windowsHide: this script runs detached
 // from a chat's mod; a console program started without it pops a terminal up, 758178e5).
 
+import './src/gitEnv.mjs' // first (F125)
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { constants as osConstants, setPriority } from 'node:os'

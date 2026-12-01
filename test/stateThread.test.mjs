@@ -17,6 +17,7 @@ import { buildState } from '../src/state.mjs'
 import { withLight } from '../src/stateBuild.mjs'
 import { holdBuild, LATE, MOST_FAILURES, stateThread } from '../src/stateThread.mjs'
 import { answer } from '../src/stateWorker.mjs'
+import { loopCpu } from './loopCpu.mjs'
 
 const NOW = Date.UTC(2026, 10, 25, 18, 50)
 const PROJECT = join(tmpdir(), 'garden')
@@ -108,11 +109,8 @@ parentPort.on('message', ({ id, raw }) => {
   await builder.build({ holdMs: 1500, ticks: 0 }, {})
   const timer = setInterval(() => Atomics.add(ticks, 0, 1), 20)
   t.after(() => clearInterval(timer))
-  const cpu = process.threadCpuUsage()
-  const threaded = await loopHeld(() => builder.build({ holdMs: 1500, ticks: TICKS }, {}))
-  const { user, system } = process.threadCpuUsage(cpu)
+  const { answer: threaded, cpuMs } = await loopCpu(() => loopHeld(() => builder.build({ holdMs: 1500, ticks: TICKS }, {})))
   clearInterval(timer)
-  const cpuMs = Math.round((user + system) / 1000)
   t.diagnostic(`19:50 case: ${threaded.answer.ticks} ticks, ${cpuMs} ms CPU of the loop, longest gap ${threaded.most} ms`)
   assert.equal(threaded.answer.built, 'in the thread')
   assert.ok(threaded.answer.ticks >= TICKS, `the loop's timer ticked only ${threaded.answer.ticks} times while the thread built: the loop waited for the build`)
@@ -124,6 +122,28 @@ parentPort.on('message', ({ id, raw }) => {
   assert.ok(looped.most >= 1400, `the loop was held only ${looped.most} ms by a build in it`)
 })
 
+/** B1674: a build that has not ended after this long never will (only a fault gets here): the case says so instead of hanging. */
+const NEVER_MS = 30_000
+async function ended(build, what) {
+  let timer = null
+  const never = new Promise((_, fail) => {
+    timer = setTimeout(() => fail(new Error(`${what} never ended: its thread's end or answer went unnoticed, or the build was not made in the loop`)), NEVER_MS)
+  })
+  try {
+    return await Promise.race([build, never])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// B1674: this case gave the thread 1 s (limitMs) and failed a go-live check on 2026-11-30 and 3 of B1644's 21 runs under load, always
+// with "the state thread gave no build within 1 s". The likely cause, not proven: on a busy PC a thread that only started late was
+// taken for a hung one. A thread made to start 1.5 s late gave just that error, but B1674's own runs under load never had one over
+// 0.1 s late. The case
+// is about threads that fail, not threads that hang (the next case, with its 500 ms, is), so here the build's timer (`setTimer`)
+// never runs out: however late a thread starts, only its own error, end or answer ends its build. What failing looks like: an end
+// nobody notices, or a given up build that is not made in the loop, "never ended" (`ended`, after NEVER_MS); a copy failure that
+// does not turn the thread off at once, or a failure that does, at the checks of off().
 test('the fallback: a thread that throws, ends or cannot send back is given up once, and every build is made in the loop', { timeout: 60_000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'state-thread-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -136,30 +156,39 @@ test('the fallback: a thread that throws, ends or cannot send back is given up o
     // The thread's build cannot be sent back (stateWorker.mjs's own answer then).
     copy: await threadFile(dir, 'copy.mjs', 'import { parentPort } from \'node:worker_threads\'\nparentPort.on(\'message\', ({ id }) => parentPort.postMessage({ id, error: { message: \'could not be cloned\' }, copyFailed: true }))\n'),
   }
+  let slowest = 0
   for (const [kind, file] of Object.entries(cases)) {
     const failed = []
     const offs = []
     let starts = 0
-    const builder = stateThread({ inLoop, file, failed: error => failed.push(error.message), offForGood: error => offs.push(error.message), limitMs: 1_000, start: url => { starts += 1; return new Worker(url) } })
+    const builder = stateThread({ inLoop, file, failed: error => failed.push(error.message), offForGood: error => offs.push(error.message), setTimer: () => null, clearTimer: () => {}, start: url => { starts += 1; return new Worker(url) } })
     t.after(() => builder.close())
-    const first = await builder.build({ a: 1 }, { b: 2 })
+    const build = async (raw, options) => {
+      const from = performance.now()
+      const built = await ended(builder.build(raw, options), `${kind}: the build of ${JSON.stringify(raw)}`)
+      slowest = Math.max(slowest, performance.now() - from)
+      return built
+    }
+    const first = await build({ a: 1 }, { b: 2 })
     assert.deepEqual(first, { built: 'in the loop', raw: { a: 1 }, options: { b: 2 } }, kind)
     assert.equal(builder.lastWay(), 'loop', kind)
     // A copy that cannot work is off for good at once; a thread that threw or ended is tried anew, MOST_FAILURES times in all.
     if (kind !== 'copy') {
       assert.equal(builder.off(), null, kind)
-      for (let n = 2; n <= MOST_FAILURES; n += 1) assert.deepEqual(await builder.build({ a: n }, {}), { built: 'in the loop', raw: { a: n }, options: {} }, kind)
+      for (let n = 2; n <= MOST_FAILURES; n += 1) assert.deepEqual(await build({ a: n }, {}), { built: 'in the loop', raw: { a: n }, options: {} }, kind)
       assert.equal(starts, MOST_FAILURES, kind)
     }
     assert.notEqual(builder.off(), null, kind)
     // Every build after it in the loop too, with no thread started, and the spell is said once.
     const started = starts
-    assert.deepEqual(await builder.build({ a: 9 }, { b: 4 }), { built: 'in the loop', raw: { a: 9 }, options: { b: 4 } }, kind)
+    assert.deepEqual(await build({ a: 9 }, { b: 4 }), { built: 'in the loop', raw: { a: 9 }, options: { b: 4 } }, kind)
     assert.equal(starts, started, kind)
     assert.equal(failed.length, 1, `${kind}: ${JSON.stringify(failed)}`)
     // Chat 1's core review: off for good is said once, on its own line.
     assert.equal(offs.length, 1, `${kind}: ${JSON.stringify(offs)}`)
   }
+  // The measure: over 1000 ms the old limit took the thread for a hung one.
+  t.diagnostic(`fallback: the slowest build took ${Math.round(slowest)} ms`)
 })
 
 test('chat 1\'s check: a thread that hangs past its limit is ended, its old raw never built; the read anew is built in the loop; a hang never turns the thread off', { timeout: 60_000 }, async t => {

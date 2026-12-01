@@ -7,7 +7,7 @@
 // 0.4 s), and a file held for longer fails. Any other error (broken JSON, a folder in its place) fails the wait at once,
 // as it is a real fault.
 
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 
 import { absentAs, again } from '../src/write.mjs'
 
@@ -19,3 +19,6 @@ export async function readJsonForWait(file, read = readFile) {
 
 /** The text of `file`, or '' while the file is not there (a log the board appends to). */
 export const readTextForWait = (file, read = readFile) => again(() => read(file, 'utf8')).catch(absentAs(''))
+
+/** B1674: when `file` was last written (ms), by the same rule: -Infinity while it is not there. `look` is for the tests. */
+export const writtenAtForWait = (file, look = stat) => again(() => look(file)).then(found => found.mtimeMs, absentAs(-Infinity))

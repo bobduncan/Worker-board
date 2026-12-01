@@ -4,6 +4,7 @@
 // made-up board (fixtures/land/server.mjs) did that with git on every gate (2026-11-09, traced: "terminal popups").
 // Scope: all code outside test/ (tests run inside the test runner's own hidden console); see DESIGN.md "No terminal windows".
 
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'

@@ -4,6 +4,7 @@
 // today. Each known tie names the part of ANY-PROJECT-PLAN.md that removes it, and this list only shrinks: a new tie
 // fails here, and so does a removed one until its count is lowered.
 
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'

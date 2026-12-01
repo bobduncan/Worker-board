@@ -3,6 +3,7 @@
 // limit: 20 s for a local call, 60 s for fetch, push and ls-remote (a push gets more with its bytes). Content is compared by
 // git blob id (`blobOf`: the same sha1 git computes, so no git call per file), never by raw bytes. Nothing here forces a push.
 
+import '../gitEnv.mjs' // first (F125)
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'

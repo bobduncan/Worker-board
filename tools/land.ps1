@@ -69,6 +69,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+# F125: before any git: no variable that names another repository (the list of src/gitEnv.mjs, which says why), here or in what this starts.
+Get-ChildItem Env: | Where-Object { $_.Name -match '^(?:GIT_DIR|GIT_WORK_TREE|GIT_IMPLICIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_PREFIX|GIT_NAMESPACE|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_SHALLOW_FILE|GIT_GRAFT_FILE|GIT_NO_REPLACE_OBJECTS|GIT_REPLACE_REF_BASE|GIT_CONFIG|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_(?:KEY|VALUE)_\d+)$' } | ForEach-Object { Remove-Item -LiteralPath "Env:\$($_.Name)" }
 
 # ---- running programs (a .NET process: stdout, stderr and the exit code each on their own, whatever PowerShell 5.1 does) ----
 function ConvertTo-Arg([string]$Arg) {
