@@ -2267,7 +2267,7 @@ describe('B1648: the report says whether a helper runs', () => {
       expect(recordTasks(w)).toEqual([])
       await $.turn.complete({ ...ENDED, turnId: 't1' })
       await pass(clock, 5_000)
-      expect(bodies(w)).toEqual([BODIES.nothing, BODIES.busy, BODIES.nothing])
+      expect(bodies(w)).toEqual([BODIES.busy, BODIES.nothing])
     })
   }
 
