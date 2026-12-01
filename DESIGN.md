@@ -341,7 +341,8 @@ what to do next; takes no tasks"), a teal accent and a light for its sign:
   ago, as `queuedFor` counts them), oldest first (the questions it answers first and the refines it was asked, as above;
   incidents, goal evaluations, any other word by its command, else "message"), then the steps the board will ask it to refine
   next, each **next to refine**, in the board's own order (`refineQueue`, src/refineGate.mjs, the order `refineWhenDue` asks
-  in; the server adds them in `getState`, as only it keeps the refine gate). A row's id is the word's `about` when that is an
+  in; the server adds them in `getState`, as only it keeps the refine gate; B1691: so not a step whose round was only just
+  written, for its 5 minutes). A row's id is the word's `about` when that is an
   item's id; its title the store item's, else the first line of the word (100 characters at most); its link `#details=` for
   B, Q, I, `#supervisor` for X, the Goals part for G, none for a word without an id. The same kind and id twice (a goal asked
   twice) is one row; a word about an incident that is fixed or closed or a step that is done or dropped is not shown. N is
@@ -557,7 +558,8 @@ its block was last written (an ask under it, its refine questions, or accepting 
 then (B1659) a step on the ready list that waits for the Advisor, also an old one (`back`, below), then a new step (above the highest one on the backlog at its first
 look, kept in `data/refine-gate.json`), each until it is ready: once with no block, and once more each time its block
 stands answered and not ready (an ask remembers the block it was about, `before`); never the person's steps, finished
-ones or steps in progress, and never a block with questions open, which waits for the person's answers. The board's
+ones or steps in progress, never a block with questions open, which waits for the person's answers, and (B1691, below) none
+for 5 minutes after a round was written. The board's
 own asks stop at three per step that arrived and three that did not, with 15 minutes after one that did not (B1659: a dropped
 word is one that did not); B312: only the rounds since the person last answered on the step count (`refineStop`), so a new
 answer gets its fold round; B1659: or since its last return or its last closed ask, whichever is newest. Seen live 2026-10-18: the person answered Q31 under B35 at 13:01, the Advisor's card said "Your answers on B35
@@ -584,7 +586,8 @@ status, so a word about such a step never held the gate. Now the status goes by 
 there is never `progress`, whatever its Branch or a card says (`isUnderWay`; `storeState`, `src/work/read.mjs`). Finished
 steps, the person's own, every other state and a board without a store stay as they were. The page reads the same status, so
 its "In progress" chip and filter and the warning before a step is closed no longer say that somebody works on such a step.
-- **Which steps, and when.** However a step came back (`line-returned`, `line-out`, a give-back, a put-down): one word when
+- **Which steps, and when** (B1691: none for 5 minutes after a round was written, unless something happened since; below).
+  However a step came back (`line-returned`, `line-out`, a give-back, a put-down): one word when
   its round is open, or when it is ready and a decide or a look (or a do answered with a no) was answered since; none while
   an ask under it is open, and none when it is ready with nothing new. In the gate's table `back` (the store says refined,
   whatever the step's number) comes after `answer` and before `new`: finished work waits behind it.
@@ -625,6 +628,36 @@ its "In progress" chip and filter and the warning before a step is closed no lon
 Tests: `test/refineBack.test.mjs` (the two cases, every way back by its real call, every way an ask closes, the key, the cap),
 `test/refineBackBoard.test.mjs` (restarts, failed reads and writes, a missing partner and pauses, on the board's real loop),
 `test/work/owedLine.test.mjs` and `test/work/goliveLine.test.mjs` (the line's calls and its runner).
+
+**No word for a round that was only just written (B1691).** The Advisor writes a round with two calls, `refine` and `refined`,
+usually 10 to 20 seconds apart. A look between them found the round open and sent a word for it, and so did a look up to 6
+seconds after them, as it works from a state that is a few seconds old. Of the 38 words for round 2 or later from 2026-11-20
+to 12-01, 28 were like that: each cost the Advisor a turn and used up one of the step's three tries.
+- **The rule** (`justWrittenUntil`, in `needsRefine`, so every row of the gate's table, `refineQueue` and "Next for it" follow
+  it): no word for 5 minutes (`JUST_WRITTEN_MS`, a constant) from the end of the minute of the step's newest "refined, round N"
+  line in its History, whoever wrote it. After that all is as before: a round left open gets its one word, 5 to 6 minutes after
+  it was written (as soon as no other refine is open). "refined is ready" starts no wait. In the 190 rounds of those days that
+  were followed by a `refined` that worked, it came at most 58 s later.
+- **No wait once something happened after that line**: an answer or a return further down in the History, or an ask under the
+  step that closed in a later minute (`refined.closed`). The word then goes at once. The times are to the minute, so an ask
+  that closed in the line's own minute counts as before it: its word waits 6 minutes at most. A question that the new round
+  itself withdraws is no closed ask. A fix the board made open has no such line, so its first word goes at once.
+- **Why a fixed wait, not the end of the turn that wrote the round.** A word is typed only once the Advisor's turn has ended,
+  so a turn longer than the 5 minutes loses nothing. And the gate needs no report of a turn's end: one that stayed "busy" (a
+  chat whose link to the board is gone) could hold the word of a round left open with no end. The time also covers a state
+  that is older than the store, so the gate reads the store no second time.
+- **What it leaves alone**: the person's own Refine (it goes at once), another step's word, a fix's hourly word, the words'
+  text, the outbox sweep and the three tries.
+- **The none-ready signal** leaves out the steps that the Advisor has (`withAdvisor`, by the same rule; state.mjs `skip`): "its
+  round was just written", as the step is not in the gate's line then, and "a word to the Advisor is in flight", as the status
+  of a step on the ready list reads "held" whatever word is on its way, so it was named as a cause from its word on. Only
+  steps of the gate's table whose block waits for the Advisor: a step held for something else stays a cause.
+- **What failing would look like.** A refine word of the board's (the outbox, `board`) less than 5 minutes after its step's
+  "refined, round N" line, with no answer, return or closed ask after that line. Or a round left open for over 6 minutes,
+  with no refine open, no ask open under its step and the board not stopped on it, and still no word. Or a none-ready note
+  that names a step in its 5 minutes, or one with its refine word open.
+Tests: `test/refineBack.test.mjs` ("just written": the real calls, also from a state read between the two),
+`test/refineBackBoard.test.mjs` (the board's real loop) and `test/stepStatus.test.mjs` (none-ready).
 
 **A step's asks are its refine questions (B309).** Seen live on 2026-10-18: the board sent the Advisor a fold round for
 a step whose block listed no questions of its own while two asks under it, filed by its worker, were still open. Every
@@ -8362,7 +8395,7 @@ standard K6 Screens had no foundation built) while the Goals/Focus part said "B1
   free (the hand-out's `idleWorkers`, with the reconciler's `restFree` and `stuck`) for 10 of the board's running minutes (after the
   person's pause and the board's off spells; none while the board resumes). Causes someone has are left out: a word to the Advisor in
   flight or held, a refine waiting for answers, for the partner or stopped, a step in the refine gate's line (`refineQueue`, from its
-  kept first look), a rebuild hold, a blocker given or at work, or a blocker whose own chain of "Blocked by" (depth 10, loops ended) reaches a step at work (B1123 to B1126, 11 Nov); with none left there is no signal. The state's `noWork` is the one
+  kept first look), a step that the Advisor has (B1691, `withAdvisor`: its round was only just written, or its refine word is open), a rebuild hold, a blocker given or at work, or a blocker whose own chain of "Blocked by" (depth 10, loops ended) reaches a step at work (B1123 to B1126, 11 Nov); with none left there is no signal. The state's `noWork` is the one
   signal: the Overview's simple view shows it as one quiet line with a link to the step (no amber), and the repair rule `none-ready`
   reads it (`view.noWork`): a note to the main chat per cause and at most ONE word to the partner per signal, listing the causes and
   never asking for a refine (the gate sends those); nothing while a limit is full or the person pauses. Keys: the step, its kind and a
