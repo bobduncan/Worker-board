@@ -41,7 +41,7 @@ import { landedWaitOf } from './src/work/landedWait.mjs'
 import { chatLogKeeper, isReadOut, leftSubjects } from './src/chatLogs.mjs'
 import { backgroundOf } from './src/chatReport.mjs'
 import { findCodex, makePicture } from './src/codex.mjs'
-import { checkSetting, panelSettings, rebuildsApproved, settingChanged, TEST_SLOTS_ELSEWHERE, testSlotsOf } from './src/boardSettings.mjs'
+import { checkSetting, panelSettings, rebuildsApproved, settingChanged, settingNow, TEST_SLOTS_ELSEWHERE, TEST_SLOTS_KEYS, testSlotsNow, testSlotsWhy } from './src/boardSettings.mjs'
 import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf, notesToMain } from './src/work/lists.mjs'
 import { plainName } from './src/work/names.mjs'
@@ -98,11 +98,12 @@ import { parseGoals } from './src/goals.mjs'
 import { activityFor, askToStep, missingToSteps, stepMadeFrom } from './src/goalSteps.mjs'
 import { PLAN_MOVES, planDecide } from './src/planMoves.mjs'
 import { checkSend, roundPage, rowsOf as rowsOfDemo, stampOf, withRound, wordsOfRound } from './src/demoFeedback.mjs'
-import { FOCUS_DRAFTS, FOCUS_MOVES, backupDue, demoAgain, evaluationsAgain, evaluationsMode, evaluationsRunning, focusAllDone, focusMove, goalChecked, goalReopened, guardGoal, guardsAsking, partDropRefusal, rethinkTalkWords, startEvaluation, undoLine } from './src/focus.mjs'
+import { FOCUS_DRAFTS, FOCUS_MOVES, backupDue, demoAgain, evaluationsAgain, evaluationsMode, evaluationsRunning, focusAllDone, focusMove, goalChecked, goalReopened, guardGoal, guardTrips, guardsAsking, partDropRefusal, rethinkTalkWords, startEvaluation, undoLine } from './src/focus.mjs'
 import { goalsToFree, rethinkHolds } from './src/work/rethink.mjs'
 import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
+import { guardWaiting, keepTripped, lookAtWaiting } from './src/guardWaiting.mjs'
 import { productPlanFile, readMove } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
@@ -1483,13 +1484,21 @@ async function main(args) {
    * of one of its asks: when a part trips (B752: its second failed check without real progress, else its third, since
    * Go, else since its first refined step) the partner is switched to Opus at max and asked for the fundamental
    * evaluation at once, with what was tried: no model question to the person (the person, 2026-10-28).
+   * B1669: with the partner's chat missing (the settings name one) it can't ask it, so a goal that trips the guard now is kept until
+   * the chat is back (`waitingGuards`, run by waitingGuardsNow); until then nothing ran the guard again before another failed check
+   * or answer. One whose map or store can't be read is kept too. A board whose settings name no partner keeps none. Answers true
+   * when it ran to its end.
    */
+  const waitingGuards = guardWaiting({ file: join(HERE, 'data', 'guard-waiting.json') })
   const guardNow = async id => {
-    if (!writesMap || workDir === null || id === null) return
+    if (!writesMap || workDir === null || id === null) return false
     const state = await readState()
-    if ((state.advisor ?? null) === null) return
     // B446: a store it cannot read fails the guard's loop (shown and logged) instead of counting no attempt.
     const items = async () => [...(await readStore(workDir)).items.values()]
+    if ((state.advisor ?? null) === null) {
+      if (namesPartner(config)) await keepTripped(waitingGuards, id, () => guardTrips(id, { goalsFile: projectFile(config, 'goals'), items }))
+      return false
+    }
     // The review of 2026-10-24: an ask from before B752 that stood open is withdrawn outside the goal map's turn
     // (src/focus.mjs `guardGoal`), reading the store anew at each step.
     const done = await guardGoal(id, {
@@ -1498,14 +1507,15 @@ async function main(args) {
       withdrawAsk: async (ask, why) => withdrawGuardAsk(ask, why),
     })
     if (!done.ok) throw new Error(done.why ?? `the goal guard of ${id} failed`)
-    if (done.words === null) return
+    if (done.words === null) return true
     await partnerModeNow(state, (mode, yes) => `the goal guard: ${id} keeps failing its checks: a fundamental evaluation on ${PARTNER_MODES[mode].label}${mode === 'fable' ? `, the person's yes on ${yes}` : ''}`)
     await toPartner(done.words, {}, state)
+    return true
   }
   /**
    * B528: while an evaluation runs and has not ended, its word goes to the partner again every 30 minutes (src/focus.mjs
    * `evaluationsAgain`), so a word that did not arrive (refused, expired, lost) never leaves it waiting unseen. Not while
-   * the person pauses.
+   * the person pauses. B1669: the goals kept while the partner's chat was missing are waitingGuardsNow's, after this one.
    */
   const evaluateAgainNow = async state => {
     if (!writesMap || workDir === null || (state.advisor ?? null) === null || isHolding(state.pause)) return
@@ -1525,6 +1535,16 @@ async function main(args) {
     if (again.length === 0) return
     await partnerModeNow(state, mode => `the goal guard: the evaluation of ${again.map(words => words.about).join(', ')} has not ended (${PARTNER_MODES[mode].label})`)
     for (const words of again) await toPartner(words, {}, state)
+  }
+  /**
+   * B1669: at every pass, the goals kept while the partner's chat was missing (guardNow): the guard runs for each once the chat is
+   * back and the person does not pause. Before that, a goal whose write failed is written again, so a restart keeps it. Nobody
+   * waits for it (`lookAtWaiting`), so a file that hangs holds no pass. Only for those goals, never for every open one: failed
+   * checks from before a Go count again once the person's No reopens the how (src/guardWaiting.mjs). A closing board starts none.
+   */
+  const waitingGuardsNow = state => {
+    if (!writesMap || workDir === null || isClosing) return
+    lookAtWaiting({ goals: waitingGuards, loops, canRun: (state.advisor ?? null) !== null && !isHolding(state.pause), run: guardNow })
   }
   /**
    * B677: every part of the focus goal is done and it has no Demo line: the word `goal demo:` goes to the partner once, then
@@ -2997,7 +3017,7 @@ async function main(args) {
   // (`heavyModeWriter: true`, chat 1's review): at start, on every level change and as a beat on every CPU pass; removed on a
   // clean stop. Only that board reads the core map (once per PC, cached also when there is none). No map: no file, and the
   // queue keeps today's behaviour; the CPU line says so as information.
-  const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, slots: () => testSlotsOf(config), run: fn => loops.run('cpu-mode', fn) }) : null
+  const heavyMode = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) ? modeWriter({ file: modeFileOf(), owner: { pid: process.pid, port: config.port, project: config.project }, slots: ({ away, at }) => testSlotsNow(config, away, at).slots, run: fn => loops.run('cpu-mode', fn) }) : null
   let coreMapNote = null
   // Test-slots: how many heavy runs the queue lets go at once now, by the queue tool's own rule, for the CPU line.
   let queueSlots = () => null
@@ -3036,8 +3056,9 @@ async function main(args) {
     spare: typeof process.send === 'function' ? [process.pid, process.ppid] : [process.pid],
     log: line => console.log(line),
     onLevel: state => {
-      heavyMode?.level(state)
+      const written = heavyMode?.level(state)
       awayKeepers?.sync(state.away, null)
+      return written
     },
     note: () => coreMapNote,
     awayNote: () => awayKeepers?.note() ?? null,
@@ -3047,6 +3068,7 @@ async function main(args) {
     fence: () => workMask,
     heavyFence: () => heavyMask,
     testSlots: () => queueSlots(),
+    testSlotsWhy: (counts, now) => testSlotsWhy(config, heavyMode?.written(), counts, now),
     project: config.project,
     onList: listing => {
       lag?.hear(listing)
@@ -3986,7 +4008,7 @@ async function main(args) {
       const checked = checkSetting(body)
       if (!checked.ok) return checked
       if (historyFrom !== undefined) return { ok: false, status: 409, why: SETTINGS_WHY_NOT }
-      if (checked.key === 'testSlots' && heavyMode === null) return { ok: false, status: 409, why: TEST_SLOTS_ELSEWHERE }
+      if (TEST_SLOTS_KEYS.includes(checked.key) && heavyMode === null) return { ok: false, status: 409, why: TEST_SLOTS_ELSEWHERE }
       if (!isDemo) {
         // T5.2 P4: into the project's board-settings.json when it has one (this PC's keys still into config.json).
         const file = settingFileFor(config, join(HERE, 'config.json'), checked.key)
@@ -4004,9 +4026,8 @@ async function main(args) {
         }
       }
       if (checked.key === 'routingMode') config.routing = parseRoutingPolicy({ ...(config.routing?.policy ?? {}), mode: checked.value })
-      else config[checked.key] = checked.value
       // Test-slots: into the queue's mode file at once, so a waiting run reads it at its next look.
-      if (checked.key === 'testSlots') await heavyMode.beat()
+      else await settingNow(config, checked.key, checked.value, () => heavyMode.beat())
       readState.reset()
       // Autopilot (2026-10-31): switched on, the open asks are routed at once; switched off, nothing is routed back by itself.
       // 2026-11-02 (the person: "if autopilot is turned on, the outstanding, needing for attentions get reevaluated and possible
@@ -5510,6 +5531,8 @@ async function main(args) {
         })
         // B528: an evaluation that has not ended is asked of the partner again; on its own, so a failure stops no delivery.
         await loops.run('evaluate-again', () => evaluateAgainNow(state))
+        // B1669: the goals whose guard waits for the partner's chat; after the evaluations asked again, and never waited for.
+        waitingGuardsNow(state)
         // Stop and rethink: the holds of a rethink whose evaluation ended are freed.
         await loops.run('rethink-free', () => rethinkFreeNow(state))
         // B677: the goal demo asked of the partner once every part of the focus is done.

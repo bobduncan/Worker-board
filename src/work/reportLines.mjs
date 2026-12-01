@@ -24,6 +24,8 @@ const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
  * never read a name with a ":". No chat has such a name (2026-12-01). Never skip to a later ": " for one: free words would count again.
  */
 export const wordsOf = line => String(line).replace(HISTORY_TIME, '').match(/^.*?:\s(.*)$/)?.[1] ?? ''
+/** B1666: the minute of a History line ("YYYY-MM-DD HH:MM"), by the same time `wordsOf` takes off; null for none. */
+export const minuteOf = line => String(line).match(HISTORY_TIME)?.[0].replace(/^-\s+/, '').trim() ?? null
 
 /**
  * B1629 (chat 1's review): the words of a move as api.mjs `move` writes them, to one of `states`, or one of the board's own words

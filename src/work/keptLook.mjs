@@ -18,6 +18,14 @@ export const HANDED_KEPT_WORDS = 'Your partner hands this to you; Autopilot keep
  * board's advice or the partner): a kept look as the partner's hand-over is.
  */
 export const KEPT_LOOK_WORDS = 'Autopilot keeps this look for the goal\'s recap'
+/**
+ * The History line of an ask routed by Autopilot (`to`: partner, main, advice, recap, ...), as the filing and every later route write it.
+ * B1666: here, in a file that imports nothing of Autopilot's, so stepAsks.mjs reads the same words (`freedAsksOf`) without an import loop.
+ */
+export const routedWords = to => `autopilot: routed to ${to}`
+/** B1666: the History words of an ask Autopilot put under a step as it routed it (api.mjs `routeAsk`), and whether words are those for `step`. */
+export const putUnderWords = (step, why) => `autopilot: put under ${step}, ${why}`
+export const isPutUnder = (words, step) => String(words ?? '').startsWith(putUnderWords(step, ''))
 /** Who handed a do or look on to the person, as the Route line of the kept ask names them. */
 export const HANDED_ON_WHO = { main: 'the main chat', partner: 'your partner' }
 /** The Route line of an own-senses do or look that the main chat or the partner (`by`: 'main' or 'partner') handed on and Autopilot keeps for the recap. */
