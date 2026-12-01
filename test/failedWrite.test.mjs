@@ -13,7 +13,7 @@ import { clickLedger, oneClick, retryClick } from '../src/clicks.mjs'
 import { loopRecord } from '../src/loops.mjs'
 import { roundsNow } from '../src/rounds.mjs'
 import { answerWords, sayStopWords } from '../src/say.mjs'
-import { KEPT_WRITE_MS, KEPT_WRITES_OPEN, fileStore } from '../src/store.mjs'
+import { KEPT_HUNG_MS, KEPT_WRITE_MS, KEPT_WRITES_OPEN, fileStore } from '../src/store.mjs'
 import { workApi } from '../src/work/api.mjs'
 import { sendOnce } from '../src/work/deliver.mjs'
 import { readyList } from '../src/work/handOut.mjs'
@@ -32,7 +32,7 @@ const AsyncFunction = (async () => {}).constructor
 /**
  * A store on a folder of its own; `block` makes every write of its outbox fail, `free` ends that, `restart` is a new board on it.
  * `hang(n)`: its next n writes stay under way, each in `hung`: `put` puts its lines in the file, `end` ends it. `pass(ms)` moves its
- * clock, which is made up.
+ * clock, which is made up. `slow(ms)`: each write lands after that long on this clock. `fail(n)`: its next n writes fail.
  */
 async function outboxOf(t) {
   const dir = await mkdtemp(join(tmpdir(), 'failed-write-'))
@@ -40,14 +40,22 @@ async function outboxOf(t) {
   const file = join(dir, 'outbox.jsonl')
   let n = 0
   let hangs = 0
+  let fails = 0
+  let slowMs = 0
   const timers = new Set()
   const options = {
     append: (path, text) => {
       one.writes += 1
+      if (fails > 0) {
+        fails -= 1
+        return Promise.reject(new Error('made to fail'))
+      }
+      if (slowMs > 0) return new Promise((done, fail) => { options.time.after(slowMs, () => { one.landing = appendLines(path, text).then(done, fail) }) })
       if (hangs === 0) return appendLines(path, text)
       hangs -= 1
-      return new Promise((done, fail) => { one.hung.push({ put: () => appendLines(path, text), end: done, fail: () => fail(new Error('made to fail')) }) })
+      return new Promise((done, fail) => { one.hung.push({ text, put: () => appendLines(path, text), end: done, fail: () => fail(new Error('made to fail')) }) })
     },
+    reading: read => (one.readOutbox === null ? read() : one.readOutbox(read)),
     time: {
       now: () => one.now,
       after: (ms, run) => {
@@ -63,6 +71,10 @@ async function outboxOf(t) {
     writes: 0,
     hung: [],
     hang: (count = 1) => { hangs = count },
+    fail: (count = 1) => { fails = count },
+    slow: ms => { slowMs = ms },
+    landing: null,
+    readOutbox: null,
     pass: ms => {
       one.now += ms
       for (const timer of [...timers].filter(each => each.at <= one.now)) {
@@ -444,35 +456,42 @@ test('a hand-over with its set word: the task is given once, and both words arri
 /** Every promise that can go on without a write or the clock has gone on. */
 const settled = () => new Promise(done => { setImmediate(done) })
 
-test('a kept write that never ends: nobody waits for it past its limit, and every kept word gets written', async t => {
+test('a kept write that never ends: nobody waits for it past 5 s, and after 60 s every kept word gets written', async t => {
   const one = await outboxOf(t)
   const loops = loopRecord({ now: () => AT })
   const look = () => loops.run('kept-words', () => one.store.writeKept())
+  const isStuck = () => assert.deepEqual(loops.failing().map(loop => [loop.name, loop.error]), [['kept-words', 'still writing since 10:00']])
   one.hang()
   const first = one.store.sayKept([one.word('first')])
   await settled()
-  // A look and another sender beside it, two seconds later: neither starts a write of its own.
+  // A look beside it, two seconds later: it starts no write of its own.
   one.pass(2000)
   const looking = look()
-  const second = one.store.sayKept([one.word('second')])
   await settled()
-  assert.equal(one.writes, 1)
-  assert.deepEqual(await one.take(), [])
   one.pass(KEPT_WRITE_MS - 2000)
-  await Promise.all([first, looking, second])
-  assert.deepEqual(loops.failing().map(loop => [loop.name, loop.error]), [['kept-words', 'still writing since 10:00']])
-  // The write that started at the limit has both words; the first one is still under way.
-  assert.deepEqual([one.writes, one.hung.length], [2, 1])
-  assert.deepEqual(await one.take(), ['first', 'second'])
+  await Promise.all([first, looking])
+  isStuck()
+  // Another sender waits for the write after it, 5 s at most; a look that comes now does not wait at all.
+  const second = one.store.sayKept([one.word('second')])
   await look()
-  assert.deepEqual(loops.failing(), [])
+  isStuck()
+  one.pass(KEPT_WRITE_MS)
+  await second
+  assert.equal(one.writes, 1, 'no write beside one that does not hang yet')
+  assert.deepEqual(await one.take(), [])
+  one.pass(KEPT_HUNG_MS - 2 * KEPT_WRITE_MS)
+  // The write for the second starts now, with both words; a look joins it.
+  await settled()
+  await look()
+  assert.deepEqual([one.writes, one.hung.length, loops.failing()], [2, 1, []])
+  assert.deepEqual(await one.take(), ['first', 'second'])
   await one.store.sayKept([one.word('third')])
   assert.deepEqual(await one.take(), ['third'])
   assert.equal(one.timers(), 0)
   await one.nothingLeft()
 })
 
-test('a look whose own kept write never ends goes on at the limit, and so does the next one', async t => {
+test('a look whose own kept write never ends goes on at the limit, and so do the next ones, until one writes the words', async t => {
   const one = await outboxOf(t)
   await one.block()
   await one.store.sayKept([one.word('kept')])
@@ -482,7 +501,13 @@ test('a look whose own kept write never ends goes on at the limit, and so does t
   await settled()
   one.pass(KEPT_WRITE_MS)
   await failed
+  const { writes } = one
+  one.pass(KEPT_HUNG_MS - KEPT_WRITE_MS - 1)
+  await assert.rejects(one.store.writeKept(), /^Error: still writing since 10:00$/)
+  assert.equal(one.writes, writes)
+  one.pass(1)
   assert.equal(await one.store.writeKept(), 1)
+  assert.equal(one.writes, writes + 1)
   assert.deepEqual(await one.take(), ['kept'])
   await one.nothingLeft()
 })
@@ -494,13 +519,69 @@ test('a sender waits its own limit at most, also for the write after the one tha
   one.pass(3000)
   let isBack = false
   const second = one.store.sayKept([one.word('second')]).then(() => { isBack = true })
-  one.pass(2000)
+  await one.hung[0].put()
+  one.hung[0].end()
   await first
   await settled()
+  one.pass(KEPT_WRITE_MS - 1)
+  await settled()
   assert.deepEqual([one.hung.length, isBack], [2, false], 'it waits for the second write')
-  one.pass(3000)
+  one.pass(1)
   await second
-  assert.equal(one.store.outbox().length, 2)
+  assert.deepEqual(await one.take(), ['first'])
+})
+
+test('kept writes that work but are slow (6 s, 20 s): takeable after the first, one write, nothing said twice', async t => {
+  for (const ms of [6000, 20_000]) {
+    const one = await outboxOf(t)
+    const loops = loopRecord({ now: () => AT })
+    const look = () => loops.run('kept-words', () => one.store.writeKept())
+    one.slow(ms)
+    const said = one.store.sayKept([one.word('slow')])
+    one.pass(KEPT_WRITE_MS)
+    await said
+    const looking = look()
+    await settled()
+    assert.deepEqual([one.writes, loops.failing().map(loop => loop.error)], [1, ['still writing since 10:00']], 'the look does not wait, nor start another')
+    await looking
+    assert.equal(await one.store.take('Digger', one.now, KEEP).then(words => words.length), 0)
+    one.pass(ms - KEPT_WRITE_MS)
+    await one.landing
+    await settled()
+    assert.deepEqual([one.writes, one.timers()], [1, 0], `${ms} ms`)
+    // Ten more minutes of looks: not one more write.
+    for (let n = 0; n < 10; n += 1) {
+      one.pass(MIN)
+      await look()
+      await settled()
+    }
+    assert.deepEqual([one.writes, one.timers(), loops.failing()], [1, 0, []], `${ms} ms`)
+    one.slow(0)
+    assert.deepEqual(await one.take(), ['slow'])
+    await one.nothingLeft()
+  }
+})
+
+test('sendWakes with several wakes: a hung write holds it for one wait, and that one write has every word', async t => {
+  const one = await outboxOf(t)
+  const { sendWakes } = sendersOf(one)
+  const texts = ['Q5', 'Q6', 'Q7'].map(id => `${id} is answered`)
+  one.hang()
+  let isBack = false
+  const sending = sendWakes({ ok: true, result: { wakes: texts.map(line => ({ to: 'Digger', id: line.slice(0, 2), line })) } }).then(() => { isBack = true })
+  await settled()
+  one.pass(KEPT_WRITE_MS)
+  await settled()
+  assert.equal(isBack, true, 'back after one wait')
+  await sending
+  assert.equal(one.writes, 1)
+  assert.deepEqual(one.hung[0].text.trim().split('\n').map(line => JSON.parse(line).text), texts)
+  assert.deepEqual(one.store.outbox().map(word => word.text), texts)
+  await one.hung[0].put()
+  one.hung[0].end()
+  await settled()
+  assert.deepEqual(await one.take(), texts)
+  await one.nothingLeft()
 })
 
 test('the calls that wait while a kept write runs share the next one', async t => {
@@ -518,12 +599,12 @@ test('the calls that wait while a kept write runs share the next one', async t =
   await one.nothingLeft()
 })
 
-test('a kept write that ends late never leaves its older words last on file', async t => {
+test('a hung kept write that ends after all never leaves its older words last on file', async t => {
   for (const how of ['end', 'fail']) {
     const one = await outboxOf(t)
     one.hang()
     const said = one.store.sayKept([one.word('late')])
-    one.pass(KEPT_WRITE_MS)
+    one.pass(KEPT_HUNG_MS)
     await said
     assert.equal(await one.store.writeKept(), 1)
     const [{ id }] = await one.store.take('Digger', AT, KEEP)
@@ -541,12 +622,12 @@ test('a kept write that ends late never leaves its older words last on file', as
   }
 })
 
-test('a kept write that ends late while a newer one runs: the newer one does not count for its words', async t => {
+test('a hung kept write that ends while a newer one runs: the newer one does not count for its words', async t => {
   const one = await outboxOf(t)
   const word = one.word('late')
   one.hang()
   const said = one.store.sayKept([word])
-  one.pass(KEPT_WRITE_MS)
+  one.pass(KEPT_HUNG_MS)
   await said
   assert.equal(await one.store.close(word.id, 'dropped', 'its step moved on', AT), true)
   one.hang()
@@ -571,7 +652,7 @@ test('no more kept writes than KEPT_WRITES_OPEN hang at a time; once one ends, t
   for (let n = 0; n < KEPT_WRITES_OPEN; n += 1) {
     const said = one.store.sayKept([one.word(`word ${n}`)])
     await settled()
-    one.pass(KEPT_WRITE_MS)
+    one.pass(KEPT_HUNG_MS)
     await said
   }
   assert.equal(one.writes, KEPT_WRITES_OPEN)
@@ -655,14 +736,90 @@ test('a reload during the write of a failed word\'s new one: it goes again once'
   assert.deepEqual(await one.take('Digger', AT + 3 * MIN), [])
 })
 
-test('the wake courier gets a carry word only once it is on file, then once; before that its attempt is untouched', async t => {
-  const from = 'wakesDue: counted('
-  const body = partOf(from, '    }),\n    // F17: the courier sent these').slice(from.length)
-  for (const how of ['its write fails', 'its write is under way']) {
+/** A word whose kept write hung, that a newer write put on file, and that its chat took and typed. Its old write is `hung[0]`. */
+async function deliveredBesideHung(one) {
+  one.hang()
+  const said = one.store.sayKept([one.word('late')])
+  one.pass(KEPT_HUNG_MS)
+  await said
+  assert.equal(await one.store.writeKept(), 1)
+  const [{ id }] = await one.store.take('Digger', AT, KEEP)
+  await one.store.settle('Digger', { typed: [id] }, AT + 1000)
+}
+
+/** The word of `deliveredBesideHung` stays delivered, here and on file. */
+async function staysDelivered(one) {
+  await settled()
+  await one.store.writeKept()
+  assert.deepEqual(one.store.outbox().map(word => word.state), ['delivered'])
+  assert.deepEqual(await one.take(), [])
+  await one.restart()
+  assert.deepEqual(one.store.outbox().map(word => word.state), ['delivered'])
+  await one.nothingLeft()
+}
+
+test('a reload after a hung write\'s old line landed, before that write ends: the word does not go twice', async t => {
+  const one = await outboxOf(t)
+  await deliveredBesideHung(one)
+  await one.hung[0].put()
+  await one.store.reload()
+  assert.deepEqual(one.store.outbox().map(word => word.state), ['delivered'])
+  assert.deepEqual(await one.take(), [])
+  one.hung[0].end()
+  await staysDelivered(one)
+})
+
+test('a hung write that ends while a reload reads the outbox: the word does not go twice', async t => {
+  // Before the reload frees the word again (its new write hangs), and after (that write ended within the read).
+  for (const isWrittenWithin of [false, true]) {
+    const one = await outboxOf(t)
+    await deliveredBesideHung(one)
+    await one.hung[0].put()
+    let onRead = null
+    one.readOutbox = async read => {
+      const text = await read()
+      await onRead()
+      return text
+    }
+    onRead = async () => {
+      if (!isWrittenWithin) one.hang()
+      one.hung[0].end()
+      await settled()
+      if (isWrittenWithin) await one.store.writeKept()
+    }
+    await one.store.reload()
+    one.readOutbox = null
+    assert.deepEqual(one.store.outbox().map(word => word.state), ['delivered'], `within: ${isWrittenWithin}`)
+    if (!isWrittenWithin) {
+      await one.hung[1].put()
+      one.hung[1].end()
+    }
+    await staysDelivered(one)
+  }
+})
+
+test('a reload still shows what another process wrote of a hung write\'s word', async t => {
+  const one = await outboxOf(t)
+  one.hang()
+  const said = one.store.sayKept([one.word('late')])
+  one.pass(KEPT_HUNG_MS)
+  await said
+  assert.equal(await one.store.writeKept(), 1)
+  const other = await fileStore(one.dir, AT)
+  assert.equal((await other.take('Digger', AT, KEEP)).length, 1)
+  await one.store.reload()
+  assert.deepEqual(one.store.outbox().map(word => word.state), ['taken'])
+})
+
+for (const how of ['its write fails', 'every write fails', 'its write is under way']) {
+  test(`the wake courier gets a carry word only once it is on file, then once; before that its attempt is untouched: ${how}`, async t => {
+    const from = 'wakesDue: counted('
+    const body = partOf(from, '    }),\n    // F17: the courier sent these').slice(from.length)
     const one = await outboxOf(t)
     const word = carryWord({ id: 'carry', at: AT, need: { chat: 'Digger', spell: AT, appSession: 'local_digger', text: 'words wait' }, carrier: null })
     const attempt = { verdict: null, sentAt: null }
     const untouched = { ...attempt }
+    const isUnderWay = how === 'its write is under way'
     let said = null
     const box = {
       isShowOnly: false, bridgeKey: 'key', clock: () => AT, wakes: {}, wakesChanged: () => {}, readState: async () => ({}), isHolding: () => false, isClosing: false,
@@ -670,7 +827,7 @@ test('the wake courier gets a carry word only once it is on file, then once; bef
       // The same call makes the word, as on the board.
       carryPass: async () => {
         said ??= one.store.sayKept([word])
-        if (how === 'its write fails') await said
+        if (!isUnderWay) await said
       },
       loops: { failed: (_, error) => { throw error } }, applyCarryCloses: async () => false, boardLanes: () => [{ name: 'Digger', isRunning: false }], dueOf,
       carriedAttemptOf: () => attempt, spellOf: () => AT, isWakeOnItsWay: () => false, get store() { return one.store }, COURIER,
@@ -681,25 +838,25 @@ const { ${Object.keys(box).filter(name => name !== 'store').join(', ')} } = box
 const store = new Proxy({}, { get: (_, name) => box.store[name] })
 return ${body}    }`)(box)
     const due = async () => (await wakesDue()).result.wakes.map(wake => wake.id)
-    if (how === 'its write fails') await one.block()
-    else one.hang()
-    assert.deepEqual(await due(), [], how)
-    assert.deepEqual([word.state, attempt], ['waiting', untouched], how)
-    if (how === 'its write fails') {
-      await one.free()
-      assert.deepEqual(await due(), [], `${how}: not on file yet, though a write would work`)
-      assert.deepEqual([word.state, attempt], ['waiting', untouched])
-      assert.equal(await one.store.writeKept(), 1)
-    } else {
+    // Only the word's own first write fails or stays under way, so the courier's mark could be written; or every write fails.
+    if (isUnderWay) one.hang()
+    else if (how === 'its write fails') one.fail()
+    else await one.block()
+    assert.deepEqual(await due(), [], 'not on file')
+    assert.deepEqual([word.state, attempt], ['waiting', untouched])
+    if (how === 'every write fails') await one.free()
+    assert.deepEqual(await due(), [], 'still not on file, though a write would work')
+    assert.deepEqual([word.state, attempt], ['waiting', untouched])
+    if (isUnderWay) {
       await one.hung[0].put()
       one.hung[0].end()
       await said
-    }
-    assert.deepEqual(await due(), ['carry'], how)
+    } else assert.equal(await one.store.writeKept(), 1)
+    assert.deepEqual(await due(), ['carry'])
     assert.equal(attempt.sentAt, AT)
-    assert.deepEqual(await due(), [], how)
+    assert.deepEqual(await due(), [])
     await one.restart()
     assert.equal(one.store.outbox()[0].state, 'taken')
-    assert.deepEqual(await due(), [], `${how}: after a restart`)
-  }
-})
+    assert.deepEqual(await due(), [], 'after a restart')
+  })
+}

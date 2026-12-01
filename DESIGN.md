@@ -2806,21 +2806,34 @@ page click with its Retry, a failed word's new copy after a restart); no real ca
 4. **A kept word** stays in the outbox, so no rule makes another. Each look writes the kept words again (`writeKept`),
    each as it is by then: one that was closed is written closed, so it is never handed out, also after a restart. One
    that changes during the write is written once more. A `reload` (B488) keeps it, and the word it stands for, as this
-   process has them.
-5. **Nobody waits without a limit for a write of the kept words** (chat 1's review of 2026-12-01; until then one write
-   that never ended held every look, sender and hand-over until a restart). A look starts one only when none runs, and
-   fails its loop when a write is still under way 5 seconds (`KEPT_WRITE_MS`) after it began; then it goes on. A sender
-   (`sayKept`) waits 5 seconds at most: its word is kept anyway. Calls that come while a write runs share the next one.
-   After the limit a new write may start. When the old one ends late, well or not, its lines may stand after newer ones,
-   so each of its words is written once more, as it is then; until that is on file, nobody can take it. At most two
-   (`KEPT_WRITES_OPEN`) stay open past their limit: each holds one of node's four file threads, so more could stop all
-   the board's files. Until one of them ends, no new one starts and the loop shows the failure. This is for the kept
-   words only: a `say` or `settle` whose write never ends holds its own caller, as before.
+   process has them. It also keeps a word that a kept write held, when that word is no longer waiting here but the file
+   says so: that line can be the write's, from before the word went.
+5. **Nobody waits without a limit for a write of the kept words** (chat 1's reviews of 2026-12-01: first, one write that
+   never ended held every look, sender and hand-over until a restart; then, with one limit of 5 seconds for both rules
+   below, appends that worked but took 6 seconds made a loop: no word was ever takeable, and its line was written 100
+   times in 10 minutes). So there are two limits:
+   - *Waiting, 5 seconds* (`KEPT_WRITE_MS`). A look starts a write only when none runs, and fails its loop when a write
+     is still under way 5 seconds after it began; then it goes on. A sender (`sayKept`) waits 5 seconds at most: its
+     word is kept anyway. Calls that come while a write runs share the next one. The write itself goes on, none starts
+     beside it, and when it ends well within the 60 seconds its words are on file. So slow writes stay in order, and
+     count.
+   - *Hung, 60 seconds* (`KEPT_HUNG_MS`). Only then may a new write start beside it. When the hung one ends after all,
+     well or not, its lines may stand after newer ones, so each of its words is written once more, as it is then; until
+     that is on file, nobody can take it. At most two (`KEPT_WRITES_OPEN`) hang at a time: each holds one of node's four
+     file threads, so more could stop all the board's files. Until one of them ends, no new one starts and the loop
+     shows the failure.
+
+   This is for the kept words only: a `say`, `sayAll` or `settle` whose write never ends holds its own caller, as before,
+   and its words are in the outbox but nobody can take them (point 6).
 6. **What failing would look like.** While kept words can't be written, the page's head says "saving the words for the
    chats failing since 12:40", and `board-errors.log` has the error ("still writing since 12:40" for a write that does
    not end). A chat that gets the same line twice with two outbox ids, of which one is nowhere in the file, means a word
    went before it was on file. A line that never comes and is nowhere in the file, though its sender's work is done (an
-   answered ask, a queued step without its envelope), means that sender should use `sayKept`.
+   answered ask, a queued step without its envelope), means that sender should use `sayKept`. The same line written again
+   and again in the file, while no chat gets it, means slow writes are taken for hung ones (point 5). A `say` or `settle`
+   whose write never ends: the page shows its word waiting though its chat is free and takes other words, the word is
+   nowhere in the file, and no loop names it as a write (its caller, such as the look, shows as hung after 10 minutes). A
+   restart ends it: a rule then makes its word again, but a click's word, or `settle`'s new word for a stopped chat, is lost.
 7. **Limits.** A board that restarts before a kept word is written has lost it, as before. A write that fails after
    some of its lines reached the file (a full disk) leaves them there, and the next start reads them: a word can then go
    twice, also one that `retryFailed` or `revive` sent again, which went once before B1668. A close that lands before its

@@ -132,9 +132,11 @@ export function outboxNow(messages, now, keep, shownMs = 12 * 60 * 60_000) {
 
 export { startGap }
 
-/** B1668: nobody waits longer than this for a write of the kept words; after it, a new write may start. */
+/** B1668: nobody waits longer than this for a write of the kept words. The write goes on, and counts when it ends well before it hangs. */
 export const KEPT_WRITE_MS = 5000
-/** B1668: at most this many of those writes that are still under way past that: each holds one of node's four file threads. */
+/** B1668: a write of the kept words that takes this long hangs: only then may a new one start beside it. */
+export const KEPT_HUNG_MS = 60_000
+/** B1668: at most this many hung ones at a time: each holds one of node's four file threads. */
 export const KEPT_WRITES_OPEN = 2
 /** B1668: the store's clock. `after(ms, run)` runs `run` once and answers what cancels it; a test makes its own. */
 const CLOCK = {
@@ -204,14 +206,14 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
       throw error
     }
   }
-  /** B1668: the write of the kept words that runs now, or null; `open` the ones past their limit that have not ended. */
+  /** B1668: the write of the kept words that runs now, or null; `open` the hung ones (KEPT_HUNG_MS) that have not ended. */
   let running = null
   const open = new Set()
   /** The one write that starts when the running one is over, shared by every call that waits for it. */
   let next = null
   const stillWriting = since => new Error(`still writing since ${hhmm(since)}`)
   /**
-   * B1668: a write past its limit ended, well or not: its lines may stand after newer ones in the file. So each of its
+   * B1668: a hung write ended, well or not: its lines may stand after newer ones in the file. So each of its
    * words is written once more, as it is now. Until then it counts as not on file.
    */
   const endedLate = turn => {
@@ -229,7 +231,9 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
   }
   /**
    * B1668: starts one write of every kept word, each as it is now. `result` is the number that is on file with it: it
-   * fails when the write fails, or at KEPT_WRITE_MS. `over` is when the next may start. One that changed during the write stays kept.
+   * fails when the write fails, or at KEPT_WRITE_MS, when nobody waits any longer. The write stays the running one, so no
+   * other starts beside it, and when it ends well its words are on file. `over` is when the next may start: at its end, or
+   * once it hangs (KEPT_HUNG_MS). A word that changed during the write stays kept.
    */
   const begin = () => {
     if (open.size >= KEPT_WRITES_OPEN) return { result: Promise.reject(stillWriting(Math.min(...[...open].map(turn => turn.since)))) }
@@ -242,16 +246,18 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
     turn.result = new Promise((done, fail) => {
       const isLate = () => open.has(turn)
       const end = () => {
-        cancel()
+        for (const cancel of cancels) cancel()
         running = null
         over()
       }
-      const cancel = clock.after(KEPT_WRITE_MS, () => {
-        open.add(turn)
-        running = null
-        fail(stillWriting(turn.since))
-        over()
-      })
+      const cancels = [
+        clock.after(KEPT_WRITE_MS, () => fail(stillWriting(turn.since))),
+        clock.after(KEPT_HUNG_MS, () => {
+          open.add(turn)
+          running = null
+          over()
+        }),
+      ]
       write.outbox(ids.flatMap(linesOf)).then(() => {
         if (isLate()) return endedLate(turn)
         const written = ids.filter(id => kept.has(id) && !turn.again.has(id) && textOf(id) === before.get(id))
@@ -323,8 +329,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
      * B1668: a look's write of the kept words, each as it is by now: one that was closed is written closed, so it is never
      * handed out, also after a restart. One that changes during the write is written once more. It starts one only when
      * none runs, and waits for the one that runs. It throws when that one fails, or is still writing KEPT_WRITE_MS after
-     * it began ("still writing since 12:40"): a look never waits longer, and the next one may start a new write. The
-     * number that is on file now.
+     * it began ("still writing since 12:40"): a look never waits longer. A new write starts beside it only once it hangs
+     * (KEPT_HUNG_MS). The number that is on file now.
      */
     async writeKept() {
       if (running === null && next === null && kept.size === 0) return 0
@@ -337,6 +343,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
     isWritten,
     /** B1668: whether this process knows more of a word than the file: it is not on file, or a word not on file stands for it. */
     isAhead: message => !isWritten(message) || [...standsFor.values()].some(one => one.id === message.id),
+    /** B1668: whether a kept write that runs or hangs holds a word: its line in the file may be that write's, older than here. */
+    isInKeptWrite: message => [running, ...open].some(turn => turn?.held.has(message.id) === true),
     /**
      * Hands out what waits for one chat, for the mod to type there. Every message is marked taken at once, before
      * anything is awaited, so two takes never hand out the same one; and it is written down before it is handed
@@ -613,9 +621,10 @@ async function read(file) {
 
 /**
  * The store over the files in `dir`. It marks the time the board was off as a gap. `start` (signals change 5): how this
- * board was started, `hand` or `keeper`, for the gap line. B1668: a test gives its own `append` (of the outbox) and `time`.
+ * board was started, `hand` or `keeper`, for the gap line. B1668: a test gives its own `append` (of the outbox),
+ * `reading` (around a reload's read of the outbox) and `time`.
  */
-export async function fileStore(dir, now, { start = null, append = appendLines, time = CLOCK } = {}) {
+export async function fileStore(dir, now, { start = null, append = appendLines, reading = run => run(), time = CLOCK } = {}) {
   await mkdir(dir, { recursive: true })
   const files = { history: join(dir, 'history.jsonl'), outbox: join(dir, 'outbox.jsonl'), alive: join(dir, 'alive.json'), stop: join(dir, 'stop.json') }
   const lines = parseHistory(await read(files.history))
@@ -646,11 +655,16 @@ export async function fileStore(dir, now, { start = null, append = appendLines, 
      */
     async reload() {
       lines.splice(0, lines.length, ...parseHistory(await read(files.history)))
-      // B1668: what this process knew more of than the file before this read stays as it is here (a word being written or kept, the
-      // word such a one stands for), and so does a word said meanwhile.
+      // B1668: what this process knows more of than the file stays as it is here (a word being written or kept, the word such a one
+      // stands for), as it was before this read or is after it, and so does a word said meanwhile. And one that a kept write held
+      // before the read, when it is no longer waiting here but the file says so: that line can be the write's, from before.
+      // Not every word of such a write: after one that never ends, this process would never see what the one with the loops wrote.
       const onFile = new Set(store.outbox().filter(message => !store.isAhead(message)).map(message => message.id))
-      const found = foldOutbox(await read(files.outbox))
-      const own = store.outbox().filter(message => !onFile.has(message.id))
+      const inWrite = new Set(store.outbox().filter(store.isInKeptWrite).map(message => message.id))
+      const found = foldOutbox(await reading(() => read(files.outbox)))
+      const waits = new Set(found.filter(message => message.state === 'waiting').map(message => message.id))
+      const isOlder = message => inWrite.has(message.id) && message.state !== 'waiting' && waits.has(message.id)
+      const own = store.outbox().filter(message => !onFile.has(message.id) || store.isAhead(message) || isOlder(message))
       store.outbox().splice(0, store.outbox().length, ...found.filter(message => !own.some(one => one.id === message.id)), ...own)
       // B529: and when it last ran, so the first look of the one that takes over sees no gap the other did not have
       try {
