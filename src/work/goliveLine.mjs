@@ -12,7 +12,9 @@
 // `line-move`, `line-out`) and the board's runner (src/goliveRunner.mjs) change it, one change at a time in the board's process.
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+
+import { moveInPlace } from '../write.mjs'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 /** The line's file in the board's data folder. */
@@ -110,15 +112,24 @@ export const nextItem = line => (landingOf(line) !== null ? null : line.items.fi
 /** The line with the step's item put last (a new entry; a step already in it keeps its place, with the new facts). */
 export function withItem(line, item) {
   const known = itemFor(line, item.step)
-  if (known !== null) return { ...line, items: line.items.map(one => (one.step === item.step ? { ...one, ...item, held: one.held, state: one.state === 'landing' ? 'landing' : 'waiting' } : one)) }
+  if (known !== null) {
+    // Chat 1's small check: a step put in again over an item left behind (a failed removal) starts clean when its head differs: nothing of the
+    // old entry (its pushed heads, go, wait, fault or could-not-check marks) decides for the new head.
+    const fresh = known.head === item.head ? known : Object.fromEntries(Object.entries(known).filter(([key]) => !LEFTOVERS.includes(key)))
+    return { ...line, items: line.items.map(one => (one.step === item.step ? { ...fresh, ...item, held: one.held, state: one.state === 'landing' ? 'landing' : 'waiting' } : one)) }
+  }
   return { ...line, items: [...line.items, { held: false, state: 'waiting', ...item }] }
 }
+/** What an item's earlier entry leaves behind: cleared when the step goes in again with another head. */
+const LEFTOVERS = ['pushed', 'pushing', 'goHead', 'goWhy', 'waitsGo', 'waitsGoSince', 'goBackTold', 'retryAt', 'lastError', 'unchecked', 'uncheckedTold', 'pid', 'startedAt', 'goneAt', 'counted']
 /**
- * Chat 1's read of the fixes (2026-12-01), 1: the head an item would land from, ONE function for pick, the go's settling, the status
- * words and the wait's words: the newest head the runner pushed itself (`pushed`, which origin has: mergeMain pushes before it records),
- * else the item's own head. Never `pushing` (a push under way, or one that failed).
+ * The one fact (chat 1's small check, 2026-12-01): the head an item lands is the head ORIGIN has for its branch. The look reads it once
+ * for every waiting item (goliveRunner.mjs `originHeads`) and writes it on the item (`head`, with one History line when it changed), so
+ * `head` is that head and the one every reader goes by: pick, the go's settling, the status, the wait's words, mergeMain's base. The
+ * runner's own merge, a push whose answer was lost and a builder's new commit are all the same case. `pushed` and `pushing` decide
+ * nothing: they only let landedOnMain recognise what landed.
  */
-export const landHeadOf = item => (Array.isArray(item?.pushed) && item.pushed.length > 0 ? item.pushed[item.pushed.length - 1] : item?.head ?? '')
+export const landHeadOf = item => item?.head ?? ''
 /** The line without the step's item. */
 export const withoutItem = (line, step) => ({ ...line, items: line.items.filter(one => one.step !== step) })
 /** The line with the step's item held (`on` true) or let go. */
@@ -188,6 +199,9 @@ export const LANDING_CAP_MS = 4 * 60 * 60_000
  * long), then the item stands still (watch.mjs review-held) and the status shows the wait.
  */
 export const GO_WAIT_MOVES_MS = 2 * 60 * 60_000
+/** A reason as it is kept on the item and compared: cut to REASON_CHARS (the read cuts it too), one form everywhere (chat 1's small check, 5). */
+export const REASON_CHARS = 300
+export const shortWhy = why => String(why ?? '').slice(0, REASON_CHARS)
 export const wallAwakeMs = (since, now) => now - since
 /**
  * Review 6 (2026-12-01): the record of sleeps for the awake clock, from the board's own off stretches (src/history.mjs `gapsOf`, read
@@ -320,23 +334,34 @@ export async function readLine(file) {
     throw error
   }
 }
-async function writeLine(file, line) {
-  await mkdir(dirname(file), { recursive: true })
+/** The files the line is written with (a seam for the tests: a write that fails). */
+export const LINE_FILES = { mkdir, writeFile, rename, rm }
+/**
+ * Chat 1's small check, 2: written whole beside itself and moved in place with retries while Windows holds the file (write.mjs
+ * `moveInPlace`); a write that fails leaves no temp file behind.
+ */
+async function writeLine(file, line, fs = LINE_FILES) {
+  await fs.mkdir(dirname(file), { recursive: true })
   const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  await writeFile(temp, `${JSON.stringify({ items: line.items, faults: line.faults ?? 0, lastFault: line.lastFault ?? null, stopped: line.stopped ?? null }, null, 1)}\n`)
-  await rename(temp, file)
+  try {
+    await fs.writeFile(temp, `${JSON.stringify({ items: line.items, faults: line.faults ?? 0, lastFault: line.lastFault ?? null, stopped: line.stopped ?? null }, null, 1)}\n`)
+    await moveInPlace(temp, file, fs)
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
 }
 /**
  * Changes the line's file: `change(line)` answers the new line (or the same, then nothing is written) or `{ line, value }`; the
- * answer is `value` (or the new line). One change at a time per file.
+ * answer is `value` (or the new line). One change at a time per file. `fs`: the writer's files (the tests' seam).
  */
-export function updateLine(file, change) {
+export function updateLine(file, change, fs = LINE_FILES) {
   const before = chains.get(file) ?? Promise.resolve()
   const run = before.catch(() => {}).then(async () => {
     const now = await readLine(file)
     const answer = await change(now)
     const next = answer !== null && typeof answer === 'object' && 'line' in answer ? answer.line : answer
-    if (next !== null && next !== undefined && next !== now) await writeLine(file, next)
+    if (next !== null && next !== undefined && next !== now) await writeLine(file, next, fs)
     return answer !== null && typeof answer === 'object' && 'value' in answer ? answer.value : next
   })
   chains.set(file, run)

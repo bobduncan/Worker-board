@@ -3100,6 +3100,8 @@ async function main(args) {
       // Review 9: the same rule as lockBusy: a lock not refreshed for STALE_LOCK_MS is nobody's, so a dead landing's pid, reused by another
       // program after a restart, never counts as a running landing.
       lockPid: () => lockPidOf(lockHolder(lockFile, clock())),
+      // Chat 1's small check, 2: the branch the lock names (a start whose pid write failed is found by it), by the same age rule.
+      lockBranch: () => { const holder = lockHolder(lockFile, clock()); return holder === null || !(holder.ageMs < STALE_LOCK_MS) ? null : holder.branch ?? null },
       // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
       stepState: reads.stepState,
       apply: lineApply({

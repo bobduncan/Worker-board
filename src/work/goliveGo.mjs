@@ -1,11 +1,11 @@
 // Chat 1's go, kept on the board (its core review of the combo of P3, F74 and P1, 2026-11-30, part B): a reviewed board branch is
 // landed by the go-live line only once chat 1 has recorded its go for that branch at a head (`node tools/go.mjs <branch> <head> --by
 // "chat 1"`, src/work/goliveGo.mjs `withGo`), and the go may be taken back (`--withdraw`). An item put in the line without a go is
-// HELD, and says "waits for chat 1's go on <head>"; the runner lets it go on by itself once a go covers its head (that head, or
+// not held (a go is no hold): it waits, says "waits for chat 1's go on <head>"; the runner lets it go on by itself once a go covers its head (that head, or
 // that head plus clean merges of main: goliveRunner.mjs `goCoverage`), so approved changes start on their own, in order, without
-// anyone's message. Workers never record a go (roles/worker.md). The gos live in `<data>/golive-gos.json`:
+// anyone's message. The head is the one ORIGIN has for the branch (the one fact: the look reads it; a new push needs a go on it). Workers never record a go (roles/worker.md). The gos live in `<data>/golive-gos.json`:
 //   { "gos": [{ "branch", "head", "by", "at", "step", "withdrawn": null | { "by", "at" } }] }
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 
@@ -95,9 +95,15 @@ export async function readGosStrict(file) {
 }
 /** The file written whole, beside itself first, so a reader never sees half of it; the rename tried again while Windows holds the file. */
 export async function writeGos(file, gos) {
+  if (typeof file !== 'string' || file === '') throw new Error('writeGos needs the gos file\'s path')
   const beside = `${file}.${randomBytes(4).toString('hex')}.tmp`
-  await writeFile(beside, `${JSON.stringify({ gos: gos.gos }, null, 2)}\n`)
-  await moveInPlace(beside, file)
+  try {
+    await writeFile(beside, `${JSON.stringify({ gos: gos.gos }, null, 2)}\n`)
+    await moveInPlace(beside, file)
+  } catch (error) {
+    await rm(beside, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 const clockOf = at => (Number.isFinite(at) ? `${pad(new Date(at).getHours())}:${pad(new Date(at).getMinutes())}` : 'a time not known')

@@ -21,7 +21,7 @@ import { failingFiles, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
 import { goAt, goBackWords, goFileOf, goFor, goWords, readGosStrict, takenBackAfter, waitsGoWords } from './work/goliveGo.mjs'
-import { ROLLBACK_FAILED_WORDS, awakeMsOf, awakeRecordOf, itemFor, landHeadOf, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
+import { ROLLBACK_FAILED_WORDS, awakeMsOf, awakeRecordOf, itemFor, landHeadOf, shortWhy, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine, startHold, stoppedWords, updateLine, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
 export const LINE_EVERY_MS = 30_000
@@ -128,19 +128,19 @@ export { lineBy } from './work/goliveLine.mjs'
  * the item's too. `onPush(head)` records the head before it is pushed. The main checkout's own branch is set to the head that lands
  * (land.ps1 lands `refs/heads/<branch>` of the main checkout).
  */
-/** The heads that are the item's own, lower case, once each: its head, the push under way (`pushing`) and every head the runner pushed (`pushed`). */
+/** The heads that may have landed for the item, lower case, once each: its head and every head the runner pushed (`pushed`): for landedOnMain alone. */
 export const ownHeadsOf = item => [...new Set([item.head, item.pushing, ...(Array.isArray(item.pushed) ? item.pushed : [])].filter(one => typeof one === 'string' && one !== '').map(one => one.toLowerCase()))]
 
-export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpdir(), id = () => randomBytes(4).toString('hex'), onPush = async () => {} }) {
+export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpdir(), id = () => randomBytes(4).toString('hex'), onPush = async () => {}, onPushed = async () => {} }) {
   // The branch is looked at alone first, never in one fetch with main: a branch gone from origin fails nothing else.
   const listed = await git(['ls-remote', 'origin', `refs/heads/${item.branch}`], { cwd: boardDir })
   if (listed.code !== 0) return { ok: false, why: `origin could not be read: ${listed.err || listed.out || `code ${listed.code}`}` }
   const remote = (listed.out.split(/\s+/)[0] ?? '').toLowerCase()
   if (remote === '') return { conflict: true, why: `${item.branch} is gone from origin`, files: [] }
-  // Review 8 (2026-12-01): every head the runner pushed itself (`pushed`, kept until the item leaves the line) is the item's too, so a push that
-  // fails later never returns the step as 'moved on origin' for a merge of the runner's own.
-  const base = ownHeadsOf(item).includes(remote) ? remote : null
-  if (base === null) return { conflict: true, why: `${item.branch} moved on origin after it went in the line (${remote.slice(0, 8)}, not ${item.head.slice(0, 8)}): put it in the line again`, files: [] }
+  // The one fact (chat 1's small check): the item's head IS origin's head as the look read it; origin elsewhere now means a move during
+  // the look: nothing is merged, the next look takes that head (`again`).
+  const base = remote === item.head.toLowerCase() ? remote : null
+  if (base === null) return { again: true, why: `${item.branch} moved on origin during the look (${remote.slice(0, 8)}, not ${item.head.slice(0, 8)}): looked at again`, files: [] }
   const fetched = await git(['fetch', '-q', 'origin', item.branch], { cwd: boardDir })
   if (fetched.code !== 0) return { ok: false, why: `fetch of ${item.branch} from origin failed: ${fetched.err || fetched.out || `code ${fetched.code}`}` }
   const dir = join(tempRoot, `golive-${item.step}-${id()}`)
@@ -168,6 +168,8 @@ export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpd
       await onPush(head)
       const pushed = await git(['push', '-q', 'origin', `HEAD:refs/heads/${item.branch}`], { cwd: dir })
       if (pushed.code !== 0) return { ok: false, why: `the merge could not be pushed: ${pushed.err || pushed.out}` }
+      // Recorded right after the push, before update-ref (chat 1's small check): a head origin took is known even when the rest fails.
+      await onPushed(head)
     }
     const set = await git(['update-ref', `refs/heads/${item.branch}`, head], { cwd: boardDir })
     if (set.code !== 0) return { ok: false, why: `the branch could not be set to the merge: ${set.err || set.out}` }
@@ -190,9 +192,16 @@ export async function landedOnMain(item, { git = gitCall, boardDir }) {
   if (fetched.code !== 0) return { error: `fetch of main from origin failed: ${fetched.err || fetched.out || `code ${fetched.code}`}` }
   const heads = ownHeadsOf(item)
   let reverted = null
+  let fetchedBranch = false
   for (const head of heads) {
-    const known = await git(['merge-base', '--is-ancestor', head, 'refs/remotes/origin/main'], { cwd: boardDir })
-    if (known.code !== 0 && known.code !== 1) return { error: `main could not be compared with ${head.slice(0, 8)}` }
+    let known = await git(['merge-base', '--is-ancestor', head, 'refs/remotes/origin/main'], { cwd: boardDir })
+    if (known.code !== 0 && known.code !== 1 && !fetchedBranch) {
+      // The one fact: the head is origin's, and the checkout may not hold it yet (a builder's push after the entry): the branch fetched
+      // once, alone (never with main: a gone branch fails nothing else). A head still unknown after it is not on main (main was fetched).
+      fetchedBranch = true
+      if ((await git(['fetch', '-q', 'origin', item.branch], { cwd: boardDir })).code === 0) known = await git(['merge-base', '--is-ancestor', head, 'refs/remotes/origin/main'], { cwd: boardDir })
+    }
+    if (known.code !== 0 && known.code !== 1) continue
     // Chat 1's third check (4): main's commits that the head lacks, newest first: a landing revert of this branch there, not reverted
     // itself, means main took the branch's earlier landing back (whether this head is on main or not).
     const after = await git(['log', '--format=%H%x09%s', `${head}..refs/remotes/origin/main`], { cwd: boardDir })
@@ -236,7 +245,8 @@ export async function goCoverage({ branch, head }, go, { git = gitCall, boardDir
   const want = String(head ?? '').toLowerCase()
   if (go === null || go === undefined || typeof go.head !== 'string') return { covered: false, why: waitsGoWords(want) }
   // `cannot`: git gave no answer (chat 1's read, 3): the caller shows nothing new and tries again at its next look.
-  const cannot = what => ({ covered: false, cannot: true, why: `${waitsGoWords(want)}: git cannot tell whether the go on ${go.head.slice(0, 8)} covers it (${what})` })
+  const cannot = what => ({ covered: false, cannot: true, why: shortWhy(`${waitsGoWords(want)}: git cannot tell whether the go on ${go.head.slice(0, 8)} covers it (${what})`) })
+  const no = why => ({ covered: false, why: shortWhy(why) })
   const same = (a, b) => a === b || (a.startsWith(b) && b.length >= 7) || (b.startsWith(a) && a.length >= 7)
   if (same(want, go.head) && !(gos !== null && takenBackAfter(gos, branch, go).some(back => same(want, back.head)))) return { covered: true }
   // Chat 1's read, 4: the look fetches main once for every item (`fetchMain` false then), and a head the checkout holds needs no fetch of its branch.
@@ -244,50 +254,78 @@ export async function goCoverage({ branch, head }, go, { git = gitCall, boardDir
     const fetchedMain = await git(['fetch', '-q', 'origin', 'main'], { cwd: boardDir })
     if (fetchedMain.code !== 0) return cannot('fetch of main failed')
   }
-  if (fetchBranch && (await git(['cat-file', '-e', `${want}^{commit}`], { cwd: boardDir })).code !== 0) {
-    const fetched = await git(['fetch', '-q', 'origin', branch], { cwd: boardDir })
-    if (fetched.code !== 0) return cannot(`fetch of ${branch} failed`)
+  const known = async sha => (await git(['cat-file', '-e', `${sha}^{commit}`], { cwd: boardDir })).code === 0
+  // The branch is fetched once when the head to land, the go's head or a head taken back is missing here (chat 1's small check, 3); a head
+  // still unknown after that is a real answer: it needs a new go.
+  let fetchedBranch = !fetchBranch
+  const have = async (sha, what) => {
+    if (await known(sha)) return null
+    if (!fetchedBranch) {
+      fetchedBranch = true
+      const fetched = await git(['fetch', '-q', 'origin', branch], { cwd: boardDir })
+      if (fetched.code !== 0) return cannot(`fetch of ${branch} failed`)
+      if (await known(sha)) return null
+    }
+    return no(`${waitsGoWords(want)}: ${what} ${sha.slice(0, 8)} is not in the board's checkout: it needs a new go`)
   }
+  const missing = (await have(want, 'the head')) ?? (await have(go.head, "the go's head"))
+  if (missing !== null) return missing
   // Review 4: a go taken back after this one, at this head or one it holds: refused, whatever an older go would cover.
   for (const back of gos === null ? [] : takenBackAfter(gos, branch, go)) {
-    if (same(want, back.head)) return { covered: false, why: `${goBackWords(back)}: ${waitsGoWords(want)}` }
+    if (same(want, back.head)) return no(`${goBackWords(back)}: ${waitsGoWords(want)}`)
+    const there = await have(back.head, 'the head taken back')
+    if (there !== null) return there
     const holds = await git(['merge-base', '--is-ancestor', back.head, want], { cwd: boardDir })
-    if (holds.code === 0) return { covered: false, why: `${goBackWords(back)}, and ${want.slice(0, 8)} holds that head: ${waitsGoWords(want)}` }
+    if (holds.code === 0) return no(`${goBackWords(back)}, and ${want.slice(0, 8)} holds that head: ${waitsGoWords(want)}`)
     if (holds.code !== 1) return cannot(`${want.slice(0, 8)} could not be compared with the go taken back on ${back.head.slice(0, 8)}`)
   }
   if (same(want, go.head)) return { covered: true }
   const holds = await git(['merge-base', '--is-ancestor', go.head, want], { cwd: boardDir })
-  if (holds.code === 1) return { covered: false, why: `${waitsGoWords(want)}: it does not hold the head ${go.head.slice(0, 8)} the go names` }
+  if (holds.code === 1) return no(`${waitsGoWords(want)}: it does not hold the head ${go.head.slice(0, 8)} the go names`)
   if (holds.code !== 0) return cannot('the heads could not be compared')
   const listed = await git(['rev-list', '--parents', `${go.head}..${want}`, '^refs/remotes/origin/main'], { cwd: boardDir })
   if (listed.code !== 0) return cannot('the commits since the go could not be listed')
   for (const line of listed.out.split(/\r?\n/).map(one => one.trim()).filter(Boolean)) {
     const [sha, ...parents] = line.split(/\s+/)
-    if (parents.length < 2) return { covered: false, why: `${waitsGoWords(want)}: ${sha.slice(0, 8)} is a new commit after the go on ${go.head.slice(0, 8)}, not a merge of main` }
+    if (parents.length < 2) return no(`${waitsGoWords(want)}: ${sha.slice(0, 8)} is a new commit after the go on ${go.head.slice(0, 8)}, not a merge of main`)
+    // Chat 1's small check, 4: a merge of main has exactly two parents; git shows no re-merge for an octopus merge.
+    if (parents.length !== 2) return no(`${waitsGoWords(want)}: ${sha.slice(0, 8)} has ${parents.length} parents, not a merge of main alone`)
     const onMain = await Promise.all(parents.map(parent => git(['merge-base', '--is-ancestor', parent, 'refs/remotes/origin/main'], { cwd: boardDir })))
     if (onMain.some(one => one.code !== 0 && one.code !== 1)) return cannot(`the parents of ${sha.slice(0, 8)} could not be placed`)
-    if (!onMain.some(one => one.code === 0)) return { covered: false, why: `${waitsGoWords(want)}: ${sha.slice(0, 8)} merges something other than main` }
-    const shown = await git(['show', '--remerge-diff', '--format=', sha], { cwd: boardDir })
-    if (shown.code !== 0) return cannot(`the merge ${sha.slice(0, 8)} could not be re-merged`)
-    const byHand = byHandOf(shown.out)
-    if (byHand.length > 0) return { covered: false, why: `${waitsGoWords(want)}: the merge ${sha.slice(0, 8)} was resolved by hand in ${byHand.join(', ')}` }
+    if (!onMain.some(one => one.code === 0)) return no(`${waitsGoWords(want)}: ${sha.slice(0, 8)} merges something other than main`)
+    const status = await git(['show', '--remerge-diff', '--name-status', '-z', '--no-renames', '--format=', sha], { cwd: boardDir })
+    if (status.code !== 0) return cannot(`the merge ${sha.slice(0, 8)} could not be re-merged`)
+    const full = await git(['show', '--remerge-diff', '--format=', sha], { cwd: boardDir })
+    if (full.code !== 0) return cannot(`the merge ${sha.slice(0, 8)} could not be re-merged`)
+    const byHand = byHandOf({ status: status.out, full: full.out })
+    if (byHand.length > 0) return no(`${waitsGoWords(want)}: the merge ${sha.slice(0, 8)} was resolved by hand in ${fewOf(byHand)}`)
   }
   return { covered: true }
 }
 
+/** The first three names, then "and N more" (the reason stays short and in one form). */
+export const fewOf = names => (names.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`)
+
 /**
- * What a merge's re-merge (`git show --remerge-diff --format=`) says was done by hand: the files whose diff it prints (DESIGN.md apart:
- * every go-live appends a section there), and a file of a conflict kept by hand without a diff of its own ("remerge CONFLICT ... in
- * <file>", a modify/delete kept, which `--name-only` never names). Names, in order, once each.
+ * What a merge's re-merge says was done by hand (chat 1's small check, 4: refused unless known to be clean). `status`: the output of
+ * `git show --remerge-diff --name-status -z --no-renames --format=` (status, NUL, path, NUL, ...: names never quoted); only a plain
+ * change (M) of DESIGN.md itself is clean (every go-live appends a section there). `full`: the plain re-merge output; any "remerge"
+ * line (a conflict kept by hand, "remerge CONFLICT ...") or any warning (an octopus merge: "diff: warning: Skipping remerge-diff ...",
+ * or anything git could not show) counts as done by hand. Names, in order, once each; a line without a name is named by its words.
  */
-export function byHandOf(output) {
+export function byHandOf({ status = '', full = '' } = {}) {
   const files = []
-  for (const line of String(output ?? '').split(/\r?\n/)) {
-    const diff = /^diff --git a\/(.+?) b\//.exec(line)
-    // "remerge CONFLICT (modify/delete): f deleted in ..." and "remerge CONFLICT (content): Merge conflict in f" (git 2.47).
+  const add = name => { if (!files.includes(name)) files.push(name) }
+  const parts = String(status ?? '').split('\0').filter(one => one !== '')
+  for (let at = 0; at + 1 < parts.length; at += 2) {
+    const [kind, path] = [parts[at], parts[at + 1]]
+    if (!(kind === 'M' && path === 'DESIGN.md')) add(path)
+  }
+  if (parts.length % 2 === 1) add(`an unreadable entry (${parts[parts.length - 1].slice(0, 40)})`)
+  for (const line of String(full ?? '').split(/\r?\n/)) {
     const conflict = /^remerge CONFLICT \([^)]*\): (?:Merge conflict in (\S+)|(\S+) )/.exec(line)
-    const file = diff?.[1] ?? conflict?.[1] ?? conflict?.[2] ?? null
-    if (file !== null && file !== 'DESIGN.md' && !files.includes(file)) files.push(file)
+    if (conflict !== null) add(conflict[1] ?? conflict[2])
+    else if (/^remerge /.test(line) || /warning/i.test(line)) add(line.trim().slice(0, 80))
   }
   return files
 }
@@ -300,8 +338,8 @@ export function byHandOf(output) {
  * board), `readLog(path)` (a gate log's text, or null).
  */
 export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall, runLand = ({ branch, by }) => startLand({ boardDir, branch, by }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
-  now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockPid = () => undefined, runs = pidRuns, stepState = async () => null, apply,
-  readGos = async () => readGosStrict(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir() }) {
+  now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockPid = () => undefined, lockBranch = () => null, runs = pidRuns, stepState = async () => null, apply,
+  readGos = async () => readGosStrict(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir(), warn = () => {} }) {
   const file = lineFileOf(dataDir)
   let running = null
   // Review 6: the awake clock from the board's off stretches (`gaps`, server.mjs: afterSleep.mjs gapsNow), the same record the state shows.
@@ -370,7 +408,14 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
   }
 
   const settle = async item => {
-    const result = landingResult(item, await readLandings(), { now: now(), runs, lockPid: lockPid(), awakeMs: awake.awakeMs })
+    let result = landingResult(item, await readLandings(), { now: now(), runs, lockPid: lockPid(), awakeMs: awake.awakeMs })
+    // Chat 1's small check, 2: a start whose pid write failed (pid null): the landing lock names its branch while land.ps1 runs; its pid is
+    // the lock's (land.ps1 writes its own $PID, the one startLand got), written now with retries. Its own line, or the 20-minute rule, ends it.
+    if (result?.kind === 'gone' && item.pid === null && String(lockBranch() ?? '').toLowerCase() === item.branch.toLowerCase()) {
+      const pid = lockPid()
+      if (Number.isInteger(pid)) await updateLine(file, line => withChange(line, item.step, { pid })).catch(() => {})
+      result = null
+    }
     if (result === null) {
       // Review 9: seen running again after a gap (a live lock looks old for up to a minute after a sleep): its gone mark goes.
       if (Number.isFinite(item.goneAt)) await updateLine(file, line => withChange(line, item.step, { goneAt: undefined }))
@@ -424,11 +469,11 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
    * The one rule (part B's review, 2026-12-01): a go is no hold. `held` is a hold by Main, the person or a second could-not-check, and no
    * go changes it; `waitsGo`, `waitsGoSince` and `goWhy` only tell the status and review-held what to show, no decision reads them. ONE
    * function says whether an item may land now: waiting, not held, the line not stopped, its step in line by its own file, and a go
-   * that stands for its branch (goliveGo.mjs `goFor`: the newest decision) covering the head it would land from (goliveLine.mjs
-   * `landHeadOf`; `goCoverage`). `{ ok: true, go }`, or `{ ok: false, why, go, cannot? }` (`go` the standing go, or null).
+   * that stands for its branch (goliveGo.mjs `goFor`: the newest decision) covering the head it lands: the head origin has (the one
+   * fact, `originHeads`, written on the item as `head`). `{ ok: true, go }`, or `{ ok: false, why, go, cannot? }`.
    * `coverage(item, head, go)` is the look's own (fetched once, remembered: chat 1's read, 4).
    */
-  const mayLand = async (item, line, head, gos, coverage) => {
+  const mayLand = async (item, line, gos, coverage) => {
     if (item === null || item === undefined) return { ok: false, why: 'the item left the line', go: null }
     if (item.state !== 'waiting') return { ok: false, why: `${item.step} is not waiting (${item.state})`, go: null }
     if (item.held) return { ok: false, why: `${item.step} is held`, go: null }
@@ -436,37 +481,84 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
     const state = await stepState(item.step)
     if (state !== 'in line') return { ok: false, why: `${item.step} is not in line by its own file (${state ?? 'unreadable'})`, go: null }
     const go = goFor(gos, item.branch)
-    if (go === null) return { ok: false, why: waitsGoWords(head), go: null }
-    const cover = await coverage(item, head, go)
+    if (go === null) return { ok: false, why: waitsGoWords(item.head), go: null }
+    const cover = await coverage(item, item.head, go)
     return cover.covered ? { ok: true, go } : { ok: false, why: cover.why, go, cannot: cover.cannot === true }
+  }
+
+  /**
+   * The one fact (chat 1's small check): the head an item lands is the head ORIGIN has for its branch, read once per look for every
+   * waiting item in one ls-remote. `{ heads: Map branch -> head }` (a branch origin does not have is absent), or `{ error }` when origin
+   * could not be read: then nothing changes and nothing starts.
+   */
+  const originHeads = async line => {
+    const branches = [...new Set(line.items.filter(one => one.state === 'waiting').map(one => one.branch))]
+    if (branches.length === 0) return { heads: new Map() }
+    const listed = await git(['ls-remote', 'origin', ...branches.map(one => `refs/heads/${one}`)], { cwd: boardDir })
+    if (listed.code !== 0) return { error: `origin could not be read: ${listed.err || listed.out || `code ${listed.code}`}` }
+    const heads = new Map()
+    for (const row of listed.out.split(/\r?\n/)) {
+      const [sha, ref] = row.trim().split(/\s+/)
+      if (typeof ref === 'string' && ref.startsWith('refs/heads/') && /^[0-9a-f]{40}$/i.test(sha ?? '')) heads.set(ref.slice('refs/heads/'.length), sha.toLowerCase())
+    }
+    return { heads }
+  }
+
+  /**
+   * Every waiting item takes origin's head: the runner's own merge, a push whose answer was lost and a builder's new commit are all the same
+   * case (one History line says so); the go must then cover exactly that head. A branch gone from origin still goes back. The line read again.
+   */
+  const takeOriginHeads = async (line, heads) => {
+    for (const one of line.items) {
+      if (one.state !== 'waiting') continue
+      const head = heads.get(one.branch)
+      if (head === undefined) {
+        // Third look C: a branch gone from origin because its head went live (land.ps1 removes the branch) is landed, never given back.
+        // One event per look: what became of it is the look's answer.
+        const onMain = await landedOnMain(one, { git, boardDir })
+        if (onMain.landed === true) return { did: await landed(one, onMain.merged, now()) }
+        if (typeof onMain.error !== 'string') return { did: await giveBack(one, { why: `${one.branch} is gone from origin` }) }
+        continue
+      }
+      if (head === one.head.toLowerCase()) continue
+      const done = await apply({ action: 'line-said', id: one.step, why: `takes the head origin has for ${one.branch} now: ${head.slice(0, 8)} (was ${one.head.slice(0, 8)}); a go on it lands it` })
+      if (done?.ok !== true) continue
+      await updateLine(file, kept => withChange(kept, one.step, { head, pushing: undefined, goHead: undefined, goWhy: undefined, waitsGo: undefined, waitsGoSince: undefined, goBackTold: undefined, retryAt: undefined, lastError: undefined }))
+    }
+    return { line: await readLine(file) }
   }
 
   /**
    * Chat 1's read of the fixes, 3 and 4: the look's coverage answers. Main is fetched ONCE per look, before the first question; a head the
    * checkout holds needs no fetch of its branch; and an answer is remembered by what it was about (the branch, the head, the go and
    * origin/main's head), so an item nothing changed for asks git nothing at the next look. An answer git could not give (`cannot`) is not
-   * kept: the last real answer stands, nothing shown changes, and the loop fails after CANNOT_LOOKS looks in a row without any answer.
+   * kept: the last real answer stands and nothing shown changes. Counted per step (chat 1's small check, 3): a step without an answer for
+   * CANNOT_LOOKS looks in a row is shown as a failure with its id and git's words (`warn`), and the others go on; only a failed fetch of
+   * main, or origin unreadable, concerns the whole line.
    */
   const answers = new Map()
+  const cannots = new Map()
   let cannotLooks = 0
   const lookCoverage = async gos => {
     let mainHead = null
     let mainFetched = false
+    let mainFailed = false
     const fetchMainOnce = async () => {
       if (mainFetched) return mainHead !== null
       mainFetched = true
       const fetched = await git(['fetch', '-q', 'origin', 'main'], { cwd: boardDir })
-      if (fetched.code !== 0) return false
+      if (fetched.code !== 0) { mainFailed = true; return false }
       const read = await git(['rev-parse', 'refs/remotes/origin/main'], { cwd: boardDir })
       mainHead = read.code === 0 && /^[0-9a-f]{40}$/i.test(read.out) ? read.out.toLowerCase() : null
+      if (mainHead === null) mainFailed = true
       return mainHead !== null
     }
-    return async (item, head, go) => {
+    const coverage = async (item, head, go) => {
       const want = String(head ?? '').toLowerCase()
       const same = want === go.head || (want.startsWith(go.head) && go.head.length >= 7)
       // The very head, nothing taken back after: no git at all.
       if (same && takenBackAfter(gos, item.branch, go).length === 0) return { covered: true }
-      if (!(await fetchMainOnce())) return { covered: false, cannot: true, why: `${waitsGoWords(want)}: git cannot tell whether the go on ${go.head.slice(0, 8)} covers it (fetch of main failed)` }
+      if (!(await fetchMainOnce())) return { covered: false, cannot: true, why: shortWhy(`${waitsGoWords(want)}: git cannot tell whether the go on ${go.head.slice(0, 8)} covers it (fetch of main failed)`) }
       const key = [item.branch, want, go.head, go.at, mainHead, ...takenBackAfter(gos, item.branch, go).map(one => `${one.head}@${one.withdrawn?.at}`)].join('|')
       const kept = answers.get(item.step)
       if (kept !== undefined && kept.key === key) return kept.answer
@@ -474,10 +566,12 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
       if (answer.cannot !== true) answers.set(item.step, { key, answer })
       return answer
     }
+    coverage.mainFailed = () => mainFailed
+    return coverage
   }
   const CANNOT_LOOKS = 4
 
-  /** The first item that may land now (`mayLand` on the head it would land from); a closed step's item goes. Null for none. */
+  /** The first item that may land now (`mayLand`); a closed step's item goes. Null for none. */
   const pick = async (line, gos, coverage) => {
     for (const one of line.items) {
       if (one.state !== 'waiting' || one.held) continue
@@ -486,7 +580,7 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
         await updateLine(file, kept => withoutItem(kept, one.step))
         continue
       }
-      const may = await mayLand(one, line, landHeadOf(one), gos, coverage)
+      const may = await mayLand(one, line, gos, coverage)
       if (may.ok) return one
     }
     return null
@@ -494,31 +588,37 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
 
   /**
    * What the status and review-held show of each waiting item's go (display alone, the one rule above): `waitsGo` with its since and
-   * why while no go covers the head the item would land from, none once one does (`goHead` names it); each change is one History line
-   * (`line-said`, which changes no hold). An answer git could not give changes nothing (chat 1's read, 3). Restart-safe: every fact is
-   * in the two files and the step. `{ line, cannot }`: the line read again, and whether any item got no answer this look.
+   * why while no go covers the head it lands, none once one does (`goHead` names it); each change is one History line (`line-said`,
+   * which changes no hold). An answer git could not give changes nothing (counted per step, held items left out). The reason is kept and
+   * compared in one form (`shortWhy`). Restart-safe: every fact is in the two files and the step. `{ line, cannot }`.
    */
   const settleGos = async (line, gos, coverage) => {
-    let cannot = false
     for (const one of line.items) {
       if (one.state !== 'waiting') continue
-      const head = landHeadOf(one)
       const go = goFor(gos, one.branch)
-      const cover = go === null ? { covered: false, why: waitsGoWords(head) } : await coverage(one, head, go)
-      if (cover.cannot === true) { cannot = true; continue }
+      const cover = go === null ? { covered: false, why: waitsGoWords(one.head) } : await coverage(one, one.head, go)
+      if (cover.cannot === true) {
+        if (one.held) continue
+        const count = (cannots.get(one.step) ?? 0) + 1
+        cannots.set(one.step, count)
+        if (count === CANNOT_LOOKS) warn(one.step, `${one.step}: git gave the go-live line no answer ${count} looks in a row: ${cover.why}`)
+        continue
+      }
+      cannots.delete(one.step)
       if (cover.covered) {
         if (one.waitsGo !== true && one.goHead === go.head) continue
-        const done = await apply({ action: 'line-said', id: one.step, why: `${goWords(go, head)}: the line lands it` })
+        const done = await apply({ action: 'line-said', id: one.step, why: `${goWords(go, one.head)}: the line lands it` })
         if (done?.ok !== true) continue
         await updateLine(file, kept => withChange(kept, one.step, { waitsGo: undefined, waitsGoSince: undefined, goWhy: undefined, goHead: go.head }))
       } else {
-        if (one.waitsGo === true && one.goWhy === cover.why) continue
-        const done = await apply({ action: 'line-said', id: one.step, why: cover.why })
+        const why = shortWhy(cover.why)
+        if (one.waitsGo === true && one.goWhy === why) continue
+        const done = await apply({ action: 'line-said', id: one.step, why })
         if (done?.ok !== true) continue
-        await updateLine(file, kept => withChange(kept, one.step, { waitsGo: true, waitsGoSince: one.waitsGo === true && Number.isFinite(one.waitsGoSince) ? one.waitsGoSince : now(), goWhy: cover.why, goHead: undefined }))
+        await updateLine(file, kept => withChange(kept, one.step, { waitsGo: true, waitsGoSince: one.waitsGo === true && Number.isFinite(one.waitsGoSince) ? one.waitsGoSince : now(), goWhy: why, goHead: undefined }))
       }
     }
-    return { line: await readLine(file), cannot }
+    return { line: await readLine(file), cannot: coverage.mainFailed() }
   }
 
   /** A go taken back while the item lands is said once (`goBackTold`, cleared at every start): the landing goes on, land.ps1 cannot be stopped halfway. */
@@ -531,8 +631,9 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
   }
 
   /**
-   * The reads just before land.ps1 (review 5, and chat 1's read, 2): the board's branch first (a local git call), then the item, the line
-   * and the step's file, and LAST the go, the pause, the mode and the lock. Nothing is awaited between its last read and land.ps1.
+   * The reads just before land.ps1 (review 5, and chat 1's read, 2): the board's branch first (a local git call), then the step's file,
+   * the item and the line, and LAST the go, the pause, the mode and the lock. Nothing is awaited between its last read and land.ps1.
+   * The item is already written 'landing' (starting: no pid yet) when this runs (chat 1's small check, 2).
    */
   const lastLook = async (step, head, go) => {
     const ref = await git(['rev-parse', `refs/heads/${itemBranch(step)}`], { cwd: boardDir })
@@ -540,7 +641,7 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
     if (await stepState(step) !== 'in line') return { ok: false, why: `${step} left the line while it merged` }
     const line = await readLine(file)
     const item = itemFor(line, step)
-    const may = item === null ? { ok: false, why: `${step} left the line while it merged` } : item.held ? { ok: false, why: `${step} is held` } : item.state !== 'waiting' ? { ok: false, why: `${step} is ${item.state}` } : line.stopped !== null ? { ok: false, why: 'the line is stopped' } : null
+    const may = item === null ? { ok: false, why: `${step} left the line while it merged` } : item.held ? { ok: false, why: `${step} is held` } : item.state !== 'landing' || Number.isInteger(item.pid) ? { ok: false, why: `${step} is ${item.state} (${Number.isInteger(item.pid) ? 'its landing has a pid' : 'not starting'})` } : line.stopped !== null ? { ok: false, why: 'the line is stopped' } : null
     if (may !== null) return may
     const read = await readGos()
     if (typeof read.error === 'string') return { ok: false, why: `${read.error}: tried again at the next look` }
@@ -552,6 +653,8 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
   }
   let branches = new Map()
   const itemBranch = step => branches.get(step) ?? ''
+  /** The start taken back: the item waits again (the last look said no). */
+  const notStarted = (step, more = {}) => updateLine(file, kept => withChange(kept, step, { state: 'waiting', startedAt: undefined, pid: undefined, ...more }))
 
   const once = async () => {
     const line0 = await readLine(file)
@@ -569,12 +672,21 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
       cannotLooks += 1
       return cannotLooks >= CANNOT_LOOKS ? { did: 'error', why: read.error } : { did: 'none', why: `${read.error}: tried again at the next look` }
     }
+    // The one fact: origin's heads, once for every waiting item; unreadable, nothing changes and nothing starts.
+    const origin = await originHeads(line0)
+    if (typeof origin.error === 'string') {
+      cannotLooks += 1
+      return cannotLooks >= CANNOT_LOOKS ? { did: 'error', why: `${origin.error} (${cannotLooks} looks in a row)` } : { did: 'none', why: `${origin.error}: tried again at the next look` }
+    }
+    const taken = await takeOriginHeads(line0, origin.heads)
+    if (taken.did !== undefined) return taken.did
+    const line1 = taken.line
     const coverage = await lookCoverage(gos)
-    const settled = await settleGos(line0, gos, coverage)
+    const settled = await settleGos(line1, gos, coverage)
     const line = settled.line
     if (settled.cannot) {
       cannotLooks += 1
-      if (cannotLooks >= CANNOT_LOOKS) return { did: 'error', why: `git gave the go-live line no answer ${cannotLooks} looks in a row (origin could not be read)` }
+      if (cannotLooks >= CANNOT_LOOKS) return { did: 'error', why: `the fetch of main failed ${cannotLooks} looks in a row` }
     } else cannotLooks = 0
     const hold = startHold({ stopped: line.stopped, paused: await paused(), level: await level(), lockBusy: lockBusy() })
     if (hold !== null) return { did: 'none', why: hold }
@@ -588,32 +700,42 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
     if (onMain.landed === true) return landed(next, onMain.merged, now())
     // Third check (4): main took this branch's earlier landing back: merging main would undo the change on its own branch. Never merged.
     if (typeof onMain.reverted === 'string') return giveBack(next, { why: `main reverted your earlier landing (${onMain.reverted.slice(0, 8)}): revert that revert on your branch first` })
-    const merged = await mergeMain(next, { git, boardDir, tempRoot, onPush: head => updateLine(file, kept => withChange(kept, next.step, { pushing: head })) })
+    const merged = await mergeMain(next, {
+      git, boardDir, tempRoot,
+      onPush: head => updateLine(file, kept => withChange(kept, next.step, { pushing: head })),
+      // The pushed merge is origin's head now: the item takes it at once (the one fact), kept in `pushed` for landedOnMain.
+      onPushed: head => updateLine(file, kept => withChange(kept, next.step, { head, pushing: undefined, pushed: [...new Set([...(itemFor(kept, next.step)?.pushed ?? []), head])] })),
+    })
+    if (merged.again === true) return { did: 'none', step: next.step, why: merged.why }
     if (merged.conflict === true) return giveBack(next, { why: merged.why })
     if (merged.ok !== true) return fault(next, merged.why)
-    // Review 8: a head the runner pushed is kept as the item's own until it leaves the line; `pushing` is only the push under way.
-    await updateLine(file, kept => withChange(kept, next.step, { pushing: undefined, pushed: [...new Set([...(itemFor(kept, next.step)?.pushed ?? []), merged.head])] }))
     // The one rule, on the merged head: the git work (goCoverage) comes FIRST (review 5); the merge is in the checkout, so no fetch of it.
     const go = goFor(gos, next.branch)
     const cover = go === null ? { covered: false, why: waitsGoWords(merged.head) } : await goCoverage({ branch: next.branch, head: merged.head }, go, { git, boardDir, gos, fetchMain: false, fetchBranch: false })
     if (cover.cannot === true) return { did: 'none', step: next.step, why: `${cover.why}: tried again at the next look` }
     if (!cover.covered) {
-      await apply({ action: 'line-said', id: next.step, why: cover.why })
-      await updateLine(file, kept => withChange(kept, next.step, { waitsGo: true, waitsGoSince: now(), goWhy: cover.why, goHead: undefined }))
-      return { did: 'none', step: next.step, why: `${next.step} waits: ${cover.why}` }
+      const why = shortWhy(cover.why)
+      await apply({ action: 'line-said', id: next.step, why })
+      await updateLine(file, kept => withChange(kept, next.step, { waitsGo: true, waitsGoSince: now(), goWhy: why, goHead: undefined }))
+      return { did: 'none', step: next.step, why: `${next.step} waits: ${why}` }
     }
-    // The last look, then land.ps1 at once: nothing awaited in between (chat 1's read, 2).
+    // Chat 1's small check, 2: the start is written BEFORE the last look ('landing', no pid yet), so a write that fails after land.ps1
+    // started can never forget a running landing; the last look's no takes it back to waiting.
+    const startedAt = now()
+    await updateLine(file, kept => withChange(kept, next.step, { state: 'landing', head: merged.head, pid: null, startedAt, lastError: undefined, retryAt: undefined, goHead: go.head, goBackTold: undefined, waitsGo: undefined, waitsGoSince: undefined, goWhy: undefined }))
     const last = await lastLook(next.step, merged.head, go)
     if (!last.ok) {
+      await notStarted(next.step)
       if (last.hold === true) {
         await apply({ action: 'line-said', id: next.step, why: last.why })
-        await updateLine(file, kept => withChange(kept, next.step, { waitsGo: true, waitsGoSince: now(), goWhy: last.why, goHead: undefined }))
+        await updateLine(file, kept => withChange(kept, next.step, { waitsGo: true, waitsGoSince: now(), goWhy: shortWhy(last.why), goHead: undefined }))
       }
       return { did: 'none', step: next.step, why: last.why }
     }
-    const startedAt = now()
     const pid = runLand({ branch: next.branch, by: lineBy(next) })
-    await updateLine(file, kept => withChange(kept, next.step, { state: 'landing', head: merged.head, pid: Number.isInteger(pid) ? pid : null, startedAt, lastError: undefined, retryAt: undefined, goHead: go.head, goBackTold: undefined, waitsGo: undefined, waitsGoSince: undefined, goWhy: undefined }))
+    // The pid, written with retries (writeLine moves the file in place); a write that still fails leaves the start written: the landing's
+    // own line, or the 20-minute rule, settles it (landingResult: by branch, head, -By and the start time).
+    await updateLine(file, kept => withChange(kept, next.step, { pid: Number.isInteger(pid) ? pid : null })).catch(() => {})
     // The History names the go that covers the head that lands (its own head, or clean merges of main on it), once per start, after it.
     await apply({ action: 'line-said', id: next.step, why: `${goWords(go, merged.head)}: the line lands it now` })
     return { did: 'started', step: next.step, pid }

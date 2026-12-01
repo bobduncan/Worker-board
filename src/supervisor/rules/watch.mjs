@@ -831,17 +831,19 @@ function focusWordsHold(view, fixId, held) {
  */
 const MOVING = ['queued', 'taken', 'in progress']
 /**
- * Chat 1 (part B, 2026-11-30): a step in the go-live line moves while the line can land it; its item HELD stands still, so review-held
- * applies as for any hold in words: Main's line-hold, or the hold after a second could-not-check. An item held for chat 1's go moves
- * for the first GO_WAIT_MOVES_MS (two awake hours: the review takes that long), then stands still; the status shows how long it waits.
- * A step in line whose item the line does not hold (the file lost it: line-lost's case) moves as before.
+ * Chat 1 (part B, 2026-11-30; its small check of the fixes, 2026-12-01): a step in the go-live line moves while the line can land it.
+ * Two things apart (a go is no hold): an item HELD (Main's line-hold, or the hold after a second could-not-check) stands still at once,
+ * whatever its go wait says; else an item that waits for chat 1's go moves for the first GO_WAIT_MOVES_MS (two awake hours: the review
+ * takes that long), then stands still (the status shows how long it waits); else it moves (waiting free, landing, or an item the line
+ * lost: line-lost's case).
  */
 function inLineMoves(view, id) {
   const item = (view.goliveLine?.items ?? []).find(one => one.step === id) ?? null
-  if (item === null || item.held !== true) return true
-  if (item.waitsGo !== true) return false
+  if (item === null || item.state === 'landing') return true
+  if (item.held === true) return false
   // The one function for the times (goliveLine.mjs goWaitedMs), on the view's awake clock when it has one.
-  return goWaitedMs(item, view.now, view.awakeMs ?? undefined) < GO_WAIT_MOVES_MS
+  if (item.waitsGo === true) return goWaitedMs(item, view.now, view.awakeMs ?? undefined) < GO_WAIT_MOVES_MS
+  return true
 }
 /** F5 verifier 3, 6: the states of the step a Touches overlap hold waits for in which the hold is a wait. */
 const OVERLAP_WAITS = [...MOVING, 'waiting on you']

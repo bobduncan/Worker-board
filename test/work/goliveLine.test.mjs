@@ -305,13 +305,16 @@ function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMe
     calls.push({ args, cwd })
     const [verb] = args
     if (fails.has(args.slice(0, 3).join(' '))) return { code: 1, out: '', err: 'could not' }
+    // The one fact: one ls-remote names every waiting item's branch; a branch origin does not have is absent from the answer.
     if (verb === 'ls-remote') {
-      const branch = args[2].replace('refs/heads/', '')
-      return { code: 0, out: heads.has(branch) ? `${heads.get(branch)}\trefs/heads/${branch}` : '', err: '' }
+      const names = args.slice(2).map(ref => ref.replace('refs/heads/', ''))
+      return { code: 0, out: names.filter(branch => heads.has(branch)).map(branch => `${heads.get(branch)}\trefs/heads/${branch}`).join('\n'), err: '' }
     }
     if (verb === 'fetch') { await onFetch(args[3] ?? null); return { code: 0, out: '', err: '' } }
     // Chat 1's go: the commits since a go (`since`: 'from..to' → lines 'sha parent parent'), and what a re-merge names (`remerge`: sha → files).
     if (verb === 'rev-list') return { code: 0, out: (since.get(args[2]) ?? []).join('\n'), err: '' }
+    // The re-merge as git prints it: --name-status -z (status NUL path NUL ...), and the plain output with a diff line per file.
+    if (verb === 'show' && args[1] === '--remerge-diff' && args.includes('--name-status')) return { code: 0, out: (remerge.get(args.at(-1)) ?? []).map(file => `M\0${file}\0`).join(''), err: '' }
     if (verb === 'show' && args[1] === '--remerge-diff') return { code: 0, out: (remerge.get(args.at(-1)) ?? []).map(file => `diff --git a/${file} b/${file}`).join('\n'), err: '' }
     if (verb === 'worktree' && args[1] === 'add') {
       cwdBranch = [...heads].find(([, head]) => head === args.at(-1))?.[0] ?? null
@@ -562,6 +565,7 @@ test('review 4: a branch gone from origin returns only its item; the next one la
     const started = []
     const calls = []
     const runner = runnerOf({ store, data, heads, clock, started, calls })
+    // The one fact: the look reads origin's heads first; the gone branch goes back there (the look's one event); the next look starts the next item.
     const look = await runner.pass()
     assert.deepEqual([look.did, look.why], ['returned', 'b1-lamps is gone from origin'])
     assert.ok(!calls.some(one => one.args[0] === 'fetch' && one.args.includes('b1-lamps')), 'the gone branch is never fetched (nor with main)')
@@ -769,7 +773,8 @@ test('third look C: a head origin/main already holds, with no landing revert aft
   const again = await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [], mainHolds: new Set([hex(1)]), mainLog: `${hex('d')}\tRevert "Revert the landing of b1-lamps (aaaaaaa..1111111): x"\n${hex('c')}\tRevert the landing of b1-lamps (aaaaaaa..1111111): x` }), boardDir: 'C:/b' })
   assert.deepEqual(again, { landed: true, merged: hex(1) })
   assert.equal((await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [] }), boardDir: 'C:/b' })).landed, false)
-  // In the runner: landed at once, its branch gone from origin (land.ps1 removed it) or not, and no merge, no ls-remote, no land.ps1.
+  // In the runner: landed at once, its branch gone from origin (land.ps1 removed it) or not, and no merge, no land.ps1 (the one fact: the
+  // look's one ls-remote reads origin's heads first, and finds the branch gone).
   const { store, data, remote, done } = await setUp()
   try {
     const [id] = await lined(store, remote, [...heads])
@@ -778,7 +783,7 @@ test('third look C: a head origin/main already holds, with no landing revert aft
     const runner = runnerOf({ store, data, heads: new Map(), clock: { now: NOW + 10 * 60_000 }, started, calls, mainHolds: new Set([hex(1)]) })
     assert.equal((await runner.pass()).did, 'landed')
     assert.equal(valueOf(await item(store.dir, id), 'State'), 'review')
-    assert.ok(!calls.some(one => ['merge', 'ls-remote', 'land.ps1'].includes(one.args[0])), calls.map(one => one.args.join(' ')).join('\n'))
+    assert.ok(!calls.some(one => ['merge', 'land.ps1'].includes(one.args[0])), calls.map(one => one.args.join(' ')).join('\n'))
     assert.ok((await item(store.dir, id)).sections.get('Context').some(one => one.includes(`(merged ${hex(1)})`)))
   } finally {
     await done()
@@ -979,13 +984,12 @@ test('land.ps1 is started detached and hidden with no pipes, and unref-ed, so it
   assert.ok(seen.includes('unref'))
 })
 
-test('the merge leaves no worktree behind; a branch that moved on origin is returned, one the runner pushed itself is its own', async () => {
+test('the merge leaves no worktree behind; an item whose head is not origin\'s any more (a move during the look) is looked at again, never merged', async () => {
   const heads = new Map([['b1-lamps', hex(5)]])
+  // The one fact: the item's head is origin's as the look read it; origin elsewhere now means a move during the look: `again`, no merge.
   const moved = await mergeMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [] }), boardDir: 'C:/b', tempRoot: 'C:/t' })
-  assert.equal(moved.conflict, true)
-  assert.match(moved.why, /moved on origin after it went in the line/)
-  const own = await mergeMain({ step: 'B1', branch: 'b1-lamps', head: hex(1), pushing: hex(5) }, { git: fakeGit({ heads, calls: [] }), boardDir: 'C:/b', tempRoot: 'C:/t' })
-  assert.deepEqual(own, { ok: true, head: hex(5) })
+  assert.deepEqual([moved.again, moved.conflict, moved.ok], [true, undefined, undefined])
+  assert.match(moved.why, /moved on origin during the look .*: looked at again/)
   const calls = []
   const ok = await mergeMain({ step: 'B1', branch: 'b1-lamps', head: hex(5) }, { git: fakeGit({ heads, calls }), boardDir: 'C:/b', tempRoot: 'C:/t', id: () => 'x' })
   assert.deepEqual(ok, { ok: true, head: hex(5) })
@@ -1491,7 +1495,7 @@ test('chat 1\'s read 3: when git or the gos file give no answer, nothing shown c
     assert.equal(history(await item(store.dir, id)).length, lines, 'no History line')
     const fourth = await failing.pass()
     assert.equal(fourth.did, 'error', 'four looks without an answer: the loop shows a failure')
-    assert.match(fourth.why, /no answer 4 looks in a row/)
+    assert.match(fourth.why, /the fetch of main failed 4 looks in a row/)
     // A real answer (origin back): the wait's why is set, once; the counter starts again.
     const since = new Map([[`${hex(1)}..${hex(2)}`, [`${hex(2)} ${hex(1)}`]]])
     const answering = runnerOf({ store, data, heads, clock, started: [], calls: [], since })

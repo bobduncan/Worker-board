@@ -14,6 +14,13 @@ import { readyList } from '../../src/work/handOut.mjs'
 import { refusedWords } from '../../src/work/handover.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import { whyClosed } from '../../src/work/outboxSweep.mjs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
+import { lineFileOf, readLine } from '../../src/work/goliveLine.mjs'
+import { LAMP, fresh, remove } from '../qaKit.mjs'
+import { queueFor } from '../queueFor.mjs'
 
 const MIN = 60_000
 const NOW = new Date(2026, 10, 14, 10, 0).getTime()
@@ -82,14 +89,18 @@ test('P3 × F74, B1615 (chat 1\'s re-check): one rule for a refined blocker or p
     assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf(item) }), 'blocked by B7 (in line)'), false, name)
     assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf(item) }), 'waits: same files as B7, in the go-live line'), false, name)
   }
-  // Waiting for chat 1's go: moving for the first two hours, then standing still.
-  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 90 * MIN }) }), 'blocked by B7 (in line)'), true)
-  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 121 * MIN }) }), 'blocked by B7 (in line)'), false)
-  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, at: NOW - 121 * MIN }) }), 'blocked by B7 (in line)'), false, 'the entry time when no wait time is kept')
+  // Waiting for chat 1's go, as the board writes it since the one rule (a go is no hold: held false, waitsGo true): moving for the first
+  // two hours, then standing still. Chat 1's small check of the fixes (2026-12-01): the two things apart.
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: false, waitsGo: true, waitsGoSince: NOW - 90 * MIN }) }), 'blocked by B7 (in line)'), true)
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: false, waitsGo: true, waitsGoSince: NOW - 121 * MIN }) }), 'blocked by B7 (in line)'), false)
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: false, waitsGo: true, waitsGoSince: NOW - 600 * MIN }) }), 'blocked by B7 (in line)'), false, 'a forgotten go shows')
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: false, waitsGo: true, at: NOW - 121 * MIN }) }), 'blocked by B7 (in line)'), false, 'the entry time when no wait time is kept')
+  // Main's hold stands still at once, also while the item waits for a fresh go.
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 30 * MIN }) }), 'blocked by B7 (in line)'), false, 'held and a fresh go wait: still')
   // The hours are AWAKE hours: the view's clock (one-check's, once live) decides; wall time says 3 h, the awake clock 1 h: still moving.
   const asleep = (since, now) => (now - since) / 3
-  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 180 * MIN }), awakeMs: asleep }), 'blocked by B7 (in line)'), true, 'the awake clock')
-  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: true, waitsGo: true, waitsGoSince: NOW - 400 * MIN }), awakeMs: asleep }), 'blocked by B7 (in line)'), false)
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: false, waitsGo: true, waitsGoSince: NOW - 180 * MIN }), awakeMs: asleep }), 'blocked by B7 (in line)'), true, 'the awake clock')
+  assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: false, waitsGo: true, waitsGoSince: NOW - 400 * MIN }), awakeMs: asleep }), 'blocked by B7 (in line)'), false)
   // Everything else in line moves: waiting free, landing, or an item the line lost (line-lost's case).
   assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ held: false }) }), 'blocked by B7 (in line)'), true)
   assert.equal(holdMoves(viewOf({ items: inLine, goliveLine: lineOf({ state: 'landing', pid: 9, startedAt: NOW }) }), 'blocked by B7 (in line)'), true)
@@ -187,3 +198,29 @@ test('verifier 4: a failed partner word with no retry coming is missed, not sett
   const retried = word({ retriedAs: 'p3' })
   assert.equal(partnerEffort({ sent: [retried, { ...word({}), id: 'p3', state: 'waiting', failedAt: undefined, at: NOW - 5000 }], partner: 'Partner', entries, now: NOW }).missed, null, 'its copy waits')
 })
+
+test('review-held on an item the real `work line` wrote (chat 1\'s small check, 1): it waits for the go, not held; moving for two awake hours, then still; Main\'s hold still at once', async () => {
+  const data = await mkdtemp(join(tmpdir(), 'golive-held-'))
+  const store = await fresh({ lineFile: lineFileOf(data), lineGit: async () => ({ remoteHead: 'a'.repeat(40), worktrees: [] }) })
+  try {
+    await writeFile(join(store.dir, 'flow.json'), JSON.stringify(DEFAULT_FLOW))
+    const made = await store.partner({ ...LAMP, title: 'Light the lamps of b7' })
+    const id = made.result.id
+    await queueFor(store.dir, id, 'Lamplighter', { now: NOW + 60_000 })
+    assert.equal((await store.lamplighter({ action: 'take', minutes: 30, id, branch: 'b7' })).ok, true)
+    const lined = await store.lamplighter({ action: 'line', id, branch: 'b7', head: 'a'.repeat(40), result: 'Every path has a warm lamp.', points: ['pass: a lamp at every bench', 'pass: warm yellow light, never white', 'pass: Not in it: new paths'] })
+    assert.equal(lined.ok, true, lined.why)
+    const line = await readLine(lineFileOf(data))
+    assert.deepEqual([line.items[0].held, line.items[0].waitsGo], [false, true], 'what work line writes')
+    const blocked = new Map([[id, step(id, 'in line')]])
+    const since = line.items[0].waitsGoSince
+    assert.equal(holdMoves(viewOf({ items: blocked, goliveLine: line, now: since + 90 * MIN }), `blocked by ${id} (in line)`), true)
+    assert.equal(holdMoves(viewOf({ items: blocked, goliveLine: line, now: since + 121 * MIN }), `blocked by ${id} (in line)`), false)
+    assert.equal((await store.keeper({ action: 'line-hold', id, on: 'on', why: 'not today' })).ok, true)
+    assert.equal(holdMoves(viewOf({ items: blocked, goliveLine: await readLine(lineFileOf(data)), now: since + 10 * MIN }), `blocked by ${id} (in line)`), false, 'held by Main: still at once')
+  } finally {
+    await remove(store.dir)
+    await rm(data, { recursive: true, force: true })
+  }
+})
+

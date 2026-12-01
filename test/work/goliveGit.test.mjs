@@ -207,7 +207,10 @@ test('real git: a merge resolved by hand (a content conflict, a modify/delete ke
     await must(['commit', '-q', '--no-edit'], author)
   }
   await must(['push', '-q', 'origin', 'b3'], author)
-  assert.deepEqual(await goCoverage({ branch: 'b3', head: await headOf(author) }, { ...go(h4), branch: 'b3' }, { git, boardDir: board }), { covered: true })
+  // Chat 1's small check, 4: only a PLAIN change of DESIGN.md is clean; a conflict in it kept by hand is not (on the board DESIGN.md merges by union, so it never conflicts).
+  const design = await goCoverage({ branch: 'b3', head: await headOf(author) }, { ...go(h4), branch: 'b3' }, { git, boardDir: board })
+  assert.equal(design.covered, false)
+  assert.match(design.why, /resolved by hand in DESIGN\.md$/)
   void h1
 })
 
@@ -229,7 +232,10 @@ test('real git: mergeMain merges origin/main into the branch in a worktree, push
   await mainMoves(author, 'src/m2.mjs')
   // The runner's pass fetches main (landedOnMain) right before mergeMain; here by hand.
   await must(['fetch', '-q', 'origin', 'main'], board)
-  const again = await mergeMain({ step: 'B1', branch: 'b', head: h0, pushed: [merged.head] }, { git, boardDir: board, tempRoot: join(board, '..'), onPush: () => {} })
+  // The one fact: the item's head is origin's (the look wrote the pushed merge on it); an item still at h0 is a move during the look: again.
+  const stale = await mergeMain({ step: 'B1', branch: 'b', head: h0, pushed: [merged.head] }, { git, boardDir: board, tempRoot: join(board, '..'), onPush: () => {} })
+  assert.equal(stale.again, true, JSON.stringify(stale))
+  const again = await mergeMain({ step: 'B1', branch: 'b', head: merged.head, pushed: [merged.head] }, { git, boardDir: board, tempRoot: join(board, '..'), onPush: () => {} })
   assert.equal(again.ok, true, again.why)
   assert.deepEqual(await goCoverage({ branch: 'b', head: again.head }, go(h0), { git, boardDir: board }), { covered: true })
   // A conflict: main changes the branch's own file.
@@ -285,15 +291,23 @@ test('real git, review 4: a go at H0, a go at the merge M1, then M1 taken back: 
   assert.deepEqual(await goCoverage({ branch: 'b', head: m2 }, goFor(gos, 'b'), { git, boardDir: board, gos }), { covered: true })
 })
 
-test('byHandOf reads git\'s re-merge output: the files with a diff, a conflict kept by hand without one, DESIGN.md apart', () => {
-  assert.deepEqual(byHandOf('diff --git a/f b/f\nremerge CONFLICT (modify/delete): f deleted in 748cd7a (x) and modified in b03 (y).  Version b of f left in tree.\n'), ['f'])
-  assert.deepEqual(byHandOf('remerge CONFLICT (content): Merge conflict in src/a.mjs\ndiff --git a/DESIGN.md b/DESIGN.md\n@@ -1 +1,2 @@\n'), ['src/a.mjs'])
-  assert.deepEqual(byHandOf('diff --git a/DESIGN.md b/DESIGN.md\n'), [])
-  assert.deepEqual(byHandOf(''), [])
+test('byHandOf (chat 1\'s small check, 4): clean only when known clean: a plain change of DESIGN.md alone; every other name, any conflict line and any warning count as done by hand', () => {
+  assert.deepEqual(byHandOf({ status: 'M\0DESIGN.md\0', full: 'diff --git a/DESIGN.md b/DESIGN.md\n@@ -1 +1,2 @@\n' }), [])
+  assert.deepEqual(byHandOf({ status: 'M\0src/a.mjs\0M\0DESIGN.md\0', full: '' }), ['src/a.mjs'])
+  assert.deepEqual(byHandOf({ status: 'D\0f\0', full: 'remerge CONFLICT (modify/delete): f deleted in 748cd7a (x) and modified in b03 (y).  Version b of f left in tree.\n' }), ['f'])
+  assert.deepEqual(byHandOf({ status: '', full: 'remerge CONFLICT (content): Merge conflict in src/a.mjs\n' }), ['src/a.mjs'])
+  assert.deepEqual(byHandOf({ status: 'A\0docs/caf\u00e9.md\0', full: 'diff --git "a/docs/caf\\303\\251.md" "b/docs/caf\\303\\251.md"\n' }), ['docs/caf\u00e9.md'], 'a quoted name in the plain output, unquoted in -z')
+  assert.deepEqual(byHandOf({ status: '', full: 'diff: warning: Skipping remerge-diff for octopus merges.\n' }), ['diff: warning: Skipping remerge-diff for octopus merges.'])
+  assert.deepEqual(byHandOf({ status: 'M\0DESIGN.md\0', full: 'remerge CONFLICT (content): Merge conflict in DESIGN.md\n' }), ['DESIGN.md'], 'a conflict kept by hand in DESIGN.md is no plain change')
+  assert.deepEqual(byHandOf({}), [])
 })
 
-/** A store with one step of the branch `b` taken by Lamplighter and put in the line at `head`; the real runner over `board`. */
-async function linedStore(t, { board, head, paused = () => false, stepState = null }) {
+/**
+ * A store with one step of the branch `b` taken by Lamplighter and put in the line at `head`; the real runner over `board`. `git` wraps the
+ * real one (a lost answer, a refused push, a restart); `enter(head)` takes the step and puts it in the line (again); `runnerOf()` is a new
+ * runner over the same data (a restart of the board).
+ */
+async function linedStore(t, { board, head, paused = () => false, stepState = null, git: gitOf = git }) {
   const data = await mkdtemp(join(tmpdir(), 'golive-real-'))
   const lineGit = async ({ branch }) => ({ remoteHead: (await git(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: board })).out.split(/\s+/)[0] || null, worktrees: [] })
   const store = await fresh({ lineFile: lineFileOf(data), goFile: goFileOf(data), lineGit })
@@ -303,19 +317,32 @@ async function linedStore(t, { board, head, paused = () => false, stepState = nu
   const made = await store.partner({ ...LAMP, title: 'Light the lamps of b' })
   assert.equal(made.ok, true, made.why)
   const id = made.result.id
-  await queueFor(store.dir, id, 'Lamplighter', { now: NOW + 60_000 })
-  assert.equal((await store.lamplighter({ action: 'take', minutes: 30, id, branch: 'b' })).ok, true)
-  const lined = await store.lamplighter({ action: 'line', id, branch: 'b', head, go: 'go for it · 15:24', result: 'Every path has a warm lamp.', points: ['pass: a lamp at every bench', 'pass: warm yellow light, never white', 'pass: Not in it: new paths'] })
-  assert.equal(lined.ok, true, lined.why)
-  const started = []
   const clock = { now: NOW + 10 * 60_000 }
-  const runner = goliveRunner({
-    dataDir: data, boardDir: board, git, tempRoot: join(board, '..'), runLand: () => { started.push(clock.now); return 4000 + started.length },
+  const enter = async head => {
+    await queueFor(store.dir, id, 'Lamplighter', { now: clock.now - 9 * 60_000 })
+    const take = await store.later(clock.now - NOW - 8 * 60_000, 'Lamplighter')({ action: 'take', minutes: 30, id, branch: 'b' })
+    assert.equal(take.ok, true, take.why)
+    const lined = await store.later(clock.now - NOW - 7 * 60_000, 'Lamplighter')({ action: 'line', id, branch: 'b', head, go: 'go for it · 15:24', result: 'Every path has a warm lamp.', points: ['pass: a lamp at every bench', 'pass: warm yellow light, never white', 'pass: Not in it: new paths'] })
+    assert.equal(lined.ok, true, lined.why)
+  }
+  await enter(head)
+  const started = []
+  const runnerOf = (gitNow = gitOf) => goliveRunner({
+    dataDir: data, boardDir: board, git: gitNow, tempRoot: join(board, '..'), runLand: () => { started.push(clock.now); return 4000 + started.length },
     now: () => clock.now, paused: async () => paused(), level: async () => 'full', lockBusy: () => null, runs: () => true,
     stepState: stepState ?? (async one => valueOf(await item(store.dir, one), 'State')), apply: body => store.later(clock.now - NOW)(body),
   })
-  return { store, data, id, runner, started, clock }
+  return { store, data, id, runner: runnerOf(), runnerOf, enter, started, clock }
 }
+/** The real git, but the calls `when` names answer `then(done, args)` instead (`run` false: the call never reaches git). */
+const gitBut = ({ when, then, run = true }) => async (args, options) => {
+  if (!when(args)) return git(args, options)
+  const done = run ? await git(args, options) : null
+  return then(done, args, options)
+}
+const history = one => one.sections.get('History') ?? []
+const originHeadOf = async (board, branch = 'b') => (await git(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: board })).out.split(/\s+/)[0]
+const TAKES = /takes the head origin has for b now: [0-9a-f]{8} \(was [0-9a-f]{8}\); a go on it lands it/
 
 test('chat 1\'s read 1, real git: go on H0, the merge M1 pushed, a pause stops the start; the go taken back and a new one given on origin\'s head M1: the item lands from M1', async t => {
   const { author, board } = await repos(t)
@@ -370,5 +397,183 @@ test('chat 1\'s read 1, real git, with a hold instead of the pause: Main holds t
   assert.equal((await store.later(12 * 60_000, 'Keeper')({ action: 'line-hold', id, on: 'off' })).ok, true)
   const second = await runner.pass()
   assert.deepEqual([second.did, started.length], ['started', 1], second.why)
+})
+
+// ---- The one fact (chat 1's small check of ed7b05ab, 2026-12-01): the head an item lands is the head origin has for its branch. Every case
+// below lands after its go, without line-out, and the step is never given back for a head that moved.
+
+test('the one fact, real git: a commit pushed after the entry is taken over (one History line), never given back; a go on that head lands it', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b')
+  const { store, data, id, runner, started } = await linedStore(t, { board, head: h0 })
+  await must(['checkout', '-q', 'b'], author)
+  const h1 = await commit(author, 'src/b2.mjs', 'export const b2 = 2\n', 'b: a fix after the entry')
+  await must(['push', '-q', 'origin', 'b'], author)
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h1, by: 'chat 1', at: NOW }))
+  const look = await runner.pass()
+  assert.deepEqual([look.did, started.length], ['started', 1], look.why)
+  const kept = (await readLine(lineFileOf(data))).items[0]
+  assert.deepEqual([kept.state, kept.head, kept.goHead], ['landing', h1, h1])
+  const step = await item(store.dir, id)
+  assert.equal(valueOf(step, 'State'), 'in line', 'never given back')
+  assert.equal(history(step).filter(one => TAKES.test(one)).length, 1, history(step).join('\n'))
+})
+
+test('the one fact, real git: a commit pushed after the entry with no go at all: taken over, the item waits for a go on it; the go lands it', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b')
+  const { store, data, id, runner, started } = await linedStore(t, { board, head: h0 })
+  await must(['checkout', '-q', 'b'], author)
+  const h1 = await commit(author, 'src/b2.mjs', 'export const b2 = 2\n', 'b: a fix after the entry')
+  await must(['push', '-q', 'origin', 'b'], author)
+  const first = await runner.pass()
+  assert.deepEqual([first.did, started.length], ['none', 0], first.why)
+  const waiting = (await readLine(lineFileOf(data))).items[0]
+  assert.deepEqual([waiting.state, waiting.head, waiting.waitsGo], ['waiting', h1, true])
+  assert.match(waiting.goWhy ?? '', new RegExp(h1.slice(0, 8)), 'the wait names the new head')
+  assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line', 'never given back')
+  // A go on the old head is no go for the new one.
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  assert.equal((await runner.pass()).did, 'none', 'a go on h0 covers no new commit')
+  await writeGos(store.goFile, withGo(await readGos(store.goFile), { branch: 'b', head: h1, by: 'chat 1', at: NOW + 60_000 }))
+  const second = await runner.pass()
+  assert.deepEqual([second.did, started.length], ['started', 1], second.why)
+  assert.deepEqual([(await readLine(lineFileOf(data))).items[0].head, started.length], [h1, 1])
+})
+
+test('the one fact, real git: the merge\'s push reached origin but its answer was lost: the next look takes origin\'s head (the merge), pushes nothing again, and lands it', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b')
+  await mainMoves(author, 'src/m1.mjs')
+  await must(['fetch', '-q', 'origin'], board)
+  let pushes = 0
+  const lost = gitBut({ when: args => args[0] === 'push', then: () => { pushes += 1; return { code: 128, out: '', err: 'fatal: the remote end hung up unexpectedly' } } })
+  const { store, data, id, runner, started, clock } = await linedStore(t, { board, head: h0, git: lost })
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  const first = await runner.pass()
+  assert.deepEqual([first.did, started.length], ['fault', 0], first.why)
+  assert.match(first.why, /could not be pushed/)
+  const m1 = await originHeadOf(board)
+  assert.notEqual(m1, h0, 'origin took the merge')
+  const kept = (await readLine(lineFileOf(data))).items[0]
+  assert.deepEqual([kept.state, kept.head, kept.pushing], ['waiting', h0, m1], 'the head is still h0: nothing was recorded after the lost answer')
+  clock.now += 3 * 60_000
+  const second = await runner.pass()
+  assert.deepEqual([second.did, started.length, pushes], ['started', 1, 1], second.why)
+  const landing = (await readLine(lineFileOf(data))).items[0]
+  assert.deepEqual([landing.state, landing.head, landing.pushing], ['landing', m1, undefined])
+  const step = await item(store.dir, id)
+  assert.equal(valueOf(step, 'State'), 'in line')
+  assert.ok(history(step).some(one => TAKES.test(one)), history(step).join('\n'))
+})
+
+test('the one fact, real git: the merge is pushed and recorded, then update-ref fails: the item already has origin\'s head; the next look pushes nothing and lands it', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b')
+  await mainMoves(author, 'src/m1.mjs')
+  await must(['fetch', '-q', 'origin'], board)
+  let refused = 0
+  let pushes = 0
+  const broken = gitBut({ when: args => args[0] === 'update-ref' || args[0] === 'push', run: false, then: (_, args, options) => {
+    if (args[0] === 'push') { pushes += 1; return git(args, options) }
+    refused += 1
+    return refused === 1 ? { code: 128, out: '', err: 'fatal: cannot lock ref' } : git(args, options)
+  } })
+  const { store, data, id, runner, started, clock } = await linedStore(t, { board, head: h0, git: broken })
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  const first = await runner.pass()
+  assert.deepEqual([first.did, started.length], ['fault', 0], first.why)
+  assert.match(first.why, /could not be set to the merge/)
+  const m1 = await originHeadOf(board)
+  const kept = (await readLine(lineFileOf(data))).items[0]
+  assert.deepEqual([kept.state, kept.head, kept.pushing, kept.pushed], ['waiting', m1, undefined, [m1]], 'recorded right after the push')
+  clock.now += 3 * 60_000
+  const second = await runner.pass()
+  assert.deepEqual([second.did, started.length, pushes], ['started', 1, 1], second.why)
+  assert.deepEqual([(await readLine(lineFileOf(data))).items[0].head, valueOf(await item(store.dir, id), 'State')], [m1, 'in line'])
+  assert.equal((await git(['rev-parse', 'refs/heads/b'], { cwd: board })).out, m1, 'the board\'s branch set by the second look')
+})
+
+test('the one fact, real git: the board restarts between the push and its record: the new runner takes origin\'s head (the merge) and lands it', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b')
+  await mainMoves(author, 'src/m1.mjs')
+  await must(['fetch', '-q', 'origin'], board)
+  const dies = gitBut({ when: args => args[0] === 'push', then: () => { throw new Error('the board restarted') } })
+  const { store, data, id, runner, runnerOf, started } = await linedStore(t, { board, head: h0, git: dies })
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  await assert.rejects(runner.pass(), /the board restarted/)
+  const m1 = await originHeadOf(board)
+  const kept = (await readLine(lineFileOf(data))).items[0]
+  assert.deepEqual([kept.state, kept.head, kept.pushing], ['waiting', h0, m1], 'the push is on origin; the record never came')
+  assert.deepEqual((await git(['worktree', 'list', '--porcelain'], { cwd: board })).out.split(/\r?\n/).filter(one => /^worktree /.test(one)).length, 1, 'the merge worktree is gone (the finally)')
+  const fresh = runnerOf(git)
+  const look = await fresh.pass()
+  assert.deepEqual([look.did, started.length], ['started', 1], look.why)
+  const landing = (await readLine(lineFileOf(data))).items[0]
+  assert.deepEqual([landing.state, landing.head, landing.pushing], ['landing', m1, undefined])
+  const step = await item(store.dir, id)
+  assert.deepEqual([valueOf(step, 'State'), history(step).some(one => TAKES.test(one))], ['in line', true], history(step).join('\n'))
+})
+
+test('the one fact, real git: M1 pushed, main moves again, the push of M2 is refused: a fault, the item keeps M1 as its head, the next look merges and lands; never "moved on origin"', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b')
+  await mainMoves(author, 'src/m1.mjs')
+  await must(['fetch', '-q', 'origin'], board)
+  let pauses = 0
+  let pushes = 0
+  const refusing = gitBut({ when: args => args[0] === 'push', run: false, then: (_, args, options) => { pushes += 1; return pushes === 2 ? { code: 1, out: '', err: ' ! [rejected] HEAD -> b (fetch first)' } : git(args, options) } })
+  const { store, data, id, runner, started, clock } = await linedStore(t, { board, head: h0, paused: () => pauses++ === 1, git: refusing })
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  const first = await runner.pass()
+  assert.deepEqual([first.did, started.length], ['none', 0], first.why)
+  assert.match(first.why, /Pause all is on/)
+  const m1 = await originHeadOf(board)
+  assert.deepEqual([(await readLine(lineFileOf(data))).items[0].head, pushes], [m1, 1], 'M1 is the item\'s head')
+  await mainMoves(author, 'src/m2.mjs')
+  clock.now += 60_000
+  const second = await runner.pass()
+  assert.deepEqual([second.did, pushes], ['fault', 2], second.why)
+  assert.match(second.why, /could not be pushed/)
+  assert.equal(await originHeadOf(board), m1, 'origin still at M1')
+  assert.equal((await readLine(lineFileOf(data))).items[0].head, m1)
+  clock.now += 3 * 60_000
+  const third = await runner.pass()
+  assert.deepEqual([third.did, started.length, pushes], ['started', 1, 3], third.why)
+  const m2 = await originHeadOf(board)
+  assert.notEqual(m2, m1)
+  assert.equal((await readLine(lineFileOf(data))).items[0].head, m2)
+  const step = await item(store.dir, id)
+  assert.equal(valueOf(step, 'State'), 'in line')
+  assert.ok(!history(step).some(one => /moved on origin/.test(one)), history(step).join('\n'))
+})
+
+test('the one fact, real git: given back for a conflict, the builder resolves it and goes in again with another head: nothing of the first entry decides; a go on the new head lands it', async t => {
+  const { author, board } = await repos(t)
+  const h0 = await branchOf(author, 'b', 'src/a.mjs')
+  await mainMoves(author, 'src/a.mjs', 'export const a = 2\n')
+  await must(['fetch', '-q', 'origin'], board)
+  const { store, data, id, runner, enter, started, clock } = await linedStore(t, { board, head: h0 })
+  await writeGos(store.goFile, withGo(parseGos(''), { branch: 'b', head: h0, by: 'chat 1', at: NOW }))
+  const first = await runner.pass()
+  assert.deepEqual([first.did, started.length], ['returned', 0], first.why)
+  assert.match(first.why, /conflicts in src\/a\.mjs/)
+  assert.deepEqual([(await readLine(lineFileOf(data))).items.length, valueOf(await item(store.dir, id), 'State')], [0, 'refined'])
+  // The builder merges main by hand and pushes the resolved head.
+  await must(['checkout', '-q', 'b'], author)
+  await must(['fetch', '-q', 'origin'], author)
+  assert.notEqual((await git(['merge', '--no-edit', '-q', 'origin/main'], { cwd: author })).code, 0, 'the conflict')
+  const h1 = await commit(author, 'src/a.mjs', 'export const a = 3\n', 'b: merge main by hand')
+  await must(['push', '-q', 'origin', 'b'], author)
+  clock.now += 20 * 60_000
+  await enter(h1)
+  const entered = (await readLine(lineFileOf(data))).items[0]
+  assert.deepEqual([entered.head, entered.waitsGo, entered.goHead], [h1, true, undefined], 'the go on h0 is no go for h1')
+  assert.equal((await runner.pass()).did, 'none')
+  await writeGos(store.goFile, withGo(await readGos(store.goFile), { branch: 'b', head: h1, by: 'chat 1', at: NOW + 60_000 }))
+  const second = await runner.pass()
+  assert.deepEqual([second.did, started.length], ['started', 1], second.why)
+  assert.deepEqual([(await readLine(lineFileOf(data))).items[0].head, valueOf(await item(store.dir, id), 'State')], [h1, 'in line'])
 })
 
