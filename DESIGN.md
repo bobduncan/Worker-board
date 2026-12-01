@@ -1662,7 +1662,7 @@ Decided on 2026-10-12:
 |---|---|---|
 | Readers | Turn each source into plain data: the app's chats, the workers' plan lines, the transcripts' tails, the backlog, the working folders. The formats are in `BRIEF.md` under "Sources" | the files only |
 | State | Decides per chat: working, waiting for you, free, unknown (the table in `BRIEF.md`). The transcript decides whether a chat is busy; a worker's own line never does | readers |
-| History | Once a minute, records what changed per chat in `data/history.jsonl` (in the person's pause also whether its status was Paused, B1646). Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
+| History | Once a minute, records what changed per chat in `data/history.jsonl` (in the person's pause also whether its status was Paused, B1646; such a line is no worked time, B1651). Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
 | Server | `127.0.0.1:4310`, serves the page, `GET /api/state`, and the chat box's endpoints. Node, no dependencies | all above |
 | Page | Workers, For you, Queue, Working folders, Today, Advice, and the chat dock. Asks for the state every 30 seconds | server |
 | Bridge | Delivers what is typed on the board into the main chat. Lives in the existing `workers` mod (called `folder-branches` until 0.26.0) | server, the mod |
@@ -4633,7 +4633,9 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   B793 (the person, 2026-10-30: the Left column read "45 h 33 over" on Worker 1's B781, which had been paused, restarted and the board
   off since its plan of 28 Oct): the same rule holds for a lane's time left. RUNNING TIME = what the chat worked on its task, from
   the history's lines (`history.mjs notWorkedCounter`: a pause, the limit's stop, a closed or asleep chat, the wait for the person and
-  the board being off count for nothing; the time before a chat's first line counts as worked). `taskOf` moves each time on by what was
+  the board being off count for nothing; the time before a chat's first line counts as worked). B1651: a pause counts for nothing also
+  while only a command runs in it (the chat is kept "working" then, with the Paused mark: `isWorkedLine`, *Pause truth*, item 1);
+  `taskFacts`' worked time counts the same way. `taskOf` moves each time on by what was
   not worked since it was given: `countAt` (the plan's, `estimateAt` stays as the chat gave it), `stepCountAt` (the step's), and
   `offStartMs`, `offTakenMs` (not worked since the task started and since its step was taken, for the time counted from a step's
   Estimate or its refine's size). `etaOf` reads them (`at`, the overdue rule: twice its estimate and 10 min, both in working time),
@@ -5971,7 +5973,8 @@ decides on, **status** is what the pill shows.
   working, waiting, checking, handing, offered, held, noanswer, paused, restarting, stopped, free, asleep, off, unknown).
   Nothing in `reportedOf`, `runningOf`, `decide`, `idleWorkers`, `reconcile`, the rules or `say.mjs` reads the status (a test
   holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map). In the
-  person's pause it keeps beside it that the status was Paused (`paused: true`, B1646, *Pause truth*, item 1); only the day bar reads it.
+  person's pause it keeps beside it that the status was Paused (`paused: true`, B1646, *Pause truth*, item 1); the day bar reads it, and
+  the two counts of worked time (B1651: a marked line is no worked time).
 - **The statuses, the first that holds wins.** 1 **Working**: a fresh report says busy (also background work after a reported
   step, and a wait for the partner; the why says which). A fresh busy report beats a pause note read from a lagging
   transcript; only the app's own stop line and the person's pause keep `Paused` over it. 2 **Waiting for you**: a fresh report
@@ -8920,7 +8923,8 @@ text") is `art-inbox/B914/row-chosen.png`.
   `until` only; a continuation's take writes it anew); else none. The Plan's `until` and `step until` are never the row's time.
 - **Time left**: `etaOf`'s refine branch, generalised: the moment the size runs out is the take plus the size plus the time not
   worked since the take, as B793 counts it (`notWorkedCounter`, per chat, not per step: every history state other than
-  working counts as not worked, waiting, Stopped, asleep, suspended, off, free and unknown alike, and the board's gaps; time
+  working counts as not worked, waiting, Stopped, asleep, suspended, off, free and unknown alike, and the board's gaps, and so
+  does a working line with the person's Paused mark, a command alone in the pause (B1651, `isWorkedLine`); time
   before the chat's first line counts as worked; a wait for the partner is working). `held.eta = { at, leftMs, isOver,
   isOverdue, from: 'size' }`, null without a size or a take line.
 - **The checkpoint**: `checkpointOf` of the step: commit, next (cut to 120 characters) and time; one older than the take
@@ -9249,7 +9253,18 @@ things that were not so. Tests: `test/pauseTruth.test.mjs`, with the real state 
        `stability.mjs` `interventionsOf` (it reads only the end of the file, where the copy would give a chat a state before).
      - *Read them for the mark:* `lastByChat` and `changes` (what is kept already), `today` (the bars' parts: `pausedToday` on the page,
        and the Supervisor's view: `statesSince` goes on over parts that follow on each other, the rule `stale-checkpoint` adds them up).
-     - *Read them and get the same:* `taskFacts`, `notWorkedBetween` and `notWorkedCounter` (the parts add up), `estimateSaidAt` and
+     - *Read them for the mark, on purpose (B1651, 2026-12-01):* the two counts of worked time, `taskFacts` and `notWorkedBetween`
+       (with `notWorkedCounter` and `notWorkedSince`), through one test, `history.mjs` `isWorkedLine`: a line is worked time when its
+       `state` is working and it has no mark. B793's agreed point says a pause counts for nothing, and a chat with only a command in
+       the person's pause is kept "working": without this its step's time left ran down in the pause. A turn, a helper or background
+       work of an unknown kind in the pause has the status Working and no mark, and counts; Paused, working, Paused again: only the
+       middle counts. Lines without the mark count as before, and a line that only takes the mark off adds up as the line it copies. So the row's time left, the card's time, "so far", the overdue rule,
+       "past its estimate since", the timeline and `say.mjs` stand still in such a pause; the mark comes and goes at the board's look
+       (once a minute), so up to a minute at each end of a pause can still count as worked. Failing looks like the person's
+       screenshot of 2026-10-30: a time left that ran down, or "over", after a pause. Not seen live before B1648's mod says what
+       runs in the background (until then the board calls such a chat working, with no mark). Tests: `test/pausedWorkedTime.test.mjs`,
+       `test/pauseBar.test.mjs` (B1651's part). A board without this change counts a marked line as worked, as before B1651.
+     - *Read them and get the same:* `estimateSaidAt` and
        `taskOf`'s line before (the copy says the same), `gapsOf`, `startGap` and `tick` (after a gap a chat's first line is never one
        of these; `startGap` reads the last line's time only where alive.json has none, and the board did run then). `parseHistory`
        keeps them; `tools/stability-backfill.mjs` reads through `stability.mjs`.
