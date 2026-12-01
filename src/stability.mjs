@@ -5,7 +5,7 @@
 
 import { open, readFile } from 'node:fs/promises'
 
-import { gapsOf } from './history.mjs'
+import { gapsOf, isMarkOnly } from './history.mjs'
 import { modelOf } from './work/effort.mjs'
 import { match } from './work/handOut.mjs'
 import { BAN_WHY_MARK } from './work/handover.mjs'
@@ -178,7 +178,9 @@ export const NO_PROOF_WHY = "no record shows who started it (the person, a chat'
  * `{ at, kind, what }` (unsure: also `why`), oldest first. A finding is made only when a record proves it: the rest is unsure (a start
  * of a chat that nothing of the board explains is unsure: no record shows who started it).
  */
-export function interventionsOf({ actions = [], lastStop = null, kept = [], keptUnsure = [], lanes = [], landings = [], reports = {}, history = [], wakes = {}, outbox = [], asks = [], day, live = null }) {
+export function interventionsOf({ actions = [], lastStop = null, kept = [], keptUnsure = [], lanes = [], landings = [], reports = {}, history: allHistory = [], wakes = {}, outbox = [], asks = [], day, live = null }) {
+  // B1646: a line only for the pause mark is no look of its own: in the part of the file read here it would give a chat a state before.
+  const history = allHistory.filter(line => !isMarkOnly(line))
   const from = dayStartOf(day)
   const to = nextDayStartOf(day)
   const inDay = at => Number.isFinite(at) && at >= from && at < to

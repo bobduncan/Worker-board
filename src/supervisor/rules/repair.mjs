@@ -33,7 +33,7 @@ import { PARTNER_AGAIN_MS, isPartnerAskWord, isRoutedToPartner, partnerAskWords 
 import { afterPause, isHolding } from '../../work/pause.mjs'
 import { refineWaitOf } from '../../work/refineWait.mjs'
 import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
-import { UNCHECKED_MS, gitCheckPassed, needsResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
+import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
@@ -94,11 +94,11 @@ const answerOf = ask => (ask.sections?.get('Answer') ?? []).join(' ').trim()
 
 /**
  * B482: a step in review that no longer holds what waits on it: the board's check passed, and so did its result check
- * when it needs one (a pending, missing or failed one holds it, as a fix may follow).
+ * when it owes one (B1629: `owesResultCheck`; a pending, missing or failed one holds it, as a fix may follow).
  */
 // (A failed result check holds it until the step is checked again, also when its fix is done: the fix's own report
 // asks the check anew.)
-const isMergedAndChecked = item => stateOf(item) === 'review' && gitCheckPassed(item) && (!needsResultCheck(item) || resultCheckOf(item) === 'passed')
+const isMergedAndChecked = (item, items) => stateOf(item) === 'review' && gitCheckPassed(item) && (!owesResultCheck(item, items) || resultCheckOf(item) === 'passed')
 
 /** A finding of a repair rule: today's `{ check, key, text, fix }`, with the rule, its subject and its evidence. */
 const finding = (check, key, subject, text, fix) => ({ rule: check, check, key, subject, text, evidence: text, fix })
@@ -157,7 +157,7 @@ function blocked(view) {
         found.push(finding('blocked', `blocked ${id} ${on}`, id, text, { do: 'main', text: `${text}: unblock it or make ${on}` }))
       } else if (CLOSED.includes(stateOf(other))) {
         found.push(finding('blocked', `blocked ${id} ${on}`, id, `${id} waited on ${on}, which is ${stateOf(other)}`, { do: 'unblock', id, on }))
-      } else if (isMergedAndChecked(other)) {
+      } else if (isMergedAndChecked(other, items)) {
         found.push(finding('blocked', `blocked ${id} ${on}`, id, `${id} waited on ${on}, which is in review`, { do: 'unblock', id, on }))
       }
     }
@@ -171,7 +171,7 @@ function blocked(view) {
     // A `Waits for` is the main chat's or the person's to clear: the board says so.
     for (const on of waits.filter(one => /^B\d+$/.test(one))) {
       const other = items.get(on)
-      if (other !== undefined && !isMergedAndChecked(other)) continue
+      if (other !== undefined && !isMergedAndChecked(other, items)) continue
       const what = other === undefined ? 'which the store does not hold' : 'in review'
       const text = `${id} waits for ${on} (${what}) in its Waits for words`
       found.push(finding('blocked', `blocked ${id} ${on}`, id, text, { do: 'main', text: `${text}: clear it (work unblock ${id})` }))
@@ -426,20 +426,21 @@ function partnerAsk(view) {
  * filed or named: when the check of a task made for that waits so again (kind 'unasked'), no task is made; the step reads "its
  * checker filed no ask point" and the partner gets one word (once per wait, the outbox keeps its key) to file the ask or name the
  * open one that carries it; B1118: likewise when a task made for an answered ask point leaves it for the person again (the work API's `qa-task`, no word to the partner, no 30 minutes of
- * waiting: the maker is idempotent, so the check path and this rule in one minute make one). A board with no partner chat has no
- * step that waits for a check, and makes none. Clearing needs no partner: an open QA task whose step is no longer in review (done,
- * dropped, gone) is dropped, with why, so no worker checks a closed step; so is one nobody took (refined or given) whose step
+ * waiting: the maker is idempotent, so the check path and this rule in one minute make one). A board whose settings name no partner
+ * (`hasPartner` false) has no step that waits for a check, and makes none. B1634: while a named partner's chat is missing from the
+ * list (`partner` null) a task is made all the same; only the one word to it waits until it is back. Clearing needs no partner: an
+ * open QA task whose step is no longer in review (done, dropped, gone) is dropped, with why, so no worker checks a closed step; so is one nobody took (refined or given) whose step
  * waits for something else than a check (the person's answer, an open fix); and one a worker holds (taken or in progress) whose
  * step has a result check line newer than the take, the check filed but the task not closed (the board's close failed): ended
  * (`qa-end`, done as the worker's own filing ends it). While the person pauses it makes and ends and drops nothing.
  */
 function unchecked(view) {
-  const { partner = null, now } = view
+  const { partner = null, hasPartner = true, now } = view
   const { all, steps, isHeld, wakeOr } = factsOf(view)
   const found = []
   if (isHeld) return found
   const byId = new Map(all.map(one => [idOf(one), one]))
-  if (partner !== null) {
+  if (hasPartner) {
     for (const item of steps.filter(one => stateOf(one) === 'review' && !isQaTask(one))) {
       const id = idOf(item)
       // B565 (X19): also a step whose check failed and whose fix is done: it waits for its check again.
@@ -447,6 +448,8 @@ function unchecked(view) {
       // B1103 (X163): a check task made because its checker filed no ask point, whose check again waited with none filed or named:
       // no third task. The partner gets one word per wait to file the ask or name the open one that carries it.
       if (wait?.kind === 'unasked') {
+        // B1634: not made while the partner's chat is missing, so it goes, once, when the chat is back.
+        if (partner === null) continue
         const key = `unasked ${id} ${stamp(wait.since)}`
         // F9's review, round 3: through wakeOr: no word to a partner whose Workers mod was unloaded.
         const fix = (view.outbox ?? []).some(message => message.syncKey === key) ? null : wakeOr(key, { do: 'wake', chat: partner.name, id, text: unaskedWords(id, wait) }, null)
@@ -888,14 +891,15 @@ export const CHECKS = REPAIR_RULES.map(rule => ({ key: rule.id, words: rule.says
  * a moment ago: it waits for that), `{ do: 'send', text }` (a note to the main chat is the fix), `{ do: 'hand', chat, id,
  * text }` (the helper's work to the partner, and the main chat told), or `{ do: 'main', text }` (the board cannot fix
  * it: the main chat is told).
- * The input: `items` (the store), `lanes` (the board's chats, state.mjs), `partner` and `helper` (their cards, or null),
+ * The input: `items` (the store), `lanes` (the board's chats, state.mjs), `partner` and `helper` (their cards, or null), `hasPartner` (B1634: whether
+ * the settings name a partner, its chat in the list or not; true when left out),
  * `outbox` (the board's messages), `limits` (state.mjs), `pause` (the store's), `refused` (`[{ name, session, first,
  * at }]`, the names the board refused a chat under), `prefix`, `now`, `appStartedAt` (when the app last started, or
  * null), `focus` (the focus goal's id, or null), `bases` (B598: check.mjs `basesNow`, or none), `branches` (P2: check.mjs `faultsNow`) and `live` (P2: `{ landing, startedAt, checking }`). The review: `seen` (a Map) holds since when the
  * runner has seen what only counts once it has lasted (an owner missing from the list, the helper not running); what
  * is seen now is added to `observed` (an array), so the runner keeps it and forgets the rest.
  */
-export function findStuck({ items = new Map(), lanes = [], partner = null, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], recaps = [], seen = new Map(), observed = [] }) {
-  const view = { items, lanes, partner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, recaps }
+export function findStuck({ items = new Map(), lanes = [], partner = null, hasPartner = true, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], recaps = [], seen = new Map(), observed = [] }) {
+  const view = { items, lanes, partner, hasPartner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, recaps }
   return REPAIR_RULES.filter(rule => rule.id !== 'worktrees' && rule.id !== 'browsers').flatMap(rule => rule.check(view, { seen, observed }))
 }

@@ -17,7 +17,7 @@ import vm from 'node:vm'
 import { createBoard } from '../server.mjs'
 import { configProblem, parseConfig } from '../src/config.mjs'
 import {
-  affinityMask, boardChanges, changesFor, chosenProcesses, cpuLimiter, LIST_SCRIPT, logicalCores, lowCores, parseLevel, parseListing, readLevel, RESTORE_PASSES, saveLevel, sessionOf, sessionsOfCards,
+  affinityMask, boardChanges, changesFor, chosenProcesses, cpuLimiter, LIST_SCRIPT, logicalCores, lowCores, parseLevel, parseListing, readKept, RESTORE_PASSES, saveLevel, sessionOf, sessionsOfCards,
 } from '../src/cpu.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -72,18 +72,18 @@ test('the level is kept in the data folder and read back; without it the setting
   const dir = await mkdtemp(join(tmpdir(), 'cpu-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const file = join(dir, 'data', 'cpu.json')
-  assert.equal(await readLevel(file), 'full')
-  assert.equal(await readLevel(file, 'low'), 'low')
-  assert.equal(await readLevel(file, 'nonsense'), 'full')
+  assert.equal((await readKept(file)).level, 'full')
+  assert.equal((await readKept(file, 'low')).level, 'low')
+  assert.equal((await readKept(file, 'nonsense')).level, 'full')
   await saveLevel(file, 'low', 1234)
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { level: 'low', at: 1234 })
-  assert.equal(await readLevel(file, 'full'), 'low')
+  assert.equal((await readKept(file, 'full')).level, 'low')
   await writeFile(file, '{ "level": "strong" }')
-  assert.equal(await readLevel(file, 'full'), 'low')
+  assert.equal((await readKept(file, 'full')).level, 'low')
   await writeFile(file, '{ "level": "gentle" }')
-  assert.equal(await readLevel(file, 'low'), 'full')
+  assert.equal((await readKept(file, 'low')).level, 'full')
   await writeFile(file, '{ broken')
-  assert.equal(await readLevel(file, 'low'), 'low')
+  assert.equal((await readKept(file, 'low')).level, 'low')
 })
 
 test('config.json may give the default level (the old names read on), and a wrong one stops the board with one line', () => {

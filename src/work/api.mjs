@@ -34,7 +34,7 @@ import { acceptRefine, answerRefine } from './refineText.mjs'
 import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from '../places.mjs'
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
-import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, needsResultCheck, noTriedBefore, openFixesOf, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines } from './resultCheck.mjs'
+import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
 import { barredFrom, buildersWithFixes, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
@@ -480,7 +480,7 @@ function steady(body, w, chat) {
   const all = [...told, ...mine]
   const open = openOf(chat, w)
   if (all.length === 0) return { ok: true, result: { text: `Nothing is yours, ${chat}: no instruction is open and no step is taken, in progress or queued for you.`, items: [], open, changed: false } }
-  const text = `Yours, ${chat}:\n${all.map(item => oneLine(item, w.store.items, w.readyHeld ?? null, w.now, w.recaps ?? null)).join('\n')}\n\n${serializeItem(all[0])}${qaWords(all[0], w.store.items, w)}${rowWordsBlock(all[0], w)}`
+  const text = `Yours, ${chat}:\n${all.map(item => oneLine(item, w.store.items, w.readyHeld ?? null, w.now, w.recaps ?? null)).join('\n')}\n\n${recordOf(all[0])}${qaWords(all[0], w.store.items, w)}${rowWordsBlock(all[0], w)}`
   return { ok: true, result: { text, items: all.map(item => valueOf(item, 'Id')), id: valueOf(all[0], 'Id'), open, changed: false } }
 }
 
@@ -600,7 +600,7 @@ function flowCtx(w, changed = [], free = []) {
     const owner = valueOf(item, 'Owner')
     if (owner !== null && freeNames.some(name => plain(name, w.prefix) === plain(owner, w.prefix))) freeChats.add(owner)
   }
-  // B356: `hasPartner` false (the board names no partner chat): no result check can be made, the board's own check closes.
+  // B356: `hasPartner` false (the settings name no partner, B1634: config.mjs `namesPartner`, whatever the list of chats shows): no result check can be made, the board's own check closes.
   return { store: { items }, freeChats, now: w.now, overlaps: w.overlaps ?? (() => null), hasPartner: w.hasPartner !== false, prefix: w.prefix ?? '' }
 }
 
@@ -631,7 +631,10 @@ function move(item, to, role, w, ctx = flowCtx(w, [item]), why = '', writer = nu
   return { ok: true, item: appendHistory(moved, writer ?? (role === 'server' ? 'server' : w.who), `${from} → ${to}${why}`, w.now) }
 }
 
-const changed = (item, text = serializeItem(item), more = {}) => ({ ok: true, result: { id: valueOf(item, 'Id'), text, changed: true, ...more } })
+/** The step's record as a chat reads it (B1629: the points kept while a refine round is open are never shown as that round's). */
+const recordOf = item => serializeItem(withKeptLabel(item))
+
+const changed = (item, text = recordOf(item), more = {}) => ({ ok: true, result: { id: valueOf(item, 'Id'), text, changed: true, ...more } })
 
 /** B832: why a size cannot be used (null when it names minutes: "about 45 min", "2 hours", "1.5 h"). */
 const sizeProblem = (size, who = 'a size') => (sizeMinutes(size) === null ? `Give ${who} the board reads as minutes in "size" (about 45 min, about 2 hours), so every task shows a time.` : null)
@@ -650,7 +653,7 @@ async function take(body, w) {
   const givenBack = givenBackRefusal(item, w.who, w.prefix)
   if (givenBack !== null) return refuse(409, givenBack)
   if (HELD.includes(state) && owner !== null && !isOwner(item, w.who, w.prefix)) return refuse(409, `${id}: ${owner} holds it (${state}).`)
-  if (state === 'in progress' && isOwner(item, w.who, w.prefix)) return { ok: true, result: { id, text: serializeItem(item), title: valueOf(item, 'Title'), changed: false } }
+  if (state === 'in progress' && isOwner(item, w.who, w.prefix)) return { ok: true, result: { id, text: recordOf(item), title: valueOf(item, 'Title'), changed: false } }
   // Review 2: a step the backlog showed in progress without naming its worker is the first taker's.
   // B832 (the person, 2026-10-31: no time on a card): a step is taken with the time left for the whole step, in minutes.
   const minutes = planMinutes(body.minutes)
@@ -700,7 +703,7 @@ async function take(body, w) {
   // B814: the worker's own test-server port, for the vite of its worktree started as a plain background command.
   // 2026-11-07: the person's earlier words on the whole recap row, once, below the step.
   const row = rowWordsBlock(item, w, { budget: 6000, chars: 400 })
-  const text = port === null && row === '' ? undefined : `${serializeItem(ordered(item))}${row}${port === null ? '' : `
+  const text = port === null && row === '' ? undefined : `${recordOf(ordered(item))}${row}${port === null ? '' : `
 
 Test server port for ${w.who}: ${port}. Start the game's vite of your worktree on it as a background command (--port ${port} --strictPort), never through .claude/launch.json or preview_start; stop it before work report.`}`
   return done.ok ? changed(ordered(item), text, { title: valueOf(item, 'Title'), ...(port === null ? {} : { testPort: port }) }) : done
@@ -2414,10 +2417,7 @@ async function refineByAdvice(stepId, asks, w) {
   const read = migrateBacklog(written.text, { now: w.now }).items.get(stepId)
   if (read === undefined) return null
   let item = copy(found.item)
-  for (const name of ['Summary', 'Picture', 'What we build', 'Refined']) {
-    if (read.sections.has(name)) item.sections.set(name, read.sections.get(name))
-    else item.sections.delete(name)
-  }
+  setRefine(item.sections, read.sections)
   put(item, 'Refined', valueOf(read, 'Refined'))
   if (took.length > 0) item = appendHistory(item, 'server', `${TOOK_ADVICE}: ${took.map(one => valueOf(one.ask, 'Id')).join(', ')}`, w.now)
   if (back) item = appendHistory(item, 'server', `${SENT_BACK}: ${REFINE_BACK_WORDS}`, w.now)
@@ -2673,8 +2673,9 @@ async function makeRecap(w, of, title, { context, change, checked }, evidence) {
  * the evidence of the check that closed it: a passed fix's, else its own.
  */
 async function recapOnDone(step, w) {
-  if (stateOf(step) !== 'done' || valueOf(step, 'Fix of') !== null || !needsResultCheck(step)) return
+  if (stateOf(step) !== 'done' || valueOf(step, 'Fix of') !== null) return
   const items = (await readStore(w.dir, w.fs)).items
+  if (!owesResultCheck(step, items)) return
   if (resultCheckOf(step) !== 'passed' && !fixesThrough(step, items)) return
   if (recapMadeSince(items, step)) return
   const id = valueOf(step, 'Id')
@@ -3055,7 +3056,11 @@ async function reportDone(found, movedItem, { id, result, whole, merged, isAgain
   // P1: the self-check kept under "## Self-check" (a report again replaces it) and its own History line, by the reporter.
   if (self.points !== null) reported.sections.set(SELF_CHECK, selfCheckLines(self.points, self.score, self.evidence))
   const selfSaid = self.points === null ? reported : appendHistory(reported, who, selfCheckWords(self.points, self.score), w.now)
-  const item = appendHistory(whole > RESULT_CHARS ? appendHistory(selfSaid, 'server', `result cut: ${whole} characters, the first ${RESULT_CHARS} kept`, w.now) : selfSaid, 'server', 'check pending', w.now)
+  const cut = whole > RESULT_CHARS ? appendHistory(selfSaid, 'server', `result cut: ${whole} characters, the first ${RESULT_CHARS} kept`, w.now) : selfSaid
+  // B1629: whether the step owes a result check is fixed now, from its points and Standard as they stand (`owesResultCheck`); a
+  // landing finds the record its step got as it went in the line (`isOwesRecorded`).
+  const recorded = isOwesRecorded(cut) ? cut : appendHistory(cut, 'server', reportOwes(found.item, w.store.items), w.now)
+  const item = appendHistory(recorded, 'server', 'check pending', w.now)
   const done = await save(item, found.text, w)
   if (!done.ok) return done
   const resumed = isAgain || !resume ? [] : await resumeParked(item, w)
@@ -3154,6 +3159,8 @@ async function lineUp(body, w) {
     next.sections.set(SELF_CHECK, selfCheckLines(self.points, self.score, self.evidence))
     next = said(next, w, selfCheckWords(self.points, self.score))
   }
+  // B1629: its builder hands the step in here, so whether it owes a result check is fixed now (the landing writes no second record).
+  next = appendHistory(next, 'server', reportOwes(found.item, w.store.items), w.now)
   const item = ordered(next)
   const done = await save(item, found.text, w)
   if (!done.ok) return done
@@ -3235,7 +3242,7 @@ async function lineOut(body, w) {
   if (!done.ok) return done
   await updateLine(w.lineFile, kept => withoutItem(kept, named.id))
   if (builder !== null) await makeNote(w, builder, [returnedWord(named.id, why)], named.id)
-  return changed(item, `${named.id} is out of the go-live line (${why}): first in the hand-out, to ${builder ?? 'a free worker'} when free.`, { returned: { id: named.id, builder, why } })
+  return changed(item, `${named.id} is out of the go-live line (${why}): first in the hand-out, to ${builder ?? 'a free worker'} when free.`, { returned: { id: named.id, builder, why }, wake: roundBackWake(item, w) })
 }
 
 /** P3: the main chat or the person lets a line go on that stopped after its faults (its faults counted from none). */
@@ -3298,7 +3305,7 @@ async function lineReturned(body, w) {
   const done = await save(item, found.text, w)
   if (!done.ok) return done
   if (builder !== null) await makeNote(w, builder, [returnedWord(id, why)], id)
-  return changed(item, `${id}: returned by the go-live line (${why}).`, { returned: { id, builder, why } })
+  return changed(item, `${id}: returned by the go-live line (${why}).`, { returned: { id, builder, why }, wake: roundBackWake(item, w) })
 }
 
 /**
@@ -3353,6 +3360,9 @@ function lastReport(item) {
   const reports = (item.sections.get('Context') ?? []).map(one => one.trim().match(REPORTED)).filter(Boolean)
   return { result: reports.at(-1)?.[1] ?? '', merged: reports.findLast(one => one[2] !== undefined)?.[2] ?? '', ...cutField(item) }
 }
+
+/** The actions of a chat's work call whose `wake`s the server sends after its answer (server.mjs `bridgeWorkOnce`). */
+export const WAKES_AFTER = new Set(['partner-answer', 'escalate', 'words', 'line-out'])
 
 const CUT_LINE = / server: result cut: (\d+) characters\b/
 /** 2026-10-25: `{ cut }`, how many characters the step's last report had before the board cut it at its limit; `{}` when it was not cut. */
@@ -3525,7 +3535,7 @@ async function check(body, w) {
   // B356: the board's check passed and the step waits for its result check, none asked yet. T9.1.1: the board makes its
   // Quality Assurance task (no word to the Advisor). B1081: by the review wait's one rule, so a step with an open fix (reported
   // again) waits for that fix and gets no task `checked` would refuse.
-  const isWaiting = passed && stateOf(item) === 'review' && needsResultCheck(item) && resultCheckOf(item) === null
+  const isWaiting = passed && stateOf(item) === 'review' && owesResultCheck(item, w.store.items) && resultCheckOf(item) === null
     && reviewWaitOf(item, new Map([...w.store.items, [valueOf(item, 'Id'), item]]))?.kind === 'check'
   const ask = isWaiting ? await qaAsk(item, w) : recheck
   return changed(item, undefined, ask === null ? {} : ask)
@@ -3534,7 +3544,7 @@ async function check(body, w) {
 /**
  * T9.1.1: a step waits for its result check: its Quality Assurance task is made, or the open one is found (qaStep).
  * `{ qa: <the task's id> }`; `{ qaWhy }` when it could not be made (the supervisor's repair makes it at its next run);
- * null on a board with no partner (its own check closes the step, `hasPartner`).
+ * null on a board whose settings name no partner (its own check closes the step, `hasPartner`); made also while its chat is missing (B1634).
  */
 async function qaAsk(step, w, more = {}) {
   if (w.hasPartner === false) return null
@@ -3726,7 +3736,7 @@ async function checked(body, w) {
   const isByHolder = holder.qa !== null && w.role === 'worker' && w.boardFiles !== true
   const ended = holder.qa === null ? null : await endQaTask(holder.qa, isByHolder ? 'done' : 'dropped', isByHolder ? summary : `its check was filed by the board: ${summary}`, w)
   const recheck = stateOf(item) === 'done' ? await closeFixed(item, w) : null
-  return changed(item, unplain === '' ? undefined : `${serializeItem(item)}\nBoard warning: ${unplain}.`, { ...(fix === null ? {} : { fix }), ...(recheck === null ? {} : recheck), ...(unplain === '' ? {} : { warnings: unplain }), ...(isByHolder && ended === null ? { qaDone: valueOf(holder.qa, 'Id') } : {}), ...(ended === null ? {} : { qaWhy: ended }) })
+  return changed(item, unplain === '' ? undefined : `${recordOf(item)}\nBoard warning: ${unplain}.`, { ...(fix === null ? {} : { fix }), ...(recheck === null ? {} : recheck), ...(unplain === '' ? {} : { warnings: unplain }), ...(isByHolder && ended === null ? { qaDone: valueOf(holder.qa, 'Id') } : {}), ...(ended === null ? {} : { qaWhy: ended }) })
 }
 
 /**
@@ -4016,7 +4026,7 @@ async function blockOn(body, w, isBlock) {
   if (isSame && waits === null) {
     // F74: a retried block that changes nothing may still put the step down (its checkpoint came since).
     const putDown = isBlock ? await putDownWaiting(found.item, w) : NO_PUT_DOWN
-    return putDown.done ? putDownAnswer(id, `${id} blocked by ${on}.`, putDown.words, w) : { ok: true, result: { id, text: `${serializeItem(found.item)}${putDown.words === '' ? '' : `\n${putDown.words.trim()}`}`, changed: false } }
+    return putDown.done ? putDownAnswer(id, `${id} blocked by ${on}.`, putDown.words, w) : { ok: true, result: { id, text: `${recordOf(found.item)}${putDown.words === '' ? '' : `\n${putDown.words.trim()}`}`, changed: false } }
   }
   let item = copy(found.item)
   if (!isSame) item = said(put(item, 'Blocked by', after.join(' and ')), w, `${isBlock ? 'blocked by' : 'no longer blocked by'} ${on}${serverWhy(body, w)}`)
@@ -4814,7 +4824,7 @@ async function drop(body, w) {
   if (!done.ok) return done
   // Drop asks go to the person (2026-11-11): the main chat's own drop, with its why, is store bookkeeping and needs no ask; its
   // answer says where that ends (a drop of planned work is the person's: src/work/dropAsk.mjs).
-  return w.role === 'main' ? changed(item, `${BOOKKEEPING_DROP_WORDS}\n\n${serializeItem(item)}`) : changed(item)
+  return w.role === 'main' ? changed(item, `${BOOKKEEPING_DROP_WORDS}\n\n${recordOf(item)}`) : changed(item)
 }
 
 /** The round number of a refine block's head, 0 when there is none. */
@@ -4891,6 +4901,49 @@ function howBlock(body, goal, w, standard = null, effort = null, model = null) {
 }
 
 /**
+ * B1629 (chat 1's review): a step the go-live line gives back with its refine round still open is not ready, so nobody is handed
+ * it, and `refined` was refused while it was in the line: the partner is woken to call it now. Null without an open round or partner.
+ */
+function roundBackWake(item, w) {
+  const partner = (w.chats ?? []).find(chat => w.roleOf?.(chat) === 'advisor') ?? null
+  if (partner === null || valueOf(item, 'Refined') !== 'open') return null
+  const id = valueOf(item, 'Id')
+  return { to: partner, id, kind: 'round-back', line: `${id} is back from the line and its round ${roundOf(item)} is open: call refined` }
+}
+
+/** B1629: the states of a step its worker reported, until it is done: in review, and in the go-live line (a flow may have none). */
+const REPORTED_STATES = ['review', 'in line']
+
+/**
+ * B1629 (B1582 and B1567, closed unchecked while a refine changed one point of each): a reported step is not refined: its result
+ * check reads the points it was built and reported to. The refusal (409) says what to do instead, with the worker that checks
+ * the step by name; null for any other step. First in `refine` and `refined`, so nothing is written: no ask made or withdrawn.
+ * The person's own answers (`refineText`, the refine's asks, Autopilot's advice) go on as before.
+ */
+function refineRefused(item, w) {
+  if (!REPORTED_STATES.includes(stateOf(item))) return null
+  const id = valueOf(item, 'Id')
+  return refuse(409, `${id} is ${stateOf(item) === 'review' ? 'in review' : stateOf(item)}: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}) and tell ${checkerWords(item, w)}.${stateOf(item) === 'in line' ? ' If the line gives it back, call refined then.' : ''}`)
+}
+
+/**
+ * B1629: whom a change of a reported step is told: the worker that holds its check task. A step that waits for its fix
+ * (`reviewWaitOf`) gets no check task of its own (B1567, with B1620 checking its fix B1582): the one at its last open fix, the
+ * holder of that fix's check task or else its builder.
+ */
+function checkerWords(item, w) {
+  const wait = reviewWaitOf(item, w.store.items)
+  const at = wait?.kind === 'fix' ? wait.end : valueOf(item, 'Id')
+  const whose = wait?.kind === 'fix' ? `the check task of its fix ${at}` : 'its check task'
+  const qa = openQaTaskOf(w.store.items, at)
+  const holder = qa === null ? null : valueOf(qa, 'Owner')
+  if (holder !== null) return `${holder}, who holds ${whose} (${valueOf(qa, 'Id')})`
+  const builder = qa === null && wait?.kind === 'fix' ? valueOf(w.store.items.get(at), 'Owner') : null
+  if (builder !== null) return `${builder}, who builds its fix ${at}`
+  return `the worker that gets ${whose}${qa === null ? '' : ` (${valueOf(qa, 'Id')})`}`
+}
+
+/**
  * The Advisor's refine: the block in today's form (round, summary, picture, goal, size, questions); Refined: open. B468:
  * with its effort, given now or in an earlier round; model per step: and its model.
  */
@@ -4898,6 +4951,8 @@ async function refine(call, w) {
   const body = withModel(withEffort(call))
   const found = await load(body.id, w, { kind: ['step'] })
   if (!found.ok) return found
+  const reported = refineRefused(found.item, w)
+  if (reported !== null) return reported
   const summary = line(body.summary, 600)
   if (summary === '') return refuse(400, 'Give the summary in "summary".')
   const picture = line(body.picture, 200)
@@ -4935,11 +4990,8 @@ async function refine(call, w) {
   if (standard !== null) item.sections.set('Standard', [standard])
   if (modelLine !== null) item.sections.set('Model', [modelLine])
   if (effortLine !== null) item.sections.set('Effort', [effortLine])
-  item.sections.set('Summary', [summary])
-  if (picture === '') item.sections.delete('Picture')
-  else item.sections.set('Picture', [picture])
-  item.sections.delete('What we build')
-  item.sections.set('Refined', block)
+  // B1629: the last agreed points stay in the file until `refined` writes the new ones.
+  setRefine(item.sections, new Map([['Summary', [summary]], ...(picture === '' ? [] : [['Picture', [picture]]]), ['Refined', block]]))
   item.sections.set('Context', withMark(found.item))
   put(item, 'Refined', 'open')
   if (goal !== '') put(item, 'Goal', goal)
@@ -4955,7 +5007,7 @@ async function refine(call, w) {
     const made = await makeAsk(w, { of: next, kind: 'decide', text: [question], via: 'refine', title: refineTitleOf(question) })
     if (made.ok) asked.push(made.id)
   }
-  return changed(next, `${serializeItem(next)}${rowWordsBlock(next, w)}`, { asks: asked })
+  return changed(next, `${recordOf(next)}${rowWordsBlock(next, w)}`, { asks: asked })
 }
 
 /** B299: the open asks of a step's refine (`Via: refine`), oldest first. */
@@ -5032,6 +5084,8 @@ async function refined(call, w) {
   const body = withModel(withEffort(withStandard(call)))
   const found = await load(body.id, w, { kind: ['step'] })
   if (!found.ok) return found
+  const reported = refineRefused(found.item, w)
+  if (reported !== null) return reported
   const id = valueOf(found.item, 'Id')
   const block = found.item.sections.get('Refined') ?? []
   if (block.length === 0) return refuse(409, `${id} has no refine block yet: refine it first.`)
@@ -5106,7 +5160,7 @@ async function refined(call, w) {
     next = moved.item
   }
   const done = await save(next, found.text, w)
-  return done.ok ? changed(next, `${serializeItem(next)}${rowWordsBlock(next, w)}`) : done
+  return done.ok ? changed(next, `${recordOf(next)}${rowWordsBlock(next, w)}`) : done
 }
 
 /** The person answers an ask; a step that waited only on its asks goes on (the flow's move by the server). */
@@ -5366,10 +5420,7 @@ async function refineText(body, w) {
   const back = migrateBacklog(written.text, { now: w.now }).items.get(id)
   if (back === undefined) return refuse(409, `${id}: its refine block could not be read back.`)
   const item = copy(found.item)
-  for (const name of ['Summary', 'Picture', 'What we build', 'Refined']) {
-    if (back.sections.has(name)) item.sections.set(name, back.sections.get(name))
-    else item.sections.delete(name)
-  }
+  setRefine(item.sections, back.sections)
   put(item, 'Refined', valueOf(back, 'Refined'))
   const questions = blockQuestions(found.item)
   const answers = Array.isArray(body.answers) ? body.answers : []

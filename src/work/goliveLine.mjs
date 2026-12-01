@@ -231,7 +231,8 @@ export function startHold({ stopped = null, paused = false, level = 'full', lock
 /** The step's `Returned` field: "<why> · <gate log> · failing: <files>". */
 export const returnedField = ({ why, gateLog = null, failing = [] }) => `${text(why).replace(/ · /g, ', ') || 'returned'} · ${gateLog ?? 'no gate log'} · failing: ${failing.length === 0 ? 'none named' : failing.join(', ')}`
 
-/** The landings lines of `<data dir>/landings.jsonl` as the line reads them: `{ at (ms), by, branch, head, result, why, after, gateLog }`. */
+/** The landings lines of `<data dir>/landings.jsonl` as the line reads them: `{ at (ms), by, branch, head, result, why, after, gateLog, failing }`
+ * (`failing` as src/landing.mjs landingLine has it; null in a line of before). */
 export function landingsOf(words) {
   const lines = []
   for (const one of String(words ?? '').split('\n')) {
@@ -240,7 +241,7 @@ export function landingsOf(words) {
       const read = JSON.parse(one)
       const at = Date.parse(read?.at)
       if (!Number.isFinite(at) || typeof read.branch !== 'string') continue
-      lines.push({ at, by: read.by ?? null, branch: read.branch, head: typeof read.head === 'string' ? read.head : null, result: read.result ?? 'unknown', kind: typeof read.kind === 'string' ? read.kind : null, why: read.why ?? null, after: typeof read.after === 'string' ? read.after : null, gateLog: typeof read.gateLog === 'string' ? read.gateLog : null, open: Array.isArray(read.stop?.open) ? read.stop.open.map(String) : [] })
+      lines.push({ at, by: read.by ?? null, branch: read.branch, head: typeof read.head === 'string' ? read.head : null, result: read.result ?? 'unknown', kind: typeof read.kind === 'string' ? read.kind : null, why: read.why ?? null, after: typeof read.after === 'string' ? read.after : null, gateLog: typeof read.gateLog === 'string' ? read.gateLog : null, open: Array.isArray(read.stop?.open) ? read.stop.open.map(String) : [], failing: Array.isArray(read.failing) ? read.failing : null })
     } catch {
       // a torn line: left out
     }

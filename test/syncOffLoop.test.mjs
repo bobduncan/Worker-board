@@ -6,8 +6,10 @@
 // rules run one per turn of the loop, sync's parts are blocks of the job 'sync' in the marks, and the stall log names them.
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -16,9 +18,14 @@ import { slowCause } from '../src/callTrace.mjs'
 import { powershell, windowsProcesses } from '../src/cpu.mjs'
 import { gitRunner } from '../src/folders.mjs'
 import { heldBy, holderWords, rebuildMarks, withHolds } from '../src/rebuildMarks.mjs'
-import { MOST_FAILURES, queueOf, spawnThread } from '../src/spawnThread.mjs'
+import { MOST_FAILURES, queueOf, runHere, spawnThread } from '../src/spawnThread.mjs'
 import { stallOf, stallWords } from '../src/stallWords.mjs'
+import { stallLog, watchLoop } from '../src/stalls.mjs'
+import { createSupervisor } from '../src/supervisor/index.mjs'
 import { runRules, runRulesApart, syncRunner } from '../src/supervisor/loop.mjs'
+import { syncPorts } from '../src/supervisor/syncPorts.mjs'
+import { removeDir } from './tempDir.mjs'
+import { MOST_RUNS, MOST_SIZE, newestOf, partsOf, syncRuns } from '../src/supervisor/syncRuns.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { keptItemsOf, storeKeeper } from '../src/work/read.mjs'
@@ -100,7 +107,11 @@ test('a sync run keeps each rule, the view and the memory as blocks of sync\'s, 
   const answer = await runner.run()
   assert.deepEqual(answer.findings.map(one => one.key), ['slow 1'])
   const parts = marks.blocks().map(one => [one.part, one.ms, one.job])
-  assert.deepEqual(parts, [['view', 0, 'sync'], ['watch rule stale-checkpoint', 1400, 'sync'], ['watch rule old-mod', 0, 'sync'], ['memory', 0, 'sync']])
+  // B1638: and every other part of the run, in its order (the memory's copy too: the run changed it).
+  assert.deepEqual(parts, [
+    ['memoryRead', 0, 'sync'], ['memoryBefore', 0, 'sync'], ['view', 0, 'sync'], ['seen', 0, 'sync'], ['apply', 0, 'sync'],
+    ['watch rule stale-checkpoint', 1400, 'sync'], ['watch rule old-mod', 0, 'sync'], ['memory', 0, 'sync'], ['memoryCopy', 0, 'sync'],
+  ])
   const stall = { at: wall + 100, ms: 2300, kind: 'loop', requests: [], jobs: ['sync'] }
   assert.deepEqual(heldBy(stall, marks.blocks()), { part: 'watch rule stale-checkpoint', ms: 1400, job: 'sync' })
 })
@@ -316,4 +327,449 @@ test('chat 1\'s review: the rules see the outbox as it stands after the looks, s
   }, [], [rule])
   await runner.run()
   assert.deepEqual(seen, ['w1', 'w2'])
+})
+
+// B1638: B1603's check undid the wiring of all this in server.mjs (git and PowerShell back on the loop, the whole store read anew, no
+// marks), and every test still passed. It now stands in one function (src/supervisor/syncPorts.mjs), and these look at it.
+
+const item = (id, title = id) => ({ head: new Map([['Id', id], ['Kind', 'step'], ['Title', title], ['State', 'new']]), sections: new Map() })
+
+/** The sync run's ports as the board wires them, over files in memory; `started` is every child its thread was asked for. */
+function wired({ marks = rebuildMarks(), keeper = async () => ({ ok: true, items: new Map() }), readFresh = async () => ({ items: new Map() }), texts = {}, listsProcesses = true } = {}) {
+  const started = []
+  const written = []
+  const ports = syncPorts({
+    marks, keeper, readFresh, repos: () => [{ dir: 'C:/one', base: 'main' }, { dir: 'C:/two', base: 'trunk' }],
+    leftoverRules: () => ({ project: '', keep: [] }), listsProcesses,
+    files: { sync: 'sync.json', syncBefore: 'data/sync.json', supervisor: 'supervisor.json' },
+    kept: async (file, parse) => (texts[file] === undefined ? null : parse(texts[file])), write: async (file, text) => { written.push([file, text]) },
+    thread: ({ block }) => ({
+      block,
+      run: async (file, args) => {
+        started.push([file, args.find(one => ['rev-parse', 'for-each-ref', 'worktree', '-Command'].includes(one))])
+        return { code: 0, stdout: file === 'git' ? '' : '[]', stderr: '', error: null }
+      },
+    }),
+  })
+  return { ports, started, written }
+}
+
+test('B1638, the board\'s wiring: sync\'s git and its process listing start in the thread', async () => {
+  const { ports, started } = wired()
+  await ports.bases()
+  assert.deepEqual(started.splice(0).map(one => one.join(' ')).sort(), ['git for-each-ref', 'git for-each-ref', 'git rev-parse', 'git rev-parse', 'git rev-parse', 'git rev-parse'])
+  await ports.branches()
+  assert.deepEqual([...new Set(started.map(one => one.join(' ')))].sort(), ['git for-each-ref', 'git worktree'])
+  assert.equal(started.splice(0).length, 8)
+  await ports.leftovers({ items: new Map(), now: AT })
+  assert.deepEqual([...new Set(started.splice(0).map(one => one.join(' ')))], ['git worktree'])
+  assert.deepEqual(await ports.processes(), [])
+  assert.deepEqual(started, [['powershell.exe', '-Command']])
+  assert.equal('processes' in wired({ listsProcesses: false }).ports, false)
+  // Its starts on the loop (the fallback) are told to sync's marks.
+  const marks = rebuildMarks()
+  let told = null
+  syncPorts({ marks, keeper: async () => null, thread: ({ block }) => { told = block; return { run: async () => null } } })
+  told('process start', 900)
+  assert.deepEqual(marks.blocks().map(one => [one.part, one.ms, one.job]), [['process start', 900, 'sync']])
+})
+
+// B1677: the test above gives a thread of its own, so the board's real one was never looked at: syncPorts with its own default put
+// back to the loop passed every test. Here the default is used as it is, over a real repository, and Node itself says where each
+// child starts: the channel 'child_process' tells only of children this thread (the loop's) starts, never of a worker thread's. No
+// clock, no stand-in. The same calls with the loop's runner are the control: the channel must hear them, so it cannot go silent.
+async function startsOnLoop(thread) {
+  const dir = await mkdtemp(join(tmpdir(), 'b1677-'))
+  const heard = []
+  const hear = message => { heard.push(message) }
+  try {
+    const git = args => execFileSync('git', ['-C', dir, ...args], { windowsHide: true, stdio: 'ignore' })
+    git(['init', '-q', '-b', 'main'])
+    git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'one'])
+    const ports = syncPorts({
+      marks: rebuildMarks(), keeper: async () => ({ ok: true, items: new Map() }), readFresh: async () => ({ items: new Map() }),
+      repos: () => [{ dir, base: 'main' }], leftoverRules: () => ({ project: '', keep: [] }), listsProcesses: process.platform === 'win32',
+      files: { sync: 'sync.json', syncBefore: 'data/sync.json', supervisor: 'supervisor.json' }, kept: async () => null, write: async () => {},
+      ...(thread === undefined ? {} : { thread }),
+    })
+    const counts = {}
+    const answers = {}
+    subscribe('child_process', hear)
+    for (const [name, call] of [['bases', () => ports.bases()], ['branches', () => ports.branches()],
+      ['leftovers', () => ports.leftovers({ items: new Map(), now: AT })], ...(ports.processes ? [['processes', () => ports.processes()]] : [])]) {
+      const before = heard.length
+      answers[name] = await call()
+      counts[name] = heard.length - before
+    }
+    return { counts, answers, dir }
+  } finally {
+    unsubscribe('child_process', hear)
+    await removeDir(dir)
+  }
+}
+
+test('B1677, the board\'s wiring with its own thread: sync\'s git and its PowerShell start in the thread, never on the loop', async () => {
+  const { counts, answers, dir } = await startsOnLoop(undefined)
+  // The children ran: their answers are the repository's.
+  assert.equal(answers.bases.length, 1)
+  assert.equal(answers.bases[0].name, dir.split(/[\\/]/).at(-1))
+  assert.deepEqual(answers.branches[0].heads, ['main'])
+  if (process.platform === 'win32') assert.ok(answers.processes.some(one => one.pid === process.pid), 'the listing holds this test\'s own process')
+  // None of them started on the loop.
+  assert.deepEqual(counts, { bases: 0, branches: 0, leftovers: 0, ...(process.platform === 'win32' ? { processes: 0 } : {}) })
+  // The control: the same calls with the loop's runner are heard, each of them.
+  const loop = await startsOnLoop(() => ({ run: runHere }))
+  for (const [name, count] of Object.entries(loop.counts)) assert.ok(count > 0, `${name} on the loop is heard`)
+  assert.deepEqual(loop.answers.branches[0].heads, ['main'])
+})
+
+test('B1638, the board\'s wiring: sync reads the store the board keeps, timed as its own only for the run', async () => {
+  const given = []
+  let fresh = 0
+  const marks = rebuildMarks()
+  const { ports } = wired({
+    marks,
+    keeper: async ({ mark }) => { given.push(mark); return { ok: true, items: new Map([['B1', item('B1')]]) } },
+    readFresh: async () => { fresh += 1; return { items: new Map() } },
+  })
+  assert.deepEqual([...(await ports.items({ mark: ports.marks })).keys()], ['B1'])
+  assert.equal(fresh, 0, 'never a whole read of its own')
+  assert.equal(given[0], ports.marks)
+  // The health summary's and the incidents' reads are not sync's.
+  await ports.items()
+  given[1].sync('storeCopy', () => {})
+  assert.deepEqual(marks.blocks(), [])
+  // Without the board's keeper every run would read the whole store anew: the board does not start so (the real board of
+  // stallLogBoard.test.mjs shows that server.mjs hands it in).
+  assert.throws(() => wired({ keeper: null }), /store keeper/)
+  // A keeper that cannot read: a whole read, with the same marks.
+  const asked = []
+  const unread = wired({ keeper: async () => ({ ok: false }), readFresh: async read => { asked.push(read.mark); return { items: new Map() } } })
+  await unread.ports.items({ mark: unread.ports.marks })
+  assert.deepEqual(asked, [unread.ports.marks])
+})
+
+test('B1638: sync.json and supervisor.json are read and written as before (the older sync.json while the new one is not there)', async () => {
+  const { ports, written } = wired({ texts: { 'data/sync.json': '{"noted":["a",3],"seen":{"k":1}}', 'supervisor.json': '{"runs":{}}' } })
+  assert.deepEqual(await ports.noted.load(), { noted: ['a'], seen: { k: 1 } })
+  assert.deepEqual(await ports.memory.load(), { runs: {} })
+  await ports.noted.save({ noted: ['b'], seen: {} })
+  await ports.memory.save({ runs: { x: [] } })
+  assert.deepEqual(written, [['sync.json', '{"noted":["b"],"seen":{}}'], ['supervisor.json', '{"runs":{"x":[]}}']])
+  assert.deepEqual(await wired({ texts: { 'sync.json': '{"noted":["new"]}', 'data/sync.json': '{"noted":["old"]}' } }).ports.noted.load(), { noted: ['new'], seen: {} })
+  assert.deepEqual(await wired().ports.noted.load(), { noted: [], seen: {} })
+})
+
+/**
+ * A whole sync run as the board wires it, over a store of 70 files, where `slow(hold)` makes one thing slow: `hold()` is 1.4 s on the
+ * loop, once. Answers the stall the loop's timer then notes (its holder found by the marks) in words.
+ */
+async function slowRun(t, slow) {
+  let wall = AT
+  let clock = 0
+  let held = false
+  const hold = () => {
+    if (held) return
+    held = true
+    clock += 1400
+    wall += 1400
+  }
+  const names = Array.from({ length: 70 }, (one, n) => `B${n + 1}.md`)
+  const text = name => `Id: ${name.slice(0, -3)}\nKind: step\nTitle: One\nState: new\n`
+  const marks = rebuildMarks({ now: () => wall, clock: () => clock })
+  const made = { hold, marks, names, text, findings: [], apply: async () => ({ ok: true, result: {} }) }
+  slow(made)
+  const keeper = storeKeeper({ dir: `b1638-${Math.random()}`, clock: () => wall, fs: { readdir: async () => made.names, readFile: async (file, kind) => (/B\d+\.md$/.test(file) ? made.text(file.split(/[\\/]/).at(-1), kind) : Promise.reject(Object.assign(new Error('none'), { code: 'ENOENT' }))) } })
+  const { ports } = wired({ marks, keeper, texts: { 'sync.json': '{"noted":["sync-mark"],"seen":{"seen-mark":1}}', 'supervisor.json': `{"queueSeen":{"memory-mark":${AT}}}` } })
+  const log = stallLog({ now: () => wall, startedAt: AT - 60_000, blocks: marks.blocks, overMs: 1000 })
+  const from = wall
+  const runner = syncRunner({
+    ...ports, state: async () => ({ chats: [], chatPrefix: '' }), outbox: () => [], refused: () => [], apply: made.apply, wake: async () => null, now: () => AT,
+    processes: undefined, bases: undefined, branches: undefined, leftovers: undefined,
+  }, [{ id: 'repairs', kind: 'repair', says: 'x', check: (view, ctx) => { ctx.observed.push('seen-again'); return made.findings } }], [{ id: 'watches', kind: 'watch', says: 'y', check: () => [] }])
+  await log.track('job', 'sync', () => runner.run())
+  assert.equal(held, true, 'the slow part ran')
+  t.mock.restoreAll()
+  const stall = log.tick(from, wall, 0)
+  assert.equal(stall.ms, 1400)
+  return stallWords(stallOf(stall), clockOf)
+}
+const heldWords = words => `20:18 1.4 s the loop blocked (jobs: sync; held by sync's ${words} 1.4 s)`
+
+/** `JSON[name]` held at its `nth` call that `is` true for. */
+const slowJson = (t, name, hold, is, nth = 1) => {
+  const real = JSON[name]
+  let seen = 0
+  t.mock.method(JSON, name, (...args) => {
+    if (is(args[0]) && (seen += 1) === nth) hold()
+    return real(...args)
+  })
+}
+const isMemoryText = value => typeof value === 'string' && value.includes('memory-mark')
+const isMemory = value => value?.queueSeen?.['memory-mark'] !== undefined
+
+const SLOW_PARTS = {
+  'store listing': () => one => { one.names = Object.assign([...one.names], { filter(...args) { one.hold(); return Array.prototype.filter.apply(this, args) } }) },
+  'store parse': () => one => {
+    const { text } = one
+    one.text = name => (name === 'B65.md' ? { toString: () => { one.hold(); return text(name) } } : text(name))
+  },
+  'store copy': t => one => {
+    const real = Map.prototype.set
+    t.mock.method(Map.prototype, 'set', function set(key, value) {
+      if (value?.head instanceof Map && value?.sections instanceof Map) one.hold()
+      return real.call(this, key, value)
+    })
+  },
+  'carrying out of the findings': () => one => { one.findings = [{ check: 'x', key: 'x', get text() { one.hold(); return 'a worktree' }, fix: { do: 'list' } }] },
+  'sync.json read': t => one => slowJson(t, 'parse', one.hold, value => typeof value === 'string' && value.includes('sync-mark')),
+  'sync.json write': t => one => slowJson(t, 'stringify', one.hold, value => Array.isArray(value?.noted) && value.noted.includes('sync-mark')),
+  'sync.json compare': t => one => slowJson(t, 'stringify', one.hold, value => Array.isArray(value) && value[0]?.[0] === 'seen-mark'),
+  'memory read': t => one => slowJson(t, 'parse', one.hold, isMemoryText),
+  'first memory text': t => one => slowJson(t, 'stringify', one.hold, isMemory),
+  'memory JSON': t => one => slowJson(t, 'stringify', one.hold, isMemory, 2),
+  'memory copy': t => one => slowJson(t, 'parse', one.hold, isMemoryText, 2),
+  'memory write': t => one => slowJson(t, 'stringify', one.hold, isMemory, 3),
+}
+
+for (const [words, slow] of Object.entries(SLOW_PARTS)) {
+  test(`B1638: a slow ${words} in a sync run: its stall names it`, async t => {
+    assert.equal(await slowRun(t, slow(t)), heldWords(words))
+  })
+}
+
+test('B1638: a port that works 1.4 s while a finding is carried out is never sync\'s own part', async t => {
+  const words = await slowRun(t, one => {
+    one.findings = [{ check: 'x', key: 'x', text: 'B1 waits', fix: { do: 'unblock', id: 'B1', on: 'B2' } }]
+    one.apply = async () => { one.hold(); return { ok: true, result: {} } }
+  })
+  assert.equal(words, '20:18 1.4 s the loop blocked (jobs: sync; held by no timed part)')
+})
+
+test('B1638: a read of a store of 5,800 files adds a few blocks to the marks, never one per file; one that nobody times adds none', async () => {
+  const FILES = 5800
+  const names = Array.from({ length: FILES }, (one, n) => `B${n + 1}.md`)
+  const gone = async () => { throw Object.assign(new Error('none'), { code: 'ENOENT' }) }
+  let parsed = 0
+  const fs = {
+    readdir: async () => names,
+    stat: async () => ({ mtimeMs: 1, ctimeMs: 1, size: 1, ino: 1 }),
+    readFile: async file => {
+      const id = /(B\d+)\.md$/.exec(file)?.[1]
+      if (id === undefined) return gone()
+      parsed += 1
+      return `Id: ${id}\nKind: step\nTitle: One\nState: new\n`
+    },
+  }
+  // Each clock read is 0.1 ms later, so every parse takes 0.1 ms: 580 ms in all.
+  let clock = 0
+  const marks = rebuildMarks({ clock: () => (clock += 0.1) })
+  const keeper = storeKeeper({ dir: 'b1638-5800', fs })
+  assert.equal((await keptItemsOf(keeper, null, marks.job('sync'))).size, FILES)
+  assert.equal(parsed, FILES)
+  const blocks = marks.blocks()
+  assert.deepEqual([...new Set(blocks.map(one => `${one.job} ${one.part}`))].sort(), ['sync storeCopy', 'sync storeList', 'sync storeParse'])
+  // At most 5 stretches of 100 ms or more and one shorter, with the listing and the copy.
+  assert.ok(blocks.length <= 8, `${blocks.length} blocks`)
+  keeper.reset()
+  await keeper()
+  assert.equal(marks.blocks().length, blocks.length)
+})
+
+test('B1638: a run writes a line with its parts\' longest blocks and its delays over 1 s; the file stays capped, also after a restart', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'b1638-runs-'))
+  try {
+    const file = join(dir, 'data', 'sync-runs.jsonl')
+    let wall = AT
+    let clock = 0
+    const hold = ms => { wall += ms; clock += ms }
+    const marks = rebuildMarks({ now: () => wall, clock: () => clock })
+    const stalls = stallLog({ now: () => wall, startedAt: AT - 60_000, blocks: marks.blocks })
+    let tick = null
+    watchLoop(stalls, { now: () => wall, mono: () => wall, setTimer: fn => { tick = fn } })
+    // The loop's timer runs once after the run (its last block ends with it), before the line is made.
+    const options = { file, blocks: marks.blocks, delays: stalls.delaysDuring, now: () => wall, settle: async () => tick() }
+    const runs = syncRuns(options)
+    const sync = marks.job('sync')
+    // Before the run: not its part, nor its delay.
+    sync.sync('view', () => hold(1700))
+    tick()
+    const end = runs.begin()
+    const job = stalls.begin('job', 'sync')
+    const from = wall
+    sync.sync('view', () => hold(20))
+    sync.sync('watch rule stale-checkpoint', () => hold(300))
+    sync.sync('watch rule stale-checkpoint', () => hold(90))
+    marks.after('json', 250)
+    tick()
+    hold(400)
+    sync.sync('memory', () => hold(1900))
+    const to = wall
+    end()
+    job()
+    await runs.saved()
+    const read = async () => (await readFile(file, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line))
+    const [line, ...more] = await read()
+    assert.deepEqual(more, [])
+    assert.deepEqual(line, {
+      from, to, parts: { view: 20, 'watch rule stale-checkpoint': 300, memory: 1900 },
+      delays: [{ at: to, ms: 1800, held: { part: 'memory', ms: 1900, job: 'sync' }, jobs: ['sync'] }],
+    })
+    // Over the newest MOST_RUNS the oldest go; a board that starts anew goes on with the file's.
+    for (let n = 0; n < MOST_RUNS + 2; n += 1) {
+      hold(1000)
+      const done = runs.begin()
+      tick()
+      done()
+      await runs.saved()
+    }
+    assert.equal((await read()).length, MOST_RUNS)
+    const last = (await read()).at(-1).from
+    const again = syncRuns(options)
+    hold(1000)
+    again.begin()()
+    await again.saved()
+    const after = await read()
+    assert.deepEqual([after.length, after.at(-2).from, after.at(-1).from], [MOST_RUNS, last, wall])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('B1638: a part of a run is one of sync\'s whose block ended in it', () => {
+  const blocks = [
+    { part: 'view', at: 100, ms: 50, job: 'sync' }, { part: 'view', at: 190, ms: 20, job: 'sync' }, { part: 'memory', at: 300, ms: 0, job: 'sync' },
+    { part: 'json', at: 250, ms: 500 }, { part: 'memory', at: 401, ms: 90, job: 'sync' },
+  ]
+  assert.deepEqual(partsOf(blocks, 200, 400), { view: 20, memory: 0 })
+})
+
+test('B1638: a line that cannot be made or written never stops sync; each run of the Supervisor has its line, to the end of what follows it', async t => {
+  const told = []
+  const loops = { run: async (name, fn) => { try { return await fn() } catch (error) { told.push(['failed', name, error.message]); return null } }, failed: (name, error) => told.push(['failed', name, error.message]) }
+  const ports = {
+    loops, state: async () => ({ chats: [], chatPrefix: '' }), items: async () => new Map(), outbox: () => [], refused: () => [],
+    apply: async () => { told.push('filed'); return { ok: true, result: {} } }, wake: async () => null, noted: { load: async () => [], save: async () => {} }, now: () => AT,
+  }
+  const timers = { setInterval: (fn, ms) => { if (ms === 180_000) timers.sync = fn; return 1 }, clearInterval: () => {} }
+  const lines = { begin: () => { told.push('begin'); return () => told.push('end') } }
+  const supervisor = createSupervisor({ ...ports, timers, runs: lines })
+  supervisor.start()
+  for (const run of [() => timers.sync(), () => supervisor.run({ asked: true }), () => supervisor.checkNow()]) {
+    told.length = 0
+    assert.notEqual(await run(), null)
+    assert.deepEqual([told[0], told.at(-1)], ['begin', 'end'], JSON.stringify(told))
+    assert.equal(told.filter(one => one === 'begin' || one === 'end').length, 2)
+  }
+  // A run that fails has its line too, and is told as before.
+  const failing = createSupervisor({ ...ports, runs: lines, state: async () => { throw new Error('no state') } })
+  told.length = 0
+  assert.equal(await failing.run({ asked: true }), null)
+  assert.deepEqual(told, ['begin', ['failed', 'sync', 'no state'], 'end'])
+  // A disk that fails, a file that cannot be read, marks that fail: the run goes on, and the next line is written once it can be.
+  let fails = 'write'
+  const wrote = []
+  const dir = await mkdtemp(join(tmpdir(), 'b1638-disk-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const runs = syncRuns({
+    file: join(dir, 'sync-runs.jsonl'), settle: async () => {}, now: () => AT, delays: () => [],
+    blocks: () => { if (fails === 'blocks') throw new Error('no marks'); return [] },
+    read: async () => { if (fails === 'read') throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return '' },
+    write: async (file, text) => { if (fails === 'write') throw Object.assign(new Error('full'), { code: 'ENOSPC' }); wrote.push(text) },
+  })
+  const steady = createSupervisor({ ...ports, runs })
+  for (fails of ['read', 'write', 'blocks', null]) {
+    assert.notEqual(await steady.run({ asked: true }), null, `with ${fails} failing`)
+    await runs.saved()
+  }
+  assert.equal(wrote.length, 1)
+  assert.equal(wrote[0].trimEnd().split('\n').length, 3, 'the lines the failed read and write left go with the next')
+})
+
+test('B1638, chat 1\'s review: the runs\' file is capped by number and by size, the oldest lines go first', async () => {
+  assert.deepEqual(newestOf(['a', 'b', 'c'], 2, 100), ['b', 'c'])
+  // Each line counts with its line end: 3 + 1 and 3 + 1 fit in 8, not in 7.
+  assert.deepEqual(newestOf(['aaa', 'bbb', 'ccc'], 9, 8), ['bbb', 'ccc'])
+  assert.deepEqual(newestOf(['aaa', 'bbb', 'ccc'], 9, 7), ['ccc'])
+  assert.deepEqual(newestOf(['a', 'x'.repeat(20)], 9, 10), ['a'], 'a line too long for the file is left out, alone')
+  // 300 runs whose lines are 20 KB each, on a board started on a file that is already too large: never over MOST_SIZE.
+  const wrote = []
+  const runs = syncRuns({
+    file: join(tmpdir(), 'sync-runs.jsonl'), settle: async () => {}, now: () => AT, blocks: () => [],
+    delays: () => [{ at: AT, ms: 1200, held: null, jobs: ['x'.repeat(20_000)] }],
+    read: async () => `${'{"old":1}\n'.repeat(90_000)}`, write: async (file, text) => { wrote.push(text.length) },
+  })
+  for (let n = 0; n < 300; n += 1) {
+    runs.begin()()
+    await runs.saved()
+  }
+  assert.equal(wrote.length, 300)
+  assert.ok(Math.max(...wrote) <= MOST_SIZE, `${Math.max(...wrote)}`)
+  assert.ok(wrote.at(-1) > MOST_SIZE - 25_000, 'and no smaller than it may be')
+})
+
+test('B1638, chat 1\'s review: a write that never ends holds no run, and nothing piles up behind it; once it ends, one write takes the newest lines', async () => {
+  const writes = []
+  let free
+  const stuck = new Promise(done => { free = done })
+  let at = AT
+  const runs = syncRuns({
+    file: join(tmpdir(), 'sync-runs.jsonl'), settle: async () => {}, now: () => at, delays: () => [], blocks: () => [], read: async () => '',
+    write: (file, text) => { writes.push(text); return writes.length === 1 ? stuck : Promise.resolve() },
+  })
+  const supervisor = createSupervisor({
+    loops: { run: async (name, fn) => fn(), failed: (name, error) => { throw error } }, runs,
+    state: async () => ({ chats: [], chatPrefix: '' }), items: async () => new Map(), outbox: () => [], refused: () => [],
+    apply: async () => ({ ok: true, result: {} }), wake: async () => null, noted: { load: async () => [], save: async () => {} }, now: () => AT,
+  })
+  // Far more runs than the file keeps, all while the first write hangs: each ends, and no second write starts.
+  for (let n = 0; n < MOST_RUNS + 30; n += 1) {
+    at += 1000
+    assert.notEqual(await supervisor.run({ asked: true }), null)
+  }
+  await new Promise(done => setImmediate(done))
+  assert.equal(writes.length, 1, 'one write at a time')
+  free()
+  await runs.saved()
+  assert.equal(writes.length, 2, 'one write for all that waited')
+  const kept = writes[1].trimEnd().split('\n').map(line => JSON.parse(line).from)
+  assert.deepEqual([kept.length, kept[0], kept.at(-1)], [MOST_RUNS, AT + 31_000, AT + 130_000])
+})
+
+test('B1638, chat 1\'s review: the marks and the run\'s line add no read of the store or its files and no state rebuild of their own', async () => {
+  /** What a run with what follows it reads, the board's marks and lines kept (`kept`) or not. */
+  const reads = async isKept => {
+    const told = []
+    const marks = rebuildMarks()
+    const fs = {
+      readdir: async () => { told.push('readdir'); return ['B1.md', 'B2.md'] },
+      stat: async file => { told.push(`stat ${file.slice(-5)}`); return { mtimeMs: 1, ctimeMs: 1, size: 1, ino: 1 } },
+      readFile: async file => {
+        told.push(`read ${file.split(/[\\/]/).at(-1)}`)
+        if (!/B\d\.md$/.test(file)) throw Object.assign(new Error('none'), { code: 'ENOENT' })
+        return `Id: ${file.slice(-5, -3)}\nKind: step\nTitle: One\nState: new\n`
+      },
+    }
+    const keeper = storeKeeper({ dir: `b1638-reads-${isKept}`, fs, clock: () => AT })
+    const { ports, started } = wired({ marks, keeper, texts: { 'sync.json': '{}', 'supervisor.json': '{}' } })
+    const { load } = ports.memory
+    const stalls = stallLog({ blocks: marks.blocks })
+    const supervisor = createSupervisor({
+      ...ports, ...(isKept ? {} : { marks: undefined }),
+      memory: { ...ports.memory, load: async given => { told.push('supervisor.json'); return load(given) } },
+      runs: isKept ? syncRuns({ file: 'sync-runs.jsonl', blocks: marks.blocks, delays: stalls.delaysDuring, settle: async () => {}, read: async () => '', write: async () => {} }) : null,
+      loops: { run: async (name, fn) => fn(), failed: (name, error) => { throw error } },
+      state: async () => { told.push('state'); return { chats: [], chatPrefix: '' } },
+      outbox: () => [], refused: () => [], apply: async () => ({ ok: true, result: {} }), wake: async () => null, now: () => AT,
+    })
+    for (let n = 0; n < 3; n += 1) {
+      keeper.reset()
+      assert.notEqual(await supervisor.run({ asked: true }), null)
+    }
+    assert.equal(marks.blocks().some(one => one.part === 'storeCopy'), isKept)
+    return { told, started: started.map(one => one.join(' ')) }
+  }
+  const without = await reads(false)
+  assert.ok(without.told.filter(one => one === 'state').length >= 3 && without.told.includes('readdir'))
+  assert.deepEqual(await reads(true), without)
 })

@@ -127,6 +127,12 @@ export const DEFAULTS = {
    * sets another (the panel takes 1 to 10; a whole number of at least 1 in the file wins, whatever it is).
    */
   maxWorkers: 5,
+  /**
+   * Test-slots (the person, 2026-11-30): how many heavy test runs go at once on this PC in Full. The only place of the number: the
+   * mode-writer board gives it to the test queue in its mode file, and the ⚙ panel changes it at once. Low is always one; a gate and
+   * a measurement run alone.
+   */
+  testSlots: 1,
   /** An estimate older than this is shown as old. */
   estimateOldMinutes: 15,
   /** How far the timeline looks back from now, and at least how far ahead: the person plans with what comes. */
@@ -144,7 +150,7 @@ export const DEFAULTS = {
    * hold, whose mod never files its asks). An older one is not shown at all, no card and no count. Any number above 0.
    */
   unfiledAskHours: 2,
-  /** The chat that advises and is talked with on its own tab. It has no lane. */
+  /** The chat that advises and is talked with on its own tab. It has no lane. B1634: "" names none (`namesPartner`). */
   advisor: 'Advisor',
   /**
    * The folders of the project whose pictures the board may show. B193: the first is the project's own picture
@@ -222,6 +228,8 @@ export const DEFAULTS = {
   advisorParts: ['focus', 'goals', 'brainstorm'],
   /** B311, B735: the CPU for Claude until the person picks one on the board (data/cpu.json): "full" or "low" ("off", "gentle" and "strong" of before read as full, full and low). */
   cpuLimit: 'full',
+  /** The Away switch's keepers (stay-awake-guard.ps1 and stay-awake.ps1): their folder; "" is ~/.claude/keep-awake. */
+  keepAwakeDir: '',
   /**
    * B354: the project's kinds of work, each `{ kind, done, reference, look? }`: its name, its definition of done and its
    * reference folder, paths inside the project written with /; `look: true` (B451) marks a kind whose result the player
@@ -453,6 +461,13 @@ export function transcriptsOf(project, env) {
   return home === '' ? '' : join(home, '.claude', 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'))
 }
 
+/**
+ * B1634: whether the board has a partner, the one rule: its settings name one (`advisor`; left out, "Advisor"), whether or not that
+ * chat is in the app's list now. An empty name names none: only such a board closes a step by its own check (work/guards.mjs) and
+ * makes no Quality Assurance task. Whether the partner can be told or woken now is another question: the state's `advisor` card.
+ */
+export const namesPartner = config => typeof config?.advisor !== 'string' || config.advisor.trim() !== ''
+
 /** Fills `%NAME%` from the environment. Windows names have no fixed case, so the look-up ignores it. */
 export function expandEnv(text, env) {
   const byUpper = new Map(Object.entries(env).map(([name, value]) => [name.toUpperCase(), value]))
@@ -485,6 +500,7 @@ export function parseConfig(text, env) {
   if (Number.isFinite(raw.offAfterMinutes) && raw.offAfterMinutes >= 1) config.offAfterMinutes = raw.offAfterMinutes
   // Redesign Part 2: the hand-out's settings; one that is not right is left at its default (maxWorkers: 5).
   if (Number.isInteger(raw.maxWorkers) && raw.maxWorkers >= 1) config.maxWorkers = raw.maxWorkers
+  if (isTestSlots(raw.testSlots)) config.testSlots = raw.testSlots
   if (Number.isFinite(raw.followUpMinutes) && raw.followUpMinutes >= 0) config.followUpMinutes = raw.followUpMinutes
   // T8.5: any other value keeps the default. Step 6: an old config.json's takeWithinMinutes and heldGiveMinutes are ignored.
   if (raw.handover === 'sequence' || raw.handover === 'timers') config.handover = raw.handover
@@ -494,7 +510,8 @@ export function parseConfig(text, env) {
   if (typeof raw.handOutBeyondFocus === 'boolean') config.handOutBeyondFocus = raw.handOutBeyondFocus
   // The Workers mod types at most 3000 characters, and an answer also carries the name of its request.
   config.maxMessageChars = Math.min(config.maxMessageChars, 2500)
-  if (typeof raw.advisor === 'string' && raw.advisor.trim() !== '') config.advisor = raw.advisor.trim()
+  // B1634: an empty name is kept: it names no partner (`namesPartner`).
+  if (typeof raw.advisor === 'string') config.advisor = raw.advisor.trim()
   // B1273: the board's Claude account, an id as the app names its account folders (src/appAccount.mjs).
   if (typeof raw.appAccount === 'string' && ACCOUNT.test(raw.appAccount.trim())) config.appAccount = raw.appAccount.trim().toLowerCase()
   if (typeof raw.baseBranch === 'string' && BRANCH.test(raw.baseBranch.trim())) config.baseBranch = raw.baseBranch.trim()
@@ -517,6 +534,7 @@ export function parseConfig(text, env) {
   config.morningSkipPercent = Math.min(config.morningSkipPercent, 100)
   if (isAdvisorParts(raw.advisorParts) && raw.advisorParts.length > 0) config.advisorParts = [...new Set(raw.advisorParts)]
   if (cpuLevelOf(raw.cpuLimit) !== null) config.cpuLimit = cpuLevelOf(raw.cpuLimit)
+  if (typeof raw.keepAwakeDir === 'string') config.keepAwakeDir = raw.keepAwakeDir.trim()
   // T5.2 P4: where the project's pictures live (a project key) and this PC's path to that folder (a PC key); left out, none.
   config.pictures = isPictures(raw.pictures) ? { ...raw.pictures } : null
   config.picturesHome = typeof raw.picturesHome === 'string' ? raw.picturesHome.trim() : ''
@@ -589,7 +607,9 @@ export function configProblem(fileText) {
   if (has('runGame') && !(Array.isArray(raw.runGame) && raw.runGame.every(word => typeof word === 'string' && word !== ''))) return wrong('runGame', 'a list of words, the program first')
   if (has('advisorParts') && !(isAdvisorParts(raw.advisorParts) && raw.advisorParts.length > 0)) return wrong('advisorParts', `a list of one or more of the Focus tab's parts: ${ADVISOR_PARTS.join(', ')}`)
   if (has('cpuLimit') && cpuLevelOf(raw.cpuLimit) === null) return wrong('cpuLimit', '"full" or "low"')
+  if (has('keepAwakeDir') && typeof raw.keepAwakeDir !== 'string') return wrong('keepAwakeDir', 'a folder path, or "" for ~/.claude/keep-awake')
   if (has('appAccount') && !(typeof raw.appAccount === 'string' && (raw.appAccount.trim() === '' || ACCOUNT.test(raw.appAccount.trim())))) return wrong('appAccount', 'the id of a Claude account folder (8-4-4-4-12 letters and digits), or ""')
+  if (has('testSlots') && !isTestSlots(raw.testSlots)) return wrong('testSlots', `a whole number from ${TEST_SLOTS_RANGE[0]} to ${TEST_SLOTS_RANGE[1]}`)
   if (has('browsersRule') && typeof raw.browsersRule !== 'boolean') return wrong('browsersRule', 'true or false')
   if (has('heavyModeWriter') && typeof raw.heavyModeWriter !== 'boolean') return wrong('heavyModeWriter', 'true or false')
   if (has('baseBranch') && !(typeof raw.baseBranch === 'string' && BRANCH.test(raw.baseBranch.trim()))) return wrong('baseBranch', 'a branch name such as "main"')
@@ -725,7 +745,11 @@ export class BrokenConfig extends Error {}
  * T5.2 P4: the keys that belong to this PC, kept in config.json once the project has a board-settings.json (paths on this PC, its ports, its
  * Codex, its pictures home); every other key is the project's, in settings.json.
  */
-export const PC_KEYS = Object.freeze(['project', 'gameRepo', 'appSessions', 'transcripts', 'usageHistory', 'port', 'gamePort', 'codex', 'soundLibrary', 'chatHome', 'data', 'pc', 'label', 'sync', 'picturesHome', 'appAccount', 'browsersRule', 'heavyModeWriter'])
+export const PC_KEYS = Object.freeze(['project', 'gameRepo', 'appSessions', 'transcripts', 'usageHistory', 'port', 'gamePort', 'codex', 'soundLibrary', 'chatHome', 'data', 'pc', 'label', 'sync', 'picturesHome', 'appAccount', 'browsersRule', 'heavyModeWriter', 'testSlots'])
+
+/** Test-slots: the numbers `testSlots` takes (config.json and the ⚙ panel). */
+export const TEST_SLOTS_RANGE = Object.freeze([1, 3])
+export const isTestSlots = value => Number.isInteger(value) && value >= TEST_SLOTS_RANGE[0] && value <= TEST_SLOTS_RANGE[1]
 
 /** The project's settings file's name in its data folder: beside the carry tool's `settings/` folder there, never the same name. */
 export const SETTINGS_FILE = 'board-settings.json'

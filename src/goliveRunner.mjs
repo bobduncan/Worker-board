@@ -27,6 +27,20 @@ import { ROLLBACK_FAILED_WORDS, itemFor, lineBy, landingOf, landingResult, landi
 export const LINE_EVERY_MS = 30_000
 
 /**
+ * The runner's `apply`: the work API as the board (`workAction`); after a change the board's kept reads are dropped (`reset`), and
+ * (B1629) the chats its answer wakes are told (`wake`, server.mjs `sendWakes` as a loop of its own): a step that comes back from the
+ * line with its refine round open wakes the partner. A refused call resets and wakes nothing.
+ */
+export const lineApply = ({ workAction, reset, wake }) => async body => {
+  const done = await workAction(body, 'server')
+  if (done.ok) {
+    reset()
+    await wake(done)
+  }
+  return done
+}
+
+/**
  * Chat 1's core review of the combo (2026-11-30): the runner's two reads between its looks, the pause file (`pauseFile`, pause.mjs
  * PAUSE_FILE) and a step's own file (`readItem(id)`, store `readItemFile`): tried again while Windows holds the file (write.mjs
  * `again`), a missing file as none, and each read a loop of its own ('golive-pause', 'golive-step'): a failure is on the page until
@@ -238,10 +252,13 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
   let running = null
 
   /**
-   * The failing test files a refusal names, and the log to open: the gate log's; when it names none and the guard stage (F89) wrote its
-   * one "guards: N file(s) red" line, the guard output beside it (`<gate log>.guards.log`) and that file's path (chat 1's core review).
+   * The files that refused a go-live, and the log to open. Idea 2: its landing line has them when red files were run again (none, when
+   * something else refused it after that); the gate log names every file that was ever red, also one that then passed or was excused.
+   * Else those of the gate log; when it names none and the guard stage (F89) wrote its one "guards: N file(s) red" line, the guard
+   * output beside it (`<gate log>.guards.log`) and that file's path (chat 1's core review).
    */
-  const failingOf = async gateLog => {
+  const failingOf = async ({ line, gateLog }) => {
+    if (Array.isArray(line?.failing)) return { failing: line.failing, gateLog: typeof gateLog === 'string' && gateLog !== '' ? gateLog : null }
     if (typeof gateLog !== 'string' || gateLog === '') return { failing: [], gateLog: null }
     const text = await readLog(gateLog)
     const named = typeof text === 'string' ? failingFiles(text) : []
@@ -312,7 +329,7 @@ export function goliveRunner({ dataDir, boardDir, git = gitCall, runLand = ({ br
     if (result.kind === 'landed') return landed(item, result.line.after ?? item.head, result.line.at)
     if (result.rollback === true) return rolledBack(item, result)
     if (result.kind === 'returned') {
-      const named = await failingOf(result.gateLog)
+      const named = await failingOf(result)
       return giveBack(item, { why: result.why, gateLog: named.gateLog, failing: named.failing })
     }
     // A landing that ended with no line may have landed all the same: origin/main holds its head, kept.

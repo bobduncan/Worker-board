@@ -103,7 +103,9 @@ test('a report with the self-check keeps it under Self-check and in one History 
     const review = lines.findIndex(one => / → review$/.test(one))
     assert.ok(review >= 0, lines.join('\n'))
     assert.ok(lines[review + 1].endsWith('Lamplighter: self-check: 2 of 2 points pass, score 80 of 75'), lines.join('\n'))
-    assert.ok(lines[review + 2].endsWith('server: check pending'), lines.join('\n'))
+    // B1629: whether it owes a result check stands right before "check pending".
+    assert.ok(lines[review + 2].endsWith('server: owes a result check: 2 agreed points'), lines.join('\n'))
+    assert.ok(lines[review + 3].endsWith('server: check pending'), lines.join('\n'))
     // The Checked section is the independent check's alone: none yet.
     assert.equal(step.sections.get('Checked'), undefined)
     // The checker's `work next` on the QA task shows the agreed points and nothing of the self-check.

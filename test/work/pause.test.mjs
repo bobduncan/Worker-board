@@ -376,7 +376,7 @@ test('B1612, the 18:11 pause: eight workers idle for hours with only a command i
 test('B1612, the 20:20 pause: seven workers idle at the press, no turn of theirs after it, are still at once; 13 of 13', () => {
   const pressed = NOW - 9 * MIN
   const held = ['Worker 1', 'Worker 5', 'Worker 3', 'Worker 4', 'Worker 2', 'Worker 7', 'Worker 10'].map(name => idleSince(name, pressed - 10 * MIN))
-  const calm = ['Main', 'Advisor', 'Product owner', 'Worker 6', 'Worker 8', 'Worker 9'].map(name => idleSince(name, pressed - 15 * MIN, { state: 'interrupted', between: null, heldBy: null, report: { state: 'idle', since: pressed - 15 * MIN, background: false, at: NOW } }))
+  const calm = ['Main', 'Advisor', 'Supervisor', 'Worker 6', 'Worker 8', 'Worker 9'].map(name => idleSince(name, pressed - 15 * MIN, { state: 'interrupted', between: null, heldBy: null, report: { state: 'idle', since: pressed - 15 * MIN, background: false, at: NOW } }))
   const facts = pauseFacts({ pause: { state: 'pausing', since: pressed, by: 'person' }, items: new Map(), lanes: [...held, ...calm], now: NOW, unknownAfterMs: 30_000 })
   assert.deepEqual([facts.working, facts.isSafe], [[], true])
   assert.equal(facts.chats.filter(one => one.state === 'still').length, 13)

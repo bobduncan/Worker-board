@@ -69,6 +69,49 @@ const lockText = (over = {}) => JSON.stringify({ pid: process.pid, label: 'someo
 const node = (code) => ['node', '-e', code]
 const quick = node("console.log('ran')")
 
+/** A command that runs until the file `flag` is there; also until its folder is gone, or for 2 minutes, so it never stays behind. */
+const untilFlag = (flag) => [...node("const { existsSync } = require('fs'); const f = process.argv[1]; const end = Date.now() + 120000; (function look() { if (existsSync(f) || !existsSync(require('path').dirname(f)) || Date.now() > end) return; setTimeout(look, 20) })()"), flag]
+
+/**
+ * Starts a run that beats every 200 ms, and answers the lock as its run decided and after two beats, and how the run ended. Its command
+ * ends only then, or once the 30 s are over, so all that time is for the beats: one of 1.5 s was over, and its lock gone, long before
+ * a wait of 5 s (one-check's go-live, 2026-11-30). Not counted: the lock that still says `taking`, whose next text (the run decided,
+ * test-slots) has a new beat time too.
+ */
+async function beating() {
+  const lock = newLock()
+  const flag = join(scratch, `beating-${++counter}`)
+  const run = start(lock, 'beating', untilFlag(flag), { HEAVY_RUN_BEAT_MS: '200' })
+  const beats = []
+  let ended = null
+  let text = 'not there yet'
+  const look = () => {
+    try {
+      text = readFileSync(lock, 'utf8')
+      const info = JSON.parse(text)
+      if (info.taking === undefined && !beats.some((one) => one.beat === info.beat)) beats.push(info)
+    } catch (error) {
+      text = `it cannot be read (${error.code ?? error.message})`
+    }
+    return beats.length >= 3
+  }
+  try {
+    const until30 = Date.now() + 30_000
+    while (!look()) {
+      if (Date.now() > until30) assert.fail(`${Math.max(0, beats.length - 1)} of 2 beats in 30 s; the lock: ${text}; the run: ${run.err.trim()}`)
+      await new Promise((done) => setTimeout(done, 20))
+    }
+  } finally {
+    // Also when it failed: the run has ended before the file's own end, which removes the folder with the flag. Two commands that had not
+    // looked yet stayed behind for a night, and kept their test file from ending (2026-12-01).
+    writeFileSync(flag, '')
+    let timer = null
+    ended = await Promise.race([run.done, new Promise((done) => { timer = setTimeout(() => done({ code: 'not ended in 15 s' }), 15_000) })])
+    clearTimeout(timer)
+  }
+  return { lock, beats, ended }
+}
+
 function fixture(name, text) {
   const file = join(scratch, name)
   writeFileSync(file, text)
@@ -279,12 +322,8 @@ test('F39: the real case of 2026-11-21 replayed: a first-class ticket counts 30 
 })
 
 test('F39: the holder beats while its command runs, and gives the lock back after', async () => {
-  const lock = newLock()
-  const run = start(lock, 'beating', node('setTimeout(() => {}, 1500)'), { HEAVY_RUN_BEAT_MS: '200' })
-  const seen = await until(() => existsSync(lock) && JSON.parse(readFileSync(lock, 'utf8')), 'the lock')
-  const firstBeat = seen.beat
-  await until(() => { try { const now = JSON.parse(readFileSync(lock, 'utf8')); return now.beat !== firstBeat && now } catch { return false } }, 'a newer beat', 5000)
-  assert.equal((await run.done).code, 0)
+  const { lock, ended } = await beating()
+  assert.equal(ended.code, 0)
   assert.equal(existsSync(lock), false)
 })
 
@@ -297,8 +336,10 @@ test('npm test runs through the helper, and the README says that the tests wait 
 // The person, 2026-10-31: "yes do 2 at a time", and a run that waited longest goes first. Two slots stay possible with
 // HEAVY_RUN_SLOTS=2; the default is one again since 2026-11-11 (below).
 test('with two slots two runs go at once; a third waits for one of them', async () => {
-  assert.equal(slotsOf({ HEAVY_RUN_SLOTS: '1' }), 1)
-  assert.equal(slotsOf({ HEAVY_RUN_SLOTS: '2' }), 2)
+  // A lock of its own: without one slotsOf reads the live board's mode file, and there the variable counts for nothing.
+  const apart = { HEAVY_RUN_LOCK: newLock() }
+  assert.equal(slotsOf({ ...apart, HEAVY_RUN_SLOTS: '1' }), 1)
+  assert.equal(slotsOf({ ...apart, HEAVY_RUN_SLOTS: '2' }), 2)
   assert.equal(slotPath('C:/t/heavy.lock', 1), 'C:/t/heavy.lock')
   assert.equal(slotPath('C:/t/heavy.lock', 2), 'C:/t/heavy.2.lock')
   const lock = newLock()
@@ -308,7 +349,7 @@ test('with two slots two runs go at once; a third waits for one of them', async 
   const flag = join(scratch, `flag-${counter}`)
   const slow = [...node(`const f = process.argv[1]; (function look() { if (require('fs').existsSync(f)) return console.log(Date.now()); setTimeout(look, 20) })()`), flag]
   const first = start(lock, 'first', slow, two)
-  const second = start(lock, 'second', [...node(`console.log(Date.now()); require('fs').writeFileSync(process.argv[1], '')`), flag], two)
+  const second = start(lock, 'second', [...node(`console.log(Date.now()); require('fs').writeFileSync(process.argv[1], '')`), flag], two, scratch)
   await until(() => existsSync(lock), 'a slot taken')
   const two1 = await second.done
   assert.equal(two1.code, 0)
@@ -347,8 +388,9 @@ test('a ticket whose process is gone does not hold up the queue', async () => {
 // a time across all chats. The lock lies in the PC's temporary folder, so every worktree and chat shares it.
 test('one at a time by default, across two folders: a run from another worktree waits for the first', async () => {
   assert.equal(DEFAULT_SLOTS, 1)
-  assert.equal(slotsOf({}), 1)
-  assert.equal(slotsOf({ HEAVY_RUN_SLOTS: 'x' }), 1)
+  const apart = { HEAVY_RUN_LOCK: newLock() }
+  assert.equal(slotsOf(apart), 1)
+  assert.equal(slotsOf({ ...apart, HEAVY_RUN_SLOTS: 'x' }), 1)
   const lock = newLock()
   const here = join(scratch, `worktree-a-${counter}`)
   const there = join(scratch, `worktree-b-${counter}`)
@@ -390,7 +432,7 @@ test('a stale lock in a slot beyond this run\'s own (its process gone) does not 
 
 test('a landing\'s gate waits in the same queue: land.ps1 gates with npm test, which runs through the helper', () => {
   const land = readFileSync(new URL('../tools/land.ps1', import.meta.url), 'utf8')
-  // S9: npm test with --gate, the light check, still through the helper.
+  // npm test with --gate (every test file), through the helper.
   assert.match(land, /\$gateBoardCommand = 'npm test -- --gate'/)
   assert.match(land, /Get-Setting 'gateBoard' 'npm test -- --gate'/)
   assert.doesNotMatch(land, /HEAVY_RUN_(HELD|LOCK|SLOTS)/, 'the landing never skips or moves the queue')
@@ -432,15 +474,14 @@ test('F39 review, blocker 1: an old copy\'s ordinary ticket goes after every fir
 })
 
 test('F39 review 3: each beat moves startedAt too (old copies judge by it), and since keeps when the slot was taken', async () => {
-  const lock = newLock()
-  const run = start(lock, 'beating', node('setTimeout(() => {}, 1500)'), { HEAVY_RUN_BEAT_MS: '200' })
-  const first = await until(() => existsSync(lock) && JSON.parse(readFileSync(lock, 'utf8')), 'the lock')
-  const later = await until(() => { try { const now = JSON.parse(readFileSync(lock, 'utf8')); return now.beat !== first.beat && now } catch { return false } }, 'a newer beat', 5000)
-  assert.equal(later.since, first.since)
-  assert.equal(later.startedAt, later.beat)
-  assert.notEqual(later.startedAt, first.startedAt)
-  assert.equal(later.order, ORDER_MARK)
-  assert.equal((await run.done).code, 0)
+  const { beats: [first, ...later], ended } = await beating()
+  for (const one of later) {
+    assert.equal(one.since, first.since)
+    assert.equal(one.startedAt, one.beat)
+    assert.notEqual(one.startedAt, first.startedAt)
+    assert.equal(one.order, ORDER_MARK)
+  }
+  assert.equal(ended.code, 0)
 })
 
 test('F39 review 4: a live holder with an old beat (the PC slept) is not freed before two beats of the waiter\'s clock, nor while its lock changes', async () => {
@@ -607,7 +648,7 @@ test('P4 (chat 1, 2026-11-27, in place of core review 2): gateWaits: a first-cla
   assert.equal(gateWaits(lock, 1), false, 'only an ordinary ticket waits')
   put(1000, { first: true })
   assert.equal(gateWaits(lock, 1), true, 'a gate waits and the one slot is held')
-  assert.equal(gateWaits(lock, 2), false, 'a second slot is free')
+  assert.equal(gateWaits(lock, 2), true, 'a second slot is free, but a gate starts only when nothing runs (RUNS_BESIDE_GATE, 2026-11-30)')
   writeFileSync(slotPath(lock, 2), lockText())
   assert.equal(gateWaits(lock, 2), true, 'both slots held')
   put(35 * 60_000, {})
@@ -693,7 +734,7 @@ test('P4 (chat 1\'s re-check, 2026-11-27): queueOrder puts a settling ticket (a 
   assert.deepEqual(order([settling, ordinary]), [settling.name, ordinary.name], 'no gate in the line: its own place')
   const later = { ...settling, name: name(-1000, 4) }
   assert.deepEqual(order([gate, later]), [gate.name, later.name], 'one that came after the gate stays after it')
-  assert.deepEqual(orderEntry('x.json', { first: true, order: ORDER_MARK, gaveWay: 2 }), { name: 'x.json', first: true, fair: true, settles: true }, 'a ticket as every reader reads it')
+  assert.deepEqual(orderEntry('x.json', { first: true, order: ORDER_MARK, gaveWay: 2 }), { name: 'x.json', first: true, fair: true, settles: true, beside: 0 }, 'a ticket as every reader reads it')
   assert.equal(orderEntry('x.json', { order: ORDER_MARK }).settles, false)
 })
 

@@ -6,7 +6,7 @@ import { valueOf } from './item.mjs'
 import { isHeld } from './askHold.mjs'
 import { isKeptLook } from './keptLook.mjs'
 import { REST_GUARD, workingOnOther } from './parked.mjs'
-import { fixesThrough, gitCheckPassed, needsResultCheck, resultCheckOf } from './resultCheck.mjs'
+import { fixesThrough, gitCheckPassed, owesResultCheck, resultCheckOf } from './resultCheck.mjs'
 import { refineAsksOf } from './stepAsks.mjs'
 import { rethinkWords } from './rethink.mjs'
 import { putDownOf } from './holderTimers.mjs'
@@ -98,11 +98,13 @@ export const GUARDS = {
   // B567: and its worker is not on another step now: it stays parked until that one is reported.
   // Rule 15: a blocking ask held for the person's words keeps the step where it is: its chat re-checks the ask, and the step goes on or waits with it.
   'its asks are answered': (item, ctx) => !asksOf(item, ctx).some(isHolding) && !asksOf(item, ctx).some(isHeldBlocking) && workingOnOther(ctx.store?.items ?? new Map(), item, ctx.prefix ?? '') === null,
+  // B1629: whether a step owes the result check was fixed at its report (`owesResultCheck`), never read from its text now.
   // B356: "the check" is the board's own, and for a step with agreed points or a Standard line also the result check
-  // by a helper that did not build it (resultCheck.mjs), on a board with a partner to make it. T9.1.1: a Quality Assurance task
+  // by a helper that did not build it (resultCheck.mjs), on a board whose settings name a partner
+  // (`hasPartner`, B1634: config.mjs `namesPartner`, whether or not its chat is in the list now). T9.1.1: a Quality Assurance task
   // (its head `Checks`) has no board check and no result check of its own: its worker's `work checked` ends it.
   'the check passed and no ask of kind look is open': (item, ctx) => (valueOf(item, 'Checks') !== null || (gitCheckPassed(item)
-    && (!needsResultCheck(item) || ctx.hasPartner === false || resultCheckOf(item) === 'passed' || fixesThrough(item, ctx.store?.items))))
+    && (!owesResultCheck(item, ctx.store?.items) || ctx.hasPartner === false || resultCheckOf(item) === 'passed' || fixesThrough(item, ctx.store?.items))))
     && !asksOf(item, ctx).some(ask => isOpen(ask) && valueOf(ask, 'Asks') === 'look'),
 }
 

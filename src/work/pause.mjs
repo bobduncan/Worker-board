@@ -235,7 +235,8 @@ const hasStarted = (lane, since) => {
 
 /**
  * What the board says of a pause, from facts (spec point 4): `lanes` are the board's chats (`{ name, isMain, state,
- * between, turnAt, session, appSession, isAsking }`), `pending` the outbox lines handed to a chat and not typed yet
+ * between, turnAt, session, appSession, isAsking }`; state.mjs gives the list's chats, the Advisor, its helper and the
+ * Product owner, and while pausing the Supervisor's chat too, B1639, which no resume waits for), `pending` the outbox lines handed to a chat and not typed yet
  * (`{ to }`). Null without pause.json. Pausing: `working` (chats running a turn now), `asking` (chats in the app's
  * question form: a turn in flight that waits for the person), `typing` (chats a line was handed to, which starts a
  * turn), and `isSafe` when all three are empty and no chat runs a helper, or what may be one, in the background (its state

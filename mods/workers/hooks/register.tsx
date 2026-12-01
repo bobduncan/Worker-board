@@ -7,7 +7,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, FsEntry, Register, Timer } from 'claude-code'
 
 import type { BoardRole, BoardStatus, ChatFile, ChatList, ChatRole, ChatRow, ChatsView, FolderRow, FoldersView } from '../types'
-import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOST, contextForTake, restoredDropped, takeWordsOf, typedWordsKey, MOST_CHARS, MOST_STAGES, NO_OUTCOME, GAVE_WAY_WHY, TAKEN_ALREADY_WHY, heldLineVerdict, isTurnOrPromptWhy, NO_TURN_WORDS, REPORT_PATH, REQUEST_HEADER, TAKE_PATH, TASK_ID, TYPED_PATH, WHOAMI_PATH, WORK_ACTIONS, WORK_PATH, backgroundStartOf, boardLook, clearTicket, launchArgv, monitorEndsAt, parsePendingClear, pendingClearKey, boardStarts, isPaused, parseBoard, parseHandover, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, shownName, stopLine, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
+import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOST, contextForTake, restoredDropped, takeWordsOf, typedWordsKey, MOST_CHARS, MOST_STAGES, NO_OUTCOME, GAVE_WAY_WHY, TAKEN_ALREADY_WHY, heldLineVerdict, isTurnOrPromptWhy, NO_TURN_WORDS, REPORT_PATH, REQUEST_HEADER, TAKE_PATH, TASK_ID, TYPED_PATH, WHOAMI_PATH, WORK_ACTIONS, WORK_PATH, backgroundStartOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, pendingClearKey, boardStarts, isPaused, parseBoard, parseHandover, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, shownName, stopLine, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
 import type { Board, BoardStart, ClearStage, Envelope, Handover, Outcome, PauseState, PauseWhere, PendingClear, StopAsk, TurnContext, TurnReport, TurnWords, TypedWord, Whoami } from './board'
 import {
   BEAT_MS, CHATS_DIR, LEFT_MAX_SIZE, LEFT_TEXT, LIST_FILE, afterTurn, atTurnStart, chatNote, clearWhy, clearedStart, compactKeep, compactWhy, chatText, chatsSummary, fileName,
@@ -17,8 +17,8 @@ import {
 import type { OpenInstruction, TaskChange } from './chats'
 import { clearRun } from './clearrun'
 import { blockAsksLine, forYouTail, isForYouCut, leftOutLine } from './foryou'
-import { backgroundIn, beginOf, endedTasks, isCallOpen, seqAhead } from './kept'
-import type { AtLoad, KeptCopy, KeptLine, SeenRow } from './kept'
+import { backgroundIn, beginOf, callsNamed, callsOpen, endedTasks, isCallOpen, seqAhead } from './kept'
+import type { AtLoad, KeptCopy, KeptLine, OpenTask, SeenRow } from './kept'
 import { STUCK_SHOWN_MS, isShownForTime, popupText } from './popup'
 import { ARCHIVE_TOOL, CAN_SET_MS, CAN_TOOLS, EFFORT_TOOL, HAND_CALL_MS, HANDS_DONE_PATH, HANDS_MS, HANDS_PATH, LIST_TOOL, MODEL_TOOL, NO_SESSION_MS, NO_SESSION_WHY, NOT_TRIED_WHY, SEND_TOOL, TASK_RUN_TOOL, TASK_UPDATE_TOOL, UNARCHIVE_TOOL, USAGE_TOOL, archivedOf, canFrom, mayClaim, parseJobs, plainResult, raceJob, sendResult, setResult, spawnWhy, usageResult } from './hands'
 import type { HandJob, HandResult, HandSet } from './hands'
@@ -2656,21 +2656,79 @@ async function tick($: EngineInterface): Promise<void> {
 /**
  * T8.5 (the spec's mod change 6): while the chat is idle its background work is read anew at every 5-second ping, so a
  * report gone idle with nothing left in the background reaches the board (its event B) without waiting for a turn. Only a
- * change is told (`setReport`). It never throws.
+ * change is told (`setReport`). It never throws. B1647: the result of a call that ran at the load is read here too, also in a turn
+ * (`readGap`, waited for KEPT_READ_MS at most); the report itself is only set while idle, asked again after the read.
  */
 async function backgroundAgain($: EngineInterface): Promise<void> {
-  if (isInTurn || openForms > 0 || turnReport.state !== 'idle') return
+  const isIdle = (): boolean => !isInTurn && openForms === 0 && turnReport.state === 'idle'
   try {
-    // 0.38.1: a note that came between two copies of the mod was heard by neither: the conversation's own rows hold it.
-    if (isGapDue) {
-      isGapDue = false
-      // Not one that came into a running turn: that is why `ownSign` bounds the task.
-      for (const id of backgroundIn((await seenRows($, GAP_ROWS)) ?? []).ended) endBackground(id)
-    }
-    await setReport($, 'idle', await backgroundNow($))
+    await readGapInTime($, isIdle())
+    // Asked again: a turn may have begun while the rows were read.
+    if (isIdle()) await setReport($, 'idle', await backgroundNow($))
   } catch {
     // read again at the next ping
   }
+}
+
+/**
+ * The one read of the conversation's own rows for what no copy of the mod heard at a load; `isOver`: no turn runs.
+ * - 0.38.1, `isGapDue`: a note that came between two copies, once, when no turn runs. Not one that came into a running turn: that
+ *   is why `ownSign` bounds the task.
+ * - B1647, `gapCalls`: the result of a call that ran at the load (its copy notes the task, after this one went on without it). Read
+ *   at every ping, also in the turn (a compaction may take the row), and before the turn's end is told (`afterOwnTurn`), until
+ *   each has its result, failed, was refused, or a prompt came after it (kept.ts `callsOpen`), at a /clear, or TAKEN_MOST_MS after
+ *   the load. The task of such a call counts as a guess (`countGuess`). While one cannot be read when no turn runs, `backgroundNow`
+ *   says that it may run, UNSURE_MS at most. A call further back than GAP_ROWS is looked for in the whole conversation, once no turn
+ *   adds to it; one that is not there any more (a compaction) has no result to read: not sure, for what is left of UNSURE_MS.
+ * What failing would look like: a chat reads "Stopped", or idle with nothing in the background, while a command still runs that was
+ * called before a load of the mod; or it says background for up to 45 minutes after such a command ended.
+ */
+async function readGap($: EngineInterface, isOver: boolean): Promise<void> {
+  const isForEnds = isGapDue && isOver
+  if (isForEnds) isGapDue = false
+  // The times stand before the read: one that never answers holds nothing open.
+  const now = await $.clock.now()
+  stayAwake(now)
+  for (const [id, ends] of [...gapCalls]) if (ends <= now) letGapCallGo(id)
+  if (isOver && gapCalls.size > 0) callsUntil ??= now + UNSURE_MS
+  let rows = await seenRows($, GAP_ROWS)
+  let isWhole = false
+  if (isOver && rows !== null) {
+    const near = callsNamed(rows)
+    const all = [...gapCalls.keys()].every(id => near.has(id)) ? null : await seenRows($, ALL_ROWS)
+    if (all !== null) {
+      rows = all
+      isWhole = true
+    }
+  }
+  // Nothing is waited for from here on: a /clear during the read has left no call to find.
+  const { open, ended } = backgroundIn(rows ?? [])
+  if (isForEnds) for (const id of ended) endBackground(id)
+  for (const task of open) {
+    if (!gapCalls.has(String(task.call)) || !countGuess(task, now)) continue
+    foundIds.add(task.id)
+  }
+  if (rows !== null) {
+    const named = callsNamed(rows)
+    const running = new Set(callsOpen(rows))
+    const until = callsUntil ?? now + UNSURE_MS
+    for (const id of [...gapCalls.keys()]) {
+      if (running.has(id) || (!named.has(id) && !isWhole)) continue
+      letGapCallGo(id)
+      if (!named.has(id)) unsureUntil = Math.max(unsureUntil ?? 0, until)
+    }
+  }
+}
+/** A call that ran at a load is looked for no more; with the last one go the time they had and the ends heard meanwhile. */
+function letGapCallGo(id: string): void {
+  gapCalls.delete(id)
+  if (gapCalls.size > 0) return
+  callsUntil = null
+  if (isDecided) endsHeard.clear()
+}
+/** The same where something is to be read, waited for KEPT_READ_MS at most: a read that answers later still counts. */
+async function readGapInTime($: EngineInterface, isOver: boolean): Promise<void> {
+  if (gapCalls.size > 0 || (isGapDue && isOver)) await withinTime($, readGap($, isOver), KEPT_READ_MS)
 }
 
 /** Keeps the pane in step with the chat list, once the project has one. */
@@ -2764,7 +2822,8 @@ const WHOAMI_EAGER_MS = 2 * 60_000
  * kept from the chat's own tool calls: a Bash or Monitor call run in the background adds its id, a TaskStop and the app's
  * note that the task ended take it out. Subagents are asked of the engine itself (`$.agent.list`). The mod uses no classic
  * hook (the app's guard skips them on a work login), so it never relies on a Stop hook's list. 0.38.1: this is the one list: the
- * record for the mod's next copy (`copyNow`) holds it as it stands, and that copy goes on with it.
+ * record for the mod's next copy (`copyNow`) holds it as it stands, and that copy goes on with it. B1647: it also names the calls
+ * that may add to it and still run (`runningCalls`), as only this copy hears them end: the next one reads their result (`readGap`).
  */
 const backgroundIds = new Set<string>()
 /** The review of 0.30.0: when each Monitor of `backgroundIds` ends by its deadline (board.ts `monitorEndsAt`); a persistent one is not here. */
@@ -2798,19 +2857,37 @@ function endBackground(id: string): void {
   backgroundIds.delete(id)
   backgroundEnds.delete(id)
   limitedIds.delete(id)
-  // Before the host's answer: the record it brings may still name this task.
-  if (!isDecided) early.ended.add(id)
+  foundIds.delete(id)
+  // Before the host's answer the record it brings may still name this task; so may the result of a call that ran at the load (B1647).
+  if (!isDecided || gapCalls.size > 0) endsHeard.add(id)
 }
 
-/** Whether background work of this chat still runs: the ids kept, the subagents, and (0.38.1) not known after a load: it may (`unsureUntil`). */
+/**
+ * A task the rows say was started and not ended counts as a guess: GUESS_MOST_MS at most, which a PC's sleep moves, a Monitor to its
+ * own deadline. Not one this copy knows already, or heard end: then false.
+ */
+function countGuess({ id, mostMs }: OpenTask, now: number): boolean {
+  if (endsHeard.has(id) || backgroundIds.has(id)) return false
+  backgroundIds.add(id)
+  backgroundEnds.set(id, now + (mostMs ?? GUESS_MOST_MS))
+  if (mostMs === null) limitedIds.add(id)
+  return true
+}
+
+/**
+ * Whether background work of this chat still runs: the ids kept, the subagents, and not known after a load: it may (0.38.1
+ * `unsureUntil`; B1647 a call that ran at the load and whose result is not read yet, until `callsUntil`).
+ */
 async function backgroundNow($: EngineInterface): Promise<boolean> {
-  if (backgroundEnds.size > 0 || unsureUntil !== null) {
+  let isCallUnread = false
+  if (backgroundEnds.size > 0 || unsureUntil !== null || gapCalls.size > 0) {
     const now = await $.clock.now()
     stayAwake(now)
     if (unsureUntil !== null && now >= unsureUntil) unsureUntil = null
     for (const [id, ends] of backgroundEnds) if (ends <= now) endBackground(id)
+    isCallUnread = gapCalls.size > 0 && (callsUntil === null || now < callsUntil)
   }
-  if (backgroundIds.size > 0 || unsureUntil !== null) return true
+  if (backgroundIds.size > 0 || unsureUntil !== null || isCallUnread) return true
   return (await busyWhy($)) !== null
 }
 
@@ -2836,6 +2913,9 @@ async function backgroundNow($: EngineInterface): Promise<boolean> {
  * stray call never reads as busy for long. While it is doubted no clear and no compaction goes out (`turnWhy`, `restCompact`).
  * Nothing taken over stays for ever: a task leaves at its end's note, its deadline or after TAKEN_MOST_MS; a turn or a question
  * whose end no copy heard is given up by `takenQuiet`. These times do not count while the PC sleeps (`stayAwake`).
+ * B1647: a call that runs at the load ends in the old copy, so a task it then starts is in no record this one reads: the record names
+ * the calls (an unsure start asks its one read of the rows which have no result), and their results are read from the rows
+ * (`readGap`). Only such a task counts: one an earlier call started may have ended with its note in no row.
  */
 const keptRef = { plugin: 'workers', key: 'kept' } as const
 const viewRef = { plugin: 'workers', key: 'view' } as const
@@ -2854,7 +2934,7 @@ const TAKEN_MOST_MS = 6 * 60 * 60_000
  * A command the rows name with no end counts this long at most: its end note may be in no row (kept.ts `backgroundIn`). Longer than
  * many runs wait for their turn in the test queue. The same for a task taken over once its turn is seen to go on over the load (a
  * note that came into that turn between the copies is in no row either), and for a host that never answers. A Monitor counts to its
- * own deadline.
+ * own deadline. The same, from the read, for the task of a call that ran at the load (B1647).
  */
 const GUESS_MOST_MS = 45 * 60_000
 /** A turn or a question taken over with no sign of the chat's own loop for this long is looked at (`takenQuiet`). */
@@ -2865,10 +2945,14 @@ const BACK_QUIET_MS = 5 * 60_000
 const LOOK_AGAIN_MS = 3 * 60_000
 /** A ping this late: the PC slept (or the app stood still) since the one before. */
 const ASLEEP_MS = 2 * 60_000
-/** How many of the conversation's newest rows are read: for a guess, for a note that came between two copies, for a call that runs. */
+/**
+ * How many of the conversation's newest rows are read: for a guess, for what came between two copies (`readGap`), for a call that
+ * runs; and all the app gives of one, for a call that is further back than GAP_ROWS.
+ */
 const GUESS_ROWS = 400
 const GAP_ROWS = 60
 const CALL_ROWS = 60
+const ALL_ROWS = 4096
 /** How many of the ids of the board's messages typed here a record names. */
 const TYPED_KEEP = 100
 
@@ -2878,8 +2962,10 @@ let isTakenOver = false
 /** The host has answered, and what the copy before left is decided (`decide`, once): no record is written before that. */
 let isDecided = false
 let isDeciding = false
-/** What this copy saw before that answer: its own turn starting or ending, a call of the model's, a /clear, the tasks that ended. */
-const early = { turn: false, call: false, clear: false, ended: new Set<string>() }
+/** What this copy saw before that answer: its own turn starting or ending, a call of the model's, a /clear. */
+const early = { turn: false, call: false, clear: false }
+/** The tasks whose end it heard before that answer, or (B1647) while the result of a call that ran at the load is not read yet. */
+const endsHeard = new Set<string>()
 /** When the look began. */
 let takenOverAt = 0
 /** The last moment this copy looked at its times (`stayAwake`). */
@@ -2905,8 +2991,19 @@ let isMarked = false
 let isTurnDoubted = false
 let doubtLookAt = Infinity
 let doubtQuietLooks = 0
-/** The rows are to be read once for the end of a task taken over. */
+/** The rows are to be read once for the end of a task taken over (`readGap`). */
 let isGapDue = false
+/**
+ * B1647: the chat's own calls that may start background work (board.ts `mayStartBackground`), each by its `tool_use_id`: those this
+ * copy hears end, while they run; and those that ran at a load, whose result only the rows hold (`readGap`), each with when it stops
+ * looking for it.
+ */
+const runningCalls = new Set<string>()
+const gapCalls = new Map<string, number>()
+/** Until when `gapCalls` count as background work that may run: from the first read with no turn running on; null: none yet. */
+let callsUntil: number | null = null
+/** The tasks `readGap` found: their call ended after the load, so their 45 minutes do not count from it (`ownSign`). */
+const foundIds = new Set<string>()
 /** A prompt or a turn came in, in the copy before, since it decided the clear on its way: that clear is let go (`pendingMark`). */
 let isClearLate = false
 /** This copy's number in its process once its record is written; the record as last written; the number it names for `seq`. */
@@ -2938,6 +3035,10 @@ function copyNow(): Omit<KeptCopy, 'copy'> {
     held: line(heldLine, { session: heldLine?.session ?? null, isPauseSeen: heldLine?.isPauseSeen === true }),
     waiting: line(lineWaiting, { isCleared: lineWaiting?.isCleared === true }),
     takes: { count: takeCount, steps: [...stepTakes], envelopes: [...envelopeTakes] },
+    calls: {
+      open: [...[...runningCalls].map(id => ({ id, ends: null })), ...[...gapCalls].map(([id, ends]) => ({ id, ends }))],
+      until: gapCalls.size > 0 ? callsUntil : null, ended: gapCalls.size > 0 ? [...endsHeard] : [],
+    },
     isClearLate: isClearLate || (clearing !== null && (clearing.prompts !== promptCount || clearing.turn !== turnNumber)),
     me: myself, dir: chatsDir, role: lastRole,
   }
@@ -3047,6 +3148,8 @@ function stayAwake(now: number): void {
   lookedAt += slept
   doubtLookAt += slept
   if (unsureUntil !== null) unsureUntil += slept
+  if (callsUntil !== null) callsUntil += slept
+  for (const [id, ends] of gapCalls) gapCalls.set(id, ends + slept)
   if (takenAt !== null) takenAt += slept
   for (const id of limitedIds) {
     const ends = backgroundEnds.get(id)
@@ -3127,11 +3230,11 @@ async function beginAnew($: EngineInterface, isHere: boolean, isUnsure: boolean,
   // the conversation started and never saw end may run. A guess, so with a bound.
   if (isHere) isRestoredJudged = true
   const rows = isHere ? await withinTime($, seenRows($, GUESS_ROWS), KEPT_READ_MS) : null
-  for (const { id, mostMs } of backgroundIn(rows ?? []).open) {
-    if (early.ended.has(id) || backgroundIds.has(id) || early.clear) continue
-    backgroundIds.add(id)
-    backgroundEnds.set(id, now + (mostMs ?? GUESS_MOST_MS))
-    if (mostMs === null) limitedIds.add(id)
+  if (!early.clear) {
+    for (const task of backgroundIn(rows ?? []).open) countGuess(task, now)
+    // B1647: a call with no result yet that this copy did not hear begin ran at the load. One in the rows that only begins now is
+    // this copy's own from its start on (the `tool.call` hook).
+    for (const id of callsOpen(rows ?? [])) if (!runningCalls.has(id)) gapCalls.set(id, takenOverAt + TAKEN_MOST_MS)
   }
   await tellNow($, null, now)
 }
@@ -3154,11 +3257,19 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
   const isNewer = early.turn || early.clear
   if (!isNewer) turnWords = { ...turnWords, word: kept.word, turn: kept.wordTurn }
   for (const one of early.clear ? [] : kept.background) {
-    if (early.ended.has(one.id)) continue
+    if (endsHeard.has(one.id)) continue
     backgroundIds.add(one.id)
     backgroundEnds.set(one.id, one.ends ?? now + TAKEN_MOST_MS)
     if (one.ends === null || one.isLimit) limitedIds.add(one.id)
     isGapDue = true
+  }
+  if (!early.clear) {
+    // B1647: the calls that ran at this load, and at one before whose result is not read yet (with the end time they had).
+    // One that began in this copy before the host's answer is its own. The time they had is for those of a load before alone.
+    const ran = kept.calls.open.filter(one => !runningCalls.has(one.id))
+    for (const one of ran) gapCalls.set(one.id, one.ends ?? takenOverAt + TAKEN_MOST_MS)
+    callsUntil = ran.some(one => one.ends !== null) ? kept.calls.until : null
+    for (const id of kept.calls.ended) endsHeard.add(id)
   }
   unsureUntil = early.clear ? null : kept.unsureUntil
   // Busy with no turn: the old copy was stopped while one started.
@@ -3238,13 +3349,13 @@ async function tellNow($: EngineInterface, kept: TurnReport | null, now: number)
 /**
  * A sign of the chat's own loop after a load (a tool call of the model's): a question taken over has closed; and a turn runs when
  * this copy doubted it (`isTurnDoubted`). A turn that goes on over the load: a note that came into it between the copies is in no row
- * (kept.ts `backgroundIn`), so a task taken over counts as long as a guess from the load, no longer. No clock is read on a tool
- * call's path.
+ * (kept.ts `backgroundIn`), so a task taken over counts as long as a guess from the load, no longer (one `readGap` found began after
+ * the load, and has that time from its read already). No clock is read on a tool call's path.
  */
 function ownSign($: EngineInterface): void {
   early.call = true
   quietLooks = 0
-  for (const id of limitedIds) backgroundEnds.set(id, Math.min(backgroundEnds.get(id) ?? Infinity, takenOverAt + GUESS_MOST_MS))
+  for (const id of limitedIds) if (!foundIds.has(id)) backgroundEnds.set(id, Math.min(backgroundEnds.get(id) ?? Infinity, takenOverAt + GUESS_MOST_MS))
   const isBack = isTurnDoubted && !isInTurn
   if (isBack) {
     isInTurn = true
@@ -4263,6 +4374,9 @@ async function afterOwnTurn($: EngineInterface, e: TurnEndEvent): Promise<void> 
       // Chat 1's verifier (1): once the next turn has started, its busy and its working stand: this tail's idle and waiting are skipped.
       // Chat 1's final check (4): the asks of a form the engine ran itself are closed now, with the turn's answer (detached).
       if (orphanForms.length > 0) void closeOrphanForms($).catch(() => undefined)
+      // B1647: the result of a call that ran at a load first, so no report says that nothing runs, or that something may, before it
+      // is known; not read in time, the chat says that it may (`backgroundNow`), and the next ping reads it.
+      await readGapInTime($, true)
       const background = await backgroundNow($)
       if (turnNumber === turnAt.turn && openForms === 0) await setReport($, 'idle', background)
       if (turnNumber === turnAt.turn) await say($, 'waiting', e.reason, asked)
@@ -4534,37 +4648,54 @@ export const register: Register = on => {
   // end (idle, with background work or not) reads: a Stop hook's list is no source on a work login.
   on('tool.call', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
-    await begun($, next)
-    if ((takenAt !== null || isTurnDoubted) && next.origin.plugin === 'engine') ownSign($)
-    if (e.tool !== TOOL && e.tool !== WORK && isInTurn && myself !== null) {
-      // B769: the person's stop or remove for this worker comes first, once per ask.
-      if (stopAsked !== null && !stopGiven.has(`batch:${stopAsked.id}`)) {
-        stopGiven.add(`batch:${stopAsked.id}`)
-        return { deny: [stopLine(stopAsked), `(This ${e.tool} call did not run, so that you read this first: run it again only to commit your work.)`].join('\n') }
-      }
-      // 0.31.1 (F4): the pause read under the hook's deadline (its own wait); past it the call runs.
-      const given = await withinHook($, pauseLines($, 'batch'), () => NO_PAUSE_LINES, next)
-      const lines = given.commit()
-      if (lines.length > 0) {
-        return { deny: [...lines, `(This ${e.tool} call did not run, so that you read this first: run it again only to commit your work.)`].join('\n') }
-      }
+    // B1647: a call of the model's that may start background work stands in the record while its hook runs, from before any wait of
+    // it (the board's pause answer may take a second): a copy that loads meanwhile never hears it end, and reads its result from the
+    // rows. It stands there until its task is noted, so no record holds neither of the two; a call refused below leaves it too.
+    const own = next.origin.plugin === 'engine' && mayStartBackground(e.tool) ? e.tool_use_id : ''
+    if (own !== '') {
+      letGapCallGo(own)
+      runningCalls.add(own)
+      void keepCopy($)
     }
-    // A popup that waits for the person shows on the board (popup.ts): the chat's own calls only.
-    // The call's arguments stand beside its tool and id (`e.command` for Bash): the call is its own input.
-    // 0.31.1 (F4): the call beneath (`next`) is free of the hook's budget while in flight; what this hook does around it is a timer
-    // and a note, no wait of its own.
-    const popup = isInTurn ? watchPopup($, { tool: e.tool, tool_use_id: e.tool_use_id, input: e }) : null
+    let popup: ReturnType<typeof watchPopup> | null = null
+    let isNoting = false
     try {
+      await begun($, next)
+      if ((takenAt !== null || isTurnDoubted) && next.origin.plugin === 'engine') ownSign($)
+      if (e.tool !== TOOL && e.tool !== WORK && isInTurn && myself !== null) {
+        // B769: the person's stop or remove for this worker comes first, once per ask.
+        if (stopAsked !== null && !stopGiven.has(`batch:${stopAsked.id}`)) {
+          stopGiven.add(`batch:${stopAsked.id}`)
+          return { deny: [stopLine(stopAsked), `(This ${e.tool} call did not run, so that you read this first: run it again only to commit your work.)`].join('\n') }
+        }
+        // 0.31.1 (F4): the pause read under the hook's deadline (its own wait); past it the call runs.
+        const given = await withinHook($, pauseLines($, 'batch'), () => NO_PAUSE_LINES, next)
+        const lines = given.commit()
+        if (lines.length > 0) {
+          return { deny: [...lines, `(This ${e.tool} call did not run, so that you read this first: run it again only to commit your work.)`].join('\n') }
+        }
+      }
+      // A popup that waits for the person shows on the board (popup.ts): the chat's own calls only.
+      // The call's arguments stand beside its tool and id (`e.command` for Bash): the call is its own input.
+      // 0.31.1 (F4): the call beneath (`next`) is free of the hook's budget while in flight; what this hook does around it is a timer
+      // and a note, no wait of its own.
+      popup = isInTurn ? watchPopup($, { tool: e.tool, tool_use_id: e.tool_use_id, input: e }) : null
       const out = await next(e)
     // Chat 1's check of 0.31.2 (1): the question form the engine ran itself (its own hook went late on the budget): its asks are closed
     // with this real result, and the chat is busy again.
     if (e.tool === 'AskUserQuestion' && e.agentId === undefined && orphanForms.length > 0) closeOrphans($, out)
       // Chat 1's review (3): no clock op after `next` (a main stall counts it on every parallel call's budget); a Monitor's time is read
       // detached, the rest noted without one.
-      if (e.tool === 'Monitor') void $.clock.now().then(now => noteBackground(e as never, out, now), () => noteBackground(e as never, out, null)).finally(() => keepCopy($))
-      else noteBackground(e as never, out, null)
+      if (e.tool === 'Monitor') {
+        isNoting = true
+        void $.clock.now().then(now => noteBackground(e as never, out, now), () => noteBackground(e as never, out, null)).finally(() => {
+          runningCalls.delete(own)
+          return keepCopy($)
+        })
+      } else noteBackground(e as never, out, null)
       return out
     } finally {
+      if (!isNoting) runningCalls.delete(own)
       if (popup !== null) void popup.stop().catch(() => undefined)
       callSeen()
       // 0.38.1: what the call changed (the background list, the turn's report of its step) is kept for a load right after it.
@@ -4642,6 +4773,12 @@ export const register: Register = on => {
       backgroundIds.clear()
       backgroundEnds.clear()
       limitedIds.clear()
+      foundIds.clear()
+      // B1647: nor does the result of a call made before it count.
+      runningCalls.clear()
+      gapCalls.clear()
+      endsHeard.clear()
+      callsUntil = null
       unsureUntil = null
       early.clear = true
     } else {

@@ -487,6 +487,28 @@ under it holds only the questions; the goal shows once, as the head's chip. A re
 your attention is written into the block too (`withRefineAnswer`), and the lines the store adds under a step go above
 the block, never into it; lines added after a block before this, and a lone bracketed line at its end, end it.
 
+**A refine never takes the agreed points away (B1629).** `refine` used to delete the step's What we build until `refined`
+wrote the new one, and so did the person's answers, their "accepted" and Autopilot's advice when the block held no points.
+One helper, `setRefine` (src/work/resultCheck.mjs), now writes a round's sections for all three (`refine`, `refineText`,
+`refineByAdvice`): the points are replaced only by a round that has its own, so the last agreed ones stay in the file until
+`refined`. An open round has no points of its own (`hasKeptPoints`: its block names no "What we build:"), so the kept ones
+are never shown or used as its: not as What we build in the step's window (`itemOfStep`) or in the record a chat reads
+(`work next`, `take` and every answer, `recordOf`), not as its "Tried before:" (`hasTriedBefore`). What was built is judged
+by them all the same: a check task's points, a fix's points and the report's record (below, "Done only after a check",
+item 11). So whoever is judged by them sees them (chat 1's review; `keptPointsOf`): while nobody holds the step (new,
+refined, queued) they are left out; from its take on, reported and done too, the record and the window show them under
+their own label, "Agreed points from the last round (round 2 is open; the report and its check go by these until refined)"
+(without "until refined" in review and after). So the self-check's "work next shows them all" is true in an open round.
+`refine` and `refined` refuse (409, `refineRefused`) a step that is in review, or in the go-live line of a flow that has
+one, before anything is written, so no question is made or withdrawn; the refusal names the way to say a change: a work
+note of the step, to main, and whom to tell (`checkerWords`): the worker that holds its check task, or, when it waits for
+its fix and so gets no check task, the one at its last open fix (its checker, else its builder); in the line also "If the line
+gives it back, call refined then". A step that comes back from the line (`line-returned`, `line-out`) with its round open
+wakes the partner ("B9 is back from the line and its round 2 is open: call refined", `roundBackWake`, the outbox word's kind
+`round-back`), as it is not ready until then; the server sends it after the line runner's call (`lineApply`) and the main
+chat's (`WAKES_AFTER`), and the word is dropped once the round is ready or the step moved on. The person's own answers are not refused. Tests:
+`test/work/owedCheck.test.mjs`, `test/work/owedLine.test.mjs` (the go-live line, by its real calls).
+
 **The question first, every option with its picture (2026-10-31).** The person, on the window of B893 (a refine question
 under "Context", "Problem", a note field and a model box, its options in one sentence, "Picture: the painting's green lava
 beside the game" and no picture): "i have no clue what this is about the UI sucks. too cluttered"; on the agreed mock:
@@ -1429,7 +1451,7 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   `roles/partner.md`, `roles/protocol.md` "What the Workers mod puts beside a chat's turn").
 - *The review of Pause 2 (fix first, 2026-10-18).* A rule changed with it (the coordinator's, from the design's intent):
   an app restart loses only a turn in flight; files on disk survive. So **Safe to restart** is no chat running a turn
-  (working, a lane the board cannot read, as part 1 built), no helper in the background (B1612, *Who holds a pause*,
+  (working, a lane the board cannot read, as part 1 built; the Supervisor's chat counts too since B1639, below), no helper in the background (B1612, *Who holds a pause*,
   below; until then any background work), none in the app's question form ("waiting
   for you (question form): <chat>", no longer "still working") and no line handed to a chat and not typed yet ("a line
   is being typed into: <chat>", `pending` from the outbox's taken lines). A step held with no checkpoint since the pause
@@ -1518,7 +1540,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   starts hears of the pause only while the board runs. *The chat's row* says the same as the card: under the pause a
   lane held by background work that the card counts as still with a command reads Paused, "background command runs"
   (`statusOf`'s `pausedBackground`, from `pause.chats`); a lane that works for its pictures or waits for the partner
-  keeps its row, as before. Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
+  keeps its row, as before. *The day bar* follows that status too, as it was at the time (B1646, *Pause truth*, item 1): the
+  history keeps it as a mark, and the bar has no rule of its own for helpers or commands. Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
   is a background command of the chat that runs it, and a PC restart cuts it off halfway, so it holds Safe on its own
   (chat 1's point): by its lock (`landing.mjs` `goLiveNow`, read by the server for every state as `goLive`), not by the
   chat's background work, so it depends on no mod. Its check counts as its landing does; a stale lock, or one whose
@@ -1531,6 +1554,16 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   the card naming an idle chat under a pause, or Safe while a helper writes or a go-live runs. Tests: `test/work/pause.test.mjs` (both
   pauses) and `test/pauseBanner.test.mjs` (from the report to the card), and
   `test/landing.test.mjs` (the lock).
+- *The Supervisor's chat holds a pause too (B1639, 2026-11-30; found by chat 1's review of B1612).* The chats a pause reads
+  were the list's chats, the Advisor, its helper and the Product owner (state.mjs, the lanes it gives `pauseFacts`), never the
+  Supervisor's chat, for no reason anyone wrote down. So a Supervisor in a turn (a busy report 4 seconds old) left the card on
+  "All still: safe to restart" without its name, and Shut down could stop the board in its turn. Now, while pausing, its lane
+  is one of them, read by the same rules as every chat's (`pauseFacts`: a turn is working, its question form asking, a line
+  handed to it typing, a helper or unknown background work holds Safe, a command alone does not), and named once. Only while
+  pausing: Resume all and the hour after it wait for the chats that hold steps, and the Supervisor's lane there would change
+  `waiting` and `notStarted` for a chat nobody's resume wakes, so they read as before. Failing would show as the card saying
+  Safe while the Supervisor's chat runs a turn, or a Supervisor named in the resume's wait. Tests: `test/pauseBanner.test.mjs`
+  (B1639, from its reports through the whole state) and the 20:20 pause in `test/work/pause.test.mjs`.
 
 **The Design tab** (the person, 2026-10-12: "i want to be able to prompt an initial idea. let it build a visual in
 codex about what i want, present it to me, if i agree can add information to it what i want and put it either on
@@ -1629,7 +1662,7 @@ Decided on 2026-10-12:
 |---|---|---|
 | Readers | Turn each source into plain data: the app's chats, the workers' plan lines, the transcripts' tails, the backlog, the working folders. The formats are in `BRIEF.md` under "Sources" | the files only |
 | State | Decides per chat: working, waiting for you, free, unknown (the table in `BRIEF.md`). The transcript decides whether a chat is busy; a worker's own line never does | readers |
-| History | Once a minute, records what changed per chat in `data/history.jsonl`. Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
+| History | Once a minute, records what changed per chat in `data/history.jsonl` (in the person's pause also whether its status was Paused, B1646). Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
 | Server | `127.0.0.1:4310`, serves the page, `GET /api/state`, and the chat box's endpoints. Node, no dependencies | all above |
 | Page | Workers, For you, Queue, Working folders, Today, Advice, and the chat dock. Asks for the state every 30 seconds | server |
 | Bridge | Delivers what is typed on the board into the main chat. Lives in the existing `workers` mod (called `folder-branches` until 0.26.0) | server, the mod |
@@ -3319,12 +3352,21 @@ ticked every agreed point against the standard and the reference. The person, 21
 and otherwise automatically create follow up steps to fix them"; Q128 (21:27): art below its target goes back to the
 worker for another try, until the attempts stall; only then the person's call, with the gap named.
 
-1. A step needs the result check when it has agreed points ("What we build") or a Standard line
-   (`needsResultCheck`, src/work/resultCheck.mjs); one without keeps the board's own check alone.
+1. A step needs the result check when it has agreed points ("What we build") or a Standard line that is not "none"
+   (`needsResultCheck`, src/work/resultCheck.mjs); one without keeps the board's own check alone. B1629: its report fixes
+   that (item 11).
 2. The flow's guard "the check passed and no ask of kind look is open" means both checks for such a step: the board's
    own (its last "check passed", not pending) and the result check (its last "result check passed"). The flow file
-   names the same guard, so the project's own flow.json needs no change. A board that names no partner chat makes no
-   result check (`hasPartner`): its own check closes a step, as before.
+   names the same guard, so the project's own flow.json needs no change. A board whose settings name no partner
+   makes no result check (`hasPartner`): its own check closes a step, as before. B1634: the settings alone say so
+   (config.mjs `namesPartner`, the one rule: `advisor` left out is "Advisor", `"advisor": ""` names none), never whether the
+   chat is in the app's list now. Until then one refresh with the partner's chat missing (archived for a restart, renamed, its
+   app file unreadable) closed every step in review whose own check had passed. The reconcile call (state.mjs), the work API
+   (server.mjs, so also `qaAsk`), the repair `unchecked` (the state's `hasPartner`, in the view) and a goal's tick (B358,
+   server.mjs) all take it from there.
+   `state.advisor` is the chat's card, null while it is missing: only who can be told or woken now goes by that, so an ask
+   routed to a missing partner still goes to the person at once. Failing would look like a step that owes a result check going
+   review → done with no "result check passed", fix done, tick or Accept, on a board whose settings name a partner.
 3. Once the board's own check passed and no result check stands yet, the server types `check step` (Step, Built by,
    the job) to the partner (`checkStepWords`), and wakes it through the main chat when its chat does not run. A
    "Check again" that passes asks again while none stands.
@@ -3356,6 +3398,29 @@ worker for another try, until the attempts stall; only then the person's call, w
     The second review: a History line counts by the words right after who wrote it, so free words cannot fake a check;
     a fix that is done while its step is not through (a point for the person, or reported since) has the partner
     asked for that step again (`closeFixed` answers it, the server's `askResultCheck` types it).
+11. **An owed check stays owed (B1629).** On 2026-11-30 at 15:29 a refine of B1582 and B1567, both in review with a
+    Standard of none, took their points away, and the board's next refresh closed both unchecked (a fix closed that way
+    closes the step it fixes too). `owesResultCheck` is the one rule for whether a step in review owes a result check. The
+    report fixes it from the points and the Standard as they stand then and writes it in History, right before "check
+    pending": "owes a result check: 2 agreed points" (or "its Standard asks for it"), or "owes no result check: ..."
+    (`reportOwes`; a line, not a key of the head, so an older board still reads the file). The newest such line since the step
+    was last handed in decides: by its report, or by its move to "in line" in a flow with a go-live line (`lineUp`). There is
+    one record per hand-in: the landing (in line → review) is no hand-in, so it writes none (`isOwesRecorded`), but for a step
+    that went in the line before the record; a step that comes back from the line is handed in anew, with a record of its own.
+    Only the line `move` writes counts (`handIn`: a state's name, the arrow, the new state,
+    then the end or " ("), or "reported again", for the last report (`REPORTED`) too: a checkpoint with "→ review" in its
+    words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
+    nor do points written into a step that owed none.
+    An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
+    whose settings name no partner (B1634: never one whose chat is only missing from the list). A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
+    owed; a report while a refine round is open counts the last agreed points, which are still there.
+    Every reader asks it: the guard of review → done (guards.mjs), the recap of a step that went done (`recapOnDone`), the
+    check task made after the board's check (`check`), what a step in review waits for (`reviewWaitOf`, and with it the
+    repair that makes a missed check task) and what a step in review frees (`isMergedAndChecked`, repair.mjs). Only the
+    report and the rule itself read `needsResultCheck`. A step reported before this has no such line: it owes a check when
+    its points or Standard ask for one, when a check task of it is still open (whenever it was made: it serves the new
+    report too), or when one was made for it since its last report (whatever became of that task); no file is rewritten for it. Incidents that would show it failing: none of its own; a step closed with neither a
+    "result check passed" line nor the person's own word while its report says it owes one.
 
 ## The goal re-check before its tick (B358)
 
@@ -3363,10 +3428,12 @@ Part 4 of G11's how (agreed 2026-10-18 21:21). The person, 20:56: "before we can
 the goal needs to be done if its actually complete"; 21:18: "verifying its actually reached and otherwise
 automatically create follow up steps".
 
-1. A tick on the Goals part (the server routes `state` done there while a partner is on the board) and Yes to "Did we reach
+1. A tick on the Goals part (the server routes `state` done there when the settings name a partner, `namesPartner`) and Yes to "Did we reach
    the goal?" ask the partner for the goal's re-check (src/focus.mjs `goalDone`, `askRecheck`): `Recheck asked:
    <date time>` under the goal, once, and the word `goal re-check:` (the goal, its Done when and goal definition, the job). A goal
-   without a Done when is refused (B354). Without a partner on the board the Goals part ticks as before.
+   without a Done when is refused (B354). B1634: while the named partner's chat is missing from the
+   app's list, the tick (its second click too) is refused (409: its chat is not in the app's list now) and the goal stays as it
+   is. Only on a board whose settings name no partner the Goals part ticks at once, as before.
 2. The partner's helper re-checks it and the partner files `work checked G<n>` (src/work/api.mjs `goalCheck`): every
    Done when point and goal definition line pass, fail or ask, the evidence picture, the score. The board writes `Rechecked
    (<date time>, <who>): <passed|failed|waits for you> · <n> of <m> points pass · gap: ... · evidence <path>` under the
@@ -3694,7 +3761,7 @@ someone deleted it.
    file is written plainly. B934 (X93, 2026-11-02): `writeUnflushed(file, data)` writes beside and renames the same way
    but without the flush, for the bookkeeping files the board writes often and can make again: the loop lock's
    heartbeat (`.claude/sync-loop.json`), `data/reports.json`, `data/alive.json`, `data/work-requests.json`,
-   `data/task-times.json` and the task list, `data/wakes.json`, `data/stalls.json` and the chat logs' journal. On the
+   `data/task-times.json` and the task list, `data/wakes.json`, `data/stalls.json`, `data/sync-runs.jsonl` and the chat logs' journal. On the
    live board a flush took 0.7 to 6 s on the busy disk at the workers' hand-overs, the loop lock alone flushed 119 times
    in 4.7 min, and the flushes held node's four file threads, so every work call queued behind them. A board cut off
    mid-write still leaves each file whole (the rename); a power cut may lose its last seconds. The work store, the goal
@@ -3969,7 +4036,7 @@ stuck that day was found by the person. They are now one list in the board, each
 
 | Check | Found when | Fix (status) |
 | --- | --- | --- |
-| `blocked` | a step's `Blocked by` names one in review whose board check passed (merged, its result check open), or (B542) one done or dropped, queued or in progress; or its `Waits for` names only steps done or dropped | unblocked by the board, the `Waits for` cleared, a History line naming the blocker (Fixed) |
+| `blocked` | a step's `Blocked by` names one in review whose board check passed (merged, its result check open), or (B542) one done or dropped, queued or in progress; or its `Waits for` names only steps done or dropped | unblocked by the board, the `Waits for` cleared, a History line naming the blocker (Fixed); a blocker in review that still owes its result check (B1629, `owesResultCheck`) holds it |
 | | ... names one the store lacks, or its `Waits for` names one in review | the main chat (For Main) |
 | `not-taken` | a queued step whose free owner, holding nothing, got its line 10 min ago and did not take it | the line again (Woke); still queued 10 min on: For Main |
 | `queued-behind` | a step queued over 20 min (`QUEUED_BEHIND_MS`) for a busy worker, nothing holding it (Blocked by, Waits for), while another worker is free: holds nothing, has nothing queued, not suspended (B550, X15, X16) | a note to the main chat, "Requeue B<n> to <free worker>: queued <age> behind <busy worker>" (Sent): the oldest step to the first free worker (running first, then free longest), the next to the next; a result check's fix (`Fix of`) is named as staying with the worker that built it, not moved; once an hour per step, by the runner's watch while the step stays queued for the same worker. The board never requeues it itself: queueing is the main chat's; but an incident fix the board queued itself it moves to that free worker itself (Fixed; "Incident fixes the board queues itself") |
@@ -3997,7 +4064,8 @@ stuck that day was found by the person. They are now one list in the board, each
   into the main chat, which gets the list's answer as `Board's own check (HH:MM): ...` and checks what the list does not
   know (roles/main.md, "Check sync"). One run at a time (`syncRunner`). Nothing that wakes a chat while the person
   pauses. B1603: its git and PowerShell children start from a thread of their own, its rules run one per turn of the loop, and
-  its parts are timed in the rebuild marks ("The Supervisor's sync off the loop", below).
+  its parts are timed in the rebuild marks ("The Supervisor's sync off the loop", below). B1638: each run writes a line with its
+  parts and the loop's delays then to `data/sync-runs.jsonl`.
 - **How it fixes**: unblock and requeue through the work API as the board (`server` may now do both; the History line
   ends "(the board's sync check: <why>)"); a wake is a `work` line of kind `sync` sent once per finding
   (`sendOnce`, key `sync <finding>`), which the board does not withdraw as stale and which carries `syncKey`, so the
@@ -4509,7 +4577,13 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   call (it waited on something while the loop ran). Each is written with the requests (every HTTP request, a work call by
   its action and chat) and the board's own jobs (every loop run through `loops.run`, a state rebuild, a hand-over, a chat
   log being written, the read of a cleared chat's left session) that ran during it, to `data/stalls.json` (the newest 50,
-  read again at a start); the state carries them (`stalls`) and board-slow cites them.
+  read again at a start); the state carries them (`stalls`) and board-slow cites them. **The holder is saved** (B1638): a loop
+  stall is written with `held`, the timed part that held the loop (`{ part, ms, job }`, by the marks, `heldBy`, the one rule), or
+  null when none did. It is found once, when the stall is noted, and stays as it was saved, also after 10 minutes and a restart (until
+  then it was made at each read from the marks, which are kept 10 minutes and gone at a restart, so the file never held one, and a
+  proof that read "held=null" there showed nothing). A stall of before B1638 has no `held`: its holder is not known, and its words
+  say nothing of it; null reads "held by no timed part". A delay over 1 s (`DELAY_MS`) is kept in memory for 30 minutes
+  (`delaysDuring`), for the sync runs' lines; what is a stall stays 2 s (`STALL_MS`).
   **Harm is the bar** (B1011, the person's pick C on Q645, 2026-11-04 18:43, after B934 and B978 each cut real waste and the
   tail stayed: the board rebuilds its whole picture after almost any change, and a turn's end brings its own rebuild, the
   hand-over's and 5 to 8 jobs at once, so no single blocker is left): the 5 s the board aims at is measured, not an alarm. A
@@ -5156,11 +5230,37 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   compaction or those rows. The rows may also be older than the process. The look for a note that came between two copies has
   the same blind spot, so a task taken over counts 45 minutes from the load once its turn is seen to go on over the load (a
   call of the model's); a chat that waits idle, or whose turn ended with the load, has none: a note there starts a turn.
+- **A call that runs at the load (B1647, Workers mod 0.40.0)** and then starts background work (a long command the app moves there
+  itself, a call that waited for a popup): the old copy notes the task when the call ends, after the new one went on from the
+  record, so the chat said that nothing runs, and a worker read "Stopped" while its work went on. Now the record names the chat's
+  own Bash, PowerShell and Monitor calls that still run (`calls`, each by its `tool_use_id`, which the rows name too; written when
+  such a call's hook begins, before it waits for anything, and when it ends, never with neither the call nor its task in it). The
+  new copy reads their results from the rows (`readGap`, the one read of the rows after a load, for a note between the copies
+  too): at every ping, also in the turn (a compaction may take the row), and at the turn's end before it is told, for a second
+  at most.
+  - **Only the task of such a call counts**, as a guess: 45 minutes from the read (a PC's sleep moves them; a load's 45 minutes do
+    not shorten them), a Monitor to its own deadline, 30 minutes at most. Never one of an earlier call (its end may be in no
+    row), of an earlier process (its record is not taken over), from before a /clear (it empties the calls), of a subagent (its
+    calls are in no record), nor one that ended: in the rows, or heard by this copy or the one before it first (`endsHeard`: a
+    note, a TaskStop).
+  - **Not read yet when no turn runs** (the rows cannot be read, or name no result): idle WITH background, 10 minutes from the first
+    such read (`callsUntil`, in the record: a second load goes on with it; it goes with the last of its calls), tried at every ping,
+    also after those 10 minutes. A call over 60 rows back is looked for in the whole conversation (4096 rows), only when no turn
+    runs. One that is not there any more has no result to read: "not sure" for those 10 minutes, and no more is read for it.
+  - **It stops looking** when the call has its result, failed or was refused, when a prompt came after it (`isCallOpen`'s rule), at
+    a /clear, and 6 hours after the first load (a PC's sleep not counted).
+  - **Which calls ran at the load**: the record says so, also with a late host answer (no copy writes before it) and over a second
+    load (the calls keep their end time). A record without them (0.39.0) is taken over as before, with none; a damaged part of
+    them makes the whole record not sure. **An unsure start** has no record: its one read of the rows gives the calls with no
+    result that this copy did not hear begin (one that only begins after it is this copy's own from its start on).
+  - **What failing would look like:** a worker reads "Stopped", or a chat idle with nothing in the background, while a command
+    called before a load still runs; or a chat says background for up to 45 minutes after such a command ended. **Not proven
+    live:** no load is made on purpose, so the tests are its proof.
 - **A host that refuses or is late decides nothing.** No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
-  late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a prompt,
-  a task's end, a /clear, a step taken, a newer envelope, a word typed) is newer than the record and stands; until then the
-  mod's own /clear is let go.
+  late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a
+  /clear; a task's end: `endsHeard`; a call that may start background work: `runningCalls`; and a prompt, a step taken, a newer
+  envelope, a word typed) is newer than the record and stands; until then the mod's own /clear is let go.
 - **A turn no copy heard start** (a load while one starts). The turn is in the record before its report goes out, and where none
   was taken over it is doubted (`isTurnDoubted`): the first call of the model's says busy, and its end is told, from its own
   event when no call came. A record that says busy with no turn is not sure. What ends the doubt: a turn of the chat's own that
@@ -5187,6 +5287,13 @@ is not cleared), a clear that a prompt came in before (let go) and the clears' t
 end or for the ping after a clear (the record lets go of it before it is typed: a load right then loses it, never types it
 twice), the takes that make such a line stale, the ids typed, the run stamped on words in the app's queue (else the second of
 two was never told typed), the words beside the next prompt, who the chat is.
+
+**What a load still loses, at a cost** (each only after a call that ran at the load, so rare; then as before B1647: the task is
+not counted, once the 10 or 45 minutes of "it may run" are over): its call had its result before an unsure start read the rows (the
+host answered late), or that one read failed; a compaction took its row before any ping read it; the load came in the few milliseconds between the start of the call's hook and
+the write of its record; the load of 0.40.0 itself, as 0.39.0
+named no calls. And a task whose end came into a running turn unheard, or whose Monitor's note had no status, counts its whole 45
+minutes or deadline.
 
 **What a load still loses, at no cost:** timers and readings (read anew: cards, statuses, the pause, the open instructions, the
 tools it may call, its own agents' names: a missing name only refuses a clear); marks of something said once (the stop and pause
@@ -5863,7 +5970,8 @@ decides on, **status** is what the pill shows.
   helper's, the supervisor's and the Product owner's cards, and `counts` is one number per status (`countsOf`: the keys
   working, waiting, checking, handing, offered, held, noanswer, paused, restarting, stopped, free, asleep, off, unknown).
   Nothing in `reportedOf`, `runningOf`, `decide`, `idleWorkers`, `reconcile`, the rules or `say.mjs` reads the status (a test
-  holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map).
+  holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map). In the
+  person's pause it keeps beside it that the status was Paused (`paused: true`, B1646, *Pause truth*, item 1); only the day bar reads it.
 - **The statuses, the first that holds wins.** 1 **Working**: a fresh report says busy (also background work after a reported
   step, and a wait for the partner; the why says which). A fresh busy report beats a pause note read from a lagging
   transcript; only the app's own stop line and the person's pause keep `Paused` over it. 2 **Waiting for you**: a fresh report
@@ -7636,11 +7744,12 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    (`qaModelEffort`: Opus, high when its Standard names a reference picture or a target, or its Model is Opus; else Sonnet,
    medium) and a Context with `Built by:`, `Why:` (`checkWhy`), `Board warnings:`, `Demand:` and, for an ask point the board
    could not read, `The person said:`. One open task per step: making one when it exists answers the open one (`made: false`,
-   the store read fresh). It has no board check and no result check of its own (`needsResultCheck` is false for it).
+   the store read fresh). It has no board check and no result check of its own (`owesResultCheck` is false for it).
 2. **When it is made**: where the board used to type `check step` to the Advisor: the board's own check of a report passed and
    the step needs a result check (`check`), a fix's check left the step it fixes in review (`closeFixed`), a person's answer to an
    ask point the board cannot read (`refileCheck`), and the supervisor's repair `unchecked` for any step that waits for its check
-   with no task (the work action `qa-task`, the board's own; no 30-minute wait). A board with no partner chat makes none. A step
+   with no task (the work action `qa-task`, the board's own; no 30-minute wait). A board whose settings name no partner makes none; a named partner whose chat is
+   missing from the app's list now changes nothing (B1634). A step
    whose check waits for the person (`ask:` points) waits for the person, not for a check, from the check line until the worker
    that checked has filed its ask (`reviewWaitOf`, UNCHECKED_MS = 30 minutes; after that, with still no ask of the step filed
    since the line, it waits for a check again, so nothing wedges): the repair makes no second task in between.
@@ -7679,7 +7788,8 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    checked. The worker that checks may ask the person under the step (`isCheckerOf`): its ask goes to the person, never to the partner first
    (`routesToPartner`, `byChecker`). A failed point still makes the fix step, which later gets its own task. A task whose check
    was filed but whose close failed is ended by the board (`qa-end`, the repair `unchecked`: a result check line newer than the take).
-5. **The supervisor**: `unchecked` makes the missing task (only with a partner chat) and drops an open task whose step left review
+5. **The supervisor**: `unchecked` makes the missing task (only when the settings name a partner; B1634: also while its chat is
+   missing, when its one word `unasked` waits until the chat is back and then goes once) and drops an open task whose step left review
    or is not due (the board drops its own task: the flow lets the person and the main chat drop a step, so the work API drops a QA
    task for the board as the person would, its History naming `server`; with or without a partner), and ends one a worker holds
    whose check was filed (`qa-end`); it does nothing while the person pauses. `review-stuck` counts from the task and clears a task
@@ -8016,8 +8126,10 @@ part P1 (rev 2, three reviews folded in); built by chat 3.
   (workLines.mjs). No start, wake or hand-over code changed. Tests: `test/landedWait.test.mjs`, `test/landedWaitBoard.test.mjs`.
 - **The double hold guard**: the hand-over's decision gives no step back whose branch a landing is running for now (`landing`:
   src/landing.mjs `runningLanding`, the landing lock's branch while the lock is younger than its stale limit, else the newest gate log
-  `data/landings/<stamp>-<branch>.log` younger than 90 minutes that no landings line names yet, since the script takes the lock only
-  AFTER the gate; server.mjs passes it to BOTH paths, the turn-end `decideFor` and the periodic `handoverPass`): B1081's land.ps1 was
+  `data/landings/<stamp>-<branch>.log` younger than 90 minutes that no landings line names yet, for a lock that cannot be used (torn,
+  stale, unreadable; since F39 the script takes it BEFORE the gate and beats during it). The go-live's guard log beside it
+  (`<gate log>.guards.log`, `isGuardLog`, B1662) is no gate log: it once read as a running go-live for 90 minutes after its go-live
+  ended. server.mjs passes it to BOTH paths, the turn-end `decideFor` and the periodic `handoverPass`): B1081's land.ps1 was
   Worker 4's while the board handed the step to Worker 5. The "go on" line still goes. And a landed line for the step's branch
   (`landedLines`, `landings` in the facts) is the holder's progress, so no give-back fires right after the release. The log names
   a branch cleaned (land.ps1: every other character is "-"), so the guard compares both sides as the log would name them
@@ -8316,10 +8428,14 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
   the PC's CPU, its busiest programs then (`pcTop`: two process listings 3 s apart on a slow call, at most every 2 minutes) and where
   the state is built.
 - Pinned by `test/stateThread.test.mjs` (the same state as the loop's; the loop free while a build holds its thread 1.5 s, held by
-  the same build in the loop; the fallback for a thread that throws, ends, cannot copy or hangs, said once), `test/stateThreadBoard
-  .test.mjs` (the 19:50 and 19:55 cases through a copy of the board: while a build of 6 s runs, a note and a pause-state answer within
-  1 s, the turn end awaits its build (since B1598 it is decided from the kept state and does not), the trace shows the calls taken
-  at once and the loop never held over 1 s),
+  the same build in the loop; the fallback for a thread that throws, ends, cannot copy or hangs, said once). B1644: "free" is judged
+  without the clock, as a busy PC gave a free loop gaps of 586 to 2397 ms (three go-live checks of 2026-11-30, limit 500 ms): the
+  build ends only once it saw the loop's timer tick 10 times (a loop that waits for it never ticks: "the loop's timer ticked only 0
+  times", after 30 s), and the loop's own CPU time stays under 700 ms ("the loop worked for 1500 ms while the thread built"). A loop
+  that only sleeps for a fixed time passes both. `test/stateThreadBoard.test.mjs` (the 19:50 and 19:55 cases through a copy of the
+  board: while a build of 10 s runs, a note answers and a next is taken within 7.5 s (a held call waits 8.5 s at least, F88; was a 6 s build and
+  1 s limits), the turn end awaits its build (since B1598 it is decided from the kept state and does not), the trace shows the
+  calls taken at once and the loop never held 7.5 s or more; a held call fails as "the loop was held <n> ms"),
   `test/appChatsCache.test.mjs` and `test/boardSlowCause.test.mjs` (the live calls of 19:50 to 19:55). Left for later steps (chat 1):
   fewer rebuilds, the decide without a whole rebuild (B1496), the O(n²) fix scans of a build.
 
@@ -8349,8 +8465,10 @@ copy back 33-66 ms (logs/b1579-parts-before.jsonl).
 - **The rebuild marks** (src/rebuildMarks.mjs): each rebuild's parts on the loop (`app`, `sources`, `assets`, `store`, `copyIn`,
   `build` in the loop, `copyBack`, `after`, and the page's `light` and `json`). A part in one block (`copyIn`, `copyBack`, `light`,
   `json`) is timed by its own clock and kept with when it ran (10 minutes); an awaited part by the loop's busy time then, for the
-  measure only: it counts whatever else blocked the loop, so it never holds a stall (review lens 2). Each loop stall in the state
-  carries `held`, the longest block of 100 ms or more that ran within it (from the timer's last run), and board-slow's evidence names it ("held by the state rebuild's copy back 4.2 s"); `slowCause.holders` counts
+  measure only: it counts whatever else blocked the loop, so it never holds a stall (review lens 2). Each loop stall
+  carries `held`, the longest block of 100 ms or more that ran within it (from the timer's last run; B1638: saved with the stall when
+  it is noted, "The holder is saved" above; by the block's middle, `ranIn`, as no block spans a run of the timer: by its end, a rule of
+  sync's that ended in the millisecond the timer ran was blamed for the hold after it), and board-slow's evidence names it ("held by the state rebuild's copy back 4.2 s"); `slowCause.holders` counts
   the holders of the stalls since the first slow call, a part or the first other job (sync, self-update, accept-cards, check:<step>).
   WORKER_BOARD_PARTS_LOG writes each rebuild as a line (the measure).
 - Pinned by `test/stateThreadBoard.test.mjs` (B1579: what goes in holds no store item, chat file or transcript; a write shows within a
@@ -8451,13 +8569,43 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
 - **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory
   JSON are blocks of the job `sync` in the one blocks list; `heldBy` keeps the job, the stall log and board-slow name it by
-  `HOLD_WORDS` ("held by sync's watch rule stale-checkpoint 1.4 s"; `slowCause.holders` counts `sync:<part>`).
+  `HOLD_WORDS` ("held by sync's watch rule stale-checkpoint 1.4 s"; `slowCause.holders` counts `sync:<part>`). B1638: the parts that
+  were missing are blocks too, synchronous work only, never an await: the store's listing, parse and copy when sync reads it
+  (`readStore`'s `mark`, handed in by the run and by what follows it, never by the health summary's reads), the findings' carrying
+  out (`applySync`, its own work between the awaits of its ports: `span`), the compare of what was seen, and the JSON of sync.json and
+  supervisor.json: read, the first memory text, the memory's text, its copy before a save, write. The store's files are parsed as
+  each is read, so their parses are one block per stretch (the parses of one turn of the loop: `pieces`), which grows with each: a
+  stretch of 100 ms or more is a block of its own, and of the shorter ones, which can hold no stall, only the longest is kept. So one
+  read adds a few blocks, never one per file (a list of 5,000 blocks for all jobs against over 5,700 files; on a slow disk each file
+  is a turn of its own). Not timed: the parse of the process listing, the look through the leftover worktrees, the other jobs.
+- **A line per run** (B1638, src/supervisor/syncRuns.mjs, `data/sync-runs.jsonl`, the newest 100, 5 hours, and at most 512 KB): `{ from, to, parts, delays }`:
+  each of its parts with its longest block in ms, and each delay of the loop over 1 s that fell in the run with `held` (null: no timed
+  part held it) and the board's jobs in flight (`delaysDuring`). A run goes from its begin (not while it waits for one before it) to
+  the end of what follows it (its incidents filed). The line is made 1 s after it, once the loop's timer ran again, beside the run,
+  from the marks and the delays in memory: no read of the store, no state rebuild (pinned by a test). One write at a time, which takes
+  every line made meanwhile, so a write that is slow or never ends holds no run and nothing piles up behind it; a line that cannot
+  be written goes with the next. Measured with the marks' list and the file both full: 0.6 ms of the loop per line, 1.4 ms the first. An hour of these lines is the live reading by part; the stall log alone, over
+  2 s, showed no part and no delay of 1 to 2 s.
+- **The wiring in one place** (B1638, src/supervisor/syncPorts.mjs): the run's reads as the board wires them (its git and process
+  listing through the children's thread, the kept store, the marks, the two files), one function server.mjs calls. Until then it
+  stood in server.mjs, and a copy with all of it undone passed every test. B1677: the function's own default thread is tested as it
+  is (B1638's tests gave a thread of their own, so a default put back to the loop passed): over a real repository, Node's
+  diagnostics channel `child_process` (it tells only of children the loop's own thread starts) hears none of sync's git or its
+  listing, and hears each with the loop's runner as the control. No clock and no stand-in, so a busy PC cannot fail it. The timing
+  of the two files' JSON (`syncRead`) is tested on a real board with sync.json there, and readKept's use of the `parse` it is given in
+  `test/write.test.mjs`.
 - **The store as the board keeps it** (src/work/read.mjs `keptItemsOf`): sync reads the keeper's store (read anew after every write's
   reset, and at least every 30 s), never its `last()` from before a write; a keeper that cannot read falls back to a whole read.
 - Pinned by `test/syncOffLoop.test.mjs` (the 20:18:43 case; the thread's answers as the loop's; the fallback and a thread that ends; one
   rule per turn with the same findings; sync's blocks; a write's reset shows). Mutants: the kept `last()` after a write, no turn between
   rules, a rule's block not kept, the rebuild's words for a sync part, `heldBy` without the job, the findings in another order, the
-  children on the loop. Not in it: turn-ended's decide and slowCause (B1598), the state rebuild, self-update and the other jobs (the
+  children on the loop. B1638: each part made slow in a whole run as the board wires it, named in its stall; the wiring (git, the
+  listing, the kept store, the marks); few blocks for a store of 600 files; the run's line, its caps, a failing disk and a write
+  that never ends; the same reads with and without the marks and the line;
+  `test/stalls.test.mjs` (a saved holder, a saved none and an old stall after 10 minutes and a restart; the delays),
+  `test/rebuildMarks.test.mjs` (`pieces`, `span`) and `test/stallLogBoard.test.mjs` (a real board saves the answer and writes the
+  line with a hold in it). Mutants: a block by its end, blamed for the next hold; git, then the listing, back on the loop; the whole store read anew; no marks for sync; each new part untimed; a block
+  per file; a saved holder made anew at a read; the holder not saved; no delays in the line; no cap. Not in it: turn-ended's decide and slowCause (B1598), the state rebuild, self-update and the other jobs (the
   CPU keeper's own listing every refresh still starts PowerShell on the loop), sync's 3-minute timer, what the rules check.
 
 ## The boards survive a Claude app update (F10, 2026-11-14)
@@ -8591,9 +8739,22 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   folder, a junction `node_modules` to the main checkout's, `npm test` there (2026-11-11: below-normal priority on half the
   PC's cores, and it waits its turn in the PC's one queue of heavy runs, `tools/one-at-a-time.mjs`, so a landing never runs
   beside another heavy run. F14 (2026-11-14, the person: speed up): the gate's run goes FIRST-CLASS in that queue (HEAVY_RUN_FIRST=1:
-  its ticket goes ahead of the ordinary runs), and the gate's clock (`gateMinutes`, 60) starts only once the run holds its slot (the
+  its ticket goes ahead of the ordinary runs), and the gate's clock (`gateMinutes`, 20 since 2026-11-30, 60 before) starts only once the run holds its slot (the
   helper's line "one-at-a-time: ... runs now" in the gate log; while it says "waiting for ..." the clock does not run; a command
   that never queues counts from its launch after a 30 s grace); the wait for the slot has its own bound (`gateQueueMinutes`, 120).
+  F95 (2026-11-30): both count only the time the PC is awake, for the gate and for each rerun (three go-lives of that week were
+  stopped within 10 s of a wake). A gap between two looks over the queue's own threshold (`sleepGapOf`, below) is a sleep, and a
+  sleep before the slot gives no extra time after it. PowerShell cannot import the threshold, so the script asks for it once
+  (`tools/landing.mjs awake-gap`; tools/one-at-a-time.mjs is copied aside with the helper for it). Without an answer it says so,
+  and both bounds count every minute, as before. Each stretch left out is said at once, with its length and start (a look that hung
+  over 2 minutes counts as a sleep too, so it must not go unseen), and at each command's end the gate log gets them all, with the
+  go-live's total so far. The 30 s grace of a command that never queues counts time awake too. The hand-off holder's cap (the
+  limits of the main run, the reruns, the daily run and the mod check, and 30 minutes) still counts time asleep (`holdPlace`), so a long sleep ends it. Once a sleep was left out, `Restore-HandOffPlace`
+  starts an ended holder again at the gate's place: asked at every look, at each command's end and before each rerun alone, at
+  most once for each stretch left out. It can go once holdPlace itself leaves sleep out (after Away part 3). A busy PC whose
+  looks come just under the threshold is no sleep, so a hung gate is still stopped. A test follows the script's own copy lines and
+  every import of what they copy. That list comes from one place (`copiedAside` in test/landWorld.mjs), which landScriptFull's
+  made-up checkout uses too. Tests: test/awakeClock.test.mjs.
   Past either bound the whole tree is killed (taskkill /T, then the leftover descendants by their parent chain) BEFORE the log line
   "the gate ran longer than N minutes after it got its slot and was stopped" (or "waited longer than ... for the one-at-a-time
   slot"), which `gatePassed` reads as the verdict, so the refusal names the timeout. The word HEAVY_RUN_FIRST stays with the helper:
@@ -8604,7 +8765,7 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   stopped with its child and refused with the timeout words).
   beside a chat's tests) and, only when the branch touches `mods/workers/`,
   `claude.exe plugin test .` in its `mods/workers` (the app's own command-line program under its data folder, never the desktop
-  app: none found is a refusal), with `NO_COLOR=1` and no `FORCE_COLOR`. It passes only on the run's own summary line (`src/landing.mjs`,
+  app: none found is a refusal), with `NO_COLOR=1` and no `FORCE_COLOR`; since 2026-11-30 through the queue, at the gate's place. It passes only on the run's own summary line (`src/landing.mjs`,
   `gatePassed`, colour codes stripped first): `ℹ fail 0` (the mod: ` 0 fail`) at the start of a line, every summary 0, the command's exit code 0; a missing
   summary is a failure, and "fail 0" inside a test's name is none (a grep under `set -e` once let a red merge through). The
   run's output goes to `data/landings/<time>-<branch>.log`, which a refusal names, with the failing test files. **A run that
@@ -8699,7 +8860,8 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   line each for main, the remote, the trial copy and the boards, so nobody has to guess.
 - **The log**: one line per run in `data/landings.jsonl`: `at`, `by`, `branch`, `head`, `before`, `after` (null when refused),
   `trial`, `result` (`landed`, `refused`, `rolled-back`, `rollback-failed`), `why`, `boards` (`[{ port, commit, since }]` after
-  the restart), `cold`, `gateLog`. Exit 0 only for `landed`.
+  the restart), `cold`, `gateLog`, `branches` (what the branch clean-up did) and `check` (how fast the PC was, "One check" below).
+  Exit 0 only for `landed`.
 - **The landing rules in setup** (the person's yes, 2026-11-04): `npm run new` asks, once, whether the board's chats may land by
   themselves; on y `src/landingSetup.mjs` adds the allow rule of `land.ps1` to the new project's settings and the `autoMode` lines to the
   person's `~/.claude/settings.json` (`$defaults` first, a line only once, nothing of the person's changed, a backup
@@ -8715,9 +8877,9 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   temporary repositories, a bare remote and made-up boards in `fixtures/land/` (the world: `test/landWorld.mjs`), in two tiers
   (B1595, 2026-11-28: the one file took 1666 s of a loaded go-live): `test/landScript.test.mjs` runs in every go-live (a landing,
   one refusal before anything changes, the rollback with one revert, the three at once; and the script's text: no forced push, the
-  order of the checks, the heartbeat), and `test/landScriptFull.test.mjs`, a slow file (`test/slow-files.json`) the big suite runs
-  and any go-live that touches its area: the script, its fixtures, the world and every file they import (chat 1's call: a go-live
-  that does not touch it runs the core alone). It holds the other refusals, the gates, the lock, the rollback's push that fails, the
+  order of the checks, the heartbeat), and `test/landScriptFull.test.mjs`, which only a
+  go-live that touches its area runs: the script, its fixtures, the world and every file they import (chat 1's call: a go-live that
+  does not touch it runs the core alone; since 2026-11-30 also a daily run, "One check" below). It holds the other refusals, the gates, the lock, the rollback's push that fails, the
   canary, the sweep, the debugger, a dead board, `-Cold`, a push that times out and faults on purpose; six real runs go at once,
   the cases that race a clock one at a time among themselves, and two pairs of checks share one real landing each (the stale lock
   with P4's quiet gate, the dead board with the gate's environment),
@@ -9069,10 +9231,46 @@ The person's real pause (Pause all since 2026-11-04 23:36, the PC slept until 08
 things that were not so. Tests: `test/pauseTruth.test.mjs`, with the real state of that day as its fixture
 (`test/fixtures/pause-2026-11-05/state-4310-trimmed.json`).
 
-1. **The day bars follow the cards** (`public/board.js` `pausedToday`, next to `pausedLanes`). While pausing, the chats `pausedLanes`
-   shows as Paused have the `interrupted` part of their day bar from the pause's start on drawn `suspended` (the quiet purple of a
-   pause, never the orange of attention); a stop before the pause stays a stop. One decision (`pausedLanes`), read by both. Mutant:
-   the call left out kills `item 1: the day bars ...`.
+1. **The day bars follow the cards** (`public/board.js` `pausedToday`). A part of a day bar in the person's pause is drawn `suspended`
+   (the quiet purple of a pause, never the orange of attention) where the row and the card said Paused; a stop before the pause stays
+   a stop. Mutant: the call left out kills `item 1: the day bars ...`. **B1646 (2026-11-30):** which part that is, the board keeps as
+   it happens, as a chat's status later says nothing of its status then (the 18:11 and 20:20 pauses of 2026-11-29: a chat with only
+   a background command is kept "working", as its turn is, and a part drawn Paused went back to Stopped or Free in a later turn).
+   - *The mark:* while `pause.state` is `pausing`, the line of a chat whose status is Paused (`statusOf`, with `pausedBackground` from
+     the pause's chats: the one reading, the row's and the card's) has `paused: true`; its `state` stays what it was. `changes` adds a
+     line when the mark changes, `today` puts it on the part and never joins two parts that differ in it, and `pausedToday` draws a
+     marked part Paused whatever the status now or the pause on record. So it stays so in a later turn, over a page reload or a board
+     restart (after a gap the chat is kept afresh, mark and all), after the resume and in a later pause.
+   - *A line only for the mark* is the chat's line before with its new `at`, the mark set or taken off, and `markOnly: true`, never a
+     fresh line: a renewed time left in it would change `estimateSaidAt`. **Every new reader of the history's lines must decide
+     whether to skip them** (`history.mjs` `isMarkOnly`), and is added here. The readers, each the same with and without them
+     (tests compare them, and the whole state):
+     - *Skip them:* `say.mjs` `spawnWhenAlone` (a worker's line after the ask means a worker was there; this one does not) and
+       `stability.mjs` `interventionsOf` (it reads only the end of the file, where the copy would give a chat a state before).
+     - *Read them for the mark:* `lastByChat` and `changes` (what is kept already), `today` (the bars' parts: `pausedToday` on the page,
+       and the Supervisor's view: `statesSince` goes on over parts that follow on each other, the rule `stale-checkpoint` adds them up).
+     - *Read them and get the same:* `taskFacts`, `notWorkedBetween` and `notWorkedCounter` (the parts add up), `estimateSaidAt` and
+       `taskOf`'s line before (the copy says the same), `gapsOf`, `startGap` and `tick` (after a gap a chat's first line is never one
+       of these; `startGap` reads the last line's time only where alive.json has none, and the board did run then). `parseHistory`
+       keeps them; `tools/stability-backfill.mjs` reads through `stability.mjs`.
+     A board from before B1646 reads them too, the same but for the two that skip them: it may ask for workers once more, or count
+     one more start by hand for a day. After a rollback during a pause a mark can stay past the resume, until the chat's next line,
+     a gap or the new board's first look: the older board does not take it off, and draws no mark; the new one then draws that part.
+   - *The status names* stand in `src/statusNames.mjs`, without imports (`chatStatus.mjs` passes them on): `history.mjs` is loaded by
+     the watcher that starts boards (`tools/watch-boards.mjs`), which must start also while another module does not load (a test).
+   - *A part without the mark* keeps the review's rule below (`free` and `interrupted` by the status now, every chat's once the pause
+     is over; `working` stays working): older lines, the time up to the first look, and an unexpected stop. It follows the chat's
+     status now, so it can change during the pause: an unexpected stop is Stopped, is drawn Paused once the chat's status is, and
+     is Stopped again in a later turn; once the pause is over it is Paused.
+   - *One bar:* Paused parts that follow on each other with one task are drawn as one, marked or not (a limit's or a parked
+     step's bar that runs across a pause too).
+   - *Once a minute:* a change shows at the board's next look, like every other change of the bar: a pause's first minute can still
+     show working, and the mark of a chat whose state does not change ends at the first look after the resume (that look's one line
+     without the mark). With no pause there is no mark and no extra line.
+   - *Not in it:* such a command's time still counts as worked in its step's time left (the kept state is "working").
+   - *It fails when* a bar in a pause shows working where the row said Paused (or Paused where it said Working), a Paused part turns
+     back later, a mark stands on parts after a resume, or the history has `paused` or `markOnly` lines with no pause before them.
+     Tests and mutants: `test/pauseBar.test.mjs`.
 2. **Card times are not the app restart's** (`src/state.mjs` `lastEntryAt`, `estimateSaidAt`). The restart appends a `cost-state` line to
    every transcript (file time 08:15) and the Workers mod rewrites every card with its old plan (`at` 08:15). *Last activity* is the
    newest transcript entry's own time (the file's time only when no entry has one). A card's *said N left* is the oldest line of the
@@ -9124,7 +9322,7 @@ live data is read, no chat can be typed to. Before = main's `public/` (`git arch
 
 ### Pause truth: review (an independent review of the branch)
 
-- **Day bars (item 1, review 1 and 10):** `pausedToday` decides by the card's own status (`laneStatus(lane).key === 'paused'`), so free chats under
+- **Day bars (item 1, review 1 and 10; since B1646 only for a part without the mark):** `pausedToday` decides by the card's own status (`laneStatus(lane).key === 'paused'`), so free chats under
   the pause are Paused bars too; `free` and `interrupted` spans are split at the pause's window. `pauseWindowOf(pause)`: pausing `[since, ∞)`, resuming
   `[pausedSince, since]`, running `[pausedSince, resumedSince]` (pause.mjs `pauseFacts` carries both times); in a pause that is over every lane's
   free/interrupted spans inside the window stay Paused. Only the last pause is on record.
@@ -9584,7 +9782,7 @@ gate's whole hour. At 12:05 the 45-minute age rule removed a live gate's lock, a
 - **A run at work keeps its slot** (tools/one-at-a-time.mjs). The holder beats: it writes a new `beat` into its slot file every
   minute (HEAVY_RUN_BEAT_MS) while its command runs. A lock is stale when its process is gone, it cannot be read, or its beat is
   older than 5 minutes (a reused process id). A lock without a beat (an older copy's) keeps the age rule, now 75 minutes, above
-  land.ps1's 60-minute gate clock (a test reads both).
+  land.ps1's 20-minute gate clock (60 until 2026-11-30; a test reads both).
 - **Fair order** (`queueOrder`, one pure function, so two runs never both think it is their turn). A first-class ticket counts as
   if it came 30 minutes earlier than it did. A landing jumps at most 30 minutes ahead, and a worker that has waited 30 minutes or
   more goes before a landing that came after that (an old copy's ordinary ticket goes after every other: see the review fixes
@@ -9596,11 +9794,10 @@ gate's whole hour. At 12:05 the 45-minute age rule removed a live gate's lock, a
   re-check stays under the lock.
 - **A hung test costs minutes, not the hour** (tools/test.mjs). node --test runs with `--test-timeout` (10 minutes,
   TEST_TIMEOUT_MS), never `--test-force-exit` (the first F39 gate: it ended files while their tests still waited). A test that hangs and leaves a timer keeps its file open until the watchdog.
-  A stall watchdog ends the run with its whole tree when there has been no output for 15 minutes (TEST_STALL_MS): a file
+  A stall watchdog ends the run with its whole tree when there has been no output for 15 minutes awake (TEST_STALL_MS; F95: time
+  asleep does not count, src/awakeClock.mjs, read at every look and every output, and the run says how much it left out): a file
   that hangs at its top level. It ends with "stalled: ...; files still open: ..." (a second reporter, tools/openFilesReporter.mjs,
   writes which files are taken up and ended). Since the review a stall is a refusal with no rerun (see below).
-  B1575: the reporter also writes a line per failed test, and a stall's second line, "failed before the stall: ...", names the
-  files that failed before it and are not open (the big suite reruns those; land.ps1 still refuses the stall).
 
 **F39, chat 1's review (2026-11-21), the fixes:**
 - **Old and new copies side by side** (blocker 1). Copies of before F39 run in open worktrees and the game until they merge main.
@@ -9632,14 +9829,14 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
 
 - **Idle-only runs** (tools/one-at-a-time.mjs `isIdleRun`). These are runs of work on no step's critical path: the slow tier, a
   step's measure, draw and trial jobs (`b1517-measure2`: at most a number after the word, so `b1544-drawbridge` is no such job),
-  `perf-` runs, any label with the `idle:` prefix (S9's big suite will use it), and any run with HEAVY_RUN_IDLE=1, which its
+  `perf-` runs, any label with the `idle:` prefix, and any run with HEAVY_RUN_IDLE=1, which its
   command does not inherit. A builder's own proof stays an ordinary run: its related tests, mutants and carry runs, because a step
   waits on them (chat 1, 2026-11-25). A first-class run (a landing's gate) is never idle, whatever its label.
 - **The idle room** (`<lock>.idle`). An idle run waits there with a beating ticket, so a dead waiter drops out, as it does in the
   queue. It goes only when all three hold: no ticket waits in the queue (a gate, a check, an old copy's run), a slot is free, and
   it is the oldest in the room. It then puts a ticket in the queue for one look in the queue's own order. It either takes the slot
   there, or goes back to the room when a run came a moment before (a race of milliseconds no test stages). "A slot is free" means
-  "the PC is idle" only with one slot (HEAVY_RUN_SLOTS=1); S11's lanes must look at this again.
+  "the PC is idle" only with one slot, so since test-slots (2026-11-30) an idle run also wants that no run holds any slot.
   - After a sleep (core review): the idle run reads the queue and the room with the holder's grace (`ticketsSeen`). A ticket whose
     process runs but whose beat is old, or that cannot be read yet, still counts until it has stayed the same for two beats of the
     idle run's own clock. So at wake an idle run never removes a sleeping gate's ticket and takes the slot before it.
@@ -9648,8 +9845,7 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
   - Why a room and not a rank in `queueOrder`: an old copy would still see an earlier idle ticket as ahead of it, and an old run
     waiting for the idle run while the idle run waits for the old one never ends. With the room, the queue's order, FIRST_LEAD_MS
     and the old-copy rules are unchanged.
-  - There is no cap on an idle run's wait (chat 1). A measure job may wait for hours on a busy day. S9's big suite, due at least
-    every 4 hours, needs its own fallback (an overdue run goes as an ordinary one). The game's slow-tier runner counts as alive past
+  - There is no cap on an idle run's wait (chat 1). A measure job may wait for hours on a busy day. The game's slow-tier runner counts as alive past
     its 3-hour rule while its run waits in the room or holds a slot (lava-tactics tools/slow-tier-lib.mjs `slowTierQueued`, a run in a
     `lava-slow-tier-` folder), and it renews its file before each commit it plays (`touchRunner`), so its unqueued folder, worktree
     and npm ci count from there. A second runner then does not start and remove the first one's folder unless one commit's npm ci
@@ -9661,7 +9857,7 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
   - The run log marks idle runs (`idle: true`).
 - **An idle run that took the slot keeps it**, as an ordinary run does: a gate that comes right after it waits until it ends, never
   past the cap (measured in test/oneAtATime.test.mjs: the wait beyond the run's time left is a poll and a node start). Only a run that
-  says its command is safe to kill and rerun gives way to a gate (P4, 2026-11-27, below): the big suite does, its idle run too.
+  says its command is safe to kill and rerun gives way to a gate (P4, 2026-11-27, below).
 - **The cap counts the time awake; a sleep is no hang** (chat 1's review). The holder also reads the wall clock at every beat
   (HEAVY_RUN_BEAT_MS, 60 s) against when it took the slot, less the time the PC slept. A sleep is a gap between two beats well over
   the beat (`sleepGapOf`: 3 beats, at least the beat plus 2 minutes), because the holder only waits on its command, so nothing else
@@ -9688,132 +9884,236 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
   - `playRequests` takes its steps as a seam, so the takeover is tested.
 - The game's copy (lava-tactics/tools/one-at-a-time.mjs) has the same change and lands right after this one.
 
-## S9: a light check with every go-live, the big suite on a schedule (2026-11-26, chat 2, the person's choice of 2026-11-25 21:2x)
+## One check of all tests for every go-live (2026-11-30, chat 2)
 
-The person: the light check leaves out the slowest tests, except where a change touches their area. The big suite runs everything
-when the PC is idle, at least every 4 hours and once each night. A red big run names the go-lives since the last green run, files a
-fix step itself, and that slow test runs in the light check for a while. Plan: .claude/plans/pc-lag-test-speed-plan.md, S9.
+The person, 2026-11-30: "Yes, one check"; their rule: "the point of tests is to run them all quickly and stably". Brief:
+.claude/overview/briefs/one-check.md; why: .claude/plans/golive-big-wins-2026-11-30.md. S9 (2026-11-26) had a light check for each
+go-live, which left slow files out, and a separate full run (the "big suite") on a schedule. By 11-30 the light check left out 0-11
+of about 663 files. The full run then ran nearly all of them again. Its first green result came that evening (ef89be55, after two files had
+passed alone), hours after the decision. A go-live lands exactly the commit it tested, so one full check gives main its verdict at once.
 
-- **The slow list** (`test/slow-files.json`): every test file over 60 s on a quiet PC (the two quiet gates of 11-25), board-starting
-  ones too, 15 files, longest first. Core review: the third gate of 11-25 ran under load and made ten fast files look slow. Leaving
-  them out saved about 0.4 min and cost their coverage in every gate. Each file has honest globs (chat 1, 2026-11-25): the files that
-  could make it fail.
-  - Its own path always counts.
-  - `@board` stands for the board's own files (`board`: server.mjs, start-board.mjs, run-game.mjs, package.json, src/state.mjs,
-    src/tick.mjs, fixtures/lines.mjs).
-  - Then come the modules it is about, from its imports, the scripts it spawns and the files it reads.
-  - Tests check that every listed file is a test file, that every glob matches a file of the repository, and (second review) that
-    every repository file a slow test imports directly is in its area. The transitive imports and the copied board folders are not
-    all listed; the big suite catches what the light check leaves.
-- **The light check** (tools/test.mjs `--gate`, src/lightCheck.mjs). land.ps1's gate is `npm test -- --gate`. It runs every test file
-  but the slow ones, except a slow file that either:
-  - has an area the branch changed (`git diff --name-only --no-renames refs/heads/main...HEAD`, or origin/main; a renamed file names
-    its old path too; when git cannot tell, every slow file runs);
-  - or is on probation.
-  A change to the light check itself (test/slow-files.json, src/lightCheck.mjs, tools/test.mjs, and src/bigSuite.mjs and
-  tools/one-at-a-time.mjs, through which it reads the probation) runs every slow file, so a branch is never judged by a list it changed.
-  Its first lines say how many files run, and which slow files and why ("light check: runs test/x.test.mjs (area: src/y.mjs)").
-  Without the list, every file runs. The slow files that run go first, longest first, because node --test starts files in the order
-  given, so a long one does not end the run alone (model: 8.2 to 7.0 min on average).
-- **The big suite** (tools/big-suite.mjs, src/bigSuite.mjs). Every test file of main's head, in its own worktree in the temporary
-  folder.
-  - It is a worktree like land.ps1's gate: the main checkout's node_modules as a junction. At the end the junction goes first (rmdir,
-    never a recursive delete), then the marker package is checked, then `git worktree remove` without force.
-  - It runs through the queue as `idle:big-suite` (S3: it waits for an idle PC), or as an ordinary `yield:big-suite` run once it is
-    overdue. Both give way to a gate (P4).
-    Overdue means 4 hours after the last start, or from 05:00 while the night run has not run. An idle run still waiting in the idle
-    room at that moment (its ticket there, not only no "runs now" line yet: core review; a room that cannot be read counts as waiting)
-    is stopped and started again as an ordinary one. A run counts from when it took its slot, so an idle run that waited from 23:00
-    and ran at 01:10 is the night run.
-  - Its state lies beside the PC's test lock (`<lock>.board-big-suite.json`), so every gate worktree reads the same probation.
-  - A run the queue stopped at its hold cap (124) is "could not run", never red. A stall is red, with the files it left open.
-    B1575: a stall also reruns alone the files that failed before it (the big run of 2093e58, 2026-11-27, stalled on landScript
-    after the carry, F24b and sweep files had failed, and reran nothing). The open files stay red and are never rerun; the record
-    keeps them apart (`stalled`), and a stall stays red even when every rerun passes. A rerun alone that could not run after a
-    stall stays red too (chat 1's review: a throw recorded the stall as "could not run" and kept the old green). The fix step says per file "left open in a
-    stalled run (not rerun)" or "failed again when run alone".
-  - Core review: each file that failed in the full run runs again alone once (`yield:big-suite-rerun`, as land.ps1 does). One that passes
-    alone is flaky: it is recorded, but it is no red and gets no fix step and no probation. Only the files that fail again are red.
-    In 8 of the last 9 full gates a file failed that then passed alone. At most 10 files run again alone (a broken shared module fails
-    dozens: the rest stay red). A rerun alone that could not run makes the whole big run "could not run", because it proves nothing.
-    Only test files run again alone (a `location:` line in a helper module is no test file).
-  - The log beside the lock goes to `.old` past 5 MB.
-  - The failing files are repository paths: on Windows node prints `test at test\a.test.mjs`, and a `location:` line gives the whole
-    path in the run's worktree. With the backslash the probation key never matched the light check's.
-  - A runner killed by a sleep or a reboot leaves its worktree with a live junction. The next runner sweeps every `board-big-suite-*`
-    folder first, each the safe way: junction first. No runner starts, and none sweeps, while a big run is in the queue (the idle room,
-    the queue or a slot, its rerun alone too), also one whose runner died while its one-at-a-time child still runs. A ticket whose beat
-    is older than 5 minutes is no live run (a killed run's, its pid maybe reused). A leftover folder git no longer knows as a worktree
-    goes as a plain folder once its junction is gone, so it never fails every run of its commit.
-- **When it runs** (`dueNow`, the person's words: idle, at least every 4 hours, each night):
-  - no run yet;
-  - the night run (from 01:00, none started since midnight: a run that took its slot at 00:55 is that night's run);
-  - an hour after the last start, while main moved past the last run or that run was not green. Such a run waits for an idle PC until
-    4 hours after the last start, then it goes as an ordinary run.
-  Core review: an earlier "main moved" made a big run follow almost every landing, more full-suite load than the gates it saved,
-  and a gate that came in its 15-45 minutes waited behind it. A second review: without the idle wait in the daytime, every run went
-  ordinary at the 4-hour mark, ahead of the workers' later runs.
-  - With no local main, nothing starts.
-- **Red** (`recordRun`, `goLivesIn`, `fixStepOf`):
-  - A red run puts the files that failed again on probation, and they leave after two green big runs in a row (chat 1). A red run
-    of other files starts every count anew, because the two must be in a row.
-  - The board's pass (src/bigSuitePass.mjs, every 10 minutes, only on the PC's first board; config `bigSuite`) files one fix step
-    for each red streak and file (`owedOf`):
-    - a red that lasts across landings files once, and a set that shrinks files nothing;
-    - a file that joins the streak gets a step of its own;
-    - a file an open big-suite step names gets none (also when a flaky pass broke the streak in between). It is filed as a board fix (`priority: 'fix'`, in the place the board's fixes go), with the
-    failing files and the go-lives since the last green run: the landed records of data/landings.jsonl whose new main is in
-    `git rev-list <last green>..<red>`.
-  - A big suite that could not run 3 times in a row also gets one fix step, because a suite that never finishes never turns red. This
-    holds after a red run too.
-  - What it filed is kept in the board's own data (data/big-suite-filed.json), never in the runner's file.
-    - A pending mark is written before the step is made, and the record is read again right before it. A filing that threw takes its
-      mark away and is tried again. One the work API refused is said and tried again after an hour, and so is one cut off by a stop.
-    - Filing and starting are apart: a store that cannot be read never keeps the big suite from running.
-    - The pass is `loops.single` (one at a time; it counts as hung only after 30 minutes, above its 10-minute look) and git gets a
-      minute at most. The runner's spawn has an error listener.
-  - Gates say the red and the probation at their start (land.ps1 runs `big-suite.mjs --status --quiet` from the main checkout). They
-    also say a run that could not run, and a big suite with no run yet or no green run for 8 hours, because the light checks leave
-    the slow files to it.
-  - At most 20 go-lives are named; a first red with no green run before it says so.
-  - The board's pass never runs on a board in the temporary folder (the tests' copied boards).
-- **The runner's rules are the game slow tier's** (S3):
-  - it counts as alive past 3 hours while its run waits in the idle room or holds a slot (a run in a `board-big-suite-` folder);
-  - it renews its file before each phase, and stops when another runner took the file over;
-  - it gives the file back only while the file is its own.
-- **What it saves** (the model of the last 10 landings, with each file's time from the quiet gates of 11-25, 12 slots):
-  - The full gate is about 14.6 min.
-  - The light check takes about 3-4 min when no slow area changes. It is bound by the total test time over 12 slots plus each file's
-    start, which the model sets at 1 s (2.7 min); at 2-3 s it is 3.5-4.3 min.
-  - Over the last 10 landings, a light check would have taken about 7 min on average with the long files first. A change to
-    server.mjs or src/state.mjs still runs the board-starting slow files.
-  - Left out of that number: a gate that comes while a big run holds the slot waits for it (about 15 min quiet, up to 45 under load).
-    Now that the big suite no longer runs after every landing, that is rare.
-  - The long poles stay: landScript (about 13 min, when land.ps1 or the landing code changes) and wakeNoHandsBoard (about 11 min, on a
-    server change). S10 shortens those.
+- **Every go-live runs every test file** (land.ps1's gate is `npm test -- --gate`; tools/test.mjs, src/goliveFiles.mjs). Its first lines
+  say how many files run, such as "go-live check: 683 of 684 test files". node --test sorts the files by name, whatever order they are given
+  in (Node 24.19; the core review found that a list of the long ones first did nothing, and it went). An order needs `run({ files })`.
+- **The one exception is test/landScriptFull.test.mjs** (`LAND_TEST`), which only tests the go-live code. It runs when the branch
+  changed that file or one of `LAND_GLOBS`, read as `git diff --name-only --no-renames refs/heads/main...HEAD` (or origin/main; a
+  renamed file names its old path too). When git cannot tell, it runs. A test checks that the globs cover every repository file it
+  imports and every module tools/test.mjs loads. A line says why it runs or that it is left out.
+- **The daily run** (src/goliveDaily.mjs, land.ps1 `Invoke-DailyRun`): once a day landScriptFull runs all the same, by itself. At first it
+  ran in the main run. The core review (2026-11-30) showed that a slow or hanging one there refuses good changes, up to 3 a day, and can
+  stop the go-live line (that morning it took 1236 s, more than the main run's whole limit).
+  - It runs once the main run and the reruns passed, before the mod check, through the queue at the gate's place, with 10 minutes of its
+    own (`dailyMinutes`), in the hand-off place's cap too. It never refuses: only a landing lock lost while it runs still ends the go-live.
+  - Its output goes to `<gate log>.daily`, and the gate log only says where and what it found. So a file that fails in it is never read
+    as a failure of the change (a refusal's words, the step's `failing`), and no reader takes its name for a gate's log.
+  - It is due until a go-live of that local day (the day it ran) has its verdict, green or red. A refused go-live's counts too. Without
+    one the next go-live makes it, at most 3 times in a day (`DAILY_TRIES`). A go-live refused before it makes none, and that is no try.
+  - A change of the file or of `LAND_GLOBS` has it in its main run, where it counts like any other (`own`). Once that gate passed, only
+    that is noted: green. An `own` result of a go-live that did not land says nothing of main: it is no verdict and no try, both for
+    what is due and for the step of a day without a verdict (`counts`).
+  - The landings line has `daily`: `{ day, file, own, result, why, cases, open, log }`, else null. `result` is `green`, `red` (its own
+    summary counts failed tests; `cases` are those its reporter names, with their full names) or `none` (it stalled, ran out of time or
+    counted no failed test; `open` names the files still open). `log` is its output's file, null for `own`.
+  - The board files one step for a red one that is not `own`, with its cases, and one for a day with 3 tries and no verdict
+    (src/goliveDailySteps.mjs, from the landings lines of the last week; its record is data/golive-daily-filed.json). It looks a
+    minute after it starts and then every 2 minutes (until 2026-12-01 only every 10, so in a row of go-lives, which each restart it, it
+    never looked, and one fault could get a second step once its fix was in review), one pass at a time, and only on the person's board (`startDailySteps` with server.mjs `lineRuns`): never on a trial copy, a
+    demo or a show-only board.
+  - A red files none only while an open red step names the file and every one of its failed cases, and that step is not in review (its
+    fix may be live, so this red shows that it did not hold). A step that gave no verdict never stands for a red (`covers` in
+    src/redStep.mjs). A day without a verdict files none while any step of the daily check is open. What such a step stands for is done
+    (`covered`) and files none once the step closes; a later result does.
+  - Tests: test/goliveDaily.test.mjs (also the real commands, the real work API with a store of its own, and the board's start of the
+    pass) and test/landScriptFull.test.mjs (the real script: red, stalled, late, own, after a refusal, before a failing mod check).
+- **Limits** (land.ps1, minutes awake, from a run's own slot): 20 for the main run (`gateMinutes`), 20 for all reruns together
+  (`rerunMinutes`; `Invoke-RerunAlone` gives each what the ones before it left, and one with nothing left does not start), 10 for
+  the daily run (`dailyMinutes`) and 20 for the mod check (`modMinutes`). The wait for a slot keeps its 120. Each number stands once, at
+  the top of land.ps1, and a test runs those lines. Nothing is tried again by itself.
+- **The mod check goes through the test queue** (`mod-check`). It held no slot before, so another run could go beside it. Now it runs
+  as the reruns do: first-class, at the gate's place (`gateCameAt`), through the gate worktree's own queue tool. The hand-off place
+  stands until it has ended, and starts again in the gate worktree after a sleep (`$HoldDir`). Its place in the queue, folder and exit code
+  are tested with a made-up mod gate. Of its environment only the queue's own HEAVY_RUN_* variables differ. It runs below normal:
+  the queue's fence sets that, and without a fence land.ps1 starts it there (`-BelowNormal`, which never raises it in Low). The board
+  reads its run as its go-live's (`asLandingRun`, F56).
+- **How fast the PC was** (src/pcSpeed.mjs). For days the checks got slower without anyone knowing that the PC itself was slow (F93).
+  Right before the tests, in its slot, `--gate` times 12 starts of a small program (`cmd /c exit 0`, at most 5 s each): "pc speed: 12
+  program starts, median 22 ms, highest 274 ms, 1 failed; CPU level full". A failed start is counted and not timed. The level comes
+  from the run's fence (S5: its priority). After the run: "main run: 5.7 min awake". Over 1.5 times the normal 6 minutes
+  (`NORMAL_MIN`, from the 8 go-lives of 2026-11-30 14:33-15:31, changed only by hand) it adds ", slow: over 9 min ...". land.ps1 reads
+  them right after the main run, before any rerun (`tools/landing.mjs check-of`, src/landing.mjs `checkOf`), says a warning when it
+  was slow, and puts them in the landing line's new field, `check`: `{ starts: { of, failed, medianMs, highestMs }, level, mainMin,
+  slow }`. Each is null where its line is missing (a run that was stopped). None of it ever refuses a go-live, also when it cannot
+  be read. The rules have made-up starts. Of the real ones a test needs only one of the twelve to work, so a busy PC
+  fails no test, but a start that can never work does.
+  Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
+- **Which cases failed** (tools/openFilesReporter.mjs, src/testEvents.mjs `readRun`). The reporter, whose lines already named the open
+  files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
+  failures leaves out, and `late` when it only timed out, also on a limit of its own (the text of its error, by gateVerdict's
+  `LOAD_FAILURE`), or was cancelled. Such an own limit still counts as done in the `end` line. A file that failed outside any case (it could not be
+  loaded, or its process ended early) gets one with no case.
+  A group that failed only for a case in it and a todo get none; a failed hook and the cases it cancelled do. When the run ends by
+  itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
+  the log, whose readers would take it for part of a failure. The daily run's step and the comparison with main use it.
+  Tests: test/testEvents.test.mjs (real runs).
+
+  **A file's own failure** (the core review of 2026-12-01). Once a case of a file has failed, node sends no failure of the file itself.
+  What real runs sent then (Node 24.19.0, Windows), each after a case that had failed before:
+
+  | What the file does | Its end | Its own `test:summary` | Else |
+  |---|---|---|---|
+  | nothing more | code 1 | yes | |
+  | a timer that throws after its test, or a rejected promise | code 1 | yes | a diagnostic: "... generated asynchronous activity after the test ended. This activity created the error ..." |
+  | a throw after all tests | code 1 | yes | a diagnostic with the same words, for "A resource" |
+  | `process.exit(3)`, `process.abort()` | code 3, 134 | no | |
+  | it kills itself (SIGKILL), `process.exit(1)` | code 1, no signal | no | |
+  | `process.exit(0)` | no error | no | |
+
+  So the reporter writes a line with no case, once for a file, in three more situations: that diagnostic; an end with a signal or a code
+  other than 1; and, when the whole run ends, a file that began tests but sent no summary of its own (not at the file's end, as node may
+  hold back what a file sent). A test has begun once it is taken up (`test:dequeue`). Its `test:start` comes only with its result, and an early
+  end can cut that off: a file whose first test passed and whose second then called `process.exit(0)` at once sent no result at all. A file that starts no test, or skips all of them, gets none. In a main run only a file that really ended
+  early gets such a line, and it changes nothing there: the other readers of these lines (the open files of a stall or a stop, the
+  files' times with P4's list, how long nothing has ended) pass it over, and a run's failed files come from its log. `process.exit(0)` in a
+  file whose tests had all passed is still green in a main run, as before. A newer Node must show the table again before the rules
+  count on it: the test runs these cases for real.
+- **A run that is stopped** (src/runStop.mjs `stopKind`; land.ps1 asks it with tools/landing.mjs `stop-kind`). It hung (no output for
+  15 minutes) or its time was up. Either says "could not check: the PC was slow or a test hung" with the files still open
+  (`could-not-check`), never "the change failed". It is `own-gate` only when the change touches every file still open and the run hung:
+  a stall, in the main run or in a rerun, or the main run's limit after at least 5 minutes in which no test and no test file ended
+  (`OWN_QUIET_MS`). A hang in the main run mostly shows only at the limit: the other files take about 6 of its 20 minutes, so 15
+  minutes without output come after it. Each test that gets done counts, not only whole files: in the go-live of b1595 (2026-11-30, replayed
+  with this limit) landScriptFull was the only file open and still finished its cases, and it came close to `own-gate`. node --test tells
+  of each end at once, also while it holds back the file's output (a test reads that from a real run). An end that its timeout or its
+  parent brought is no progress: the reporter marks it `late`, and only `endings` leaves it out. A hanging test ends at its timeout of
+  10 minutes too, and with a timer left its file stays open, so counting that end hid a real hang. The limit of the reruns is never
+  `own-gate`: they share it. When the change, the open files or the quiet time cannot be read, it is `could-not-check`.
+  The verdict is read from the log's line that the run was stopped. What was just stopped can hold that log a moment longer, so land.ps1
+  tries to write the line up to 50 times, in about 10 s. If it still cannot, the go-live is refused with that error; the daily run only
+  goes without a result then, so that is no try.
+  A rerun that is stopped ends the reruns at once (one that failed its own tests before it has already ended them as `own-gate`). A mod check that is stopped is always `could-not-check`. A wait for a slot that ran out is
+  still `pc-fault`. The landings line of such a refusal has `kind` and `stop`: `{ run: 'main' | 'rerun' | 'mod', by: 'stall' |
+  'limit', file, open, quietMin }`. `file` is the file that ran alone (null but for a rerun), `open` the files still open (a rerun's own
+  when they cannot be read) and `quietMin` how many whole minutes no test or file had ended (null when unknown); else `stop` is null.
+  All of it is time awake. tools/test.mjs writes its reporter's lines where `GOLIVE_EVENTS` says and leaves them there (no test sees
+  the variable), and at each look of the stall watchdog (30 s) how long no test or file has ended, to `<that file>.quiet`. That is at most a
+  look or two too short, never too long. After the stop the gate worktree's own `node tools/test.mjs --stopped=<file>` gives both as
+  JSON: `{ open: [{ file, tests }], quietMs }`. When it cannot, no file is named. Tests: test/runStop.test.mjs, test/landingKind.test.mjs
+  (every refusal of land.ps1) and test/landScriptFull.test.mjs (the real script).
+- **Tests of a run inside a run** (test/landWorld.mjs `cleanEnv`). In a go-live and in each rerun the queue gives every test
+  HEAVY_RUN_HELD=1, and a queue tool that a test starts then takes no slot and writes no "runs now" line. The test of the mod check's
+  slot passed by itself and would have failed in every go-live (the core review found it before the go). So every made-up landing, and
+  each run of the queue beside one, gets an environment without the HEAVY_RUN_* and GOLIVE_* variables but its own lock.
+  test/landScriptFull.test.mjs sets those variables itself, so it runs the same by itself as in a go-live.
+- **A test that also fails on main** (src/compareWithMain.mjs; the person, 2026-11-30: "we check the test suite only once? if its
+  green fine, if its red, only then can we compare with main right?"). `nextStep` is the whole decision
+  for one red file, asked after each run; nothing stored is compared:
+  1. its rerun alone passes: it passes;
+  2. it fails again alone: it runs alone on main's current code (`beforeFull`). When every case that failed in the rerun also fails
+     there, it is not this change's fault: the file counts as passed and gets a fix step once the change is live;
+  3. anything else (main passes, fails other cases only, or cannot be compared): one last try on the change. Green passes; red refuses,
+     and the refusal says which cases failed and what main's run said. When the rerun alone cannot be compared, main's run could change
+     nothing: the last try comes at once, and the refusal says "not compared with main: <why>". The kind is `own-gate` once a run
+     alone on the change failed for its tests, `pc-fault` when each failed for the PC.
+
+  **A case** is its full name with the groups around it; the error text is not compared. One that failed twice under the same full
+  name must fail at least as often on main. Only runs that ended by themselves and named their failed cases are compared, so not one
+  that stalled, crashed or failed outside any case (the table above), and not a rerun that ran fewer tests than main's run: tests that
+  disappear could hide behind an old failure. Every failure of the run counts, and node gives a case the file that calls `test()`. So a
+  failure with the path of another file (a helper that defines a test) makes the run one that cannot be compared.
+
+  **A timeout says nothing of the code** (the core review: a slow PC during main's run must not excuse a real failure; `sameFailures` has
+  the whole rule). When the rerun failed for its tests and main's run failed only for the PC (gateVerdict's `cause`), they cannot be
+  compared; when both failed only for the PC, they are. In any other two runs a case that only timed out or was cancelled on main
+  (`late`) stands only for one that did the same in the rerun. One that failed for real on main stands for either.
+
+  **Stops.** A hang in a run on the change is `could-not-check`, or `own-gate` when the change touched every file that
+  was still open (`stopKind`'s answer). When the time for all reruns is up, in any of the three runs, it is always `could-not-check`. A run
+  that never got its slot, any of the three, refuses as `pc-fault` at once: a last try could wait as long again.
+
+  **Never compared** (`neverCompared`; then the second red refuses at once): a test file that the change adds or edits; a guard test
+  (test/guard-files.json); and nothing in the whole go-live when the change touches what runs or judges the tests (`RUNNER_FILES`,
+  src/goliveFiles.mjs) or any file under test/ or fixtures/ that is no test file, as any test may import it or read it by path. When the
+  change or the guard list cannot be read, nothing is compared. The change is git's list without renames, so a file that moved has both
+  its paths, and with `core.quotepath` off, so a name with another letter comes as it is. A name that git still puts in quotes (one with a
+  special character) means that the change could not be read (`pathsOf`). `RUNNER_FILES` holds what the go-live runs and every module that loads
+  (a test follows the imports), and its files are also in `LAND_GLOBS`. A change that edits other test files is still compared, so no
+  test file, helper or fixture may import or name another test file: a test fails on it, for each fixed path (one put together at run
+  time is not seen). What two tests share stands in a helper, as test/unhidden.mjs. Tests: test/compareWithMain.test.mjs.
+
+  **In land.ps1** (`Get-FileStep`): after each run of a file it has tools/landing.mjs `run-result` write that run down, from its own log and
+  its reporter's lines alone, so main's failures never count as the change's. That call also says gate-check's verdict of the run, so a
+  run is judged once. A result that nobody can read is never green, and when only the verdict of a stopped run got lost, the refusal has
+  `rerun-step`'s own words and kind. `rerun-step` then asks `nextStep`, and land.ps1 does what it
+  says, with at most one run on main and one last try. All go through the same `Invoke-RerunAlone`: the same command, place and priority,
+  and the same 20 minutes together. The hand-off place always starts in the gate's own worktree. The gate log has each run in full under
+  its own heading: "rerun alone: <file>", "on main <commit>: <file>" and "last try: <file>". A refusal says the cases and what main's
+  run said. After a `pc-fault` the other red files still get their turn, so a later `own-gate` wins; `own-gate` and a stopped run end it.
+
+  **Main's worktree** stands at `beforeFull`. It is made for the first file that needs it and used again. It and the gate's own go
+  through the same three functions (`New-`, `Add-` and `Remove-GateCheckout`): the name `land-gate-*` and its owner file, so the sweep of a cut
+  landing finds both, and the same checks of the junction and the shared node_modules. Main's goes first, and one that ends early does not
+  keep the other from going. The junction counts as made before `mklink` starts: one that timed out may still be there, and git would delete
+  through it. When main's worktree cannot be made, no file is compared: each gets its last try.
+
+  **Afterwards.** The landings line ends with three fields. `excused` (`[{ file, cases, main }]`) and `lastTry` (`[{ file, ok }]`) are
+  empty when there are none. `failing` is `null` when nothing was run again, so it says nothing of the files (refused at the guard tests,
+  say, or a green main run). It is `[]` when red files were run again and none of them was refused (something else may still have
+  refused the go-live, such as the mod check), and else the files that were refused. A step that comes back from the go-live line names
+  those (src/goliveRunner.mjs `failingOf`); only with `null`, or in a line of before, does it name what the gate log has, which is every file that was
+  ever red. The notes on excused files and last tries that passed are in the gate log too, as the line starts land.ps1 without a window.
+
+  For a go-live that landed, the board's pass of the daily run files a fix step for each excused file ("Also fails on main: <file>",
+  src/goliveExcused.mjs). An open red step of either kind says it already when it names the file and each failed case, so one fault
+  gets one step; never one in review, or one that gave no verdict: the daily run's rule, in the same code (`redCovers`). When the file
+  that was excused is the go-live script's own test, that go-live has no daily result, so the next one makes the daily run. Tests: test/goliveDaily.test.mjs and test/landScriptFull.test.mjs (the real script).
+  Main's land.ps1 runs a go-live, so all this works from the go-live after its own.
+- **What is gone:** the light check's choice (src/lightCheck.mjs, test/slow-files.json), probation, and the full run with its runner,
+  schedule, board pass, reruns and kept turn (src/bigSuite.mjs, src/bigSuitePass.mjs, tools/big-suite.mjs, config
+  `bigSuite`). land.ps1 no longer asks for its status. A stall's second line ("failed before the stall: ...", B1575) went too, because
+  only the full run read it.
+- **What stays:** the guard tests first (F89), other chats' `yield:` runs and the game's slow tier, the list of file times with the
+  slow new or changed files (P4), and the code that files one fix step per red test file (src/redStep.mjs `fileRedSteps`). It files a
+  step once (its record is the caller's file) and none for a file that an open step of its kind names, also not once that one is
+  closed; a caller may say what such a step must hold (`covers`). A refused or cut-off filing is tried again after an hour. It can be called by itself.
+- **Old copies and old files.** Other worktrees keep their own light check until they merge main, and it reads the full run's old
+  state beside the PC's test lock (`<lock>.board-big-suite.*`). So those files stay until all have merged. This code reads none of them
+  (a test puts an old one beside its lock), and no code of this copy starts a full run or names those files (a test reads all of it).
+  What copies of before can still do (read in the code of main 287d5295):
+  - **A full run that has started** plays one run and starts no other. While it waits for its slot it ends by itself once main has
+    this code, which removes its runner (its `codeMoved`): a line in the log, and its folder and runner file let go. One that already
+    runs its tests goes on to its end, its reruns too, and writes its result, its log and its runner file once more.
+  - **The main board until its restart** (seconds after the fast-forward) could still find a run due. Its runner is gone by then, so
+    only an error gets into the log.
+  - **Another worktree starts none by itself.** Only a board started the full run: the first in its list of boards, or one whose
+    config.json has `bigSuite: true`, and never one in the temporary folder. A board started from an old worktree with a list of its
+    own, where it is the first, would do it, and so does `node tools/big-suite.mjs --run <folder>` by hand. Both use the PC's real
+    lock and state files.
+  - A rollback of this change brings all of the old code back.
+
+  So the old files go only when no old run is alive and no old copy is left that could start one. A `board-big-suite-*` folder that
+  is left goes by hand, its node_modules link first.
+- On a day without a go-live, no full check runs (accepted in the brief).
 
 ## P4: keep the tests fast (2026-11-27, chat 2, review proposal 4, the person's yes of 2026-11-26)
 
 The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.2 min) while the tests grew 32%. In the latest go-live
-5% of the tests took 94% of the test time. The test diet and the light check cut it now; this keeps it from creeping back.
+5% of the tests took 94% of the test time. Faster slow tests cut it; this keeps it from creeping back.
 
 - **Every run lists its test files by time** (tools/test.mjs `fileTimes`, `timeLines`). After node --test's own summary: "test files by
   time (seconds), N files:", then each file with its seconds, the longest first. The time is the file's run as a whole, from the second
-  reporter (tools/openFilesReporter.mjs: a file's end now carries `ms`, node --test's duration of the file). So every go-live log, every
-  big run's log and every worker's run show where the time goes.
-- **A go-live names the slow new or changed test files.** On the light check (`--gate`), the files the branch changed (the same
-  `main...HEAD` diff as the light check) that took over 5 s (`SLOW_NEW_S`) get one line: "slow new or changed test files (over 5 s):
+  reporter (tools/openFilesReporter.mjs: a file's end now carries `ms`, node --test's duration of the file). So every go-live log and
+  every worker's run show where the time goes.
+- **A go-live names the slow new or changed test files.** In a go-live (`--gate`), the files the branch changed (the same
+  `main...HEAD` diff as landScriptFull's) that took over 5 s (`SLOW_NEW_S`) get one line: "slow new or changed test files (over 5 s):
   test/x.test.mjs (7.2 s)", or "none".
   - land.ps1 says it in the landing's output: "note: slow new or changed test files (over 5 s): ...; give one line of reason for
     each in the step's report".
   - It is a report, not a gate: the go-live goes on (the brief).
-- Which tests run where stays the speed plan's rule: the light check per go-live, the big suite when idle.
 - **Background work gives way to a gate** (chat 1, 2026-11-27: a mutant run, queued as an ordinary run, held the slot 28 minutes
   while a go-live's rerun waited, and the whole line stood still).
   - Who gives way (tools/one-at-a-time.mjs `givesWay`): a run whose command is safe to kill and run again from the start, and says
     so: the `yield:` prefix (it waits in the queue as an ordinary run, not for an idle PC: a builder's mutants in a scratch copy or
-    put back at their start) or HEAVY_RUN_YIELD=1 (big-suite.mjs gives it to every big run, so its idle run gives way too; the overdue
-    one is `yield:big-suite`, its reruns alone `yield:big-suite-rerun`). A plain idle run keeps its slot (core review 7: a measure,
+    put back at their start) or HEAVY_RUN_YIELD=1 (which an idle run may set). A plain idle run keeps its slot (core review 7: a measure,
     a trial or an in-place mutant was never asked to survive a kill). A first-class run (a gate, its rerun) never gives way, nor does
     a run under another (HEAVY_RUN_HELD); the command sees neither HEAVY_RUN_YIELD nor the caller's mark.
   - When: while it holds the slot it looks every quarter poll (1.25 s at the default 5 s poll, never more often than every 250 ms)
@@ -9835,16 +10135,11 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
     finished since HH:MM"; its ticket carries `gaveWay` and `gaveWaySince`, which the board's queue view reads (src/testQueue.mjs:
     waiting since it first came, "gave way to a gate N times"). Its next turn with no gate in the line is its own ("keeps this turn"):
     a gate that comes then waits for it, so a gate can never starve it (core review 4).
-  - The big suite (tools/big-suite.mjs) gives each run a fresh mark (HEAVY_RUN_MARK), which ends the helper's "runs now" and "gives
-    way" lines, and reads only lines with that mark at a line's start: a failing test that quotes such words is no give-way (core
-    review 5). At a give-way what the stopped half said is dropped, so its verdict and its start are the new run's, and what it
-    started outside its tree inside the folder since its start (a keeper or board a test made through WMI) is ended (tools/test.mjs
-    `stopInside`, never in a board's folder); the folder's clean-up ends such processes first too (core review 6). B1573's `--slot`
-    mode gets the mark too (`--mark`): its "big suite: tests main at <commit> [mark]" line counts only with the run's mark, and the
-    last such line names the commit tested; a run that gave way starts over with `--slot`, so it reads main's head again.
+  - A caller's own mark (HEAVY_RUN_MARK) ends the helper's "runs now" and "gives way" lines, so a caller can tell them from the same
+    words quoted by a failing test (core review 5; the full run that used it went on 2026-11-30).
 - **P4 follow-up (B1579's rerun, 2026-11-28, chat 1).** B1579's rerun alone (first-class) came at 15:03:28Z, 30 minutes after its
-  gate, and F39's 30-minute lead put five runs that came 14:04-14:26Z ahead of it; the oldest, a big suite, took the slot a second
-  after the gate let go and held it for its whole run while the landing held its lock. That big suite ran pre-P4 code: its runner
+  gate, and F39's 30-minute lead put five runs that came 14:04-14:26Z ahead of it; the oldest, a full run (since removed), took the slot a second
+  after the gate let go and held it for its whole run while the landing held its lock. It ran pre-P4 code: its runner
   started at 12:43Z, before P4 went live (13:34Z), and at 14:04Z queued again as an ordinary run with its folder's old copy of
   one-at-a-time and the old label, so it never gave way.
   - A rerun keeps its gate's place: land.ps1 notes the moment it launches the gate and gives it to every rerun alone as
@@ -9852,19 +10147,16 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
     test/oneAtATime.test.mjs replays 15:26Z and runs a rerun against a ticket that waits since 45 minutes). The place is in the
     ticket's name, so every copy of the queue code, an old one too, ranks it the same. The gate itself keeps F39's 30-minute lead.
   - HEAVY_RUN_CAME_AT never reaches the command (one-at-a-time, both repos): a rerun's tests queue their own runs as they come.
-  - A big suite runner whose queue code main changed since its commit (RUNNER_CODE: tools/one-at-a-time.mjs, tools/big-suite.mjs,
-    src/bigSuite.mjs; `git diff --quiet`) ends while it waits: before it queues again as ordinary, and at the minute's look while its
-    ticket waits in the idle room or the queue (never once it holds a slot). It says so in its log; the board starts a fresh runner on
-    the new code at its next look.
   - The hand-off gap (chat 1, the same day): between the end of the gate's run and the rerun's ticket (0.4-4 s) a waiting run took the
     free slot about one rerun in ten (13:28:05 a game check; 15:39:07 b1568-after3, 7.5 minutes). At the gate's "runs now" land.ps1
     starts `tools/one-at-a-time.mjs --hold-place <gate launch + 1 ms> --watch <its pid> --until <stop file>`: a first-class ticket
     labelled `landing (hand-off)`, right behind the reruns (they keep the gate's own moment) and before everything the gate was before.
-    It never takes a slot; it beats its ticket and leaves it when land.ps1 writes the stop file (after the last rerun, and first in the
-    gate's finally), when land.ps1 ends, or on a signal. A holder killed hard leaves a ticket of a dead process, which every reader
+    It never takes a slot; it beats its ticket and leaves it when land.ps1 writes the stop file (after the mod check since
+    2026-11-30, after the last rerun before that, and first in the gate's finally), when land.ps1 ends, or on a signal. A holder killed hard leaves a ticket of a dead process, which every reader
     drops. Chat 1's review (the net): it also leaves once the landing lock no longer names land.ps1's pid (gone, or another landing's:
     a PowerShell that died without its tree and whose pid came back would keep a fresh first-class ticket for good; a lock half
-    written by a beat is no reason), and at twice the gate clock (`--lock`, `--max-ms`). The game's copy of the queue tool has no
+    written by a beat is no reason), and at its cap (`--lock`, `--max-ms`; since
+    2026-11-30 the four limits of the gate and 30 minutes, twice the gate clock before). The game's copy of the queue tool has no
     holder (no land.ps1 runs it).
 
 ## F46: a build of the state walks the store once (2026-11-23, chat 4)
@@ -9956,10 +10248,58 @@ name (`isFolderOf`, `namesStep`). A landing's gate (tools/land.ps1) runs its que
 step, so a worker that waits for its own landing was still reported. Now (src/testQueue.mjs): `readTestQueue` takes the landing lock as
 `lockHolder` reads it (`landing`, from the server's port: data/landing.lock), and `asLandingRun` reads a run of a land-gate folder as the
 lock's `branch` (its `cwd` becomes the branch, `gate` keeps the folder), so b1442-sandbox is B1442's; a lock that is not there, or a branch
-that is unknown, leaves the run as it was, and a branch without a step id stays unmatched. The memory of the last pass keys the branch as
-it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
+that is unknown, leaves the run as it was, and a branch without a step id stays unmatched. A run in exactly that folder's
+mods/workers (the mod check, one check of 2026-11-30) is read the same way; `gate` is still the land-gate folder. The memory of the
+last pass keys the branch as it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
 
+## P2.1: failed wakes as one case (2026-11-27, chat 3, the part "Repeating incidents fixed at the root, failed wakes first")
+
+Of the 262 incidents 73 named a wake, in four shapes. Two still stood, and both were the board's own reading, not the app's failure.
+Design note: `.claude/plans/2026-11-27-p2-failed-wakes-design.md`.
+
+- The app's send answers "not delivered: that session gave no sign of starting on it within 20s" for a chat whose process must first start;
+  the chat came up 40-60 s after every such message (nine of the ten message failures of 11-25..11-27; the lane log: Worker 4 "failed"
+  14:03:22, working 14:04:15 with no launch; the Advisor's launch of 09:49:42 "woke" it one second later). The board's `failedToSend`
+  turned the answer into a verdict at once, against the procedure's own rule (a verdict only from the chat's report), filed "the message did
+  not go", launched needlessly and credited the launch. Now (src/wake.mjs `isSlowStart`, `SLOW_START_WHY`): such an answer is a SENT
+  message (`sentAt` the answer's time, `slow` on the attempt, kept in the file); `heard` gives woke on the report, `pass` fails it after
+  WAKE_VERDICT_MS as any sent message, and only then `nextPath` gives the carry word (B1279) and the launch, as before. The page says
+  "waking · message sent HH:MM by X (the app took longer than 20 s to start it)". The Workers mod is unchanged (no rollout).
+- Nothing runs that could wake a chat (no hand, no courier on the signed-in account, or the app closed): the board filed one "could not
+  wake" per chat and "nobody answers" (X242-X249, X252-X257: six incidents twice). Now one rule, `wake-nothing-runs` (rules/watch.mjs), once a
+  day, while no hand answers (`wakeNoHands`) and the courier has not called within COURIER_ALIVE_MS (`wakeCourierAt`, the record's
+  `courierAt` through the state and the view): its text names the courier's last call and the fix the person can do (NOTHING_RUNS_DO: open
+  the Scheduled section in the Claude app and turn on the courier task of the signed-in account). While it stands, `wake-failed` says
+  nothing of a launch-only failure (a courier's carried word counts as none of a hand's) and `nobody-answers-wakes` nothing at all.
+- Proof the person can see (chat 1's addition): every verdict writes one line to data/wake-outcomes.jsonl (`outcomeOf`: at, chat, spell,
+  path, by, carry, outcome arrived/failed, slow, afterMs, why), on the board that delivers only; the retrospective's script
+  `.claude/overview/delivery-review/scripts/wakes/a.mjs` counts the wakes that arrived or failed and the launches that worked.
+
+The hands route (server.mjs `handsDone`) settles a wake word whose failed result was the slow answer as typed, not failed: the word went, and
+it is that hand's send that went (B1271's lift), as the hand's ok is.
+
+Chat 1's core review (2026-11-27): (1) after a slow answer with no report in the two minutes the launch goes at once: no B1279 carry word, since
+the app itself said the chat did not start on the message. The two concepts live once, in wakeCarry.mjs: a hand's send that WENT
+(`isSendThatWent`: the hand's ok or the slow answer; it lifts the refusal mark and settles the word as typed, also when the answer comes after
+the chat already reported) and a send that went SILENT (`isSilentSend`: went, no report, never the slow answer; it earns B1279's carry word). (2) `wake-nothing-runs` fires on no single snapshot: the courier must be silent for its window and ten minutes more by its
+own call time, or, when it never called this board, the board must have run that long (NOTHING_RUNS_GRACE_MS); the Do stands first in the
+title and names both causes (open the app; if it is open, turn on the courier task of the signed-in account); a chat with no attempt at all is
+no launch-only failure (its own finding stands). (3) The finding's evidence is one line. (4) A chat that woke by itself (`heard`'s `self`: a carried word
+nobody held yet) is the outcome `self`, never an arrival; a hand's message whose ok is still on the way, or a word a carrier holds, is an
+arrival; the retrospective's script counts `self` apart. (b) The one incident counts its quiet from the later of the courier's last call and
+the board's start, and names the day of a call that is not today's.
+(6) VERDICTS is the one list of an attempt's verdicts. Tests: test/wakeRecorded.test.mjs (the launch after a slow silence, a plain silent send
+still carried, self wakes), test/supervisor/wakeNothingRuns.test.mjs (the grace by the courier's time and the board's start, the Do, the
+evidence, the unreachable chat; the wiring from the record's courierAt through the state to the view and the rule), test/wakeOutcomesBoard.test.mjs
+(a dead chat on a running board: the failed outcome line by the clock and the launch that follows, no carry word; the hand's send fact);
+8 more mutants red.
+
+Tests: test/wakeRecorded.test.mjs (the recorded Advisor, Main and Worker 4 cases, Worker 4 altered to never report, a launch that works,
+the refusal and "not found" shapes, the file), test/supervisor/wakeNothingRuns.test.mjs (the 11-25 case, the courier alive or stale, a
+hand's own failure beside it, the start-up check's chats), test/wakeOutcomesBoard.test.mjs (chat 1's review: the wiring on a running board,
+a hand's slow answer through the hands route to the outcome line, the page's words, the word settled as delivered, the courier's call in
+the state and the file); 16 + 5 mutants red.
 ## P1: the builder checks its own result first (2026-11-28, chat 3, the delivery review's proposal 1)
 
 The review (`.claude/plans/2026-11-26-delivery-review.md`): 35% of steps failed their first result check, mostly near misses (median
@@ -10100,12 +10440,14 @@ The runner reads a landing only by the landings line's `kind` (src/landing.mjs `
 line's result and the `stage` land.ps1's `Refuse <why> <stage>` names; land.ps1 only passes the stage on): landed, slot-busy (the lock is
 another's: tried again at once), own-merge (main moved after the runner's merge, or local main is ahead of origin: a fault), own-gate (a
 test file failed again alone, or the mod gate's tests failed: the gate verdict's `cause` "tests", never a stop, a stall, a cap, no
-summary, an exit code, or a run whose every failure is a timeout or a cancellation), rolled-back, rollback-failed, pc-fault (every
+summary, an exit code, or a run whose every failure is a timeout or a cancellation; since 2026-11-30 also a run that hung in the
+change's own test files only), could-not-check (2026-11-30, below: a run of the gate hung or ran out of time; until P3 knows it, the
+runner takes it for a fault), rolled-back, rollback-failed, pc-fault (every
 other refusal; a line without a kind: a fault). own-gate returns the step; rolled-back returns it ("rolled back: <why>", never merged
 with main again, no failing files named) AND counts one fault toward the stop, once per landing, with a note to Main; rollback-failed
 returns it and stops the line at once ("the rollback failed: main or a board may be broken"). Main holding a landing revert of the
 branch that no newer revert undid is never merged: the step is returned to revert that revert. test/landingKind.test.mjs holds the table
-of all 38 Refuse paths of land.ps1 and the shape of its rerun loop (rerun while every failure was the PC's). A merge that no
+of all Refuse paths of land.ps1 and the shape of its rerun loop (rerun while every failure was the PC's). A merge that no
 longer holds the item's head, or whose tree is main's (main reverted the change), is never pushed: the step is returned. A head origin/main
 already holds with no "Revert the landing of <branch> (" after it (land.ps1's own revert subject) is landed at once, before any merge or
 return. A stopped line is the Supervisor rule line-stopped until line-go and an amber note on top of the board; line-out also takes a
@@ -10156,7 +10498,7 @@ only showed in the full gate's result after the slot's wait and the whole run.
 - roles/worker.md names the same command for a builder before land.ps1, and no guard file (test/guardFiles.test.mjs checks that
   neither land.ps1 nor the note holds a second copy of the list).
 - Chat 1's core review: the stage is land.ps1's Invoke-GuardStage. The guard run's output goes to a file of its own next to the gate
-  log (`<gate log>.guards.log`) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
+  log (`<gate log>.guards.log`; src/landing.mjs `isGuardLog` keeps it from counting as a running go-live, B1662) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
   verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
@@ -10188,15 +10530,16 @@ each place did so 4 of 4 times on main's own tool. The gate's log does not say w
     its own each time, and renamed into place. It never throws. If Windows refuses the write or the rename (another program has the
     file open), it is made directly with `createLock`, as before, unless one is there. New copies keep the place of a half-written
     ticket; a copy of before may still remove one made that way. The folder is not the queue's own because a reader may take
-    every file there for a ticket (the big suite's `waitsInRoom` did; it reads only .json now).
+    every file there for a ticket (the full run's `waitsInRoom` did; it went with the full run).
   - **A run may write over its own name.** The name is the moment it came and its live process, so nobody else uses it. A damaged or
     dropped ticket is whole again at its run's next look, and so is one a failed move left behind. The hand-off holder makes a missing
     ticket again at its next look too (250 ms), but mends a damaged one only at its beat (60 s).
   - **Without its ticket in its place** a run looks again after 50 ms instead of a whole poll. The hand-off holder tries at every look
     (250 ms) and says that it holds its place only once its ticket is there.
-- **A ticket that cannot be read** keeps its run's place (`orderEntry`'s `unknown`). It may be a gate's or not, so `aheadOf` counts the
-  line both ways (all unknown tickets as gates, then all as ordinary ones) and takes the larger number. A mix is never tried. With one
-  slot that was never too low, with two or more it was in 211 of 127,928 random lines: part 3 needs a right count for every mix. As a gate alone it moved a settling run back behind it, and a run that came after that
+- **A ticket that cannot be read** keeps its run's place (`orderEntry`'s `unknown`). It may be a gate's or not, so since test-slots
+  (below) `aheadOf` takes the largest count of n + 1 lines for n unread tickets (`linesOf`), which is right for every mix. Before, it took
+  the larger of two (all as gates, then all as ordinary ones). With one slot that was never too low, with two or more it was in 211 of
+  127,928 random lines. As a gate alone it moved a settling run back behind it, and a run that came after that
   one went first. It stops no yield run and settles nobody (gateWaits, gateInLine), and a run never reads its own ticket for its place.
   - **How long others wait.** A damaged one: until its run's next look (5 s by default; the hand-off holder's: its beat at 60 s),
     which writes it again. One that another
@@ -10254,3 +10597,125 @@ until that run ended (also a run that had just started in Full and fenced itself
   not write the mode file, there is no fence, and a run gets Normal on all cores as before.
 - The switch into Low is unchanged: the whole tree of one, two or three runs is on Low's cores at Idle (tested).
 - The line in the log says that what Low left behind "is given back", no longer at what.
+
+## Test-slots: more than one test run at once (2026-11-30, chat 4; chat 1's plan and decisions)
+
+The person: "you can try to run 2-3 tests at once if you meassure that it wont lag and that its not the case in low mode." That week 465
+runs of the chats waited 185 hours (overlapping) for 21 hours of work. The number is 1 when this lands; chat 1 raises it by hand after
+measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
+
+- **One place.** The number is the board's setting `testSlots` (src/config.mjs: 1, range 1 to 3, this PC's key). The mode-writer board puts
+  it in the mode file (`slots: { full: n }`) with every beat, and `slotsOf` reads it at every look. **Always one:** in Low, and when the
+  file is missing, old, unreadable, of a board that is gone, or without a right number. HEAVY_RUN_SLOTS counts only on a lock of a test's
+  own, never on the PC's real one.
+- **Set, shown, set back.** "Test runs at once" in the ⚙ panel of the PC's first board (− and +); another board shows none and refuses a
+  change (409). It goes into config.json and the mode file at once, so waiting runs have it at their next look (5 s); by hand in
+  config.json it needs a restart. The CPU line gives the number in use, by the queue's own `slotsOf`. A change counts for starts from
+  then on: runs at work finish, and nothing new starts until fewer run than the new number. Low does that with one. A run that had
+  looked for the last time just before can still start, once; its own fence then reads Low's cores, and the board's Low pass sets
+  what it starts.
+- **"This run must be alone"** is one check, `besideOf` (how many runs may go beside the run of a lock or a ticket): none for a gate, its
+  reruns and the hand-off holder's ticket (all first-class: RUNS_BESIDE_GATE, 0, with its reason beside it), for a
+  measurement (`perf-`, `b<n>-measure`, `measure`, each also after `yield:` or `idle:`), for an old copy's run (no `lanes: 2` on its ticket or lock) and for
+  one that cannot be read. Such a run starts only when nothing runs, and nothing starts beside it.
+- **One rule**, `mayStart`: a run starts when fewer tickets go before it than there is room under the limit, which is the slots, or less
+  when the run itself, a holder or a ticket before it must be alone. So while a gate waits only the runs the order puts before it (the
+  30-minute lead) start, and the slots drain. With a limit of one it is the one-slot queue: same order, give-way and settle room, so
+  no new ring of waits. A holder counts every slot file, also one beyond the number. gateWaits uses the same limit: a yield run beside
+  others gives way when a gate waits, also with a slot free.
+- **Unread tickets, for any mix.** Each may be a gate's or not, and a run starts only when it may in every line that gives. Only the LATEST
+  gate moves a settling run back, so n unread tickets need n + 1 lines (`linesOf`), not 2^n: the oldest k as gates, the others as ordinary,
+  for each k. Chats 2 and 4 built the count apart from each other, and both were right. Chat 4's stays, because the start rule and the
+  look after the take need the lines themselves, not only the largest count. The test is chat 2's, made for its own code
+  (test/aheadOfMixes.test.mjs): 100,000 seeded random lines with up to six unread tickets, and 5,000 where one can also be an old copy's,
+  against every mix; it fails on the count of before. Another 5,000 compare `mayStart` with holders and runs that must be alone.
+  Chat 4's own comparison, 130,000 lines of the same kind, was right too, and is gone: one comparison is enough.
+- **Two runs that take at once.** With one slot the lock file decided who was first; with more, two runs that both saw room can each make a
+  slot of their own. So a run makes its lock with `taking` (its ticket's name) and looks again (`keeps`) before it says "runs now"; of
+  two new copies at least one sees the other. Chat 1's fixed rule: a run that has decided keeps its slot; of two that still decide, the
+  one the order puts first. A taking run's place is read from its lock, so it counts also when its ticket was dropped in a long pause.
+  It waits for a taking run behind it only when the two may not go together (or for a lock just being written), at most 5 s
+  (HEAVY_RUN_TAKE_MS), and gives its slot back then. A run that must be alone takes slot 1 only.
+- **Why the give-back ends.** A is ahead and gave its slot back after 5 s, because taking run B, behind it, did not decide.
+  1. *A does not try again against that lock:* takeTurn's look counts a taking lock as a holder, by the same rule. A can try again only
+     when something else changed (a run ended, the number went up), and then loses at most one more wait, within point 2's time.
+  2. *A taking lock always ends.* Awake, B decides or gives back in about 6 s. An ended process counts for nothing at once. A paused one does
+     not beat: a waiter frees it after 5 minutes and two of its own beats (about 7 minutes, a sleep of the PC apart).
+  3. *The same two do not repeat it by themselves:* on waking B looks, sees A ahead, and gives back when they may not go together. If it was
+     paused after its last look and its lock is still its own, it runs, and A waits for it as for any run.
+  4. *Left:* every further give-back after a wait needs a new pause of over 5 s. Pauses without end have no bound; land.ps1 has its own.
+- **A paused run never starts on a slot it lost.** Each look first checks that the lock is still its own text, and the run starts only once its
+  lock says it has decided, written over that same text. Left, as with every beat before: `rewriteLock` reads and then renames.
+- **A starting run counts once.** Its lock names its ticket (`ticket`), which is still there for a moment; counted as both it made the next
+  run wait a whole poll (found by the old two-slot test).
+- **One run per work** (`workOf`): two runs of the same work never go at once. Runs of one worktree share its node_modules link and build
+  output, and tools/test.mjs ends every process of its folder after a stall. In a checkout (the nearest folder up with a .git) it is the
+  checkout alone, whatever the label. Elsewhere, such as the project folder where many runs start, it is the folder and the step the label
+  names (`stepInLabel`: check-b1629, yield:b1629-mutant1 and b1629-r2 are one work; a test says that it agrees with the board's
+  `namesStep`), or else the label's first part, without `yield:` or `idle:` and up to the first `-` (yield:ticket-side is ticket). So
+  two jobs of one step wait for each other there, and different work can go together. **It cannot see** jobs for other work, by their
+  labels, that work in the same worktree from outside it, or a job from outside and one started in that worktree.
+  **The order in one work:** with 2 or 3 slots a later run can start before an older one of the same work, when it looks first after
+  their run ended (they never overlap, and it passes no gate).
+- **The mod check runs alone too**, since one check (2026-11-30, "One check of all tests for every go-live" above) put it through the
+  queue: first-class, at the gate's place, with the hand-off place kept until it has ended.
+- **Old copies** (28 of the board's worktrees and the game's on 2026-11-30) allow one by themselves: one waits until no slot is held, the
+  runs behind it in the line wait too, so it gets its turn, and nothing new starts beside it. One from before F39 ranks last and
+  could wait long. Ends with the game's pull request and main merged into the open worktrees. **Left:** a new ordinary run that takes slot 2
+  or 3 and looks, and an old copy that looked just before and takes slot 1 after; a new gate and an old copy both take slot 1 only. A
+  copy that allows two could start beside any run: slots-compare.mjs lists such worktrees (none on 2026-11-30, 18:30).
+- **Files at once.** All runs share the 20 work threads at below normal priority, as before; no blocks of threads per run (chat 1: measure
+  first). tools/test.mjs takes its 12 files shared out over the runs that may go at once when it starts (HEAVY_RUN_AT_ONCE, from the
+  queue tool: the slots then, 1 for a run that is alone): 6 with two, 4 with three. A run under another keeps the outer run's number.
+  **A plain `node --test` stays as it is, and can start up to 19 files at once in the queue's fence** (measured: one less than the threads
+  it may use; NODE_OPTIONS cannot set it). Outside the queue it is up to 23. That is why it is measured before the number goes up.
+- **A run whose fence fails** runs unfenced as before. Of 379 runs with a recorded fence 10 had none, all for a missing or old mode file, and
+  that is one slot, so there is no second run then (also while another still runs: tested).
+- **The measurement:** the lag recorder's `person` and `runs`, and `tools/slots-compare.mjs` (chat 3; read-only, no verdict) with
+  the overlap of each run. Back to 1 at once when the person notices lag, or lag, first failures or run times get clearly worse.
+- The run log's `slots` are those when the run took its slot.
+
+Tests: test/testSlots.test.mjs (setting, writer, panel, CPU line), test/testSlotsQueue.test.mjs (real runs, the real old copy 6e18ab56, hung
+and paused processes), test/aheadOfMixes.test.mjs (any mix), test/testRun.test.mjs (files at once), test/slotsCompare.test.mjs (the measurement).
+
+## The Away switch, parts 1 and 2 (2026-11-29, chat 4; reviewed until 2026-11-30)
+
+The person, 2026-11-29: "yes while im away you can run all the tests you want but this is not sustainable. using board only. no way to say
+im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the switch and the PC kept awake. The rest follows.
+
+- **The switch** (`away()` of `cpuLimiter`, `POST /api/cpu` with `{ away, until }`) is no third level: it stands beside Full. Switched on
+  from Low it sets Full, with the same restore passes, and a test run that goes gets its own fence back (tested with one and three runs,
+  also when Away ends meanwhile). **Low ends Away**; Full leaves it as it is. It runs only on the PC's first board (the mode writer).
+- **Its time** is optional, at most 7 days ahead, rounded up to a whole minute; at that time Away ends by itself. Without one it goes on until
+  it is switched off. A half-filled box is refused at the click (`validity.badInput`: the browser gives '' for it, as for an empty box, so
+  Away went on with no end). With Away on and no end the box is empty.
+- **Kept** in `data/cpu.json` beside the level, so a restart keeps it, and written into the mode file with `slots` beside it. It changes no
+  number of test runs (its own number comes after 2 at once is measured). A kept one that cannot stand (with Low, past its time, over 7 days,
+  a board without keepers) is dropped.
+- **One read** (`readKept`): the level, its time, who and Away come from one text, tried again while Windows holds the file. Only a file that
+  is not there, or broken, means "no Away". On any other error the pass ends and the next one reads it again; until then nothing is told,
+  so a file held for a moment at a board start never ends the keepers. The board's own Normal priority (F24) is begun before
+  that read, and neither waits for the other: what is kept is told at once, and the pass goes on when both are done. A click
+  in that time changes nothing and gets the error. A slow first read never undoes a click made meanwhile.
+- **One rule for every change** (`changed`: a click, Low, the time, a kept one that is dropped): it is told and applied whether or not it
+  could be saved. What is not saved is tried again at each pass (`unsaved`), and the page says so until it is. The click gets an error only when
+  it is still not saved after its own pass, never because a pass failed (its own, or one it waited for: it still runs its own). **Left:** a board that ends before any pass could save starts with the old choice; the page
+  says that too.
+- **The keepers** (src/away.mjs) are a pair of the board's own (`-Name away`, its own stop file), started through WMI and ended only by that
+  stop file, never killed; a pair a chat started is never touched. `keepAwakeDir` is always a whole path (`keepAwakeDirOf`): WMI works from
+  another folder than the board, which looks whether the scripts are there.
+- **Only a listing that shows the pair proves that the PC stays awake.** The note "The keepers did not start: the PC may sleep." stands from a
+  refused start. "The board does not see its keepers running: the PC may sleep." stands once no listing has shown the pair for 2 minutes
+  (`NOT_SHOWN_MS`: a start WMI took that ended at once, or listings that keep failing while the pair may well run). Each goes only with a listing that shows the pair. While any note of the keepers is up, the line does not say that the PC
+  stays awake.
+- **Shut down** (the person's button, `endAwayAtShutdown`) switches Away off and waits for the stop file, for up to 10 s. That file is
+  written with the usual tries (`again`). The board's log says it when they all failed, or when the wait was too short. When
+  cpu.json could not be read since the start, it is read once more (a third of the wait). When that does not work either, the log says that
+  Away could not be read, and no stop file is written: without a listing nobody knows that a pair runs, and a file that is left
+  could end a later one. Nothing else in the board could end the keepers once it is closed for good (with no end they
+  run for up to 24 hours). A restart, a go-live and a crash never end Away. **Left:** after any of these lines in the log the keepers can stay
+  until their own time. The wait can be too short when a start of the keepers (WMI, up to 30 s) is still on its way: the stop file is
+  only written after it, and the board may have ended by then.
+
+Tests: test/away.test.mjs, test/awayKeepers.test.mjs, test/awayLimiter.test.mjs, test/awayRound2.test.mjs, test/awayReview.test.mjs (the core
+review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (with the number of test runs). No test starts a keeper.

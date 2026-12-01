@@ -188,3 +188,11 @@ export function askFiledMs(item) {
   if (!Number.isFinite(start)) return Number.NaN
   return start + (/:\d\d:\d\d$/.test(written) ? 1000 : MINUTE) - 1
 }
+
+const ANY_STAMP = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s/
+
+/** When an item was made (ms): its first History line, else its Since; NaN when neither says. (B1629: here for qaTask.mjs and resultCheck.mjs alike.) */
+export function madeAtMs(item) {
+  const first = (item?.sections?.get('History') ?? []).map(one => ANY_STAMP.exec(String(one))?.[1]).find(Boolean)
+  return sinceMs(first ?? valueOf(item, 'Since'))
+}
