@@ -2,7 +2,7 @@
 // own rows say of background work. No engine here.
 import type { BoardRole, ChatRole } from '../types'
 
-import { MONITOR_MOST_MS, NO_OUTCOME, TASK_ID, backgroundStartOf, monitorEndsAt, parseEnvelope } from './board'
+import { MONITOR_MOST_MS, NO_OUTCOME, TASK_ID, backgroundStartOf, mayStartBackground, monitorEndsAt, parseEnvelope } from './board'
 import type { Envelope, Outcome, TurnContext, TurnReport } from './board'
 import { roleFrom } from './chats'
 
@@ -10,6 +10,14 @@ import { roleFrom } from './chats'
 export type KeptLine = { envelope: Envelope; outcome: Outcome; session: string | null; isPauseSeen: boolean; isCleared: boolean }
 /** The chat's own turn as it ran when the record was written: what its end needs. */
 export type KeptTurn = { since: number | null; isTold: boolean; asked: boolean; reported: boolean; step: string | null; more: boolean; entered: string[] }
+
+/**
+ * B1647: the chat's own calls that may start background work (`mayStartBackground`) and whose end this copy has not heard (`open`),
+ * each by its `tool_use_id`: its own that run now (`ends` null), and those that ran at a load (`ends`: when it stops looking for
+ * their result). `until`: how long those count as background work while their result cannot be read (null: not begun).
+ * `ended`: the tasks it heard end meanwhile.
+ */
+export type KeptCalls = { open: { id: string; ends: number | null }[]; until: number | null; ended: string[] }
 
 /**
  * The record. It lives in `$.state`, which the host holds in its memory until the session's end (a /clear included): it outlives a
@@ -50,6 +58,7 @@ export type KeptCopy = {
   takes: { count: number; steps: [string, number][]; envelopes: [string, number][] }
   /** A prompt or a turn came in since the clear on its way was decided. */
   isClearLate: boolean
+  calls: KeptCalls
   me: { name: string; role: ChatRole } | null
   dir: string | null
   role: BoardRole | null
@@ -68,9 +77,17 @@ function lineOf(raw: unknown): KeptLine | null {
   return { envelope, outcome: { ...NO_OUTCOME, ...(isRecord(raw.outcome) ? raw.outcome : {}) } as Outcome, session: textOf(raw.session), isPauseSeen: raw.isPauseSeen === true, isCleared: raw.isCleared === true }
 }
 
+/** B1647: the calls of a record; none in one from before them (0.39.0), which is whole without; null: damaged. */
+function callsOf(raw: unknown): KeptCalls | null {
+  if (raw === undefined) return { open: [], until: null, ended: [] }
+  if (!isRecord(raw) || !Array.isArray(raw.open) || !(raw.until === null || isTime(raw.until))) return null
+  if (!raw.open.every(one => isRecord(one) && typeof one.id === 'string' && one.id !== '' && (one.ends === null || isTime(one.ends)))) return null
+  return { open: raw.open as KeptCalls['open'], until: raw.until, ended: textsOf(raw.ended) }
+}
+
 /**
  * The record as the host gives it back, or null for anything that is none. What says whether the chat works (its order, its
- * report, its background work, its turn, its open questions) must be whole: one damaged part there and the record is not
+ * report, its background work and the calls that may start some, its turn, its open questions) must be whole: one damaged part there and the record is not
  * believed at all, so nothing of it can read as "idle, nothing runs". The rest falls back part by part.
  */
 export function parseKept(raw: unknown): KeptCopy | null {
@@ -82,6 +99,8 @@ export function parseKept(raw: unknown): KeptCopy | null {
   const turn = raw.turn
   if (turn !== null && !(isRecord(turn) && (turn.since === null || isTime(turn.since)) && typeof turn.isTold === 'boolean')) return null
   if (!isCount(raw.forms)) return null
+  const calls = callsOf(raw.calls)
+  if (calls === null) return null
   const last = raw.last
   const takes = isRecord(raw.takes) ? raw.takes : {}
   const me = raw.me
@@ -99,6 +118,7 @@ export function parseKept(raw: unknown): KeptCopy | null {
     held: lineOf(raw.held), waiting: lineOf(raw.waiting),
     takes: { count: isCount(takes.count) ? takes.count : 0, steps: pairsOf(takes.steps), envelopes: pairsOf(takes.envelopes) },
     isClearLate: raw.isClearLate === true,
+    calls,
     me: isRecord(me) && typeof me.name === 'string' && (me.role === 'main' || me.role === 'worker') ? { name: me.name, role: me.role } : null,
     dir: textOf(raw.dir),
     role: roleFrom(raw),
@@ -142,16 +162,19 @@ export function endedTasks(text: string): string[] {
 }
 
 /** A row of the conversation as `$.session.messages` answers it: what this module reads of it. */
-export type SeenRow = { role?: unknown; text?: unknown; toolResults?: readonly unknown[]; toolUses?: readonly { tool?: unknown; input?: unknown; result?: unknown; text?: unknown; isError?: unknown }[] }
-/** A task the rows say was started and not ended, and the longest it can run by its own start: a Monitor's deadline; null: no such time. */
-export type OpenTask = { id: string; mostMs: number | null }
+export type SeenRow = { role?: unknown; text?: unknown; toolResults?: readonly unknown[]; toolUses?: readonly SeenUse[] }
+/** A call in a row: its id is the one its `tool.call` carried. */
+type SeenUse = { tool?: unknown; tool_use_id?: unknown; input?: unknown; result?: unknown; text?: unknown; isError?: unknown }
+/** A task the rows say was started and not ended: the longest it can run by its own start (a Monitor's deadline; null: no such time), and the call that started it. */
+export type OpenTask = { id: string; mostMs: number | null; call: unknown }
 
 /**
  * What the conversation's own rows say of background work: the tasks started and not ended (`open`), and those that ended, by
  * the rules the mod notes a call and a note by (`backgroundStartOf`, `endedTasks`, TaskStop). An open task of theirs is a guess,
  * never more: the rows may reach back before this process, and they are the conversation's user and assistant rows alone. A note
  * that came into a running turn is kept by the app as an attachment, in no row here (about one note in four), and a Monitor's may
- * carry no status: both tasks read as open.
+ * carry no status: both tasks read as open. Which open ones count: all of them at an unsure start (register.tsx `beginAnew`), else
+ * only those of a call that ran at the load (B1647, `readGap`): the end of one an earlier call started may be in no row.
  */
 export function backgroundIn(rows: readonly SeenRow[]): { open: OpenTask[]; ended: string[] } {
   const open = new Map<string, OpenTask>()
@@ -167,7 +190,7 @@ export function backgroundIn(rows: readonly SeenRow[]): { open: OpenTask[]; ende
       else {
         const id = backgroundStartOf(String(use.tool ?? ''), input, { result: use.result, text: use.text })
         // The longest a Monitor runs: its own time, or the app's most when it gives none (a persistent one).
-        if (id !== null && !ended.has(id)) open.set(id, { id, mostMs: use.tool === 'Monitor' ? monitorEndsAt({ result: use.result }, 0) ?? MONITOR_MOST_MS : null })
+        if (id !== null && !ended.has(id)) open.set(id, { id, call: use.tool_use_id, mostMs: use.tool === 'Monitor' ? monitorEndsAt({ result: use.result }, 0) ?? MONITOR_MOST_MS : null })
       }
     }
     if (row.role === 'user' && typeof row.text === 'string') for (const id of endedTasks(row.text)) end(id)
@@ -176,14 +199,27 @@ export function backgroundIn(rows: readonly SeenRow[]): { open: OpenTask[]; ende
 }
 
 /**
- * Whether a call made since the last prompt still runs (a tool, a question, a popup): it has no result yet. Every call is a row of
+ * The calls made since the last prompt that still run (a tool, a question, a popup): they have no result yet. Every call is a row of
  * its own, also of those made side by side, so a newer one may be done before it. A prompt is a user row with a text and no
  * result: what stood open before it runs no more.
  */
-export function isCallOpen(rows: readonly SeenRow[]): boolean {
+function usesOpen(rows: readonly SeenRow[]): SeenUse[] {
+  const open: SeenUse[] = []
   for (const row of [...rows].reverse()) {
-    if (row.role === 'user' && typeof row.text === 'string' && row.text.trim() !== '' && (row.toolResults?.length ?? 0) === 0) return false
-    if ((row.toolUses ?? []).some(use => use.result === undefined && use.text === undefined && use.isError !== true)) return true
+    if (row.role === 'user' && typeof row.text === 'string' && row.text.trim() !== '' && (row.toolResults?.length ?? 0) === 0) break
+    open.push(...(row.toolUses ?? []).filter(use => use.result === undefined && use.text === undefined && use.isError !== true))
   }
-  return false
+  return open
+}
+/** Whether any of them still runs. */
+export function isCallOpen(rows: readonly SeenRow[]): boolean {
+  return usesOpen(rows).length > 0
+}
+/** B1647: the ids of those that may start background work. */
+export function callsOpen(rows: readonly SeenRow[]): string[] {
+  return usesOpen(rows).flatMap(use => (mayStartBackground(String(use.tool ?? '')) && typeof use.tool_use_id === 'string' && use.tool_use_id !== '' ? [use.tool_use_id] : []))
+}
+/** B1647: the ids of every call the rows name. */
+export function callsNamed(rows: readonly SeenRow[]): Set<unknown> {
+  return new Set(rows.flatMap(row => (row.toolUses ?? []).map(use => use.tool_use_id)))
 }

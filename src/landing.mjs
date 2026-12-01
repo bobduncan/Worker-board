@@ -227,7 +227,16 @@ export function lockHolder(file, now = Date.now()) {
 export const RUNNING_LOG_MS = 90 * 60_000
 /** A branch as the gate log's name carries it (tools/land.ps1: every other character becomes "-"), lower case: "qa/b866-x" is "qa-b866-x". */
 export const logBranchName = branch => String(branch ?? '').trim().replace(/[^A-Za-z0-9._-]/g, '-').toLowerCase()
+/** A gate log's name, `<stamp>-<branch>.log`; it also fits the guard log beside it (GUARD_LOG_SUFFIX), which `isGuardLog` leaves out. */
 const LOG_NAME = /^\d{8}-\d{6}-(.+)\.log$/
+/**
+ * B1662 (chat 1's F108): tools/land.ps1's guard stage (Invoke-GuardStage) writes the guard tests' output to `<gate log>.guards.log`. That
+ * name fits LOG_NAME too, and no landings line names it (the line names the gate log), so it read as a running go-live for 90 minutes
+ * after its go-live ended (live 2026-11-30 20:58: "b1629-owed-check-stays.log.guards"), and as the newest file it could hide a real one.
+ * Only a name ending in `.log.guards.log` is left out: a branch such as "fix.log" (gate log `<stamp>-fix.log.log`) is still found.
+ */
+export const GUARD_LOG_SUFFIX = '.guards.log'
+export const isGuardLog = name => String(name).endsWith(`.log${GUARD_LOG_SUFFIX}`)
 
 /**
  * The landed lines of `<dir>/landings.jsonl`, oldest first: `[{ branch, at (ms), result, gateLog, by, head, boards (how many), remote
@@ -262,7 +271,8 @@ export function landedLines({ dir }) {
 /**
  * The branch a landing (tools/land.ps1) runs for now, or null. The lock while it stands and is younger than its stale limit (since
  * F39 the script takes it BEFORE the gate and beats during it), else the newest gate log `<dir>/landings/<stamp>-<branch>.log` younger than RUNNING_LOG_MS
- * that no landings line names yet (`gateLog`): the gate of a landing in progress. P1 (2026-11-09, the double hold guard): the
+ * that no landings line names yet (`gateLog`): the gate of a landing in progress. Its guard log (`isGuardLog`, B1662) and its
+ * `.daily` file are no gate logs: never counted. P1 (2026-11-09, the double hold guard): the
  * hand-over gives no step back whose branch this names.
  */
 export function runningLanding({ dir, now = Date.now(), staleMs = STALE_LOCK_MS, logMaxMs = RUNNING_LOG_MS }) {
@@ -271,7 +281,7 @@ export function runningLanding({ dir, now = Date.now(), staleMs = STALE_LOCK_MS,
   const logs = join(dir, 'landings')
   if (!existsSync(logs)) return null
   const named = new Set(landedLines({ dir }).map(one => one.gateLog).filter(one => one !== null))
-  const open = readdirSync(logs).filter(name => LOG_NAME.test(name) && !named.has(name)).map(name => {
+  const open = readdirSync(logs).filter(name => LOG_NAME.test(name) && !isGuardLog(name) && !named.has(name)).map(name => {
     let modified = Number.NaN
     try {
       modified = statSync(join(logs, name)).mtimeMs

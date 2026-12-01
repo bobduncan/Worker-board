@@ -5230,11 +5230,37 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   compaction or those rows. The rows may also be older than the process. The look for a note that came between two copies has
   the same blind spot, so a task taken over counts 45 minutes from the load once its turn is seen to go on over the load (a
   call of the model's); a chat that waits idle, or whose turn ended with the load, has none: a note there starts a turn.
+- **A call that runs at the load (B1647, Workers mod 0.40.0)** and then starts background work (a long command the app moves there
+  itself, a call that waited for a popup): the old copy notes the task when the call ends, after the new one went on from the
+  record, so the chat said that nothing runs, and a worker read "Stopped" while its work went on. Now the record names the chat's
+  own Bash, PowerShell and Monitor calls that still run (`calls`, each by its `tool_use_id`, which the rows name too; written when
+  such a call's hook begins, before it waits for anything, and when it ends, never with neither the call nor its task in it). The
+  new copy reads their results from the rows (`readGap`, the one read of the rows after a load, for a note between the copies
+  too): at every ping, also in the turn (a compaction may take the row), and at the turn's end before it is told, for a second
+  at most.
+  - **Only the task of such a call counts**, as a guess: 45 minutes from the read (a PC's sleep moves them; a load's 45 minutes do
+    not shorten them), a Monitor to its own deadline, 30 minutes at most. Never one of an earlier call (its end may be in no
+    row), of an earlier process (its record is not taken over), from before a /clear (it empties the calls), of a subagent (its
+    calls are in no record), nor one that ended: in the rows, or heard by this copy or the one before it first (`endsHeard`: a
+    note, a TaskStop).
+  - **Not read yet when no turn runs** (the rows cannot be read, or name no result): idle WITH background, 10 minutes from the first
+    such read (`callsUntil`, in the record: a second load goes on with it; it goes with the last of its calls), tried at every ping,
+    also after those 10 minutes. A call over 60 rows back is looked for in the whole conversation (4096 rows), only when no turn
+    runs. One that is not there any more has no result to read: "not sure" for those 10 minutes, and no more is read for it.
+  - **It stops looking** when the call has its result, failed or was refused, when a prompt came after it (`isCallOpen`'s rule), at
+    a /clear, and 6 hours after the first load (a PC's sleep not counted).
+  - **Which calls ran at the load**: the record says so, also with a late host answer (no copy writes before it) and over a second
+    load (the calls keep their end time). A record without them (0.39.0) is taken over as before, with none; a damaged part of
+    them makes the whole record not sure. **An unsure start** has no record: its one read of the rows gives the calls with no
+    result that this copy did not hear begin (one that only begins after it is this copy's own from its start on).
+  - **What failing would look like:** a worker reads "Stopped", or a chat idle with nothing in the background, while a command
+    called before a load still runs; or a chat says background for up to 45 minutes after such a command ended. **Not proven
+    live:** no load is made on purpose, so the tests are its proof.
 - **A host that refuses or is late decides nothing.** No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
-  late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a prompt,
-  a task's end, a /clear, a step taken, a newer envelope, a word typed) is newer than the record and stands; until then the
-  mod's own /clear is let go.
+  late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a
+  /clear; a task's end: `endsHeard`; a call that may start background work: `runningCalls`; and a prompt, a step taken, a newer
+  envelope, a word typed) is newer than the record and stands; until then the mod's own /clear is let go.
 - **A turn no copy heard start** (a load while one starts). The turn is in the record before its report goes out, and where none
   was taken over it is doubted (`isTurnDoubted`): the first call of the model's says busy, and its end is told, from its own
   event when no call came. A record that says busy with no turn is not sure. What ends the doubt: a turn of the chat's own that
@@ -5261,6 +5287,13 @@ is not cleared), a clear that a prompt came in before (let go) and the clears' t
 end or for the ping after a clear (the record lets go of it before it is typed: a load right then loses it, never types it
 twice), the takes that make such a line stale, the ids typed, the run stamped on words in the app's queue (else the second of
 two was never told typed), the words beside the next prompt, who the chat is.
+
+**What a load still loses, at a cost** (each only after a call that ran at the load, so rare; then as before B1647: the task is
+not counted, once the 10 or 45 minutes of "it may run" are over): its call had its result before an unsure start read the rows (the
+host answered late), or that one read failed; a compaction took its row before any ping read it; the load came in the few milliseconds between the start of the call's hook and
+the write of its record; the load of 0.40.0 itself, as 0.39.0
+named no calls. And a task whose end came into a running turn unheard, or whose Monitor's note had no status, counts its whole 45
+minutes or deadline.
 
 **What a load still loses, at no cost:** timers and readings (read anew: cards, statuses, the pause, the open instructions, the
 tools it may call, its own agents' names: a missing name only refuses a clear); marks of something said once (the stop and pause
@@ -8093,8 +8126,10 @@ part P1 (rev 2, three reviews folded in); built by chat 3.
   (workLines.mjs). No start, wake or hand-over code changed. Tests: `test/landedWait.test.mjs`, `test/landedWaitBoard.test.mjs`.
 - **The double hold guard**: the hand-over's decision gives no step back whose branch a landing is running for now (`landing`:
   src/landing.mjs `runningLanding`, the landing lock's branch while the lock is younger than its stale limit, else the newest gate log
-  `data/landings/<stamp>-<branch>.log` younger than 90 minutes that no landings line names yet, since the script takes the lock only
-  AFTER the gate; server.mjs passes it to BOTH paths, the turn-end `decideFor` and the periodic `handoverPass`): B1081's land.ps1 was
+  `data/landings/<stamp>-<branch>.log` younger than 90 minutes that no landings line names yet, for a lock that cannot be used (torn,
+  stale, unreadable; since F39 the script takes it BEFORE the gate and beats during it). The go-live's guard log beside it
+  (`<gate log>.guards.log`, `isGuardLog`, B1662) is no gate log: it once read as a running go-live for 90 minutes after its go-live
+  ended. server.mjs passes it to BOTH paths, the turn-end `decideFor` and the periodic `handoverPass`): B1081's land.ps1 was
   Worker 4's while the board handed the step to Worker 5. The "go on" line still goes. And a landed line for the step's branch
   (`landedLines`, `landings` in the facts) is the holder's progress, so no give-back fires right after the release. The log names
   a branch cleaned (land.ps1: every other character is "-"), so the guard compares both sides as the log would name them
@@ -8553,7 +8588,12 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   2 s, showed no part and no delay of 1 to 2 s.
 - **The wiring in one place** (B1638, src/supervisor/syncPorts.mjs): the run's reads as the board wires them (its git and process
   listing through the children's thread, the kept store, the marks, the two files), one function server.mjs calls. Until then it
-  stood in server.mjs, and a copy with all of it undone passed every test.
+  stood in server.mjs, and a copy with all of it undone passed every test. B1677: the function's own default thread is tested as it
+  is (B1638's tests gave a thread of their own, so a default put back to the loop passed): over a real repository, Node's
+  diagnostics channel `child_process` (it tells only of children the loop's own thread starts) hears none of sync's git or its
+  listing, and hears each with the loop's runner as the control. No clock and no stand-in, so a busy PC cannot fail it. The timing
+  of the two files' JSON (`syncRead`) is tested on a real board with sync.json there, and readKept's use of the `parse` it is given in
+  `test/write.test.mjs`.
 - **The store as the board keeps it** (src/work/read.mjs `keptItemsOf`): sync reads the keeper's store (read anew after every write's
   reset, and at least every 30 s), never its `last()` from before a write; a keeper that cannot read falls back to a whole read.
 - Pinned by `test/syncOffLoop.test.mjs` (the 20:18:43 case; the thread's answers as the loop's; the fallback and a thread that ends; one
@@ -9908,7 +9948,8 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   Tests: test/pcSpeed.test.mjs, test/goliveFiles.test.mjs (the real `--gate`), test/landScript.test.mjs (a real landing).
 - **Which cases failed** (tools/openFilesReporter.mjs, src/testEvents.mjs `readRun`). The reporter, whose lines already named the open
   files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
-  failures leaves out, and `late` when its timeout or its parent cancelled it. A file that failed outside any case (it could not be
+  failures leaves out, and `late` when it only timed out, also on a limit of its own (the text of its error, by gateVerdict's
+  `LOAD_FAILURE`), or was cancelled. Such an own limit still counts as done in the `end` line. A file that failed outside any case (it could not be
   loaded, or its process ended early) gets one with no case.
   A group that failed only for a case in it and a todo get none; a failed hook and the cases it cancelled do. When the run ends by
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
@@ -10457,7 +10498,7 @@ only showed in the full gate's result after the slot's wait and the whole run.
 - roles/worker.md names the same command for a builder before land.ps1, and no guard file (test/guardFiles.test.mjs checks that
   neither land.ps1 nor the note holds a second copy of the list).
 - Chat 1's core review: the stage is land.ps1's Invoke-GuardStage. The guard run's output goes to a file of its own next to the gate
-  log (`<gate log>.guards.log`) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
+  log (`<gate log>.guards.log`; src/landing.mjs `isGuardLog` keeps it from counting as a running go-live, B1662) and the gate log gets one pointer line (`guards: green|N file(s) red|no verdict ...`), so the gate's
   verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
@@ -10636,3 +10677,45 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
 
 Tests: test/testSlots.test.mjs (setting, writer, panel, CPU line), test/testSlotsQueue.test.mjs (real runs, the real old copy 6e18ab56, hung
 and paused processes), test/aheadOfMixes.test.mjs (any mix), test/testRun.test.mjs (files at once), test/slotsCompare.test.mjs (the measurement).
+
+## The Away switch, parts 1 and 2 (2026-11-29, chat 4; reviewed until 2026-11-30)
+
+The person, 2026-11-29: "yes while im away you can run all the tests you want but this is not sustainable. using board only. no way to say
+im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the switch and the PC kept awake. The rest follows.
+
+- **The switch** (`away()` of `cpuLimiter`, `POST /api/cpu` with `{ away, until }`) is no third level: it stands beside Full. Switched on
+  from Low it sets Full, with the same restore passes, and a test run that goes gets its own fence back (tested with one and three runs,
+  also when Away ends meanwhile). **Low ends Away**; Full leaves it as it is. It runs only on the PC's first board (the mode writer).
+- **Its time** is optional, at most 7 days ahead, rounded up to a whole minute; at that time Away ends by itself. Without one it goes on until
+  it is switched off. A half-filled box is refused at the click (`validity.badInput`: the browser gives '' for it, as for an empty box, so
+  Away went on with no end). With Away on and no end the box is empty.
+- **Kept** in `data/cpu.json` beside the level, so a restart keeps it, and written into the mode file with `slots` beside it. It changes no
+  number of test runs (its own number comes after 2 at once is measured). A kept one that cannot stand (with Low, past its time, over 7 days,
+  a board without keepers) is dropped.
+- **One read** (`readKept`): the level, its time, who and Away come from one text, tried again while Windows holds the file. Only a file that
+  is not there, or broken, means "no Away". On any other error the pass ends and the next one reads it again; until then nothing is told,
+  so a file held for a moment at a board start never ends the keepers. The board's own Normal priority (F24) is begun before
+  that read, and neither waits for the other: what is kept is told at once, and the pass goes on when both are done. A click
+  in that time changes nothing and gets the error. A slow first read never undoes a click made meanwhile.
+- **One rule for every change** (`changed`: a click, Low, the time, a kept one that is dropped): it is told and applied whether or not it
+  could be saved. What is not saved is tried again at each pass (`unsaved`), and the page says so until it is. The click gets an error only when
+  it is still not saved after its own pass, never because a pass failed (its own, or one it waited for: it still runs its own). **Left:** a board that ends before any pass could save starts with the old choice; the page
+  says that too.
+- **The keepers** (src/away.mjs) are a pair of the board's own (`-Name away`, its own stop file), started through WMI and ended only by that
+  stop file, never killed; a pair a chat started is never touched. `keepAwakeDir` is always a whole path (`keepAwakeDirOf`): WMI works from
+  another folder than the board, which looks whether the scripts are there.
+- **Only a listing that shows the pair proves that the PC stays awake.** The note "The keepers did not start: the PC may sleep." stands from a
+  refused start. "The board does not see its keepers running: the PC may sleep." stands once no listing has shown the pair for 2 minutes
+  (`NOT_SHOWN_MS`: a start WMI took that ended at once, or listings that keep failing while the pair may well run). Each goes only with a listing that shows the pair. While any note of the keepers is up, the line does not say that the PC
+  stays awake.
+- **Shut down** (the person's button, `endAwayAtShutdown`) switches Away off and waits for the stop file, for up to 10 s. That file is
+  written with the usual tries (`again`). The board's log says it when they all failed, or when the wait was too short. When
+  cpu.json could not be read since the start, it is read once more (a third of the wait). When that does not work either, the log says that
+  Away could not be read, and no stop file is written: without a listing nobody knows that a pair runs, and a file that is left
+  could end a later one. Nothing else in the board could end the keepers once it is closed for good (with no end they
+  run for up to 24 hours). A restart, a go-live and a crash never end Away. **Left:** after any of these lines in the log the keepers can stay
+  until their own time. The wait can be too short when a start of the keepers (WMI, up to 30 s) is still on its way: the stop file is
+  only written after it, and the board may have ended by then.
+
+Tests: test/away.test.mjs, test/awayKeepers.test.mjs, test/awayLimiter.test.mjs, test/awayRound2.test.mjs, test/awayReview.test.mjs (the core
+review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (with the number of test runs). No test starts a keeper.

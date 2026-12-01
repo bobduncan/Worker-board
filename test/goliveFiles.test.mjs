@@ -95,13 +95,14 @@ test('real git: a name with another letter comes as it is, and a name git still 
   }
   assert.deepEqual(pathsOf('a.mjs\r\n\n fixtures/é.json \n'), ['a.mjs', 'fixtures/é.json'])
   assert.equal(pathsOf('a.mjs\n"fixtures/a\\tb.json"\n'), null)
+  assert.equal(changedFiles(() => 'a.mjs\n"fixtures/a\\tb.json"\n'), null)
 })
 
 // The old land.ps1 runs the very same call (`npm test -- --gate`) for this branch's own go-live.
 test('the real case: node tools/test.mjs --gate in a branch runs every file but landScriptFull, and that one too for a change of the go-live code; an old probation file changes nothing', { timeout: 120_000 }, () => {
   const root = mkdtempSync(join(os.tmpdir(), 'golive-real-'))
   try {
-    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/pcSpeed.mjs']) {
+    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/pcSpeed.mjs']) {
       mkdirSync(join(root, dirname(file)), { recursive: true })
       copyFileSync(join(ROOT, file), join(root, file))
     }

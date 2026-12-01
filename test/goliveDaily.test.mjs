@@ -248,7 +248,7 @@ const landedWith = (day, excused, over = {}) => JSON.stringify({
 // or the log left out, a line nobody can read throws, the daily run's rule not used (title, cases, in review).
 test('what a test that also fails on main owes: a step for each such file of a go-live that landed, with its cases, the go-live, both commits and the log; nothing for another result, or older than a week', () => {
   const lands = landedWith(DAY, [['test/a.test.mjs', ['group', 'case A'], ['case\nB']], ['test/b.test.mjs', ['case C']]])
-  const owed = excusedOwed(text('{"excused":', 'null', '{}', '{"result":"landed","excused":[null,{"file":7}]}', lands), local(2))
+  const owed = excusedOwed(text('{"excused":', 'null', '{}', landedWith(DAY, [], { excused: [null, { file: 7 }] }), lands), local(2))
   const at = JSON.parse(lands).at
   assert.deepEqual(owed.map(one => [one.key, one.files]), [[`excused ${at} test/a.test.mjs`, ['test/a.test.mjs']], [`excused ${at} test/b.test.mjs`, ['test/b.test.mjs']]])
   assert.deepEqual(owed[0].covers, { title: /^(?:Daily check: \S+ failed$|Also fails on main: )/, names: ["'group > case A'", "'case B'"], closed: ['review'] })

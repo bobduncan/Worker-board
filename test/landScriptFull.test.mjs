@@ -24,7 +24,7 @@ const filesOf = (...files) => Object.fromEntries(files.map(file => [file, readFi
 const QUEUE = filesOf('tools/one-at-a-time.mjs')
 /** The test runner, which reads what a stopped run left (`--stopped`), with what it loads. */
 const READER = filesOf(
-  'tools/test.mjs', 'tools/openFilesReporter.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/pcSpeed.mjs',
+  'tools/test.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/pcSpeed.mjs',
 )
 
 // As the test queue gives them to every test of a go-live (and of each rerun): a landing of this file must not get them, nor may a run
@@ -477,6 +477,26 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       assert.ok(line.why.includes(`it is not compared with main: the change touches ${touched}, which any test may use`), line.why)
       assert.deepEqual([line.branch, whichOf(world.ran()), line.lastTry], [branch, [`${ALPHA} alone`], []])
     }
+    assertCleanedUp(world)
+  })
+
+  // The small check. Mutant: daily-own without the notes of the reruns.
+  test("The go-live script's own test, excused as it also fails on main, gives that go-live no daily result, so the next one makes the daily run", LONG, async t => {
+    const world = await compareWorld(t, { [LAND_TEST]: '// the made-up test of the go-live script\n' })
+    world.branch('feat', { 'feature.txt': 'feat\n', 'tools/remove-task-folder.mjs': '// changed\n' })
+    world.compare({ gateBoard: world.gate('board-fail-own') })
+    world.plan({ [LAND_TEST]: { alone: ['c'], main: ['c'] } })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 0, ran.out)
+    const line = world.landings().at(-1)
+    assert.deepEqual([line.excused.map(one => one.file), line.daily, line.failing], [[LAND_TEST], null, []])
+    assert.doesNotMatch(readFileSync(line.gateLog, 'utf8'), /^daily run: /m)
+    // The next one has nothing of its own for it, so it runs the file by itself.
+    world.branch('next', { 'next.txt': 'next\n' })
+    world.compare({ gateBoard: world.gate('board-pass') })
+    assert.equal((await world.land('next')).status, 0)
+    const { own, result } = world.landings().at(-1).daily
+    assert.deepEqual([own, result], [false, 'green'])
     assertCleanedUp(world)
   })
 

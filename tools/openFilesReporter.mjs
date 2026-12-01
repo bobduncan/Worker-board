@@ -2,7 +2,7 @@
 // test as it is taken up (`dequeue`) and as it ends (`complete`), so the stall watchdog can name the files still open when a run
 // hangs (on 2026-11-21 taskWindowPage.test.mjs hung inside a test for an hour and nothing said which file it was).
 // 2026-11-30: and a `fail` line per failed case, with its full name (the groups around it too, which the log's list of failures leaves
-// out; `late` when its timeout or its parent cancelled it), or per file that failed outside any case (`case` null), and one `summary` line when the run ends (src/testEvents.mjs reads
+// out; `late` when it only timed out, also on a limit of its own, or was cancelled), or per file that failed outside any case (`case` null), and one `summary` line when the run ends (src/testEvents.mjs reads
 // them). A group or parent that failed only for a case in it is none, and neither is a todo. node --test gives these in the order of
 // the files, so a file's may come after its `end` line (they wait for the files before it), and a stopped run may lack some.
 // 2026-12-01 (the core review of the comparison with main): once a case has failed, node sends no failure of the file itself, so this
@@ -11,9 +11,17 @@
 // of a failed test, and process.exit(0) none) began tests, but sent no summary of its own. That last one shows only when the whole run
 // ends: node may hold back what a file sent. F117: such a line has `why` (`late`, `end`, `early`), which a failure node told itself has not.
 import { basename } from 'node:path'
+import { inspect } from 'node:util'
 
-/** Whether a test ended only because its timeout or its parent cancelled it: that says nothing of the code. */
+import { LOAD_FAILURE } from '../src/landing.mjs'
+
+/** Whether a test ended only because its timeout or its parent cancelled it: it did not get done, and that says nothing of the code. */
 const isLate = data => ['testTimeoutFailure', 'cancelledByParent'].includes(data.details?.error?.failureType)
+/**
+ * Whether a failure says nothing of the code: isLate, or a time limit of the test's own (it did get done). gateVerdict's rule for the PC's
+ * fault, read from the same words: the text of its error.
+ */
+const failedLate = data => isLate(data) || LOAD_FAILURE.test(inspect(data.details?.error?.cause ?? data.details?.error))
 
 /** node's words (its internal/test_runner/harness) for an error after its test, or after all of them. */
 const LATE_ERROR = /\bgenerated asynchronous activity after the test ended\. This activity created the error /
@@ -47,7 +55,7 @@ export default async function * openFilesReporter(source) {
     if (type === 'test:start') around.set(file, [...(around.get(file) ?? []).slice(0, data.nesting), String(data.name)])
     if (type === 'test:fail' && data.todo === undefined && data.details?.error?.failureType !== 'subtestsFailed') {
       if (isFile) yield * ownFailure(file)
-      else yield `${JSON.stringify({ at: 'fail', file, case: [...(around.get(file) ?? []).slice(0, data.nesting), String(data.name)], ...(isLate(data) ? { late: true } : {}) })}\n`
+      else yield `${JSON.stringify({ at: 'fail', file, case: [...(around.get(file) ?? []).slice(0, data.nesting), String(data.name)], ...(failedLate(data) ? { late: true } : {}) })}\n`
     }
     if (type !== 'test:dequeue' && type !== 'test:complete') continue
     // The end of a test that its timeout or its parent cancelled is `late`: it did not get done, so it is no progress of the run
