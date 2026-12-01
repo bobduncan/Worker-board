@@ -108,17 +108,27 @@ function fresh(): Left {
 // A test's mod lives on in the kit for as long as one of its calls is open, and its record then lands in a later test: every copy 1
 // has the same number. So (B1648):
 // 1. a test ends what it started (`endWorlds`), by the calls themselves and never by a time;
-// 2. a world takes no record of another test's process (`stand`, `state.set`): the running test fails and names that test.
+// 2. a world takes no record of another test's process (`stand`, `state.set`): the running test fails, also one that would pass, and
+//    names that test; with no test running any more the whole run fails (`refuse`).
 // What failing would look like: a test of a later part, another one each time, finds no turn, no call or "it may run" after a load.
-/** The running test, and what it does not own: the worlds it made, with their way to let go of all they hold, and the records refused. */
-let running = { name: '', worlds: [] as { end: () => void; clock: Clock }[], refused: [] as string[] }
+/** The running test: the worlds it made, with their way to let go of all they hold, and the records refused in it; `isOver`: none runs. */
+let running = { name: '', isOver: true, worlds: [] as { end: () => void; clock: Clock }[], refused: [] as string[] }
 /** The test each process of the mod ran in, by its mark. */
 const testOf = new Map<string, string>()
-/** How often the clock of a test moves on by a second at its end, for a call that waits on it. */
+/** How often the clock of a test moves on by a second at its end, for a call that waits on it. Only so that a test that leaves something open fails and does not hang. */
 const END_MOVES = 60
+type Open = Map<Promise<unknown>, { what: string; since: number }>
 
-/** `$`, with every call of the test's that has not answered yet in `open`, by what it is. */
-function tracked($: Engine, open: Map<Promise<unknown>, string>): Engine {
+/** A record of another test's process: never only a line in the output. */
+function refuse(run: unknown): void {
+  const why = `The mod of another test wrote its record here, so that test leaves something running: "${testOf.get(String(run)) ?? 'a test that is not known'}" (process ${String(run)}).`
+  if (!running.isOver) running.refused.push(why)
+  // No test is left to fail: a rejection that nothing handles fails the whole run.
+  else void Promise.reject(new Error(`${why} No test was running any more.`))
+}
+
+/** `$`, with every call of the test's that has not answered yet in `open`, by what it is and since when. */
+function tracked($: Engine, open: Open): Engine {
   type Call = (...args: unknown[]) => unknown
   const noun = (of: Record<string, unknown>, name: string): unknown => new Proxy({}, {
     get: (_none, method) => {
@@ -128,7 +138,8 @@ function tracked($: Engine, open: Map<Promise<unknown>, string>): Engine {
         const answer = (call as Call).apply(of, args)
         if (typeof (answer as Promise<unknown> | null)?.then !== 'function') return answer
         const settled: Promise<unknown> = Promise.resolve(answer).then(() => open.delete(settled), () => open.delete(settled))
-        open.set(settled, `${name}.${String(method)} ${String((args[0] as { tool?: unknown } | undefined)?.tool ?? '')}`.trim())
+        const call0 = args[0] as { tool?: unknown; tool_use_id?: unknown } | undefined
+        open.set(settled, { what: [`${name}.${String(method)}`, call0?.tool, call0?.tool_use_id].filter(one => typeof one === 'string').join(' '), since: Date.now() })
         return answer
       }
     },
@@ -142,29 +153,31 @@ function tracked($: Engine, open: Map<Promise<unknown>, string>): Engine {
 }
 
 /** The test is done: its worlds let go of all they hold, and each call it made is waited for until it has answered. */
-async function endWorlds(open: Map<Promise<unknown>, string>): Promise<void> {
+async function endWorlds(open: Open): Promise<void> {
   for (const world of running.worlds) world.end()
   for (let moves = 0; open.size > 0; moves += 1) {
-    if (moves === END_MOVES) throw new Error(`this test leaves ${String(open.size)} calls open, so its mod would run on into later tests: ${[...open.values()].join(', ')}`)
+    if (moves === END_MOVES) throw new Error(`this test leaves ${String(open.size)} calls open, so its mod would run on into later tests: ${[...open.values()].map(one => `${one.what} (open for ${String(Date.now() - one.since)} ms)`).join(', ')}`)
     for (const { clock } of running.worlds) await clock.advance(1_000)
     await rest()
   }
 }
 
-/** The kit's test, that ends what it started and fails on a record of another test's. */
+/** The kit's test, that ends what it started and fails on a record of another test's. It gets 30 s unless it says otherwise: the kit's own 5 s could end it before it says what is open. */
 const test = ((name: string, ...rest: unknown[]): void => {
   const body = rest.pop() as ($: Engine, on: On) => unknown
   const run = async ($: Engine, on: On): Promise<void> => {
-    const open = new Map<Promise<unknown>, string>()
-    running = { name, worlds: [], refused: [] }
+    const open: Open = new Map()
+    running = { name, isOver: false, worlds: [], refused: [] }
     const failures: unknown[] = []
     await Promise.resolve().then(() => body(tracked($, open), on)).catch((why: unknown) => failures.push(why))
     await endWorlds(open).catch((why: unknown) => failures.push(why))
+    // From here on this test cannot fail any more: what is refused now fails the run.
+    running.isOver = true
     const { refused } = running
     if (refused.length > 0) throw new Error([...refused, ...failures.map(why => `Then: ${String((why as Error).message)}`)].join('\n'))
     if (failures.length > 0) throw failures[0]
   }
-  ;(kitTest as unknown as (...args: unknown[]) => void)(name, ...rest, run)
+  ;(kitTest as unknown as (...args: unknown[]) => void)(name, ...(rest.length > 0 ? rest : [{ timeoutMs: 30_000 }]), run)
 }) as unknown as typeof kitTest
 
 function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock: Clock } {
@@ -251,7 +264,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     if (w.stateFails) return { deny: 'the host holds no state' } as never
     const run = e.key === 'kept' ? (e.value as { typedRun?: unknown }).typedRun : undefined
     if (e.key === 'kept' && !processes.has(run)) {
-      running.refused.push(`The mod of another test wrote its record here, so that test leaves something running: "${testOf.get(String(run)) ?? 'a test that is not known'}" (process ${String(run)}).`)
+      refuse(run)
       return { deny: 'a record of another test' } as never
     }
     const stands = w.host[e.key]?.version ?? 0
