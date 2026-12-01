@@ -14,6 +14,8 @@
 // - `changes` are made before a piece runs and put back after it, to the byte. What a killed start left is put back first, only if the
 //   commit is the same and every file is exactly as it was or as that start changed it; else it is left alone and nothing runs. With such
 //   pieces a worktree that is not clean is refused; without them the job runs, but keeps and saves nothing.
+// - A start after a kill has loaded its modules before it can put anything back. So with such pieces this file may not be in that worktree
+//   (use the board's own), nor may a piece change a file in `script`: both are refused. Name each module of the worktree that the script imports.
 // - Commit, worktree, script and the files that pieces change must be as at the start, before each piece and before its result is saved. If
 //   not, the job stops there. When putting back after a piece fails, it ends with an error, and the note of the changes stays for the next start.
 // - Two starts at once in one worktree, or with one results folder: the second one stops. Windows frees the lock (a named pipe) by itself.
@@ -170,6 +172,8 @@ export async function runPieces({ folder: given, results: saves, script, control
   if ([control, ...pieces.map(one => one.run)].some(run => typeof run !== 'function')) throw new Error('the control and each piece need a function to run')
   const folder = realpathSync.native(given)
   if (!existsSync(join(folder, '.git'))) throw new Error(`${folder} is not the top of a worktree`)
+  const changer = pieces.find(one => one.changes?.length > 0)
+  if (changer !== undefined && inside(folder, realpathSync.native(import.meta.filename))) throw new Error(`${changer.name} changes files, and pieces.mjs is in that worktree itself: use the board's own`)
   if (inside(folder, resolve(saves))) throw new Error('the results must be outside the worktree')
   mkdirSync(saves, { recursive: true })
   const results = realpathSync.native(saves)
@@ -196,9 +200,14 @@ export async function runPieces({ folder: given, results: saves, script, control
     const { of, changed } = first
     const clean = changed.length === 0
     const unclean = `the worktree is not clean (${changed.join(', ')})`
-    if (!clean && pieces.some(one => one.changes?.length > 0)) throw new Error(`${unclean}, and a piece changes files: it could not tell its changes from others`)
+    if (!clean && changer !== undefined) throw new Error(`${unclean}, and a piece changes files: it could not tell its changes from others`)
     if (!clean) say(`${unclean}: nothing is kept or saved`)
     const files = new Map(pieces.map(piece => [piece.name, filesOf(piece, folder)]))
+    const read = scripts.map(one => realpathSync.native(one))
+    for (const [name, its] of files) {
+      const own = its.find(({ path }) => read.includes(realpathSync.native(path)))
+      if (own !== undefined) throw new Error(`${name}: ${own.file} is a file the script reads, and a start after a kill would read it changed`)
+    }
     /** Why it is not as it was at the start, or null. */
     const moved = async () => {
       const now = await look()

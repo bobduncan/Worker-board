@@ -4,7 +4,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
@@ -395,6 +395,24 @@ for (const [what, spoil, left] of [
     if (left !== null) assert.equal(readFileSync(join(w.repo, 'a.txt'), 'utf8'), left)
   })
 }
+
+// A start after a kill has loaded its modules, changed as they may be, before it can put anything back.
+test('a piece that changes a file the script reads is refused before anything runs, however it is spelled', async (t) => {
+  const w = world(t)
+  const pieces = [good('one'), { ...good('two'), changes: [{ file: 'a.txt', from: 'a = 1', to: 'a = 3' }] }]
+  for (const name of ['a.txt', 'A.TXT']) {
+    await assert.rejects(() => start(w, { script: [w.script, join(w.repo, name)], pieces, control: () => assert.fail('the control must not run') }), /^Error: two: a\.txt is a file the script reads/)
+  }
+  assert.equal((await start(w, { script: [w.script, join(w.repo, 'b.txt')], pieces })).code, 0, 'another file of the worktree is fine')
+})
+
+test('with the helper itself in the worktree, a piece that changes files is refused before anything else', async (t) => {
+  const w = world(t)
+  // The real worktree of these tests: the text is in no file, so nothing could be changed in any case.
+  const pieces = [good('one'), { ...good('two'), changes: [{ file: 'package.json', from: 'nowhere in it', to: 'x' }] }]
+  await assert.rejects(() => start({ ...w, repo: join(import.meta.dirname, '..') }, { pieces, control: () => assert.fail('the control must not run') }), /^Error: two changes files, and pieces\.mjs is in that worktree itself/)
+  assert.equal(existsSync(w.results), false, 'before it makes its folder')
+})
 
 test('a piece that breaks has its changes put back, too', async (t) => {
   const w = world(t)

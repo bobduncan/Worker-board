@@ -11095,6 +11095,9 @@ ended are kept. Its header is the manual (a whole job, what counts, what it does
   in a clean worktree. All else runs again and says why. The unchanged control runs first at every start. A kept result always says so.
 - **A piece's changes to files** (a mutant) are the helper's own: it knows their bytes from before and after. What a kill left is put back
   first, only with the same commit and every file exactly as it was or as the piece made it, else nothing is touched and nothing runs.
+- **A start after a kill loads its modules while the kill's changes are still there.** With such pieces pieces.mjs itself may not be in that
+  worktree (a changed src/landing.mjs would judge every piece), nor may a piece change a file the script names. What the script imports
+  without naming it is not seen.
 - **Whole or nothing:** each file is written as a new one, flushed and moved into place. **Two starts at once:** a named pipe per worktree
   and per results folder, which Windows frees when its process ends; so no lock file that a kill leaves.
 - **A time limit** counts as an answer only for tests the job names, when the run ended by itself and nothing else failed ("caught by a time limit").
