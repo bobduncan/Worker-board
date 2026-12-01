@@ -42,6 +42,8 @@ test('B1707: no file can be opened for good: each read and write gives up with i
   assert.ok(run.out.find(one => one.name === 'read').ms >= 350, 'tried again (40 + 80 + 120 + 160 ms), not given up at once')
   assert.deepEqual(run.after, run.old, 'nothing emptied or torn')
   assert.deepEqual(run.beside, [], 'nothing left beside')
+  // B1707 (chat 1's review of e9ed23bb): the write itself met the shortage, at its first new file beside the target.
+  for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) assert.ok(run.shortAtWrite[name] >= 1, `${name}: its write met the shortage`)
 })
 
 test('B1707: a shortage that ends while they try again: every read and write works, once', onWindows, async t => {
@@ -61,13 +63,15 @@ test('B1707: a shortage that ends while they try again: every read and write wor
   assert.equal(after['lag2.jsonl'].trim().split('\n').length, 1)
   assert.deepEqual([JSON.parse(after['board/app-account.json']).by, JSON.parse(after['board/app-account.json']).kept], ['person', 'yes'], 'the record\'s other fields kept')
   assert.deepEqual(run.beside, [])
+  for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) assert.ok(run.shortAtWrite[name] >= 1, `${name}: its write met the shortage, and tried again`)
 })
 
 test('B1707: the board\'s kept files are never written plainly: the project\'s settings, the app\'s account record and the lag log go beside and in place', async () => {
   const source = name => readFile(new URL(`../src/${name}`, import.meta.url), 'utf8')
   assert.match(await source('codeJobs.mjs'), /await writeAtomic\(file, next\.text, fs\)/)
   assert.match(await source('appAccount.mjs'), /await writeAtomic\(record, `\$\{JSON\.stringify\(recorded, null, 2\)\}\\n`, fs\)/)
-  assert.match(await source('lag.mjs'), /if \(kept\.dropped > 0\) await writeUnflushed\(file, kept\.text\)/)
+  assert.match(await source('lag.mjs'), /write = writeUnflushed \}\) \{/)
+  assert.match(await source('lag.mjs'), /if \(kept\.dropped > 0\) await write\(file, kept\.text\)/)
   for (const name of ['codeJobs.mjs', 'appAccount.mjs', 'lag.mjs']) assert.doesNotMatch(await source(name), /(?<![\w.])writeFile\((file|record), /, name)
 })
 

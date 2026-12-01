@@ -5,7 +5,7 @@
 // A shortage gives each read or write its error after its tries; nothing is emptied, torn, left beside or there twice.
 
 import { closeSync, openSync } from 'node:fs'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { mkdir, open, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { accountWatch } from '../src/appAccount.mjs'
@@ -13,7 +13,7 @@ import { allowCodeJobs } from '../src/codeJobs.mjs'
 import { files as goalFiles, rewrite } from '../src/goalsWrite.mjs'
 import { lagRecorder } from '../src/lag.mjs'
 import { writeNames } from '../src/work/store.mjs'
-import { again, appendLines, writeAtomic } from '../src/write.mjs'
+import { again, appendLines, writeAtomic, writeUnflushed } from '../src/write.mjs'
 
 const [dir, mode] = process.argv.slice(2)
 const BOARD = '26b81206-0000-4000-8000-0000000000a1'
@@ -88,7 +88,30 @@ const afterRead = name => {
     },
   }
 }
-/** One write whose read comes before the shortage (B1707, chat 1's review: so the write itself meets it), then the shortage ends. */
+/** The `wx` opens of a new file beside each target that ended with EMFILE (chat 1's review: proof that the write met the shortage). */
+const shortAtWrite = {}
+/**
+ * B1707 (chat 1's review of e9ed23bb): real files, whose first `wx` open of a new file beside `name` (`<name>.<pid>.<hex>.tmp`) starts
+ * the shortage first and then runs: the write itself meets it, whatever it read before.
+ */
+const atWrite = name => {
+  let started = false
+  shortAtWrite[name] = 0
+  return {
+    ...goalFiles,
+    open: async (file, flags, ...rest) => {
+      const isBeside = flags === 'wx' && String(file).startsWith(`${path(name)}.`) && String(file).endsWith('.tmp')
+      if (isBeside && !started) { started = true; fill(); ending() }
+      try {
+        return await open(file, flags, ...rest)
+      } catch (error) {
+        if (isBeside && error?.code === 'EMFILE') shortAtWrite[name] += 1
+        throw error
+      }
+    },
+  }
+}
+/** One write that meets the shortage itself (its read came before it), then the shortage ends. */
 const afterItsRead = async (name, work) => {
   out.push(await run(name, work))
   await new Promise(done => setTimeout(done, 200))
@@ -96,9 +119,10 @@ const afterItsRead = async (name, work) => {
 }
 // The project's settings, read before the shortage: a plain write would have emptied them.
 await afterItsRead('project settings, after their read', async () => { const done = await allowCodeJobs({ project: path('project2'), tools: ['New'], fs: afterRead('project2/.claude/settings.local.json') }); if (!done.ok) throw new Error(done.why) })
-await afterItsRead('store item, after its read', async () => { const done = await writeNames(path('store2'), { names: { new: 1 } }, afterRead('store2/names.json')); if (!done.ok) throw Object.assign(new Error(done.why), { code: /EMFILE|ENFILE/.exec(done.why)?.[0] }) })
-await afterItsRead('goal map, after its read', async () => { const done = await rewrite(path('goals2.md'), before => ({ ok: true, text: `${before}- [ ] G2 New\n` }), afterRead('goals2.md')); if (!done.ok) throw new Error(done.why) })
-await afterItsRead('lag log, after its read', () => lagRecorder({ file: path('lag2.jsonl'), cores: 1, probe: async () => null, read: (lagFiles => file => lagFiles.readFile(file, 'utf8'))(afterRead('lag2.jsonl')) }).tidy())
+await afterItsRead('store item, after its read', async () => { const done = await writeNames(path('store2'), { names: { new: 1 } }, atWrite('store2/names.json')); if (!done.ok) throw Object.assign(new Error(done.why), { code: /EMFILE|ENFILE/.exec(done.why)?.[0] }) })
+await afterItsRead('goal map, after its read', async () => { const done = await rewrite(path('goals2.md'), before => ({ ok: true, text: `${before}- [ ] G2 New\n` }), atWrite('goals2.md')); if (!done.ok) throw new Error(done.why) })
+const lagFiles = atWrite('lag2.jsonl')
+await afterItsRead('lag log, after its read', () => lagRecorder({ file: path('lag2.jsonl'), cores: 1, probe: async () => null, write: (file, text) => writeUnflushed(file, text, lagFiles) }).tidy())
 // The app's account record: its read of the app's config starts the shortage, so the record's own read and write meet it.
 const watch = accountWatch({
   appSessions: () => path('claude-code-sessions'),
@@ -115,4 +139,4 @@ free(held.length)
 
 const after = {}
 for (const name of Object.keys(old)) after[name] = await readFile(path(name), 'utf8').catch(error => `(${error.code})`)
-console.log(JSON.stringify({ code, count, out, old, after }))
+console.log(JSON.stringify({ code, count, out, old, after, shortAtWrite }))

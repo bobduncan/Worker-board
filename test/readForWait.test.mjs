@@ -95,7 +95,17 @@ test('B1707: a clock that runs on by an hour at each look changes nothing', asyn
 
 test('B1707: a later write that fails for good ends the wait with its own error', async t => {
   const file = await oldJournal(t)
-  await assert.rejects(waitForWrite(isEmpty(file), () => writeUnflushed(file, emptyJournal, { ...real, rename: () => Promise.reject(busy('EPERM')) })), { code: 'EPERM' })
+  // A wait that goes on after the write ended fails by an assertion, never by hanging (chat 1: a mutant must get an answer).
+  let looks = 0
+  let endedAt = null
+  const look = isEmpty(file)
+  const check = async () => {
+    looks += 1
+    assert.ok(endedAt === null || looks <= endedAt + 2, 'the wait went on looking after the write failed')
+    return look()
+  }
+  const write = () => writeUnflushed(file, emptyJournal, { ...real, rename: () => Promise.reject(busy('EPERM')) }).finally(() => { endedAt = looks })
+  await assert.rejects(waitForWrite(check, write), { code: 'EPERM' })
   assert.equal(await readFile(file, 'utf8'), JSON.stringify({ jobs: [{ id: 1 }], left: ['old'] }))
 })
 
