@@ -1,0 +1,695 @@
+// B1659: the refine gate asks for every step on the ready list that waits for the partner, however it came back: with its round
+// open, or ready with an answer not folded in. Until then a step that kept its Branch, or that a card still named, read as "in
+// progress" and got no word: B1533 (put down 2026-11-30 21:22, its blocking decide answered that minute) and B1149 (given back
+// 2026-11-16 10:52, its decide answered at 10:30, refined only at 12:44). One word per block as it stands, one more once an ask under
+// the step closed or a word was dropped; by the real calls on a store and buildState. Made-up samples only.
+
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { answer, typed } from '../fixtures/lines.mjs'
+import { refinedKey } from '../src/backlog.mjs'
+import { parseConfig } from '../src/config.mjs'
+import { refineQueue, refineStop, refineWhenDue } from '../src/refineGate.mjs'
+import { buildState } from '../src/state.mjs'
+import { workApi } from '../src/work/api.mjs'
+import { lineFileOf, readLine } from '../src/work/goliveLine.mjs'
+import { giveBackWords } from '../src/work/holderTimers.mjs'
+import { migrateBacklog } from '../src/work/migrate.mjs'
+import { whyClosed } from '../src/work/outboxSweep.mjs'
+import { refinedOfItem, refineWaitOf } from '../src/work/refineWait.mjs'
+import { readStore, share, writeStore } from '../src/work/store.mjs'
+import { storeFromText } from '../src/work/read.mjs'
+import { queueFor } from './queueFor.mjs'
+
+// B917: these tests edit store files by hand and read at once; on the board a hand edit shows within share.ms.
+share.ms = 0
+
+const SEC = 1000
+const MIN = 60 * SEC
+const HOUR = 60 * MIN
+const START = new Date(2026, 10, 30, 9, 0).getTime()
+const PROJECT = 'C:\\garden'
+const config = { ...parseConfig('{}', {}), project: PROJECT }
+const HEAD = '1'.repeat(40)
+const COMMIT = 'a1b2c3d4'
+const ROLES = { Lead: 'main', 'Worker 1': 'worker', 'Worker 2': 'worker', Advisor: 'advisor' }
+const ok = done => {
+  assert.equal(done.ok, true, done.why)
+  return done.result
+}
+
+/** The board's chats at rest; `cards` gives a chat's own card its task, `closed` the chats that ended. */
+function rawOf(work, at, { cards = {}, closed = [], chats = Object.keys(ROLES) } = {}) {
+  const app = name => JSON.stringify({
+    title: `Garden - ${name}`, sessionId: `local_${name}`, cliSessionId: `cli-${name}`, cwd: PROJECT, isArchived: false,
+    createdAt: START - 2 * HOUR, lastActivityAt: at - 5 * MIN, lastAssistantUuid: 'u-1',
+  })
+  const rested = { text: [typed(at - 30 * MIN, 'Lamps'), answer(at - 29 * MIN, 'Done.')].join('\n'), isCut: false, modifiedAt: at - 29 * MIN }
+  return {
+    listText: '{"prefix":"Garden - ","main":"Lead"}', appChatTexts: chats.map(app),
+    tails: Object.fromEntries(chats.map(name => [`cli-${name}`, rested])),
+    planLineTexts: Object.fromEntries(Object.entries(cards).map(([name, text]) => [`cli-${name}`,
+      JSON.stringify({ name, role: ROLES[name] === 'main' ? 'main' : 'worker', state: closed.includes(name) ? 'ended' : 'waiting', task: { text, since: at - HOUR, isReported: false }, at: at - 20 * MIN })])),
+    work, adviceText: null, folders: null, askTexts: [], pictureLists: {},
+  }
+}
+
+/** A board over a real store: its calls as each chat, its looks (as server.mjs's loop makes them) and the words they send. */
+async function garden(work) {
+  const dir = await mkdtemp(join(tmpdir(), 'refine-back-'))
+  const data = await mkdtemp(join(tmpdir(), 'refine-back-data-'))
+  await writeStore(dir, migrateBacklog('## Lamps\n- [ ] B1 Trim the wicks\n- [ ] B2 Sweep the paths\n', { now: START }), undefined, { now: START })
+  const g = {
+    dir, now: START + MIN, outbox: [], cards: {}, closed: [], chats: Object.keys(ROLES), kept: { since: 2, queuedBefore: [], waiting: [] },
+    call: (chat, body, more = {}) => workApi(chat === 'server' || chat === 'person' ? body : { chat, ...body }, {
+      dir, now: g.now, prefix: 'Garden - ', roleOf: one => ROLES[one] ?? null, freeChats: new Set(['Worker 1', 'Worker 2']), chats: Object.keys(ROLES),
+      lineFile: lineFileOf(data), lineGit: async () => ({ remoteHead: HEAD, worktrees: [] }), isPushed: async () => true, kinds: [],
+      ...(chat === 'server' || chat === 'person' ? { as: chat } : {}), ...more,
+    }),
+    do: async (...args) => ok(await g.call(...args)),
+    /** The clock goes on. */
+    pass: ms => { g.now += ms },
+    read: () => readStore(dir),
+    item: async id => (await readStore(dir)).items.get(id),
+    state: async () => buildState(rawOf({ ok: true, dir, ...(await readStore(dir)) }, g.now, g), {
+      lines: [], outbox: g.outbox, runs: [], board: { startedAt: START - 10 * MIN, offSince: null },
+      seen: { shown: Object.fromEntries(g.chats.map(name => [name, g.now - 5 * SEC])), other: {} }, now: g.now, config,
+    }),
+    step: async id => stepOf(await g.state(), id),
+    /** One look of the gate: its word goes into the outbox; null for none. */
+    look: async () => {
+      const due = refineWhenDue(await g.state(), g.outbox, g.kept, g.now).refine
+      if (due === null) return null
+      const word = { id: `w${g.outbox.length + 1}`, at: g.now, ...due, state: 'waiting' }
+      g.outbox.push(word)
+      return word
+    },
+    /** The partner's chat takes the word and it is typed there. */
+    typed: word => Object.assign(word, { state: 'delivered', takenAt: g.now, deliveredAt: g.now }),
+    /** A look, with its word typed; the id of the step it is about, or null. */
+    lookTyped: async () => {
+      const word = await g.look()
+      if (word !== null) g.typed(word)
+      return word?.about ?? null
+    },
+    /** The steps the next looks of a day would ask for, each word typed at once and none answered. */
+    day: async () => {
+      const asked = []
+      for (let minute = 0; minute < 24 * 60; minute += 10) {
+        const about = await g.lookTyped()
+        if (about !== null) asked.push(about)
+        g.pass(10 * MIN)
+      }
+      return asked
+    },
+    /** A ready step (round 1), made by the partner's calls; its id. */
+    make: async (title = 'Light the garden lamps', { fixOf = null } = {}) => {
+      const { id } = await g.do('Lead', { action: 'new', title, activity: 'Lamps', text: 'Warm light on every path.' })
+      if (fixOf !== null) await byHand(id, text => text.replace(/^(Since: .*)$/m, `$1\nFix of: ${fixOf}`))
+      await g.do('Advisor', { action: 'refine', id, summary: 'A lamp at every bench.', size: '1 h' })
+      await g.do('Advisor', { action: 'refined', id, what: ['a lamp at every bench'], standard: 'none (no look)' })
+      g.kept = { ...g.kept, since: Math.max(g.kept.since, Number(id.slice(1))) }
+      return id
+    },
+    /** The step with Worker 1, on its branch. */
+    take: async id => {
+      await queueFor(dir, id, 'Worker 1', { now: g.now })
+      await g.do('Worker 1', { action: 'take', id, minutes: 30, branch: 'b9-lamps' })
+    },
+    open: id => g.do('Advisor', { action: 'refine', id, summary: 'The gate too.', size: '1 h' }),
+    ready: (id, what = ['a lamp at the gate']) => g.do('Advisor', { action: 'refined', id, what }),
+    ask: async (chat, id, more = {}) => (await g.do(chat, { action: 'ask', of: id, kind: 'decide', blocking: false, title: 'Thin or thick glass?', text: `Each has a drawback (${more.title ?? 'glass'}).`, ...more })).ask ?? newestAsk((await readStore(dir)).items, id),
+    byHand: (id, change) => byHand(id, change),
+  }
+  async function byHand(id, change) {
+    const file = join(dir, `${id}.md`)
+    const text = await readFile(file, 'utf8')
+    const next = change(text)
+    assert.notEqual(next, text, 'the hand edit changes the file')
+    await writeFile(file, next)
+  }
+  try {
+    await work(g)
+  } finally {
+    for (const one of [dir, data]) await rm(one, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+}
+const stepOf = (state, id) => state.backlog.flatMap(activity => activity.steps).find(step => step.id === id)
+const newestAsk = (items, of) => [...items.values()].filter(one => one.head.get('Kind') === 'ask' && one.head.get('Of') === of).map(one => one.head.get('Id')).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).at(-1)
+
+/** Each way a step in progress comes back to the ready list, by its real call. */
+const WAYS = {
+  'line-returned': async (g, id) => {
+    await lineUp(g, id)
+    await g.do('server', { action: 'line-returned', id, why: 'the gate failed' })
+  },
+  'line-out': async (g, id) => {
+    await lineUp(g, id)
+    await g.do('Lead', { action: 'line-out', id })
+  },
+  'a give-back': (g, id) => g.do('server', { action: 'advance', id, to: 'refined', giveBack: { chat: 'Worker 1', why: giveBackWords('Worker 1', g.now - 15 * MIN) } }),
+  'a put-down': async (g, id) => {
+    await g.do('Worker 1', { action: 'block', id, on: 'B1' })
+    g.pass(SEC)
+    await g.do('Worker 1', { action: 'step', id, commit: COMMIT, next: 'Go on once the wicks are trimmed', minutes: 30 })
+  },
+}
+const lineUp = (g, id) => g.do('Worker 1', { action: 'line', id, branch: 'b9-lamps', head: HEAD, go: 'go for the lamps · 15:24', result: 'Every path has a warm lamp.', points: ['pass: a lamp at every bench'] })
+
+/** What may still name a step that came back: its Branch (every way keeps it), and a card that was never cleared. */
+const CARDS = {
+  'its Branch': () => {},
+  'its Branch and a stopped worker\'s card': (g, id) => { g.cards = { 'Worker 1': `Lamps, ${id}` } },
+  'its Branch and a closed worker\'s card': (g, id) => { g.cards = { 'Worker 1': `Lamps, ${id}` }; g.closed = ['Worker 1'] },
+  'its Branch and the main chat\'s card': (g, id) => { g.cards = { Lead: `Lamps, ${id}` } },
+}
+
+for (const [way, comesBack] of Object.entries(WAYS)) {
+  for (const [named, set] of Object.entries(CARDS)) {
+    test(`back by ${way} with its round open (${named}): one word that names the open round, and none after it is ready`, () => garden(async g => {
+      const id = await g.make()
+      await g.take(id)
+      g.pass(5 * MIN)
+      await g.open(id)
+      set(g, id)
+      assert.equal(await g.look(), null, 'no word while it is worked on')
+      assert.equal((await g.step(id)).status, 'progress')
+      await comesBack(g, id)
+      assert.deepEqual([(await g.item(id)).head.get('State'), (await g.item(id)).head.get('Branch'), (await g.step(id)).status], ['refined', 'b9-lamps', 'open'])
+      const word = await g.look()
+      assert.deepEqual([word?.about, word?.why, word?.round, word?.board, word?.to], [id, 'back', 3, true, 'Advisor'])
+      assert.equal(word.text, `refine step\nStep: ${id} Light the garden lamps\nRound: 3\nRound 2 is open: call refined; write a new round only if something changed.`)
+      // It counts as open: no other step's word goes beside it, and none of its own again.
+      assert.equal((await g.step(id)).refineAsk.isOpen, true)
+      g.typed(word)
+      assert.deepEqual(await g.day(), [], 'later looks send none')
+      await g.ready(id)
+      assert.equal((await g.step(id)).refineAsk.isOpen, false)
+      assert.deepEqual(await g.day(), [])
+    }))
+
+    test(`back by ${way} ready, with an answer not folded in (${named}): one word that names the answer`, () => garden(async g => {
+      const id = await g.make()
+      await g.take(id)
+      g.pass(5 * MIN)
+      const ask = await g.ask('Worker 1', id)
+      g.pass(MIN)
+      await g.do('person', { action: 'answer', id: ask, text: 'B Thick' })
+      set(g, id)
+      assert.equal(await g.look(), null, 'no word while it is worked on')
+      await comesBack(g, id)
+      const word = await g.look()
+      assert.deepEqual([word?.about, word?.round], [id, 2])
+      assert.equal(word.text, `refine step\nStep: ${id} Light the garden lamps\nRound: 2\nThe person answered ${ask} under the step: fold the answers in.`)
+      g.typed(word)
+      assert.deepEqual(await g.day(), [])
+      await g.open(id)
+      await g.ready(id)
+      assert.deepEqual(await g.day(), [])
+    }))
+  }
+}
+
+test('back with nothing new to say: no word; nor for a step the person holds, one in any other state, or a finished one', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  await WAYS['a give-back'](g, id)
+  assert.equal(await g.look(), null, 'ready, nothing new')
+  const other = await g.make('Light the gate')
+  await g.take(other)
+  await g.open(other)
+  for (const state of ['taken', 'in progress', 'waiting on you', 'review', 'done', 'dropped']) {
+    await g.byHand(other, text => text.replace(/^State: .*$/m, `State: ${state} `))
+    assert.equal(await g.look(), null, state)
+    const step = await g.step(other)
+    assert.equal(step.status, ['done', 'dropped'].includes(state) ? 'done' : 'progress', state)
+  }
+}))
+
+test('a step that is new or refined in the store is never in progress; the person\'s, finished ones, other states and a board without a store stay', () => {
+  const build = (text, change = () => {}, cards = {}) => {
+    const work = storeFromText(text, { now: START })
+    change(work.items)
+    return buildState(rawOf(work, START + HOUR, { cards }), { lines: [], outbox: [], runs: [], now: START + HOUR, config })
+  }
+  const TEXT = '## Lamps\n- [ ] B3 Light the lamps (branch b3-lamps)\n- [ ] B4 Light the gate\n- [x] B5 Light the pond (branch b5-pond)\n- [ ] B6 Verify: Look at the lamps @you\n'
+  const statuses = (state, cards = {}) => {
+    const built = build(TEXT, items => {
+      for (const id of ['B3', 'B4']) items.get(id).head.set('State', state)
+    }, cards)
+    return ['B3', 'B4', 'B5', 'B6'].map(id => stepOf(built, id).status)
+  }
+  for (const state of ['new', 'refined']) {
+    assert.deepEqual(statuses(state), ['open', 'open', 'done', 'you'], state)
+    assert.deepEqual(statuses(state, { 'Worker 1': 'Lamps, B4' }), ['open', 'open', 'done', 'you'], `${state}, a card names it`)
+  }
+  for (const state of ['taken', 'in progress', 'waiting on you', 'review']) {
+    assert.deepEqual(statuses(state).slice(0, 1), ['progress'], state)
+    assert.equal(statuses(state, { 'Worker 1': 'Lamps, B4' })[1], 'progress', `${state}, a card names it`)
+  }
+})
+
+// The two real cases, with made-up names and their real History lines
+
+/** A ready step as the store held it, kept branch and all, with a decide ask answered at `said`. */
+const realCase = (g, id, { head, history, ask }) => Promise.all([
+  writeFile(join(g.dir, `${id}.md`), [
+    `Id: ${id}`, 'Kind: step', 'Title: Light the pond', 'State: refined', 'Activity: Lamps', ...head, 'Refined: ready', '',
+    '## Context', '(the refine block stands under ## Refined)', '', '## What we build', '- a lamp at the pond', '', '## Refined', ...history.block, '', '## History', ...history.lines, '',
+  ].join('\n')),
+  writeFile(join(g.dir, `${ask.id}.md`), [
+    `Id: ${ask.id}`, 'Kind: ask', 'Title: Accept it, or redraw first?', 'State: answered', `Owner: ${ask.owner}`, 'Activity: Lamps', `Since: ${ask.since}`,
+    'Asks: decide', ...(ask.blocking ? ['Blocking: yes'] : []), `Of: ${id}`, '', '## Text', 'It scored 71 of 75.', '', '## Answer', ask.words, '', '## History', `- ${ask.since} person: answered: ${ask.words}`, '',
+  ].join('\n')),
+])
+const readyBlock = at => [`  Refined (round 1, by Advisor, ${at}; ready):`, '  Summary: A lamp at the pond.', '  Size: about 1 h', '  What we build:', '  - a lamp at the pond']
+
+/** B1533 as it was at 21:22: a fix, its blocking decide answered, put down in the same minute on its blocker. */
+const asB1533 = g => realCase(g, 'B70', {
+  head: ['Blocked by: B1', 'Put down: Worker 2 · 2026-11-30 21:22', 'Since: 2026-11-30 21:22', 'Branch: b70-pond', `Checkpoint: ${COMMIT} · After B1 is live: merge main · 2026-11-30 21:22:43`, 'Fix of: B2'],
+  history: { block: readyBlock('2026-11-25 19:47'), lines: [
+    '- 2026-11-25 19:47 Worker 1: made by the result check of B2',
+    '- 2026-11-30 20:57 server: refined → queued (given by the board to Worker 2)',
+    '- 2026-11-30 20:57 Worker 2: queued → taken',
+    '- 2026-11-30 20:57 Worker 2: taken → in progress',
+    '- 2026-11-30 21:07 Worker 2: asked Q70',
+    '- 2026-11-30 21:07 Worker 2: in progress → waiting on you',
+    '- 2026-11-30 21:22 person: Q70 answered',
+    '- 2026-11-30 21:22 server: waiting on you → in progress (Q70 answered)',
+    '- 2026-11-30 21:22 Worker 2: blocked by B1',
+    '- 2026-11-30 21:22 server: in progress → refined (given back by the board: Worker 2 put it down (waits for B1))',
+  ] },
+  ask: { id: 'Q70', owner: 'Worker 2', blocking: true, since: '2026-11-30 21:22', words: 'B First add the frames, then judge again' },
+})
+/** B1149 as it was at 10:52: its decide answered in the worker's chat at 10:30, given back 22 minutes later, the worker's card left. */
+const asB1149 = g => realCase(g, 'B80', {
+  head: ['Goal: G9', 'Since: 2026-11-16 10:52', 'Branch: b80', 'Checkpoint: none · Merge as it is · 2026-11-16 10:31:40'],
+  history: { block: readyBlock('2026-11-13 23:11'), lines: [
+    '- 2026-11-13 23:11 Advisor: refined, round 3',
+    '- 2026-11-13 23:12 Advisor: refined is ready',
+    '- 2026-11-14 12:43 server: refined → queued (given by the board to Worker 2)',
+    '- 2026-11-14 12:45 Worker 2: queued → taken',
+    '- 2026-11-14 12:45 Worker 2: taken → in progress',
+    '- 2026-11-14 13:45 Worker 2: asked Q80',
+    '- 2026-11-16 10:30 Worker 2: Q80 answered',
+    '- 2026-11-16 10:37 server: the board asked Worker 2 to go on (stopped since 10:32)',
+    '- 2026-11-16 10:52 server: in progress → refined (given back by the board: Worker 2 did not resume it (asked 10:37))',
+  ] },
+  ask: { id: 'Q80', owner: 'Worker 2', blocking: false, since: '2026-11-16 10:30', words: 'Q80 B' },
+})
+/** The step on its activity's list, as the board reads it. */
+const listed = async (g, id) => {
+  const file = join(g.dir, 'activities.json')
+  const text = await readFile(file, 'utf8')
+  const all = JSON.parse(text)
+  const list = Array.isArray(all) ? all : all.activities
+  list[0].steps.push(id)
+  await writeFile(file, JSON.stringify(all, null, 2))
+}
+
+for (const [name, put, id, ask, at] of [
+  ['B1533 (put down 2026-11-30 21:22)', asB1533, 'B70', 'Q70', [2026, 10, 30, 21, 23]],
+  ['B1149 (given back 2026-11-16 10:52)', asB1149, 'B80', 'Q80', [2026, 10, 16, 10, 53]],
+]) {
+  test(`the real case ${name}: its answer gets its word at the next look, once, also with the stopped worker's card on it`, () => garden(async g => {
+    g.now = new Date(...at).getTime()
+    g.kept = { since: 293, queuedBefore: [], waiting: [] }
+    await put(g)
+    await listed(g, id)
+    g.cards = { 'Worker 2': `Lamps, ${id}` }
+    const word = await g.look()
+    assert.deepEqual([word?.about, word?.round], [id, 2])
+    assert.match(word.text, new RegExp(`The person answered ${ask} under the step: fold the answers in\\.$`))
+    assert.equal((await g.step(id)).refineAsk.isOpen, true)
+    g.typed(word)
+    g.pass(MIN)
+    assert.equal(await g.look(), null)
+    await g.open(id)
+    await g.ready(id)
+    assert.deepEqual(await g.day(), [])
+  }))
+}
+
+// One more word once an ask under the step closed
+
+/** How an ask under a step closes, by its real call: `kind` what it asks, `answered` whether its answer is folded in. */
+const CLOSINGS = {
+  'answered by the person': { close: (g, ask) => g.do('person', { action: 'answer', id: ask, text: 'B Thick' }), answered: true },
+  'answered in a chat': { close: (g, ask, owner) => g.do(owner, { action: 'answered-in-chat', id: ask, text: 'The person, 2026-11-30: thick' }), answered: true },
+  'answered by the partner': {
+    close: async (g, ask) => {
+      await g.byHand(ask, text => text.replace(/^(Of: .*)$/m, '$1\nRoute: partner'))
+      await g.do('Advisor', { action: 'partner-answer', id: ask, text: 'B Thick', why: 'it lasts longer' })
+    },
+    answered: true,
+  },
+  withdrawn: { close: (g, ask, owner) => g.do(owner, { action: 'withdraw', id: ask, why: 'no longer needed' }), answered: false },
+  'a do, answered B': { close: (g, ask) => g.do('person', { action: 'answer', id: ask, text: 'B' }), answered: false, kind: 'do' },
+}
+const ROUND_OPEN = 'Round 2 is open: call refined; write a new round only if something changed.'
+
+for (const [how, { close, answered, kind = 'decide' }] of Object.entries(CLOSINGS)) {
+  for (const owner of ['Worker 1', 'Advisor']) {
+    test(`an ask of ${owner}'s open as the step comes back, ${how}: no word while it is open, one once it closed`, () => garden(async g => {
+      const id = await g.make()
+      await g.take(id)
+      await g.open(id)
+      const ask = await g.ask(owner, id, { kind })
+      await WAYS['line-returned'](g, id)
+      assert.deepEqual(await g.day(), [], 'none while it is open')
+      await close(g, ask, owner)
+      const word = await g.look()
+      assert.equal(word?.about, id)
+      assert.equal(word.text.includes(`The person answered ${ask} under the step`), answered)
+      assert.ok(word.text.endsWith(`\n${ROUND_OPEN}`), word.text)
+      assert.equal(word.text.includes('The answers and feedback are written'), false)
+      g.typed(word)
+      assert.deepEqual(await g.day(), [])
+    }))
+
+    test(`an ask of ${owner}'s opened after the word, ${how}: none while it is open, one more once it closed`, () => garden(async g => {
+      const id = await g.make()
+      await g.take(id)
+      await g.open(id)
+      await WAYS['line-returned'](g, id)
+      assert.equal(await g.lookTyped(), id)
+      g.pass(5 * MIN)
+      const ask = await g.ask(owner, id, { kind })
+      assert.deepEqual(await g.day(), [], 'none while it is open')
+      await close(g, ask, owner)
+      assert.equal(await g.lookTyped(), id)
+      assert.deepEqual(await g.day(), [])
+    }))
+  }
+}
+
+test('two asks closed in one minute: no word after the first, one after the second, one for both closed between two looks', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  await g.open(id)
+  const [first, second] = [await g.ask('Worker 1', id), await g.ask('Worker 1', id, { title: 'Round or square lamps?' })]
+  await WAYS['a give-back'](g, id)
+  g.now = START + 2 * HOUR
+  await g.do('Worker 1', { action: 'withdraw', id: first, why: 'settled' })
+  assert.equal(await g.look(), null, 'the second is still open')
+  g.pass(20 * SEC)
+  await g.do('Worker 1', { action: 'withdraw', id: second, why: 'settled' })
+  g.pass(5 * SEC)
+  assert.equal(await g.lookTyped(), id)
+  g.pass(5 * SEC)
+  assert.equal(await g.look(), null)
+  // Two more, opened and closed within one minute, with no look between.
+  const [third, fourth] = [await g.ask('Worker 1', id, { title: 'Brass or iron?' }), await g.ask('Worker 1', id, { title: 'High or low?' })]
+  await g.do('Worker 1', { action: 'withdraw', id: third, why: 'settled' })
+  await g.do('Worker 1', { action: 'withdraw', id: fourth, why: 'settled' })
+  assert.equal(await g.lookTyped(), id)
+  assert.deepEqual(await g.day(), [])
+}))
+
+test('an ask closed in the minute of the word gives one more; one closed in the minute of the return gives none of its own', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  await g.open(id)
+  const early = await g.ask('Worker 1', id)
+  g.now = START + 2 * HOUR
+  await g.do('Worker 1', { action: 'withdraw', id: early, why: 'settled' })
+  g.pass(5 * SEC)
+  await WAYS['a give-back'](g, id)
+  g.pass(5 * SEC)
+  assert.equal(await g.lookTyped(), id)
+  g.pass(5 * SEC)
+  const late = await g.ask('Worker 1', id, { title: 'Round or square lamps?' })
+  g.pass(5 * SEC)
+  await g.do('Worker 1', { action: 'withdraw', id: late, why: 'settled' })
+  g.pass(5 * SEC)
+  assert.equal(await g.lookTyped(), id, 'closed in the minute of the word')
+  assert.deepEqual(await g.day(), [])
+}))
+
+test('the refine\'s own questions are no closed asks, nor the decisions of an agreed how', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  await g.do('Advisor', { action: 'refine', id, summary: 'The gate too.', size: '1 h', questions: ['Thin or thick glass? Advised: yes'] })
+  await g.do('Advisor', { action: 'refine', id, summary: 'The gate as well.', size: '1 h' })
+  const items = (await g.read()).items
+  assert.equal([...items.values()].find(one => one.head.get('Via') === 'refine').head.get('State'), 'withdrawn')
+  assert.equal('closed' in refinedOfItem(items, items.get(id)), false)
+  const how = await g.make('Light the gate')
+  await g.byHand(how, text => text.replace(/Refined \((.*); ready\):/, 'Refined ($1; ready; from the how of G1 by Advisor):'))
+  const ask = await g.ask('Advisor', how)
+  await g.do('person', { action: 'answer', id: ask, text: 'B Thick' })
+  const after = (await g.read()).items
+  assert.equal(after.get(ask).head.get('State'), 'answered')
+  assert.equal('closed' in refinedOfItem(after, after.get(how)), false)
+}))
+
+test('the block\'s key: the closed asks, each with its id and the minute it closed; the same in every reading; without one, today\'s', () => garden(async g => {
+  const id = await g.make()
+  const readings = async () => {
+    const state = await g.state()
+    const items = (await g.read()).items
+    const lane = state.chats.find(chat => chat.name === 'Worker 1')
+    return [stepOf(state, id).refined, refinedOfItem(items, items.get(id)), lane.queue.find(one => one.id === id)?.refined]
+  }
+  await g.byHand(id, text => text.replace(/^(Since: .*)$/m, 'Pinned: Worker 1\n$1'))
+  const before = await readings()
+  assert.equal('closed' in before[0], false)
+  assert.equal(new Set(before.map(refinedKey)).size, 1)
+  const plain = refinedKey(before[0])
+  g.now = START + 2 * HOUR
+  const ask = await g.ask('Lead', id, { kind: 'do' })
+  await g.do('Lead', { action: 'withdraw', id: ask, why: 'settled' })
+  const after = await readings()
+  assert.deepEqual(after.map(one => one.closed), Array(3).fill([{ id: ask, since: '2026-11-30 11:00' }]))
+  assert.deepEqual([new Set(after.map(refinedKey)).size, refinedKey(after[0]) === plain], [1, false])
+  const { closed, ...rest } = after[0]
+  assert.equal(refinedKey(rest), plain)
+}))
+
+// A word that was dropped
+
+test('a dropped word goes again after 15 min, and counts with the tries that did not arrive', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  await g.open(id)
+  await WAYS['a give-back'](g, id)
+  for (let tries = 1; tries <= 3; tries += 1) {
+    const word = await g.look()
+    assert.equal(word?.about, id, `try ${tries}`)
+    Object.assign(word, { state: 'dropped', why: 'the step is gone', closedAt: g.now })
+    g.pass(14 * MIN)
+    assert.equal(await g.look(), null, 'not before 15 min')
+    g.pass(2 * MIN)
+  }
+  assert.equal(await g.look(), null, 'three did not arrive')
+  assert.equal(refineStop(await g.step(id), g.outbox)?.rounds, 3)
+}))
+
+test('a word that the sweep drops as its step moved on goes again once the step is back', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  await g.open(id)
+  await WAYS['a give-back'](g, id)
+  const word = await g.look()
+  const sweep = async () => whyClosed(word, { all: g.outbox, items: (await g.read()).items, runs: new Map(), goals: [], now: g.now, keep: { messageMs: 10 * MIN, answerMs: 48 * HOUR }, closing: new Set(), lanes: [], onBoard: new Set(), prefix: '' })
+  assert.equal(await sweep(), null, 'it matters while the step is on the list')
+  await g.take(id)
+  const closed = await sweep()
+  assert.match(closed?.why ?? '', /^the step is in progress now/)
+  Object.assign(word, closed, { closedAt: g.now })
+  g.pass(20 * MIN)
+  assert.equal(await g.look(), null, 'worked on')
+  await WAYS['a give-back'](g, id)
+  assert.equal(await g.lookTyped(), id)
+  assert.deepEqual(await g.day(), [])
+}))
+
+test('a word that a newer one replaced never goes again beside it, and goes once that one is gone too', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  await g.open(id)
+  await WAYS['a give-back'](g, id)
+  const old = await g.look()
+  Object.assign(old, { state: 'dropped', why: 'superseded by a newer word of the same kind (2026-11-30 10:00)' })
+  g.pass(40 * MIN)
+  // The newer word is about another reading of the block: it stands all the same.
+  const newer = { ...old, id: 'w-newer', at: g.now, before: 'another', state: 'waiting', why: undefined }
+  g.outbox.push(newer)
+  for (const state of ['waiting', 'taken', 'delivered']) {
+    newer.state = state
+    g.pass(31 * MIN)
+    assert.equal(await g.look(), null, state)
+  }
+  newer.state = 'failed'
+  assert.equal((await g.look())?.about, id)
+}))
+
+test('a fix\'s word that a newer one replaced goes again an hour after the newer one', () => garden(async g => {
+  const id = await g.make('Fix the lamps', { fixOf: 'B2' })
+  await g.take(id)
+  await g.open(id)
+  await WAYS['a give-back'](g, id)
+  const old = await g.look()
+  Object.assign(old, { state: 'dropped', why: 'superseded by a newer word of the same kind (2026-11-30 10:00)' })
+  g.pass(40 * MIN)
+  g.outbox.push({ ...old, id: 'w-newer', at: g.now, state: 'delivered', deliveredAt: g.now })
+  g.pass(59 * MIN)
+  assert.equal(await g.look(), null)
+  g.pass(MIN)
+  assert.equal((await g.look())?.about, id)
+}))
+
+// The cap, and a fix's word
+
+test('the cap counts from the last answer, the last return or the last closed ask, whichever is newest (B1619: its three were used)', () => garden(async g => {
+  const id = await g.make()
+  const word = at => ({ id: `old${at}`, to: 'Advisor', command: 'refine', about: id, round: 2, board: true, before: `x${at}`, state: 'delivered', at, deliveredAt: at })
+  const threeNow = () => { g.outbox = [0, 1, 2].map(n => word(g.now - (3 - n) * SEC)) }
+  await g.take(id)
+  await g.open(id)
+  threeNow()
+  g.pass(5 * MIN)
+  await WAYS['a give-back'](g, id)
+  g.pass(40 * MIN)
+  assert.equal(await g.lookTyped(), id, 'since the return')
+  // Three more since the return: stopped, until an ask under it closes.
+  threeNow()
+  g.pass(40 * MIN)
+  assert.notEqual(refineStop(await g.step(id), g.outbox), null)
+  assert.equal(await g.look(), null)
+  const ask = await g.ask('Worker 1', id, { kind: 'do' })
+  await g.do('Worker 1', { action: 'withdraw', id: ask, why: 'settled' })
+  g.pass(MIN)
+  assert.equal(refineStop(await g.step(id), g.outbox), null)
+  assert.equal(await g.lookTyped(), id, 'since the closed ask')
+  // A hand-out that was taken back, or its first time on the list, is no return.
+  g.pass(5 * MIN)
+  threeNow()
+  g.pass(5 * MIN)
+  assert.notEqual(refineStop(await g.step(id), g.outbox), null)
+  for (const line of ['server: queued → refined (taken back from Worker 1: could not wake it)', 'Advisor: new → refined']) {
+    await g.byHand(id, text => text.replace(/(\n## History\n(?:- .*\n)+)/, `$1- 2026-11-30 23:00 ${line}\n`))
+    assert.ok((await g.step(id)).item.history.at(-1).endsWith(line))
+    assert.notEqual(refineStop(await g.step(id), g.outbox), null, line)
+  }
+  await g.byHand(id, text => text.replace(/(\n## History\n(?:- .*\n)+)/, '$1- 2026-11-30 23:10 Lead: in line → refined (taken out of the line by Lead)\n'))
+  assert.equal(refineStop(await g.step(id), g.outbox), null)
+}))
+
+test('the cap is the same wherever it is read: the gate, the page\'s row and the partner\'s list', () => garden(async g => {
+  const id = await g.make()
+  await g.byHand(id, text => text.replace(/^State: .*$/m, 'State: new').replace(/^Refined: ready$/m, 'Refined: open').replace('; ready):', '):'))
+  g.pass(50 * MIN)
+  const seen = async () => {
+    // The newest word is about the block as it stands, so the partner still has it.
+    const before = refinedKey((await g.step(id)).refined)
+    g.outbox = [1, 2, 3].map(n => ({ id: `t${n}`, to: 'Advisor', command: 'refine', about: id, round: 9, board: true, before, state: 'delivered', at: START + n * MIN, deliveredAt: START + n * MIN }))
+    const items = (await g.read()).items
+    const step = await g.step(id)
+    return [refineStop(step, g.outbox) !== null, step.refineState === 'stopped', step.refineStopped !== null, refineWaitOf(items, items.get(id), g.outbox) === null]
+  }
+  assert.deepEqual(await seen(), [true, true, true, true])
+  const ask = await g.ask('Lead', id, { kind: 'do' })
+  await g.do('Lead', { action: 'withdraw', id: ask, why: 'settled' })
+  assert.deepEqual(await seen(), [false, false, false, false])
+}))
+
+test('a fix\'s word goes again after an hour, three times at most, also when its return or a closed ask fell in the minute of its first', () => garden(async g => {
+  for (const [name, fixOf, event] of [['the return', 'B1', async () => {}], ['a closed ask', 'B2', async id => {
+    const ask = await g.ask('Worker 1', id, { kind: 'do' })
+    await g.do('Worker 1', { action: 'withdraw', id: ask, why: 'settled' })
+  }]]) {
+    const id = await g.make(`Fix the lamps after ${name}`, { fixOf })
+    await g.take(id)
+    await g.open(id)
+    g.now = Math.ceil(g.now / HOUR) * HOUR
+    await WAYS['a give-back'](g, id)
+    await event(id)
+    g.pass(10 * SEC)
+    const asked = []
+    for (let minute = 0; minute < 8 * 60; minute += 5) {
+      if (await g.lookTyped() === id) asked.push(minute)
+      g.pass(5 * MIN)
+    }
+    assert.deepEqual(asked, [0, 60, 120], name)
+    await g.ready(id)
+  }
+}))
+
+test('a word sent in the minute an ask closed, but before it, is none of its three', () => garden(async g => {
+  const id = await g.make('Fix the lamps', { fixOf: 'B2' })
+  await g.take(id)
+  await g.open(id)
+  await WAYS['a give-back'](g, id)
+  g.now = Math.ceil(g.now / HOUR) * HOUR
+  assert.equal(await g.lookTyped(), id)
+  g.pass(10 * SEC)
+  const ask = await g.ask('Worker 1', id, { kind: 'do' })
+  await g.do('Worker 1', { action: 'withdraw', id: ask, why: 'settled' })
+  g.pass(10 * SEC)
+  const asked = []
+  for (let minute = 0; minute < 8 * 60; minute += 5) {
+    if (await g.lookTyped() === id) asked.push(minute)
+    g.pass(5 * MIN)
+  }
+  assert.deepEqual(asked, [0, 60, 120])
+}))
+
+// The order, and one word at a time
+
+test('the gate\'s table: queued, fix, answer, then back (whatever its number), then new', () => {
+  const block = (more = {}) => ({ round: 2, ready: false, accepted: null, questions: [], feedback: [], at: null, ...more })
+  const step = (id, more = {}) => ({ id, title: `Step ${id}`, status: 'open', refined: null, item: {}, ...more })
+  const answered = { state: 'refined', history: ['2026-11-30 09:00 Advisor: refined is ready', '2026-11-30 09:10 person: Q1 answered'] }
+  const state = { advisor: { name: 'Advisor' }, backlog: [{ steps: [
+    step('B400'),
+    step('B12', { refined: block(), item: { state: 'refined' } }),
+    step('B401', { refined: block(), item: { state: 'refined' } }),
+    step('B13', { refined: block({ ready: true, asks: [{ id: 'Q1', title: 'Which?', answer: 'A' }] }), item: answered }),
+    step('B402', { item: { fixOf: 'B5' } }),
+    step('B14', { status: 'queued' }),
+    // Ready with nothing new, worked on, the person's, and an old new step: none.
+    step('B15', { refined: block({ ready: true }), item: { state: 'refined' } }),
+    step('B16', { status: 'progress', refined: block(), item: { state: 'in progress' } }),
+    step('B17', { status: 'you', refined: block(), item: { state: 'refined' } }),
+    step('B18', { item: { state: 'new' } }),
+  ] }] }
+  const kept = { since: 293, queuedBefore: [], waiting: [] }
+  assert.deepEqual(refineQueue(state, [], kept, START).map(one => [one.step.id, one.why]),
+    [['B14', 'queued'], ['B402', 'fix'], ['B13', 'answer'], ['B12', 'back'], ['B401', 'back'], ['B400', 'new']])
+})
+
+test('while a step\'s word is open no other refine word goes; after 30 min the next does', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  await g.open(id)
+  await WAYS['line-returned'](g, id)
+  const { id: fresh } = await g.do('Lead', { action: 'new', title: 'Light the pond', activity: 'Lamps', text: 'A lamp at the pond.' })
+  g.kept = { ...g.kept, since: Number(fresh.slice(1)) - 1 }
+  // The step that came back goes before the new one, as finished work waits behind it.
+  assert.equal(await g.lookTyped(), id)
+  g.pass(29 * MIN)
+  assert.equal(await g.look(), null)
+  g.pass(2 * MIN)
+  assert.equal(await g.lookTyped(), fresh)
+}))
+
+test('the word names the open round, keeps the line about answers and feedback that are there, and stays as it was for other steps', () => garden(async g => {
+  const id = await g.make()
+  await g.take(id)
+  await g.open(id)
+  await g.byHand(id, text => text.replace(/^( {2}Summary: The gate too\.)$/m, '$1\n  Feedback:\n  - Brass, please.'))
+  await WAYS['line-returned'](g, id)
+  assert.equal((await g.look()).text, `refine step\nStep: ${id} Light the garden lamps\nRound: 3\nThe answers and feedback are written in the step's refine block.\n${ROUND_OPEN}`)
+  // A step not refined yet: its word is the same as before.
+  const { id: fresh } = await g.do('Lead', { action: 'new', title: 'Light the pond', activity: 'Lamps', text: 'A lamp at the pond.' })
+  await g.open(fresh)
+  g.outbox = []
+  await g.byHand(id, text => text.replace(/^State: .*$/m, 'State: done'))
+  g.kept = { ...g.kept, since: 2 }
+  assert.equal((await g.look()).text, `refine step\nStep: ${fresh} Light the pond\nRound: 2\nThe answers and feedback are written in the step's refine block.`)
+}))
