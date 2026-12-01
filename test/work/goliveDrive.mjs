@@ -14,7 +14,7 @@
 // branch and its unpushed commits are never changed; every warning clears once its cause is gone; and nothing starts or changes without
 // an event. The kinds name the fault of the review they catch (fault1 ... fault5) where one does.
 import '../../src/gitEnv.mjs' // first (F125)
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -323,13 +323,19 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     if (level !== 'full') bad('started-while-stopped', `${branch} started in Low`)
     if (otherLock !== null || land !== null) bad('started-beside-another', `${branch} started while another lands`)
     if (st.state !== 'in line') bad('started-out-of-line', `${branch} started while ${st.state}`)
-    if (!/^[0-9a-f]{40}$/.test(String(head ?? ''))) bad('fault2-no-head', `${branch} started without the full head it lands (${head})`)
-    startChecks.push({ branch, head: /^[0-9a-f]{40}$/.test(String(head ?? '')) ? head : null, at: lookN })
+    // The head that lands: the one the runner hands land.ps1 (fault 2); a runner without it (the old code) lands the board's local branch,
+    // as the old land.ps1 did, so the landing is played with that head and the missing one is a problem of its own.
+    let landHead = String(head ?? '')
+    if (!/^[0-9a-f]{40}$/.test(landHead)) {
+      bad('fault2-no-head', `${branch} started without the full head it lands (${head})`)
+      landHead = execFileSync('git', ['rev-parse', `refs/heads/${branch}`], { cwd: board, encoding: 'utf8', windowsHide: true }).trim()
+    }
+    startChecks.push({ branch, head: landHead, at: lookN })
     const pid = ++pidN
     alive.add(pid)
-    land = { step: st.id, branch, by, head: String(head ?? ''), pid, lockFrom: settled || rnd() < 0.8 ? lookN : rnd() < 0.75 ? lookN + 2 : Infinity }
-    st.startedHead = String(head ?? '')
-    say(`STARTED ${branch} ${String(head).slice(0, 7)}`)
+    land = { step: st.id, branch, by, head: landHead, pid, lockFrom: settled || rnd() < 0.8 ? lookN : rnd() < 0.75 ? lookN + 2 : Infinity }
+    st.startedHead = landHead
+    say(`STARTED ${branch} ${landHead.slice(0, 7)}`)
     count('started')
     if (faults.on && !settled && rnd() < 0.06) { dead = true; say('CRASH right after the start'); crash.f() }
     return pid
