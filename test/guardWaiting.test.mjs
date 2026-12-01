@@ -147,7 +147,7 @@ test('a goal kept while another\'s write runs is written too, also when a look m
   }
 })
 
-test('a goal whose guard ran while another's write runs is taken out too', async t => {
+test('a goal whose guard ran during the write of another is taken out too', async t => {
   const file = await folder(t)
   const write = held(text => writeFile(file, text))
   write.isHeld = false
