@@ -296,9 +296,9 @@ test('the guard "an ask with Blocking yes is open": false for a blocking ask hel
   assert.equal(of(storeWith([ask('Q1', 'B21', { asks: 'look', route: 'recap', blocking: 'yes', routeLines: [HANDED_KEPT_WORDS] })])), true, 'a blocking look with the recap route')
 })
 
-test('a hold counts only by its own History line, right after its writer\'s name: free words that quote it never do', () => {
+test('a hold counts only by its own whole History line, whatever its writer\'s name: free words that quote it never do', () => {
   const quoted = ask('Q1', 'B20', { route: 'person' })
-  quoted.sections.set('History', [...quoted.sections.get('History'), '- 2026-10-17 09:41 Worker 1: noted: held: the person\'s words at 09:40 may change this', '- 2026-10-17 09:42 Lead: said "held: the person\'s words at 09:40" in a note'])
+  quoted.sections.set('History', [...quoted.sections.get('History'), '- 2026-10-17 09:41 Worker 1: noted: held: the person\'s words at 09:40 may change this', '- 2026-10-17 09:42 Lead: said "held: the person\'s words at 09:40" in a note', '- 2026-10-17 09:43 Lead: held: the person\'s words at 09:40 on B20 may change this, I wrote in my note'])
   const real = ask('Q2', 'B20', HELD)
   real.sections.set('History', [...real.sections.get('History'), '- 2026-10-17 09:40 laptop Main: held: the person\'s words at 09:40 on B20 may change this'])
   const work = storeWith([quoted, real])
