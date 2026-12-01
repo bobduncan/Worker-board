@@ -2260,6 +2260,25 @@ showed while the two asks were open; both came with the answers.
   switch the overlap guard off for that step). The guard is unchanged: the next hand-out reads the new line.
 - Not in it: Touches changes by workers or the partner, or a check of Touches against a step's real files.
 
+## One file in two spellings (B1665)
+
+- How a line is read (guards.mjs `touchesOf`): parts split on commas, semicolons and "and"; a part's first word names a
+  repository when it has a hyphen and a path follows ("worker-board src/x.mjs"), for the rest of the line; a part's path is
+  its first word with a slash or a file extension (a lone word only when it is all there is); a number ("About 2.5 h") is
+  no path; a bare test folder is left out.
+- Two spellings name one file: "worker-board src/x.mjs" and "worker-board/src/x.mjs". Until B1665 the rule took them for
+  two (live 2026-11-30: B1634 beside B1619, B1643, B1650 and B1659, none held back). Now a path has two readings: as
+  `touchesOf` reads it, and with its first part as the repository when that looks like one ("worker-board/src" →
+  worker-board, "src"; a repository named again at the path's start goes). Two touches overlap when a reading of one
+  covers a reading of the other; the first reading keeps every overlap found before. A folder covers what is in it in
+  both spellings; a repository alone ("worker-board") covers every path that names it, never a path with no repository;
+  a path with no repository still matches any.
+- Failing would look like: two workers on one file at once, while one step's Touches use the other spelling; or a step
+  held "waits: same files as B<n>" on a number. The hold's words name the paths as each line wrote them.
+- Not in it: a repository whose name has no hyphen ("board src/x.mjs" is read as "src/x.mjs" and does not match
+  "board/src/x.mjs"), and a lone word after a repository, which still counts as a folder ("art-inbox only"): such lines
+  get corrected with `work touches`.
+
 ## A chat renamed keeps its work (B313)
 
 Seen live on 2026-10-18: the person renamed the worker chats (Support to Worker 1, Board to Worker 2, Features to

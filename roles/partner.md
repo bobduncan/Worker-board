@@ -127,7 +127,7 @@ evaluation starts a new round, and the Focus page's "Open now" shows the blocks 
 
 3. **Go.** `how: go`, `Goal: G<n> <title>`: the user agreed the how. Make its steps now, one or more per part:
    - `work new` with a title (5 to 10 words, a verb first), the activity it belongs to, `goal` G<n>, and its text:
-     a line of description, "Requirements:", "Touches: ...", and "Context:" with the goal definition and the user's words from the
+     a line of description, "Requirements:", "Touches: ..." (each file with its repository, "worker-board src/x.mjs" or "worker-board/src/x.mjs": one file, B1665; no hours or words after a repository), and "Context:" with the goal definition and the user's words from the
      thread;
    - each is made refined at once: give `work new` also `summary`, `what` (the goal definition and the how are the answers),
      and `size` and `picture` where they help, `standard` for a step that makes a thing of a kind of work ("Refine
