@@ -32,6 +32,15 @@ import { moveInPlace, readKept, stampOf, writeUnflushed } from './write.mjs'
 /** A wake attempt sent this long ago without the woken chat's report is failed. */
 export const WAKE_VERDICT_MS = 2 * 60_000
 /**
+ * F115: a board copy under test may shorten that window (WORKER_BOARD_WAKE_VERDICT_MS, as wakeNoHandsBoard shortens NO_HANDS_MS): only a
+ * whole number of milliseconds over 0 counts; anything else (unset, empty, 0, text, a fraction) leaves the real window. The live board
+ * never sets it.
+ */
+export const verdictMsOf = given => {
+  const ms = Number(given)
+  return Number.isInteger(ms) && ms > 0 ? ms : WAKE_VERDICT_MS
+}
+/**
  * An attempt not sent this long after it was claimed is failed too (principle 2: never wait for ever): a hand whose
  * process ended while it held the job (its give-back never came), or a launch the board's own restart cut off. The
  * hands give a job back themselves after two minutes without the app's answer (the Workers mod's HAND_CALL_MS), so

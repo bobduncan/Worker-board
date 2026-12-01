@@ -80,7 +80,7 @@ function fake(list) {
   return world
 }
 
-async function world(t, list, { level = 'full', heavy = WORK, fence = HELPERS } = {}) {
+async function world(t, list, { level = 'full', heavy = WORK, fence = HELPERS, more = {} } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'cpu-low-end-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const windows = fake(list)
@@ -88,7 +88,7 @@ async function world(t, list, { level = 'full', heavy = WORK, fence = HELPERS } 
   /** The limiter of a board that starts now; a second one is the board after a restart (it reads the kept level). */
   const boardStarts = () => cpuLimiter({
     file: join(dir, 'cpu.json'), fallback: level, platform: 'win32', cores: 24, sessions: async () => [A], processes: windows.processes, now: () => clock.now,
-    spare: [board.pid], fence: () => fence, heavyFence: () => heavy, project: PROJECT,
+    spare: [board.pid], fence: () => fence, heavyFence: () => heavy, project: PROJECT, ...more,
   })
   /** The passes after a switch, and one more of Full's own. */
   const passes = async cpu => {
@@ -119,6 +119,34 @@ for (const count of [1, 2, 3]) {
     for (const change of windows.sets.slice(before).flat().filter(one => runs.has(one.pid))) assert.equal(change.affinity, WORK, `${change.pid} is never given the person's cores, not for one pass`)
     assert.deepEqual([view(chat.pid), view(helper.pid), view(board.pid), view(game.pid)], [[ALL, 'Normal', false], [HELPERS, 'Normal', false], [ALL, 'Normal', false], [ALL, 'Normal', false]])
   })
+}
+
+for (const count of [1, 3]) {
+  for (const ends of ['stays on', 'is switched off during the passes', 'reaches its until time during the passes']) {
+    test(`Away from Low with ${count} test run${count === 1 ? '' : 's'} going gives each its own Full fence, as Full does, also when Away ${ends}; Low ends Away and limits them all again`, async t => {
+      const numbers = [1, 2, 3].slice(0, count)
+      const { windows, clock, boardStarts, passes, view } = await world(t, [chat, helper, board, game, ...numbers.flatMap(n => runTree(n))], { more: { awayHere: true } })
+      const cpu = boardStarts()
+      await passes(cpu)
+      await cpu.set('low')
+      for (const n of numbers) assert.deepEqual(treeOf(view, n), LOW_TREE, `run ${n} in Low`)
+      const before = windows.sets.length
+      const until = ends.startsWith('reaches') ? clock.now + FULL_FENCE_MS : null
+      assert.equal((await cpu.away({ on: true, until })).ok, true)
+      assert.deepEqual([cpu.view().level, cpu.view().away !== null], ['full', true])
+      for (const n of numbers) assert.deepEqual(treeOf(view, n), FULL_TREE, `run ${n}, the pass at once`)
+      if (ends.startsWith('is switched off')) assert.equal((await cpu.away({ on: false })).ok, true)
+      await passes(cpu)
+      assert.deepEqual([cpu.view().level, cpu.view().away !== null], ['full', ends === 'stays on'])
+      for (const n of numbers) assert.deepEqual(treeOf(view, n), FULL_TREE, `run ${n}, every pass after`)
+      const runs = new Set(numbers.flatMap(n => [2, 3, 4, 5, 6].map(offset => 1000 * n + offset)))
+      for (const change of windows.sets.slice(before).flat().filter(one => runs.has(one.pid))) assert.equal(change.affinity, WORK, `${change.pid} is never given the person's cores, not for one pass`)
+      assert.deepEqual([view(chat.pid), view(helper.pid), view(board.pid), view(game.pid)], [[ALL, 'Normal', false], [HELPERS, 'Normal', false], [ALL, 'Normal', false], [ALL, 'Normal', false]])
+      await cpu.set('low')
+      assert.equal(cpu.view().away, null)
+      for (const n of numbers) assert.deepEqual(treeOf(view, n), LOW_TREE, `run ${n} in Low again`)
+    })
+  }
 }
 
 test('a test run that started in Low (its own fence put it at Idle on Low\'s cores) gets the Full fence when Low ends', async t => {

@@ -1540,7 +1540,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   starts hears of the pause only while the board runs. *The chat's row* says the same as the card: under the pause a
   lane held by background work that the card counts as still with a command reads Paused, "background command runs"
   (`statusOf`'s `pausedBackground`, from `pause.chats`); a lane that works for its pictures or waits for the partner
-  keeps its row, as before. Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
+  keeps its row, as before. *The day bar* follows that status too, as it was at the time (B1646, *Pause truth*, item 1): the
+  history keeps it as a mark, and the bar has no rule of its own for helpers or commands. Each chat of `pause.chats` says what it runs (`background`: agent, unknown or command). *A go-live* (`tools/land.ps1`)
   is a background command of the chat that runs it, and a PC restart cuts it off halfway, so it holds Safe on its own
   (chat 1's point): by its lock (`landing.mjs` `goLiveNow`, read by the server for every state as `goLive`), not by the
   chat's background work, so it depends on no mod. Its check counts as its landing does; a stale lock, or one whose
@@ -1661,7 +1662,7 @@ Decided on 2026-10-12:
 |---|---|---|
 | Readers | Turn each source into plain data: the app's chats, the workers' plan lines, the transcripts' tails, the backlog, the working folders. The formats are in `BRIEF.md` under "Sources" | the files only |
 | State | Decides per chat: working, waiting for you, free, unknown (the table in `BRIEF.md`). The transcript decides whether a chat is busy; a worker's own line never does | readers |
-| History | Once a minute, records what changed per chat in `data/history.jsonl`. Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
+| History | Once a minute, records what changed per chat in `data/history.jsonl` (in the person's pause also whether its status was Paused, B1646). Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
 | Server | `127.0.0.1:4310`, serves the page, `GET /api/state`, and the chat box's endpoints. Node, no dependencies | all above |
 | Page | Workers, For you, Queue, Working folders, Today, Advice, and the chat dock. Asks for the state every 30 seconds | server |
 | Bridge | Delivers what is typed on the board into the main chat. Lives in the existing `workers` mod (called `folder-branches` until 0.26.0) | server, the mod |
@@ -3356,8 +3357,16 @@ worker for another try, until the attempts stall; only then the person's call, w
    that (item 11).
 2. The flow's guard "the check passed and no ask of kind look is open" means both checks for such a step: the board's
    own (its last "check passed", not pending) and the result check (its last "result check passed"). The flow file
-   names the same guard, so the project's own flow.json needs no change. A board that names no partner chat makes no
-   result check (`hasPartner`): its own check closes a step, as before.
+   names the same guard, so the project's own flow.json needs no change. A board whose settings name no partner
+   makes no result check (`hasPartner`): its own check closes a step, as before. B1634: the settings alone say so
+   (config.mjs `namesPartner`, the one rule: `advisor` left out is "Advisor", `"advisor": ""` names none), never whether the
+   chat is in the app's list now. Until then one refresh with the partner's chat missing (archived for a restart, renamed, its
+   app file unreadable) closed every step in review whose own check had passed. The reconcile call (state.mjs), the work API
+   (server.mjs, so also `qaAsk`), the repair `unchecked` (the state's `hasPartner`, in the view) and a goal's tick (B358,
+   server.mjs) all take it from there.
+   `state.advisor` is the chat's card, null while it is missing: only who can be told or woken now goes by that, so an ask
+   routed to a missing partner still goes to the person at once. Failing would look like a step that owes a result check going
+   review → done with no "result check passed", fix done, tick or Accept, on a board whose settings name a partner.
 3. Once the board's own check passed and no result check stands yet, the server types `check step` (Step, Built by,
    the job) to the partner (`checkStepWords`), and wakes it through the main chat when its chat does not run. A
    "Check again" that passes asks again while none stands.
@@ -3403,7 +3412,7 @@ worker for another try, until the attempts stall; only then the person's call, w
     words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
     nor do points written into a step that owed none.
     An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
-    with no partner. A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
+    whose settings name no partner (B1634: never one whose chat is only missing from the list). A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
     owed; a report while a refine round is open counts the last agreed points, which are still there.
     Every reader asks it: the guard of review → done (guards.mjs), the recap of a step that went done (`recapOnDone`), the
     check task made after the board's check (`check`), what a step in review waits for (`reviewWaitOf`, and with it the
@@ -3419,10 +3428,12 @@ Part 4 of G11's how (agreed 2026-10-18 21:21). The person, 20:56: "before we can
 the goal needs to be done if its actually complete"; 21:18: "verifying its actually reached and otherwise
 automatically create follow up steps".
 
-1. A tick on the Goals part (the server routes `state` done there while a partner is on the board) and Yes to "Did we reach
+1. A tick on the Goals part (the server routes `state` done there when the settings name a partner, `namesPartner`) and Yes to "Did we reach
    the goal?" ask the partner for the goal's re-check (src/focus.mjs `goalDone`, `askRecheck`): `Recheck asked:
    <date time>` under the goal, once, and the word `goal re-check:` (the goal, its Done when and goal definition, the job). A goal
-   without a Done when is refused (B354). Without a partner on the board the Goals part ticks as before.
+   without a Done when is refused (B354). B1634: while the named partner's chat is missing from the
+   app's list, the tick (its second click too) is refused (409: its chat is not in the app's list now) and the goal stays as it
+   is. Only on a board whose settings name no partner the Goals part ticks at once, as before.
 2. The partner's helper re-checks it and the partner files `work checked G<n>` (src/work/api.mjs `goalCheck`): every
    Done when point and goal definition line pass, fail or ask, the evidence picture, the score. The board writes `Rechecked
    (<date time>, <who>): <passed|failed|waits for you> · <n> of <m> points pass · gap: ... · evidence <path>` under the
@@ -5926,7 +5937,8 @@ decides on, **status** is what the pill shows.
   helper's, the supervisor's and the Product owner's cards, and `counts` is one number per status (`countsOf`: the keys
   working, waiting, checking, handing, offered, held, noanswer, paused, restarting, stopped, free, asleep, off, unknown).
   Nothing in `reportedOf`, `runningOf`, `decide`, `idleWorkers`, `reconcile`, the rules or `say.mjs` reads the status (a test
-  holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map).
+  holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map). In the
+  person's pause it keeps beside it that the status was Paused (`paused: true`, B1646, *Pause truth*, item 1); only the day bar reads it.
 - **The statuses, the first that holds wins.** 1 **Working**: a fresh report says busy (also background work after a reported
   step, and a wait for the partner; the why says which). A fresh busy report beats a pause note read from a lagging
   transcript; only the app's own stop line and the person's pause keep `Paused` over it. 2 **Waiting for you**: a fresh report
@@ -7703,7 +7715,8 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
 2. **When it is made**: where the board used to type `check step` to the Advisor: the board's own check of a report passed and
    the step needs a result check (`check`), a fix's check left the step it fixes in review (`closeFixed`), a person's answer to an
    ask point the board cannot read (`refileCheck`), and the supervisor's repair `unchecked` for any step that waits for its check
-   with no task (the work action `qa-task`, the board's own; no 30-minute wait). A board with no partner chat makes none. A step
+   with no task (the work action `qa-task`, the board's own; no 30-minute wait). A board whose settings name no partner makes none; a named partner whose chat is
+   missing from the app's list now changes nothing (B1634). A step
    whose check waits for the person (`ask:` points) waits for the person, not for a check, from the check line until the worker
    that checked has filed its ask (`reviewWaitOf`, UNCHECKED_MS = 30 minutes; after that, with still no ask of the step filed
    since the line, it waits for a check again, so nothing wedges): the repair makes no second task in between.
@@ -7742,7 +7755,8 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    checked. The worker that checks may ask the person under the step (`isCheckerOf`): its ask goes to the person, never to the partner first
    (`routesToPartner`, `byChecker`). A failed point still makes the fix step, which later gets its own task. A task whose check
    was filed but whose close failed is ended by the board (`qa-end`, the repair `unchecked`: a result check line newer than the take).
-5. **The supervisor**: `unchecked` makes the missing task (only with a partner chat) and drops an open task whose step left review
+5. **The supervisor**: `unchecked` makes the missing task (only when the settings name a partner; B1634: also while its chat is
+   missing, when its one word `unasked` waits until the chat is back and then goes once) and drops an open task whose step left review
    or is not due (the board drops its own task: the flow lets the person and the main chat drop a step, so the work API drops a QA
    task for the board as the person would, its History naming `server`; with or without a partner), and ends one a worker holds
    whose check was filed (`qa-end`); it does nothing while the person pauses. `review-stuck` counts from the task and clears a task
@@ -9179,10 +9193,46 @@ The person's real pause (Pause all since 2026-11-04 23:36, the PC slept until 08
 things that were not so. Tests: `test/pauseTruth.test.mjs`, with the real state of that day as its fixture
 (`test/fixtures/pause-2026-11-05/state-4310-trimmed.json`).
 
-1. **The day bars follow the cards** (`public/board.js` `pausedToday`, next to `pausedLanes`). While pausing, the chats `pausedLanes`
-   shows as Paused have the `interrupted` part of their day bar from the pause's start on drawn `suspended` (the quiet purple of a
-   pause, never the orange of attention); a stop before the pause stays a stop. One decision (`pausedLanes`), read by both. Mutant:
-   the call left out kills `item 1: the day bars ...`.
+1. **The day bars follow the cards** (`public/board.js` `pausedToday`). A part of a day bar in the person's pause is drawn `suspended`
+   (the quiet purple of a pause, never the orange of attention) where the row and the card said Paused; a stop before the pause stays
+   a stop. Mutant: the call left out kills `item 1: the day bars ...`. **B1646 (2026-11-30):** which part that is, the board keeps as
+   it happens, as a chat's status later says nothing of its status then (the 18:11 and 20:20 pauses of 2026-11-29: a chat with only
+   a background command is kept "working", as its turn is, and a part drawn Paused went back to Stopped or Free in a later turn).
+   - *The mark:* while `pause.state` is `pausing`, the line of a chat whose status is Paused (`statusOf`, with `pausedBackground` from
+     the pause's chats: the one reading, the row's and the card's) has `paused: true`; its `state` stays what it was. `changes` adds a
+     line when the mark changes, `today` puts it on the part and never joins two parts that differ in it, and `pausedToday` draws a
+     marked part Paused whatever the status now or the pause on record. So it stays so in a later turn, over a page reload or a board
+     restart (after a gap the chat is kept afresh, mark and all), after the resume and in a later pause.
+   - *A line only for the mark* is the chat's line before with its new `at`, the mark set or taken off, and `markOnly: true`, never a
+     fresh line: a renewed time left in it would change `estimateSaidAt`. **Every new reader of the history's lines must decide
+     whether to skip them** (`history.mjs` `isMarkOnly`), and is added here. The readers, each the same with and without them
+     (tests compare them, and the whole state):
+     - *Skip them:* `say.mjs` `spawnWhenAlone` (a worker's line after the ask means a worker was there; this one does not) and
+       `stability.mjs` `interventionsOf` (it reads only the end of the file, where the copy would give a chat a state before).
+     - *Read them for the mark:* `lastByChat` and `changes` (what is kept already), `today` (the bars' parts: `pausedToday` on the page,
+       and the Supervisor's view: `statesSince` goes on over parts that follow on each other, the rule `stale-checkpoint` adds them up).
+     - *Read them and get the same:* `taskFacts`, `notWorkedBetween` and `notWorkedCounter` (the parts add up), `estimateSaidAt` and
+       `taskOf`'s line before (the copy says the same), `gapsOf`, `startGap` and `tick` (after a gap a chat's first line is never one
+       of these; `startGap` reads the last line's time only where alive.json has none, and the board did run then). `parseHistory`
+       keeps them; `tools/stability-backfill.mjs` reads through `stability.mjs`.
+     A board from before B1646 reads them too, the same but for the two that skip them: it may ask for workers once more, or count
+     one more start by hand for a day. After a rollback during a pause a mark can stay past the resume, until the chat's next line,
+     a gap or the new board's first look: the older board does not take it off, and draws no mark; the new one then draws that part.
+   - *The status names* stand in `src/statusNames.mjs`, without imports (`chatStatus.mjs` passes them on): `history.mjs` is loaded by
+     the watcher that starts boards (`tools/watch-boards.mjs`), which must start also while another module does not load (a test).
+   - *A part without the mark* keeps the review's rule below (`free` and `interrupted` by the status now, every chat's once the pause
+     is over; `working` stays working): older lines, the time up to the first look, and an unexpected stop. It follows the chat's
+     status now, so it can change during the pause: an unexpected stop is Stopped, is drawn Paused once the chat's status is, and
+     is Stopped again in a later turn; once the pause is over it is Paused.
+   - *One bar:* Paused parts that follow on each other with one task are drawn as one, marked or not (a limit's or a parked
+     step's bar that runs across a pause too).
+   - *Once a minute:* a change shows at the board's next look, like every other change of the bar: a pause's first minute can still
+     show working, and the mark of a chat whose state does not change ends at the first look after the resume (that look's one line
+     without the mark). With no pause there is no mark and no extra line.
+   - *Not in it:* such a command's time still counts as worked in its step's time left (the kept state is "working").
+   - *It fails when* a bar in a pause shows working where the row said Paused (or Paused where it said Working), a Paused part turns
+     back later, a mark stands on parts after a resume, or the history has `paused` or `markOnly` lines with no pause before them.
+     Tests and mutants: `test/pauseBar.test.mjs`.
 2. **Card times are not the app restart's** (`src/state.mjs` `lastEntryAt`, `estimateSaidAt`). The restart appends a `cost-state` line to
    every transcript (file time 08:15) and the Workers mod rewrites every card with its old plan (`at` 08:15). *Last activity* is the
    newest transcript entry's own time (the file's time only when no entry has one). A card's *said N left* is the oldest line of the
@@ -9234,7 +9284,7 @@ live data is read, no chat can be typed to. Before = main's `public/` (`git arch
 
 ### Pause truth: review (an independent review of the branch)
 
-- **Day bars (item 1, review 1 and 10):** `pausedToday` decides by the card's own status (`laneStatus(lane).key === 'paused'`), so free chats under
+- **Day bars (item 1, review 1 and 10; since B1646 only for a part without the mark):** `pausedToday` decides by the card's own status (`laneStatus(lane).key === 'paused'`), so free chats under
   the pause are Paused bars too; `free` and `interrupted` spans are split at the pause's window. `pauseWindowOf(pause)`: pausing `[since, ∞)`, resuming
   `[pausedSince, since]`, running `[pausedSince, resumedSince]` (pause.mjs `pauseFacts` carries both times); in a pause that is over every lane's
   free/interrupted spans inside the window stay Paused. Only the last pause is on record.
@@ -10502,3 +10552,45 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
 
 Tests: test/testSlots.test.mjs (setting, writer, panel, CPU line), test/testSlotsQueue.test.mjs (real runs, the real old copy 6e18ab56, hung
 and paused processes), test/aheadOfMixes.test.mjs (any mix), test/testRun.test.mjs (files at once), test/slotsCompare.test.mjs (the measurement).
+
+## The Away switch, parts 1 and 2 (2026-11-29, chat 4; reviewed until 2026-11-30)
+
+The person, 2026-11-29: "yes while im away you can run all the tests you want but this is not sustainable. using board only. no way to say
+im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the switch and the PC kept awake. The rest follows.
+
+- **The switch** (`away()` of `cpuLimiter`, `POST /api/cpu` with `{ away, until }`) is no third level: it stands beside Full. Switched on
+  from Low it sets Full, with the same restore passes, and a test run that goes gets its own fence back (tested with one and three runs,
+  also when Away ends meanwhile). **Low ends Away**; Full leaves it as it is. It runs only on the PC's first board (the mode writer).
+- **Its time** is optional, at most 7 days ahead, rounded up to a whole minute; at that time Away ends by itself. Without one it goes on until
+  it is switched off. A half-filled box is refused at the click (`validity.badInput`: the browser gives '' for it, as for an empty box, so
+  Away went on with no end). With Away on and no end the box is empty.
+- **Kept** in `data/cpu.json` beside the level, so a restart keeps it, and written into the mode file with `slots` beside it. It changes no
+  number of test runs (its own number comes after 2 at once is measured). A kept one that cannot stand (with Low, past its time, over 7 days,
+  a board without keepers) is dropped.
+- **One read** (`readKept`): the level, its time, who and Away come from one text, tried again while Windows holds the file. Only a file that
+  is not there, or broken, means "no Away". On any other error the pass ends and the next one reads it again; until then nothing is told,
+  so a file held for a moment at a board start never ends the keepers. The board's own Normal priority (F24) is begun before
+  that read, and neither waits for the other: what is kept is told at once, and the pass goes on when both are done. A click
+  in that time changes nothing and gets the error. A slow first read never undoes a click made meanwhile.
+- **One rule for every change** (`changed`: a click, Low, the time, a kept one that is dropped): it is told and applied whether or not it
+  could be saved. What is not saved is tried again at each pass (`unsaved`), and the page says so until it is. The click gets an error only when
+  it is still not saved after its own pass, never because a pass failed (its own, or one it waited for: it still runs its own). **Left:** a board that ends before any pass could save starts with the old choice; the page
+  says that too.
+- **The keepers** (src/away.mjs) are a pair of the board's own (`-Name away`, its own stop file), started through WMI and ended only by that
+  stop file, never killed; a pair a chat started is never touched. `keepAwakeDir` is always a whole path (`keepAwakeDirOf`): WMI works from
+  another folder than the board, which looks whether the scripts are there.
+- **Only a listing that shows the pair proves that the PC stays awake.** The note "The keepers did not start: the PC may sleep." stands from a
+  refused start. "The board does not see its keepers running: the PC may sleep." stands once no listing has shown the pair for 2 minutes
+  (`NOT_SHOWN_MS`: a start WMI took that ended at once, or listings that keep failing while the pair may well run). Each goes only with a listing that shows the pair. While any note of the keepers is up, the line does not say that the PC
+  stays awake.
+- **Shut down** (the person's button, `endAwayAtShutdown`) switches Away off and waits for the stop file, for up to 10 s. That file is
+  written with the usual tries (`again`). The board's log says it when they all failed, or when the wait was too short. When
+  cpu.json could not be read since the start, it is read once more (a third of the wait). When that does not work either, the log says that
+  Away could not be read, and no stop file is written: without a listing nobody knows that a pair runs, and a file that is left
+  could end a later one. Nothing else in the board could end the keepers once it is closed for good (with no end they
+  run for up to 24 hours). A restart, a go-live and a crash never end Away. **Left:** after any of these lines in the log the keepers can stay
+  until their own time. The wait can be too short when a start of the keepers (WMI, up to 30 s) is still on its way: the stop file is
+  only written after it, and the board may have ended by then.
+
+Tests: test/away.test.mjs, test/awayKeepers.test.mjs, test/awayLimiter.test.mjs, test/awayRound2.test.mjs, test/awayReview.test.mjs (the core
+review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (with the number of test runs). No test starts a keeper.

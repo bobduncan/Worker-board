@@ -92,6 +92,10 @@ button, textarea, select { font: inherit; color: inherit; }
 .cpu-level:hover { color: var(--text); }
 .cpu-level.is-on { background: var(--inset); color: var(--text); border-color: #3a4a63; }
 .cpu-level:disabled { cursor: default; }
+/* The optional until time beside Away: the level buttons' border, radius and font, a gap from them. */
+.cpu-until { margin-left: 8px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--muted); font: inherit; }
+.cpu-until[hidden] { display: none; }
+.cpu-until:disabled { cursor: default; }
 .cpu-count { margin-left: 8px; color: var(--muted); }
 /* B-max: "Workers at most", a number between its "−" and "+"; the button at an end of the range is dimmed. */
 .cpu-number { min-width: 36px; padding: 5px 0; border: solid var(--line); border-width: 1px 0; color: var(--text); text-align: center; font-variant-numeric: tabular-nums; }
@@ -1555,7 +1559,9 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 
 #today { margin-bottom: 14px; }
 .today { display: flex; gap: 22px; align-items: flex-start; }
-.timeline { flex: 1; min-width: 0; }
+/* F118: `align-self: stretch`, so the timeline keeps the row's width where .today becomes a column (under 1250 px, and in a narrow
+   column); `flex: 1` alone then only shares the height, and the tracks shrank to 0 px. In the wide row it changes nothing seen. */
+.timeline { flex: 1; min-width: 0; align-self: stretch; }
 .row { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; gap: 10px; height: 30px; }
 .row-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track { position: relative; height: 11px; border-radius: 3px; background: #1a2434; }
@@ -1972,6 +1978,7 @@ dialog::backdrop { background: rgba(4, 7, 12, 0.74); }
   .workers-columns { display: none; }
   .workers-panel .lane-row { grid-template-columns: minmax(150px, 0.9fr) minmax(0, 1.5fr) minmax(90px, 0.6fr) 36px; grid-template-areas: "who what eta menu" ". progress . ." "queue queue queue queue"; }
   .today { flex-direction: column; }
+  .timeline { padding-right: 18px; } /* F118: the last hour's label is centred on the track's end; half a label of room, inside the same width */
   .legend { margin-top: 0; grid-auto-flow: column; grid-template-rows: repeat(2, auto); }
   .more { grid-template-columns: minmax(0, 1fr); }
 }
@@ -1999,6 +2006,7 @@ dialog::backdrop { background: rgba(4, 7, 12, 0.74); }
   .advice-panel, .talk { margin: 14px 16px; }
   .talk { height: 80vh; }
   .today { flex-direction: column; }
+  .timeline { padding-right: 18px; } /* F118: the last hour's label is centred on the track's end; half a label of room, inside the same width */
   .legend { margin-top: 0; grid-auto-flow: column; }
   .more { grid-template-columns: minmax(0, 1fr); }
 }
