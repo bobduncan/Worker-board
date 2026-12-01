@@ -211,7 +211,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         // Do not take the held word or stoppedAt out: the sweep's rule is pinned in test/wakeWordSweep.test.mjs.
         const stoppedAt = Date.now() - 4 * MIN
         const held = { id: 'heldword0000008', at: Date.now() - 5 * MIN, to: 'Worker 2', ask: null, step: null, title: null, version: null, verdict: null, text: 'Go on.', state: 'waiting', stoppedAt }
-        const { json, words, state, transcriptOf, w2 } = await boardWith(t, { refused: true, lines: [{ ...WAKE_WORD, stoppedAt }, held] })
+        const { json, words, transcriptOf, w2 } = await boardWith(t, { refused: true, lines: [{ ...WAKE_WORD, stoppedAt }, held] })
         // B577's chat runs (its mod reports idle) but its stopped session drops every typed word until a message by its id: so it has no
         // wake need of its own (a need's courier word would mark its wake on its way and hold the wake word's carry off, F17 check 1),
         // and the wake word to Main is what carries. Its transcript shows no turn after the stop yet, so the stop holds.
@@ -230,10 +230,8 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         assert.deepEqual([carried.length, carried[0].about, carried[0].wakeText], [1, 'Worker 2', 'The worker board holds words for you; they come in now.'])
         assert.equal(carried[0].to, 'the courier')
         assert.deepEqual((await words()).filter(one => one.command === 'wake-carry' && one.of !== undefined && one.of !== WAKE_WORD.id), [], 'no carry word of another word')
-        // The stop holds: the sweep keeps the wake word. Checked once the board has looked at least three more times since the carry word
-        // (the deliver pass, with the sweep, runs on every look: every tick), so a sweep that closed it wrongly cannot hide behind timing.
-        const carriedAt = (await state()).readAt
-        await until(async () => (await state()).readAt >= carriedAt + 3000, 'three more looks of the board')
+        // The stop holds: the wake word still waits. This check alone cannot show a wrong close while the stop holds (the sweep runs in
+        // the reconcile pass, its next pass up to 5 s away); test/wakeWordSweep.test.mjs shows that rule, in both directions.
         assert.equal((await words()).find(one => one.id === WAKE_WORD.id).state, 'waiting', 'the wake word waits while its stop holds')
         // The stop ends: Worker 2 begins a turn after it (a line typed to it; the lane's turnAt is its transcript's turn start). Then the
         // outbox sweep closes the wake word, and the carry word follows it at the next wake pass (once a minute): up to two minutes.
