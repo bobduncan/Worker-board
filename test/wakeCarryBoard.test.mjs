@@ -146,7 +146,7 @@ async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NO
   }
   /** B1568: the person's Resume all on this running board: pause.json as the board writes it. */
   const resumeNow = record => put(join(project, '.claude', 'work', 'pause.json'), JSON.stringify(record))
-  return { out, call, json, claim, words, record, state, launches, readyAt, stopBoard, checkNow, resumeNow }
+  return { out, call, json, claim, words, record, state, launches, readyAt, stopBoard, checkNow, resumeNow, transcriptOf: cli => join(transcripts, `${cli}.jsonl`), w2 }
 }
 
 /** The page's word to wake Worker 2 (a B577 wake word): a hand's job, but only while the app runs the hands' sends. */
@@ -203,22 +203,41 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
 
   describe("the other cases run side by side", { concurrency: 2 }, () => {
     describe("the cases that wait for the board's wake minute", { concurrency: 4 }, () => {
-      test('review 8: while refused, the page\'s wake word for Worker 2 goes as one word for the courier (once it calls); once that word closes, so does the carry word', { timeout: 240_000 }, async t => {
-        const { json, words } = await boardWith(t, { refused: true, lines: [WAKE_WORD] })
+      test('review 8: while refused, the board\'s wake word for the stopped Worker 2 goes as one word for the courier (once it calls); once that word closes, so does the carry word', { timeout: 240_000 }, async t => {
+        // F92 (2026-12-01): the garden is what the board's own wake word always stands on (say.mjs `wakeStoppedWords`): a waiting word TO
+        // Worker 2 held by a stop, and the stop's time on the wake word. Without them Worker 2 is no stopped chat (stopped.mjs `stoppedOf`:
+        // null), and the outbox sweep closes the wake word at its FIRST run (every tick: "Worker 2 is no longer stopped"), so the carry word
+        // came only when the courier's call below beat the board's first deliver pass: a race the test lost under load ("Not within 130 s").
+        // Do not take the held word or stoppedAt out: the sweep's rule is pinned in test/wakeWordSweep.test.mjs.
+        const stoppedAt = Date.now() - 4 * MIN
+        const held = { id: 'heldword0000008', at: Date.now() - 5 * MIN, to: 'Worker 2', ask: null, step: null, title: null, version: null, verdict: null, text: 'Go on.', state: 'waiting', stoppedAt }
+        const { json, words, transcriptOf, w2 } = await boardWith(t, { refused: true, lines: [{ ...WAKE_WORD, stoppedAt }, held] })
+        // B577's chat runs (its mod reports idle) but its stopped session drops every typed word until a message by its id: so it has no
+        // wake need of its own (a need's courier word would mark its wake on its way and hold the wake word's carry off, F17 check 1),
+        // and the wake word to Main is what carries. Its transcript shows no turn after the stop yet, so the stop holds.
+        await json('/api/bridge/report', { chat: 'Worker 2', session: w2, report: { state: 'idle', since: Date.now(), seq: 2, run: 2 } })
         // The courier calls: from now the board counts on it. (A wake pass may run inside this first call, after it set the courier's time:
         // then this very call lists the new word already. Either is right: the test waits for the word, not for an empty first list.)
         await json('/api/bridge/wakes-due', {})
         let carried = []
         // Hotfix (2026-11-27): up to two of the board's minutes, as below; the minute's pass may land just past a 60 s wait (it failed alone inside the fence).
+        // Worker 2 runs, so it has no wake need of its own (above): the only carry word here is the one `of` the wake word. The filter on
+        // `of` stays so the case reads that word and never a need's courier word (no `of`), should the garden ever change.
         await until(async () => {
-          carried = (await words()).filter(one => one.command === 'wake-carry')
+          carried = (await words()).filter(one => one.command === 'wake-carry' && one.of === WAKE_WORD.id)
           return carried.length > 0
         }, 'a carry word for the wake word', 130_000)
-        assert.deepEqual([carried.length, carried[0].of, carried[0].about, carried[0].wakeText], [1, WAKE_WORD.id, 'Worker 2', 'The worker board holds words for you; they come in now.'])
+        assert.deepEqual([carried.length, carried[0].about, carried[0].wakeText], [1, 'Worker 2', 'The worker board holds words for you; they come in now.'])
         assert.equal(carried[0].to, 'the courier')
-        // In this garden Worker 2 is no stopped chat: the outbox sweep closes the page's wake word, and the carry word follows it.
-        await until(async () => (await words()).find(one => one.id === WAKE_WORD.id).state === 'dropped', 'the wake word closed')
-        // At the next wake pass (once a minute): up to two minutes.
+        assert.deepEqual((await words()).filter(one => one.command === 'wake-carry' && one.of !== undefined && one.of !== WAKE_WORD.id), [], 'no carry word of another word')
+        // The stop holds: the wake word still waits. This check alone cannot show a wrong close while the stop holds (the sweep runs in
+        // the reconcile pass, its next pass up to 5 s away); test/wakeWordSweep.test.mjs shows that rule, in both directions.
+        assert.equal((await words()).find(one => one.id === WAKE_WORD.id).state, 'waiting', 'the wake word waits while its stop holds')
+        // The stop ends: Worker 2 begins a turn after it (a line typed to it; the lane's turnAt is its transcript's turn start). Then the
+        // outbox sweep closes the wake word, and the carry word follows it at the next wake pass (once a minute): up to two minutes.
+        await writeFile(transcriptOf(w2), `${typed(Date.now(), 'Go on.')}\n`)
+        await until(async () => (await words()).find(one => one.id === WAKE_WORD.id).state === 'dropped', 'the wake word closed', 90_000)
+        assert.equal((await words()).find(one => one.id === WAKE_WORD.id).why, 'Worker 2 is no longer stopped')
         for (const end = Date.now() + 130_000; Date.now() < end;) {
           if ((await words()).find(one => one.id === carried[0].id).state === 'dropped') break
           await new Promise(done => setTimeout(done, 500))
