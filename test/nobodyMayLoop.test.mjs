@@ -229,6 +229,7 @@ test('the control: a worker may do it and is free, but no hand-over runs: ready-
   async g => {
     await g.play(2)
     assert.ok(g.rules('ready-while-free').length > 0)
+    assert.deepEqual([...new Set(g.rules('ready-while-free').map(one => one.subject))], ['W2'], 'W1 is barred: it is free but not named')
     assert.deepEqual(g.told(), [])
     assert.deepEqual(g.nobody, [])
   }))
