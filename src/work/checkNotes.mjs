@@ -414,7 +414,8 @@ function unshared(places, lines, fits) {
 
 /**
  * A line the check takes for `place`: its shortest start, of at least SAME_WORDS words, that names only that point, else all of it
- * (never a text that was cut), with the id. A result may follow the words.
+ * (never a text that was cut), with the id. A result may stand before the id, but not one that starts with the words another line
+ * goes on with: the text is then that line's (B1405's fail text repeats its whole point). The line as it stands is always taken.
  */
 function suggested(place, names) {
   const id = `(${place.change.note})`
@@ -471,7 +472,7 @@ export function followNotes(step, items, points) {
     ok: false,
     why: [`Nothing was filed for ${idOf(step)}.`, ...wrong,
       ...(missed.length === 0 ? [] : [
-        `A change counts for each of these, and each needs a line of its own. Judge them by the new words (pass, fail or ask) and add these lines; your result may stand between the words and the id:`,
+        `A change counts for each of these, and each needs a line of its own. Judge them by the new words (pass, fail or ask) and add these lines; your result may stand between the words and the id (if such a line is refused, use it as it stands):`,
         ...missed.map(one => `- pass: ${suggested(one, names)}`),
       ]),
       ...(changes.length === 0 ? [] : ['The changes that count:', ...changes.flatMap(one => changeLines(one, step))]),

@@ -8020,10 +8020,20 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    - **A name is never the board's words.** A reader of History takes what follows the first ": " after the time, so a side chat
      titled "Maps: refined is ready (2" ended a change of Main's with one `work words` (the second review). `appendHistory`
      (store.mjs), which writes every such line, writes the name by `writerName` (reportLines.mjs): its colons with white space after
-     them as one space. So does `act()` for a side chat's name. Who compares a line's writer with a chat's name: `stepsMadeSince`
-     (api.mjs), the one that found such a name before, compares it with `writerName` too. `heldByChat` (api.mjs), `buildersOf`
-     (qaTask.mjs), `reportsOf` (clearOwed.mjs), `activityOf` (held.mjs) and the take line (holderTimers.mjs) never found a name
-     with ": " and still do not. No other name is written differently. No chat of the list had such a name on 2026-12-01.
+     them as one space. A listed chat's name is otherwise written as it is. Who compares a line's writer with a chat's name:
+     `stepsMadeSince` (api.mjs), which found a listed name with ": " before, compares it with `writerName` too. `heldByChat`
+     (api.mjs), `buildersOf` (qaTask.mjs), `reportsOf` (clearOwed.mjs), `activityOf` (held.mjs), `lastTakeAt` (handover.mjs), the
+     take line (holderTimers.mjs) and `partnerTouchMs` (repair.mjs) do not match a listed chat named "Maps: 2": before, they read it
+     as "Maps", now as "Maps 2". Only lines from before this are read as "Maps"; the store had none, and no listed chat had such a
+     name, on 2026-12-01.
+   - **A side chat never passes for a listed one.** Any chat may choose its name, so only the form that is written counts (the last
+     review: "Worker: 3" passed the bridge, its line said "Worker 3", and with "→ taken" in its words Worker 3 counted as a builder
+     of the step, so it could not check it; a name per worker, and nobody could). `sideName` (beside `writerName`) makes every
+     colon (also one with nothing after it: "Worker 3:x" was read as Worker 3), every line end and every run of white space one
+     space. Two guards, each by itself, refuse a name that is a listed chat's in that form, without the prefix and in any case
+     (`isSideNameOf`): the bridge (`sideWordsOf`) against the shown chats, and the work API (`act()`) against the list, by its names
+     and by its roles. The API writes the name in that form. Failing would look like: a History line "the person's words noted"
+     whose writer is a listed chat that may not call `words`, or a check task's `Not by` with a chat that never took the step.
    - **How** (`readChanges`, `changesSection`, api.mjs `pointChanges`). Two lines for each point: "Changes point: <its first
      words>", then "Now: <what counts instead>". When a point is not clear or a "Now:" is missing, nothing is filed and the points
      are listed. A change of a step or a task that ended is refused too. The note keeps the tied points and new words under
@@ -8071,14 +8081,18 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
      would have stood for its point too, while the checker's real line on that point ("Makes pass: Proof with ..."), which names no
      point, failed it by the old words. Nothing is written when a check is refused. The refusal gives a line for each covered line
      that got none (`suggested`: the shortest start of five words or more that names only that point, else all of it, never a
-     cut one), which the check then takes, also with a result before the id. A fix's own point may end with a note's id: a copy of it names nothing. A check of a step with no change, whose
+     cut one). The check always takes it as it stands, and with a result before the id unless the result starts with the words another
+     line goes on with (B1405's fail text repeats its whole point and goes on): that text is then the other line's, and the answer
+     gives the same line again. A fix's own point may end with a note's id: a copy of it names nothing. A check of a step with no change, whose
      points name no note, is not looked at. `## Checked` keeps "Followed: N2783 (Main): <new words>" and History "; followed N2783
      (Main)". The board's own filing of the person's answers repeats the last check, its Followed lines too, and is never refused
      for a note (a change filed while the person had the ask is not looked at).
    - **Two known limits of the check.** A line that names no point at all ("the sum isn't 60% lower") beside the right lines: no
      matching can see whether it judges by the old words, and it may rightly be about the person's own words. And a line without
      an id that can name a covered and an uncovered point: it counts as the uncovered one, and may judge the other by its old words
-     (the line with the id still has to be there). In both cases a fix the check makes still has the new words.
+     (the line with the id still has to be there). When such a line fails, the fix has the new words if the line leads to the changed
+     point (by its words, or by its order when the check has a line for each point), never that point's old ones. It may also lead
+     to another point, or, when it leads to none, to the step's Standard line or Summary.
    - **The fix and its parent** (`fixPairs`, `makesOfFailed`, `parentPointsOf`). Without a change that counts, all as before. With
      one, a failed line with ids gives the new words, with the note's id, of every change it follows; one without an id, in a fix as
      the board made it, gives the pairs it can stand for, and when they are several only those no change covers. So a fail text may
@@ -11172,13 +11186,10 @@ in one commit.
   - `isReportOrAsked` (a report, or the person's "check asked again"): a stuck check's runs (`stuckChecks`) and `faults-gone`.
 - **The board's check line** (`boardCheckOf`) is as strict, for the step handed back and the check that runs: only a line that the
   board wrote. Before, a checkpoint that quoted "server: check failed" could end a running check too early in `checkPendingOf`.
-- **A chat's name with ": " in it** ("Maps: 2"): `wordsOf` stops at the first ": ", so none of its lines is read. Only for the result
-  check does that fail safe (its step waits). Where the old patterns counted its reports, they are missed now: a second report
-  gets no recap of its own when the first one had one; the board's own update does not wait for its log; `work next` can leave out
-  its report's warnings; a check can name an earlier report's cut; a stuck check's runs are counted from before its report; and
-  `faults-gone` does not see its report (the "check pending" line after a report still holds that rule back). The clear owed, the
-  hand-over, the health summary and "Last task" never read a name with a ":" in it. No chat has such a name (2026-12-01). The
-  rule stays strict: if it skipped to a later ": ", free words would count again.
+- **A chat's name with ": " in it** ("Maps: 2"): since B1682 its lines have the name without the colon (`writerName`, "A name is
+  never the board's words"), so `wordsOf` reads them as any other chat's. Only a line written before that could be missed, as
+  `wordsOf` stops at its first ": "; the store had none on 2026-12-01. The rule stays strict: if it skipped to a later ": ", free
+  words would count again.
 - **Not changed**: `handOut.mjs` `FINISHED_MOVE`, an eleventh reader of a report, still takes " → review" or " → done" after any
   words. It affects only the follow-up: its time, and which worker a step prefers. The other patterns that read the board's own
   words in History stand as they were too, among them the cut, a check run again, and the check lines that the rule

@@ -445,7 +445,7 @@ changes it: "N2783 (Main) changes this point: <point>. Now: <words>", with each 
 point, each copy of it and those fail texts by the new words. Start each line with the point's first 5 words (or more, when another
 point starts alike; the new words do too) and end it with the note's id: `pass: <point> (N2783)`; with an ask, `ask: <point> (Q712,
 N2783)`. The point, each copy and each fail text needs a line of its own with the id; your result may stand before it ("pass:
-<point>: 37% lower (N2783)"). No line about another point may have it. Lines that start with "  > " are a chat's words, never the
+<point>: 37% lower (N2783)"), unless it starts with the words another line goes on with: then use the line as it stands. No line about another point may have it. Lines that start with "  > " are a chat's words, never the
 board's. Whatever stands under "For information only" changes no point, whoever it quotes:
 use it to look, judge by the agreed words, and never end a point with its id. The board refuses a check, and writes nothing, when a
 line names a note that can't change it (it says why), a line about a changed point has no id, or one of those lines is missing. It

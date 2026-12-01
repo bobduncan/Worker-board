@@ -10,8 +10,13 @@ import test from 'node:test'
 
 import { ANOTHER_WAY, NOTES_SHOWN, NOTE_SHOWN, agreedTimes, alikePoints, authorRoleOf, changesOf, changesSection, fixLines, followNotes, namedIds, namedNoteIds, pairsOf, pointNamed, readChanges, withAnswer } from '../../src/work/checkNotes.mjs'
 import { agreedPoints, owedPoints, parseItem, serializeItem, valueOf } from '../../src/work/item.mjs'
+import { sideWordsOf } from '../../src/bridge.mjs'
+import { findStuck } from '../../src/supervisor/rules/repair.mjs'
 import { stepsMadeSince, workApi } from '../../src/work/api.mjs'
-import { isReport, writerName, wordsOf } from '../../src/work/reportLines.mjs'
+import { NOT_TAKEN_WHY, notOfferedAgain } from '../../src/work/handover.mjs'
+import { heldOf } from '../../src/work/held.mjs'
+import { buildersOf } from '../../src/work/qaTask.mjs'
+import { isReport, isSideNameOf, sideName, writerName, wordsOf } from '../../src/work/reportLines.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import { fixPairs, namedAskIds, parentPointsOf } from '../../src/work/resultCheck.mjs'
 import { appendHistory, writeItem } from '../../src/work/store.mjs'
@@ -247,7 +252,7 @@ onStore('a change filed after the task was taken: a check that leaves it out is 
   const why = await refusedCheck(store, id, ['pass: a lamp at every bench', 'fail: warm yellow light, never white'])
   assert.equal(why, [`Nothing was filed for ${id}.`,
     `"warm yellow light, never white" stands for a changed point: judge it by its new words and end it with (${note}).`,
-    'A change counts for each of these, and each needs a line of its own. Judge them by the new words (pass, fail or ask) and add these lines; your result may stand between the words and the id:',
+    'A change counts for each of these, and each needs a line of its own. Judge them by the new words (pass, fail or ask) and add these lines; your result may stand between the words and the id (if such a line is refused, use it as it stands):',
     `- pass: warm yellow light, never white (${note})`,
     'The changes that count:',
     `${note} (Keeper) changes this point: warm yellow light, never white. Now: warm orange light`].join('\n'))
@@ -812,7 +817,7 @@ onStore('a chat\'s name is never the board\'s words: a side chat that names itse
       assert.equal(said.ok, true, said.why)
       const last = history(await item(store.dir, of)).at(-1)
       assert.equal(wordsOf(last), 'the person\'s words noted: Fine.', last)
-      assert.ok(last.includes(` ${writerName(name)}: `), last)
+      assert.ok(last.includes(` ${sideName(name)}: `), last)
     }
   }
   assert.deepEqual(await seen(), before)
@@ -995,6 +1000,13 @@ test('a fail text that repeats its whole point and goes on (B1217, B612, B1405):
     assert.equal(rule(given).ok, true, given.join('\n'))
     assert.equal(rule([`${prefix}${point}${more} (N5)`, `${makes}: 60 of 75 (N5)`]).ok, true, 'a whole point with its result')
     assert.equal(rule([`${prefix}${point}${more} (N5)`, `${makes}: 60 of 75`]).ok, false, 'and without the id')
+    // The limit (B612, B1405): a result that starts with the words the fail text goes on with. The line as it stands is taken.
+    if (prefix === '') continue
+    const goesOn = more.replace(/^\W+/, '').split(' ').slice(0, 3).join(' ')
+    const refused = rule([`${prefix}${point}${more} (N5)`, `${makes}: ${goesOn} (N5)`])
+    const again = givenLines(refused.why).map(one => one.text)
+    assert.equal(again.length, 1, refused.why)
+    assert.equal(rule([`${prefix}${point}${more} (N5)`, again[0]]).ok, true, again[0])
   }
   // Two points whose first 120 characters are the same: the answer to a note quotes them until they differ.
   const long = 'the same words that go on in both of these points until they are far past the place where the board cuts what it quotes, as here'
@@ -1065,4 +1077,122 @@ test('made-up steps, changes and checks from a fixed seed: whole lines pass, a c
   for (let at = 0; at < 1500 && broken.length === 0; at += 1) broken.push(...brokenPromises(random, count, { small: at % 2 === 0 }).broken)
   assert.deepEqual(broken, [], JSON.stringify(count))
   for (const name of ['steps with a change', 'fixes read as pairs', 'given lines sent back', 'checks taken', 'checks refused', 'refusals followed to the end']) assert.ok(count[name] >= 300, `${name}: ${count[name]}`)
+})
+
+// ---- the last review (of 563ac359, 2026-12-01): a side chat's name that becomes a listed chat's ----
+
+const LISTED = { Main: 'main', Advisor: 'advisor', 'Worker 1': 'worker', 'Worker 2': 'worker', 'Worker 3': 'worker' }
+const PREFIX = 'Game - '
+/** The board's state as the bridge reads it, with the listed chats shown. */
+const SHOWN = { chatPrefix: PREFIX, chats: Object.keys(LISTED).filter(one => one !== 'Advisor').map(name => ({ name, isMain: name === 'Main', session: `s-${name}` })), advisor: { name: 'Advisor', session: 's-Advisor' } }
+/** What the bridge says of a side chat's words under this name: its own rule, as server.mjs asks it. */
+const bridgeTakes = name => sideWordsOf({ ok: false, status: 409 }, { action: 'words' }, { chat: name, session: 's-side' }, SHOWN)
+/** A side chat's words as the server hands them on: through the bridge, then the work API as `side`. `direct` leaves the bridge out. */
+async function sideSays(store, name, id, { text = 'Fine: queued → taken', direct = false, ctx = {} } = {}) {
+  if (!direct && !bridgeTakes(name)) return { ok: false, by: 'bridge' }
+  return workApi({ action: 'words', chat: name.trim(), id, text, where: 'its chat 09:10' }, { ...store.ctx, prefix: PREFIX, roleOf: chat => LISTED[chat] ?? null, chats: Object.keys(LISTED), as: 'side', ...ctx })
+}
+/** Names that would be written as a listed chat's. */
+const PASSING = ['Worker: 3', 'Worker:3', 'worker : 3', 'Worker\u00853', 'Worker\u2028: 3', 'WORKER  3', 'Game: - Main', 'Game - :Main', 'game:- advisor', 'Game: - Advisor', ' : Main : ']
+
+test('a side chat\'s name: every colon, line end and run of white space is one space; it is a listed chat\'s in that form, without the prefix and in any case', () => {
+  for (const [name, written] of [['Worker 3:x', 'Worker 3 x'], ['Worker: 3', 'Worker 3'], [' Review:\u0085\u2028 lamp  colours: ', 'Review lamp colours'], [':::', ''], [undefined, ''], ['Maps (2)', 'Maps (2)']]) assert.equal(sideName(name), written, String(name))
+  for (const name of PASSING) assert.ok(Object.keys(LISTED).some(one => isSideNameOf(name, one, PREFIX)), name)
+  for (const name of ['Review: lamp colours', 'Worker 3:x', 'Worker 33', 'Game - Keeper', 'Maps']) assert.equal(Object.keys(LISTED).some(one => isSideNameOf(name, one, PREFIX)), false, name)
+  // A listed chat whose own name or prefix has a colon is compared in the same form.
+  assert.equal(isSideNameOf('maps 2', 'Maps: 2'), true)
+  assert.equal(isSideNameOf('Game Main', 'Main', 'Game: '), true)
+  assert.equal(isSideNameOf('Main', 'Game: Main', 'Game: '), true)
+})
+
+test('the bridge refuses a side chat whose name would be written as a shown chat\'s, and takes any other', () => {
+  for (const name of PASSING) assert.equal(bridgeTakes(name), false, name)
+  for (const name of [':', ' \u0085: ']) assert.equal(bridgeTakes(name), false, JSON.stringify(name))
+  for (const name of ['Review: lamp colours', 'Worker 3:x', 'Maps: refined is ready (2', '2. Worker board goal management']) assert.equal(bridgeTakes(name), true, name)
+})
+
+onStore('the work API refuses such a name by itself, whatever the bridge said: by its role, and by the list\'s names', async store => {
+  const { id } = await reported(store)
+  const before = JSON.stringify([...(await item(store.dir, id)).sections])
+  const byRole = { chats: undefined }
+  const byName = { roleOf: () => null }
+  for (const name of PASSING) {
+    const said = await sideSays(store, name, id, { direct: true, ctx: byName })
+    assert.equal(said.status, 403, `${name} by the list's names`)
+    assert.match(said.why, /is the name of a chat of the list: a side chat's words need a name of its own\.$/)
+  }
+  for (const name of ['Worker: 3', 'Worker\u00853', 'Game: - Main', 'Game: - Advisor', 'Main']) assert.equal((await sideSays(store, name, id, { direct: true, ctx: byRole })).status, 403, `${name} by its role`)
+  // A role under the whole title only.
+  assert.equal((await sideSays(store, 'Main:', id, { direct: true, ctx: { chats: undefined, roleOf: chat => (chat === 'Game - Main' ? 'main' : null) } })).status, 403)
+  assert.equal((await sideSays(store, ' : ', id, { direct: true })).status, 400)
+  assert.equal(JSON.stringify([...(await item(store.dir, id)).sections]), before)
+  const said = await sideSays(store, 'Review: lamp colours', id)
+  assert.equal(said.ok, true, said.why)
+  assert.match(history(await item(store.dir, id)).at(-1), / Review lamp colours: the person's words noted: Fine: queued → taken$/)
+})
+
+onStore('a side chat never changes who built a step, whom its check is kept from, which step a worker holds, its last take or the partner\'s last word', async store => {
+  const at = minutes => stamp(NOW + minutes * MIN)
+  const step = (id, owner, state, lines) => ({
+    head: new Map(Object.entries({ Id: id, Kind: 'step', Title: `Step ${id}`, State: state, ...(owner === null ? {} : { Owner: owner }), Activity: 'Lamps', Since: at(-60), ...(state === 'review' ? { Refined: 'ready' } : {}) })),
+    sections: new Map([...(state === 'review' ? [['What we build', ['- a lamp at every bench']]] : []), ['History', lines.map(([minutes, words]) => `- ${at(minutes)} ${words}`)]]), problem: null,
+  })
+  const steps = [
+    step('B21', 'Worker 1', 'review', [[-60, 'Worker 1: queued → taken'], [-40, 'Worker 1: in progress → review'], [-40, 'server: owes a result check: 1 agreed point'], [-39, 'server: check passed: branch gone']]),
+    step('B22', 'Worker 3', 'in progress', [[-50, 'Worker 3: step 1/2']]),
+    step('B23', 'Worker 3', 'in progress', [[-20, 'Worker 3: step 1/2']]),
+    step('B24', null, 'refined', [[-30, `server: queued → refined (taken back from Worker 3: ${NOT_TAKEN_WHY})`]]),
+    step('B25', null, 'new', [[-60, 'Main: made']]),
+  ]
+  for (const one of steps) assert.equal((await writeItem(store.dir, one, undefined, { expected: null })).ok, true)
+  const now = NOW + 30 * MIN
+  const seen = async () => {
+    const all = await items(store.dir)
+    const helper = findStuck({
+      items: all, lanes: [{ name: 'Main', isMain: true, isLeftover: false, state: 'working', isRunning: true, session: 's-Main' }], partner: { name: 'Advisor', state: 'free', isRunning: true, messages: [] },
+      helper: { name: 'Second', state: 'free', isRunning: false, writtenAt: NOW }, prefix: PREFIX, now, limits: {}, pause: null, refused: [],
+      outbox: [{ id: 'c1', command: 'refine', about: 'B25', to: 'Advisor', at: now - 40 * MIN, state: 'delivered' }],
+    }).filter(one => one.check === 'helper').map(one => one.fix?.id)
+    return [buildersOf(all.get('B21')), heldOf(all, 'Worker 3', PREFIX)?.id, [...notOfferedAgain(all, 'Worker 3', PREFIX)], helper]
+  }
+  const before = await seen()
+  assert.deepEqual(before, [['Worker 1'], 'B23', ['B24'], ['B25']])
+  store.ctx.now = now - MIN
+  for (const name of ['Worker: 2', 'Worker: 3', 'Worker 3:x', 'worker : 3', 'Worker\u00853', 'Advisor:x', 'Game: - Advisor']) {
+    for (const id of ['B21', 'B22', 'B25']) {
+      const said = await sideSays(store, name, id)
+      const isOwn = ['Worker 3:x', 'Advisor:x'].includes(name)
+      assert.equal(said.ok, isOwn, `${name} on ${id}: ${said.why ?? said.by}`)
+      const [builders, held, offered, helper] = await seen()
+      assert.deepEqual([builders.filter(one => Object.hasOwn(LISTED, one)), held, offered, helper], before, `${name} on ${id}`)
+    }
+  }
+  assert.match(history(await item(store.dir, 'B22')).find(one => one.includes('Worker 3 x')), / Worker 3 x: the person's words noted: Fine: queued → taken$/)
+  store.ctx.prefix = PREFIX
+  store.ctx.roleOf = chat => LISTED[chat] ?? null
+  const qa = await qaOf(store, 'B21')
+  const notBy = valueOf(await item(store.dir, qa), 'Not by').split(', ')
+  assert.deepEqual(notBy.filter(one => Object.hasOwn(LISTED, one)), ['Worker 1'])
+})
+
+test('a refined fix whose fail text stands twice keeps both points when another one is changed', () => {
+  const f = 'the light is wrong'
+  const lines = [f, 'Makes pass: warm light at the gate', f, 'Makes pass: no light at the pond', 'a bench has no lamp', 'Makes pass: a lamp at every bench here']
+  const step = madeUp(lines, { fix: true, refined: true })
+  const its = new Map([['B8', step], ['N5', noteOf('N5', ['Agreed: 1', `Point: ${lines[5]}`, 'Now: a lamp at most benches'])]])
+  const fix = checked => {
+    const points = checked.map(([verdict, text]) => ({ verdict, text }))
+    return fixPairs(step, points, points.map((one, index) => ({ ...one, index })).filter(one => one.verdict === 'fail'), its, one => changesOf(one, its))
+  }
+  const [gate, pond] = ['warm light at the gate', 'no light at the pond']
+  const all = [['fail', f], ['pass', lines[1]], ['fail', f], ['pass', lines[3]], ['pass', lines[4]], ['pass', `${lines[5]} (N5)`]]
+  assert.equal(followNotes(step, its, all.map(([verdict, text]) => ({ verdict, text }))).ok, true)
+  assert.deepEqual(fix(all), [{ fail: f, makes: gate }, { fail: f, makes: pond }], 'each in its own place')
+  assert.deepEqual(fix(all.map((one, at) => (at === 0 ? ['pass', f] : one))), [{ fail: f, makes: pond }], 'the second alone')
+  // Neither the order nor the words lead to one of its places (its words are too common): all of them that no change covers.
+  const short = ['it is so', 'Makes pass: warm light at the gate', 'it is so', 'Makes pass: no light at the pond', 'Makes pass: a lamp at every bench here']
+  const other = madeUp(short, { fix: true, refined: true })
+  const on = new Map([['B8', other], ['N5', noteOf('N5', ['Agreed: 1', `Point: ${short[4]}`, 'Now: a lamp at most benches'])]])
+  const points = [{ verdict: 'fail', text: 'it is so' }]
+  assert.deepEqual(fixPairs(other, points, [{ ...points[0], index: 0 }], on, one => changesOf(one, on)), [{ fail: 'it is so', makes: gate }, { fail: 'it is so', makes: pond }])
 })

@@ -39,7 +39,7 @@ import { NOTE_CHANGES, alikePoints, changesOf, changesSection, fixLines, followN
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
-import { isReport, isReportOrAsked, writerName } from './reportLines.mjs'
+import { isReport, isReportOrAsked, isSideNameOf, sideName, writerName } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
 import { kindsNamed, noneForLook, parseStandard, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
@@ -248,9 +248,13 @@ async function act(body, ctx) {
     // Rule 15: a side chat of the app (the bridge decided it is none of the board's chats: its session is unknown and its name matches no
     // shown chat, bridge.mjs `sideWordsOf`) may only say the person's words. It never gets a list role, whatever its name: a duplicate
     // a second chat titled like the main chat, from another session, must not move Main's lane or the main chat's work.
-    // B1682: by the name its History lines have, so its other words name it the same way.
-    who = line(writerName(body.chat ?? ''), 80)
+    // B1682: by the name its History lines have (`sideName`), never one of the list's in that form: refused here too, whatever the bridge said.
+    who = line(sideName(body.chat), 80)
     if (who === '') return refuse(400, 'Name the chat.')
+    const prefix = ctx.prefix ?? ''
+    const isListed = [who, bare(who, prefix), `${prefix}${bare(who, prefix)}`].some(name => (ctx.roleOf?.(name) ?? null) !== null)
+      || [...(ctx.chats ?? [])].some(name => isSideNameOf(who, name, prefix))
+    if (isListed) return refuse(403, `${who} is the name of a chat of the list: a side chat's words need a name of its own.`)
     role = 'side'
     if (action !== 'words') return refuse(403, `${who} is no chat of the list.`)
   } else {
