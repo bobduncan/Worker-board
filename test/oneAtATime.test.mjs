@@ -69,6 +69,9 @@ const lockText = (over = {}) => JSON.stringify({ pid: process.pid, label: 'someo
 const node = (code) => ['node', '-e', code]
 const quick = node("console.log('ran')")
 
+/** Code that runs until `file` is there; also until its folder is gone, or for 2 minutes: after a failed test nothing else ends it. */
+const untilThere = (file) => `const { existsSync } = require('fs'); const until = ${JSON.stringify(file)}; const end = Date.now() + 120000; const t = setInterval(() => { if (existsSync(until) || !existsSync(require('path').dirname(until)) || Date.now() > end) clearInterval(t) }, 100)`
+
 /** A command that runs until the file `flag` is there; also until its folder is gone, or for 2 minutes, so it never stays behind. */
 const untilFlag = (flag) => [...node("const { existsSync } = require('fs'); const f = process.argv[1]; const end = Date.now() + 120000; (function look() { if (existsSync(f) || !existsSync(require('path').dirname(f)) || Date.now() > end) return; setTimeout(look, 20) })()"), flag]
 
@@ -1060,7 +1063,7 @@ test('P4 follow-up, the real case: a rerun that keeps its gate\'s place (HEAVY_R
   const order = join(scratch, `order-${++counter}.txt`)
   const free = join(scratch, `free-${++counter}.txt`)
   const note = (name) => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n')`)
-  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1' })
+  const gate = start(lock, 'test', node(untilThere(free)), { HEAVY_RUN_FIRST: '1' })
   await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
   const check = start(lock, 'check', note('check'), { HEAVY_RUN_CAME_AT: String(Date.now() - 45 * 60_000) })
   const rerun = start(lock, 'rerun', note('rerun'), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(Date.now() - 20 * 60_000) })
@@ -1075,7 +1078,7 @@ test('P4 follow-up, the real case against a run that really waits since 45 min (
   const lock = newLock()
   const order = join(scratch, `order-${++counter}.txt`)
   const free = join(scratch, `free-${++counter}.txt`)
-  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1' })
+  const gate = start(lock, 'test', node(untilThere(free)), { HEAVY_RUN_FIRST: '1' })
   await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
   // The run that waits since 45 minutes: a ticket of a live process (this test's) that never takes the slot itself.
   const queue = `${lock}.queue`
@@ -1156,7 +1159,7 @@ test('chat 1\'s follow-up, the real case of the gap: with the holder at the gate
   const stop = join(scratch, `stop-${++counter}.txt`)
   const note = (name) => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n')`)
   const launched = Date.now()
-  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(launched) })
+  const gate = start(lock, 'test', node(untilThere(free)), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(launched) })
   await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
   // As land.ps1 at the gate's "runs now": the landing's place, 1 ms after the gate's launch.
   const held = holder(lock, launched + 1, { until: stop })
@@ -1226,7 +1229,7 @@ test('chat 1\'s deadlock of 2026-11-28: a run that gave way settles in its own r
   const free = join(scratch, `free-${++counter}.txt`)
   const run = start(lock, 'yield:f88-carry', startsOver(marks, 1, 60000), { HEAVY_RUN_YIELD: '1', HEAVY_RUN_SETTLE_MS: '1500' })
   await until(() => startsOf(marks).length === 1, 'the yield run\'s command running')
-  const gate = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1' })
+  const gate = start(lock, 'test', node(untilThere(free)), { HEAVY_RUN_FIRST: '1' })
   await until(() => /test runs now/.test(gate.err), 'the gate holding the slot')
   const mine = (folder) => (existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(`-${String(run.child.pid).padStart(8, '0')}.json`)) : [])
   await until(() => mine(settleRoomOf(lock)).length === 1, 'the settling run\'s ticket in the settle room')
@@ -1250,7 +1253,7 @@ test('chat 1\'s deadlock of 2026-11-28, the real case: a run that gave way and s
   // 15:19Z: yield:f88-carry ran and gave way to a gate (gate1), and settles while gates keep coming.
   const run = start(lock, 'yield:f88-carry', node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(marks)}, process.pid + '\\n'); const n = fs.readFileSync(${JSON.stringify(marks)}, 'utf8').trim().split('\\n').length; if (n > 1) fs.appendFileSync(${JSON.stringify(order)}, 'yield\\n'); setTimeout(() => process.exit(0), n <= 1 ? 60000 : 100)`), { HEAVY_RUN_YIELD: '1', HEAVY_RUN_SETTLE_MS: '300' })
   await until(() => startsOf(marks).length === 1, 'the yield run\'s command running')
-  const gate1 = start(lock, 'test', node(`const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`), { HEAVY_RUN_FIRST: '1' })
+  const gate1 = start(lock, 'test', node(untilThere(free)), { HEAVY_RUN_FIRST: '1' })
   await until(() => /test runs now/.test(gate1.err) && /gives way to a gate/.test(run.err), 'the give-way, gate1 holding the slot')
   // 15:33Z: b1568-m1, a worker's old copy, comes after the give-way and waits.
   const old = spawn(process.execPath, [OLD_COPY, 'b1568-m1', '--', ...note('old')], { env: envFor(lock), stdio: ['ignore', 'pipe', 'pipe'] })
@@ -1280,7 +1283,7 @@ const settleWorld = () => {
   const free = join(scratch, `free-${++counter}.txt`)
   const note = (name) => node(`require('fs').appendFileSync(${JSON.stringify(order)}, '${name}\\n')`)
   const yieldRun = node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(marks)}, process.pid + '\\n'); fs.appendFileSync(${JSON.stringify(order)}, 'S\\n'); const n = fs.readFileSync(${JSON.stringify(marks)}, 'utf8').trim().split('\\n').length; setTimeout(() => process.exit(0), n <= 1 ? 60000 : 100)`)
-  const gateRun = node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(order)}, 'G\\n'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(free)})) clearInterval(t) }, 100)`)
+  const gateRun = node(`require('fs').appendFileSync(${JSON.stringify(order)}, 'G\\n'); ${untilThere(free)}`)
   return { lock, order, marks, free, note, yieldRun, gateRun, said: () => (existsSync(order) ? readFileSync(order, 'utf8').trim().split('\n') : []) }
 }
 

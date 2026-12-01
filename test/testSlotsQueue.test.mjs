@@ -92,8 +92,8 @@ async function until(check, what, ms = 30000) {
 }
 
 const node = code => ['node', '-e', code]
-/** A command that runs until `flag` is there, or until this file ends. */
-const untilFlag = flag => [...node("const f = process.argv[1]; (function look() { if ([f, process.argv[2]].some(one => require('fs').existsSync(one))) return; setTimeout(look, 20) })()"), flag, join(scratch, 'all-end')]
+/** A command that runs until `flag` is there, or until this file ends; at most 2 minutes, so it never stays behind when a test failed. */
+const untilFlag = flag => [...node("const { existsSync } = require('fs'); const f = process.argv[1]; const end = Date.now() + 120000; (function look() { if ([f, process.argv[2]].some(one => existsSync(one)) || !existsSync(require('path').dirname(f)) || Date.now() > end) return; setTimeout(look, 20) })()"), flag, join(scratch, 'all-end')]
 const raise = flag => writeFileSync(flag, '')
 const runs = one => / runs now /.test(one.err)
 const waitLines = one => one.err.split('waiting for').length - 1

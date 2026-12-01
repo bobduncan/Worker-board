@@ -73,6 +73,11 @@ function watch(child) {
 }
 const start = (lock, label, command, extra = {}, helper = HELPER) => watch(spawn(process.execPath, [helper, label, '--', ...command], { env: envFor(lock, extra), stdio: ['ignore', 'ignore', 'pipe'] }))
 const node = code => ['node', '-e', code]
+/**
+ * Code for a command that runs until the file `f` (code) is there. It also ends when that file's folder is gone, or after 2 minutes:
+ * when a test failed, the end of this file ends only the queue tool, and the command stayed behind for good.
+ */
+const untilThere = (f, ms) => `const { existsSync } = require('fs'); const until = ${f}; const end = Date.now() + 120000; setInterval(() => { if (existsSync(until) || !existsSync(require('path').dirname(until)) || Date.now() > end) process.exit(0) }, ${ms})`
 async function until(check, what, ms = 20000) {
   for (const end = Date.now() + ms; !check(); await new Promise(resolve => setTimeout(resolve, 20))) if (Date.now() > end) assert.fail(`timed out waiting for ${what}`)
 }
@@ -140,7 +145,7 @@ async function sgsx({ stops = [], s = HELPER, x = HELPER, xNow = true, settleMs 
   const sEnv = { HEAVY_RUN_SETTLE_MS: settleMs, ...env }
   const run = stops.length === 0 ? start(lock, 'yield:s', sCommand, sEnv, s) : stands(lock, stops, 'yield:s', sCommand, sEnv)
   await until(() => said() === 'S', 'S at work')
-  const gate = start(lock, 'test', node(`${note('G')}; setInterval(() => { if (require('fs').existsSync(${JSON.stringify(join(dir, 'free'))})) process.exit(0) }, 50)`), FIRST)
+  const gate = start(lock, 'test', node(`${note('G')}; ${untilThere(JSON.stringify(join(dir, 'free')), 50)}`), FIRST)
   await until(() => said() === 'SG' && jsonIn(settleRoomOf(lock)).length === 1, 'the give-way, and S in the settle room')
   const world = { lock, dir, run, gate, said, note, late: null }
   world.startX = () => (world.late = start(lock, 'check', node(note('X')), {}, x))
@@ -354,7 +359,7 @@ test('a beat of a slot\'s lock that Windows refuses leaves no .beat file beside 
   const lock = newLock()
   // This copy, which says so when the rename of a beat is refused: a handle that shares no deletes refuses each one while it is open.
   const helper = copyOf(readFileSync(HELPER, 'utf8'), [['    // A reader may hold the lock: nothing stays beside it', "    if (file === lockPath()) writeFileSync(process.env.TICKET_TEST_DIR + '/refused', '')\n    // A reader may hold the lock: nothing stays beside it"]])
-  const run = start(lock, 'check', [...node("const f = process.argv[1]; setInterval(() => { if (require('fs').existsSync(f)) process.exit(0) }, 20)"), join(dirname(lock), 'free')], { HEAVY_RUN_BEAT_MS: '20' }, helper)
+  const run = start(lock, 'check', [...node(untilThere('process.argv[1]', 20)), join(dirname(lock), 'free')], { HEAVY_RUN_BEAT_MS: '20' }, helper)
   await until(() => runs(run) && existsSync(lock), 'the run holding its slot')
   const close = await holdOpen(lock, 'ReadWrite')
   // A refusal before the handle was open (a reader of the moment) does not count.
