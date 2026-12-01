@@ -5,11 +5,14 @@ import test from 'node:test'
 
 import { isBarred, nobodyMay, workerStart } from '../src/work/handOut.mjs'
 import { parseItem } from '../src/work/item.mjs'
+import { DEFAULT_FLOW } from '../src/work/flow.mjs'
+import { reconcile } from '../src/work/reconcile.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { findStuck } from '../src/supervisor/rules/repair.mjs'
 
 const NOW = Date.parse('2026-10-27T10:00:00')
 const MIN = 60_000
+const NL = String.fromCharCode(10)
 const step = text => parseItem(text)
 const items = new Map([
   ['B1', step('Id: B1\nKind: step\nTitle: Built\nState: review\nOwner: W1\nSince: 2026-10-27 09:00')],
@@ -67,7 +70,8 @@ test('the main chat and a leftover never count', () => {
 
 test('a pinned check, a plain step, no limit and no workers list nothing', () => {
   assert.deepEqual(may({ ready: [{ ...check, keptFor: 'W1', pinned: 'W1' }], lanes: [on('W1'), on('W2')] }), [])
-  assert.deepEqual(may({ ready: [plain], lanes: [on('W1'), on('W2')] }), [])
+  // The plain step names both workers in its notBy, so only being no check keeps it out of the list.
+  assert.deepEqual(may({ ready: [{ ...plain, notBy: ['W1', 'W2'] }], lanes: [on('W1'), on('W2')] }), [])
   assert.deepEqual(may({ lanes: [on('W1'), on('W2')], maxWorkers: null }), [])
   assert.deepEqual(may({ lanes: [], maxWorkers: 1 }), [])
 })
@@ -152,4 +156,36 @@ test('the rule: above the panel\'s highest limit it names only the person\'s own
 
 test('the rule: no list (a view without it) says nothing', () => {
   assert.deepEqual(rule({ nobody: undefined }, since(60)).found, [])
+})
+
+test('the start with [check, plain] waiting: the first waiting task is the check, so the worker that may do it starts', () => {
+  const lanes = [on('W1'), off('W2', { offSince: NOW - 9000 }), off('W3')]
+  assert.deepEqual(workerStart({ ...base, ready: [check, plain], lanes }), { start: 'W3' })
+})
+
+test('a builder that only a no-change report names (B1299) is barred: the check lists both workers', () => {
+  const report = '  Reported by W1 on 2026-10-27 at 09:20: Context: x. Change: No change: B7 built all of this and is live.'
+  const store = new Map(items)
+  store.set('B7', step(['Id: B7', 'Kind: step', 'Title: Built before', 'State: done', 'Owner: W3', 'Since: 2026-10-26 09:00', '', '## History', '- 2026-10-26 09:05 W3: queued → taken', '- 2026-10-26 09:05 W3: taken → in progress'].join(NL)))
+  store.set('B1', step(['Id: B1', 'Kind: step', 'Title: Built', 'State: review', 'Owner: W1', 'Since: 2026-10-27 09:00', '', '## Context', report, '', '## History', '- 2026-10-27 09:00 W1: queued → taken', '- 2026-10-27 09:00 W1: taken → in progress'].join(NL)))
+  store.set('B2', step(['Id: B2', 'Kind: step', 'Title: Quality Assurance: B1 Built', 'State: refined', 'Refined: ready', 'Checks: B1', 'Not by: W1', 'Since: 2026-10-27 09:30'].join(NL)))
+  assert.deepEqual(names({ ready: [{ ...check, notBy: ['W1'] }], items: store, lanes: [on('W1'), on('W3')] }), ['W1', 'W3'])
+})
+
+// reconcile: the list is made where the hand-out is on, and empty where it is off.
+const world = step(['Id: B1', 'Kind: step', 'Title: Built', 'State: review', 'Owner: W1', 'Since: 2026-10-27 09:00', '', '## History', '- 2026-10-27 09:00 W1: queued → taken', '- 2026-10-27 09:00 W1: taken → in progress', '- 2026-10-27 09:29 server: check passed: the branch is merged'].join(NL))
+const askOf = (settings, flow = DEFAULT_FLOW) => reconcile({
+  store: { items: new Map([['B1', world], ['B2', step(['Id: B2', 'Kind: step', 'Title: Quality Assurance: B1 Built', 'State: refined', 'Refined: ready', 'Checks: B1', 'Not by: W1, W2', 'Since: 2026-10-27 09:30', '', '## What we build', '- Check B1', '', '## History', '- 2026-10-27 09:30 server: made for the result check of B1'].join(NL))]]), flow, problems: [] }, flow, lanes: [on('W1', { isMain: false, isLeftover: false }), on('W2', { isMain: false, isLeftover: false })],
+  now: NOW, times: { graceMs: 600_000, askMs: 3_600_000, idleMs: 600_000 }, prefix: '', settings: { maxWorkers: 2, handOutBeyondFocus: true, ...settings },
+}).nobody
+
+test('reconcile lists the check where the hand-out is on', () => {
+  assert.deepEqual(askOf({}).map(one => one.id), ['B2'])
+})
+
+test('reconcile: the list is empty when the hand-out is off (handover timers) and when the flow lets the board hand out no task', () => {
+  assert.deepEqual(askOf({ handover: 'timers' }), [])
+  const moves = DEFAULT_FLOW.step.moves.filter(move => !(move.from === 'refined' && move.to === 'queued' && move.by === 'server'))
+  assert.equal(moves.length, DEFAULT_FLOW.step.moves.length - 1)
+  assert.deepEqual(askOf({}, { ...DEFAULT_FLOW, step: { ...DEFAULT_FLOW.step, moves } }), [])
 })

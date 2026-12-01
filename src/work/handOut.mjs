@@ -407,8 +407,8 @@ function startsPending({ workers, sent = [], now, prefix = '' }) {
 }
 
 /**
- * Whether the board asks for one more worker now: `{ start: name }` (a worker of the list whose chat is off, the one off
- * longest first), `{ spawn: 1 }` (a new one; B1304: in place of workers it cannot wake only when the wake record's last launch did not fail), or null. `maxWorkers` left out is 5 (B-max); null when it is given as no
+ * Whether the board asks for one more worker now: `{ start: name }` (a worker of the list whose chat is off: first one that may
+ * take the first waiting task that counts, then the one off longest), `{ spawn: 1 }` (a new one; B1304: in place of workers it cannot wake only when the wake record's last launch did not fail), or null. `maxWorkers` left out is 5 (B-max); null when it is given as no
  * number (the board starts none),
  * while held (the person pauses, a limit is full), while an idle worker is left after this pass's gives, or when the
  * workers not off are `maxWorkers` already. Only tasks a new worker could take count: ready, kept for nobody (a pinned
@@ -435,6 +435,12 @@ function placesOf({ lanes, maxWorkers, sent, now, prefix, unwakeable, waking }) 
   const isOff = lane => (lane.state === 'off' || lane.isRunning === false) && lane.asleep !== true
   // B1279: an off worker the wake procedure is waking is on its way, as a start word not yet answered.
   const pending = startsPending({ workers, sent, now, prefix }) + workers.filter(lane => isOff(lane) && waking.has(lane.name)).length
+  // The person, 2026-10-25: "ensure the board can't make more than the allowed limit": the workers on their way count
+  // toward `maxWorkers` too, so a start word sent before the last one reported never makes one too many. A worker on
+  // its way may already show as a lane with no report yet: those and the pending starts are the same chats, counted once.
+  // B1304 (chat 1's review 3): an off worker the board cannot wake now still holds its place under `maxWorkers`: it may run again (the app's
+  // return, the person opening it as the notice says), and a replacement beside it would then make one too many.
+  // Counted apart (chat 1's re-check 1): one with no report of its own is never "the same chat" as a new worker on its way.
   const taken = (others = workers) => {
     const held = others.filter(lane => isOff(lane) && unwakeable.has(lane.name)).length
     const running = others.filter(lane => !isOff(lane))
@@ -473,12 +479,6 @@ function startFor({ ready, gives, idle, lanes, maxWorkers, items, sent, now, pre
   const refusedIds = new Set(refused.map(one => one.id))
   const { workers, isOff, pending, isFull } = placesOf({ lanes, maxWorkers, sent, now, prefix, unwakeable, waking })
   const mayStart = lane => !unwakeable.has(lane.name) && !waking.has(lane.name)
-  // The person, 2026-10-25: "ensure the board can't make more than the allowed limit": the workers on their way count
-  // toward `maxWorkers` too, so a start word sent before the last one reported never makes one too many. A worker on
-  // its way may already show as a lane with no report yet: those and the pending starts are the same chats, counted once.
-  // B1304 (chat 1's review 3): an off worker the board cannot wake now still holds its place under `maxWorkers`: it may run again (the app's
-  // return, the person opening it as the notice says), and a replacement beside it would then make one too many.
-  // Counted apart (chat 1's re-check 1): one with no report of its own is never "the same chat" as a new worker on its way.
   const pinnedTo = pinnedStart({ ready, handed, refusedIds, workers: workers.filter(mayStart), scratch, items, sent, now, prefix, offAfterMs, isOff })
   if (pinnedTo !== null) return isFull(workers.filter(lane => lane !== pinnedTo.lane)) ? null : { start: pinnedTo.lane.name, pinned: pinnedTo.id }
   const given = new Set(gives.map(one => one.chat))

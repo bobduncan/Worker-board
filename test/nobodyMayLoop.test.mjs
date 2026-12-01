@@ -103,6 +103,12 @@ async function garden({ items, workers, max }) {
 }
 
 const ALL = ['W1', 'W2', 'W3', 'W4', 'W5', 'W6']
+/** A board restart after 1 h and a pause from 2 h to 5 h, for `play`'s `each`. */
+const restartAndPause = g => minute => {
+  if (minute === 60) g.run = g.runner()
+  if (minute === 120) g.paused = { state: 'pausing', since: stamp(g.now) }
+  if (minute === 300) g.paused = { state: 'running', since: stamp(g.now) }
+}
 const inGarden = async (setup, play) => {
   const g = await setup()
   try { return await play(g) } finally { await g.close() }
@@ -111,7 +117,7 @@ const inGarden = async (setup, play) => {
 test('one worker at "Workers at most" 1 built the step: the main chat is told once, after 10 minutes, with the check, the name, the limit and the limit it needs', () => inGarden(
   async () => { const g = await garden({ items: chain(['W1']), workers: ['W1'], max: 1 }); g.report('W1', 'idle'); return g },
   async g => {
-    assert.deepEqual(await g.play(3), [])
+    assert.deepEqual(await g.play(24, restartAndPause(g)), [])
     const told = g.told()
     assert.equal(told.length, 1)
     assert.ok(told[0].minute >= 10 && told[0].minute <= 14, `told at ${told[0].minute} min`)
@@ -121,16 +127,12 @@ test('one worker at "Workers at most" 1 built the step: the main chat is told on
     assert.deepEqual(g.nobody.map(one => [one.id, one.workers, one.limit, one.needed]), [['B2', ['W1'], 1, 2]])
   }))
 
-test('six workers all built it and all work or sit idle at limit 6: one note, over 6 hours, through a board restart and a pause', async () => {
+test('six workers all built it and all work or sit idle at limit 6: one note, over 24 hours, through a board restart and a pause', async () => {
   for (const state of ['idle', 'busy']) {
     await inGarden(
       async () => { const g = await garden({ items: chain(ALL), workers: ALL, max: 6 }); for (const one of ALL) g.report(one, state); return g },
       async g => {
-        await g.play(6, minute => {
-          if (minute === 60) g.run = g.runner()
-          if (minute === 120) g.paused = { state: 'pausing', since: stamp(g.now) }
-          if (minute === 180) g.paused = { state: 'running', since: stamp(g.now) }
-        })
+        await g.play(24, restartAndPause(g))
         assert.equal(g.told().length, 1, `${state}: ${JSON.stringify(g.told())}`)
         assert.match(g.told()[0].text, /W1, W2, W3, W4, W5, W6/)
         assert.match(g.told()[0].text, /to 7/)
@@ -232,4 +234,38 @@ test('the control: a worker may do it and is free, but no hand-over runs: ready-
     assert.deepEqual([...new Set(g.rules('ready-while-free').map(one => one.subject))], ['W2'], 'W1 is barred: it is free but not named')
     assert.deepEqual(g.told(), [])
     assert.deepEqual(g.nobody, [])
+  }))
+
+test('other letters in the names: the builders are stored in capitals, the chats are in the list as written; one note', () => inGarden(
+  async () => { const g = await garden({ items: chain(['WORKER 1']), workers: ['Worker 1'], max: 1 }); g.report('Worker 1', 'idle'); return g },
+  async g => {
+    assert.deepEqual(await g.play(24, restartAndPause(g)), [])
+    assert.equal(g.told().length, 1)
+    assert.match(g.told()[0].text, /Worker 1 helped build it/)
+  }))
+
+test('someone may do it again for one look: the 10 minutes start again, and the note comes 10 minutes after that', () => inGarden(
+  async () => { const g = await garden({ items: chain(['W1', 'W2']), workers: ['W1', 'W2'], max: 2 }); for (const one of g.workers) g.report(one, 'busy'); return g },
+  async g => {
+    await g.play(0.5, minute => {
+      // W3 may do the check and works at the 9th minute only: nobody is listed at that look.
+      if (minute === 9) { g.workers.push('W3'); g.report('W3', 'busy') }
+      if (minute === 12) { g.workers = ['W1', 'W2']; g.reports.delete('W3') }
+    })
+    const told = g.told()
+    assert.equal(told.length, 1)
+    assert.ok(told[0].minute >= 12 + 10, `told at ${told[0].minute} min: not before 10 minutes after W3 left`)
+    assert.ok(told[0].minute <= 12 + 14)
+  }))
+
+test('notes for three different limits on one check in a day are no repeated repair', () => inGarden(
+  async () => { const g = await garden({ items: chain(ALL.slice(0, 4)), workers: ALL.slice(0, 4), max: 1 }); for (const one of g.workers) g.report(one, 'busy'); return g },
+  async g => {
+    for (const limit of [1, 2, 3]) {
+      g.config = { ...g.config, maxWorkers: limit }
+      await g.play(0.4)
+    }
+    assert.equal(g.told().length, 3)
+    assert.deepEqual(g.rules('repair-repeats'), [])
+    assert.deepEqual(g.findings.filter(one => /repaired the same/.test(one.text ?? '')), [])
   }))
