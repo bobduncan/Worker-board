@@ -702,7 +702,7 @@ function giveWaySteps({ lock, ticket, command, run, gate, came }) {
   return () => {
     clearInterval(timer)
     look()
-    return `${Object.entries(steps).map(([name, ms]) => `${name} ${ms} ms`).join(', ')}; the gate's looks: ${looks.join(', ') || 'none seen'} ms`
+    return { ...steps, words: `${Object.entries(steps).map(([name, ms]) => `${name} ${ms} ms`).join(', ')}; the gate's looks: ${looks.join(', ') || 'none seen'} ms` }
   }
 }
 
@@ -731,12 +731,14 @@ test('P4, the real case: a gate that comes while a yield: run holds the slot get
     took = Date.now() - came
   } finally {
     steps = stepsDone()
-    t.diagnostic(`the steps after the gate's ticket came (${after} ms after the run took its slot): ${steps}`)
+    t.diagnostic(`the steps after the gate's ticket came (${after} ms after the run took its slot): ${steps.words}`)
   }
   t.diagnostic(`the gate took the slot ${took} ms after its ticket came (poll ${poll} ms)`)
-  assert.ok(took < poll, `the gate takes the slot within one poll (${took} ms of ${poll}; ${steps})`)
+  assert.ok(took < poll, `the gate takes the slot within one poll (${took} ms of ${poll}; ${steps.words})`)
   assert.match(run.err, /one-at-a-time: yield:p4-mutants gives way to a gate \(its command starts over at its next turn\)/)
-  assert.equal(pidRunsNow(first), false, 'the command that gave way no longer runs (its whole tree was stopped)')
+  // As it was seen when it ended, before the gate's lock. Its number may be another program's by now: in three starts beside eleven test
+  // files (2026-12-01) the command had ended after 3.4 s, and 2.7 s later a program ran under its number.
+  assert.ok(steps['command ended'] <= steps['gate\'s lock'], `the command that gave way ended before the gate took the slot (${steps.words})`)
   // While the gate runs, the run waits in the settle room (chat 1's deadlock of 2026-11-28: never in the queue, not the idle room), its
   // ticket saying it gave way once.
   const tickets = (folder) => (existsSync(folder) ? readdirSync(folder).map((name) => JSON.parse(readFileSync(join(folder, name), 'utf8'))) : [])
