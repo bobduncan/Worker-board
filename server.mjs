@@ -20,6 +20,7 @@
 // files, and `/api/game` starts a branch's game, so both are refused unless they come from the board's own page
 // (see `mayUse` and `maySend`).
 
+import './src/gitEnv.mjs' // first (F125)
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'

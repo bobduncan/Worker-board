@@ -21,6 +21,7 @@ import { bansOf } from '../src/work/handover.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
 import { writeAtomic } from '../src/write.mjs'
+import { loopCpu } from './loopCpu.mjs'
 
 const FIXTURES = join(import.meta.dirname, '..', 'fixtures', 'wake-account')
 const W1_APP = 'local_e92c96e7-9f9c-4b57-8f7d-7bfdfc3afcc8'
@@ -422,6 +423,19 @@ test('task 5: new runs within the debounce make ONE app-restart check; none whil
   assert.equal(checker.newRun(AT_2125 + 5000), true, 'a report after it does')
 })
 
+/** B1674: the most CPU time of the loop one check on the fixtures may use (a check uses 0 to 47 ms, beside a go-live's other tests too). */
+const CHECK_CPU_MS = 700
+/** B1674: a check that has not ended after this long never will (only a fault gets here): the case says so instead of hanging. */
+const NEVER_MS = 30_000
+
+// "Quick" is what lets a check follow every session start (the plan of 2026-11-05: a check must be cheap). B1674: the case judged it
+// by the clock, limit 1 s, and failed 5 of 246 go-live checks on a busy PC (1466 to 2231 ms) and none of the 3 run again alone. A
+// check that is not quick either waits or works, and each is proven without the clock:
+// - It waits for nothing but its reads and writes: its time limits (30 s, `setTimer`) never run out here, so a check that waits for
+//   one never ends ("the check never ended", after NEVER_MS); and it reads each of its sources once and closes the incidents in one call.
+// - It does not work long: the CPU time of the loop's own thread (loopCpu.mjs) stays under CHECK_CPU_MS ("the check worked for <n> ms").
+// Neither sees a plain pause in the check's own code (a sleep, or a setTimeout that does not go through `setTimer`): it uses no CPU and
+// waits for no time limit. Mocking every timer would see it, but would also hang a write's retry after EPERM (about 0.4 s, write.mjs).
 test('task 5: a second check right after the first changes nothing (the fixes are idempotent) and one full check is quick', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'startup-idem-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
@@ -434,20 +448,28 @@ test('task 5: a second check right after the first changes nothing (the fixes ar
   const { folders, ...rest } = sources
   const envelopes = structuredClone(sources.envelopes)
   const incidentsNow = async () => [...(await readStore(dir)).items.values()].filter(item => item.head.get('Kind') === 'incident').map(item => ({ id: item.head.get('Id'), key: item.head.get('Key'), source: item.head.get('Source'), subject: item.head.get('Subject'), state: item.head.get('State'), since: item.head.get('Since') }))
+  const calls = { sources: 0, folders: 0, closes: 0 }
   const checker = createChecker({
     clock: () => NOW,
-    readSources: async () => ({ ...rest, envelopes, incidents: await incidentsNow() }),
-    readFolders: async () => folders,
-    writers: { wakes: sources.wakes, liftBan: async drop => liftBan(envelopes[drop.chat], drop.envelope, NOW), closeIncidents: async list => (await board({ action: 'incident-gone', gone: list.map(one => ({ id: one.id, why: one.why })) })).result.gone, writeCheck: async () => {} },
+    readSources: async () => { calls.sources += 1; return { ...rest, envelopes, incidents: await incidentsNow() } },
+    readFolders: async () => { calls.folders += 1; return folders },
+    setTimer: () => null,
+    clearTimer: () => {},
+    writers: { wakes: sources.wakes, liftBan: async drop => liftBan(envelopes[drop.chat], drop.envelope, NOW), closeIncidents: async list => { calls.closes += 1; return (await board({ action: 'incident-gone', gone: list.map(one => ({ id: one.id, why: one.why })) })).result.gone }, writeCheck: async () => {} },
   })
+  let never = null
+  t.after(() => clearTimeout(never))
   const begun = performance.now()
-  const first = await checker.start('app-restart').done
-  const took = performance.now() - begun
+  const { answer: first, cpuMs } = await loopCpu(() => Promise.race([
+    checker.start('app-restart').done,
+    new Promise((_, fail) => { never = setTimeout(() => fail(new Error('the check never ended: it waits for one of its time limits')), NEVER_MS) }),
+  ]))
+  t.diagnostic(`start-up check: ${cpuMs} ms CPU of the loop, ${Math.round(performance.now() - begun)} ms, ${first.fixed.length} fixes`)
+  assert.deepEqual(calls, { sources: 1, folders: 1, closes: 1 }, 'one check reads each source once and closes the incidents in one call')
   assert.ok(first.fixed.length >= 5, 'the first one fixes things')
   const second = await checker.start('button').done
   assert.deepEqual(second.fixed, [], 'the second changes nothing')
-  assert.ok(took < 1000, `one full check took ${Math.round(took)} ms`)
-  console.log(`start-up check: one full check on the real-case fixtures took ${Math.round(took)} ms, ${first.fixed.length} fixes`)
+  assert.ok(cpuMs < CHECK_CPU_MS, `the check worked for ${cpuMs} ms`)
 })
 
 test('task 6: the board-wide incident (X158) is not closed while chats stay failed for good that the check did not re-open (no close and re-file loop)', async () => {

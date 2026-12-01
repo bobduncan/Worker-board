@@ -1,6 +1,7 @@
 // One heavy run at a time on this PC (2026-10-25): tools/one-at-a-time.mjs. Every test uses a lock file of its own in a
 // temporary folder (HEAVY_RUN_LOCK) and a short poll, and none holds a lock for long. The same cases are in the game's
 // tests (tests/tools/oneAtATime.test.mjs).
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'

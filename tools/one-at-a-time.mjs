@@ -87,6 +87,7 @@
 //   the queue only the runs the order puts before it start. Two runs of one checkout, or of the same work
 //   outside one (workOf), never go at once, and an idle run still waits
 //   until nothing runs. A run makes its slot's lock with `taking`, looks again, and starts only once its lock says it decided.
+// - F125 (2026-12-01): the command gets no variable that names a git repository (GIT_PLACE): a git in it would work there.
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, statSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
@@ -96,6 +97,14 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 export const LOCK_NAME = 'one-heavy-run.lock'
+/** F125: the variables that say which repository git works on. The board's src/gitEnv.mjs has the same list, and says why; a test there compares them. */
+export const GIT_PLACE = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_NAMESPACE',
+  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_REPLACE_REF_BASE',
+  'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',
+]
+/** Whether `name` is one of them, in any letter case, or a setting GIT_CONFIG_COUNT counts. */
+export const isGitPlace = (name) => GIT_PLACE.includes(name.toUpperCase()) || /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/i.test(name)
 /** F39: the age rule for a lock without a beat (an older copy's): above land.ps1's gate clock (gateMinutes, 60). */
 export const MAX_AGE_MS = 75 * 60 * 1000
 /** F39: how often the holder beats, and how old its beat may be before the lock is stale. */
@@ -1298,7 +1307,8 @@ export async function runOneAtATime({
         forceExit = () => resolve(signalExit(signalled))
         // P4 (nit of the core review): nor HEAVY_RUN_YIELD or the caller's mark: the runs the command starts are its own. P4 follow-up: nor
         // HEAVY_RUN_CAME_AT (a rerun's tests would queue their own runs at the gate's place, as the 11-27 fence leaked).
-        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, ...plain } = env
+        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, ...kept } = env
+        const plain = Object.fromEntries(Object.entries(kept).filter(([name]) => !isGitPlace(name)))
         // S5: the fence's priority; a run under another keeps the one it was born with (an idle fence is never lifted).
         const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : null
         child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))

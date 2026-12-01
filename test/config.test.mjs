@@ -1,3 +1,4 @@
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'
