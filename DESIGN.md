@@ -8043,8 +8043,8 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
      note without a role (an older one, the board's own, or one whose file has a problem) is for information only.
    - **No text becomes the board's own record.** While building this, a worker's note made itself Main's with a "## History" in its
      text (the review found the same in a list's entry). `serializeItem` (item.mjs), which writes every item, keeps a head value
-     and a History line in one line and puts a space before a line that would start a section; a file that was read is written as it
-     was. `lines()` (api.mjs) ends a line at every kind of line end (`LINE_ENDS`), also inside an entry of a list. Where each
+     and a History line in one line and escapes a line that would start a section (B420: one backslash more before its "## ",
+     which `parseItem` takes off again, so the words read back as they were given); a file that was read is written as it was. `lines()` (api.mjs) ends a line at every kind of line end (`LINE_ENDS`), also inside an entry of a list. Where each
      entry of a list is one thing (`perEntry`: `what`, `questions`, `options`, `decided`), its line ends become spaces instead: half
      a sentence is never a point of its own. In the check task each line of a note's own starts with "  > ", which no line of the
      board's does.
@@ -11261,8 +11261,9 @@ in one commit.
   words would count again.
 - **Not changed**: `handOut.mjs` `FINISHED_MOVE`, an eleventh reader of a report, still takes " → review" or " → done" after any
   words. It affects only the follow-up: its time, and which worker a step prefers. The other patterns that read the board's own
-  words in History stand as they were too, among them the cut, a check run again, and the check lines that the rule
-  `report-check-twice` and the reconciler's flag of a failed check read (both still match "server: check ..." anywhere in a line).
+  words in History stand as they were too, among them the cut and a check run again. Since B420 the rule `report-check-twice`
+  and the reconciler's flag of a failed check read the check lines through `boardCheckOf` as well: a chat's words that quote
+  "server: check failed" (or "passed") no longer count as a failure, nor end a run of failures.
 - **Failing would look like**: a step handed back that shows "Checking", or whose worker gets no "back to you" line, with a
   checkpoint after the failed check; a worker told to stop its own tests on a step it mends; or, the other way round, a real
   report that counts for nothing (no clear owed, no "Last task", a check that is never "Checking"). No rule watches for either.

@@ -185,6 +185,12 @@ written as a field by one module and never read back from a sentence.**
   <why>`, `Result check: failed · fix B412`, `Reported: <time>`, `Queue asked by: Main`); History becomes display only
   (**6 h**).
 - **Tests:** test/work/item.test.mjs has no case of `## ` inside text.
+- **Done (B420, 2026-12-01):** the quick part. A section's line that starts `## ` (after any backslashes) is written with one
+  backslash more and read back with one less, so free text never opens a section and reads back word for word (B1682 had put a
+  space before it, never taken off). B1642 and B1682 had meanwhile made History safe to read: one line per entry, the writer's
+  name without colons, and one strict reader of reports and of the board's check lines (`reportLines.mjs`), which the last two
+  loose readers (`reconcile.mjs`, the rule `report-check-twice`) now use too. The head fields were left out (Q976, A): the readers
+  agree on one rule, so the move would cost about 6 h through the review and done gates for no fault left open.
 
 ### 9. The board and the Workers mod agree only by hand
 
