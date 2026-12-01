@@ -7852,8 +7852,8 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    B1299 (B1286 reported "No change: B1279 built all of this"; its check B1298 barred only B1286's builder and went to Worker 3,
    who built B1279, and passed it): the steps a no-change report names count as builders too (`namedBuildersOf`, joined in
    `checkBarredOf`, which both `barredFrom` and a new task's stored `Not by` read). For the step and each step of its fix chain
-   whose newest report (`newestReportOf`: the last "Reported (again) by" line of its Context, also what the recap card's Change
-   reads) says no change (check.mjs `noChangeOf`, on the words before the report's "Details:"), every `B<n>` of the reason adds
+   whose newest report (item.mjs `newestReportOf`: the last "Reported (again) by" line of its Context, without "(merged …)"; the
+   one reading of a report, `reportsOf`, which api.mjs `lastReport` and `changeOf` and recapWords.mjs `lastResultOf` read too) says no change (check.mjs `noChangeOf`, on the words before the report's "Details:"), every `B<n>` of the reason adds
    the builders of that step and of its fix chain. One level only (a named step's own no-change reason is not followed); the step
    itself, the reporting step and an id not in the store add no one; so do a report with a change and a reason that names no
    step. Failing looks like B1298 again: a check task whose worker built the step a no-change report names (test

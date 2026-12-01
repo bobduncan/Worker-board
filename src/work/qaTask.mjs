@@ -7,7 +7,7 @@
 
 import { noChangeOf } from './check.mjs'
 import { modelOf } from './effort.mjs'
-import { madeAtMs, sinceMs, valueOf } from './item.mjs'
+import { madeAtMs, newestReportOf, sinceMs, valueOf } from './item.mjs'
 import { fixesOf, reviewWaitOf } from './resultCheck.mjs'
 import { standardOf } from './standard.mjs'
 
@@ -136,13 +136,8 @@ export function fixChainOf(stepId, items) {
 /** Every chat that built the step or a step of its fix chain (`fixChainOf`): their builders, each once, the step's first. */
 export const buildersWithFixes = (step, items) => uniqueNames([...buildersOf(step), ...fixChainOf(valueOf(step, 'Id'), items).flatMap(buildersOf)])
 
-/** A line of a step's Context that holds a report (api.mjs `report`): "Reported by <chat> on ...", "Reported again by ...". */
-const REPORT_LINE = /^\s*Reported (?:again )?by\b/
 /** A step id in a report's words. */
 const STEP_ID = /\bB\d+\b/g
-
-/** B1299: the newest report of a step, its last "Reported (again) by" line of Context, or '' for none. The one reading. */
-export const newestReportOf = item => (item?.sections?.get('Context') ?? []).filter(one => REPORT_LINE.test(one)).at(-1) ?? ''
 
 /**
  * B1299 (B1286 reported "No change: B1279 built all of this"; its check went to B1279's builder): the chats that built the
@@ -155,7 +150,7 @@ export function namedBuildersOf(step, items) {
   const stepId = valueOf(step, 'Id')
   const names = []
   for (const one of [step, ...fixChainOf(stepId, items)]) {
-    const reason = noChangeOf(newestReportOf(one).split(/\s+Details:/)[0])?.reason ?? null
+    const reason = noChangeOf((newestReportOf(one)?.result ?? '').split(/\s+Details:/)[0])?.reason ?? null
     if (reason === null) continue
     for (const id of new Set(reason.match(STEP_ID) ?? [])) {
       const named = id === stepId || id === valueOf(one, 'Id') ? undefined : items?.get(id)

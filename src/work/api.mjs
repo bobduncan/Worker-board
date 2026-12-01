@@ -20,7 +20,7 @@ import { GIVE_GUARD, flowHandsOut, mayMove } from './flow.mjs'
 import { isPlacedBefore } from './handOut.mjs'
 import { handedBackOf } from '../clearOwed.mjs'
 import { blockersOpen, CLEARED, overlapsIn, touchesOf, waitIds, waitWords } from './guards.mjs'
-import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, askFiledMs, fixFirst, isFix, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
+import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, askFiledMs, fixFirst, isFix, newestReportOf, reportsOf, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
 import { isAlike, joinTarget, stepOfAsk } from './askPlace.mjs'
 import { askStepOf } from './askStep.mjs'
 import { forYouAsks } from '../forYouGrammar.mjs'
@@ -35,7 +35,7 @@ import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
 import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
-import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, newestReportOf, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
+import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
@@ -2778,7 +2778,7 @@ const targetOf = item => {
 }
 /** B883: what a reported step gives the person: its report's "Change:" words, else its Summary; null for neither. */
 function changeOf(item) {
-  const reported = newestReportOf(item)
+  const reported = newestReportOf(item)?.result ?? ''
   const change = reported.match(/\bChange:\s*(.+?)(?:\s+Details:|$)/)?.[1] ?? (item.sections.get('Summary') ?? []).join(' ')
   const words = line(change, 400)
   return words === '' ? null : words
@@ -3329,11 +3329,10 @@ async function resumeParked(reported, w) {
   return resumed
 }
 
-const REPORTED = /^Reported (?:again )?by .+? on \d{4}-\d\d-\d\d at \d\d:\d\d: (.*?)(?: \(merged ([^()\s]+)\))?$/
-/** B304: what the step's reports said: the last result, and the last merged commit named ('' for none). */
+/** B304: what the step's reports said (item.mjs `reportsOf`): the last result, and the last merged commit named ('' for none). */
 function lastReport(item) {
-  const reports = (item.sections.get('Context') ?? []).map(one => one.trim().match(REPORTED)).filter(Boolean)
-  return { result: reports.at(-1)?.[1] ?? '', merged: reports.findLast(one => one[2] !== undefined)?.[2] ?? '', ...cutField(item) }
+  const reports = reportsOf(item)
+  return { result: reports.at(-1)?.result ?? '', merged: reports.findLast(one => one.merged !== null)?.merged ?? '', ...cutField(item) }
 }
 
 /** The actions of a chat's work call whose `wake`s the server sends after its answer (server.mjs `bridgeWorkOnce`). */

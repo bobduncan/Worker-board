@@ -8,8 +8,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { idleWorkers, match, readyList } from '../../src/work/handOut.mjs'
-import { valueOf } from '../../src/work/item.mjs'
-import { barredFrom, checkBarredOf, namedBuildersOf, newestReportOf } from '../../src/work/qaTask.mjs'
+import { newestReportOf, valueOf } from '../../src/work/item.mjs'
+import { barredFrom, checkBarredOf, namedBuildersOf } from '../../src/work/qaTask.mjs'
 import { readItemFile, writeItem } from '../../src/work/store.mjs'
 import { queueFor } from '../queueFor.mjs'
 import { LAMP, NOW, fresh, item, items, qaOf, remove, reported } from '../qaKit.mjs'
@@ -65,8 +65,8 @@ test('B1299: what a no-change report names and what it does not', () => {
   assert.deepEqual(namedBuildersOf(self.get('B1286'), self), [])
   // The newest report counts, also one made again: an older no-change report is no longer read.
   const again = liveShape()
-  again.get('B1286').sections.get('Context').push(reportLine('Worker 4', '11:00', 'Context: A worker waited. Change: The wake is mended here. Details: tests.', true))
-  assert.match(newestReportOf(again.get('B1286')), /^\s*Reported again by Worker 4 on 2026-11-21 at 11:00/)
+  again.get('B1286').sections.get('Context').push(`${reportLine('Worker 4', '11:00', 'Context: A worker waited. Change: The wake is mended here. Details: tests.', true)} (merged 9abc123)`)
+  assert.deepEqual(newestReportOf(again.get('B1286')), { result: 'Context: A worker waited. Change: The wake is mended here. Details: tests.', merged: '9abc123' })
   assert.deepEqual(namedBuildersOf(again.get('B1286'), again), [])
   // A named step counts with its own fix chain.
   const chained = liveShape()
