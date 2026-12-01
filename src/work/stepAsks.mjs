@@ -4,7 +4,7 @@
 // questions: open, the step waits for the person; answered since the block was last written, its answer waits for the
 // Advisor's next round, as an answered question in the block does. PURE.
 
-import { HOLD_ROUTE } from './askHold.mjs'
+import { isHeld } from './askHold.mjs'
 import { valueOf } from './item.mjs'
 import { isKeptLook } from './keptLook.mjs'
 import { linksOf } from './links.mjs'
@@ -44,7 +44,7 @@ export function asksOfStep(items, stepId) {
 
 /**
  * The asks that count as the step's refine questions now, `[{ id, title, answer }]` (`answer` null while open): every
- * open ask under it, and every one answered since its refine block was last written (but the refine's own questions,
+ * open ask under it that holds back a refined step (B1666: `holdsRefined`, as `openAsksOf`), and every one answered since its refine block was last written (but the refine's own questions,
  * `Via: refine`, whose answers the block holds and counts itself). Which came last is read from the
  * step's History ("<id> answered" after "refined, round n" or "refined is ready"), else from the times (the ask's
  * Since, the block's head), an answer in the same minute counting as after. None while the step has no refine block:
@@ -60,7 +60,8 @@ export function refineAsksOf(items, step) {
     const id = valueOf(ask, 'Id')
     const state = valueOf(ask, 'State')
     const shown = { id, title: valueOf(ask, 'Title') ?? '' }
-    if (state === 'open') return [{ ...shown, answer: null }]
+    // B1666: an open one counts only when it holds back the refined step (`holdsRefined`, the one rule `openAsksOf` reads too).
+    if (state === 'open') return holdsRefined(ask, step) ? [{ ...shown, answer: null }] : []
     // The refine's own question (`Via: refine`) stands in the block with its answer: answered, it counts there only.
     if (state !== 'answered' || valueOf(ask, 'Via') === 'refine') return []
     const words = (ask.sections.get('Answer') ?? []).join(' ').trim()
@@ -91,9 +92,24 @@ export const closedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id
   .map(ask => ({ id: valueOf(ask, 'Id'), since: valueOf(ask, 'Since') }))
 
 /**
- * The open asks under a step: `refined` is refused while one is, and a queue asked before the refine waits for them.
- * With the step itself (`step`), the decisions an agreed how brings to the person are left out (`isHowDecision`). And a look the partner
- * handed over that Autopilot keeps for the recap (2026-11-02): it holds no worker and no refine, so only the step's done guard ("no open
- * look", guards.mjs) still counts it. Rule 15: and an ask held for the person's words (Route asker) asks nobody and holds nothing.
+ * B1666: whether an open ask holds back its step: not one held for the person's words (rule 15, Route asker: it asks nobody and
+ * holds nothing until its chat re-asks, withdraws or releases it) nor a look the partner handed over that Autopilot keeps for the
+ * recap (2026-11-02: it holds no worker and no refine). The ready list's line for blocking asks (guards.mjs `readyHold`), the
+ * rest rule and the parked guard read this; a closed ask holds nothing here (an answer to fold in is `refineAsksOf`'s).
  */
-export const openAsksOf = (items, stepId, step = null) => asksOfStep(items, stepId).filter(ask => valueOf(ask, 'State') === 'open' && valueOf(ask, 'Route') !== HOLD_ROUTE && !isHowDecision(ask, step) && !isKeptLook(ask))
+export const holdsBack = ask => valueOf(ask, 'State') === 'open' && !isHeld(ask) && !isKeptLook(ask)
+
+/**
+ * B1666: the one rule for which open asks hold back a refined step: those that hold back the step (`holdsBack`), but for the
+ * decisions an agreed how brings to the person (`isHowDecision`, with the step). `refined` (`openAsksOf`), the refine gate, the
+ * ready list and the Advisor tab's Refine part (`refineAsksOf`) all go by it. One difference stays (chat 1 decides, B1666): a how's
+ * decision marked blocking still holds the hand-out (readyHold's blocking line reads `holdsBack`), never `refined`.
+ */
+export const holdsRefined = (ask, step) => holdsBack(ask) && !isHowDecision(ask, step)
+
+/**
+ * The open asks under a step: `refined` is refused while one is, and a queue asked before the refine waits for them. Those that
+ * hold back a refined step (`holdsRefined`): with the step itself (`step`), the decisions an agreed how brings to the person are
+ * left out. A look kept for the recap is left out here, so only the step's done guard ("no open look", guards.mjs) still counts it.
+ */
+export const openAsksOf = (items, stepId, step = null) => asksOfStep(items, stepId).filter(ask => holdsRefined(ask, step))

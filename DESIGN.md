@@ -639,6 +639,17 @@ from the times, the same minute counting as after. `work refined` is refused whi
 naming them; a queue asked before the refine waits for them and for that round (`queueAsked`, the guard "a queue was
 asked before its refine"), and Main's queue of a refined step with such asks keeps the wish the same way. A step with no
 block keeps its first round: an open ask holds back only a fold round.
+B1666 (the Advisor's find of 2026-11-30, no live case): two kinds of open asks hold back nothing, an ask held for the person's
+words (rule 15, Route asker) and a look kept for the goal's recap (Autopilot), and with a how's decision (Focus 2) they are left
+out by ONE rule, `src/work/stepAsks.mjs` `holdsRefined` (on `holdsBack`, which leaves out the first two only). `work refined`
+(`openAsksOf`), the refine gate, the ready list and the Advisor tab's Refine part (`refineAsksOf`) all go by it; before,
+`refined` left them out but the gate and the ready list counted them, so such an ask kept a ready step from every worker
+("waits for the answer to Q7") and its round from the Advisor until the recap. Answers stay: one answered after the block was
+written is folded in as any, held or kept before or not; a released hold or a look no longer kept holds again at the next
+refresh. One difference stays on purpose (chat 1 decides): a how's decision marked blocking holds the hand-out
+(readyHold's blocking line reads `holdsBack`), never `refined`. Failing would look like a ready step that reads "waits for
+the answer to Q<n>" on a held or kept ask, or a step under "Your answers waiting" with only such asks open
+(`test/askHoldsRefined.test.mjs`).
 
 **Stop, move or take out of the queue (B83).** The person, 2026-10-14, of the two choices: "1. A" (stop lets the worker
 reach a safe point: work committed and pushed, nothing new started) and "2. A" (the main chat makes the change). A
@@ -5956,7 +5967,8 @@ its turn back at once, one 10-minute net. The reconciler's own give, its later l
 - **One ready list** (`src/work/handOut.mjs` `readyList`, `src/work/guards.mjs` `readyHold`): every step in state
   refined whose refine is ready (`Refined: ready`), with nothing it is blocked by or waits for open (a blocker in review
   still holds: the worker's own take needs it done), no words to clear, no blocking ask open and no answer the partner
-  has not folded in (B309), not held by its kind's standard (the guard of 2026-10-21) or its routing record. In one
+  has not folded in (B309; B1666: an open ask held for the person's words or kept for the recap holds nothing here,
+  stepAsks.mjs `holdsBack`/`holdsRefined`), not held by its kind's standard (the guard of 2026-10-21) or its routing record. In one
   order: `Priority: fix` first, then the goal map's focus goal's, then the rest, each by id. The rest is held, each
   with one line why. The page shows it under the Workers ("Ready for a worker", "Refined, but held"), the main chat's
   sync words name it ("Ready for a worker: ..."), the supervisor reads it.
@@ -9498,7 +9510,7 @@ every change of the map; the Goals part draws one quiet line each), or as a poin
 **The record.** Every OPEN ask, owned by a chat the board shows (not the board's own Accept cards, not `Via: form` popups or `Via: refine`, not a recap or verdict look, never one released before), of the goal (`Of` the goal, or a step of the goal) or, for words on a step, of that step alone, filed BEFORE the
 words and not held already, gets `Route: asker`, a line in its `## Route` section (`held from <old route>: your words at HH:MM may change this
 (<chat>)`) and a History line. A held ask is in no list of the person's (`ROUTED_AWAY`, `storeWaits`, `reconcile`), no wait of any step
-(`openAsksOf`), not the partner's (`isRoutedToPartner`) and never re-routed or answered by Autopilot; its step's window shows it ("Held for your
+(`openAsksOf`; B1666: nor a refine question or a hold of the ready list, `holdsRefined`), not the partner's (`isRoutedToPartner`) and never re-routed or answered by Autopilot; its step's window shows it ("Held for your
 words" and, for goal-level asks too, one quiet `held` line on Needs your attention: "Q711 held: Worker 5 re-checks it after your words at 16:20"; no card, no count). A held ask counts for no step state either (`openAskIds`, `guards.mjs`, `hasBlockingAsk`). Its asking chat gets one word through the result's `wakes` (`the person's words at HH:MM on G<n>: re-ask or withdraw Q<n>, or say it
 still stands`). The unstarted steps of the goal (new, refined, queued) are named in ONE note from the board to the main chat, "For the partner (<name>): ..." (a note is read only where its To is main or the person, lists.mjs `notesToMain`; the main chat relays it, as it relays every "For <chat>" note); no step is held.
 
