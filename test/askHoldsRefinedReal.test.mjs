@@ -139,7 +139,7 @@ async function garden(work, { autopilot = true } = {}) {
 
 test('round open, its word gone; an ask filed, `refined` refused; the ask held for the person\'s words: one word, `refined` goes; released, it holds again; answered, one more word', () => garden(async g => {
   const id = await g.make({ open: true })
-  assert.equal(await g.look(), id, 'the open round gets its word')
+  assert.deepEqual(await g.hour(), [id], 'the open round gets its word, after B1691\'s wait')
   g.pass(MIN)
   const ask = await g.decide(id)
   assert.deepEqual([await g.look(), (await g.tryRefined(id)).ok, (await g.seen(id)).group], [null, false, 'answers'])
@@ -162,7 +162,7 @@ test('round open, its word gone; an ask filed, `refined` refused; the ask held f
 
 test('round open, its word gone; a look the partner hands over, kept for the recap: one word, `refined` goes; no longer kept, it holds again and the old key never comes back', () => garden(async g => {
   const id = await g.make({ open: true })
-  assert.equal(await g.look(), id)
+  assert.deepEqual(await g.hour(), [id])
   g.pass(MIN)
   const ask = await g.ask(id, { kind: 'look', title: 'Warm or cold light?', text: 'Each looks different.' })
   const before = refinedKey((await g.step(id)).refined)
@@ -185,7 +185,7 @@ test('round open, its word gone; a look the partner hands over, kept for the rec
 
 test('round open, its word gone; a do the main chat hands on, kept for the recap: one word', () => garden(async g => {
   const id = await g.make({ open: true })
-  assert.equal(await g.look(), id)
+  assert.deepEqual(await g.hour(), [id])
   g.pass(MIN)
   const ask = await g.ask(id, { kind: 'do', title: 'After the lamps are lit, reopen the lamp play link.', text: 'After the lamps are lit, reopen the lamp play link.' })
   assert.equal((await g.item(ask)).head.get('Route'), 'main')
@@ -199,7 +199,7 @@ test('round open, its word gone; a do the main chat hands on, kept for the recap
 
 test('a look kept for the recap at its filing never held: it changes no key and sends no word, and holds back nothing', () => garden(async g => {
   const id = await g.make({ open: true })
-  assert.equal(await g.look(), id)
+  assert.deepEqual(await g.hour(), [id])
   const before = refinedKey((await g.step(id)).refined)
   g.pass(MIN)
   const ask = await g.ask(id, {
@@ -267,7 +267,7 @@ test('ready, an answer folded in by one word; then an ask filed and held: one mo
 
 test('two asks held by the same words: one event, one word; a held ask beside an ordinary one: the ordinary one holds everything', () => garden(async g => {
   const id = await g.make({ open: true })
-  assert.equal(await g.look(), id)
+  assert.deepEqual(await g.hour(), [id])
   g.pass(MIN)
   const one = await g.decide(id)
   const two = await g.ask(id, { kind: 'provide', title: 'Which brass do you have?', text: 'The shade of the brass.' })
@@ -286,7 +286,7 @@ test('two asks held by the same words: one event, one word; a held ask beside an
 
 test('the person\'s own Refine open when an ask stops holding: one more word goes (B1659\'s list, B1666)', () => garden(async g => {
   const id = await g.make({ open: true })
-  assert.equal(await g.look(), id)
+  assert.deepEqual(await g.hour(), [id])
   g.pass(MIN)
   await g.decide(id)
   g.pass(MIN)
@@ -325,4 +325,67 @@ test('the board stopped on a step (its own words used up): an ask that stops hol
   g.pass(MIN)
   await g.words(id)
   assert.deepEqual(await g.hour(), [id], 'the hold starts the count again: one word')
+}))
+
+// ---------------------------------------------------------------------------------------------------------------------
+// With B1691 (no board word for 5 minutes after a round is written): an ask that stops holding never ends that wait; a closed one does.
+
+/** The looks of the next `minutes`, one a minute: the words that went, `{ about, after }`, `after` the minutes since `from`. */
+async function minuteLooks(g, minutes, from) {
+  const went = []
+  for (let n = 0; n < minutes; n += 1) {
+    const about = await g.look()
+    if (about !== null) went.push({ about, after: Math.round((g.now - from) / MIN) })
+    g.pass(MIN)
+  }
+  return went
+}
+
+test('B1691 and B1666: an ask held within the five minutes after a round is written: one word, after the wait', () => garden(async g => {
+  const id = await g.make({ open: true })
+  const written = g.now - MIN
+  await g.decide(id)
+  g.pass(MIN)
+  await g.words(id)
+  const went = await minuteLooks(g, 30, written)
+  assert.equal(went.length, 1, JSON.stringify(went))
+  assert.equal(went[0].about, id)
+  assert.ok(went[0].after >= 5, `the word waits for B1691's five minutes (it went ${went[0].after} min after the round)`)
+}))
+
+test('B1691 and B1666: an ask kept for the recap within the five minutes: one word, after the wait', () => garden(async g => {
+  const id = await g.make({ open: true })
+  const written = g.now - MIN
+  const ask = await g.ask(id, { kind: 'look', title: 'Warm or cold light?', text: 'Each looks different.' })
+  await g.do('Advisor', { action: 'escalate', id: ask, why: 'a new look of the lamps is yours' })
+  const went = await minuteLooks(g, 30, written)
+  assert.deepEqual(went.map(one => one.about), [id])
+  assert.ok(went[0].after >= 5, `it went ${went[0].after} min after the round`)
+}))
+
+test('B1691 and B1666: an ask held before the round is written: the round\'s one word, after the wait', () => garden(async g => {
+  const id = await g.make()
+  await g.decide(id)
+  g.pass(MIN)
+  await g.words(id)
+  g.pass(MIN)
+  await g.do('Advisor', { action: 'refine', id, summary: 'The gate too.', size: '1 h' })
+  const written = g.now
+  const went = await minuteLooks(g, 30, written)
+  assert.deepEqual(went.map(one => one.about), [id])
+  assert.ok(went[0].after >= 5, `it went ${went[0].after} min after the round`)
+}))
+
+test('B1691 and B1666: a freed and a closed ask in the same wait: the closed one ends it, one word', () => garden(async g => {
+  const id = await g.make({ open: true })
+  const written = g.now - MIN
+  await g.decide(id)
+  g.pass(MIN)
+  await g.words(id)
+  const other = await g.ask(id, { kind: 'decide', title: 'Brass or iron hooks?', text: 'The hooks hold the lamps.' }, 'Worker 2')
+  g.pass(MIN)
+  await g.answer(other, 'Brass.')
+  const went = await minuteLooks(g, 30, written)
+  assert.deepEqual(went.map(one => one.about), [id])
+  assert.ok(went[0].after < 5, `the answer ends the wait: it went ${went[0].after} min after the round`)
 }))
