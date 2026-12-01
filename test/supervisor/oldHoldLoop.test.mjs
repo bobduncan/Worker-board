@@ -14,7 +14,7 @@ import test from 'node:test'
 import { workWords } from '../../src/say.mjs'
 import { fileStore } from '../../src/store.mjs'
 import { appendLines } from '../../src/write.mjs'
-import { syncRunner } from '../../src/supervisor/loop.mjs'
+import { closeWordsIn, syncRunner } from '../../src/supervisor/loop.mjs'
 import { REPAIR_RULES } from '../../src/supervisor/rules/repair.mjs'
 import { deliverWork, sendOnce } from '../../src/work/deliver.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
@@ -84,8 +84,8 @@ async function board(t) {
         }),
         closeWords: async (ids, why) => {
           await self.beforeClose?.(now)
-          for (const id of ids) if (!(await outbox.close(id, 'dropped', why, now))) return false
-          return true
+          // The server's own port (server.mjs closeWords) runs closeWordsIn.
+          return closeWordsIn(outbox, ids, why, now)
         },
         noted: {
           load: async () => JSON.parse(await readFile(notedFile, 'utf8').catch(() => '{"noted":[],"seen":{}}')),

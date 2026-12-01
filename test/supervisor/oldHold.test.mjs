@@ -59,7 +59,7 @@ test('the board\'s off time is left out: 60 h with 15 h off is 45 h', () => {
 })
 
 test('a pause that ended does not start the 48 h again', () => {
-  assert.deepEqual(run(held(50), T0, { pause: { state: 'running', endedAt: T0 - H, at: T0 - 3 * H } }), [[key(50), 'wake', 'Lava - Advisor']])
+  assert.deepEqual(run(held(50), T0, { pause: { state: 'running', since: T0 - H } }), [[key(50), 'wake', 'Lava - Advisor']])
 })
 
 test('new words start the 48 h again (the newest "held:" line counts), and so does a hold lifted and set again', () => {
