@@ -1,6 +1,12 @@
-# land.ps1 <branch> [-Cold] [-NoTrial] [-By "<chat>"]   (2026-11-04: the one safe, logged way a change of the worker board goes live)
+# land.ps1 <branch> [-Cold] [-NoTrial] [-By "<chat>"] [-Head <full sha>]   (2026-11-04: the one safe, logged way a change of the worker board goes live)
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File "<the main checkout>/tools/land.ps1" <branch> [-Cold] [-By "<chat>"]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File "<the main checkout>/tools/land.ps1" <branch> [-Cold] [-By "<chat>"] [-Head <full sha>]
+#   -Head (part B of the go-live line, 2026-12-01): the exact commit that lands, in place of the main checkout's refs/heads/<branch>,
+#     in both readiness checks (before and after the gate). It must be the full 40-character hash of a commit the main checkout has,
+#     or the run is refused before anything changes. The go-live line passes the head chat 1 approved; a chat may pass it by hand
+#     for the same reason. The local branch then decides nothing: a builder's folder may move it meanwhile, an unpushed commit on it
+#     never lands, and the clean-up after the landing keeps a local branch that is not fully on main or is open in a folder, as
+#     always. Without -Head everything is as before.
 #
 # RUN IT IN THE BACKGROUND (the Bash or PowerShell tool's run_in_background) and wait for its notice: the gate takes about ten
 # minutes, and a foreground call of a chat dies after two to ten. A call that dies in the middle runs no `finally`: the next run of
@@ -63,6 +69,7 @@ param(
   [switch]$Cold,
   [switch]$NoTrial,
   [string]$By = 'unknown',
+  [string]$Head = '',
   [string]$Config = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -121,6 +128,8 @@ $script:why = $null
 $script:stage = $null
 $script:exitCode = 1
 $script:headFull = $null
+# -Head as given, trimmed and in lower case (git prints hashes in lower case); '' for none.
+$script:wantHead = $Head.Trim().ToLowerInvariant()
 $script:beforeFull = $null
 $script:afterFull = $null
 $script:trialFull = $null
@@ -537,10 +546,18 @@ function Test-Ready([bool]$AfterGate) {
   if ($current.code -ne 0) { Refuse "the main checkout $mainDir is not a git checkout: $(Git-Line $current)" }
   if ($current.out -ne 'main') { Refuse "the main checkout is on '$($current.out)', not main" }
   Test-Clean $mainDir 'the main checkout'
-  $head = Invoke-Git $mainDir @('rev-parse', '--verify', '--quiet', "refs/heads/$Branch^{commit}")
-  if ($head.code -ne 0) { Refuse "there is no branch $Branch in the main checkout" }
-  if ($AfterGate -and $head.out -ne $script:headFull) { Refuse "$Branch moved during the gate (from $(Short $script:headFull) to $(Short $head.out)): land again" }
-  $script:headFull = $head.out
+  if ($script:wantHead -ne '') {
+    # -Head: the commit that lands, in both calls; the local branch is not read (a builder's folder may move it meanwhile).
+    if ($script:wantHead -notmatch '^[0-9a-f]{40}$') { Refuse "-Head must be the full commit hash (40 hex characters) of a commit in the main checkout: got '$Head'" }
+    $known = Invoke-Git $mainDir @('rev-parse', '--verify', '--quiet', "$($script:wantHead)^{commit}")
+    if ($known.code -ne 0 -or $known.out -ne $script:wantHead) { Refuse "-Head $(Short $script:wantHead) is not a commit in the main checkout: fetch $Branch first" }
+    $script:headFull = $script:wantHead
+  } else {
+    $head = Invoke-Git $mainDir @('rev-parse', '--verify', '--quiet', "refs/heads/$Branch^{commit}")
+    if ($head.code -ne 0) { Refuse "there is no branch $Branch in the main checkout" }
+    if ($AfterGate -and $head.out -ne $script:headFull) { Refuse "$Branch moved during the gate (from $(Short $script:headFull) to $(Short $head.out)): land again" }
+    $script:headFull = $head.out
+  }
   $before = Invoke-Git $mainDir @('rev-parse', '--verify', 'refs/heads/main')
   $script:beforeFull = $before.out
   $contains = Invoke-Git $mainDir @('merge-base', '--is-ancestor', 'refs/heads/main', $script:headFull)
