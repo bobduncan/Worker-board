@@ -1311,7 +1311,9 @@ expected and queued is what they plan with.
 
 **Where an answer goes.** The person talks with the advisor on the second tab, and the board answers the workers:
 an answer is addressed to the chat that asked and to no other. The server checks each answer against the request
-it is for (`src/say.mjs`) and keeps it in `data/outbox.jsonl`. Delivery is the bridge in the mod, as described
+it is for (`src/say.mjs`) and keeps it in `data/outbox.jsonl`. That file keeps every word, closed ones included, and nothing trims it: the repair
+`old-hold` (B1693) depends on that, reading whether its word for a key ever went and how it ended (one that trims it must keep
+old-hold's words, `syncKey` "old-hold ...", for at least 48 of the board's running hours, which can be many days). Delivery is the bridge in the mod, as described
 below, with one change the person confirmed on 2026-10-12 ("yes i want this to be picked up and queue if needed
 or just removed from the backlog if accepted"): every chat of the project picks up what is addressed to it, where
 the first design let only the main chat receive.
@@ -2166,7 +2168,9 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   (History "no longer waits for: <words>"; a worker may not). A hold in words (refine-stop-tone, 2026-11-11): `block B<id>
   on="<words>"` on a step nobody holds yet (new, refined or queued with no owner) writes them, by the main chat, the partner or
   the person (never a worker; no id in the words; the History "held: waits for <words>"); the step's status reads "held: waits for
-  <words>". A rethink hold keeps its own words beside them ("; "): the main chat's or the partner's clear lifts only the other words,
+  <words>". B1693: review-held reads such a hold, with its "held:" line, as a wait on purpose wherever it stands in a chain, in every
+  goal and for any time, and the repair `old-hold` asks whoever set it every 48 h of the board's running time whether it still counts
+  (wordsHold.mjs `wordsHoldOf`, the one reading of it: its words, the newest "held:" line's setter and time). A rethink hold keeps its own words beside them ("; "): the main chat's or the partner's clear lifts only the other words,
   and is refused (409) when the rethink is all there is; the person's clear lifts all. The board does not deliver it; `take` refuses it naming
   the words ("B243 waits for: today's board work; the main chat clears it with work unblock B243") or the open ids;
   `next` shows it "waiting: ...". The reconciler flags (`waits`, on the Owner's lane) a queued step whose only wait is
@@ -4273,6 +4277,7 @@ stuck that day was found by the person. They are now one list in the board, each
 | `partner-ask` | an ask routed to the partner open 10 min with no line about it in that time (the partner was busy) | the partner woken, busy or not (Woke) |
 | `refine-again` | (T9.4) a step still new whose refine word the Advisor took (arrived) 30 min ago or more, with no block written since, none waiting for the person's answers, the board not stopped on it (`refineStop`), not a fix | the Advisor woken with the same word, every 30 min, three times (Woke); then one note to the person (Sent) |
 | `incident-again` | (T9.4; signals change 6, B915) an incident "with the supervisor" for 2 h or more (the pause not counted), with no fix named and not closed | one note to the person (Sent), once; no asks again since change 6 |
+| `old-hold` | (B1693) a new, refined or queued step held in words (`work block on="<words>"`, its "held:" line) for every 48 h of the board's running time (its off time left out, a pause that ended not) since its newest "held:" line; not the person's own hold, not a rethink hold; not while the person pauses or a limit is full | its setter asked once per 48 h, ONE decision per key (step, the line's time, which 48 h), chat 1's review: Main's note for the key filed (the loop's own `noted`, given to the rules in their ctx, kept in sync.json) or a word with the key that waits or arrived (taken, delivered, or its copy stands for it: unaskedWord.mjs `hasEnded`): nothing more, whatever the partner's chat does after; every word with the key ended without arriving (dropped after 30 min, expired, failed): one note to Main instead, its failed words closed first (the loop's port `closeWords`; one that can't be closed leaves the note to the next look), as the outbox would send a failed word again once its chat is replaced; no word yet: the partner's own hold, its chat there with its mod loaded, one word (Woke; a `quiet` wake: a write that failed files no note, the next look sends it), else one note to Main (Sent). So one word to the partner or one note to Main per 48 running hours, and a word that didn't arrive becomes a note to Main. No second try and no new kind of word. It depends on the outbox file keeping every word (it is never trimmed; a test reloads it) and on `noted` keeping the newest 500 keys (90 notes were ever filed), so both outlast 48 running hours, which can be many days by the clock; whoever trims either keeps old-hold's keys that long. A key reaches delivered.json only after its word is on file (sendOnce after `say`, B1668's `add`), so a `quiet` wake can't be silent for a key with no word. A known limit until B1717 is live (chat 1, 2026-12-01): store.close changes the word in memory before its write; when that write fails the look files no note, but the next one reads the word closed and files it, while the file still says failed; should the board then restart and that chat be replaced, the outbox sends the failed word again (`revive`), so the partner gets a word after Main's note. Three rare things in a row, never on the normal path; B1717 settles memory and the file after a write that fails, hangs or lands late. New words start the 48 h again. Failing looks like: a review-held case for a chain that ends in a hold in words, more than one word or note for the same 48 h, or a hold older than 50 running hours that nobody was asked about (pauses and full limits aside) |
 | `worktrees` | a worktree of a repository the board knows, or an empty folder one left in the project folder (2026-10-24) | removed by the board when safe (Cleaned); else listed with why (Left), no chat told: "Worktree clean-up" below |
 | `browsers` | a headless or remote-driven Edge main process with its profile in the temp folder, more than one thread and its starter gone, over 30 min old or its tree over 2 cores for 5 min in a row (2026-11-13) | its tree closed once (each process while its creation time holds; not while a landing runs or a live process is connected to its DevTools port) and the tool's own folder removed (Cleaned, the row naming the profile's prefix and the tree's CPU); one that could not be, or was tried before, Left with why; the PC's first board alone; no chat told: "Leaked headless browsers" below |
 
@@ -4713,10 +4718,13 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   "blocked by B<n>, ..." when every blocker waits for the person alone, `waitsForPerson`: their answer, verdict in a recap or Accept, also at
   the end of the blocker's chain of fixes with no link at work; one blocker that waits for a check or a worker keeps it a case; once their wait
   ends the hold counts from then, as nothing was watched meanwhile; B1021, X148: nor is a block by steps that all move, `holdMoves`: each
-  with a worker, or behind a chain at work or ending in a refined fix that moves, or a refined step the ready list lists or holds for the person's open ask or a why that moves (B1615, X274: a fix blocked on purpose by a ready step waiting for a free worker); B1295, X209: nor is a hold in words, "waits for: <words>"
-  (work block, not the rethink), on a fix whose Goal is the focus goal or under it, a wait on purpose for 12 h (`FOCUS_WORDS_HOLD_MS`;
-  none-ready takes it to the partner and Main, but only when nothing is ready and a worker is free, so past the cap it is a case
-  again); on any other goal it is a case at 60 min as before; and nothing is said while a limit is full, the rule does not run,
+  with a worker, or behind a chain at work or ending in a refined fix that moves, or a refined step the ready list lists or holds for the person's open ask or a why that moves (B1615, X274: a fix blocked on purpose by a ready step waiting for a free worker); B1693, X274 again (B1583 behind its fix B1614,
+  blocked by B1607, which the partner held in words for the person's word): nor is a hold in words, "waits for: <words>" (work block, not
+  the rethink) with its "held:" line, on the fix itself or on any blocker down the chain (a new blocker by its own "Waits for"), in every
+  goal and for any time (`waitsOnPurpose`, the one rule for a held refined step): the Supervisor can neither lift nor confirm it, so the
+  repair `old-hold` asks its setter every 48 running hours instead (until B1693, B1295's rule: only on the fix itself, in the focus goal,
+  for 12 h; outside it, or past 12 h, a case). A hold in words without its "held:" line, a blocker whose round is open, and a chain with
+  one blocker that stands still stay cases, and so does a NEW blocker held in words whose own open "Blocked by" stands still or loops (chat 1's review: read as holdMoves reads it); a case's evidence names each blocker's own held why, or its state (`blockersHeld`); and nothing is said while a limit is full, the rule does not run,
   the watch forgets the key and the hold counts again from the limit's reset at the earliest, `limitEndOf`; a chain that stands still after it fires as before); one case per chain, named by its first step, with the
   held why; a chain whose last fix is at work is no case, however deep; its line reads "waits for its fix B<n>, held:
   <why>" on the Backlog tab, in work next and list, and in the health summary, which counts review chains, not steps),
@@ -4730,7 +4738,7 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   after an hour, `FIX_RETRY_MS`, up to BOARD_TRIES; a round with questions waits for the person and is no case; B985, X139: nor is a fix of a goal with an open ask titled `Rebuild G<n>` that covers it, the whole goal or the evaluated part (`rebuildHoldOf`, goalGuard.mjs, as B791 holds the evaluate word): the refine gate types no word for it and skips it, so the gate stays free (`refineQueue`, `state.rebuildHolds`), and once the ask is answered or withdrawn the hour counts from that close, not from the fix's Since). B664: the health
   summary judges a step in review as review-stuck, dropped-fix and review-held do, through one helper (`reviewLateOf`,
   with the supervisor's memory of when it first saw each key): a check whose QA task a worker is on, the person's open ask,
-  a block by steps that all wait for the person alone (B916), a block by steps that all move and any hold while a limit is full (B1021), a hold in words on a fix of the focus goal for its first 12 h (B1295) and a hold the watch only just saw are not odd there either,
+  a block by steps that all wait for the person alone (B916), a block by steps that all move and any hold while a limit is full (B1021), a hold in words with its "held:" line anywhere in the chain (B1693) and a hold the watch only just saw are not odd there either,
   `stale-checkpoint` (B572, the fix of X24: a step in progress over 120 min with no checkpoint within them, or whose
   last checkpoint's next action is to report, written over 30 min ago; one finding per step and checkpoint; not while
   the person pauses, a limit is full or its worker is suspended for the limit, and its suspended time does not count; B1302, the fix of X211: not while a run of the step's
@@ -11282,6 +11290,31 @@ in one commit.
   words before, after and between real reports, and every real report line of 2026-12-01 (`fixtures/report-lines.txt`, the names
   are stand-ins: 1,277 moves to review, 105 "reported again", 9 "check asked again").
 
+## F131: a long `yield:` job keeps its results (2026-12-01, chat 2; chat 1's plan and decisions)
+
+A go-live stops a `yield:` run, and its command starts over: a job of 40 minutes that is stopped at 35 lost 35. Some scripts kept their
+results in ways of their own. `tools/pieces.mjs` is the one way: a job gives it a control and a list of pieces, and the pieces that had
+ended are kept. Its header is the manual (a whole job, what counts, what it does not do); roles/worker.md says when to use it.
+
+- **Never a wrong result is the rule; a lost one only costs time.** A result is saved only with an answer (`answerOf`: `gatePassed`,
+  src/landing.mjs, is the one rule) and counts only for exactly the same commit, script texts, list of pieces and text of pieces.mjs and
+  src/landing.mjs, in a clean worktree. Those two are the whole judge: landing.mjs imports only node's own modules (a test says when not). All else runs again and says why. The unchanged control runs first at every start. A kept result always says so.
+- **A piece's changes to files** (a mutant) are the helper's own: it knows their bytes from before and after. What a kill left is put back
+  first, only with the same commit and every file exactly as it was or as the piece made it, else nothing is touched and nothing runs.
+- **A start after a kill loads its modules while the kill's changes are still there.** With such pieces pieces.mjs itself may not be in that
+  worktree (a changed src/landing.mjs would judge every piece), nor may a piece change a file the script names. What the script imports
+  without naming it is not seen.
+- **A go-live lets jobs start again before it moves the board's checkout** (land.ps1 ends its hand-off, then merges). A job that loads the
+  helper just then could have the old rule in memory and the new text on disk, and save its results under the new one. So it is refused when
+  one of the two files was written after its process began. A change later is harmless: the identity is of what was loaded.
+- **Whole or nothing:** each file is written as a new one, flushed and moved into place. **Two starts at once:** a named pipe per worktree
+  and per results folder, which Windows frees when its process ends; so no lock file that a kill leaves.
+- **A time limit** counts as an answer only for tests the job names, when the run ended by itself and nothing else failed ("caught by a time limit").
+- **Known limits:** a failure whose own words say "cancelled" or "timed out" counts as the PC's (gatePassed), so it is no answer; a change of node, the packages or the PC is not seen (use a new results folder); a piece that hangs needs a limit
+  of its own that ends its whole process tree, as what is left could change the worktree during the next piece (spawnSync's timeout and
+  maxBuffer end only the first process, TEST_TIMEOUT_MS only fails a test; TEST_STALL_MS ends the whole tree of tools/test.mjs); what a piece itself writes stays; only the bytes of files that pieces change are compared, for the rest git's word counts.
+- **Failing would look like:** a kept result after a change that mattered; a worktree left with a mutant in it and no line about it.
+- **Tests:** `test/pieces.test.mjs`, with real kills at each of the ten points of a piece, two starts at once, and real runs of `node --test`.
 ## What was missed while the partner's chat was gone (B1669, chat 1's review of B1634, 2026-11-30)
 
 Two things were lost for good when the partner's chat could not take them: archived for a restart, in a long turn, or the person
