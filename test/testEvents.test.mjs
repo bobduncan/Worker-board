@@ -22,7 +22,7 @@ function play(files, tests = Object.keys(files)) {
     mkdirSync(join(dir, 'test'))
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, 'test', name), text)
     const { NODE_TEST_CONTEXT: _context, ...env } = process.env
-    const ran = spawnSync(process.execPath, ['--test', `--test-reporter=${REPORTER}`, '--test-reporter-destination=events.jsonl', ...tests.map(name => `test/${name}`)], { cwd: dir, encoding: 'utf8', windowsHide: true, env })
+    const ran = spawnSync(process.execPath, ['--test', `--test-reporter=${REPORTER}`, '--test-reporter-destination=events.jsonl', ...tests.map(name => `test/${name}`)], { cwd: dir, encoding: 'utf8', windowsHide: true, env, timeout: 60_000 })
     return { status: ran.status, text: readFileSync(join(dir, 'events.jsonl'), 'utf8') }
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
@@ -59,7 +59,7 @@ test('the real run: a failed case has its full name, also the same name in two g
   // Alone, the run has no other file; a file is known by the end of its path.
   const alone = play({ 'b.test.mjs': `${HEAD}describe('group b', () => { it('same name', bad) })\n` }).text
   for (const name of ['test/b.test.mjs', String.raw`test\b.test.mjs`, './TEST/b.test.mjs', 'b.test.mjs']) assert.equal(readRun(alone, name).elsewhere, false, name)
-  for (const name of ['other/b.test.mjs', 'test/a.test.mjs', 'xb.test.mjs']) assert.equal(readRun(alone, name).elsewhere, true, name)
+  for (const name of ['other/b.test.mjs', 'test/a.test.mjs', 'xb.test.mjs', 'est/b.test.mjs']) assert.equal(readRun(alone, name).elsewhere, true, name)
   assert.equal(readRun(text).elsewhere, false, 'without a file: none is another')
   // The whole run's count, not one file's: 12 tests in a, 1 in b.
   assert.equal(run.tests, 13)
@@ -181,6 +181,22 @@ test('the real run: a case that failed on a time limit of its own is late too, b
   assert.deepEqual([asked.step, asked.why], ['last-try', "on main 'X' only timed out or got cancelled"])
   // One that always ends on its own limit is late in both, so it is still excused.
   assert.equal(nextStep({ alone: result(onMain), main: result(onMain) }).step, 'excused')
+})
+
+// A test that never settles normally times out. But node does not wait for one that was made after all tests before it had ended (here by the
+// await): it cancels it once nothing else runs. gateVerdict knows none of the words of that, so only the kind of failure tells. Mutant: only
+// the text looked at.
+test("the real run: a case that never settled and that node cancelled is late too, though its words do not say so; on main it excuses no real failure beside an old one", () => {
+  const [onMain, alone] = ['() => new Promise(() => {})', 'bad'].map(body => play({ 'x.test.mjs': `${HEAD}await test('old', bad)\ntest('X', ${body})\n` }))
+  const both = { ended: true, tests: 2, cases: [['old'], ['X']], late: [false, false], fileFailed: false, elsewhere: false }
+  assert.deepEqual(readRun(onMain.text, 'test/x.test.mjs'), { ...both, late: [false, true] })
+  assert.deepEqual(readRun(alone.text, 'test/x.test.mjs'), both)
+  // As the log says it: its own words are the tests' failure for gateVerdict, so both runs failed for their tests.
+  const verdict = gateVerdict("✖ failing tests:\n\ntest at x:1:1\n✖ X (1ms)\n  'Promise resolution is still pending but the event loop has already resolved'\n\nℹ fail 1\n", 'board', 1)
+  assert.equal(verdict.cause, 'tests')
+  const result = one => runResult({ verdict, events: one.text, file: 'test/x.test.mjs', open: [], changed: [] })
+  const asked = nextStep({ alone: result(alone), main: result(onMain) })
+  assert.deepEqual([asked.step, asked.why], ['last-try', "on main 'X' only timed out or got cancelled"])
 })
 
 // The core review: node gives a case the file that calls test(). Mutants: the case left out, or its file taken for the test file.

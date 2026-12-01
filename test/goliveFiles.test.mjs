@@ -95,6 +95,7 @@ test('real git: a name with another letter comes as it is, and a name git still 
   }
   assert.deepEqual(pathsOf('a.mjs\r\n\n fixtures/é.json \n'), ['a.mjs', 'fixtures/é.json'])
   assert.equal(pathsOf('a.mjs\n"fixtures/a\\tb.json"\n'), null)
+  assert.equal(changedFiles(() => 'a.mjs\n"fixtures/a\\tb.json"\n'), null)
 })
 
 // The old land.ps1 runs the very same call (`npm test -- --gate`) for this branch's own go-live.

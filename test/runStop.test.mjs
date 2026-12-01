@@ -320,7 +320,8 @@ test('the real script: -BelowNormal starts a command below normal when the scrip
   ], ran.stdout + ran.stderr)
 }))
 
-// Mutants: each rerun gets the whole limit, the time used not added or only the last one's, a rerun with nothing left started, the words
+// Mutants: each rerun gets the whole limit, or another one in a worktree that is not the gate's own (G), the time used not added or only
+// the last one's, a rerun with nothing left started, the words
 // of the limit, no look at the held place before a rerun.
 test('the real script: the reruns alone share one limit: each gets what the ones before it left, and with nothing left the next does not start', { timeout: 60_000, skip: process.platform !== 'win32' }, () => inFolder((dir) => {
   const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
@@ -342,17 +343,17 @@ test('the real script: the reruns alone share one limit: each gets what the ones
     '  $script:gateUsed = $script:takes',
     '  return 7',
     '}',
-    'foreach ($takes in 8, 9.5, 2.5, 1) {',
-    '  $script:takes = [double]$takes',
-    "  \"code $(Invoke-RerunAlone \"f$takes\" 'W' (Join-Path '" + dir.replace(/'/g, "''") + "' \"$takes.log\") 'E')\"",
+    "foreach ($one in @(8, 'G'), @(9.5, 'W'), @(2.5, 'G'), @(1, 'W')) {",
+    '  $takes = $one[0]; $script:takes = [double]$takes',
+    "  \"code $(Invoke-RerunAlone \"f$takes\" $($one[1]) (Join-Path '" + dir.replace(/'/g, "''") + "' \"$takes.log\") 'E')\"",
     '}',
   ].join('\r\n'))
   const { NODE_TEST_CONTEXT: _context, ...env } = process.env
   const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
   assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
-    'held G', 'run f8 in W at 5 for 20 of 20 minutes (all reruns together) to E, held G', 'code 7',
+    'held G', 'run f8 in G at 5 for 20 of 20 minutes (all reruns together) to E, held G', 'code 7',
     'held G', 'run f9.5 in W at 5 for 12 of 20 minutes (all reruns together) to E, held G', 'code 7',
-    'held G', 'run f2.5 in W at 5 for 2.5 of 20 minutes (all reruns together) to E, held G', 'code 7',
+    'held G', 'run f2.5 in G at 5 for 2.5 of 20 minutes (all reruns together) to E, held G', 'code 7',
     'code -1',
   ], ran.stdout + ran.stderr)
   const words = readFileSync(join(dir, '1.log'), 'utf8').trim()
