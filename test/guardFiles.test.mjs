@@ -24,7 +24,7 @@ const functionOf = (land, name) => {
   return land.slice(from + 1, to + 3)
 }
 
-test('F89: the one list names exactly these repo-wide guard tests, each one there (the five of 2026-11-28, the one of F125, and the nine of F133)', () => {
+test('F89: the one list names exactly these repo-wide guard tests, each one there (the five of 2026-11-28, the one of F125, and the eight of F133)', () => {
   assert.deepEqual(guardFiles(ROOT), [
     'test/anyProject.test.mjs', 'test/pathGuard.test.mjs', 'test/silentCatches.test.mjs', 'test/page.test.mjs', 'test/milestone.test.mjs',
     'test/gitEnvGuard.test.mjs',
@@ -36,7 +36,6 @@ test('F89: the one list names exactly these repo-wide guard tests, each one ther
     'test/stepStatus.test.mjs',
     'test/partnerJob.test.mjs',
     'test/work/failedWorkLine.test.mjs',
-    'test/compareWithMain.test.mjs',
   ])
   assert.equal(cliOf(['--guards']).guards, true)
   assert.equal(cliOf([]).guards, false)

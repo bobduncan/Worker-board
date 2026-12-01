@@ -1,5 +1,5 @@
 {
-  "note": "F89 (2026-11-28): the repo-wide guard tests. They read the whole repository for a rule or a whole folder of it, for a rule (such as no project names, paths through src/projectPaths.mjs, no silent catches, no visible window, who imports the supervisor), so a change elsewhere can turn one red, and run in about 10 s (F133, 2026-12-01: nine more). A new test that reads the whole repository goes on it when it is fast. land.ps1 runs them first, in the gate's worktree, before it queues for the test slot, and refuses at once when one fails; a builder runs them with `node tools/test.mjs --guards` before land.ps1 (roles/worker.md). This file is the one list.",
+  "note": "F89 (2026-11-28): the repo-wide guard tests. They read the whole repository, or a whole folder of it, for a rule (such as no project names, paths through src/projectPaths.mjs, no silent catches, no visible window, who imports the supervisor), so a change elsewhere can turn one red, and run in about 10 s (F133, 2026-12-01: eight more). A file goes on it only when it is fast and nothing in it depends on time: a red one refuses a go-live at once, with no second run. land.ps1 runs them first, in the gate's worktree, before it queues for the test slot, and refuses at once when one fails; a builder runs them with `node tools/test.mjs --guards` before land.ps1 (roles/worker.md). This file is the one list.",
   "files": [
     "test/anyProject.test.mjs",
     "test/pathGuard.test.mjs",
@@ -14,7 +14,6 @@
     "test/windowsHide.test.mjs",
     "test/stepStatus.test.mjs",
     "test/partnerJob.test.mjs",
-    "test/work/failedWorkLine.test.mjs",
-    "test/compareWithMain.test.mjs"
+    "test/work/failedWorkLine.test.mjs"
   ]
 }

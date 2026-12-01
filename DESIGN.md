@@ -10932,13 +10932,14 @@ only showed in the full gate's result after the slot's wait and the whole run.
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
 - **F133 (2026-12-01):** B1693's go-live was refused after its full run (6.5 min) on the supervisor's boundary test, which reads every file's
-  imports but was not on the list. So nine more whole-repository tests are on it: each test file that lists the repository's own files, or a whole
-  folder of them, for a rule, where a change elsewhere can turn it red, and that is fast. Alone each took 0.2 to 0.5 s, the step status test 2.0 s
-  and the one of compareWithMain 3.5 s. The whole set took about 7 s (1 s before).
-  **Off on purpose:** goliveFiles (two such tests, 9.0 s alone; the set would take 17 s, over the 15 s it may take) and goalDefinition (one such
-  test, only for the help pictures; 3.8 s). A test of a fixed list of some files is no guard.
+  imports but was not on the list. So eight more whole-repository tests are on it: each test file that lists the repository's own files, or a whole
+  folder of them, for a rule, where a change elsewhere can turn it red, that is fast, and in which nothing depends on time. Alone each took 0.2 to 0.5 s, and the
+  step status test 2.0 s. The whole set of 14 took 2.5 to 4.3 s (1 s before).
+  **Off on purpose:** compareWithMain (one such test; it also has real PowerShell and node runs with limits of 60 s, so it depends on time, and a
+  slow PC could refuse a good change), goliveFiles (two such tests, 9.0 s alone; with it and compareWithMain the set took 17 s, over the 15 s it
+  may take) and goalDefinition (one such test, only for the help pictures; 3.8 s). A test of a fixed list of some files is no guard.
   A guard file that is red refuses the go-live in its first seconds, with no second run alone and no comparison with main, so it must not
-  depend on time. In 302 go-live logs the nine were red three times, each time on such a rule (boundary twice, pickRuleWording once).
+  depend on time. In 302 go-live logs the eight were red three times, each time on such a rule (boundary twice, pickRuleWording once).
 
 ## Ticket order: a waiting run is never out of sight (2026-11-30, chat 4, chat 1's word and review)
 
