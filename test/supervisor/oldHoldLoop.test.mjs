@@ -13,11 +13,12 @@ import test from 'node:test'
 
 import { workWords } from '../../src/say.mjs'
 import { fileStore } from '../../src/store.mjs'
+import { appendLines } from '../../src/write.mjs'
 import { syncRunner } from '../../src/supervisor/loop.mjs'
 import { REPAIR_RULES } from '../../src/supervisor/rules/repair.mjs'
 import { deliverWork, sendOnce } from '../../src/work/deliver.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
-import { share, writeStore } from '../../src/work/store.mjs'
+import { readDeliveredFile, share, writeDelivered, writeStore } from '../../src/work/store.mjs'
 
 share.ms = 0
 const MIN = 60_000
@@ -48,10 +49,21 @@ async function board(t) {
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const work = join(dir, 'work')
   const notedFile = join(dir, 'sync.json')
-  let outbox = await fileStore(join(dir, 'data'), T0 - H)
+  // `failWrites`: the next so many writes of the outbox file fail (a full disk).
+  const fails = { writes: 0 }
+  const append = async (...args) => {
+    if (fails.writes > 0) {
+      fails.writes -= 1
+      throw new Error('the disk is full')
+    }
+    return appendLines(...args)
+  }
+  let outbox = await fileStore(join(dir, 'data'), T0 - H, { append })
   let made = 0
   const newId = () => `m${++made}`
   const self = {
+    fails,
+    work,
     items: new Map([['B1', heldStep()]]),
     notes: [],
     get outbox() { return outbox },
@@ -71,6 +83,7 @@ async function board(t) {
           dir: work, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: target, state: {}, now, maxChars: 2000, newId, keep: KEEP,
         }),
         closeWords: async (ids, why) => {
+          await self.beforeClose?.(now)
           for (const id of ids) if (!(await outbox.close(id, 'dropped', why, now))) return false
           return true
         },
@@ -86,7 +99,7 @@ async function board(t) {
       return deliverWork({ state: { reconciled: {}, chats: [], chatPrefix: '', pause }, dir: work, outbox, apply: async () => ({ ok: true }), now, maxChars: 2000, newId, keep: { ...KEEP, pause } })
     },
     take: async now => (await outbox.take('Partner', now, KEEP)).map(one => one.syncKey),
-    restart: async now => { outbox = await fileStore(join(dir, 'data'), now) },
+    restart: async now => { outbox = await fileStore(join(dir, 'data'), now, { append }) },
   }
   await self.write()
   return self
@@ -264,5 +277,101 @@ test('random sequences from fixed seeds: per 48 h at most one arrives (a word or
       assert.ok(arrived + notes <= 1, `seed ${seed}, ${key}: ${arrived} arrived, ${notes} notes`)
       assert.ok(b.outbox.outbox().filter(one => one.syncKey === key).length <= 1, `seed ${seed}: one word at most for ${key}`)
     }
+  }
+})
+
+test('the outbox file keeps a delivered and a dropped word over a reload (old-hold depends on it)', async t => {
+  const b = await board(t)
+  await b.look(T0)
+  await b.take(T0 + MIN)
+  await b.outbox.settle('Partner', { typed: ['m1'] }, T0 + 2 * MIN)
+  b.items.set('B1', heldStep(T0 - 49 * H, 'another word'))
+  await b.look(T0)
+  await b.refresh(T0 + 40 * MIN)
+  await b.restart(T0 + 50 * H)
+  assert.deepEqual(b.words(), [[KEY, 'delivered'], [`old-hold B1 ${stamp(T0 - 49 * H)} 1`, 'dropped']])
+})
+
+test('a close in its own turn: a word revived between the look and the close is not closed, no note; the next look sees its copy', async t => {
+  const b = await board(t)
+  await b.look(T0)
+  await ENDS.failed(b, T0)
+  b.beforeClose = now => b.outbox.revive(new Map([['Partner', 'new-session']]), now, KEEP)
+  await b.look(T0 + 5 * MIN)
+  b.beforeClose = undefined
+  assert.equal(b.told().length, 0, 'no note while its copy goes')
+  assert.deepEqual(b.words().map(one => one[1]), ['failed', 'waiting'])
+  await b.look(T0 + 8 * MIN)
+  assert.deepEqual([b.told().length, b.words().length], [0, 2])
+  // The copy arrives: nothing more, ever, for that key.
+  assert.deepEqual(await b.take(T0 + 9 * MIN), [KEY])
+  for (const hours of [1, 20, 47]) await b.look(T0 + hours * H, { partner: null })
+  assert.equal(b.told().length, 0)
+})
+
+test('a close whose write fails once: no note, the word still failed (also after a reload); the next look closes it and notes once', async t => {
+  for (const restart of [false, true]) {
+    const b = await board(t)
+    await b.look(T0)
+    await ENDS.failed(b, T0)
+    b.fails.writes = 1
+    await b.look(T0 + 5 * MIN)
+    assert.equal(b.told().length, 0)
+    assert.deepEqual(b.words().map(one => one[1]), ['failed'], 'memory as the file')
+    if (restart) await b.restart(T0 + 6 * MIN)
+    assert.deepEqual(b.words().map(one => one[1]), ['failed'])
+    await b.look(T0 + 8 * MIN)
+    assert.equal(b.told().length, 1)
+    assert.deepEqual(b.words().map(one => one[1]), ['dropped'])
+    await b.outbox.revive(new Map([['Partner', 'new-session']]), T0 + 9 * MIN, KEEP)
+    assert.deepEqual(await b.take(T0 + 10 * MIN), [])
+  }
+})
+
+test('two failed words of one key, only the first closes: no note; the next look closes the other and notes once', async t => {
+  const b = await board(t)
+  // Two words with the key, both failed (as two boards or an older version could leave them).
+  for (const id of ['x1', 'x2']) await b.outbox.say({ id, at: T0, ...workWords('Partner', 'B1', 'still right?'), kind: 'sync', syncKey: KEY, state: 'waiting' })
+  await b.take(T0 + MIN)
+  await b.outbox.settle('Partner', { failed: ['x1', 'x2'], why: { x1: 'full', x2: 'full' }, session: 'old' }, T0 + 2 * MIN)
+  // The second close's write fails.
+  let closes = 0
+  b.beforeClose = async () => { closes += 1 }
+  const close = b.outbox.close.bind(b.outbox)
+  b.outbox.close = async (...args) => {
+    if (args[0] === 'x2' && closes === 1) b.fails.writes = 1
+    return close(...args)
+  }
+  await b.look(T0 + 5 * MIN)
+  assert.equal(b.told().length, 0)
+  assert.deepEqual(b.words().map(one => one[1]), ['dropped', 'failed'])
+  await b.look(T0 + 8 * MIN)
+  assert.equal(b.told().length, 1)
+  assert.deepEqual(b.words().map(one => one[1]), ['dropped', 'dropped'])
+})
+
+test('the key reaches delivered.json only after its word: a write of the word that fails leaves no key; a key write that fails, or a restart before it, leaves the word', async t => {
+  // The word's write fails: no word, no key; the next look sends it.
+  {
+    const b = await board(t)
+    b.fails.writes = 1
+    await b.look(T0)
+    assert.deepEqual(b.words(), [])
+    assert.equal((await readDeliveredFile(b.work)).record.keys.includes(`sync ${KEY}`), false)
+    await b.look(T0 + 3 * MIN)
+    assert.deepEqual(b.words(), [[KEY, 'waiting']])
+  }
+  // The key is lost (its write failed, or a restart before it): the word stands, so nothing more; once it ended, one note.
+  for (const restart of [false, true]) {
+    const b = await board(t)
+    await b.look(T0)
+    const { record } = await readDeliveredFile(b.work)
+    await writeDelivered(b.work, { ...record, keys: record.keys.filter(key => key !== `sync ${KEY}`), sent: {} })
+    if (restart) await b.restart(T0 + MIN)
+    await b.look(T0 + 3 * MIN)
+    assert.deepEqual([b.words().length, b.told().length], [1, 0])
+    await b.refresh(T0 + 31 * MIN)
+    await b.look(T0 + 35 * MIN)
+    assert.deepEqual([b.words().length, b.told().length], [1, 1])
   }
 })

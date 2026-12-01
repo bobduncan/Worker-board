@@ -449,8 +449,18 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
     async close(id, state, why, now, extra = {}) {
       const message = messages.find(one => one.id === id)
       if (message === undefined || !(message.state === 'waiting' || (message.state === 'failed' && message.retriedAs === undefined))) return false
-      Object.assign(message, { state, why, closedAt: now, ...extra })
-      await write.outbox([{ id, state, why, closedAt: now, ...extra }])
+      const fields = { state, why, closedAt: now, ...extra }
+      const before = Object.fromEntries(Object.keys(fields).map(key => [key, Object.hasOwn(message, key) ? { value: message[key] } : null]))
+      Object.assign(message, fields)
+      try {
+        await write.outbox([{ id, ...fields }])
+      } catch (error) {
+        // B1693 (chat 1's review): a close whose write failed leaves the word as it was, in memory as on file, so nobody (the repair
+        // old-hold) takes it for closed while a restart would read it open (a failed word could then go again, `revive`).
+        for (const [key, was] of Object.entries(before)) if (was === null) delete message[key]
+        else message[key] = was.value
+        throw error
+      }
       return true
     },
     /**
