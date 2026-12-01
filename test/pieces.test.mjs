@@ -10,12 +10,12 @@ import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 import { pathToFileURL } from 'node:url'
 
-import { answerOf, runPieces } from '../tools/pieces.mjs'
+import { answerOf, resultOf, runPieces, savedResult } from '../tools/pieces.mjs'
 import { removeDir } from './tempDir.mjs'
 
 const TOOL = pathToFileURL(join(import.meta.dirname, '..', 'tools', 'pieces.mjs')).href
-/** Both line endings, a byte order mark, and no line break at the end: what a text round trip would spoil. */
-const MIXED = Buffer.from('﻿one\r\ntwo\nthree\r\nfour', 'utf8')
+/** Both line endings, a byte order mark, a byte that is no text and no line break at the end: what a round trip through text would spoil. */
+const MIXED = Buffer.concat([Buffer.from('\ufeffone\r\ntwo\nthree\r\nfour', 'utf8'), Buffer.from([0xff])])
 
 /** Runs a program and waits for it without holding up the other tests: as spawnSync gives it back. */
 const runProgram = (program, args, more = {}) => new Promise((done) => {
@@ -58,7 +58,7 @@ function world(t) {
 const yes = (text, more = {}) => ({ answer: true, ok: true, text, ...more })
 const good = (name, text = `${name} is right`) => ({ name, run: () => yes(text) })
 /** One start: what it gives back, its lines (`text`), and what ran, in that order (`ran`). */
-async function start(w, { pieces = [good('one'), good('two'), good('three')], control = () => yes('control'), ...more } = {}) {
+async function start(w, { pieces = [good('one'), good('two')], control = () => yes('control'), ...more } = {}) {
   const [lines, ran] = [[], []]
   const noting = (name, run) => (...args) => {
     ran.push(name)
@@ -72,7 +72,7 @@ async function start(w, { pieces = [good('one'), good('two'), good('three')], co
 }
 const savedFiles = w => readdirSync(w.results).filter(name => name.endsWith('.json')).map(name => join(w.results, name))
 const savedOf = (w, piece) => savedFiles(w).find(file => readFileSync(file, 'utf8').includes(`"piece":"${piece}"`))
-const ALL = ['control', 'one', 'two', 'three']
+const ALL = ['control', 'one', 'two']
 
 test('a second start runs the control again and keeps every result, and says that it is kept and from when', async (t) => {
   const w = world(t)
@@ -104,66 +104,72 @@ test('everything right ends with 0, kept or not', async (t) => {
   assert.equal((await start(w)).code, 0)
 })
 
-const CHANGE = { file: 'a.txt', from: 'a = 1', to: 'a = 4' }
-for (const [what, why, different] of [
-  ['the commit', /not used: 2 \(another commit\)/, w => commit(w.repo, { 'new.txt': 'new' })],
-  ['the commit, with the same files', /not used: 2 \(another commit\)/, w => commit(w.repo)],
-  ['the script', /not used: 2 \(another script\)/, w => writeFileSync(w.script, '// another job\n')],
-  ['a file the script reads', /not used: 2 \(another script\)/, w => writeFileSync(join(w.root, 'list.json'), 'new')],
-  ['the script and the commit', /not used: 2 \(another commit, another script\)/, async (w) => { await commit(w.repo); writeFileSync(w.script, '// another job\n') }],
-  ['a piece more', /not used: 2 \(another list of pieces\)/, (w, pieces) => pieces.push(good('three'))],
-  ['a piece less', /not used: 1 \(another list of pieces\)/, (w, pieces) => pieces.pop()],
-  ['the order', /not used: 2 \(another list of pieces\)/, (w, pieces) => pieces.reverse()],
-  ['what a piece changes', /not used: 2 \(another list of pieces\)/, (w, pieces) => { pieces[1] = { ...pieces[1], changes: [{ ...CHANGE, to: 'a = 5' }] } }],
-]) {
-  test(`with ${what} different, every piece runs again, and it says why`, async (t) => {
-    const w = world(t)
-    const script = [w.script, join(w.root, 'list.json')]
-    writeFileSync(script[1], 'old')
-    const pieces = [good('one'), { ...good('two'), changes: [CHANGE] }]
-    await start(w, { script, pieces })
-    await different(w, pieces)
-    const second = await start(w, { script, pieces })
-    assert.deepEqual(second.ran, ['control', ...pieces.map(one => one.name)])
-    assert.ok(second.pieces.every(one => one.kept === null))
-    assert.match(second.text, why)
-    assert.deepEqual((await start(w, { script, pieces })).ran, ['control'], 'and what it then saved counts')
-  })
-}
+test('with the commit, the script, what it reads or the list of pieces different, every piece runs again, and it says why', async (t) => {
+  const w = world(t)
+  const script = [w.script, join(w.root, 'list.json')]
+  writeFileSync(script[1], 'old')
+  const change = { file: 'a.txt', from: 'a = 1', to: 'a = 4' }
+  const pieces = [good('one')]
+  await start(w, { script, pieces })
+  // Each one differs from the one before it, whose results are the saved ones.
+  for (const [what, why, different] of [
+    ['the commit', '1 (another commit)', () => commit(w.repo, { 'new.txt': 'new' })],
+    ['the commit, with the same files', '1 (another commit)', () => commit(w.repo)],
+    ['the script', '1 (another script)', () => writeFileSync(w.script, '// another job\n')],
+    ['a file the script reads', '1 (another script)', () => writeFileSync(script[1], 'new')],
+    ['where the text of two files begins', '1 (another script)', () => { writeFileSync(w.script, '// another job\nn'); writeFileSync(script[1], 'ew') }],
+    ['the script and the commit', '1 (another commit, another script)', async () => { await commit(w.repo); writeFileSync(w.script, '// a third job\n') }],
+    ['a piece more', '1 (another list of pieces)', () => pieces.push({ ...good('two'), changes: [change] })],
+    ['the order', '2 (another list of pieces)', () => pieces.reverse()],
+    ['what a piece changes', '2 (another list of pieces)', () => { pieces.find(one => one.name === 'two').changes = [{ ...change, to: 'a = 5' }] }],
+    ['a piece less', '1 (another list of pieces)', () => pieces.pop()],
+  ]) {
+    await different()
+    const now = await start(w, { script, pieces })
+    assert.deepEqual(now.ran, ['control', ...pieces.map(one => one.name)], what)
+    assert.ok(now.pieces.every(one => one.kept === null), what)
+    assert.ok(now.text.includes(`not used: ${why}:`), `${what}: ${now.text}`)
+  }
+  assert.deepEqual((await start(w, { script, pieces })).ran, ['control'], 'and what it then saved counts')
+})
 
 test('a result of another version of the helper does not count', async (t) => {
   const w = world(t)
-  await start(w)
+  const pieces = [good('one')]
+  await start(w, { pieces })
   for (const file of savedFiles(w)) {
     const one = JSON.parse(readFileSync(file, 'utf8'))
     assert.ok(one.of.helper.length >= 32, 'a hash of its text')
     writeFileSync(file, JSON.stringify({ ...one, of: { ...one.of, helper: one.of.helper.replace(/^./, first => (first === '0' ? '1' : '0')) } }))
   }
-  const second = await start(w)
-  assert.deepEqual(second.ran, ALL)
+  const second = await start(w, { pieces })
+  assert.deepEqual(second.ran, ['control', 'one'])
   assert.match(second.text, /another version of pieces\.mjs/)
 })
 
-for (const [what, dirty] of [
-  ['a changed file', w => writeFileSync(join(w.repo, 'b.txt'), 'changed')],
-  ['a new file that git does not know', w => writeFileSync(join(w.repo, 'new.txt'), 'new')],
-  ['a new file in a new folder', w => { mkdirSync(join(w.repo, 'deep')); writeFileSync(join(w.repo, 'deep', 'new.txt'), 'new') }],
-  ['a staged change', async (w) => { writeFileSync(join(w.repo, 'b.txt'), 'changed'); await git(w.repo, 'add', '-A') }],
-]) {
-  test(`with ${what} in the worktree nothing is kept and nothing is saved, and it says why`, async (t) => {
-    const w = world(t)
-    await start(w)
-    const was = savedFiles(w).map(file => readFileSync(file, 'utf8'))
-    await dirty(w)
-    const second = await start(w)
-    assert.deepEqual(second.ran, ALL)
-    assert.ok(second.pieces.every(one => one.kept === null))
-    assert.match(second.text, /not clean \(.*(?:b\.txt|new\.txt).*\).*nothing is kept/)
-    assert.deepEqual(savedFiles(w).map(file => readFileSync(file, 'utf8')), was, 'the results of the clean commit stay as they were')
+test('a worktree that is not clean: nothing is kept or saved, and it says why; the saved results count again when it is clean', async (t) => {
+  const w = world(t)
+  const pieces = [good('one')]
+  await start(w, { pieces })
+  const was = savedFiles(w).map(file => readFileSync(file, 'utf8'))
+  for (const [what, name, dirty] of [
+    ['a changed file', 'b.txt', () => writeFileSync(join(w.repo, 'b.txt'), 'changed')],
+    ['a new file', 'new.txt', () => writeFileSync(join(w.repo, 'new.txt'), 'new')],
+    ['a new file in a new folder', 'deep/new.txt', () => { mkdirSync(join(w.repo, 'deep')); writeFileSync(join(w.repo, 'deep', 'new.txt'), 'new') }],
+    ['a staged change', 'b.txt', async () => { writeFileSync(join(w.repo, 'b.txt'), 'changed'); await git(w.repo, 'add', '-A') }],
+    ['a removed file', 'b.txt', () => rmSync(join(w.repo, 'b.txt'))],
+  ]) {
+    await dirty()
+    const now = await start(w, { pieces })
+    assert.deepEqual(now.ran, ['control', 'one'], what)
+    assert.ok(now.pieces.every(one => one.kept === null), what)
+    assert.ok(now.text.includes(`the worktree is not clean (${name}): nothing is kept or saved`), `${what}: ${now.text}`)
+    assert.equal(now.code, 0, 'its answers still count for this start')
+    assert.deepEqual(savedFiles(w).map(file => readFileSync(file, 'utf8')), was, what)
     await git(w.repo, 'stash', '-u', '-q')
-    assert.deepEqual((await start(w)).ran, ['control'], 'and count again for the same commit, clean')
-  })
-}
+  }
+  assert.deepEqual((await start(w, { pieces })).ran, ['control'])
+})
 
 test('a worktree that is not clean and a piece that changes files: refused before anything runs', async (t) => {
   const w = world(t)
@@ -179,35 +185,34 @@ test('a worktree that is not clean and a piece that changes files: refused befor
 
 test('a saved result that is empty, half written or odd never counts: its piece runs again', async (t) => {
   const w = world(t)
-  const odd = one => JSON.stringify(one)
-  const ways = {
-    empty: () => '',
-    half: one => odd(one).slice(0, -5),
-    zeros: one => '\0'.repeat(odd(one).length),
-    null: () => 'null',
-    list: () => '[]',
-    noIdentity: one => odd({ ...one, of: undefined }),
-    nullIdentity: one => odd({ ...one, of: null }),
-    moreIdentity: one => odd({ ...one, of: { ...one.of, more: 1 } }),
-    lessIdentity: one => odd({ ...one, of: { commit: one.of.commit } }),
-    otherPiece: one => odd({ ...one, piece: 'right' }),
-    okInWords: one => odd({ ...one, ok: 'true' }),
-    noOk: one => odd({ ...one, ok: undefined }),
-    noLimit: one => odd({ ...one, limit: undefined }),
-    noText: one => odd({ ...one, text: undefined }),
-    noTime: one => odd({ ...one, at: undefined }),
-    badTime: one => odd({ ...one, at: 'yesterday' }),
-  }
-  const pieces = ['right', ...Object.keys(ways)].map(name => good(name))
+  const pieces = ['one', 'two', 'three'].map(name => good(name))
   await start(w, { pieces })
-  for (const [name, spoil] of Object.entries(ways)) {
-    const file = savedOf(w, name)
-    writeFileSync(file, spoil(JSON.parse(readFileSync(file, 'utf8'))))
+  const file = savedOf(w, 'one')
+  const whole = JSON.parse(readFileSync(file, 'utf8'))
+  const text = JSON.stringify(whole)
+  const read = (written) => {
+    writeFileSync(file, written)
+    return savedResult(file, 'one', whole.of)
   }
+  assert.equal(savedResult(join(w.results, 'none.json'), 'one', whole.of), null)
+  for (const [what, written] of [['empty', ''], ['half', text.slice(0, -5)], ['zeros', '\0'.repeat(text.length)], ['null', 'null'], ['no identity', JSON.stringify({ ...whole, of: undefined })], ['null as the identity', JSON.stringify({ ...whole, of: null })]]) {
+    assert.deepEqual(read(written), { why: 'cannot be read' }, what)
+  }
+  assert.deepEqual(read('[]'), { why: 'not a whole result of its piece' })
+  for (const odd of [
+    { piece: 'two' }, { ok: 'true' }, { ok: undefined }, { limit: undefined }, { text: undefined }, { at: undefined }, { at: 'yesterday' },
+    { of: { ...whole.of, more: 1 } }, { of: { commit: whole.of.commit } },
+  ]) {
+    assert.deepEqual(read(JSON.stringify({ ...whole, ...odd })), { why: 'not a whole result of its piece' }, JSON.stringify(odd))
+  }
+  assert.deepEqual(read(text), { result: { answer: true, ok: true, text: 'one is right', limit: false, kept: whole.at } })
+
+  writeFileSync(savedOf(w, 'two'), text.slice(0, -5))
+  writeFileSync(savedOf(w, 'three'), JSON.stringify({ ...whole, piece: 'two' }))
   const second = await start(w, { pieces })
-  assert.deepEqual(second.ran, ['control', ...Object.keys(ways)], 'all but the one that is right')
+  assert.deepEqual(second.ran, ['control', 'two', 'three'], 'all but the one that is right')
   assert.equal(second.pieces.filter(one => one.kept !== null).length, 1)
-  assert.match(second.text, /not used: \d+ \(cannot be read\), \d+ \(not a whole result of its piece\)/)
+  assert.match(second.text, /not used: 1 \(cannot be read\), 1 \(not a whole result of its piece\): those pieces run again/)
   assert.deepEqual((await start(w, { pieces })).ran, ['control'])
 })
 
@@ -217,12 +222,16 @@ test('a folder in place of a result never counts, and that its result cannot be 
   const file = savedOf(w, 'one')
   rmSync(file)
   mkdirSync(file)
-  for (let again = 0; again < 2; again += 1) {
-    const now = await start(w)
-    assert.deepEqual(now.ran, ['control', 'one'])
-    assert.match(now.text, /one: not saved \(/)
-    assert.equal(now.code, 0, 'it has its answer')
-  }
+  const now = await start(w)
+  assert.deepEqual(now.ran, ['control', 'one'])
+  assert.match(now.text, /one: not saved \(/)
+  assert.equal(now.code, 0, 'it has its answer')
+  assert.deepEqual(readdirSync(w.results).filter(name => name.endsWith('.new')), [], 'its new file is gone')
+  // What is only in its way for a moment (a virus scanner; here that folder) is waited for.
+  const later = await start(w, { at: (point) => { if (point === 'written') setTimeout(() => rmSync(file, { recursive: true }), 150) } })
+  assert.deepEqual(later.ran, ['control', 'one'])
+  assert.doesNotMatch(later.text, /not saved/)
+  assert.deepEqual((await start(w)).ran, ['control'])
 })
 
 test('a new file that was not moved into place is no result', async (t) => {
@@ -236,35 +245,37 @@ test('a new file that was not moved into place is no result', async (t) => {
 })
 
 test('a piece that gives anything but a whole answer has none: it is not saved, is named, and runs again', async (t) => {
-  const w = world(t)
-  const none = {
-    null: () => null,
-    nothing: () => undefined,
-    words: () => 'ok',
-    notSaid: () => ({ ok: true, text: 'done' }),
-    inWords: () => yes('done', { answer: 'true' }),
-    noVerdict: () => yes('done', { ok: undefined }),
-    verdictInWords: () => yes('done', { ok: 'yes' }),
-    noText: () => yes(5),
-    limitInWords: () => yes('done', { limit: 'yes' }),
-    saysNo: () => ({ answer: false, ok: false, text: 'the run was stopped' }),
-    saysNoButRight: () => ({ answer: false, ok: true, text: 'half of it' }),
-    error: () => { throw new Error('it broke') },
-    refused: async () => { throw new Error('it was refused') },
+  for (const [what, run, text = 'it gave no answer'] of [
+    ['null', () => null],
+    ['nothing', () => undefined],
+    ['words', () => 'ok'],
+    ['not said', () => ({ ok: true, text: 'done' })],
+    ['said in words', () => yes('done', { answer: 'true' })],
+    ['no verdict', () => yes('done', { ok: undefined })],
+    ['a verdict in words', () => yes('done', { ok: 'yes' })],
+    ['no text', () => yes(5)],
+    ['a limit in words', () => yes('done', { limit: 'yes' })],
+    ['it says so', () => ({ answer: false, ok: false, text: 'the run was stopped' }), 'the run was stopped'],
+    ['it says so, with a good verdict', () => ({ answer: false, ok: true, text: 'half of it' }), 'half of it'],
+    ['an error', () => { throw new Error('it broke') }, 'an error: it broke'],
+    ['an error later', async () => { throw new Error('it was refused') }, 'an error: it was refused'],
+    ['an error that is nothing', () => { throw undefined }, 'an error: undefined'],
+  ]) {
+    assert.deepEqual(await resultOf(run), { answer: false, ok: false, text, limit: false }, what)
   }
-  const names = Object.keys(none)
-  const pieces = [good('first'), ...names.map(name => ({ name, run: none[name] })), good('last')]
+  const w = world(t)
+  const pieces = [good('first'), { name: 'half', run: () => ({ answer: false, ok: true, text: 'half of it' }) }, { name: 'broken', run: async () => { throw new Error('it broke') } }, good('last')]
   const first = await start(w, { pieces })
-  assert.deepEqual(first.ran, ['control', 'first', ...names, 'last'], 'the others run')
-  assert.deepEqual(first.pieces.filter(one => !one.answer).map(one => one.name), names)
+  assert.deepEqual(first.ran, ['control', 'first', 'half', 'broken', 'last'], 'the others run')
+  assert.deepEqual(first.pieces.map(one => one.answer), [true, false, false, true])
   assert.equal(first.code, 1)
-  for (const name of names) assert.match(first.text, new RegExp(`^NO ANSWER +${name}: .`, 'm'))
-  for (const [name, words] of [['saysNo', 'the run was stopped'], ['saysNoButRight', 'half of it'], ['error', '.*it broke'], ['refused', '.*it was refused']]) assert.match(first.text, new RegExp(`^NO ANSWER +${name}: ${words}$`, 'm'))
-  assert.match(first.text, /15 pieces: 15 run now, 0 kept, 13 without an answer, 0 caught by a time limit; 0 wrong/)
+  assert.match(first.text, /^NO ANSWER +half: half of it$/m)
+  assert.match(first.text, /^NO ANSWER +broken: an error: it broke$/m)
+  assert.match(first.text, /4 pieces: 4 run now, 0 kept, 2 without an answer, 0 caught by a time limit; 0 wrong/)
   assert.equal(savedFiles(w).length, 2)
   const second = await start(w, { pieces })
-  assert.deepEqual(second.ran, ['control', ...names])
-  assert.match(second.text, /15 pieces: 13 run now, 2 kept \(from \S+ to \S+\), 13 without an answer, 0 caught by a time limit; 0 wrong/)
+  assert.deepEqual(second.ran, ['control', 'half', 'broken'])
+  assert.match(second.text, /4 pieces: 2 run now, 2 kept \(from \S+ to \S+\), 2 without an answer, 0 caught by a time limit; 0 wrong/)
 })
 
 test('a result that a time limit caught is shown as that, also when it is kept', async (t) => {
@@ -282,46 +293,50 @@ test('a result that a time limit caught is shown as that, also when it is kept',
   assert.match(second.text, /2 pieces: 0 run now, 2 kept \(from \S+ to \S+\), 0 without an answer, 1 caught by a time limit; 0 wrong/)
 })
 
-for (const [what, control] of [
-  ['red', () => yes('two tests failed', { ok: false })],
-  ['without an answer', () => null],
-  ['without an answer, but with a good verdict', () => ({ answer: false, ok: true, text: 'half of it' })],
-  ['an error', () => { throw new Error('it broke') }],
-]) {
-  test(`a control that is ${what}: no saved result counts and no piece runs`, async (t) => {
-    const w = world(t)
-    await start(w)
-    const second = await start(w, { control })
-    assert.deepEqual(second.ran, ['control'])
-    assert.deepEqual(second.pieces, [])
-    assert.equal(second.code, 1)
-    assert.match(second.text, /control.*(?:two tests failed|no answer|half of it|it broke).*nothing counts/is)
-    assert.doesNotMatch(second.text, /kept from/)
-    assert.deepEqual((await start(w)).ran, ['control'], 'a green control makes the saved ones count again')
-  })
-}
+test('a control that is red or has no answer: no saved result counts and no piece runs; a right one makes them count again', async (t) => {
+  const w = world(t)
+  await start(w)
+  for (const [what, control, text] of [
+    ['red', () => yes('two tests failed', { ok: false }), 'wrong: two tests failed'],
+    ['without an answer', () => null, 'without an answer (no answer): it gave no answer'],
+    ['without an answer, but with a good verdict', () => ({ answer: false, ok: true, text: 'half of it' }), 'without an answer (no answer): half of it'],
+    ['an error', () => { throw new Error('it broke') }, 'without an answer (no answer): an error: it broke'],
+  ]) {
+    const now = await start(w, { control })
+    assert.deepEqual(now.ran, ['control'], what)
+    assert.deepEqual(now.pieces, [], what)
+    assert.equal(now.code, 1, what)
+    assert.equal(now.text, `the control is ${text}: nothing counts, and nothing else runs`, what)
+  }
+  assert.deepEqual((await start(w)).ran, ['control'])
+})
 
 test('a piece that changes files has its changes while it runs and only then, to the byte', async (t) => {
   const w = world(t)
   const read = name => readFileSync(join(w.repo, name))
   const seen = []
   const look = text => () => {
-    seen.push(Object.fromEntries(['a.txt', 'b.txt', 'mixed.txt'].map(name => [name, read(name).toString('utf8')])))
+    seen.push(Object.fromEntries(['a.txt', 'b.txt', 'mixed.txt'].map(name => [name, read(name)])))
     return yes(text)
   }
   const was = Object.fromEntries(['a.txt', 'b.txt', 'mixed.txt'].map(name => [name, read(name)]))
+  const mixed = (from, to) => Buffer.from(MIXED.toString('latin1').replace(from, to), 'latin1')
   const pieces = [
-    { name: 'one', run: look('one'), changes: [{ file: 'a.txt', from: 'a = 1', to: 'a = 11' }, { file: 'a.txt', from: 'b = 2', to: 'b = 22' }, { file: 'b.txt', from: 'stop()', to: '$& go()' }] },
+    { name: 'one', run: look('one'), changes: [{ file: 'a.txt', from: 'a = 1', to: 'a = 11' }, { file: 'a.txt', from: 'b = 2', to: 'b = 22' }, { file: 'b.txt', from: 'stop()', to: '$& gó()' }] },
     { name: 'two', run: look('two'), changes: [{ file: 'mixed.txt', from: 'one\ntwo', to: 'ONE\nTWO' }] },
-    { name: 'three', run: look('three') },
+    { name: 'three', run: look('three'), changes: [{ file: 'mixed.txt', from: 'two\nthree', to: 'TWO\nTHREE' }, { file: 'mixed.txt', from: 'four', to: 'four\nfive' }] },
+    { name: 'four', run: look('four') },
   ]
   const out = await start(w, { pieces })
   assert.equal(out.code, 0, out.text)
-  assert.equal(seen[0]['a.txt'], 'let a = 11\nlet b = 22\n')
-  assert.equal(seen[0]['b.txt'], 'if (b) $& go()\n', 'its text is taken as it is')
-  assert.equal(seen[1]['mixed.txt'], '﻿ONE\r\nTWO\nthree\r\nfour', 'only the part that changes: every other byte stays')
-  assert.deepEqual(seen[2], Object.fromEntries(Object.entries(was).map(([name, bytes]) => [name, bytes.toString('utf8')])))
-  for (const [name, bytes] of Object.entries(was)) assert.ok(read(name).equals(bytes), `${name} is as it was`)
+  assert.equal(seen[0]['a.txt'].toString('utf8'), 'let a = 11\nlet b = 22\n')
+  assert.equal(seen[0]['b.txt'].toString('utf8'), 'if (b) $& gó()\n', 'its text is taken as it is')
+  assert.ok(seen[1]['mixed.txt'].equals(mixed('one\r\ntwo', 'ONE\r\nTWO')), 'the line ending of the part that changes; every other byte stays')
+  assert.ok(seen[2]['mixed.txt'].equals(Buffer.from(mixed('two\nthree', 'TWO\nTHREE').toString('latin1').replace('four', 'four\r\nfive'), 'latin1')), 'that of the part, or of the file when the part has none')
+  for (const [name, bytes] of Object.entries(was)) {
+    assert.ok(seen[3][name].equals(bytes), `${name} is as it was for a piece without changes`)
+    assert.ok(read(name).equals(bytes), `${name} is as it was`)
+  }
   assert.equal(await git(w.repo, 'status', '--porcelain'), '')
   assert.deepEqual((await start(w, { pieces })).ran, ['control'])
 })
@@ -338,6 +353,46 @@ for (const [what, changes] of [
     await assert.rejects(() => start(w, { control: () => assert.fail('the control must not run'), pieces: [good('one'), { ...good('two'), changes }] }), /two/)
     assert.equal(await git(w.repo, 'status', '--porcelain'), '')
     assert.equal(readFileSync(w.script, 'utf8'), '// the job\n')
+  })
+}
+
+test('when putting back after a piece fails, the job ends with an error and a clear line, and the next start puts the rest back', async (t) => {
+  const w = world(t)
+  const changes = [{ file: 'a.txt', from: 'a = 1', to: 'a = 3' }, { file: 'b.txt', from: 'stop()', to: 'go()' }]
+  const pieces = [good('one'), { ...good('two'), changes }, good('three')]
+  const lines = []
+  const at = (point, piece, n) => {
+    if (point === 'back' && n === 1) throw new Error('the disk is full')
+  }
+  await assert.rejects(() => start(w, { pieces, at, say: line => lines.push(line) }), /the disk is full/)
+  assert.match(lines.join('\n'), /^two: its changes could not be put back \(the disk is full\): the job stops here, and the note of them stays for the next start$/m)
+  assert.doesNotMatch(lines.join('\n'), /^\w+ +two:|pieces: /m, 'no result, and no summary')
+  assert.equal(savedOf(w, 'two'), undefined)
+  assert.equal(readFileSync(join(w.repo, 'a.txt'), 'utf8'), 'let a = 1\nlet b = 2\n')
+  assert.equal(readFileSync(join(w.repo, 'b.txt'), 'utf8'), 'if (b) go()\n')
+  assert.ok(readdirSync(w.results).includes('changing.note'))
+  const next = await start(w, { pieces })
+  assert.match(next.text, /put back what a start that was stopped had changed: a\.txt, b\.txt/)
+  assert.equal(next.code, 0, next.text)
+  assert.deepEqual(next.ran, ['control', 'two', 'three'])
+  assert.equal(await git(w.repo, 'status', '--porcelain'), '')
+})
+
+for (const [what, spoil, left] of [
+  ['the note of its changes is gone', w => rmSync(join(w.results, 'changing.note')), 'let a = 3\nlet b = 2\n'],
+  ['its file is a folder now', (w) => { rmSync(join(w.repo, 'a.txt')); mkdirSync(join(w.repo, 'a.txt')) }, null],
+  ['its file is gone', w => rmSync(join(w.repo, 'a.txt')), null],
+]) {
+  test(`when ${what} after a piece, the job ends with an error and a clear line, and nothing is saved`, async (t) => {
+    const w = world(t)
+    const lines = []
+    const pieces = [{ name: 'one', run: () => { spoil(w); return yes('done') }, changes: [{ file: 'a.txt', from: 'a = 1', to: 'a = 3' }] }, good('two')]
+    await assert.rejects(() => start(w, { pieces, say: line => lines.push(line) }), /a\.txt/)
+    const noted = readdirSync(w.results).includes('changing.note')
+    assert.equal(noted, !what.startsWith('the note'))
+    assert.match(lines.join('\n'), new RegExp(`^one: its changes could not be put back \\(.*a\\.txt.*\\): the job stops here${noted ? ', and the note of them stays for the next start' : ''}$`, 'm'))
+    assert.equal(savedOf(w, 'one'), undefined)
+    if (left !== null) assert.equal(readFileSync(join(w.repo, 'a.txt'), 'utf8'), left)
   })
 }
 
@@ -367,7 +422,7 @@ for (const [what, why, move] of MOVES) {
   })
   test(`${what} while a piece that changes files runs: its result is not saved, and its changes are put back`, async (t) => {
     const w = world(t)
-    const pieces = [good('one'), { name: 'two', run: () => { move(w, 'b.txt'); return yes('done') }, changes: [{ file: 'a.txt', from: 'a = 1', to: 'a = 6' }] }, good('three')]
+    const pieces = [{ name: 'one', run: () => { move(w); return yes('done') }, changes: [{ file: 'a.txt', from: 'a = 1', to: 'a = 6' }] }, good('two')]
     const run = () => start(w, { pieces })
     if (what === 'a new commit') {
       // The commit may have taken the change with it, so it is nobody's to put back.
@@ -375,10 +430,10 @@ for (const [what, why, move] of MOVES) {
       return
     }
     const out = await run()
-    assert.deepEqual(out.ran, ['control', 'one', 'two'])
+    assert.deepEqual(out.ran, ['control', 'one'])
     assert.equal(out.code, 1)
     assert.match(out.text, why)
-    assert.equal(savedOf(w, 'two'), undefined)
+    assert.equal(savedOf(w, 'one'), undefined)
     assert.equal(readFileSync(join(w.repo, 'a.txt'), 'utf8'), 'let a = 1\nlet b = 2\n')
   })
   test(`${what} between two pieces: the next piece does not run, and it says why`, async (t) => {
@@ -390,8 +445,8 @@ for (const [what, why, move] of MOVES) {
   })
   test(`${what} while the control runs: nothing counts and nothing else runs`, async (t) => {
     const w = world(t)
-    await start(w)
-    const out = await start(w, { control: () => { move(w); return yes('green') } })
+    await start(w, { pieces: [good('one')] })
+    const out = await start(w, { pieces: [good('one')], control: () => { move(w); return yes('green') } })
     assert.deepEqual(out.ran, ['control'])
     assert.equal(out.code, 1)
     assert.match(out.text, why)
@@ -438,7 +493,7 @@ const piece = (name, changes) => ({ name, changes, run: () => { ran(name); retur
 await runPieces({
   folder: ${JSON.stringify(w.repo)}, results: ${JSON.stringify(w.results)}, script: ${JSON.stringify(w.script)}, say: line => console.log(line),
   control: () => ({ answer: true, ok: true, text: 'green' }),
-  pieces: [piece('one'), piece('two', ${JSON.stringify(CHANGES)}), piece('three')],
+  pieces: [piece('one'), piece('two', ${JSON.stringify(CHANGES)})],
   at: (point, name, n = '') => {
     if (point + n !== die || (point !== 'control' && name !== 'two')) return
     process.kill(process.pid, 'SIGKILL')
@@ -446,7 +501,7 @@ await runPieces({
   },
 })
 `
-const deadPieces = [good('one', 'one'), { ...good('two', 'two'), changes: CHANGES }, good('three', 'three')]
+const deadPieces = [good('one', 'one'), { ...good('two', 'two'), changes: CHANGES }]
 /** A start in a process of its own that ends itself at `point`. */
 async function killed(w, point) {
   const file = join(w.root, `killed-${point}.mjs`)
@@ -465,12 +520,12 @@ for (const point of POINTS) {
     assert.equal(readFileSync(join(w.repo, 'a.txt'), 'utf8'), 'let a = 1\nlet b = 2\n')
     assert.equal(await git(w.repo, 'status', '--porcelain'), '')
     assert.equal(now.code, 0, now.text)
-    assert.deepEqual(now.pieces.map(one => [one.answer, one.ok, one.text]), ['one', 'two', 'three'].map(text => [true, true, text]))
+    assert.deepEqual(now.pieces.map(one => [one.answer, one.ok, one.text]), ['one', 'two'].map(text => [true, true, text]))
     assert.equal(now.ran[0], 'control')
     // What ended and was moved into place is kept; what did not, runs again, also when its new file was already written.
     const kept = point === 'control' ? [] : point === 'saved' ? ['one', 'two'] : ['one']
     assert.deepEqual(now.pieces.filter(one => one.kept !== null).map(one => one.name), kept)
-    assert.deepEqual(now.ran.slice(1), ['one', 'two', 'three'].filter(name => !kept.includes(name)))
+    assert.deepEqual(now.ran.slice(1), ['one', 'two'].filter(name => !kept.includes(name)))
     if (/^(?:noted|changed|ran|back|unnoted)/.test(point) && point !== 'unnoted') assert.match(now.text, /put back/)
     else assert.doesNotMatch(now.text, /put back/)
     assert.deepEqual((await start(w, { pieces: deadPieces })).ran, ['control'])
@@ -529,46 +584,20 @@ for (const [what, second] of [
   ['the same job', w => w],
   ['another job in the same worktree', w => ({ ...w, results: join(w.root, 'other-results') })],
   ['the same results with another worktree', (w, other) => ({ ...w, repo: other.repo })],
-  ['the same worktree by another spelling', w => ({ ...w, repo: join(w.repo, '..', 'repo', '.'), results: join(w.root, 'other-results') })],
+  ['the same worktree by another spelling', w => ({ ...w, repo: w.repo.toUpperCase(), results: join(w.root, 'other-results') })],
+  ['the same results by another spelling, with another worktree', (w, other) => ({ ...w, repo: other.repo, results: w.results.toUpperCase() })],
 ]) {
   test(`two starts at once (${what}): the second one stops before anything runs, and can start once the first has ended`, async (t) => {
     const w = world(t)
     const other = second(w, what.includes('another worktree') ? world(t) : null)
     const { first, go } = await waitingStart(w)
     try {
-      await assert.rejects(() => start(other, { control: () => assert.fail('the control must not run') }), error => /^another start (?:works in|saves in) \S.*: process \d+, .*job\.mjs, since \d{4}-\d\d-\d\dT\S+Z$/.test(error.message) && error.message.includes(`process ${process.pid},`))
+      await assert.rejects(() => start(other, { control: () => assert.fail('the control must not run') }), error => /^another start (?:works|saves) in \S+$/.test(error.message) && [w.repo, w.results].some(place => error.message.endsWith(` ${place}`)))
     } finally {
       go()
     }
     assert.equal((await first).code, 0)
     assert.deepEqual((await start(other)).ran, ALL)
-  })
-}
-
-for (const [what, spoil] of [
-  ['cannot be read', file => writeFileSync(file, '{"half')],
-  ['names a process that has ended', (file, note) => writeFileSync(file, JSON.stringify({ ...note, pid: spawnSync(process.execPath, ['-e', '']).pid }))],
-  ['is gone', file => rmSync(file)],
-]) {
-  test(`two starts at once: the second one stops and says that it is not known who has it, when that note ${what}`, async (t) => {
-    const w = world(t)
-    const { first, go } = await waitingStart(w)
-    try {
-      const textOf = (file) => {
-        try {
-          return readFileSync(file, 'utf8')
-        } catch (error) {
-          return `gone meanwhile: ${error.code}`
-        }
-      }
-      const notes = readdirSync(tmpdir()).filter(name => /^pieces-[0-9a-f]+\.json$/.test(name)).map(name => join(tmpdir(), name)).filter(file => textOf(file).includes(JSON.stringify(w.root).slice(1, -1)))
-      assert.equal(notes.length, 2, 'one for the worktree, one for the results')
-      for (const file of notes) spoil(file, JSON.parse(readFileSync(file, 'utf8')))
-      await assert.rejects(() => start(w, { control: () => assert.fail('the control must not run') }), /^Error: another start .*: it is not known which$/)
-    } finally {
-      go()
-    }
-    assert.equal((await first).code, 0)
   })
 }
 
@@ -586,6 +615,7 @@ for (const [what, more] of [
   ['a piece without a name', () => ({ pieces: [good('')] })],
   ['no control', () => ({ control: null })],
   ['a folder that is no worktree', w => ({ folder: w.root })],
+  ['a folder inside a worktree', (w) => { mkdirSync(join(w.repo, 'deep')); return { folder: join(w.repo, 'deep') } }],
   ['a script that is not there', w => ({ script: join(w.root, 'none.mjs') })],
 ]) {
   test(`${what} is refused before anything runs`, async (t) => {
@@ -654,6 +684,8 @@ test('only a named test that its own time limit caught is an answer, and only wh
     assert.deepEqual([got.answer, got.limit], [false, false], what)
   }
   assert.equal(answerOf(of(['it waits', LIMIT])).answer, false, 'nothing is named')
+  const coloured = of(['it waits', LIMIT]).stdout.replace(/^(.+)$/gm, '\x1b[31m$1\x1b[39m')
+  assert.deepEqual(answerOf({ ...RAN, status: 1, stdout: coloured }, { limits }), { answer: true, ok: false, text: 'caught by a time limit: it waits', limit: true }, 'in colour')
   // With another test that really failed it is the tests' failure, whatever else timed out.
   const both = { ...RAN, status: 1, stdout: `${summary(1, 1)}${failing(['a case', WRONG], ['it waits', LIMIT])}` }
   assert.deepEqual(answerOf(both, { limits }), { answer: true, ok: false, text: 'the summary says fail 1', limit: false })
@@ -669,18 +701,21 @@ test('the same with a real run of node --test: a test and a group that wait for 
     writeFileSync(file, `import test from 'node:test'\nconst wait = () => new Promise(resolve => setTimeout(resolve, 5000).unref())\nconst keep = setTimeout(() => {}, 1500)\n${code}\n`)
     return runProgram(process.execPath, ['--test', '--test-reporter=spec', file], { env, timeout: 30_000 })
   }
-  const waits = await run("test('it waits', { timeout: 300 }, wait)\ntest('it passes', () => {})")
+  const [waits, group, fails, green] = await Promise.all([
+    "test('it waits', { timeout: 300 }, wait)\ntest('it passes', () => {})",
+    "test('a group', { timeout: 300 }, async (t) => { await t.test('it waits', wait) })",
+    "test('it fails', () => { throw new Error('no') })\ntest('it waits', { timeout: 300 }, wait)",
+    "test('it passes', () => {})",
+  ].map(run))
   assert.equal(answerOf(waits).answer, false, waits.stdout)
   assert.deepEqual(answerOf(waits, { limits: ['it waits'] }), { answer: true, ok: false, text: 'caught by a time limit: it waits', limit: true }, waits.stdout)
   assert.equal(answerOf(waits, { limits: ['it passes'] }).answer, false)
-  const group = await run("test('a group', { timeout: 300 }, async (t) => { await t.test('it waits', wait) })")
   assert.equal(answerOf(group, { limits: ['it waits'] }).answer, false, `the inner one was cancelled: ${group.stdout}`)
-  const fails = await run("test('it fails', () => { throw new Error('no') })\ntest('it waits', { timeout: 300 }, wait)")
   assert.deepEqual(answerOf(fails, { limits: ['it waits'] }), { answer: true, ok: false, text: 'the summary says fail 1', limit: false }, fails.stdout)
-  const green = await run("test('it passes', () => {})")
   assert.deepEqual(answerOf(green, { limits: ['it waits'] }), { answer: true, ok: true, text: 'green', limit: false }, green.stdout)
 })
 
 describe('pieces.mjs', { concurrency: 8 }, () => {
-  for (const [name, run] of cases) it(name, run)
+  // The last one, with its real runs, takes longest: it goes first, so the others fill its time.
+  for (const [name, run] of [cases.at(-1), ...cases.slice(0, -1)]) it(name, run)
 })

@@ -15,7 +15,7 @@
 //   commit is the same and every file is exactly as it was or as that start changed it; else it is left alone and nothing runs. With such
 //   pieces a worktree that is not clean is refused; without them the job runs, but keeps and saves nothing.
 // - Commit, worktree, script and the files that pieces change must be as at the start, before each piece and before its result is saved. If
-//   not, the job stops there.
+//   not, the job stops there. When putting back after a piece fails, it ends with an error, and the note of the changes stays for the next start.
 // - Two starts at once in one worktree, or with one results folder: the second one stops. Windows frees the lock (a named pipe) by itself.
 // It does not: queue itself, stop a piece that hangs (its run needs its own time limit), see what else a piece depends on (node,
 // node_modules, the PC, other files), or put back what a piece itself writes.
@@ -25,7 +25,6 @@ import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
 import { basename, join, relative, resolve } from 'node:path'
 import { setTimeout as nap } from 'node:timers/promises'
 import { promisify } from 'node:util'
@@ -62,43 +61,40 @@ async function putWhole(file, bytes, results, written = () => {}) {
   }
 }
 
-/** Takes `place` for this process, or throws with who has it; resolves to what gives it back. */
-async function take(how, place, script) {
-  const key = hash(process.platform === 'win32' ? place.toLowerCase() : place).slice(0, 32)
-  const note = join(tmpdir(), `pieces-${key}.json`)
+/** Takes `place` (as realpathSync.native gives it) for this process, or throws; resolves to what gives it back. */
+async function take(how, place) {
+  const key = hash(place).slice(0, 32)
   const server = createServer(socket => socket.destroy())
   try {
     await new Promise((done, failed) => server.once('error', failed).listen(process.platform === 'win32' ? `\\\\.\\pipe\\pieces-${key}` : `\0pieces-${key}`, done))
   } catch (error) {
-    if (error.code !== 'EADDRINUSE') throw error
-    let who = 'it is not known which'
-    try {
-      const one = JSON.parse(readFileSync(note, 'utf8'))
-      process.kill(one.pid, 0)
-      who = `process ${one.pid}, ${one.script}, since ${one.since}`
-    } catch {
-      // The note is only words: the pipe is what is taken.
-    }
-    throw new Error(`another start ${how} ${place}: ${who}`)
+    throw error.code === 'EADDRINUSE' ? new Error(`another start ${how} ${place}`) : error
   }
   server.unref()
-  writeFileSync(note, JSON.stringify({ pid: process.pid, place, script, since: new Date().toISOString() }))
-  return () => new Promise((done) => {
-    rmSync(note, { force: true })
-    server.close(done)
-  })
+  return () => new Promise(done => server.close(done))
 }
 
 const run = promisify(execFile)
-const git = async (folder, ...args) => (await run('git', ['-C', folder, ...args], { windowsHide: true, maxBuffer: 1 << 26 })).stdout
+/** It only reads, so it never takes the worktree's index lock. */
+const git = async (folder, ...args) => (await run('git', ['--no-optional-locks', '-C', folder, ...args], { windowsHide: true, maxBuffer: 1 << 26 })).stdout
+
+/** A file's bytes, or null when it is not there or no file. */
+function bytesOf(file) {
+  try {
+    return readFileSync(file)
+  } catch (error) {
+    if (['ENOENT', 'EISDIR'].includes(error.code)) return null
+    throw error
+  }
+}
 
 /** The files a piece changes: `[{ file, path, was, now }]` (bytes). Throws when a change does not fit exactly once. */
 function filesOf({ name, changes = [] }, folder) {
   const files = new Map()
   for (const { file, from, to } of changes) {
     const path = resolve(folder, file)
-    if (!inside(folder, path) || !existsSync(path)) throw new Error(`${name}: ${file} is not a file in the worktree`)
-    const one = files.get(path) ?? { file, path, was: readFileSync(path) }
+    const one = files.get(path) ?? { file, path, was: inside(folder, path) ? bytesOf(path) : null }
+    if (one.was === null) throw new Error(`${name}: ${file} is not a file in the worktree`)
     // One character per byte, so every byte outside the change stays; a line break in `from` is either kind, and `to` gets the same.
     const [text, old, next] = [one.now ?? one.was, Buffer.from(from), Buffer.from(to)].map(bytes => bytes.toString('latin1'))
     const found = [...text.matchAll(new RegExp(old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\r?\n/g, '\\r?\\n'), 'g'))]
@@ -124,7 +120,7 @@ async function putBack({ folder, results, note, commit, seam }) {
   }
   if (said.folder !== folder) throw refuse(`in another worktree (${said.folder})`)
   if (said.commit !== commit) throw refuse('the commit is another one now')
-  for (const one of said.files) one.is = existsSync(one.path) ? readFileSync(one.path) : null
+  for (const one of said.files) one.is = bytesOf(one.path)
   const odd = said.files.filter(({ is, was, now }) => is === null || !(is.equals(was) || is.equals(now)))
   if (odd.length > 0) throw refuse(`${odd.map(one => one.file).join(', ')} is neither as it was nor as that start changed it`)
   for (const [n, { path, is, was }] of said.files.entries()) {
@@ -136,8 +132,8 @@ async function putBack({ folder, results, note, commit, seam }) {
   return said.files.map(one => one.file)
 }
 
-/** What a piece or the control gives, as a whole result; anything that is no answer says so. */
-async function resultOf(piece) {
+/** What a piece or the control gives, as a whole result; anything that is no answer says so. (Exported for its tests.) */
+export async function resultOf(piece) {
   try {
     const got = await piece()
     const whole = typeof got?.ok === 'boolean' && typeof got.text === 'string' && ['undefined', 'boolean'].includes(typeof got.limit)
@@ -148,8 +144,8 @@ async function resultOf(piece) {
   }
 }
 
-/** Why the result saved in `file` does not count for piece `name` and the identity `of`, or the result itself; null when there is none. */
-function savedResult(file, name, of) {
+/** Why the result saved in `file` does not count for piece `name` and the identity `of`, or the result itself; null when there is none. (Exported for its tests.) */
+export function savedResult(file, name, of) {
   if (!existsSync(file)) return null
   try {
     const { piece, at, ok, text, limit, of: its } = JSON.parse(readFileSync(file, 'utf8'))
@@ -173,7 +169,7 @@ export async function runPieces({ folder: given, results: saves, script, control
   if (names.length === 0 || names.some(name => typeof name !== 'string' || name === '') || new Set(names).size !== names.length) throw new Error('each piece needs a name of its own')
   if ([control, ...pieces.map(one => one.run)].some(run => typeof run !== 'function')) throw new Error('the control and each piece need a function to run')
   const folder = realpathSync.native(given)
-  if (realpathSync.native((await git(folder, 'rev-parse', '--show-toplevel')).trim()) !== folder) throw new Error(`${folder} is not the top of a worktree`)
+  if (!existsSync(join(folder, '.git'))) throw new Error(`${folder} is not the top of a worktree`)
   if (inside(folder, resolve(saves))) throw new Error('the results must be outside the worktree')
   mkdirSync(saves, { recursive: true })
   const results = realpathSync.native(saves)
@@ -181,8 +177,8 @@ export async function runPieces({ folder: given, results: saves, script, control
   const fileOf = name => join(results, `${hash(name).slice(0, 32)}.json`)
   const taken = []
   try {
-    taken.push(await take('works in', folder, scripts[0]))
-    taken.push(await take('saves in', results, scripts[0]))
+    taken.push(await take('works in', folder))
+    taken.push(await take('saves in', results))
     /** What must stay as it is: the identity of the results, and what git calls changed. */
     const list = hash(JSON.stringify(pieces.map(({ name, changes }) => [name, changes ?? []])))
     const look = async () => {
@@ -209,7 +205,7 @@ export async function runPieces({ folder: given, results: saves, script, control
       const different = Object.keys(of).find(key => now.of[key] !== of[key])
       if (different !== undefined) return `the ${different} is another one now`
       if (now.changed.join('\n') !== changed.join('\n')) return `the worktree is not as it was (${now.changed.join(', ') || 'clean'})`
-      const odd = [...files.values()].flat().find(({ path, was }) => !existsSync(path) || !readFileSync(path).equals(was))
+      const odd = [...files.values()].flat().find(({ path, was }) => !bytesOf(path)?.equals(was))
       return odd === undefined ? null : `${odd.file} is not as it was`
     }
 
@@ -244,7 +240,15 @@ export async function runPieces({ folder: given, results: saves, script, control
         }
         result = { ...await resultOf(piece.run), kept: null }
         at('ran', name)
-        if (mine.length > 0) await putBack({ folder, results, note, commit: (await look()).of.commit, seam: (point, n) => at(point, name, n) })
+        if (mine.length > 0) {
+          try {
+            const put = await putBack({ folder, results, note, commit: (await look()).of.commit, seam: (point, n) => at(point, name, n) })
+            if (put === null) throw new Error(`the note of them is gone; look at ${mine.map(one => one.file).join(', ')} by hand`)
+          } catch (error) {
+            say(`${name}: its changes could not be put back (${error.message}): the job stops here${existsSync(note) ? ', and the note of them stays for the next start' : ''}`)
+            throw error
+          }
+        }
         stopped = await moved()
         if (stopped !== null) {
           say(`${name}: its result does not count`)

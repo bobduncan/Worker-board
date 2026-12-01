@@ -11083,3 +11083,22 @@ in one commit.
 - **Tests**: `test/work/reportLines.test.mjs`: the whole chain through `buildState` to `decide`, each reader with each kind of free
   words before, after and between real reports, and every real report line of 2026-12-01 (`fixtures/report-lines.txt`, the names
   are stand-ins: 1,277 moves to review, 105 "reported again", 9 "check asked again").
+
+## F131: a long `yield:` job keeps its results (2026-12-01, chat 2; chat 1's plan and decisions)
+
+A go-live stops a `yield:` run, and its command starts over: a job of 40 minutes that is stopped at 35 lost 35. Some scripts kept their
+results in ways of their own. `tools/pieces.mjs` is the one way: a job gives it a control and a list of pieces, and the pieces that had
+ended are kept. Its header is the manual (a whole job, what counts, what it does not do); roles/worker.md says when to use it.
+
+- **Never a wrong result is the rule; a lost one only costs time.** A result is saved only with an answer (`answerOf`: `gatePassed`,
+  src/landing.mjs, is the one rule) and counts only for exactly the same commit, script texts, list of pieces and text of pieces.mjs itself,
+  in a clean worktree. All else runs again and says why. The unchanged control runs first at every start. A kept result always says so.
+- **A piece's changes to files** (a mutant) are the helper's own: it knows their bytes from before and after. What a kill left is put back
+  first, only with the same commit and every file exactly as it was or as the piece made it, else nothing is touched and nothing runs.
+- **Whole or nothing:** each file is written as a new one, flushed and moved into place. **Two starts at once:** a named pipe per worktree
+  and per results folder, which Windows frees when its process ends; so no lock file that a kill leaves.
+- **A time limit** counts as an answer only for tests the job names, when the run ended by itself and nothing else failed ("caught by a time limit").
+- **Known limits:** a change of node, the packages or the PC is not seen (use a new results folder); a piece that hangs needs its own time
+  limit; what a piece itself writes stays; only the bytes of files that pieces change are compared, for the rest git's word counts.
+- **Failing would look like:** a kept result after a change that mattered; a worktree left with a mutant in it and no line about it.
+- **Tests:** `test/pieces.test.mjs`, with real kills at each of the ten points of a piece, two starts at once, and real runs of `node --test`.
