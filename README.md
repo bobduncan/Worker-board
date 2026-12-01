@@ -284,6 +284,10 @@ and the briefings for the main chat and the workers.
   it remembers the choice in `data\cpu.json`. Never the Claude app itself, your own Edge or a game. Under
   Full the board gives itself normal priority and all cores back at its start. The last two cores count all of the
   PC's cores, not the ones the board may use. A level saved before (Strong) reads as Low, Off and Gentle as Full.
+  Away, beside them (on the PC's first board only): full power, and the PC is kept awake by the keeper scripts in
+  `keepAwakeDir`, until you click Away again or until the time in the box beside it (at most 7 days ahead; empty is no
+  end; half filled in, the click is refused). Low ends Away. A restart of the board keeps it; "Shut down" ends it. While
+  the board cannot see its keepers running, it says that the PC may sleep. Away uses the same "Test runs at once" as Full.
 - "✕ Remove" on a worker's lane asks the main chat to close that worker; a worker that is not free gets a warning
   first, which says what would stop.
 - The evidence picture (B357), the one picture a check shows you: `node tools/evidence.mjs --step B314 --title "..."
@@ -314,7 +318,8 @@ words with `{folder}`, `{port}`, `{idle}`, `{grace}`, `{cache}`, `{node}` and `{
 `ready <port>` once the game is served and ends by itself when nobody looks; `examples\config.json` has the one for
 a Vite game, `run-game.mjs`; none unless set), `appSessions` (the app's list of chats), `appAccount` (B1273: the Claude
 account the board's chats live in, the id of its folder there; found by the main chat and recorded unless set), `transcripts`,
-`port` (4310 unless set), `refreshSeconds`, `advisor` (the name of the advisor chat, "Advisor" unless set),
+`port` (4310 unless set), `refreshSeconds`, `advisor` (the name of the advisor chat, the partner, "Advisor" unless set; `""` names none: then no chat is the partner, and a
+step closes by the board's own check, with no result check; a named one that is missing from the app's list for a while changes nothing there),
 `pictureRoots` (the folders of `<project>` whose pictures the board shows, `["pictures"]` unless set; the first is
 the project's own picture folder, where the board keeps the pictures pasted into Talk to Main, under `talk`) and the times
 in `src/config.mjs`. `unfiledAskHours` (`2` unless set, a number above 0, B301): the warning "<chat> wrote questions in
@@ -357,6 +362,8 @@ back (what waits for a recap stands in Needs your attention again); Undo on any 
 required: without it the board shows no work and says on top what to run.
 `cpuLimit` (`"full"` unless set; `"low"`; the older `"off"`, `"gentle"`, `"strong"` read as full, full, low): the level of "CPU for Claude" until one is clicked on the
 board; a copy beside your board starts at Full whatever it says.
+`keepAwakeDir` (`""` unless set: `~/.claude/keep-awake`): the folder with `stay-awake-guard.ps1` and `stay-awake.ps1`, which Away uses; a
+path that is not whole is read from the board's folder.
 `kinds` (none unless set): the project's kinds of work, each `{ "kind": "<name>", "done": "<its definition of done>",
 "reference": "<its folder of reference pictures>" }`, paths inside `<project>` written with `/`; `examples\config.json`
 shows one. A refined step whose title or text names a kind carries its standard (`Standard: <kind> · <reference
@@ -544,7 +551,7 @@ Enter, and the main chat names itself, joins the list and starts the Advisor and
 `data\` in its folder, which git ignores: the history, what you sent (`outbox.jsonl`), the start-up check's last result (`check.json`), when the board last ran, the three daily
 stability numbers (`stability.jsonl`, with `actions.jsonl` and `ready-minutes.jsonl` beside it; shown as a row on the Overview, see
 "Stability numbers" in `DESIGN.md`),
-the Design tab's ideas and the level of "CPU for Claude" (`cpu.json`). Outside it: `<project>\.claude\board.json` while it runs (where the mod finds it), the
+the Design tab's ideas and the level of "CPU for Claude" and Away (`cpu.json`). Outside it: `<project>\.claude\board.json` while it runs (where the mod finds it), the
 pictures Codex makes in the Design tab's ideas folder (`ideas` in the project's picture folder), the evidence pictures of `tools/evidence.mjs` (under the step in the picture folder), and the work store
 (`work`, `.claude\work` unless set), on the chats' `work` calls and your clicks, with `backlog.md` written from it as a
 view (see "The work store" above).

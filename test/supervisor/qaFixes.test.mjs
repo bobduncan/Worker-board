@@ -59,11 +59,11 @@ test('2: an open QA task nobody took whose step waits for the person or a fix is
   assert.deepEqual(stuck(items(waiting('B701', 40), qa('B730', 'B701'))), [])
 })
 
-test('6: no partner chat: nothing is made, but a QA task whose step left review is dropped all the same', () => {
+test('6: settings that name no partner: nothing is made, but a QA task whose step left review is dropped all the same', () => {
   const done = item({ Id: 'B701', Kind: 'step', Title: 'x', State: 'done', Owner: 'Worker 1', Since: stamp(ago(30)) })
-  assert.deepEqual(stuck(items(waiting('B702', 40)), { partner: null }), [])
-  assert.deepEqual(stuck(items(done, qa('B730', 'B701', 'queued')), { partner: null }).map(one => one.fix), [{ do: 'qa-drop', id: 'B730', why: 'B701 is done' }])
-  // The partner's presence changes only the making.
+  assert.deepEqual(stuck(items(waiting('B702', 40)), { partner: null, hasPartner: false }), [])
+  assert.deepEqual(stuck(items(done, qa('B730', 'B701', 'queued')), { partner: null, hasPartner: false }).map(one => one.fix), [{ do: 'qa-drop', id: 'B730', why: 'B701 is done' }])
+  // Naming a partner changes only the making.
   assert.deepEqual(stuck(items(waiting('B702', 40), done, qa('B730', 'B701', 'queued'))).map(one => one.fix.do), ['qa', 'qa-drop'])
 })
 

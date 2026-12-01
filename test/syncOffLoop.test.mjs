@@ -6,6 +6,8 @@
 // rules run one per turn of the loop, sync's parts are blocks of the job 'sync' in the marks, and the stall log names them.
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -16,12 +18,13 @@ import { slowCause } from '../src/callTrace.mjs'
 import { powershell, windowsProcesses } from '../src/cpu.mjs'
 import { gitRunner } from '../src/folders.mjs'
 import { heldBy, holderWords, rebuildMarks, withHolds } from '../src/rebuildMarks.mjs'
-import { MOST_FAILURES, queueOf, spawnThread } from '../src/spawnThread.mjs'
+import { MOST_FAILURES, queueOf, runHere, spawnThread } from '../src/spawnThread.mjs'
 import { stallOf, stallWords } from '../src/stallWords.mjs'
 import { stallLog, watchLoop } from '../src/stalls.mjs'
 import { createSupervisor } from '../src/supervisor/index.mjs'
 import { runRules, runRulesApart, syncRunner } from '../src/supervisor/loop.mjs'
 import { syncPorts } from '../src/supervisor/syncPorts.mjs'
+import { removeDir } from './tempDir.mjs'
 import { MOST_RUNS, MOST_SIZE, newestOf, partsOf, syncRuns } from '../src/supervisor/syncRuns.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
@@ -369,6 +372,55 @@ test('B1638, the board\'s wiring: sync\'s git and its process listing start in t
   syncPorts({ marks, keeper: async () => null, thread: ({ block }) => { told = block; return { run: async () => null } } })
   told('process start', 900)
   assert.deepEqual(marks.blocks().map(one => [one.part, one.ms, one.job]), [['process start', 900, 'sync']])
+})
+
+// B1677: the test above gives a thread of its own, so the board's real one was never looked at: syncPorts with its own default put
+// back to the loop passed every test. Here the default is used as it is, over a real repository, and Node itself says where each
+// child starts: the channel 'child_process' tells only of children this thread (the loop's) starts, never of a worker thread's. No
+// clock, no stand-in. The same calls with the loop's runner are the control: the channel must hear them, so it cannot go silent.
+async function startsOnLoop(thread) {
+  const dir = await mkdtemp(join(tmpdir(), 'b1677-'))
+  const heard = []
+  const hear = message => { heard.push(message) }
+  try {
+    const git = args => execFileSync('git', ['-C', dir, ...args], { windowsHide: true, stdio: 'ignore' })
+    git(['init', '-q', '-b', 'main'])
+    git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'one'])
+    const ports = syncPorts({
+      marks: rebuildMarks(), keeper: async () => ({ ok: true, items: new Map() }), readFresh: async () => ({ items: new Map() }),
+      repos: () => [{ dir, base: 'main' }], leftoverRules: () => ({ project: '', keep: [] }), listsProcesses: process.platform === 'win32',
+      files: { sync: 'sync.json', syncBefore: 'data/sync.json', supervisor: 'supervisor.json' }, kept: async () => null, write: async () => {},
+      ...(thread === undefined ? {} : { thread }),
+    })
+    const counts = {}
+    const answers = {}
+    subscribe('child_process', hear)
+    for (const [name, call] of [['bases', () => ports.bases()], ['branches', () => ports.branches()],
+      ['leftovers', () => ports.leftovers({ items: new Map(), now: AT })], ...(ports.processes ? [['processes', () => ports.processes()]] : [])]) {
+      const before = heard.length
+      answers[name] = await call()
+      counts[name] = heard.length - before
+    }
+    return { counts, answers, dir }
+  } finally {
+    unsubscribe('child_process', hear)
+    await removeDir(dir)
+  }
+}
+
+test('B1677, the board\'s wiring with its own thread: sync\'s git and its PowerShell start in the thread, never on the loop', async () => {
+  const { counts, answers, dir } = await startsOnLoop(undefined)
+  // The children ran: their answers are the repository's.
+  assert.equal(answers.bases.length, 1)
+  assert.equal(answers.bases[0].name, dir.split(/[\\/]/).at(-1))
+  assert.deepEqual(answers.branches[0].heads, ['main'])
+  if (process.platform === 'win32') assert.ok(answers.processes.some(one => one.pid === process.pid), 'the listing holds this test\'s own process')
+  // None of them started on the loop.
+  assert.deepEqual(counts, { bases: 0, branches: 0, leftovers: 0, ...(process.platform === 'win32' ? { processes: 0 } : {}) })
+  // The control: the same calls with the loop's runner are heard, each of them.
+  const loop = await startsOnLoop(() => ({ run: runHere }))
+  for (const [name, count] of Object.entries(loop.counts)) assert.ok(count > 0, `${name} on the loop is heard`)
+  assert.deepEqual(loop.answers.branches[0].heads, ['main'])
 })
 
 test('B1638, the board\'s wiring: sync reads the store the board keeps, timed as its own only for the run', async () => {

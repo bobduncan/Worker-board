@@ -150,7 +150,7 @@ export const DEFAULTS = {
    * hold, whose mod never files its asks). An older one is not shown at all, no card and no count. Any number above 0.
    */
   unfiledAskHours: 2,
-  /** The chat that advises and is talked with on its own tab. It has no lane. */
+  /** The chat that advises and is talked with on its own tab. It has no lane. B1634: "" names none (`namesPartner`). */
   advisor: 'Advisor',
   /**
    * The folders of the project whose pictures the board may show. B193: the first is the project's own picture
@@ -228,6 +228,8 @@ export const DEFAULTS = {
   advisorParts: ['focus', 'goals', 'brainstorm'],
   /** B311, B735: the CPU for Claude until the person picks one on the board (data/cpu.json): "full" or "low" ("off", "gentle" and "strong" of before read as full, full and low). */
   cpuLimit: 'full',
+  /** The Away switch's keepers (stay-awake-guard.ps1 and stay-awake.ps1): their folder; "" is ~/.claude/keep-awake. */
+  keepAwakeDir: '',
   /**
    * B354: the project's kinds of work, each `{ kind, done, reference, look? }`: its name, its definition of done and its
    * reference folder, paths inside the project written with /; `look: true` (B451) marks a kind whose result the player
@@ -459,6 +461,13 @@ export function transcriptsOf(project, env) {
   return home === '' ? '' : join(home, '.claude', 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'))
 }
 
+/**
+ * B1634: whether the board has a partner, the one rule: its settings name one (`advisor`; left out, "Advisor"), whether or not that
+ * chat is in the app's list now. An empty name names none: only such a board closes a step by its own check (work/guards.mjs) and
+ * makes no Quality Assurance task. Whether the partner can be told or woken now is another question: the state's `advisor` card.
+ */
+export const namesPartner = config => typeof config?.advisor !== 'string' || config.advisor.trim() !== ''
+
 /** Fills `%NAME%` from the environment. Windows names have no fixed case, so the look-up ignores it. */
 export function expandEnv(text, env) {
   const byUpper = new Map(Object.entries(env).map(([name, value]) => [name.toUpperCase(), value]))
@@ -501,7 +510,8 @@ export function parseConfig(text, env) {
   if (typeof raw.handOutBeyondFocus === 'boolean') config.handOutBeyondFocus = raw.handOutBeyondFocus
   // The Workers mod types at most 3000 characters, and an answer also carries the name of its request.
   config.maxMessageChars = Math.min(config.maxMessageChars, 2500)
-  if (typeof raw.advisor === 'string' && raw.advisor.trim() !== '') config.advisor = raw.advisor.trim()
+  // B1634: an empty name is kept: it names no partner (`namesPartner`).
+  if (typeof raw.advisor === 'string') config.advisor = raw.advisor.trim()
   // B1273: the board's Claude account, an id as the app names its account folders (src/appAccount.mjs).
   if (typeof raw.appAccount === 'string' && ACCOUNT.test(raw.appAccount.trim())) config.appAccount = raw.appAccount.trim().toLowerCase()
   if (typeof raw.baseBranch === 'string' && BRANCH.test(raw.baseBranch.trim())) config.baseBranch = raw.baseBranch.trim()
@@ -524,6 +534,7 @@ export function parseConfig(text, env) {
   config.morningSkipPercent = Math.min(config.morningSkipPercent, 100)
   if (isAdvisorParts(raw.advisorParts) && raw.advisorParts.length > 0) config.advisorParts = [...new Set(raw.advisorParts)]
   if (cpuLevelOf(raw.cpuLimit) !== null) config.cpuLimit = cpuLevelOf(raw.cpuLimit)
+  if (typeof raw.keepAwakeDir === 'string') config.keepAwakeDir = raw.keepAwakeDir.trim()
   // T5.2 P4: where the project's pictures live (a project key) and this PC's path to that folder (a PC key); left out, none.
   config.pictures = isPictures(raw.pictures) ? { ...raw.pictures } : null
   config.picturesHome = typeof raw.picturesHome === 'string' ? raw.picturesHome.trim() : ''
@@ -596,6 +607,7 @@ export function configProblem(fileText) {
   if (has('runGame') && !(Array.isArray(raw.runGame) && raw.runGame.every(word => typeof word === 'string' && word !== ''))) return wrong('runGame', 'a list of words, the program first')
   if (has('advisorParts') && !(isAdvisorParts(raw.advisorParts) && raw.advisorParts.length > 0)) return wrong('advisorParts', `a list of one or more of the Focus tab's parts: ${ADVISOR_PARTS.join(', ')}`)
   if (has('cpuLimit') && cpuLevelOf(raw.cpuLimit) === null) return wrong('cpuLimit', '"full" or "low"')
+  if (has('keepAwakeDir') && typeof raw.keepAwakeDir !== 'string') return wrong('keepAwakeDir', 'a folder path, or "" for ~/.claude/keep-awake')
   if (has('appAccount') && !(typeof raw.appAccount === 'string' && (raw.appAccount.trim() === '' || ACCOUNT.test(raw.appAccount.trim())))) return wrong('appAccount', 'the id of a Claude account folder (8-4-4-4-12 letters and digits), or ""')
   if (has('testSlots') && !isTestSlots(raw.testSlots)) return wrong('testSlots', `a whole number from ${TEST_SLOTS_RANGE[0]} to ${TEST_SLOTS_RANGE[1]}`)
   if (has('browsersRule') && typeof raw.browsersRule !== 'boolean') return wrong('browsersRule', 'true or false')

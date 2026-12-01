@@ -79,6 +79,16 @@ test('the goal map reads a re-check asked, its outcomes and an overturn', () => 
   assert.deepEqual(map.notes, [])
 })
 
+test('B1634: while the partner\'s chat is missing a tick, its second click too, is refused with why, and the map stays as it is', async () => {
+  const fs = fakeFs({ [MAP]: latin(GOALS) })
+  for (const overturn of [false, true]) {
+    const refused = await focusMove({ command: 'goal-done', id: 'G1', overturn }, ctx(fs, { partner: null }))
+    assert.deepEqual([refused.ok, refused.status], [false, 409])
+    assert.equal(refused.why, 'Not marked done: your partner re-checks a goal first, and its chat is not in the app\'s list now. Mark it done again once the chat is back.')
+  }
+  assert.equal(utf8(fs.files[MAP]), GOALS)
+})
+
 test('a tick on the Goals part asks the partner for the re-check, once; without a Done when it is refused', async () => {
   const fs = fakeFs({ [MAP]: latin(GOALS) })
   assert.match((await focusMove({ command: 'goal-done', id: 'G3' }, ctx(fs))).why, /^G3 gets its tick only with a Done when/)
@@ -185,10 +195,10 @@ test('the partner files the re-check with checked of a goal; a pass gives the pe
   }
 })
 
-test('the board routes a tick on the Goals part through the re-check while a partner is on it, and the work tool\'s goal check into the map', async () => {
+test('the board routes a tick on the Goals part through the re-check when its settings name a partner, and the work tool\'s goal check into the map', async () => {
   const { readFile } = await import('node:fs/promises')
   const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
-  assert.match(server, /if \(body\?\.command === 'state' && body\?\.state === 'done' && \(\(await readState\(\)\)\.advisor \?\? null\) !== null\) return focusNow\(\{ command: 'goal-done', id: body\.id, overturn: body\.overturn === true \}\)/)
+  assert.match(server, /if \(body\?\.command === 'state' && body\?\.state === 'done' && namesPartner\(config\)\) return focusNow\(\{ command: 'goal-done', id: body\.id, overturn: body\.overturn === true \}\)/)
   assert.match(server, /goalChecked: async body => \{\n\s+const done = await goalChecked\(body, \{/)
 })
 
