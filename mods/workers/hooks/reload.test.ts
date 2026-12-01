@@ -1816,7 +1816,12 @@ describe('B1647: a call that runs at the load and then starts background work (n
   }
   copies('nor one from before a /clear: in the copy before', async ($, at) => {
     await runs()($, at)
+    // The app runs a /clear only when no turn runs (one in a turn would leave "busy with no turn", which is not sure: 0.38.1). The
+    // call's own hook has not ended here all the same.
+    await endTurn($)
+    expect(open(at.w)).toEqual([{ id: LONG, ends: null }])
     await clears($, at.w)
+    expect(open(at.w)).toEqual([])
   }, async ($, { w, clock }) => {
     w.rows = [go, moved, done]
     await started($)
@@ -1856,7 +1861,9 @@ describe('B1647: a call that runs at the load and then starts background work (n
         await answer(w)
         w.rows = [go, moved, done]
         await pass(clock, 5_000)
-        expect(isLeft(w)).toEqual(NOTHING)
+        // What the next report says: after a /clear the chat tells the board nothing until it knows its name again, which an unsure
+        // start has from no record.
+        expect(recordOf(w)).toMatchObject({ calls: { open: [], until: null, ended: [] }, background: [], unsureUntil: null, report: { state: 'idle', background: false } })
       } },
     ])
   }
