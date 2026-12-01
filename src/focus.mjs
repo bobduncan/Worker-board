@@ -7,7 +7,7 @@ import { access, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'n
 
 import { editThread, parseThread, setThreadState } from './brainstorm.mjs'
 import { NO_ROUND, doneWhenText, focusStage, goWaitsForLines, hasDemo, hasDoneWhen, nextGoalId, parseGoals, partOf } from './goals.mjs'
-import { askingOf, evaluateWords, evaluationPartOf, evaluationsDue, goalAttempts, guardStep, partnerModeFor } from './goalGuard.mjs'
+import { askingOf, evaluateWords, evaluationPartOf, evaluationsDue, goalAttempts, guardStep, needsEvaluation, partnerModeFor } from './goalGuard.mjs'
 import { addGoal, addGoalLine, addGoalNote, agreeHow, agreeVibe, changeGoalsFile, raiseLastLine, reopenHow, rewrite, setBackup, setFocus, setGoalLine, setGoalState, setHow, setVibe } from './goalsWrite.mjs'
 import { focusWords } from './say.mjs'
 import { isTalkWord } from './talkPartner.mjs'
@@ -659,6 +659,15 @@ export async function guardsAsking(ctx) {
   const text = await readMap(ctx.fs ?? files, ctx.goalsFile)
   if (text === null) return []
   return parseGoals(text).nodes.filter(node => node.state !== 'done' && (node.fableAsked ?? null) !== null && (node.evaluationAsked ?? null) === null).map(node => node.id)
+}
+
+/**
+ * B1669: whether goal `id` trips the guard now (goalGuard.mjs `needsEvaluation`, the guard's own rule), by the goal map and the
+ * store (`ctx.items()`) as they are. A map or a store it cannot read goes to the caller (B467).
+ */
+export async function guardTrips(id, ctx) {
+  const text = await readMap(ctx.fs ?? files, ctx.goalsFile)
+  return text !== null && needsEvaluation(parseGoals(text).byId.get(id), await ctx.items())
 }
 
 /**

@@ -23,6 +23,8 @@ const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
  * Never skip to a later ": " for one: free words would count again.
  */
 export const wordsOf = line => String(line).replace(HISTORY_TIME, '').match(/^.*?:\s(.*)$/)?.[1] ?? ''
+/** B1666: the minute of a History line ("YYYY-MM-DD HH:MM"), by the same time `wordsOf` takes off; null for none. */
+export const minuteOf = line => String(line).match(HISTORY_TIME)?.[0].replace(/^-\s+/, '').trim() ?? null
 
 /**
  * B1682 (a side chat titled "Maps: refined is ready (2" ended a change of the main chat's: what `wordsOf` reads began inside its name):

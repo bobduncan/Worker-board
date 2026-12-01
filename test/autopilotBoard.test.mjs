@@ -14,6 +14,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
+import { TEST_SLOTS_ELSEWHERE } from '../src/boardSettings.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
 import { MIN, RUN_GOALS } from './partnerState.mjs'
@@ -187,6 +188,15 @@ test('Autopilot switched on routes the open asks at once, wakes the main chat fo
   ok(fresh, 'the new ask')
   assert.equal(await head(idOf(fresh), 'Route'), 'partner')
   assert.match(await readFile(join(work, `${idOf(fresh)}.md`), 'utf8'), /server: autopilot: routed to partner/)
+
+  // Away part 3: this board is not the PC's first (it writes no mode file), so it refuses both numbers of test runs and writes nothing.
+  const configBefore = await readFile(join(board, 'config.json'), 'utf8')
+  for (const [key, value] of [['testSlotsAway', 3], ['testSlotsAway', null], ['testSlots', 2]]) {
+    assert.deepEqual(await asPerson('/api/settings', { key, value }).then(one => [one.status, one.body.trim()]), [409, TEST_SLOTS_ELSEWHERE], `${key} ${value}`)
+    assert.equal(await readFile(join(board, 'config.json'), 'utf8'), configBefore, `${key} ${value}: config.json`)
+  }
+  const settingsShown = (await state()).boardSettings
+  assert.deepEqual(['testSlots', 'testSlotsAway'].filter(key => key in settingsShown), [])
 
   // Off: nothing is routed back by itself.
   ok(await asPerson('/api/settings', { key: 'autopilot', value: false }), 'off')

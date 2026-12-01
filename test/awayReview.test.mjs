@@ -165,7 +165,10 @@ test('a click that is saved answers ok when its own pass fails; the board\'s own
 
 test('a click that waits for a pass which then fails still runs its own pass, and answers ok; that pass reports its own failure', async t => {
   const reads = []
-  const board = boardOn(await folder(t), { more: { read: () => new Promise((done, no) => reads.push({ done, no })) } })
+  let saves = 0
+  const board = boardOn(await folder(t), {
+    more: { read: () => new Promise((done, no) => reads.push({ done, no })), save: async (...kept) => { await saveLevel(...kept); saves += 1 } },
+  })
   const first = board.limiter.apply()
   const failed = assert.rejects(first, { code: 'EIO' })
   // The pass reads first, so the first read is its own.
@@ -173,8 +176,10 @@ test('a click that waits for a pass which then fails still runs its own pass, an
   const click = board.limiter.set('low', 'x')
   while (reads.length < 2) await new Promise(done => setImmediate(done))
   reads[1].done(JSON.stringify({ level: 'full', at: 5 }))
-  while (board.heard.length < 2) await new Promise(done => setImmediate(done))
-  assert.equal(board.calls.includes('list'), false, 'it waits for the first pass')
+  // The click tells first and then saves. Its save has ended, and one more turn later it has come to its own pass, which waits.
+  while (saves < 1) await new Promise(done => setImmediate(done))
+  await new Promise(done => setImmediate(done))
+  assert.deepEqual([board.heard.map(one => one.level), board.calls.includes('list')], [['full', 'low'], false], 'it waits for the first pass')
   reads[0].no(busy('EIO'))
   await failed
   const done = await click
