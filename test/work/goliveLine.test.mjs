@@ -22,7 +22,7 @@ import { buildView } from '../../src/supervisor/view.mjs'
 import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
 import { lineIsOn } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
-import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, landingResult, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
+import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, landingResult, landingsOf, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
 import { idleWorkers, match, readyList, RETURNED_RANK } from '../../src/work/handOut.mjs'
 import { reconcile } from '../../src/work/reconcile.mjs'
@@ -796,6 +796,29 @@ test('third look E: line-out takes a step in line whose line lost its item; line
     assert.equal((await store.keeper({ action: 'line-out', id })).status, 409)
   } finally {
     await done()
+  }
+})
+
+// The core review of the comparison with main. Mutants: the log's files whatever the line says, none where the line has none of its own, the field
+// lost in landingsOf.
+test('a step that comes back names only the files that refused it, as the landing line says; a line where nothing was run again has those of the gate log', async () => {
+  const line = failing => JSON.stringify({ at: new Date(NOW).toISOString(), branch: 'b1-lamps', result: 'refused', ...(failing === undefined ? {} : { failing }) })
+  assert.deepEqual([['test/a.test.mjs'], [], null, undefined, 'x'].map(failing => landingsOf(line(failing))[0].failing), [['test/a.test.mjs'], [], null, null, null])
+  for (const [failing, named] of [[['test/b.test.mjs'], 'test/b.test.mjs'], [[], 'none named'], [null, 'C:/b/test/lamps.test.mjs']]) {
+    const { store, data, remote, done } = await setUp()
+    try {
+      const heads = new Map([['b2-lamps', hex(2)]])
+      const [id] = await lined(store, remote, [...heads])
+      const clock = { now: NOW + 10 * 60_000 }
+      const runner = runnerOf({ store, data, heads, merged: new Map(), clock, started: [], calls: [] })
+      assert.equal((await runner.pass()).did, 'started')
+      clock.now += 11 * 60_000
+      await landLine(data, { at: new Date(clock.now).toISOString(), branch: 'b2-lamps', head: hex(2), result: 'refused', stage: 'own-gate', why: OWN, gateLog: 'C:/b/data/landings/b2.log', failing })
+      assert.equal((await runner.pass()).did, 'returned')
+      assert.ok(valueOf(await item(store.dir, id), 'Returned').endsWith(` · failing: ${named}`), valueOf(await item(store.dir, id), 'Returned'))
+    } finally {
+      await done()
+    }
   }
 })
 

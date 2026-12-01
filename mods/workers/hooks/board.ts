@@ -237,7 +237,7 @@ export const REQUEST_HEADER = 'X-Work-Request'
  * chat that runs an older Workers mod than the one installed. The same as `version` in .claude-plugin/plugin.json.
  */
 export const MOD_HEADER = 'X-Workers-Mod'
-export const MOD_VERSION = '0.39.0'
+export const MOD_VERSION = '0.40.0'
 /** The longest text typed for the board: its own limit for an answer, with room for the request's name around it. */
 export const MOST_CHARS = 3000
 
@@ -264,6 +264,10 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 /** A background task's id as the app writes it: letters, digits, "-" and "_". */
 export const TASK_ID = /^[\w-]{3,80}$/
+/** Whether a call of this tool can start background work that is counted by its id (a subagent is asked of the engine). */
+export function mayStartBackground(tool: string): boolean {
+  return tool === 'Bash' || tool === 'PowerShell' || tool === 'Monitor'
+}
 /** A background start in the words of a tool's answer: "Command running in background with ID: b4zduzypn", or a task id. */
 const STARTED_ID = /(?:running in background with ID|[Tt]ask ID|task_id|backgroundTaskId|taskId)["':\s]+([\w-]{3,80})/
 
@@ -290,7 +294,7 @@ export function monitorEndsAt(out: unknown, startedAt: number): number | null {
 }
 
 export function backgroundStartOf(tool: string, input: { run_in_background?: unknown }, out: unknown): string | null {
-  if (tool !== 'Bash' && tool !== 'PowerShell' && tool !== 'Monitor') return null
+  if (!mayStartBackground(tool)) return null
   const result = isRecord(out) && isRecord(out.result) ? out.result : null
   const id = tool === 'Monitor' ? result?.taskId : result?.backgroundTaskId
   if (typeof id === 'string' && TASK_ID.test(id)) return id
