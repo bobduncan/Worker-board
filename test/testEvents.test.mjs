@@ -2,7 +2,7 @@
 // of the groups around it, whether the run ended by itself, and how many tests it ran. The real runs are node --test's own.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -129,10 +129,11 @@ test('the real run: an error after its test, after all tests, and a process that
     'plain.test.mjs': `${OLD}test('slow', () => wait(600))\n`, 'green.test.mjs': `${HEAD}test('passes', () => {})\n`, 'none.test.mjs': 'export {}\n',
     'left-out.test.mjs': `${HEAD}if (process.env.NO_SUCH_THING) test('never', () => {})\n`,
     'skipped.test.mjs': "import test, { describe, it } from 'node:test'\ntest('one', { skip: 'not here' }, () => {})\ndescribe.skip('two', () => { it('x', () => {}) })\n",
-    'todo.test.mjs': `${HEAD}test('one', { todo: true }, bad)\ntest.todo('two')\n`,
+    'todo.test.mjs': `${HEAD}test('one', { todo: true }, bad)\ntest.todo('two')\n`, 'hooked.test.mjs': `${HEAD}describe('g', () => { before(bad); it('never ran', () => {}) })\n`,
+    'todo-group.test.mjs': `${HEAD}describe('g', { todo: true }, bad)\n`,
     'group.test.mjs': `${HEAD}describe('empty', () => {})\ndescribe('empty too', () => { describe('in it', () => {}) })\n`, 'skipped-group.test.mjs': `${HEAD}describe.skip('two', () => { it('x', () => {}) })\n`,
   }).text
-  assert.deepEqual(named(many), ['early.test.mjs early', 'group.test.mjs none', 'left-out.test.mjs none', 'none.test.mjs none', 'skipped-group.test.mjs none'], many)
+  assert.deepEqual(named(many), ['early.test.mjs early', 'group.test.mjs none', 'left-out.test.mjs none', 'none.test.mjs none', 'skipped-group.test.mjs none', 'todo-group.test.mjs none'], many)
   // The other readers of a main run's lines (the open files for a stall or a stop, the files' times with P4's list, how far the run is) make the
   // same of them without such a line.
   const rest = many.split('\n').filter(line => !line.includes('"case":null')).join('\n')
@@ -266,6 +267,29 @@ test('a file whose process ended after a test or group was only put in the queue
       { type: 'test:complete', data: { file, nesting: 0, name: 'test\\x.test.mjs', details: {} } }, { type: 'test:summary', data: { counts: { tests: 1 } } },
     ])) text += line
     assert.deepEqual(named(text), ['x.test.mjs early'], `${type} ${kind}`)
+  }
+})
+
+// The core review, point 3: node gives a file by the path it was started with, and its tests by its real one. Mutants: compared as text, the key
+// written in the line, a path that is not there (any more) throws.
+test('the real run: in a folder that is reached through a link, a good file is not named, and one that ended early is, by the path that node gives the file', { skip: process.platform !== 'win32' && 'a junction is Windows only' }, () => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'test-linked-'))
+  const link = join(dir, 'link')
+  try {
+    mkdirSync(join(dir, 'real', 'test'), { recursive: true })
+    writeFileSync(join(dir, 'real', 'test', 'good.test.mjs'), `${HEAD}test('passes', () => {})\n`)
+    writeFileSync(join(dir, 'real', 'test', 'early.test.mjs'), `${HEAD}test('a', async () => { await new Promise(done => setTimeout(done, 300)); process.exit(0) })\n`)
+    symlinkSync(join(dir, 'real'), link, 'junction')
+    const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+    for (const [cwd, at] of [[link, 'test'], [dir, 'link/test']]) {
+      spawnSync(process.execPath, ['--test', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${join(dir, 'events.jsonl')}`, `${at}/good.test.mjs`, `${at}/early.test.mjs`], { cwd, encoding: 'utf8', windowsHide: true, env, timeout: 60_000 })
+      const text = readFileSync(join(dir, 'events.jsonl'), 'utf8')
+      assert.deepEqual(ownFailures(text), [{ file: join(link, 'test', 'early.test.mjs'), why: 'early' }], `${at}: ${text}`)
+    }
+  } finally {
+    // The link first, alone, so nothing that is removed is reached through it.
+    rmdirSync(link)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 })
 

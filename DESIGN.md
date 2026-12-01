@@ -9984,7 +9984,8 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
     that is noted: green. An `own` result of a go-live that did not land says nothing of main: it is no verdict and no try, both for
     what is due and for the step of a day without a verdict (`counts`).
   - The landings line has `daily`: `{ day, file, own, result, why, cases, open, log }`, else null. `result` is `green`, `red` (its own
-    summary counts failed tests; `cases` are those its reporter names, with their full names) or `none` (it stalled, ran out of time or
+    summary counts failed tests, or the file failed as a whole, see F117: `whole` then says why, also in the step's words, and an open step
+    must have those words to stand for it; `cases` are those its reporter names, with their full names) or `none` (it stalled, ran out of time or
     counted no failed test; `open` names the files still open). `log` is its output's file, null for `own`.
   - The board files one step for a red one that is not `own`, with its cases, and one for a day with 3 tries and no verdict
     (src/goliveDailySteps.mjs, from the landings lines of the last week; its record is data/golive-daily-filed.json). It looks a
@@ -10063,12 +10064,21 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
     an empty one has no tests, and node never sees the cases of a skipped one, so a file with only skipped groups is `none` as well (skip the
     cases instead). Nor does a test that a helper defines: node gives it the helper's file. The run of all 702 files at 2b785060
     had no such file, so there is no list of exceptions. A file that ever needs one has to be named with its reason.
+    It is only for a file that node would call green (the core review): one with any failure that is not todo never gets it. node puts
+    a group's cases in its queue only after the group's before hooks, so when such a hook or the group's body fails, a file with nothing else
+    sends no test. node does name the failure, so it can still be compared with main, and a hook that only timed out is still the PC's.
   - **A run that can leave cases out** names no file as `none`: one with `--test-name-pattern`, `--test-skip-pattern`, `--test-only` or
     `--experimental-test-tag-filter` on node's command line (`leavesCasesOut` in the reporter, the one rule; `--test-shard` leaves out whole
     files, and those never start). A filter in NODE_OPTIONS does not count: it could make a go-live green with hardly any test, so
     there the files it empties are named. None of land.ps1's command lines has a filter (a test reads them).
+  - **One key per file** (the core review): its real path, read once, else the path as given. node gives a file by the path it was started
+    with, and its tests by the real one, so in a folder that is reached through a link each good file was `none`. The lines keep the path that
+    node gave the file.
   - **What follows.** After its summary the run says "test files that failed as a whole: N", then each file as node's list would name it, with
-    the words above, and it ends with 1 (a stalled run says nothing of it). `gatePassed` reads that line only after the last summary, as a test
+    the words above, and it ends with 1. A run that stalled, or that was cut off (no `summary` line of the reporter), says nothing of it.
+    And `gateVerdict` never names files for a run without its summary, whatever its tool wrote (the core review): one file had ended badly,
+    then the runner died. With that file named and green alone, the whole run would have counted as passed, though most of its
+    files never ran. So such a run is refused, and in the guard stage it is a note. `gatePassed` reads that line only after the last summary, as a test
     may print the words. It is the tests' failure (`tests`), also beside cases that only timed out. So the go-live runs each such
     file again alone, as any failed one. If that run says it again, the file failed outside any case: main is not asked and
     can excuse nothing, whatever it would say. It gets the last try, and then it is refused and named (`own-gate`).
@@ -10080,6 +10090,14 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   verdict (it is tried again), and the guards get their note, which gives the verdict's own reason. (A guard file that failed as a whole
   is named, so it refuses there, as a failed one does.) The mod check has no such rule, as it needs none: `claude plugin test` itself
   fails a test file without tests ("it declares no test(): nothing ran", ` 0 pass`, ` 1 fail`, code 1; a real run with claude 2.1.330).
+
+  **Known limits** (the core review; each was seen in a real run, and no test file does any of it today):
+  - A second summary for the same file hides its early end: the file starts itself as a worker thread or as a child process that writes into
+    its output, or one run gets the same file twice (in two spellings). What it looks like: the run is green, though tests of that file never ran.
+  - A file whose only top-level test has the file's own name (`test('x.test.mjs')` in x.test.mjs, or a name that ends in `/x.test.mjs`)
+    is taken for the file itself. What it looks like: the test passed, and the file is called `none`. Give the test another name.
+  - A late error that a timed-out test left behind (what it had started threw after its clean-up) gives the cause `tests`, not `pc`. What it
+    looks like: node counts only a cancelled test, and the log says "an error after its test" for that file. The run is red either way.
 - **A run that is stopped** (src/runStop.mjs `stopKind`; land.ps1 asks it with tools/landing.mjs `stop-kind`). It hung (no output for
   15 minutes) or its time was up. Either says "could not check: the PC was slow or a test hung" with the files still open
   (`could-not-check`), never "the change failed". It is `own-gate` only when the change touches every file still open and the run hung:

@@ -168,6 +168,24 @@ test('F89, chat 1\'s core review, real: land.ps1\'s own guard stage: green is on
     assert.match(zero.out, /^SAY: note: the guard tests gave no verdict in \d+ s \(the summary says tests 0\): the gate runs them with the rest\r?$/m, zero.out)
     assert.match(zero.out, /^NO REFUSAL\r?$/m)
     assert.match(zero.log, /^guards: no verdict in \d+ s: the summary says tests 0/m)
+    // The core review: a run that was cut off names no file, whatever it lists, so it is a note. A made-up one, then a real one: a file ends badly, and
+    // the next one ends the runner once that file's process is gone: its own parent, and only while that still is the run with this very file.
+    writeFileSync(join(work, 'cut.mjs'), "console.log('test files that failed as a whole: 1\\ntest at test/a.test.mjs:1:1\\nx test/a.test.mjs')\nprocess.exit(1)\n")
+    writeFileSync(join(work, 'test', 'ends.test.mjs'), "import { writeFileSync } from 'node:fs'\nimport test from 'node:test'\ntest('a', () => { writeFileSync('ends-ended', ''); process.exit(3) })\n")
+    writeFileSync(join(work, 'test', 'cuts.test.mjs'), [
+      "import { execFileSync } from 'node:child_process'",
+      "import { existsSync } from 'node:fs'",
+      "for (let looks = 0; looks < 400 && !existsSync('ends-ended'); looks += 1) await new Promise(done => setTimeout(done, 50))",
+      'await new Promise(done => setTimeout(done, 1000))',
+      "const parent = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${process.ppid}').CommandLine`], { encoding: 'utf8', windowsHide: true })",
+      "if (existsSync('ends-ended') && parent.includes('--test') && parent.includes('cuts.test.mjs')) process.kill(process.ppid, 'SIGKILL')",
+      'process.exit(0)', '',
+    ].join('\n'))
+    writeFileSync(join(work, 'test', 'guard-files.json'), JSON.stringify({ files: ['test/ends.test.mjs', 'test/cuts.test.mjs'] }))
+    // Both are run before either is looked at, so a failure shows what each of them did.
+    const cuts = ['node cut.mjs', guards].map(command => runStage({ work, command }))
+    const asNote = cut => [cut.out.includes('SAY: note: the guard tests gave no verdict in '), cut.out.includes('(no summary line in the output '), /^NO REFUSAL/m.test(cut.out)]
+    assert.deepEqual(cuts.map(asNote), [[true, true, true], [true, true, true]], cuts.map(cut => cut.out).join('-----'))
     // A guard file that sends no test of its own is named, so it refuses as a failed one does, also beside a green one.
     writeFileSync(join(work, 'test', 'empty.test.mjs'), "import { describe } from 'node:test'\ndescribe('a group', () => {})\n")
     writeFileSync(join(work, 'test', 'guard-files.json'), JSON.stringify({ files: ['test/a.test.mjs', 'test/empty.test.mjs'] }))

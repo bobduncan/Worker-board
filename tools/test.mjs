@@ -39,7 +39,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
 import { quietTime } from '../src/runStop.mjs'
-import { endings, ownFailures } from '../src/testEvents.mjs'
+import { WHOLE_WHY, endings, ownFailures, readRun } from '../src/testEvents.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
 
@@ -265,13 +265,6 @@ export function stopTree(child) {
   }
 }
 
-/** F117: why a test file failed as a whole, in words (src/testEvents.mjs ownFailures). */
-const WHOLE_WHY = {
-  late: 'an error after its test, or after all its tests',
-  end: 'its process ended by a signal, or with another code than a failed test has',
-  early: 'its process ended before its tests did (it sent no summary of its own)',
-  none: 'it sent no test of its own (it has none, or only groups without any, or its process ended before it sent one)',
-}
 /**
  * F117 (2026-12-01): what a run says, after its summary, of the test files that failed as a whole, with each file as node's own list has
  * it, so a go-live runs it again alone (src/landing.mjs failingFiles); gatePassed reads the first line. PURE.
@@ -382,8 +375,9 @@ export function runTests({
       awake.read()
       if (awake.slept() > 0) out.write(`\nthe PC slept ${Math.max(1, Math.round(awake.slept() / 60000))} min during this run: the stall watchdog left that out\n`)
       // F117: node calls a file green when its process ended with 0 before its tests did, or when it sent no test at all, and hides a file's
-      // own failure after a failed case.
-      const failed = stalled ? [] : ownFailures(linesSoFar())
+      // own failure after a failed case. Only of a run that ended by itself: one that stalled or was cut off names no file (the core review).
+      const said = linesSoFar()
+      const failed = readRun(said).ended ? ownFailures(said) : []
       if (failed.length > 0) out.write(`\n${wholeLines(failed, cwd).join('\n')}\n`)
       // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
       try {

@@ -19,6 +19,14 @@ export function endings(text) {
   return count
 }
 
+/** F117: why a test file failed as a whole, in words (ownFailures). */
+export const WHOLE_WHY = Object.freeze({
+  late: 'an error after its test, or after all its tests',
+  end: 'its process ended by a signal, or with another code than a failed test has',
+  early: 'its process ended before its tests did (it sent no summary of its own)',
+  none: 'it sent no test of its own (it has none, or only groups without any, or its process ended before it sent one)',
+})
+
 /**
  * F117: the test files that failed as a whole though node's own list of failures may not say so, from the reporter's lines: `[{ file, why }]`,
  * `why` `late` (an error after its test or after all of them), `end` (its process ended by a signal or with another code), `early` (before

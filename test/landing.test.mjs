@@ -54,6 +54,20 @@ test('a summary line a nested run printed (indented) does not count; a second re
   assert.equal(gatePassed(`${BOARD_PASS}\n${BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1')}`, 'board').ok, false)
 })
 
+// The core review, big point 2. Mutants: a run without a summary names the files it lists, or one with a summary names none.
+test('F117: a run without a summary never names a file to run again, whatever it lists, so its refusal stands; one with a summary does', () => {
+  const lists = [
+    'test files that failed as a whole: 1\ntest at test\\a.test.mjs:1:1\n✖ test\\a.test.mjs\n  why\n',
+    '✖ failing tests:\n\ntest at test\\a.test.mjs:3:1\n✖ a case (1ms)\n  AssertionError: no\n',
+  ]
+  for (const list of lists) {
+    for (const exit of [0, 1, null]) {
+      assert.deepEqual(gateVerdict(`✔ one (1ms)\n\n${list}`, 'board', exit), { ok: false, why: 'no summary line in the output (a line "fail N" is missing)', cause: 'pc' }, list)
+    }
+    assert.deepEqual(gateVerdict(`${BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1')}\n\n${list}`, 'board', 1).files, ['test\\a.test.mjs'], list)
+  }
+})
+
 // F117 (found by chat 4 by reading: only "fail N" was read). Mutants: not looked at, only in the first or the last summary, a count that only
 // begins or ends with 0, an indented one or one in a name, not in tap, the cause (the PC's also when the command ended with 0, the tests'
 // with another code), looked at before the failures.

@@ -126,11 +126,17 @@ export const loadOnly = output => {
   return failures.length > 0 && failures.every(one => LOAD_FAILURE.test(one))
 }
 
+/** A run's own summary line, with its number of failed tests ("ℹ fail N", "# fail N" in tap, " N fail" for the mod's). */
+const summaryLine = kind => (kind === 'mod' ? /^\s*(\d+) fail\s*$/ : /^(?:ℹ|#) fail (\d+)\s*$/)
+
 /** `gatePassed`, and for a run that did not pass the failing test files it names (`files`, only when it names some). */
 export function gateVerdict(output, kind = 'board', exitCode = undefined) {
   const verdict = gatePassed(output, kind, exitCode)
   // F39: a run that was stopped names no files to run again alone: a rerun of the open ones would prove nothing (the refusal stands).
-  const files = verdict.ok || verdict.stop !== undefined ? [] : failingFiles(output)
+  // F117, the core review: neither does one without its summary, whatever its tool wrote. It was cut off, so most of its files may never
+  // have run, and a green rerun of those it names would make the whole run count as passed.
+  const cut = !stripAnsi(output).split(/\r?\n/).some(line => summaryLine(kind).test(line))
+  const files = verdict.ok || verdict.stop !== undefined || cut ? [] : failingFiles(output)
   return files.length > 0 ? { ...verdict, files } : verdict
 }
 
@@ -153,7 +159,7 @@ export function gatePassed(output, kind = 'board', exitCode = undefined) {
   // F39, the re-check: the same for a run the one-at-a-time helper stopped at its cap (its results are cut off as well).
   const capped = /^one-at-a-time: .+ ran longer than \d+ minutes and was stopped\s*$/m.exec(stripAnsi(output))
   if (capped !== null) return { ok: false, why: `the test run was stopped at its cap (${capped[0].trim()})`, stop: 'limit', cause: 'pc' }
-  const pattern = kind === 'mod' ? /^\s*(\d+) fail\s*$/ : /^(?:ℹ|#) fail (\d+)\s*$/
+  const pattern = summaryLine(kind)
   const fails = stripAnsi(output).split(/\r?\n/).map(line => pattern.exec(line)?.[1]).filter(found => found !== undefined).map(Number)
   // F117: test files that failed as a whole, as tools/test.mjs wholeLines says them after the run's summary (a test may print the words
   // before it). They are the tests' failure, also beside cases that only timed out, and also when the summary says fail 0.
