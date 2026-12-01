@@ -1974,6 +1974,7 @@ dialog::backdrop { background: rgba(4, 7, 12, 0.74); }
   .workers-columns { display: none; }
   .workers-panel .lane-row { grid-template-columns: minmax(150px, 0.9fr) minmax(0, 1.5fr) minmax(90px, 0.6fr) 36px; grid-template-areas: "who what eta menu" ". progress . ." "queue queue queue queue"; }
   .today { flex-direction: column; }
+  .timeline { padding-right: 18px; } /* F118: the last hour's label is centred on the track's end; half a label of room, inside the same width */
   .legend { margin-top: 0; grid-auto-flow: column; grid-template-rows: repeat(2, auto); }
   .more { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2001,6 +2002,7 @@ dialog::backdrop { background: rgba(4, 7, 12, 0.74); }
   .advice-panel, .talk { margin: 14px 16px; }
   .talk { height: 80vh; }
   .today { flex-direction: column; }
+  .timeline { padding-right: 18px; } /* F118: the last hour's label is centred on the track's end; half a label of room, inside the same width */
   .legend { margin-top: 0; grid-auto-flow: column; }
   .more { grid-template-columns: minmax(0, 1fr); }
 }

@@ -10,12 +10,12 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
 import { dirname, extname, join, normalize } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { findBrowser, shootPage } from '../tools/evidence.mjs'
+import { tempDir } from './tempDir.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PUBLIC = join(ROOT, 'public')
@@ -28,8 +28,8 @@ test('F118: the CSS keeps the row at flex-start, makes .today a column in both n
   assert.match(rule('.today'), /align-items: flex-start/, 'the row keeps its top alignment (the legend sits at the top beside the timeline)')
   assert.match(rule('.timeline'), /flex: 1/)
   assert.match(rule('.timeline'), /align-self: stretch/, 'the timeline takes the full width of the column')
-  const columns = css.match(/^\s*\.today \{ flex-direction: column; \}/gm) ?? []
-  assert.equal(columns.length, 2, 'under 1250 px, and in a narrow column, .today is a column')
+  const columns = css.match(/^\s*\.today \{ flex-direction: column; \}\n\s*\.timeline \{ padding-right: 18px; \}/gm) ?? []
+  assert.equal(columns.length, 2, 'under 1250 px, and in a narrow column, .today is a column and the timeline keeps half a label of room on the right')
 })
 
 /** This public/ with the fixture's state, on a port of its own; nothing else is answered. */
@@ -55,13 +55,14 @@ export async function servePage({ publicDir = PUBLIC, stateFile = STATE } = {}) 
 
 /** The page's own measure of the Timeline once drawn: the widths of .today, .timeline, the widest .track and .legend, and the row's direction. */
 export const MEASURE = `(async () => {
-  // The Timeline is drawn in the Overview's Details mode (Simple hides it), and on a phone width behind "Show the timeline".
-  await new Promise(done => setTimeout(done, 2500))
+  const until = async (check, ms) => { for (const end = Date.now() + ms; Date.now() < end;) { if (check()) return true; await new Promise(done => setTimeout(done, 250)) } return check() }
+  // No fixed waits (a busy PC): first the Overview says which mode it is in; the Timeline is drawn in Details (Simple hides it), and on a
+  // phone width behind "Show the timeline"; then the tracks.
+  await until(() => typeof document.getElementById('view-overview')?.dataset.mode === 'string', 30_000)
   if (document.getElementById('view-overview')?.dataset.mode === 'simple') document.querySelector('#overview-mode [data-overview-mode="details"]')?.click()
   const more = document.getElementById('phone-more')
   if (more !== null && more.offsetParent !== null && more.getAttribute('aria-expanded') !== 'true') more.click()
-  await new Promise(done => setTimeout(done, 600))
-  for (let i = 0; i < 40 && !document.querySelector('#timeline .track'); i++) await new Promise(done => setTimeout(done, 250))
+  await until(() => document.querySelector('#timeline .track') !== null, 30_000)
   const width = el => el === null ? null : Math.round(el.getBoundingClientRect().width)
   const today = document.querySelector('.today')
   const tracks = [...document.querySelectorAll('#timeline .track')].map(width)
@@ -71,15 +72,16 @@ export const MEASURE = `(async () => {
     track: tracks.length === 0 ? null : Math.max(...tracks), tracks: tracks.length, legend: width(document.querySelector('#legend')) }
 })()`
 
-test('F118 in a real window: at 1024 px the Timeline is a column as wide as its box with tracks drawn; at 1400 px the row is unchanged', { skip: findBrowser() === null ? 'no Edge or Chrome on this PC' : false, timeout: 180_000 }, async () => {
+test('F118 in a real window: at 1024 px the Timeline is a column as wide as its box with tracks drawn; at 1400 px the row is unchanged', { skip: findBrowser() === null ? 'no Edge or Chrome on this PC' : false, timeout: 180_000 }, async t => {
   const page = await servePage()
+  const dir = await tempDir(t, 'timeline-narrow-')
   try {
-    const at = async width => (await shootPage({ url: page.address, layoutScript: MEASURE, viewport: { width, height: 900 }, out: join(tmpdir(), `f118-${width}-${process.pid}.png`) })).layout
+    const at = async width => (await shootPage({ url: page.address, layoutScript: MEASURE, viewport: { width, height: 900 }, out: join(dir, `${width}.png`) })).layout
     const narrow = await at(1024)
     assert.equal(narrow.direction, 'column', JSON.stringify(narrow))
     assert.ok(narrow.tracks >= 6, `the fixture's lanes are drawn: ${JSON.stringify(narrow)}`)
     assert.ok(Math.abs(narrow.timeline - narrow.today) <= 1, `the timeline is as wide as its box: ${JSON.stringify(narrow)}`)
-    assert.ok(narrow.track >= narrow.today - 200, `the tracks fill the box next to the 150 px names: ${JSON.stringify(narrow)}`)
+    assert.ok(narrow.track >= narrow.today - 200 && narrow.track <= narrow.today - 160 - 18, `the tracks fill the box next to the 150 px names, with 18 px for the last hour's label: ${JSON.stringify(narrow)}`)
     const wide = await at(1400)
     assert.equal(wide.direction, 'row', JSON.stringify(wide))
     assert.ok(wide.legend > 0 && Math.abs(wide.timeline + 22 + wide.legend - wide.today) <= 1, `the row: timeline, the 22 px gap, the legend: ${JSON.stringify(wide)}`)
