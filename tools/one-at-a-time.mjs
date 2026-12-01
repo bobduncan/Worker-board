@@ -87,10 +87,13 @@
 //   the queue only the runs the order puts before it start. Two runs of one checkout, or of the same work
 //   outside one (workOf), never go at once, and an idle run still waits
 //   until nothing runs. A run makes its slot's lock with `taking`, looks again, and starts only once its lock says it decided.
+// - F120 (2026-12-01): started itself or only imported (startedDirectly): the real paths of argv[1] and of this file (in lowercase on
+//   Windows) match: started. They differ, or argv[1] is not found, while `import.meta.main` is true: an error. Otherwise: an import.
+//   Any other failure to read either path, or not finding this file's own: an error. Never an end with 0 and nothing started.
 // - F125 (2026-12-01): the command gets no variable that names a git repository (GIT_PLACE): a git in it would work there.
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, statSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { appendFileSync, existsSync, statSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -1473,7 +1476,37 @@ export function holdPlace({ at, watch = null, until = null, lock = null, maxMs =
   })
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === '--hold-place') {
+/**
+ * Whether this file itself was started (an import starts nothing). F120: by the real paths, as Node gives an imported file's own path
+ * with every folder link resolved and argv[1] as typed: through a junction the two differed, so the tool started nothing and ended
+ * with 0 (a whole check was "green" in 15 s without one test). argv[1] that is no file (`-e` with a word, standard input, a worker
+ * made from text) is an import. The rule (chat 1): the paths match: started. `import.meta.main` is true but they differ, or argv[1]
+ * is not found (`--entry-url`): an error. Otherwise: an import. Any other failure to read either path, or not finding this file's
+ * own, is an error too. `import.meta.main` is only the safety net: a Node without it has undefined there.
+ */
+export function startedDirectly({ argv1 = process.argv[1], self = fileURLToPath(import.meta.url), main = import.meta.main, real = realpathSync } = {}) {
+  if (!argv1) return false
+  const whole = (one) => (process.platform === 'win32' ? real(one).toLowerCase() : real(one))
+  const own = whole(self)
+  let typed = null
+  try {
+    typed = whole(path.resolve(argv1))
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  if (typed === own) return true
+  if (main === true) throw new Error(`started as ${argv1}, which is ${typed === null ? 'no file path' : 'another file'}; start it by its path`)
+  return false
+}
+
+let direct = false
+try {
+  direct = startedDirectly()
+} catch (error) {
+  process.stderr.write(`one-at-a-time: cannot tell whether it was started itself, so nothing was started: ${error.message}\n`)
+  process.exit(1)
+}
+if (direct && process.argv[2] === '--hold-place') {
   // node tools/one-at-a-time.mjs --hold-place <ms> [--watch <pid>] [--until <file>] [--lock <landing lock>] [--max-ms <ms>]   (land.ps1's)
   const argv = process.argv.slice(2)
   const after = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined)
@@ -1485,7 +1518,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   const maxMs = Number(after('--max-ms'))
   holdPlace({ at, watch: Number.isInteger(watch) && watch > 0 ? watch : null, until: after('--until') ?? null, lock: after('--lock') || null, maxMs: Number.isFinite(maxMs) && maxMs > 0 ? maxMs : null }).then(() => process.exit(0))
-} else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+} else if (direct) {
   const [label, dashes, ...command] = process.argv.slice(2)
   if (!label || dashes !== '--' || command.length === 0) {
     process.stderr.write('Usage: node tools/one-at-a-time.mjs <label> -- <command and its arguments>\n')
