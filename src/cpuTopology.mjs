@@ -138,9 +138,9 @@ export function modeFileOf(env = process.env) {
 /** How old the mode file's beat may be before a reader takes it for no file (the queue's helper, S5). */
 export const MODE_BEAT_STALE_MS = 2 * 60 * 1000
 
-/** The mode file's content: the level, the masks in hex, their thread counts, since when and by whom, its owner and its beat. */
-export function modeOf({ level, masks, since, who, owner, beat }) {
-  return { level, masks: hexOf(masks), threads: { work: masks.threads.work, low: masks.threads.low }, since, who, ...owner, beat }
+/** The mode file's content: `slots` (test-slots: how many heavy runs go at once in Full, as `{ full }`) when known, the level, the masks in hex, their thread counts, since when and by whom, its owner and its beat. */
+export function modeOf({ level, masks, since, who, slots = null, owner, beat }) {
+  return { level, masks: hexOf(masks), threads: { work: masks.threads.work, low: masks.threads.low }, since, who, ...(slots === null ? {} : { slots: { full: slots } }), ...owner, beat }
 }
 
 /**
@@ -150,7 +150,7 @@ export function modeOf({ level, masks, since, who, owner, beat }) {
  * set while the start's write runs is never overwritten by it. `stop()` removes the file on a clean stop, when it is still
  * this board's. `run` records a write's failure (the server's loops.run); the writer itself never throws.
  */
-export function modeWriter({ file, owner, now = Date.now, write = writeAtomic, remove = path => rm(path, { force: true }), run = fn => fn() }) {
+export function modeWriter({ file, owner, slots = () => null, now = Date.now, write = writeAtomic, remove = path => rm(path, { force: true }), run = fn => fn() }) {
   let state = null
   let masks
   let chain = Promise.resolve()
@@ -163,7 +163,7 @@ export function modeWriter({ file, owner, now = Date.now, write = writeAtomic, r
         written = null
         return
       }
-      const mode = modeOf({ ...state, masks, owner, beat: now() })
+      const mode = modeOf({ ...state, masks, slots: slots(), owner, beat: now() })
       await write(file, `${JSON.stringify(mode)}\n`)
       written = mode
     })).catch(() => {})

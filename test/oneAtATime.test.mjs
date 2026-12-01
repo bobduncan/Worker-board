@@ -297,8 +297,10 @@ test('npm test runs through the helper, and the README says that the tests wait 
 // The person, 2026-10-31: "yes do 2 at a time", and a run that waited longest goes first. Two slots stay possible with
 // HEAVY_RUN_SLOTS=2; the default is one again since 2026-11-11 (below).
 test('with two slots two runs go at once; a third waits for one of them', async () => {
-  assert.equal(slotsOf({ HEAVY_RUN_SLOTS: '1' }), 1)
-  assert.equal(slotsOf({ HEAVY_RUN_SLOTS: '2' }), 2)
+  // A lock of its own: without one slotsOf reads the live board's mode file, and there the variable counts for nothing.
+  const apart = { HEAVY_RUN_LOCK: newLock() }
+  assert.equal(slotsOf({ ...apart, HEAVY_RUN_SLOTS: '1' }), 1)
+  assert.equal(slotsOf({ ...apart, HEAVY_RUN_SLOTS: '2' }), 2)
   assert.equal(slotPath('C:/t/heavy.lock', 1), 'C:/t/heavy.lock')
   assert.equal(slotPath('C:/t/heavy.lock', 2), 'C:/t/heavy.2.lock')
   const lock = newLock()
@@ -308,7 +310,7 @@ test('with two slots two runs go at once; a third waits for one of them', async 
   const flag = join(scratch, `flag-${counter}`)
   const slow = [...node(`const f = process.argv[1]; (function look() { if (require('fs').existsSync(f)) return console.log(Date.now()); setTimeout(look, 20) })()`), flag]
   const first = start(lock, 'first', slow, two)
-  const second = start(lock, 'second', [...node(`console.log(Date.now()); require('fs').writeFileSync(process.argv[1], '')`), flag], two)
+  const second = start(lock, 'second', [...node(`console.log(Date.now()); require('fs').writeFileSync(process.argv[1], '')`), flag], two, scratch)
   await until(() => existsSync(lock), 'a slot taken')
   const two1 = await second.done
   assert.equal(two1.code, 0)
@@ -347,8 +349,9 @@ test('a ticket whose process is gone does not hold up the queue', async () => {
 // a time across all chats. The lock lies in the PC's temporary folder, so every worktree and chat shares it.
 test('one at a time by default, across two folders: a run from another worktree waits for the first', async () => {
   assert.equal(DEFAULT_SLOTS, 1)
-  assert.equal(slotsOf({}), 1)
-  assert.equal(slotsOf({ HEAVY_RUN_SLOTS: 'x' }), 1)
+  const apart = { HEAVY_RUN_LOCK: newLock() }
+  assert.equal(slotsOf(apart), 1)
+  assert.equal(slotsOf({ ...apart, HEAVY_RUN_SLOTS: 'x' }), 1)
   const lock = newLock()
   const here = join(scratch, `worktree-a-${counter}`)
   const there = join(scratch, `worktree-b-${counter}`)
@@ -390,7 +393,7 @@ test('a stale lock in a slot beyond this run\'s own (its process gone) does not 
 
 test('a landing\'s gate waits in the same queue: land.ps1 gates with npm test, which runs through the helper', () => {
   const land = readFileSync(new URL('../tools/land.ps1', import.meta.url), 'utf8')
-  // S9: npm test with --gate, the light check, still through the helper.
+  // npm test with --gate (every test file), through the helper.
   assert.match(land, /\$gateBoardCommand = 'npm test -- --gate'/)
   assert.match(land, /Get-Setting 'gateBoard' 'npm test -- --gate'/)
   assert.doesNotMatch(land, /HEAVY_RUN_(HELD|LOCK|SLOTS)/, 'the landing never skips or moves the queue')
@@ -607,7 +610,7 @@ test('P4 (chat 1, 2026-11-27, in place of core review 2): gateWaits: a first-cla
   assert.equal(gateWaits(lock, 1), false, 'only an ordinary ticket waits')
   put(1000, { first: true })
   assert.equal(gateWaits(lock, 1), true, 'a gate waits and the one slot is held')
-  assert.equal(gateWaits(lock, 2), false, 'a second slot is free')
+  assert.equal(gateWaits(lock, 2), true, 'a second slot is free, but a gate starts only when nothing runs (RUNS_BESIDE_GATE, 2026-11-30)')
   writeFileSync(slotPath(lock, 2), lockText())
   assert.equal(gateWaits(lock, 2), true, 'both slots held')
   put(35 * 60_000, {})
@@ -693,7 +696,7 @@ test('P4 (chat 1\'s re-check, 2026-11-27): queueOrder puts a settling ticket (a 
   assert.deepEqual(order([settling, ordinary]), [settling.name, ordinary.name], 'no gate in the line: its own place')
   const later = { ...settling, name: name(-1000, 4) }
   assert.deepEqual(order([gate, later]), [gate.name, later.name], 'one that came after the gate stays after it')
-  assert.deepEqual(orderEntry('x.json', { first: true, order: ORDER_MARK, gaveWay: 2 }), { name: 'x.json', first: true, fair: true, settles: true }, 'a ticket as every reader reads it')
+  assert.deepEqual(orderEntry('x.json', { first: true, order: ORDER_MARK, gaveWay: 2 }), { name: 'x.json', first: true, fair: true, settles: true, beside: 0 }, 'a ticket as every reader reads it')
   assert.equal(orderEntry('x.json', { order: ORDER_MARK }).settles, false)
 })
 

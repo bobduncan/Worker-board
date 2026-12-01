@@ -1,0 +1,126 @@
+// The daily run of LAND_TEST (one check, 2026-11-30). It only tests the go-live code, so a go-live that changes none of that leaves it
+// out of its main run. Once a day it runs all the same: by itself, after the main run and the reruns passed and before the mod check, with
+// a limit of its own (land.ps1 Invoke-DailyRun). It never refuses a go-live (the core review of 2026-11-30: in the main run a slow or
+// hanging one refused good changes). What it found stands in that go-live's landings line (`daily`). src/goliveDailySteps.mjs files
+// its fix step. A go-live that changes the go-live code has the file in its main run, where it counts like any other (`own`).
+// Node's own modules only, and the two files beside it: land.ps1 copies them aside (tools/landing.mjs reads them).
+
+import { LAND_TEST, landTestWhy } from './goliveFiles.mjs'
+import { readRun } from './testEvents.mjs'
+
+/** After this many tries in one day without a verdict the go-lives of that day try no more, and a fix step is filed. */
+export const DAILY_TRIES = 3
+/** What a daily run found: it passed, it failed, or it gave no verdict (it was stopped, or it counted no failed test). */
+export const DAILY_RESULTS = ['green', 'red', 'none']
+
+const pad = number => String(number).padStart(2, '0')
+/** The local day of a moment (ms), `YYYY-MM-DD`. */
+const dayOf = (ms) => {
+  const at = new Date(ms)
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
+}
+
+/** The landings lines (the text of data/landings.jsonl) that have a daily run, as they are; a line nobody can read is passed over. PURE. */
+export function dailyLines(text) {
+  const found = []
+  for (const line of String(text ?? '').split('\n')) {
+    try {
+      const one = JSON.parse(line)
+      if (typeof one?.daily?.day === 'string' && DAILY_RESULTS.includes(one.daily.result)) found.push(one)
+    } catch {
+      // a line that is still being written, or an empty one
+    }
+  }
+  return found
+}
+
+/**
+ * Whether a landings line with a daily run says something of main. An `own` result does only when its go-live landed: else it is no
+ * verdict of the day and no try. What is due and what is owed go by the same rule.
+ */
+const counts = one => one.daily.own !== true || one.result === 'landed'
+
+/**
+ * Whether a go-live whose gate has passed so far makes the daily run now: `{ day, file, due, tries, own }`. It is due until a go-live
+ * of the same local day has its verdict (green or red), and no more after DAILY_TRIES of them without one (of those that count).
+ * `own`: this change (`changed`, its paths) touches what
+ * LAND_TEST tests, so the file was in the main run and no run of its own is made. PURE.
+ */
+export function dailyDue({ text, changed, now = Date.now() }) {
+  const day = dayOf(now)
+  const today = dailyLines(text).filter(one => one.daily.day === day && counts(one))
+  const tries = today.filter(one => one.daily.result === 'none').length
+  return { day, file: LAND_TEST, due: tries === today.length && tries < DAILY_TRIES, tries, own: landTestWhy({ changed }) !== null }
+}
+
+/**
+ * The daily result of a go-live whose own change touches what LAND_TEST tests and whose gate passed: green, as the file was in that gate
+ * and counted. null when the main run did not run it after all (its log, `output`, has no such line). PURE.
+ */
+export function ownDaily({ day, output }) {
+  if (!String(output).split(/\r?\n/).some(line => line.startsWith(`go-live check: runs ${LAND_TEST} (`))) return null
+  return { day, file: LAND_TEST, own: true, result: 'green', why: null, cases: [], open: [], log: null }
+}
+
+/**
+ * What the daily run by itself found, for the landings line: `{ day, file, own, result, why, cases, open, log }`. `output` is its log
+ * (kept at `log`), `verdict` what src/landing.mjs gateVerdict made of it, `events` its reporter's lines and `open` the files still open
+ * when it was stopped. Red only when its own summary counts failed tests; `cases` are then those it names. PURE.
+ */
+export function dailyOf({ day, output, verdict, events = '', open = [], log = null }) {
+  const daily = { day, file: LAND_TEST, own: false, result: 'none', why: verdict.why, cases: [], open, log }
+  if (verdict.ok) return { ...daily, result: 'green', why: null, open: [] }
+  const failed = [...String(output).matchAll(/^(?:ℹ|#) fail (\d+)\s*$/gm)].some(one => Number(one[1]) > 0)
+  if (verdict.stop !== undefined || !failed) return daily
+  return { ...daily, result: 'red', cases: readRun(events, LAND_TEST).cases, open: [] }
+}
+
+/** A go-live further back than this files no step any more (a lost record would otherwise file old ones again). */
+export const OWED_MS = 7 * 24 * 60 * 60 * 1000
+/** A case's longest name in a step: the work API keeps 4000 characters of a line. */
+const NAME_CHARS = 1000
+/** A failed case in a step's text, on one line: its full name in quotes. An open step that has these words already says it. */
+const caseLine = parts => `'${[parts].flat().join(' > ').replace(/\s+/g, ' ').trim().slice(0, NAME_CHARS)}'`
+
+/**
+ * What the daily runs owe a fix step, as src/redStep.mjs fileRedSteps takes it: a red one the change is not to blame for (`own`
+ * false), and a day with DAILY_TRIES tries and no verdict.
+ * Only an open red step that names each of its failed cases already says a red. One that gave no verdict never does, and neither does
+ * one in review: its fix may be live, and then this red shows that it did not hold. Any open step of the daily check says a day
+ * without a verdict. PURE.
+ */
+export function dailyOwed(text, now = Date.now()) {
+  const lines = dailyLines(text).filter(one => now - Date.parse(one.at) < OWED_MS)
+  const of = one => `the go-live of ${one.branch} (${String(one.head ?? '').slice(0, 8)}) at ${one.at}`
+  const owed = lines.filter(one => one.daily.result === 'red' && one.daily.own !== true).map((one) => {
+    const cases = (Array.isArray(one.daily.cases) ? one.daily.cases : []).map(caseLine)
+    return {
+      key: `red ${one.daily.day}`, files: [LAND_TEST], covers: { title: /^Daily check: \S+ failed$/, names: cases, closed: ['review'] },
+      step: () => ({
+        title: `Daily check: ${LAND_TEST} failed`,
+        text: [
+          `Description: ${LAND_TEST} failed in its daily run of ${one.daily.day}, in ${of(one)}. That change touches nothing it tests, so it was not refused for it.`,
+          cases.length === 0 ? 'Failed cases: none named.' : 'Failed cases:', ...cases.map(name => `- ${name}`),
+          `Log: ${one.daily.log ?? one.gateLog}.`,
+        ],
+      }),
+    }
+  })
+  for (const day of new Set(lines.map(one => one.daily.day))) {
+    const tries = lines.filter(one => one.daily.day === day && counts(one))
+    if (tries.length < DAILY_TRIES || tries.some(one => one.daily.result !== 'none')) continue
+    const open = [...new Set(tries.flatMap(one => (Array.isArray(one.daily.open) ? one.daily.open : [])))]
+    owed.push({
+      key: `none ${day}`, files: [LAND_TEST],
+      step: () => ({
+        title: `Daily check: ${LAND_TEST} gave no verdict`,
+        text: [
+          `Description: the daily run of ${LAND_TEST} gave no verdict on ${day}, in ${tries.length} tries: ${tries.map(one => `${of(one)} (${one.daily.why})`).join('; ')}.`,
+          `Files still open when a run was stopped: ${open.length === 0 ? 'none named' : open.join(', ')}.`,
+          `Logs: ${tries.map(one => one.daily.log ?? one.gateLog).join(', ')}.`,
+        ],
+      }),
+    })
+  }
+  return owed
+}

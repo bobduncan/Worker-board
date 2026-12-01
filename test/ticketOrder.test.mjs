@@ -12,7 +12,6 @@ import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { readTestQueue } from '../src/testQueue.mjs'
-import { waitsInRoom } from '../tools/big-suite.mjs'
 import * as tool from '../tools/one-at-a-time.mjs'
 
 const { BEAT_STALE_MS, MOVE_LINGER_MS, ORDER_MARK, aheadOf, copyStands, gateInLine, gateWaits, holdPlace, idleRoomOf, lineFolders, newTicketsOf, orderEntry, queueOrder, runOneAtATime, settleRoomOf, ticketsIn } = tool
@@ -365,15 +364,6 @@ test('a beat of a slot\'s lock that Windows refuses leaves no .beat file beside 
   assert.equal(await run.done, 0)
   assert.deepEqual(readdirSync(dirname(lock)).filter(name => name.endsWith('.beat')), [])
   await close()
-})
-
-test('waitsInRoom takes only a .json file for a ticket', () => {
-  const lock = newLock()
-  const text = JSON.stringify({ label: 'big', cwd: scratch })
-  put(`${lock}.queue`, `${ticketName(1)}.7.beat`, text)
-  assert.equal(waitsInRoom(`${lock}.queue`, 'big', scratch), false)
-  put(`${lock}.queue`, ticketName(1), text)
-  assert.equal(waitsInRoom(`${lock}.queue`, 'big', scratch), true)
 })
 
 /** A run in this process that waits for a held slot; `atTicket` as given. `stop` ends it as a stop signal does. */

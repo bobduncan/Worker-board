@@ -46,17 +46,19 @@ export const RESULTS = ['landed', 'refused', 'rolled-back', 'rollback-failed']
 /**
  * P3 (chat 1's third look at the go-live line): what a landing line's `kind` says, for a reader that must not parse `why`: landed,
  * slot-busy (another landing holds the lock), own-gate (a test file of the change failed again alone, or the mod gate's tests failed),
- * own-merge (the branch does not contain main), rolled-back, rollback-failed (main or a board may be broken), pc-fault (everything else).
+ * own-merge (the branch does not contain main), could-not-check (one check: a test run of the gate hung or ran out of time, so nobody
+ * can say whether the change is good; the line's `stop` has which run and its open files), rolled-back, rollback-failed (main or a board
+ * may be broken), pc-fault (everything else).
  */
-export const KINDS = ['landed', 'slot-busy', 'own-gate', 'own-merge', 'rolled-back', 'rollback-failed', 'pc-fault']
-/** The stages land.ps1's `Refuse` names that are no fault of the PC (any other stage, or none, is `pc-fault`). */
-const OWN_STAGES = ['slot-busy', 'own-gate', 'own-merge']
+export const KINDS = ['landed', 'slot-busy', 'own-gate', 'own-merge', 'could-not-check', 'rolled-back', 'rollback-failed', 'pc-fault']
+/** The stages land.ps1's `Refuse` names that are kinds of their own (any other stage, or none, is `pc-fault`). */
+const STAGES = ['slot-busy', 'own-gate', 'own-merge', 'could-not-check']
 /** A landing line's `kind` from its `result` and the `stage` land.ps1's refusal named (`Refuse <why> <stage>`). Never from `why`. */
 export function landingKind({ result, stage = null } = {}) {
   if (result === 'landed') return 'landed'
   if (result === 'rolled-back') return 'rolled-back'
   if (result === 'rollback-failed') return 'rollback-failed'
-  return result === 'refused' && OWN_STAGES.includes(stage) ? stage : 'pc-fault'
+  return result === 'refused' && STAGES.includes(stage) ? stage : 'pc-fault'
 }
 
 const pad = number => String(number).padStart(2, '0')
@@ -126,9 +128,9 @@ export const loadOnly = output => {
 
 /** `gatePassed`, and for a run that did not pass the failing test files it names (`files`, only when it names some). */
 export function gateVerdict(output, kind = 'board', exitCode = undefined) {
-  const { stalled, ...verdict } = gatePassed(output, kind, exitCode)
-  // F39: a stalled run names no files to run again alone: a rerun of the open ones would prove nothing (the refusal stands).
-  const files = verdict.ok || stalled === true ? [] : failingFiles(output)
+  const verdict = gatePassed(output, kind, exitCode)
+  // F39: a run that was stopped names no files to run again alone: a rerun of the open ones would prove nothing (the refusal stands).
+  const files = verdict.ok || verdict.stop !== undefined ? [] : failingFiles(output)
   return files.length > 0 ? { ...verdict, files } : verdict
 }
 
@@ -137,19 +139,20 @@ export function gateVerdict(output, kind = 'board', exitCode = undefined) {
  * at the start of a line: "ℹ fail N" (the board's tests; "# fail N" in the tap reporter) or " N fail" (the mod's). A name
  * of a test that says "fail 0" is no summary; a nested run's summary is indented; a missing summary is a failure (a grep
  * under `set -e` once let a red merge through). Every summary of the run must say 0, and the command must have ended
- * with 0 when `exitCode` is given.
+ * with 0 when `exitCode` is given. A run that was stopped also has `stop`: `limit` (its time was up), `stall` (no output for too
+ * long) or `queue` (it never got its slot).
  */
 export function gatePassed(output, kind = 'board', exitCode = undefined) {
   // F14: a gate land.ps1 stopped at its clock (or at the queue's bound) says so in its log: that line is the verdict, not "no summary".
-  const stopped = /^the gate (?:command )?(?:ran|waited) longer than .+? and was stopped\s*$/m.exec(stripAnsi(output))
-  if (stopped !== null) return { ok: false, why: stopped[0].trim(), cause: 'pc' }
+  const stopped = /^the gate (?:command )?(ran|waited) longer than .+? and was stopped\s*$/m.exec(stripAnsi(output))
+  if (stopped !== null) return { ok: false, why: stopped[0].trim(), stop: stopped[1] === 'ran' ? 'limit' : 'queue', cause: 'pc' }
   // F39 (chat 1's review, blocker 2): a run tools/test.mjs ended at its stall watchdog is refused, whatever else it printed: node
   // --test held back the results of the files after the open one, so a failure there would be lost.
   const stalled = /^stalled: no test output for .+$/m.exec(stripAnsi(output))
-  if (stalled !== null) return { ok: false, why: `the test run stalled (${stalled[0].trim()})`, stalled: true, cause: 'pc' }
+  if (stalled !== null) return { ok: false, why: `the test run stalled (${stalled[0].trim()})`, stop: 'stall', cause: 'pc' }
   // F39, the re-check: the same for a run the one-at-a-time helper stopped at its cap (its results are cut off as well).
   const capped = /^one-at-a-time: .+ ran longer than \d+ minutes and was stopped\s*$/m.exec(stripAnsi(output))
-  if (capped !== null) return { ok: false, why: `the test run was stopped at its cap (${capped[0].trim()})`, stalled: true, cause: 'pc' }
+  if (capped !== null) return { ok: false, why: `the test run was stopped at its cap (${capped[0].trim()})`, stop: 'limit', cause: 'pc' }
   const pattern = kind === 'mod' ? /^\s*(\d+) fail\s*$/ : /^(?:ℹ|#) fail (\d+)\s*$/
   const fails = stripAnsi(output).split(/\r?\n/).map(line => pattern.exec(line)?.[1]).filter(found => found !== undefined).map(Number)
   if (fails.length === 0) return { ok: false, why: `no summary line in the output (a line "${kind === 'mod' ? 'N fail' : 'fail N'}" is missing)`, cause: 'pc' }
@@ -430,10 +433,30 @@ export function inspectorDecision({ boards, processes = [], connections = [] }) 
  * RESULTS. `boards` is `[{ port, commit, since }]` as they answered after the restart. `branches` (2026-11-09, workers clean up after
  * themselves): `{ swept, kept, landed }`: the landed branches the sweep at the start deleted on the remote, those it kept with why
  * ("<name> (<why>)"), and what became of the landed branch after the landing (`{ remote, local }`, each "removed" or "kept: <why>";
- * null before that point).
+ * null before that point). One check: `check` is checkOf's, or null; `stop`, for a refusal because a run of the gate was stopped, is
+ * `{ run, by, file, open, quietMin }` (tools/landing.mjs stop-kind), else null; `daily` is the daily run's, `{ day, file, own, result,
+ * why, cases, open, log }` (src/goliveDaily.mjs), or null when this go-live has none.
  */
-export function landingLine({ at, by, branch, head, before, after = null, trial = null, result, stage = null, why = null, boards = [], cold = false, gateLog = null, branches = null }) {
+export function landingLine({ at, by, branch, head, before, after = null, trial = null, result, stage = null, why = null, boards = [], cold = false, gateLog = null, branches = null, check = null, stop = null, daily = null }) {
   if (!RESULTS.includes(result)) throw new Error(`result must be one of ${RESULTS.join(', ')}, not ${result}`)
   const cleaned = { swept: Array.isArray(branches?.swept) ? branches.swept : [], kept: Array.isArray(branches?.kept) ? branches.kept : [], landed: branches?.landed ?? null }
-  return asciiJson({ at, by, branch, head, before, after: result === 'refused' ? null : after, trial, result, kind: landingKind({ result, stage }), why, boards, cold: cold === true, gateLog, branches: cleaned })
+  return asciiJson({ at, by, branch, head, before, after: result === 'refused' ? null : after, trial, result, kind: landingKind({ result, stage }), why, boards, cold: cold === true, gateLog, branches: cleaned, check, stop, daily })
+}
+
+/**
+ * One check (2026-11-30): what a go-live's main run says of the PC in its output (src/pcSpeed.mjs), for the landing line's `check`:
+ * `{ starts: { of, failed, medianMs, highestMs } | null, level, mainMin, slow }`. `starts` and `level` come from its first "pc speed"
+ * line (right before the tests), `mainMin` (minutes awake) and `slow` from its last "main run" line (a test may quote one before); each
+ * is null where there is no such line (a run that was stopped, or an older one). PURE.
+ */
+export function checkOf(output) {
+  const text = stripAnsi(output)
+  const said = /^pc speed: (\d+) program starts, (?:none worked|median (\d+) ms, highest (\d+) ms), (\d+) failed; CPU level (\w+)\s*$/m.exec(text)
+  const main = [...text.matchAll(/^main run: (\d+\.\d) min awake(, slow: .+?)?\s*$/gm)].at(-1)
+  const number = word => (word === undefined ? null : Number(word))
+  return {
+    starts: said === null ? null : { of: Number(said[1]), failed: Number(said[4]), medianMs: number(said[2]), highestMs: number(said[3]) },
+    level: said === null || said[5] === 'unknown' ? null : said[5],
+    mainMin: main === undefined ? null : Number(main[1]), slow: main === undefined ? null : main[2] !== undefined,
+  }
 }
