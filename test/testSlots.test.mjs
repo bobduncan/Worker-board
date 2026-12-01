@@ -55,6 +55,10 @@ test('from the setting to the queue: the board\'s own writer gives the number in
     assert.equal(now(), 1, 'Low is one, whatever the setting')
     await writer.level({ level: 'full', since: 1, who: 'x' })
     assert.equal(now(), 2)
+    // Away beside it: the file carries both, and Away alone changes no number (its own number comes after 2 is measured).
+    const away = { since: 5, who: 'x', until: null, weekStopAt: null }
+    await writer.level({ level: 'full', since: 1, who: 'x', away })
+    assert.deepEqual([writer.written().away, writer.written().slots, now()], [away, { full: 2 }, 2])
     writer.stop()
     assert.equal(now(), 1, 'a board that stopped takes its file away')
   } finally {
@@ -83,6 +87,8 @@ test('the CPU line says how many test runs go at once now, in Full and in Low; n
   assert.match(page.cpuView({ ...cpu, testSlots: 2 }).count, /^full power · up to 2 test runs at once$/)
   assert.match(page.cpuView({ ...cpu, level: 'low', testSlots: 1 }).count, /lowest priority.* · one test run at a time$/)
   assert.equal(page.cpuView({ ...cpu, testSlots: 2 }, 'low').count, '', 'nothing while a switch is on its way')
+  // With Away on its own line says it too.
+  assert.match(page.cpuView({ ...cpu, testSlots: 2, away: { since: 1, who: 'x', until: null } }).count, /^Away: full power, the PC stays awake until you switch Away off · up to 2 test runs at once$/)
   for (const testSlots of [null, undefined]) assert.doesNotMatch(page.cpuView({ ...cpu, testSlots }).count, /test run/)
 })
 
