@@ -41,15 +41,15 @@ test('a backlog of 40 MB is read in one scan, every answer in it counted',async(
 }))
 
 // B1674: the most CPU time one turn of the loop may use while the backlog is read (the measured numbers are in the comment below).
-const SCAN_TURN_MS=150
+const SCAN_TURN_MS=130
 // Point 2: the board keeps answering: no turn of its loop works long while 64 MB are read.
 // Mutant (the backlog read in one buffer and every line of it parsed at once): one turn of hundreds of ms.
 // B1674: this case took the longest gap of a 5 ms timer by the clock, limit 150 ms, and failed one go-live check on a busy PC (1056
 // ms); its own mutant passed (gaps of 98 to 127 ms). Now: the CPU time of the loop's own thread in one turn (loopCpu.mjs), and lines
-// of 1 KB (were 64 KB), so the mutant parses some 60 times as many. What failing looks like: "one turn of the loop worked for <n>
+// of some 400 bytes (were 64 KB), so the mutant has far more of them to parse. What failing looks like: "one turn of the loop worked for <n>
 // ms", when a scan reads much more than a chunk of 1 MB at a time, or parses every line. The number of turns proves nothing.
 test('while a 64 MB backlog is read, no turn of the board\'s loop works long',async t=>place(async({root,transcripts})=>{
-  await backlog(join(transcripts,'advisor.jsonl'),64,30,1024)
+  await backlog(join(transcripts,'advisor.jsonl'),64,30,128)
   // The clock is the fixture's day (2026-11-05): with the real clock the 7-day summary had left its answers behind by 2026-11-13.
   const collector=createSpendingCollector({dir:root,transcripts,clock:()=>at+1});await collector.load()
   const {turnMs}=await turnCpu(()=>collector.scan([{session:'advisor',name:'Advisor',role:'advisor'}]))
