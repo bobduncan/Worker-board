@@ -79,6 +79,13 @@ test('Main\'s or another chat\'s hold: a note to Main; the person\'s own hold: n
   assert.deepEqual(run(held(49, { by: 'Lava - Advisor' })), [[key(49), 'wake', 'Lava - Advisor']])
 })
 
+test('B1682: a partner listed as "Maps: 2" whose "held:" line says "Maps 2" (History\'s cleaned name) is the partner: a word', () => {
+  const partner = { ...PARTNER, name: 'Lava - Maps: 2' }
+  assert.deepEqual(run(held(49, { by: 'Maps 2' }), T0, { partner }), [[key(49), 'wake', 'Lava - Maps: 2']])
+  // Another chat's hold is still a note.
+  assert.deepEqual(run(held(49, { by: 'Maps 3' }), T0, { partner }), [[key(49), 'send', null]])
+})
+
 test('the partner\'s own hold with its chat missing, or its Workers mod unloaded: a note to Main', () => {
   assert.deepEqual(run(held(49), T0, { partner: null }), [[key(49), 'send', null]])
   assert.deepEqual(run(held(49), T0, { partner: { ...PARTNER, modGone: { since: T0 - H } } }), [[key(49), 'send', null]])

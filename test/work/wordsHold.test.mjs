@@ -21,6 +21,11 @@ test('its words, who set it and since when, by the newest "held:" line', () => {
   assert.deepEqual(wordsHoldOf(exact), { words: 'a date', by: 'person', since: new Date(2026, 11, 1, 8, 0, 30).getTime() })
 })
 
+test('B1682: the "held:" line of a chat whose name had ": " (History writes "Maps 2" for "Maps: 2") is read, with that name', () => {
+  const step = item({ 'Waits for': 'a date' }, [line(H, 'a date', 'Maps 2')])
+  assert.deepEqual(wordsHoldOf(step), { words: 'a date', by: 'Maps 2', since: NOW - H })
+})
+
 test('a hold with no "held:" line has no time: no wait on purpose', () => {
   const step = item({ 'Waits for': 'a date' })
   assert.equal(wordsHoldOf(step).by, null)

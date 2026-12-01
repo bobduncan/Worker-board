@@ -73,7 +73,6 @@ export async function readLoopLock(read) {
  * B1638: its own synchronous work is timed as a part of sync's (`mark`, rebuildMarks.mjs `span`): `own.off` ends the stretch before
  * each await of a port and `own.on` begins the next after it, so a port's work and the wait for it are never counted as its own.
  */
-/** A wake through its port: `{ message, why }`, the message or null (sent before), and why it failed when it threw. */
 /**
  * B1693 (chat 1's review): old-hold's failed words of a key closed as dropped before its note to Main, one by one, each by the outbox's
  * own close in its own turn (only a word still waiting, or failed with no copy: store.mjs `close`). False as soon as one is not closed
@@ -84,7 +83,8 @@ export async function closeWordsIn(outbox, ids, why, now) {
   return true
 }
 
-const wakeBy = (ports, one) => Promise.resolve().then(() => ports.wake(one))
+/** A wake through its port: `{ message, why }`, the message or null (sent before), and why it failed when it threw. */
+const wakeBy =(ports, one) => Promise.resolve().then(() => ports.wake(one))
   .then(message => ({ message: message ?? null, why: null }), error => ({ message: null, why: error instanceof Error ? error.message : String(error) }))
 
 export async function applySync(findings, ports, noted = new Set(), { mark = UNMARKED } = {}) {

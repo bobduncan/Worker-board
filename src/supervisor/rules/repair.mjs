@@ -33,7 +33,7 @@ import { PARTNER_AGAIN_MS, isPartnerAskWord, isRoutedToPartner, partnerAskWords 
 import { afterPause, isHolding } from '../../work/pause.mjs'
 import { refineWaitOf } from '../../work/refineWait.mjs'
 import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
-import { isReportOrAsked } from '../../work/reportLines.mjs'
+import { isReportOrAsked, writerName } from '../../work/reportLines.mjs'
 import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
 import { hasEnded, nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
@@ -893,7 +893,9 @@ function oldHoldFix({ key, id, text, by, partner, prefix, outbox, noted, isModGo
     const close = words.filter(message => message.state === 'failed' && message.retriedAs === undefined).map(message => message.id)
     return { do: 'send', text: `${text} (the word to ${words[0].to} did not arrive)`, close }
   }
-  const isPartners = partner !== null && plain(partner, prefix) === plain(by, prefix) && !isModGone(partner)
+  // B1682: History writes a name with ": " cleaned ("Maps: 2" as "Maps 2", reportLines.mjs `writerName`), so the partner's name is
+  // compared both as listed and as History writes it.
+  const isPartners = partner !== null && [plain(partner, prefix), plain(writerName(partner), prefix)].includes(plain(by, prefix)) && !isModGone(partner)
   return isPartners ? { do: 'wake', chat: partner, id, text, quiet: true } : { do: 'send', text }
 }
 
