@@ -15,7 +15,7 @@
 // an event. The kinds name the fault of the review they catch (fault1 ... fault5) where one does.
 import '../../src/gitEnv.mjs' // first (F125)
 import { execFile, execFileSync } from 'node:child_process'
-import { cp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { goliveRunner } from '../../src/goliveRunner.mjs'
@@ -304,7 +304,7 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     ...L.LINE_FILES,
     writeFile: async (...w) => { if (dead) throw stopped(); if (faults.on && rnd() < 0.04) { say('line write fails'); throw ioFault() } return L.LINE_FILES.writeFile(...w) },
     rename: async (...w) => { if (dead) throw stopped(); if (faults.on && rnd() < 0.02) { say('line rename fails'); throw ioFault() } return L.LINE_FILES.rename(...w) },
-    readFile: async (...w) => { if (dead) throw stopped(); if (faults.on && rnd() < 0.03) { say('line read fails'); throw ioFault() } return L.LINE_FILES.readFile(...w) },
+    readFile: async (...w) => { if (dead) throw stopped(); if (faults.on && rnd() < 0.03) { say('line read fails'); throw ioFault() } return readFile(...w) },
   }
   /** Whether the go covers `h`: its own head, or that plus commits by the runner or a clean builder's merge alone (an independent check). */
   const covers = async (g, h) => {
@@ -414,7 +414,7 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     if (out.did === 'threw' && !/EIO|EBUSY/.test(out.why)) bad('threw', out.why)
     for (const c of startChecks.splice(0)) {
       if (c.head === null) continue
-      const gos = G.parseGos(await L.LINE_FILES.readFile(G.goFileOf(data), 'utf8').catch(() => ''))
+      const gos = G.parseGos(await readFile(G.goFileOf(data), 'utf8').catch(() => ''))
       const g = G.goFor(gos, c.branch)
       if (g === null) bad('started-without-go', `${c.branch} started at ${c.head.slice(0, 7)} with no standing go`)
       else if (!(await covers(g, c.head))) bad('started-uncovered', `${c.branch} started at ${c.head.slice(0, 7)}, not covered by the go on ${g.head.slice(0, 7)}`)
