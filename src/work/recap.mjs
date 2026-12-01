@@ -9,6 +9,7 @@
 import { sinceMs, valueOf } from './item.mjs'
 import { itemsOf } from './read.mjs'
 import { CHANGE_CHARS, CONTEXT_CHARS, checkedCount, headingOf, isBeforeAfter, plainFaults, recapParts } from './recapWords.mjs'
+import { isReport } from './reportLines.mjs'
 
 export const RECAP_WINDOW_MS = 24 * 60 * 60 * 1000
 /**
@@ -106,8 +107,11 @@ const stampMs = line => {
   const found = STAMP.exec(line ?? '')
   return found === null ? Number.NaN : sinceMs(found[1])
 }
-/** When the step was last reported (its last move to review, or "reported again"), NaN if never. */
-const reportedAt = step => stampMs((step.sections.get('History') ?? []).findLast(line => / → review\b|: reported again\b/.test(line)))
+/**
+ * When the step was last reported (reportLines.mjs `isReport`: its last move to review, or "reported again"), NaN if never. Were free
+ * words to count (B1642), a checkpoint after a recap would have the step get a second recap for the same report.
+ */
+const reportedAt = step => stampMs((step.sections.get('History') ?? []).findLast(line => isReport(line)))
 
 /** The review: whether a recap of step `step` was made since its last report (it gets one recap per report). */
 export function recapMadeSince(items, step) {

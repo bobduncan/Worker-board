@@ -10,10 +10,11 @@
 // outbox (its envelopes and their outcomes) and its lane (its report, its mod, the pause and the limits). The board side
 // (src/work/handoverBoard.mjs) gathers the facts, carries out what `decide` answers and writes the envelope.
 
-import { REPORTED, clearOwed, clearedStageOf, modAtLeast, handedBackOf } from '../clearOwed.mjs'
+import { clearOwed, clearedStageOf, modAtLeast, handedBackOf } from '../clearOwed.mjs'
 import { match } from './handOut.mjs'
 import { GIVEN_BACK, GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, holderTimers, isPutDownLine, markerStep } from './holderTimers.mjs'
 import { sinceMs, valueOf } from './item.mjs'
+import { boardCheckOf, isHandedIn } from './reportLines.mjs'
 import { reportCheckFailedOf } from './resultCheck.mjs'
 import { holdEndOf } from './pause.mjs'
 import { chatEffort, familyOf, isSetRefused } from './effort.mjs'
@@ -62,8 +63,6 @@ const WAKING = ['waiting-sender', 'on-its-way', 'sent', 'launched']
 
 /** The states in which a step is its worker's work now. */
 const HOLDS = ['taken', 'in progress', 'waiting on you']
-// A History line that reports a step: clearOwed.mjs REPORTED, the one rule (its move to review or into the go-live line, a report again).
-const CHECKED = /\bserver: check (?:passed|failed)\b/
 const LINE_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):/
 
 const kindOf = item => valueOf(item, 'Kind') ?? 'step'
@@ -269,8 +268,10 @@ export function notOfferedAgain(items, name, prefix = '') {
 }
 
 /**
- * The worker's newest report whose board check has not ended: the step it moved to review (or reported again) last, still
- * in review, with no "server: check passed/failed" line after that report. `{ id }` or null.
+ * The worker's newest report whose board check has not ended: the step it handed in last (reportLines.mjs `isHandedIn`: its move to
+ * review or into the go-live line, or a report again), still in review, with no check line of the board's own after that report
+ * (`boardCheckOf`). `{ id }` or null. B1642: free words are neither. A checkpoint with "→ review" would show "Checking" for a check
+ * that had failed; one that quotes "server: check failed" would end a running check, and the worker could get its next task early.
  */
 export function checkPendingOf(items, name, prefix = '') {
   let newest = null
@@ -278,7 +279,7 @@ export function checkPendingOf(items, name, prefix = '') {
     if (kindOf(item) !== 'step') continue
     const lines = historyOf(item)
     lines.forEach((line, index) => {
-      if (!REPORTED.test(line)) return
+      if (!isHandedIn(line)) return
       const found = LINE_WHO.exec(line)
       if (found === null || plain(found[2], prefix) !== plain(name, prefix)) return
       const at = sinceMs(found[1])
@@ -287,7 +288,7 @@ export function checkPendingOf(items, name, prefix = '') {
   }
   if (newest === null || stateOf(newest.item) !== 'review') return null
   const after = historyOf(newest.item).slice(newest.index + 1)
-  return after.some(line => CHECKED.test(line)) ? null : { id: valueOf(newest.item, 'Id') }
+  return after.some(line => boardCheckOf(line) !== null) ? null : { id: valueOf(newest.item, 'Id') }
 }
 
 /** The board's "back to you" words for a report whose check failed (as the reconciler words them, reconcile.mjs). */

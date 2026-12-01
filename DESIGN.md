@@ -2455,8 +2455,8 @@ step on "check pending" for good.
   changes. The state carries `loops: { failing, line }`.
 - **A stuck check**: the reconciler asks the server-only action `recheck-stuck` (skipping the checks that run now):
   a step in review whose last check line is "check pending" from more than 2 minutes ago is checked again, with the
-  History line "check run again: it stood on check pending for more than 2 minutes"; at most 3 times per report, then
-  it waits for the person's Check again.
+  History line "check run again: it stood on check pending for more than 2 minutes"; at most 3 times per report or "check
+  asked again" (`reportLines.mjs` `isReportOrAsked`, B1642: never free words), then it waits for the person's Check again.
 - **A base branch off its remote** (B598, the fix of X45): the check's line "main of <repo> is not the same as
   origin/main" goes on with which case it is (`check.mjs` `baseFault`): behind (fast-forward it), holding commits the
   remote lacks (push them), both, or behind with uncommitted edits in files the fast-forward would change (named, as
@@ -2475,8 +2475,8 @@ step on "check pending" for good.
   test and every one is gone now: "the branch X is still there" (X is in no repository's local branches), "the worktree P is still
   on/there" (no repository lists P), "the branch X is still on origin of R" (the remote branch is gone, or now on origin's base);
   the view's `branches` (`check.mjs` `faultsNow`). Once per failed check (its key names the check's minute). It looks at nothing
-  for a step whose check runs (`live.checking`, a "check pending" line), after a report that came after the failed check, after its
-  own re-run, in the first 5 minutes after a board start, nor while a landing runs (`data/landing.lock`, not stale): the rule
+  for a step whose check runs (`live.checking`, a "check pending" line), after a report or a "check asked again" that came after the
+  failed check (`reportLines.mjs` `isReportOrAsked`, B1642: never free words), after its own re-run, in the first 5 minutes after a board start, nor while a landing runs (`data/landing.lock`, not stale): the rule
   `skips` says so. Its fix is `recheck` with `again`: the action `recheck-base` writes one line, "check run again by the board (faults
   gone): <why>" (no "check pending" line, so every reader still sees the failed check it re-runs). A pass is written as every pass
   is; the outbox sweep (`outboxSweep.mjs` `whyClosed`) closes a back word still waiting for the worker, made before the pass, with the why
@@ -3590,9 +3590,8 @@ worker for another try, until the attempts stall; only then the person's call, w
     was last handed in decides: by its report, or by its move to "in line" in a flow with a go-live line (`lineUp`). There is
     one record per hand-in: the landing (in line → review) is no hand-in, so it writes none (`isOwesRecorded`), but for a step
     that went in the line before the record; a step that comes back from the line is handed in anew, with a record of its own.
-    Only the line `move` writes counts (`handIn`: a state's name, the arrow, the new state,
-    then the end or " ("), or "reported again", for the last report (`REPORTED`) too: a checkpoint with "→ review" in its
-    words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
+    Only the line `move` writes counts, or "reported again", for the last report too (B1642: `reportLines.mjs`, the rule that the
+    ten readers listed in "What counts as a report" ask too): a checkpoint with "→ review" in its words hides nothing. No edit after it changes that, by any call or by hand: points emptied or replaced, a Standard set to none;
     nor do points written into a step that owed none.
     An owed check is over as before: it passed, its fix is done (`fixesThrough`), the person's tick or Accept, or a board
     whose settings name no partner (B1634: never one whose chat is only missing from the list). A report again works it out anew, but a check that is owed and has not passed, nor its fix, stays
@@ -5764,8 +5763,8 @@ On 2026-10-24 three reported steps ended in no clear: Workers 4 and 1 (an older 
 turn-ended, no log and no reason on the board, and Worker 2 (19:10) was refused its log while its background work ran
 (HTTP 409); each took its next step on the old conversation. The mod decides the clear once, at the end of the
 reporting turn, and when that moment fails nothing tries again. So the board, which sees both ends, keeps the account
-(`src/clearOwed.mjs`): a worker whose last report (its own History line to review, or reported again) is newer than its
-last clear (its card's `cleared`, now kept as `lastCleared` whatever came after) owes a clear (`clearOwed` on its lane).
+(`src/clearOwed.mjs`): a worker whose last report (its own History line that hands a step in, `reportLines.mjs` `isHandedIn`:
+see "What counts as a report (B1642)") is newer than its last clear (its card's `cleared`, now kept as `lastCleared` whatever came after) owes a clear (`clearOwed` on its lane).
 While it does, for a Workers mod of 0.17.0 or newer (the version its last call said): the reconciler's and the pull's
 line of its next step waits (`reconciled.held`), its mod's take hands out no step line, its work tool's take is refused
 ("Not yet: this chat is cleared after B12 first ..."), and once the chat is free, nothing it started runs in the
@@ -5808,7 +5807,8 @@ worker: `lastReportOf` skips it, so no clear is owed, `clearOwed` and `not-clear
 check did not fail, and until the worker reports again and that check passes (`handedBackOf`; a dropped step holds
 nothing) the reconciler gives it no new step: no give (`idleWorkers`, `reconciled.handedBack`) and no delivery of a
 queued one, and its `work next` says "The board's check of your report B727 failed: fix what it names and report
-B727 again first". A worker that never reports again is `review-wait`'s and the health summary's, not this rule's.
+B727 again first". Only the board's own lines make or end it (B1642, `reportLines.mjs`): a checkpoint the worker writes while it
+mends the step, with "→ review" or "server: check passed" in its words, is neither a report nor a check. A worker that never reports again is `review-wait`'s and the health summary's, not this rule's.
 Tests: `test/failedCheckHandBack.test.mjs` (B727's lines through `buildState`, the rule, the `work next` words).
 B763 (X86 came back, X100, 2026-10-28: Worker 3 reported B727 at 12:28 as the person paused; its turn ended at 12:29 inside
 the pause, and after Resume all at 12:52 its mod refused the owed clear every minute "the person pauses the chats", so every
@@ -8967,7 +8967,8 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   beside a chat's tests) and, only when the branch touches `mods/workers/`,
   `claude.exe plugin test .` in its `mods/workers` (the app's own command-line program under its data folder, never the desktop
   app: none found is a refusal), with `NO_COLOR=1` and no `FORCE_COLOR`; since 2026-11-30 through the queue, at the gate's place. It passes only on the run's own summary line (`src/landing.mjs`,
-  `gatePassed`, colour codes stripped first): `ℹ fail 0` (the mod: ` 0 fail`) at the start of a line, every summary 0, the command's exit code 0; a missing
+  `gatePassed`, colour codes stripped first): `ℹ fail 0` (the mod: ` 0 fail`) at the start of a line, every summary 0, the command's exit code 0; a run that says it ran 0 tests
+  or that a test file failed as a whole is a failure too (F117, "A file's own failure" below); a missing
   summary is a failure, and "fail 0" inside a test's name is none (a grep under `set -e` once let a red merge through). The
   run's output goes to `data/landings/<time>-<branch>.log`, which a refusal names, with the failing test files. **A run that
   fails under load** (2026-11-07: row-words was refused twice by live-board tests that pass alone, different sets each time; two
@@ -9136,7 +9137,7 @@ text") is `art-inbox/B914/row-chosen.png`.
   "Card:" line and `workerState`'s words to the main chat, Stop task, the Supervisor rules that read `lane.task.stepId`
   (health, builderHolds, parkedOf, heldElsewhere, cards), an ask's step, the queue's `onNow`, `aheadOf`, `whyNot` and the
   rows of the main chat and the partner's chats. `lane.eta` is the card's time for those readers. `lastTask` (B148) and
-  `isWithoutTime` are the store's for a worker: the step it reported last (its newest `→ review` line) and a held step without
+  `isWithoutTime` are the store's for a worker: the step it reported last (its newest own move to review, `reportLines.mjs` `isMoveToReview`) and a held step without
   a size; a worker holding no step is never "No time" (G7).
 - **History**: a line's `source` is 'step' when the worker holds a step, else null; 'plan' and 'unrecorded' are no longer
   written, and old lines still read (`taskOf`'s `before.source`, `today()`).
@@ -10125,7 +10126,8 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
     that is noted: green. An `own` result of a go-live that did not land says nothing of main: it is no verdict and no try, both for
     what is due and for the step of a day without a verdict (`counts`).
   - The landings line has `daily`: `{ day, file, own, result, why, cases, open, log }`, else null. `result` is `green`, `red` (its own
-    summary counts failed tests; `cases` are those its reporter names, with their full names) or `none` (it stalled, ran out of time or
+    summary counts failed tests, or the file failed as a whole, see F117: `whole` then says why, also in the step's words, and an open step
+    must have those words to stand for it; `cases` are those its reporter names, with their full names) or `none` (it stalled, ran out of time or
     counted no failed test; `open` names the files still open). `log` is its output's file, null for `own`.
   - The board files one step for a red one that is not `own`, with its cases, and one for a day with 3 tries and no verdict
     (src/goliveDailySteps.mjs, from the landings lines of the last week; its record is data/golive-daily-filed.json). It looks a
@@ -10163,7 +10165,7 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   files, now also writes a `fail` line per failed case with its full name: the names of the groups around it, which the log's list of
   failures leaves out, and `late` when it only timed out, also on a limit of its own (the text of its error, by gateVerdict's
   `LOAD_FAILURE`), or was cancelled. Such an own limit still counts as done in the `end` line. A file that failed outside any case (it could not be
-  loaded, or its process ended early) gets one with no case.
+  loaded, its process ended early, it had an error after its tests, or it sent no test) gets one with no case.
   A group that failed only for a case in it and a todo get none; a failed hook and the cases it cancelled do. When the run ends by
   itself, a `summary` line follows with its number of tests, so a run that stalled or was stopped has none. Nothing of it goes into
   the log, whose readers would take it for part of a failure. The daily run's step and the comparison with main use it.
@@ -10183,12 +10185,61 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
 
   So the reporter writes a line with no case, once for a file, in three more situations: that diagnostic; an end with a signal or a code
   other than 1; and, when the whole run ends, a file that began tests but sent no summary of its own (not at the file's end, as node may
-  hold back what a file sent). A test has begun once it is taken up (`test:dequeue`). Its `test:start` comes only with its result, and an early
-  end can cut that off: a file whose first test passed and whose second then called `process.exit(0)` at once sent no result at all. A file that starts no test, or skips all of them, gets none. In a main run only a file that really ended
-  early gets such a line, and it changes nothing there: the other readers of these lines (the open files of a stall or a stop, the
-  files' times with P4's list, how long nothing has ended) pass it over, and a run's failed files come from its log. `process.exit(0)` in a
-  file whose tests had all passed is still green in a main run, as before. A newer Node must show the table again before the rules
+  hold back what a file sent). A test or group has begun once it is put in node's queue or taken up (`test:enqueue`, `test:dequeue`). Its `test:start` comes only with its result, and an early
+  end can cut that off: a file whose first test passed and whose second then called `process.exit(0)` at once sent no result at all. The other readers of these lines (the open files of a stall or a stop, the
+  files' times with P4's list, how long nothing has ended) pass it over. A newer Node must show the table again before the rules
   count on it: the test runs these cases for real.
+
+  **F117: the main run goes by them too** (2026-12-01; before, `process.exit(0)` halfway was green there, and the tests after it never ran).
+  Each such line says `why`. A failure that node tells itself has none, and node's own list names that file.
+
+  | `why` | What the file did | What tools/test.mjs says of it |
+  |---|---|---|
+  | `late` | an error after its test, or after all its tests | "an error after its test, or after all its tests" |
+  | `end` | its process ended by a signal, or with a code other than 1 | "its process ended by a signal, or with another code than a failed test has" |
+  | `early` | its process ended in another way, after a test or group had begun and before its summary | "its process ended before its tests did (it sent no summary of its own)" |
+  | `none` | it sent no test of its own | "it sent no test of its own (it has none, or only groups without any, or its process ended before it sent one)" |
+
+  - **`none`** (chat 1's rule): node calls a file without tests green, and one whose process ended with 0 before it sent anything looks the
+    same. (With 1 node itself calls it failed.) A test counts once it is put in node's queue (`test:enqueue`), also when it is skipped or todo. Never by `test:dequeue`: for one that
+    had to wait, its `type` is that of what it is in (Node 24.19.0), so a second group says "test". A group does not count:
+    an empty one has no tests, and node never sees the cases of a skipped one, so a file with only skipped groups is `none` as well (skip the
+    cases instead). Nor does a test that a helper defines: node gives it the helper's file. The run of all 702 files at 2b785060
+    had no such file, so there is no list of exceptions. A file that ever needs one has to be named with its reason.
+    It is only for a file that node would call green (the core review): one with any failure that is not todo never gets it. node puts
+    a group's cases in its queue only after the group's before hooks, so when such a hook or the group's body fails, a file with nothing else
+    sends no test. node does name the failure, so it can still be compared with main, and a hook that only timed out is still the PC's.
+  - **A run that can leave cases out** names no file as `none`: one with `--test-name-pattern`, `--test-skip-pattern`, `--test-only` or
+    `--experimental-test-tag-filter` on node's command line (`leavesCasesOut` in the reporter, the one rule; `--test-shard` leaves out whole
+    files, and those never start). A filter in NODE_OPTIONS does not count: it could make a go-live green with hardly any test, so
+    there the files it empties are named. None of land.ps1's command lines has a filter (a test reads them).
+  - **One key per file** (the core review): its real path, read once, else the path as given. node gives a file by the path it was started
+    with, and its tests by the real one, so in a folder that is reached through a link each good file was `none`. The lines keep the path that
+    node gave the file.
+  - **What follows.** After its summary the run says "test files that failed as a whole: N", then each file as node's list would name it, with
+    the words above, and it ends with 1. A run that stalled, or that was cut off (no `summary` line of the reporter), says nothing of it.
+    And `gateVerdict` never names files for a run without its summary, whatever its tool wrote (the core review): one file had ended badly,
+    then the runner died. With that file named and green alone, the whole run would have counted as passed, though most of its
+    files never ran. So such a run is refused, and in the guard stage it is a note. `gatePassed` reads that line only after the last summary, as a test
+    may print the words. It is the tests' failure (`tests`), also beside cases that only timed out. So the go-live runs each such
+    file again alone, as any failed one. If that run says it again, the file failed outside any case: main is not asked and
+    can excuse nothing, whatever it would say. It gets the last try, and then it is refused and named (`own-gate`).
+
+  **A run of 0 tests** (F117; chat 4 found by reading that only "fail N" was read) is never green: "the summary says tests 0", in any of
+  the run's summaries. It is the tests' failure when its command ended with 0, as no slow PC is known to cause it, else the PC's. A skipped
+  test counts as a test. It covers what `none` does not see, such as a run that says 0 tests without such a line. It names no file:
+  the main run is refused, a file alone gets its last try and is then refused, main's run excuses nothing, the daily run has no
+  verdict (it is tried again), and the guards get their note, which gives the verdict's own reason. (A guard file that failed as a whole
+  is named, so it refuses there, as a failed one does.) The mod check has no such rule, as it needs none: `claude plugin test` itself
+  fails a test file without tests ("it declares no test(): nothing ran", ` 0 pass`, ` 1 fail`, code 1; a real run with claude 2.1.330).
+
+  **Known limits** (the core review; each was seen in a real run, and no test file does any of it today):
+  - A second summary for the same file hides its early end: the file starts itself as a worker thread or as a child process that writes into
+    its output, or one run gets the same file twice (in two spellings). What it looks like: the run is green, though tests of that file never ran.
+  - A file whose only top-level test has the file's own name (`test('x.test.mjs')` in x.test.mjs, or a name that ends in `/x.test.mjs`)
+    is taken for the file itself. What it looks like: the test passed, and the file is called `none`. Give the test another name.
+  - A late error that a timed-out test left behind (what it had started threw after its clean-up) gives the cause `tests`, not `pc`. What it
+    looks like: node counts only a cancelled test, and the log says "an error after its test" for that file. The run is red either way.
 - **A run that is stopped** (src/runStop.mjs `stopKind`; land.ps1 asks it with tools/landing.mjs `stop-kind`). It hung (no output for
   15 minutes) or its time was up. Either says "could not check: the PC was slow or a test hung" with the files still open
   (`could-not-check`), never "the change failed". It is `own-gate` only when the change touches every file still open and the run hung:
@@ -10350,6 +10401,9 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
     a gate that comes then waits for it, so a gate can never starve it (core review 4).
   - A caller's own mark (HEAVY_RUN_MARK) ends the helper's "runs now" and "gives way" lines, so a caller can tell them from the same
     words quoted by a failing test (core review 5; the full run that used it went on 2026-11-30).
+- **Known limit (F123, measured 2026-12-01):** a first-class run that sees a free slot but cannot start yet, because an older ticket cannot be read at
+  that look, looks again only after a whole poll (5 s). With a poll of 2 s it started 2.5 s after the slot was free (10 of 10 tries), 0.5 s without
+  such a ticket (5 of 5). Nobody has seen it in real use; it may go along with F121.
 - **P4 follow-up (B1579's rerun, 2026-11-28, chat 1).** B1579's rerun alone (first-class) came at 15:03:28Z, 30 minutes after its
   gate, and F39's 30-minute lead put five runs that came 14:04-14:26Z ahead of it; the oldest, a full run (since removed), took the slot a second
   after the gate let go and held it for its whole run while the landing held its lock. It ran pre-P4 code: its runner
@@ -10632,7 +10686,8 @@ A reviewed board branch no longer waits on its worker for the one landing slot. 
 `lineUp`: the report's own checks, `reportPrecheck`, shared with `report`; then the branch on origin at the named head and no worktree of it
 left): the step moves in progress → in line (a state in no hold set, no Waits on) and its item goes last in `data/golive-line.json`
 (src/work/goliveLine.mjs, the file is the line's truth). The worker is free at once; its move into the line counts as its report for the
-clear and for a check that fails later (clearOwed.mjs, handover.mjs `REPORTED`). The runner (src/goliveRunner.mjs, the mode-writer board
+clear and for a check that fails later (reportLines.mjs `isHandedIn`, read by clearOwed.mjs and handover.mjs; the landing's own
+"in line → review" is the board's, never a report of its worker there). The runner (src/goliveRunner.mjs, the mode-writer board
 only, every 30 s) lands one at a time: never while the line is stopped, Pause all is on, the CPU mode is not full or a landing holds the
 lock. It looks at the branch on origin first (`ls-remote`), merges origin/main itself in a temp worktree (the head recorded as `pushing`
 before the push), re-reads the item just before land.ps1 (a hold or take-out during the merge stops the start), starts land.ps1 detached
@@ -10965,3 +11020,66 @@ commits have it), made-up commits on one branch, and seven branches. Nothing was
 each git command its folder with `git -C <folder>` or `--git-dir`. Never run `git config` in a task folder of a real repository: its
 worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.
 On 2026-11-21 a review helper set `user.name p` and `user.email p@x` in such a folder. The board's commits most likely carry that name since then.
+
+## F120: started through a folder link (2026-12-01)
+
+Started through a junction, tools/one-at-a-time.mjs started nothing and ended with 0, and so did tools/test.mjs: `npm test` looked green without one
+test. Both compared argv[1] as typed with their own path, in which Node has resolved every link. A go-live was not fooled: `gatePassed`
+needs the line "fail N". `tools/test.mjs --guards` through a link gave no output, and gate-check says "no summary line" for that.
+
+- **The rule** is `startedDirectly` in one-at-a-time.mjs, the same as in the game's copy: the real paths of argv[1] and of the file (in
+  lowercase on Windows) match: started. They differ, or argv[1] is not found, while `import.meta.main` is true (`--entry-url`): an error. Otherwise: an import.
+  Any other failure to read either path, or not finding the file's own: an import when `import.meta.main` is false, else (true, or a Node
+  without it) an error, with one line. No argv[1]: an import.
+- **An import never ends the program that imports it.** server.mjs, src/awakeClock.mjs and tools/landing.mjs import the queue tool, and each
+  import reads both paths. A read that fails for a moment (EACCES, EPERM, EBUSY, EMFILE) must not end the live board or one of its threads.
+- **tools/test.mjs uses that function with its own `self` and `main`.** Both belong to the file that asks. With the queue tool's, a normal
+  start would be taken for an import and end with 0.
+- **Left:** the other tools and server.mjs still have their own comparison (B1689 gives them one helper with this rule). The queue tool keeps its own,
+  because it is also copied into the game.
+
+Tests: test/startedDirectly.test.mjs, on a copy of the tools; its junction points only at that copy and is taken away first, with rmdir.
+
+## What counts as a report (B1642, 2026-12-01)
+
+Ten readers decided that a step was reported by looking for "→ review" (or ": reported again") anywhere in a History line. A
+checkpoint is the worker's own words, so "land it, then → review" counted as its report. Read in the code, then reproduced in tests;
+it had not happened (all 1,391 such lines in the steps' files were real). The chain: the board's check of a report fails, the step
+stays in review and its worker mends it and writes such a checkpoint. The board then saw no step handed back (`handedBackOf`) and
+a check that still ran (`checkPendingOf`): "Checking", no "back to you" line, no step in the worker's row, and, with its tests in
+the background, "... is reported; your background work still runs: stop it" (`reportedBackgroundDue`). Only the hand-over's own loose
+reading kept a new task and its clear away from the worker, so a change of that reader alone would have cut the mending: all changed
+in one commit.
+
+- **One rule, one place**: `src/work/reportLines.mjs`. It imports nothing, so a reader in any folder takes it without a loop. It
+  reads only the words after the writer's name (`wordsOf`, B356), and there only the board's own (`handIn`, B1629): a move as
+  `move` writes it (a state's name of at most four words of letters, the arrow, the new state), or "reported again" or "check
+  asked again", each up to the end or " (". What a why in brackets says never counts. None of the ten has a pattern of its own.
+- **The ten readers and what each asks**, the same real lines as before (the result check reads the same rules since B1629):
+  - `isHandedIn` (a move to review or into the go-live line, or "reported again"; never the landing's "in line → review"): the
+    clear owed and the step handed back (`clearOwed.mjs`), the check that runs (`handover.mjs` `checkPendingOf`), when a worker's
+    step ended for it (`endedByOf`, the health summary's "last report"). Also the owed result check's record.
+  - `isReport` (a move to review, the landing's too, or "reported again"): one recap per report (`recap.mjs`), the board's own
+    update just after a report (`selfUpdate.mjs` `reportedNotLogged`), the warnings in `work next` and the cut result (`api.mjs`
+    `reportedAtMs`, `cutField`). Also the result check since the last report (`resultCheck.mjs`).
+  - `isMoveToReview` (the move alone): a free worker's "Last task" (`held.mjs`).
+  - `isReportOrAsked` (a report, or the person's "check asked again"): a stuck check's runs (`stuckChecks`) and `faults-gone`.
+- **The board's check line** (`boardCheckOf`) is as strict, for the step handed back and the check that runs: only a line that the
+  board wrote. Before, a checkpoint that quoted "server: check failed" could end a running check too early in `checkPendingOf`.
+- **A chat's name with ": " in it** ("Maps: 2"): `wordsOf` stops at the first ": ", so none of its lines is read. Only for the result
+  check does that fail safe (its step waits). Where the old patterns counted its reports, they are missed now: a second report
+  gets no recap of its own when the first one had one; the board's own update does not wait for its log; `work next` can leave out
+  its report's warnings; a check can name an earlier report's cut; a stuck check's runs are counted from before its report; and
+  `faults-gone` does not see its report (the "check pending" line after a report still holds that rule back). The clear owed, the
+  hand-over, the health summary and "Last task" never read a name with a ":" in it. No chat has such a name (2026-12-01). The
+  rule stays strict: if it skipped to a later ": ", free words would count again.
+- **Not changed**: `handOut.mjs` `FINISHED_MOVE`, an eleventh reader of a report, still takes " → review" or " → done" after any
+  words. It affects only the follow-up: its time, and which worker a step prefers. The other patterns that read the board's own
+  words in History stand as they were too, among them the cut, a check run again, and the check lines that the rule
+  `report-check-twice` and the reconciler's flag of a failed check read (both still match "server: check ..." anywhere in a line).
+- **Failing would look like**: a step handed back that shows "Checking", or whose worker gets no "back to you" line, with a
+  checkpoint after the failed check; a worker told to stop its own tests on a step it mends; or, the other way round, a real
+  report that counts for nothing (no clear owed, no "Last task", a check that is never "Checking"). No rule watches for either.
+- **Tests**: `test/work/reportLines.test.mjs`: the whole chain through `buildState` to `decide`, each reader with each kind of free
+  words before, after and between real reports, and every real report line of 2026-12-01 (`fixtures/report-lines.txt`, the names
+  are stand-ins: 1,277 moves to review, 105 "reported again", 9 "check asked again").

@@ -5,6 +5,7 @@
 
 import { askFiledMs, madeAtMs, openBlockersOf, sinceMs, valueOf } from './item.mjs'
 import { linksOf } from './links.mjs'
+import { isHandedIn, isReport, wordsOf } from './reportLines.mjs'
 import { standardOf } from './standard.mjs'
 
 const VERDICTS = ['pass', 'fail', 'ask']
@@ -20,7 +21,6 @@ const NOTE_MAX = 400
  * (repair.mjs) shares it.
  */
 export const UNCHECKED_MS = 30 * 60_000
-const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
 
 /**
  * Whether a step's points and Standard ask for the result check: it has agreed points ("What we build", "Not in it" lines
@@ -64,27 +64,13 @@ export function parsePoints(value) {
   return { ok: true, points, notes }
 }
 
-/**
- * The words of a History line ("- <date time> <who>: <words>"): what follows the first ": " after the time. The
- * second review: only there, so free words further on ("no longer waits for: result check passed") never count; a
- * chat whose name holds a ":" is not read, which fails safe (its step waits).
- */
-const wordsOf = line => line.replace(HISTORY_TIME, '').match(/^.*?:\s(.*)$/)?.[1] ?? ''
 const historyOf = item => item?.sections?.get('History') ?? []
 const RESULT = /^result check (?:passed|failed|waits)\b/
-/**
- * B1629 (chat 1's review): the History line of a move as api.mjs `move` writes it, to one of `states`, or "reported again": a state's
- * name (words only) at the start, the arrow, the new state, then the end or " (" (its why). A chat's own words never count: a
- * checkpoint ("checkpoint <commit> · ... → review") or a step of its plan has more than words before its arrow.
- */
-const handIn = (states, notFrom = '') => new RegExp(`^(?:${notFrom === '' ? '' : `(?!${notFrom} → )`}[\\p{L}-]+(?: [\\p{L}-]+){0,3} → (?:${states})(?:$| \\()|reported again\\b)`, 'u')
-/** A report's History line: a move to review, or "reported again". */
-const REPORTED = handIn('review')
 
-/** The words of the step's History since its last report: a report anew asks for a check anew (the review). */
+/** The words of the step's History since its last report (reportLines.mjs): a report anew asks for a check anew (the review). */
 function sinceReport(item) {
-  const words = historyOf(item).map(wordsOf)
-  return words.slice(Math.max(0, words.findLastIndex(one => REPORTED.test(one))))
+  const lines = historyOf(item)
+  return lines.slice(Math.max(0, lines.findLastIndex(one => isReport(one)))).map(wordsOf)
 }
 
 /** The step's last result check line since its last report, or undefined. */
@@ -112,15 +98,12 @@ export function resultCheckSummary(item) {
 const OWES = /^owes (a|no) result check\b/
 
 /**
- * B1629: a History line with which a step was handed in: a report, or (in a flow with a go-live line) the move to "in line", which
- * its builder makes with all that a report needs. The line's landing (in line → review) is no hand-in of its own.
+ * B1629: the record written since the step was last handed in (reportLines.mjs `isHandedIn`: a report, or its builder's move into
+ * the go-live line): 'a' (it owes a result check), 'no', or null for none.
  */
-const HANDED_IN = handIn('review|in line', 'in line')
-
-/** B1629: the record written since the step was last handed in: 'a' (it owes a result check), 'no', or null for none. */
 function owesRecordOf(item) {
-  const words = historyOf(item).map(wordsOf)
-  return words.slice(Math.max(0, words.findLastIndex(one => HANDED_IN.test(one)))).map(one => OWES.exec(one)?.[1]).filter(Boolean).at(-1) ?? null
+  const lines = historyOf(item)
+  return lines.slice(Math.max(0, lines.findLastIndex(one => isHandedIn(one)))).map(one => OWES.exec(wordsOf(one))?.[1]).filter(Boolean).at(-1) ?? null
 }
 
 /**
@@ -131,7 +114,7 @@ export const isOwesRecorded = item => owesRecordOf(item) !== null
 
 /** When the step was last handed in (ms): that History line's own minute; NaN when it never was. */
 function handedInAtMs(item) {
-  const line = historyOf(item).filter(one => HANDED_IN.test(wordsOf(one))).at(-1)
+  const line = historyOf(item).filter(one => isHandedIn(one)).at(-1)
   return line === undefined ? Number.NaN : sinceMs(line.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1])
 }
 
@@ -712,7 +695,7 @@ export function reportCheckFailedOf(item) {
   const lines = historyOf(item)
   const words = lines.map(wordsOf)
   const at = words.findLastIndex(one => BOARD_CHECK_LINE.test(one))
-  if (at < 0 || !words[at].startsWith('check failed') || words.slice(at + 1).some(one => REPORTED.test(one))) return null
+  if (at < 0 || !words[at].startsWith('check failed') || lines.slice(at + 1).some(one => isReport(one))) return null
   const when = lines[at].match(/^-\s+(\d{4}-\d{2}-\d{2} (\d{2}:\d{2}))/)
   const detail = words[at].replace(/^check failed:?\s*/, '')
   const reason = detail.split(';').map(one => one.trim()).find(one => one !== '' && !PASS_CLAUSE.test(one)) ?? ''
