@@ -2683,7 +2683,7 @@ async function backgroundAgain($: EngineInterface): Promise<void> {
     await readGapInTime($, isIdle())
     // Asked again after each wait: a turn may have begun while the rows or the list of agents were read.
     if (!isIdle()) return
-    const running = await backgroundNow($, { ifLate: turnReport.background })
+    const running = await backgroundNow($, { isPing: true })
     if (isIdle()) await setReport($, 'idle', running)
   } catch {
     // read again at the next ping
@@ -2939,8 +2939,9 @@ function countGuess({ id, mostMs, isHelper }: OpenTask, now: number): boolean {
  * `unsureUntil`; B1647 a call that ran at the load and whose result is not read yet, until `callsUntil`).
  * B1648: `agents`, whether a helper is among it: a subagent of the engine's list, or a workflow (`helperIds`). The list is read every
  * time, also beside a command, but waited for KEPT_READ_MS at most, so no idle report waits for a slow one. Not there in time, a
- * subagent may run (`ifLate`), and the next ping asks again. At a ping it is as the last report said: no subagent starts while the
- * chat is idle, so a late list moves no `since` and turns no "nothing runs" into "it may". `agents` is left out, as "false" could let a pause say "safe to
+ * subagent may run, and the next ping asks again. At a ping (`isPing`) it is as the last report says: no subagent starts while the
+ * chat is idle, so a late list moves no `since` and turns no "nothing runs" into "it may". That report is read after the wait: a
+ * stalled app can hold the wait for longer than a turn that starts a subagent. `agents` is left out, as "false" could let a pause say "safe to
  * restart" too early:
  * - the list failed or was late;
  * - not sure what runs: `unsureUntil`, a turn that may still run (`isTurnDoubted`), a call that ran at the load and may have started a
@@ -2949,7 +2950,7 @@ function countGuess({ id, mostMs, isHelper }: OpenTask, now: number): boolean {
  * What failing would look like: "safe to restart" while a subagent or a workflow still works, or a chat with only a command that
  * holds a pause as "background work" (once the 10 minutes after a load are over).
  */
-async function backgroundNow($: EngineInterface, { isDeciding = false, ifLate = true } = {}): Promise<Running> {
+async function backgroundNow($: EngineInterface, { isDeciding = false, isPing = false } = {}): Promise<Running> {
   // Read first: all the rest is taken as it stands after the wait.
   const list = await withinTime($, agentsRunning($).then(count => ({ count })), KEPT_READ_MS)
   let isCallUnread = false
@@ -2961,7 +2962,7 @@ async function backgroundNow($: EngineInterface, { isDeciding = false, ifLate = 
     isCallUnread = gapCalls.size > 0 && (callsUntil === null || now < callsUntil)
   }
   const running = list === null ? null : list.count
-  const background = backgroundIds.size > 0 || unsureUntil !== null || isCallUnread || (list === null ? ifLate : (running ?? 0) > 0)
+  const background = backgroundIds.size > 0 || unsureUntil !== null || isCallUnread || (list === null ? !isPing || turnReport.background : (running ?? 0) > 0)
   const isSure = unsureUntil === null && !isTurnDoubted && gapCalls.size === 0 && droppedHelpers.size === 0 && (isDecided || isDeciding)
   return running === null || !isSure ? { background } : { background, agents: running > 0 || helperIds.size > 0 }
 }

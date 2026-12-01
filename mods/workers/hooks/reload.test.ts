@@ -2483,6 +2483,35 @@ describe('B1648: the report says whether a helper runs', () => {
     expect(await ping()).toEqual([BODIES.notKnown, BODIES.command])
   })
 
+  test('a turn that starts a helper and ends while a ping still waits for the list (a stalled app): that ping does not say that nothing runs', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await turn($, 't1')
+    await clock.advance(5_000)
+    await rest()
+    expect(body(w)).toEqual(BODIES.nothing)
+    // The ping asks; neither the list nor the wait's own second comes.
+    let wakes = (): void => {}
+    w.agentsHold = new Promise<void>(() => {})
+    w.sleepHold = new Promise<void>(resolve => { wakes = resolve })
+    await clock.advance(5_000)
+    await rest()
+    w.agentsHold = null
+    w.agents = ['a1']
+    const from = w.reports.length
+    await turn($, 't2')
+    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.helper])
+    // Now the ping's wait ends, with no list.
+    w.sleepHold = null
+    wakes()
+    await rest()
+    await clock.advance(1_000)
+    await rest()
+    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.helper, BODIES.notKnown])
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.helper)
+  })
+
   // ---- a workflow (made up, but for the first)
   test('the real workflow wmjd0xbci of 2026-11-10 ran on for 22 minutes in an idle chat, also over two turns: a helper until its note, a prompt of its own', async ($, on) => {
     const { w, clock } = stand(on, fresh())
