@@ -19,13 +19,13 @@ const [mode, from, to] = words.filter(word => !word.startsWith('--priority='))
 console.log(`gate cwd: ${process.cwd()}`)
 if (asked !== undefined) console.log(`test run: priority ${asked.slice('--priority='.length).replace(/-/g, ' ')}`)
 console.log(`node_modules marker: ${existsSync('node_modules/marker.txt') ? 'present' : 'missing'}`)
-const board = fails => {
+const board = (fails, cancelled = 0) => {
   console.log('✔ a made-up test (0.1ms)')
   console.log('✔ a test that prints fail 0 in its name (0.1ms)')
   console.log('ℹ tests 2')
-  console.log(`ℹ pass ${2 - fails}`)
+  console.log(`ℹ pass ${2 - fails - cancelled}`)
   console.log(`ℹ fail ${fails}`)
-  console.log('ℹ cancelled 0')
+  console.log(`ℹ cancelled ${cancelled}`)
 }
 if (mode === 'board-pass') {
   // One check: what tools/test.mjs --gate says of the PC before and after the tests (src/pcSpeed.mjs).
@@ -81,11 +81,13 @@ else if (mode === 'compare') {
       process.exitCode = 1
     }
   } else {
-    const cases = does.map(name => ({ at: 'fail', file: join(process.cwd(), to), case: ['group', name] }))
-    writeFileSync(process.env.GOLIVE_EVENTS, [...cases, { at: 'summary', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
+    // A timeout of node's own is no failed test for its summary, and each failure has the name of its run (F132).
+    const late = name => name.startsWith('late')
+    const cases = does.map(name => ({ at: 'fail', run: 'made-up', file: join(process.cwd(), to), case: ['group', name], ...(late(name) ? { late: true } : {}) }))
+    writeFileSync(process.env.GOLIVE_EVENTS, [...cases, { at: 'summary', run: 'made-up', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
     // As node --test says it: the counts first, then the failures (a failure's text goes on to the end of what is read).
-    board(does.length)
-    if (does.length > 0) console.log(`✖ failing tests:\n${does.map(name => `\ntest at ${to.replace(/\//g, '\\')}:12:1\n✖ ${name} (2ms)\n  ${name.startsWith('late') ? 'test timed out after 5 ms' : 'AssertionError: no'}\n`).join('')}`)
+    board(does.filter(name => !late(name)).length, does.filter(late).length)
+    if (does.length > 0) console.log(`✖ failing tests:\n${does.map(name => `\ntest at ${to.replace(/\//g, '\\')}:12:1\n✖ ${name} (2ms)\n  ${late(name) ? "'test timed out after 5ms'" : 'AssertionError: no'}\n`).join('')}`)
     process.exitCode = does.length > 0 ? 1 : 0
   }
 }
@@ -103,7 +105,7 @@ else if (mode === 'board-fail-own') {
 }
 // One check: the daily run by itself. It fails, with a failed case in its reporter's lines and its file in the list of failures.
 else if (mode === 'daily-red') {
-  writeFileSync(process.env.GOLIVE_EVENTS, [{ at: 'fail', file: join(process.cwd(), from), case: ['group', 'a made-up case'] }, { at: 'summary', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
+  writeFileSync(process.env.GOLIVE_EVENTS, [{ at: 'fail', run: 'made-up', file: join(process.cwd(), from), case: ['group', 'a made-up case'] }, { at: 'summary', run: 'made-up', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
   console.log(`✖ failing tests:\n\ntest at ${from.replace(/\//g, '\\')}:12:1\n✖ a made-up case (2ms)\n  AssertionError: no\n`)
   board(1)
   process.exitCode = 1
