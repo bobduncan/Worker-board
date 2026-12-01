@@ -252,7 +252,21 @@ test('the gaps and the last gap are the same with and without the marks; the wor
   assert.equal(worked(spans), worked(today(plainLines, { from: 0, to: now, names: ['Units'] })[0].spans))
 })
 
-test('the whole state (worked time, time left, when an estimate was said) and the Supervisor\'s view are the same with and without the marks', async () => {
+// B1651: the two counts of worked time read the mark on purpose: what follows from them (the worked time, the time not worked since a
+// moment, the card's time, the timeline's time ahead and the day's end) leaves out the marked working time; all the rest is the same.
+const FROM_WORKED_TIME = ['workedMs', 'offStartMs', 'offTakenMs', 'countAt']
+/** The time `lines` keep Worker 1 working with the mark between `from` and `to`. */
+const markedWorkingMs = (lines, from, to) => {
+  const mine = lines.filter(one => one.chat === 'Worker 1')
+  return mine.reduce((sum, one, i) => (one.state === 'working' && one.paused === true
+    ? sum + Math.max(0, Math.min(mine[i + 1]?.at ?? to, to) - Math.max(one.at, from)) : sum), 0)
+}
+const withoutWorkedTime = state => ({
+  ...state, today: null, day: { ...state.day, until: null },
+  chats: state.chats.map(chat => ({ ...chat, eta: null, ahead: null, task: chat.task === null ? null : { ...chat.task, ...Object.fromEntries(FROM_WORKED_TIME.map(key => [key, null])) } })),
+})
+
+test('the whole state (when an estimate was said, all but the worked time) and the Supervisor\'s view are the same with and without the marks', async () => {
   // A card with a time left that the mod rewrote at 18:13 with the plan it held (`estimateSaidAt` reads the history for when it was said).
   const card = minutes => ({ 'Worker 1': { state: 'working', task: { text: 'B200 Step B200', step: 1, steps: 4, left: minutes * MIN, isReported: false }, at: at(17, 0) } })
   const looks = [
@@ -271,7 +285,14 @@ test('the whole state (worked time, time left, when an estimate was said) and th
       const [a, b] = [of(marked), of(bare)]
       assert.notDeepEqual(a.today, b.today)
       assert.equal(a.chats.find(one => one.name === 'Worker 1').task.leftMs, minutes * MIN)
-      assert.deepEqual({ ...a, today: null }, { ...b, today: null }, `${minutes} min left`)
+      assert.deepEqual(withoutWorkedTime(a), withoutWorkedTime(b), `${minutes} min left`)
+      // B1651: the worked time is less by the marked working time, the time not worked since a moment more by the part after it.
+      const [taskA, taskB] = [a, b].map(state => state.chats.find(one => one.name === 'Worker 1').task)
+      const paused = from => markedWorkingMs(marked, from, now)
+      assert.ok(paused(0) >= 13 * MIN)
+      assert.equal(taskA.workedMs, taskB.workedMs - paused(0))
+      assert.equal(taskA.offStartMs, taskB.offStartMs + paused(taskA.startedAt))
+      assert.equal(taskA.countAt, taskB.countAt + paused(taskA.estimateAt))
       const since = state => [...buildView({ state, limits: null, pause, now }).since]
       assert.ok(since(a).length > 0)
       assert.deepEqual(since(a), since(b))
