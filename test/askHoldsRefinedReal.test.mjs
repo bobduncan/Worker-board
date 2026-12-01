@@ -389,3 +389,110 @@ test('B1691 and B1666: a freed and a closed ask in the same wait: the closed one
   assert.deepEqual(went.map(one => one.about), [id])
   assert.ok(went[0].after < 5, `the answer ends the wait: it went ${went[0].after} min after the round`)
 }))
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Chat 1's checks of 18326622: a writer's name with ": ", a later pass's keep, an ask put under the step as it is kept, the ready step.
+
+/** A look of the lamps with its picture and Play link of the focus goal's step: the board keeps it for the recap where Autopilot rules it. */
+const lampLook = (id, title = 'Brass or iron frame?') => ({
+  kind: 'look', title, pictures: [`pictures/${id}/frame.png`], play: 'main',
+  text: `Context: ${id} the garden lamps\nProblem: The frame looks plain.\nApprove: keep the brass frame\nSend back: a later step changes it`,
+})
+const pass = (g, more = {}) => g.do('server', { action: 'autopilot', on: true }, more)
+
+test('words from a chat whose name holds ": " hold the ask, its hold ends by itself after 60 minutes, and the event has the minute of the hold', () => garden(async g => {
+  const id = await g.make({ open: true })
+  assert.deepEqual(await g.hour(), [id])
+  const ask = await g.decide(id)
+  g.pass(MIN)
+  const heldAt = g.now
+  const said = await g.call('Review: lamp colours', { action: 'words', id, text: ['The lamps are brass now.'], where: 'Review: lamp colours, 10:00' }, { as: 'side' })
+  assert.equal(said.ok, true, said.why)
+  assert.deepEqual(said.result.held, [ask])
+  assert.match((await g.item(ask)).sections.get('History').at(-1), /Review: lamp colours: held: the person's words at/)
+  const freed = (await g.step(id)).refined.freed
+  assert.deepEqual(freed.map(one => one.id), [ask])
+  assert.equal(Date.parse(freed[0].since.replace(' ', 'T')), heldAt - (heldAt % MIN))
+  g.pass(61 * MIN)
+  assert.deepEqual((await g.do('server', { action: 'holds-ended', gaps: [] })).released, [ask])
+  assert.equal((await g.item(ask)).head.get('Route'), 'person')
+}))
+
+for (const [kind, setUp] of Object.entries({
+  'an open round': async g => {
+    const id = await g.make({ open: true })
+    assert.deepEqual(await g.hour(), [id])
+    return id
+  },
+  'an answer to fold in': async g => {
+    const id = await g.make()
+    await g.answer(await g.decide(id))
+    assert.deepEqual(await g.hour(), [id])
+    return id
+  },
+})) {
+  test(`${kind}, its word gone; a look filed while Autopilot was off, kept by a later Autopilot pass: one word`, () => garden(async g => {
+    const id = await setUp(g)
+    const ask = (await g.do('Worker 1', { action: 'ask', of: id, blocking: false, ...lampLook(id) }, { autopilot: false })).id
+    assert.notEqual((await g.item(ask)).head.get('Route'), 'recap')
+    assert.deepEqual(await g.hour(), [])
+    await pass(g)
+    assert.equal((await g.item(ask)).head.get('Route'), 'recap')
+    assert.deepEqual(await g.hour(), [id], 'the keep is an event: exactly one word')
+    assert.deepEqual(await g.hour(), [])
+  }))
+}
+
+test('an ask under no step, put under this step only as Autopilot keeps it: it never held the step, so its key stays and no word goes', () => garden(async g => {
+  const id = await g.make({ open: true })
+  assert.deepEqual(await g.hour(), [id])
+  const key = refinedKey((await g.step(id)).refined)
+  // Filed under no step while Autopilot was off; its picture names the step.
+  const { of: _, ...look } = { ...lampLook(id), of: null }
+  const ask = (await g.do('Worker 1', { action: 'ask', blocking: false, ...look }, { autopilot: false })).id
+  assert.equal((await g.item(ask)).head.get('Of') ?? null, null)
+  g.pass(MIN)
+  await pass(g)
+  assert.deepEqual([(await g.item(ask)).head.get('Of'), (await g.item(ask)).head.get('Route')], [id, 'recap'])
+  assert.match((await g.item(ask)).sections.get('History').at(-1), new RegExp(`autopilot: put under ${id}, `))
+  assert.equal(refinedKey((await g.step(id)).refined), key)
+  assert.deepEqual(await g.hour(), [])
+}))
+
+for (const [how, keep] of Object.entries({
+  'kept at its filing': async (g, id) => g.ask(id, lampLook(id)),
+  'blocking, then kept by the partner\'s escalate': async (g, id) => {
+    const ask = await g.ask(id, { kind: 'look', title: 'Warm or cold light?', text: 'Each looks different.', blocking: true })
+    assert.deepEqual([(await g.seen(id)).ready, (await g.seen(id)).blocking], [false, true])
+    await g.do('Advisor', { action: 'escalate', id: ask, why: 'a new look of the lamps is yours' })
+    return ask
+  },
+  'blocking, then kept by the main chat\'s escalate': async (g, id) => {
+    const ask = await g.ask(id, { kind: 'do', title: 'After the lamps are lit, reopen the lamp play link.', text: 'After the lamps are lit, reopen the lamp play link.', blocking: true })
+    assert.deepEqual([(await g.seen(id)).ready, (await g.seen(id)).blocking], [false, true])
+    await g.do('Lead', { action: 'escalate', id: ask, why: 'Opening a play link is the person\'s own action; no chat can do it.' })
+    return ask
+  },
+})) {
+  test(`a ready step and a look ${how}: on the ready list, no blocking guard, no word, given; another focus goal undoes the keep and it holds again`, () => garden(async g => {
+    const id = await g.make()
+    assert.equal((await g.seen(id)).ready, true, 'on the ready list before any hand-over')
+    const ask = await keep(g, id)
+    assert.equal((await g.item(ask)).head.get('Route'), 'recap')
+    assert.deepEqual(await g.seen(id), { group: 'ready', ready: true, held: null, blocking: false })
+    assert.deepEqual(await g.hour(), [])
+    // The focus moves to another goal: the next Autopilot pass hands the look to the person, and it holds the step again.
+    await pass(g, { focusGoal: 'G30' })
+    assert.equal((await g.item(ask)).head.get('Route'), 'person')
+    assert.equal((await g.seen(id)).ready, false)
+    assert.equal((await g.give(id)).ok, false)
+  }))
+
+  test(`a ready step and a look ${how}: the real give reaches queued`, () => garden(async g => {
+    const id = await g.make()
+    await keep(g, id)
+    const given = await g.give(id)
+    assert.equal(given.ok, true, given.why)
+    assert.equal((await g.item(id)).head.get('State'), 'queued')
+  }))
+}

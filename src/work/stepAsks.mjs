@@ -6,7 +6,8 @@
 
 import { heldAtMinute, isHeld } from './askHold.mjs'
 import { valueOf } from './item.mjs'
-import { isKeptLook, routedWords } from './keptLook.mjs'
+import { isKeptLook, isPutUnder, routedWords } from './keptLook.mjs'
+import { minuteOf, wordsOf } from './reportLines.mjs'
 import { linksOf } from './links.mjs'
 import { answerReading } from './resultCheck.mjs'
 
@@ -91,9 +92,6 @@ export const closedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id
   .filter(ask => valueOf(ask, 'State') !== 'open' && valueOf(ask, 'Via') !== 'refine' && !isHowDecision(ask, step))
   .map(ask => ({ id: valueOf(ask, 'Id'), since: valueOf(ask, 'Since') }))
 
-/** A History line `<stamp> <who>: <words>`: its minute and its words. */
-const LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)(?::\d\d)?\s+[^:]+:\s+(.*)$/
-const wordsOf = line => line.match(LINE)?.[2]?.trim() ?? null
 /** B1666: an ask routed to the goal's recap, in the words every route writes (keptLook.mjs `routedWords`). */
 const KEPT_WORDS = routedWords('recap')
 
@@ -104,8 +102,11 @@ const KEPT_WORDS = routedWords('recap')
  * (backlog.mjs `withAsks`, as `freed`) and the gate's rounds count from them (refineGate.mjs `countsFrom`), as B1659 does for a
  * closed ask: once an ask stops holding, the block is asked about once more, also when its one word went before the ask was filed.
  * An entry stays while the ask is open, so a released hold or a look no longer kept never brings back an old key. Not a look kept at
- * its filing (its routed line follows its "asked" line): it never held, so it changes no key. Not the refine's own questions nor
- * the decisions of an agreed how (`isHowDecision`), as `closedAsksOf`.
+ * its filing (its routed line right after its "asked" line, in the same minute: makeAsk writes both in one call) nor one put under
+ * the step only as it was kept ("autopilot: put under <step>" right after the routed line): neither held the step, so neither
+ * changes its key. A later Autopilot pass that keeps a look filed in the same minute (Autopilot switched on within that minute)
+ * reads as kept at filing: a known limit. Not the refine's own questions nor the decisions of an agreed how (`isHowDecision`), as
+ * `closedAsksOf`. A writer whose name holds ": " is not read here (reportLines.mjs `wordsOf`): a known limit, as there.
  */
 export const freedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id'))
   .filter(ask => valueOf(ask, 'State') === 'open' && valueOf(ask, 'Via') !== 'refine' && !isHowDecision(ask, step))
@@ -113,9 +114,11 @@ export const freedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id'
     const history = (ask.sections?.get('History') ?? []).map(line => String(line).trim())
     const held = heldAtMinute(ask)
     const kept = history.findLastIndex(line => wordsOf(line) === KEPT_WORDS)
-    // Kept at its filing: makeAsk (api.mjs) writes the route's line right after the "asked (...)" line, in the same call (nothing is
-    // written between them); any later route writes its own line after other lines (a hand-over's "to the person: ...", a hold, ...).
-    const keptLater = kept > 0 && !/^asked \(/.test(wordsOf(history[kept - 1]) ?? '') ? history[kept].match(LINE)[1] : null
+    // Kept at its filing: makeAsk (api.mjs) writes the route's line right after the "asked (...)" line, in the same call and minute.
+    const atFiling = kept > 0 && /^asked \(/.test(wordsOf(history[kept - 1])) && minuteOf(history[kept - 1]) === minuteOf(history[kept])
+    // Put under this step only as it was kept (api.mjs `routeAsk` writes that line right after the routed one): it never held it.
+    const placedNow = kept >= 0 && isPutUnder(wordsOf(history[kept + 1] ?? ''), valueOf(step, 'Id'))
+    const keptLater = kept > 0 && !atFiling && !placedNow ? minuteOf(history[kept]) : null
     const since = [held, keptLater].filter(Boolean).sort().at(-1) ?? null
     return since === null ? [] : [{ id: valueOf(ask, 'Id'), since }]
   })

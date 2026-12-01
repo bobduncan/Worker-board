@@ -602,8 +602,12 @@ its "In progress" chip and filter and the warning before a step is closed no lon
   the minute (its newest hold line, or its "autopilot: routed to recap" line), as `refined.freed`, in the block's key and in
   `countsFrom`. Without it, an ask filed after the block's one word went, then held or kept, left the step with nothing holding
   it and the key of that word: no word went, perhaps until the recap. The entry stays while the ask is open, so a released hold or
-  a look no longer kept never brings back an old key; a look kept at its filing (its routed line right after its "asked" line)
-  never held and is not listed. When the person's own Refine stands open as the ask stops holding, one more word goes: allowed.
+  a look no longer kept never brings back an old key. Not listed, as they never held the step: a look kept at its filing (its
+  routed line right after its "asked" line and in the same minute: makeAsk writes both in one call; a look a later Autopilot pass
+  keeps, filed while Autopilot was off, is listed), and an ask put under the step only as it was kept ("autopilot: put under
+  <step>" right after its routed line, keptLook.mjs `putUnderWords`). Known limits: Autopilot switched on within the minute a look
+  was filed reads as a keep at filing; a writer's name with ": " in it is not read (reportLines.mjs `wordsOf`), but a hold is
+  (askHold.mjs reads its whole line, made by `holdHistory`, whatever the name). When the person's own Refine stands open as the ask stops holding, one more word goes: allowed.
   B1691's five-minute wait after a round is written does not read `freed`, so its word comes after that wait.
 - **Only a step that is new or refined** gets a word, in every row of the gate's table (`queued` too): any other stored state
   gets none, also without a Branch or a card, where its status reads open or queued. Without a stored state the status decides.
