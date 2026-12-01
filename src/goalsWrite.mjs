@@ -21,8 +21,10 @@ export async function rewrite(file, change, fs) {
     let before
     try {
       before = (await again(() => fs.readFile(file))).toString('latin1')
-    } catch {
-      return { ok: false, why: 'gone' }
+    } catch (error) {
+      // B1707 (chat 1's review): only a map that is not there is gone; one that could not be read (held, too many open files) is a
+      // failed write, so nobody is told the goal is no longer in the map.
+      return { ok: false, why: error?.code === 'ENOENT' ? 'gone' : 'write' }
     }
     const ticked = change(before)
     if (!ticked.ok) return ticked

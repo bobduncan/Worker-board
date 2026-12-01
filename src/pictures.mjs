@@ -8,7 +8,7 @@ import { dirname, join, sep } from 'node:path'
 import { picturePath } from './asks.mjs'
 import { DEMO_BYTES, demoPage } from './demo.mjs'
 import { FEEDBACK_BYTES, FEEDBACK_FILE, roundPage } from './demoFeedback.mjs'
-import { writeAtomic } from './write.mjs'
+import { absentAs, again, writeAtomic } from './write.mjs'
 
 /** An idea's reference picture in its folder (B156). */
 const IDEA_REFERENCE = /^reference-[1-9]\.(png|jpg|webp)$/
@@ -124,12 +124,19 @@ export async function readDemo(project, roots, value) {
   }
 }
 
-/** The feedback.json beside a demo file: its content, or null for none (or one that is not JSON: the rounds start over only on the next Send). */
-async function readFeedback(demoFile) {
+/**
+ * The feedback.json beside a demo file: its content, or null for none (or one that is not JSON: the rounds start over only on the next
+ * Send). B1707 (chat 1's review): a Send writes it back, so only a file that is not there (too large, or not JSON) is none; any other
+ * error (tried again first) throws, and the demo cannot be read until it can, so the person's earlier rounds are never written over.
+ */
+export async function readFeedback(demoFile, fs = { stat, readFile }) {
   const file = join(dirname(demoFile), FEEDBACK_FILE)
+  const info = await again(() => fs.stat(file)).catch(absentAs(null))
+  if (info === null || info.size > FEEDBACK_BYTES) return null
+  const text = await again(() => fs.readFile(file, 'utf8')).catch(absentAs(null))
+  if (text === null) return null
   try {
-    if ((await stat(file)).size > FEEDBACK_BYTES) return null
-    return JSON.parse((await readFile(file, 'utf8')).replace(/^﻿/, ''))
+    return JSON.parse(text.replace(/^﻿/, ''))
   } catch {
     return null
   }

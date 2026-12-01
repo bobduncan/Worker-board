@@ -36,7 +36,9 @@ test('B1707: no file can be opened for good: each read and write gives up with i
   const run = await shortage(t, 'good')
   assert.equal(run.code, 'EMFILE')
   for (const one of run.out.filter(one => one.name !== 'app account')) assert.notEqual(one.out, 'worked', `${one.name} met the shortage`)
-  for (const one of run.out.filter(one => ['read', 'append', 'writeAtomic', 'store item', 'lag log', 'project settings, after their read'].includes(one.name))) assert.equal(one.out, 'EMFILE', one.name)
+  for (const one of run.out.filter(one => ['read', 'append', 'writeAtomic', 'store item', 'lag log', 'project settings, after their read', 'store item, after its read', 'lag log, after its read'].includes(one.name))) assert.equal(one.out, 'EMFILE', one.name)
+  // B1707 (chat 1's review): the store's, the goal map's and the lag log's own write met the shortage too (their read came before it).
+  assert.equal(run.out.find(one => one.name === 'goal map, after its read').out, 'write')
   assert.ok(run.out.find(one => one.name === 'read').ms >= 350, 'tried again (40 + 80 + 120 + 160 ms), not given up at once')
   assert.deepEqual(run.after, run.old, 'nothing emptied or torn')
   assert.deepEqual(run.beside, [], 'nothing left beside')
@@ -53,6 +55,10 @@ test('B1707: a shortage that ends while they try again: every read and write wor
   assert.equal(after['goals.md'], '# Goals\n- [ ] G1 Old\n- [ ] G2 New\n')
   for (const name of ['project/.claude/settings.local.json', 'project2/.claude/settings.local.json']) assert.deepEqual(JSON.parse(after[name]).permissions.allow, ['Old', 'New'], name)
   assert.equal(after['lag.jsonl'].trim().split('\n').length, 1, 'the old line dropped')
+  // B1707 (chat 1's review): their write met the shortage (the read came before it), and its result is there once.
+  assert.deepEqual(JSON.parse(after['store2/names.json']), { names: { new: 1 } })
+  assert.equal(after['goals2.md'], '# Goals\n- [ ] G1 Old\n- [ ] G2 New\n')
+  assert.equal(after['lag2.jsonl'].trim().split('\n').length, 1)
   assert.deepEqual([JSON.parse(after['board/app-account.json']).by, JSON.parse(after['board/app-account.json']).kept], ['person', 'yes'], 'the record\'s other fields kept')
   assert.deepEqual(run.beside, [])
 })
@@ -71,7 +77,7 @@ test('B1707: writeFeedback keeps the person\'s answers when a reader holds the f
   let refused = 0
   const once = { ...real, rename: async (from, to) => { if (refused++ === 0) throw busy('EPERM'); return rename(from, to) } }
   await writeFeedback(demo, { rounds: [{ n: 1 }] }, once)
-  assert.equal(refused, 2)
+  assert.ok(refused >= 2, `${refused} renames: the refused one, then one that worked (or more, held by a scanner)`)
   assert.deepEqual(JSON.parse(await readFile(join(dir, 'feedback.json'), 'utf8')), { rounds: [{ n: 1 }] })
   assert.deepEqual(await readdir(dir), ['feedback.json'])
 })

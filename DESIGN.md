@@ -3973,7 +3973,12 @@ someone deleted it.
    right (the project's settings.local.json in codeJobs.mjs, the app's account record, the lag log: beside and in place
    since B1707, with their reads tried again too). A long shortage: each read, append and write gives up with EMFILE after
    about 0.45 s; nothing is emptied, torn or left beside; a call or loop that needs a file fails, shows it and tries again at
-   its next look. Failing would look like an EMFILE line in board-errors.log with an emptied or missing file. Every write of the board goes through it: the data files,
+   its next look. A read whose result is written back over the same file (chat 1's review of B1707) is tried again too, and only a
+   file that is not there counts as empty (or one that does not parse, where the code took that before): any other error stops
+   the write, as the write now outlasts a shortage that the read gave up on. Such reads: the PC's list of boards, the providers' setup,
+   the backlog view and its record, the kept limit readings, the plan's record of the board's writes, the asset queue's asks,
+   the app's account record, the person's demo feedback and the backup load's config.json and user settings. Failing would
+   look like an EMFILE line in board-errors.log with an emptied or missing file. Every write of the board goes through it: the data files,
    the settings, the launch entry, the list of boards, the work store (`putInPlace`, `removeItem`), the goal map and
    its daily copy, the ideas, the backlog view, the CPU level, the port file, a new project's files and Codex's
    pictures. A module that takes its file functions as `fs` (the tests' files in memory) keeps them; without `open` a
@@ -4010,7 +4015,7 @@ someone deleted it.
    turn of the loop at a time (`renamePause`, setImmediate), so the try comes off the tick: with 2 to 16 programs that read
    every 20 ms no write failed. It blocks nothing else, costs at most 16 ms of one core per refused try and never gives up
    earlier than before (the case after the PC woke). Everything that goes through `moveInPlace` gets it (the work store,
-   `writeAtomic`, `writeUnflushed`, the goal map, the go-live line); `again`'s other uses (reads, deletes, appends) wait as
+   `writeAtomic`, `writeUnflushed`, the goal map); `again`'s other uses (reads, deletes, appends) wait as
    before. What stays: a reader that never pauses (with one, 3 of 54 writes failed), and a read that stands still for over
    about 2 s (single opens and renames stood still for up to 1.9 s beside a go-live check; why is not known). The test's two
    waiting cases go by what happened, never by the clock (the write starts after the second look and takes as long as it
@@ -4246,7 +4251,7 @@ reads, so all of them were looked at:
    longer "it is not there". 2026-11-13 (chat 1): a rename refused once with EPERM right after the PC woke (an indexer or
    a virus scanner holding the file) had the head line say "Loop-lock failing since 20:59 ... also telling the chats where the
    board is" for over an hour while both files were fine, because nothing cleared either: now `moveInPlace` tries the rename
-   eight times (`RENAME_TRIES`, 60 ms times the try: about 1.7 s; since B1707 ten quick tries first, below), `loopGate` reports every heartbeat that answered
+   eight times (`RENAME_TRIES`, 60 ms times the try: about 1.7 s; since B1707 ten quick tries first, above (B406, point 6)), `loopGate` reports every heartbeat that answered
    (`onSucceeded` → `loops.succeeded('loop-lock')`), the bridge note is claimed until it is written (src/bridgeClaim.mjs
    `claimUntilWritten`, a backoff up to a minute, the board closing ends it; the start and the loops' gain wait for its FIRST
    try alone, so the note is there for the chats before the loops run and a lasting refusal holds nothing longer than one write;

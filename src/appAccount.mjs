@@ -18,7 +18,7 @@ import { basename, dirname, join } from 'node:path'
 import { readFile as readFileNow, writeFile as writeFileNow, mkdir as mkdirNow, open as openNow, rename as renameNow, rm as rmNow } from 'node:fs/promises'
 
 import { isInside, parseAppChat } from './appChats.mjs'
-import { again, writeAtomic } from './write.mjs'
+import { absentAs, again, writeAtomic } from './write.mjs'
 
 /** An account's id as the app names its folders and `lastKnownAccountUuid`. */
 export const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -132,16 +132,22 @@ export function accountWatch({ appSessions, setting = null, record, chatHome, fo
   let recorded = null
   let asked = undefined
   let declined = undefined
+  // B1707 (chat 1's review): the record is written back, so only a record that is not there or does not parse is {}. One that could
+  // not be read (tried again first) is null and not remembered: the next call reads it again, and saveRecord writes nothing meanwhile.
   const loadRecord = async () => {
     if (recorded !== null) return recorded
-    recorded = await again(() => fs.readFile(record, 'utf8')).then(text => JSON.parse(text) ?? {}, () => ({}))
+    const text = await again(() => fs.readFile(record, 'utf8')).catch(absentAs('')).catch(() => null)
+    if (text === null) return null
+    try { recorded = JSON.parse(text) ?? {} } catch { recorded = {} }
     if (recorded === null || typeof recorded !== 'object') recorded = {}
     asked = recorded.ask !== null && typeof recorded.ask === 'object' && typeof recorded.ask.id === 'string' ? { id: recorded.ask.id, app: recorded.ask.app ?? null } : null
     declined = isId(recorded.declined) ? recorded.declined.toLowerCase() : null
     return recorded
   }
   const saveRecord = async more => {
-    recorded = { ...(await loadRecord()), ...more }
+    const kept = await loadRecord()
+    if (kept === null) return
+    recorded = { ...kept, ...more }
     for (const key of Object.keys(recorded)) if (recorded[key] === null || recorded[key] === undefined) delete recorded[key]
     await fs.mkdir(dirname(record), { recursive: true }).catch(() => {})
     // B1707: written beside and put in place, never a plain write over the kept record (a shortage of open files empties it).
@@ -156,7 +162,7 @@ export function accountWatch({ appSessions, setting = null, record, chatHome, fo
     // Not found: looked for again a minute later at the soonest (every account folder is read for it).
     if (clock() - triedAt < importEveryMs) return null
     triedAt = clock()
-    const known = (await loadRecord()).account ?? null
+    const known = (await loadRecord())?.account ?? null
     const found = isId(setting) || isId(known) ? boardAccountOf({ setting, recorded: known }) : boardAccountOf({ folders: await folders(), chatHome, ...(await list()) })
     if (found.account !== null && found.by === 'main chat') {
       await saveRecord({ account: found.account, by: found.by, at: clock() })
@@ -210,7 +216,7 @@ export function accountWatch({ appSessions, setting = null, record, chatHome, fo
    */
   const tendAsk = async () => {
     if (ask === null || picture === null) return
-    await loadRecord()
+    if ((await loadRecord()) === null) return
     if (picture.away && picture.backAt === null) {
       if (asked !== null) {
         const state = await ask.stateOf(asked.id).catch(() => undefined)

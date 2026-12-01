@@ -28,6 +28,9 @@ const old = {
   'goals.md': '# Goals\n- [ ] G1 Old\n',
   'project/.claude/settings.local.json': '{"permissions":{"allow":["Old"]}}',
   'project2/.claude/settings.local.json': '{"permissions":{"allow":["Old"]}}',
+  'store2/names.json': '{"names":{"old":1}}\n',
+  'goals2.md': '# Goals\n- [ ] G1 Old\n',
+  'lag2.jsonl': `${JSON.stringify({ at: '2000-01-01T00:00:00Z' })}\n${JSON.stringify({ at: new Date().toISOString() })}\n`,
   'lag.jsonl': `${JSON.stringify({ at: '2000-01-01T00:00:00Z' })}\n${JSON.stringify({ at: new Date().toISOString() })}\n`,
   'board/app-account.json': `${JSON.stringify({ account: BOARD, by: 'main chat', at: 1, kept: 'yes' })}\n`,
   'config.json': JSON.stringify({ lastKnownAccountUuid: OTHER }),
@@ -73,19 +76,29 @@ const out = await Promise.all([
 await ended
 free(held.length)
 
-/** Real files, whose read of `name` starts the shortage once it has read: the write after it meets the shortage. */
-const afterRead = name => ({
-  ...goalFiles,
-  readFile: async (file, ...rest) => {
-    const text = await readFile(file, ...rest)
-    if (file === path(name)) { fill(); ending() }
-    return text
-  },
-})
+/** Real files, whose first read of `name` starts the shortage once it has read: the write after it meets the shortage. */
+const afterRead = name => {
+  let started = false
+  return {
+    ...goalFiles,
+    readFile: async (file, ...rest) => {
+      const text = await readFile(file, ...rest)
+      if (file === path(name) && !started) { started = true; fill(); ending() }
+      return text
+    },
+  }
+}
+/** One write whose read comes before the shortage (B1707, chat 1's review: so the write itself meets it), then the shortage ends. */
+const afterItsRead = async (name, work) => {
+  out.push(await run(name, work))
+  await new Promise(done => setTimeout(done, 200))
+  free(held.length)
+}
 // The project's settings, read before the shortage: a plain write would have emptied them.
-out.push(await run('project settings, after their read', async () => { const done = await allowCodeJobs({ project: path('project2'), tools: ['New'], fs: afterRead('project2/.claude/settings.local.json') }); if (!done.ok) throw new Error(done.why) }))
-await new Promise(done => setTimeout(done, 200))
-free(held.length)
+await afterItsRead('project settings, after their read', async () => { const done = await allowCodeJobs({ project: path('project2'), tools: ['New'], fs: afterRead('project2/.claude/settings.local.json') }); if (!done.ok) throw new Error(done.why) })
+await afterItsRead('store item, after its read', async () => { const done = await writeNames(path('store2'), { names: { new: 1 } }, afterRead('store2/names.json')); if (!done.ok) throw Object.assign(new Error(done.why), { code: /EMFILE|ENFILE/.exec(done.why)?.[0] }) })
+await afterItsRead('goal map, after its read', async () => { const done = await rewrite(path('goals2.md'), before => ({ ok: true, text: `${before}- [ ] G2 New\n` }), afterRead('goals2.md')); if (!done.ok) throw new Error(done.why) })
+await afterItsRead('lag log, after its read', () => lagRecorder({ file: path('lag2.jsonl'), cores: 1, probe: async () => null, read: (lagFiles => file => lagFiles.readFile(file, 'utf8'))(afterRead('lag2.jsonl')) }).tidy())
 // The app's account record: its read of the app's config starts the shortage, so the record's own read and write meet it.
 const watch = accountWatch({
   appSessions: () => path('claude-code-sessions'),

@@ -33,7 +33,7 @@ import { assetFolder, changeAsset, droppedFiles, listAssets, readAsset } from '.
 import { PROVIDERS, runCheck } from './providers/index.mjs'
 import { LIMIT_TRIES, limitOf, limitResetOf, triedWhy, waitsForLimit } from './work/providerLimit.mjs'
 import { ASSET_WORD_AFTER_MS } from './work/workLines.mjs'
-import { writeAtomic } from './write.mjs'
+import { absentAs, again, writeAtomic } from './write.mjs'
 
 /** The file beside the requests that names the open ask of each provider whose check failed. */
 export const PROVIDER_ASKS_FILE = 'provider-asks.json'
@@ -56,7 +56,7 @@ export const providerAskTitle = (title, kind, why) => `${title} does not work fo
  *   now()        the clock
  *   providers    the providers by name (PROVIDERS; the tests' own)
  */
-export function assetQueue({ dir, tools = () => ({}), fileAsk = async () => null, closeAsk = async () => {}, askOpen = async () => null, tell = async () => {}, now = Date.now, providers = PROVIDERS }) {
+export function assetQueue({ dir, tools = () => ({}), fileAsk = async () => null, closeAsk = async () => {}, askOpen = async () => null, tell = async () => {}, now = Date.now, providers = PROVIDERS, read = readFile }) {
   /** The providers that run a request now, by name, with the promise of its end. */
   const busy = new Map()
   /** The requests that ended whose word nobody could be told yet (`tell` false), with when: told again at the next pass, for a minute. */
@@ -64,9 +64,13 @@ export function assetQueue({ dir, tools = () => ({}), fileAsk = async () => null
   let passing = null
 
   const asksFile = join(dir, PROVIDER_ASKS_FILE)
+  // B1707 (chat 1's review): the asks are written back, so only a file that is not there or does not parse is {}; any other error
+  // throws (tried again first) and fails this pass, so the asks of other providers are never written over.
   const readAsks = async () => {
+    const text = await again(() => read(asksFile, 'utf8')).catch(absentAs(null))
+    if (text === null) return {}
     try {
-      const kept = JSON.parse(await readFile(asksFile, 'utf8'))
+      const kept = JSON.parse(text)
       return kept !== null && typeof kept === 'object' && !Array.isArray(kept) ? kept : {}
     } catch {
       return {}

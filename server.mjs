@@ -107,7 +107,8 @@ import { productPlanFile, readMove } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
-import { keptReadingsOf, newestPerWindow, readingOfAnswer } from './src/limits.mjs'
+import { newestPerWindow, readingOfAnswer } from './src/limits.mjs'
+import { keptReadingsForWrite } from './src/limitReadings.mjs'
 import { readSetup, setupAction, startSetup, FINISHED as SETUP_FINISHED } from './src/providers/setup.mjs'
 import { providerCards, mayUse as mayUseProvider, verifyOne, checkKey } from './src/providers/choose.mjs'
 import { KEY_VARIABLE, keyChecked, saveKey } from './src/providers/elevenlabs-key.mjs'
@@ -2742,14 +2743,9 @@ async function main(args) {
   // B640: the newest limit reading of each window, kept with the project: the supervisor chat looks the limits up and is
   // cleared after its turn, and the board reads only a chat's new transcript, so the lookup would be lost at once.
   const READINGS_FILE = isDemo || config.project === '' ? null : localFile(config, 'limit-readings.json')
-  const readingsOnDisk = async () => {
-    if (READINGS_FILE === null) return []
-    try {
-      return keptReadingsOf(JSON.parse((await readHead(READINGS_FILE, 16 * 1024))?.text ?? ''))
-    } catch {
-      return []
-    }
-  }
+  // B1707 (chat 1's review): both reads of the kept readings are written back, so only a file that is not there (or does not parse,
+  // as before) is none; any other error throws (tried again first), so the kept readings are never replaced by the new one alone.
+  const readingsOnDisk = async () => (READINGS_FILE === null ? [] : keptReadingsForWrite(READINGS_FILE))
   // Signals change 7 (B914, 2026-11-02): the board's own memory of when each worker's plan words changed (state.mjs
   // `planLineOf`), in memory as the asleep map was kept: a restart forgets it, which only makes the words look new.
   let planSeen = {}
@@ -2797,7 +2793,10 @@ async function main(args) {
     const given = await readRaw(mark)
     const facts = await mark.part('assets', () => withAssets({ ...given, planWrites: PLAN_WRITES_FILE }))
     const demoRaw = facts.sources ?? null
-    const keptReadings = await readingsOnDisk()
+    // B1707 (chat 1's review): these readings are written back below, so a read that failed (not a file that is not there) keeps
+    // the write from replacing them; the state takes none meanwhile and the next look tries again.
+    let readingsUnread = null
+    const keptReadings = await readingsOnDisk().catch(error => { readingsUnread = error; return [] })
     // The review of Pause 2: a line the person's pause holds does not grow late (store.mjs isLate, pause.mjs heldMs). B1579: the
     // loop's own read of the store (the store's items are no longer read here for the build).
     keep.pause = (demoRaw === null ? (await mark.part('store', () => work()))?.pause : demoRaw.work?.pause) ?? null
@@ -2852,7 +2851,7 @@ async function main(args) {
     planSeen = state.planSeen ?? {}
     noWorkSeen = state.noWorkSeen ?? null
     // Only the board that runs the loops writes; a copy beside it reads what that one kept.
-    if (READINGS_FILE !== null && !isShowOnly && JSON.stringify(state.limitReadings) !== JSON.stringify(keptReadings)) {
+    if (READINGS_FILE !== null && !isShowOnly && readingsUnread === null && JSON.stringify(state.limitReadings) !== JSON.stringify(keptReadings)) {
       await writeAtomic(READINGS_FILE, JSON.stringify(state.limitReadings)).catch(error => loops.failed('limit-readings', error))
     }
     // B173: the Advisor's rounds as the clock has them, for the Advice & Chat tab.

@@ -276,9 +276,9 @@ export function nvidiaGpu({ run = execFile } = {}) {
  * The recorder. `hear(listing)` takes each of the limiter's listings (`{ list, found, adopted, level, at }`); `minute()` writes the
  * minute's line (the board calls it every EVERY_MS); `tidy()` drops old lines (at start and once a day). `probe`, `gpu`, `cpus`,
  * `threads` and `runs` are the seams: probeChild().run, nvidiaGpu(), os.cpus, the person's threads (their numbers; none without a core
- * map), and how many heavy runs hold a slot (a failed look is null).
+ * map), and how many heavy runs hold a slot (a failed look is null). B1707: `read` (the log's text, for tidy) is a test's.
  */
-export function lagRecorder({ file, cores, probe, gpu = async () => null, cpus = () => [], threads = () => [], runs = async () => null, level = () => 'full', boardPids = [], now = Date.now, log = () => {} }) {
+export function lagRecorder({ file, cores, probe, gpu = async () => null, cpus = () => [], threads = () => [], runs = async () => null, level = () => 'full', boardPids = [], now = Date.now, log = () => {}, read = path => readFile(path, 'utf8') }) {
   let before = null
   let after = null
   let tidiedAt = -Infinity
@@ -293,7 +293,7 @@ export function lagRecorder({ file, cores, probe, gpu = async () => null, cpus =
   const tidy = async () => {
     tidiedAt = now()
     let text
-    try { text = await again(() => readFile(file, 'utf8')) } catch (error) { if (error?.code === 'ENOENT') return 0; throw error }
+    try { text = await again(() => read(file)) } catch (error) { if (error?.code === 'ENOENT') return 0; throw error }
     const kept = keepRecent(text, now())
     // B1707: written beside and put in place, never a plain write over the kept log (a shortage of open files empties it).
     if (kept.dropped > 0) await writeUnflushed(file, kept.text)

@@ -78,16 +78,23 @@ test('B1707: moveInPlace pauses after each refused try 1 to 17 in turn, then giv
   assert.deepEqual(pauses, [], 'another error is not tried again')
 })
 
-/** A made-up clock for renamePause: each turn of the loop moves it on by `step` ms. */
+/**
+ * A made-up clock for renamePause: each turn moves it on by `step` ms, but only after a real turn of the loop (chat 1's review: a
+ * pause that spins without awaiting its turn never sees the clock move). A spin fails by an assertion: at most 1,000 looks at it.
+ */
 function madeUp({ random, step = 1 }) {
-  const seen = { timers: [], turns: 0, at: 0 }
+  const seen = { timers: [], turns: 0, at: 0, looks: 0 }
   return {
     seen,
     options: {
       random: () => random,
       timer: async ms => { seen.timers.push(ms); seen.at += ms },
-      now: () => seen.at,
-      turn: async () => { seen.turns += 1; seen.at += step },
+      now: () => {
+        seen.looks += 1
+        assert.ok(seen.looks <= 1000, 'the pause spins: its clock moves only after a real turn of the loop')
+        return seen.at
+      },
+      turn: async () => { await new Promise(done => setImmediate(done)); seen.turns += 1; seen.at += step },
     },
   }
 }
@@ -116,13 +123,16 @@ test('B1707: renamePause blocks nothing: other work of the process runs while it
   let other = 0
   let running = true
   const others = (async () => { while (running) { other += 1; await new Promise(done => setImmediate(done)) } })()
+  // Chat 1's review: only the turns inside the random part count, from the moment random() is called (right after the timer).
+  let atRandom = null
   const from = performance.now()
-  await renamePause(1, { random: () => 1 })
+  await renamePause(1, { random: () => { atRandom = other; return 1 } })
   const took = performance.now() - from
+  const during = other - atRandom
   running = false
   await others
   assert.ok(took >= TICK_MOST_MS, `the random part passed in full (${took} ms)`)
-  assert.ok(other >= 3, `other work ran meanwhile (${other} turns)`)
+  assert.ok(during >= 3, `other work ran during the random part (${during} turns)`)
 })
 
 test('B1707: again without a pause waits as before (its reads, deletes and appends): 40, 80, 120 and 160 ms', async () => {
@@ -139,7 +149,7 @@ test('B1707 (held.mjs): an ordinary read handle refuses the rename over its file
   let refused = 0
   const held = { ...real, rename: (from, to) => rename(from, to).catch(async error => { refused += 1; if (refused === 3) await reader.close(); throw error }) }
   await writeUnflushed(file, 'new', held)
-  assert.equal(refused, 3)
+  assert.ok(refused >= 3, `refused ${refused} times: the reader's three, and any a scanner adds`)
   assert.equal(await readFile(file, 'utf8'), 'new')
   assert.deepEqual(await readdir(dir), ['reports.json'])
 })
