@@ -1070,6 +1070,15 @@ test('a failed line that names nothing but stands in the place of a changed pair
   assert.deepEqual(fixPairs(step, points, [{ ...points[0], index: 0 }], its, one => changesOf(one, its)), [{ fail: 'it was never lit', makes: 'the gate may be dark (N5)' }])
 })
 
+test('a failed line that names nothing, in the place of a changed line of a refined fix, gets the new words of that line, never those of the "Makes pass:" line below it', () => {
+  const lines = ['Kept: the painted garden gate', `Makes pass: ${LIGHT}`]
+  const step = madeUp(lines, { fix: true, refined: true })
+  const its = new Map([['B8', step], ['N5', noteOf('N5', ['Agreed: 1', `Point: ${lines[0]}`, 'Now: the gate may be iron'])]])
+  const points = [{ verdict: 'fail', text: 'it is something else' }, { verdict: 'pass', text: 'more' }]
+  assert.equal(pointNamed(points[0].text, step, changesOf(step, its)), null)
+  assert.deepEqual(fixPairs(step, points, [{ ...points[0], index: 0 }], its, one => changesOf(one, its)), [{ fail: 'it is something else', makes: 'the gate may be iron (N5)' }])
+})
+
 test('made-up steps, changes and checks from a fixed seed: whole lines pass, a copy names its line, every given line is taken, the answer is the slow rule\'s and stays the same, and who follows a refusal gets through', () => {
   const random = seeded(1682)
   const count = {}
