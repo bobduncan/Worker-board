@@ -1612,6 +1612,36 @@ describe('B1647: a call that runs at the load and then starts background work (n
       expect(isLeft(w)).toEqual(NOTHING)
     } },
   ])
+  // Two gaps the check of B1647 found (no change of the mod for them).
+  chain('a task whose end was heard is not counted, also when another call begins after that, both before a late host answer', [
+    { play: runs() },
+    { over: silent, play: async ($, at) => {
+      const { w, clock } = at
+      w.rows = [go, moved, done]
+      await silentStart($, at)
+      await $.prompt.submit(NOTE('blong1') as never)
+      await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_other', command: 'ls' } as never).catch(() => undefined)
+      await endTurn($)
+      await answer(w)
+      await pass(clock, 5_000)
+      expect(taskIds(w)).toEqual(['bgate1'])
+    } },
+  ])
+  chain('a late unsure start finds this copy\'s own task in the rows: it keeps counting, without the 45 minutes of a guess', [
+    { play: async $ => { await $.turn.start({ text: 'go', turnId: 't1' }) } },
+    { between: older, over: silent, play: async ($, at) => {
+      const { w, clock } = at
+      await silentStart($, at)
+      await bash($)
+      await endTurn($)
+      w.rows = [go, call('toolu_own', { result: { backgroundTaskId: 'bgate1' } }), done]
+      await answer(w)
+      expect(tasks(w)).toEqual([{ id: 'bgate1', ends: null, isLimit: false } as never])
+      await clock.run(46 * MIN)
+      expect({ tasks: taskIds(w), said: last(w) }).toEqual({ tasks: ['bgate1'], said: 'idle+background' })
+    } },
+  ])
+
   copies('over 60 rows after the call: found at the turn\'s end by one read of the whole conversation, none while the turn runs', runs(), async ($, at) => {
     const { w, clock } = at
     await startsIn($, at)
