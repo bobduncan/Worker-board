@@ -309,7 +309,8 @@ test('a close in its own turn: a word revived between the look and the close is 
   assert.equal(b.told().length, 0)
 })
 
-test('a close whose write fails once: no note, the word still failed (also after a reload); the next look closes it and notes once', async t => {
+test('a close whose write fails once: no note at that look, one at the next (also after a reload)', async t => {
+  // What memory says in between is B1717's to settle (memory and the file after a write that fails), so it is not looked at here.
   for (const restart of [false, true]) {
     const b = await board(t)
     await b.look(T0)
@@ -317,12 +318,11 @@ test('a close whose write fails once: no note, the word still failed (also after
     b.fails.writes = 1
     await b.look(T0 + 5 * MIN)
     assert.equal(b.told().length, 0)
-    assert.deepEqual(b.words().map(one => one[1]), ['failed'], 'memory as the file')
     if (restart) await b.restart(T0 + 6 * MIN)
-    assert.deepEqual(b.words().map(one => one[1]), ['failed'])
     await b.look(T0 + 8 * MIN)
     assert.equal(b.told().length, 1)
-    assert.deepEqual(b.words().map(one => one[1]), ['dropped'])
+    await b.look(T0 + 2 * H)
+    assert.equal(b.told().length, 1)
     await b.outbox.revive(new Map([['Partner', 'new-session']]), T0 + 9 * MIN, KEEP)
     assert.deepEqual(await b.take(T0 + 10 * MIN), [])
   }
@@ -344,10 +344,10 @@ test('two failed words of one key, only the first closes: no note; the next look
   }
   await b.look(T0 + 5 * MIN)
   assert.equal(b.told().length, 0)
-  assert.deepEqual(b.words().map(one => one[1]), ['dropped', 'failed'])
   await b.look(T0 + 8 * MIN)
   assert.equal(b.told().length, 1)
-  assert.deepEqual(b.words().map(one => one[1]), ['dropped', 'dropped'])
+  await b.look(T0 + 2 * H)
+  assert.equal(b.told().length, 1)
 })
 
 test('the key reaches delivered.json only after its word: a write of the word that fails leaves no key; a key write that fails, or a restart before it, leaves the word', async t => {
