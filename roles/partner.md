@@ -825,8 +825,9 @@ summary. that doesnt read like it was in progress text"), in two stages (below).
 Its result check reads the points it was built and reported to, so `refine` and `refined` refuse (409) a step in review, or in
 the go-live line, and nothing is written. A step that the line gives back with its round open comes to you as a `refine step`
 that names the round ("Round 2 is open: call refined ...", above): call `refined`, or nobody is handed it. To change what the check should look at, write the change in a work note of the
-step (`work note`, `to` main, `of` B<id>) and tell the worker that holds its check task, or, while the step waits for its
-fix, the one at that fix; the refusal names the call and the chat. Work that the agreed
+step or its open check task (`work note`, `to` main, `of` B<id>), with two lines for each point: `Changes point: <its first words>`, then `Now: <what counts instead>` (B1682; the other lines are the reason; a new `refined` ends it). In a fix you never refined, change the point ("Makes pass: ..."): its fail texts go by it. In a refined fix each line is changed by itself. Read the answer: it gives each changed point in full, the points much like it that still say the old words, and the step the fix is for when that has the point too and is in review (change it there too).
+Then tell the worker that holds its check task, or, while the step waits for its
+fix, the one at that fix (change the fix's own point too when it says the old words); the refusal names the call and the chat. Work that the agreed
 points do not ask for is a new step. An answer of the user's to a question of such a step stays on it ("Your words"); say
 what follows from it the same way, not with `refined`. The fix a failed check or a Send back makes is a step of its own and is
 refined as any. In any other state the last agreed points stay in the step's file until `refined` writes the new ones: an

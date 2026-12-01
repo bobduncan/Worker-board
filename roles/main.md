@@ -130,6 +130,7 @@ back at once and its lane says "held: <why>"; one not answered in 10 minutes giv
   names, paths and words from the settings. Bigger changes go in small increments, one at a time, each its own step.
 - Anything that is not a step you tell a worker with SendMessage to its session id (`local_...`), starting "Note from
   <main>, ...", or with `work note`.
+- A changed point of a step (also one you pass on for another chat): `work note` of the step or its open check task, with two lines for each point, `Changes point: <its first words>`, then `Now: <what counts instead>`; the other lines are the reason (B1682). Its check must follow it. In a fix that was never refined, change the point ("Makes pass: ..."): its fail texts go by it. Read the answer: it gives each changed point in full, the points much like it that still say the old words, and the step the fix is for when that has the point too and is in review: change it there too. Without those lines a note is for information only and changes no point, and its checker sees it only at its next `work next`: message an urgent one.
 - The board flags what is stuck on the worker's lane: a step held by a chat that does not run (with a button that asks
   you to start it), a failed check, a card that names another step. Act on the flag; do not resend the step.
 
