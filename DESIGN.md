@@ -10841,7 +10841,7 @@ commits have it), made-up commits on one branch, and seven branches. Nothing was
 - **The run tools:** tools/test.mjs imports it. one-at-a-time.mjs gives its command none of the variables. It has its own copy of the
   list, because it is also copied into the game. **land.ps1 and install.ps1** take them out at their start. install.ps1 runs in the
   person's own PowerShell window, so it takes them out of that window.
-- **The guard** (test/gitEnvGuard.test.mjs, in test/guard-files.json) checks src, tools, test and the top files, and the PowerShell scripts of tools/, by a
+- **The guard** (test/gitEnvGuard.test.mjs, the sixth in test/guard-files.json; test/guardFiles.test.mjs names them all) checks src, tools, test and the top files, and the PowerShell scripts of tools/, by a
   start of git, not by the word. It does not see a program name in a variable, git behind another program, a dynamic import, code in a
   string, fixtures/ (the made-up board of landWorld.mjs gets its environment from the test), or a script elsewhere. Nothing here stops a
   process that sets such a variable after its imports, for itself or for a program that does not import the file.
