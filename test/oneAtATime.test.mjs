@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
@@ -668,6 +668,40 @@ const pidRunsNow = (pid) => {
 }
 const holding = (lock, label) => existsSync(lock) && readFileSync(lock, 'utf8').includes(`"${label}"`)
 
+/**
+ * P4: when each step of a give-way was first seen, in ms after `came`: the command ended, the run's lock gone, the run said it gives way,
+ * the gate's lock made, the gate said it runs. So a red says by itself what was slow (2026-12-01: 4063 ms, and no way to tell): the
+ * command's end (the PC's taskkill), or the time between the lock gone and the gate's lock (how often the gate looks). The lock is
+ * only looked at with statSync, never read: a reader that holds it open keeps it from being removed. Another file number is another lock.
+ * Also when the gate looked: it writes its ticket (`ticket`) at every look.
+ */
+function giveWaySteps({ lock, ticket, command, run, gate, came }) {
+  const lockNumber = () => statSync(lock, { bigint: true, throwIfNoEntry: false })?.ino ?? null
+  const before = lockNumber()
+  const ticketWritten = () => statSync(ticket, { throwIfNoEntry: false })?.mtimeMs ?? null
+  let written = ticketWritten()
+  const steps = {}
+  const looks = []
+  const note = (name, seen) => { if (steps[name] === undefined && seen) steps[name] = Date.now() - came }
+  const look = () => {
+    const at = ticketWritten()
+    if (at !== null && at !== written) looks.push(Date.now() - came)
+    if (at !== null) written = at
+    note('command ended', !pidRunsNow(command))
+    const now = lockNumber()
+    note('lock gone', now !== before)
+    note('gives way said', /gives way to a gate/.test(run.err))
+    note('gate\'s lock', now !== null && now !== before)
+    note('gate runs said', /gate runs now/.test(gate.err))
+  }
+  const timer = setInterval(look, 10)
+  return () => {
+    clearInterval(timer)
+    look()
+    return `${Object.entries(steps).map(([name, ms]) => `${name} ${ms} ms`).join(', ')}; the gate's looks: ${looks.join(', ') || 'none seen'} ms`
+  }
+}
+
 test('P4, the real case: a gate that comes while a yield: run holds the slot gets it within one poll; the run\'s whole tree stops, it waits at the back and starts over later', async (t) => {
   const lock = newLock()
   const marks = join(scratch, `marks-${++counter}.txt`)
@@ -680,10 +714,18 @@ test('P4, the real case: a gate that comes while a yield: run holds the slot get
   // The gate came when its ticket is in the queue (its own process start is no part of the wait).
   await until(() => existsSync(`${lock}.queue`) && readdirSync(`${lock}.queue`).length > 0, 'the gate\'s ticket in the queue')
   const came = Date.now()
-  await until(() => /gate runs now/.test(gate.err), 'the gate taking the slot')
-  const took = Date.now() - came
+  const stepsDone = giveWaySteps({ lock, ticket: join(`${lock}.queue`, readdirSync(`${lock}.queue`)[0]), command: first, run, gate, came })
+  let took
+  let steps
+  try {
+    await until(() => /gate runs now/.test(gate.err), 'the gate taking the slot')
+    took = Date.now() - came
+  } finally {
+    steps = stepsDone()
+    t.diagnostic(`the steps after the gate's ticket came: ${steps}`)
+  }
   t.diagnostic(`the gate took the slot ${took} ms after its ticket came (poll 2000 ms)`)
-  assert.ok(took < 4000, `the gate takes the slot at its first look after the one it came with (${took} ms)`)
+  assert.ok(took < 4000, `the gate takes the slot at its first look after the one it came with (${took} ms; ${steps})`)
   assert.match(run.err, /one-at-a-time: yield:p4-mutants gives way to a gate \(its command starts over at its next turn\)/)
   assert.equal(pidRunsNow(first), false, 'the command that gave way no longer runs (its whole tree was stopped)')
   // While the gate runs, the run waits in the settle room (chat 1's deadlock of 2026-11-28: never in the queue, not the idle room), its
