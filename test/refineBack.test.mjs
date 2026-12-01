@@ -600,7 +600,8 @@ test('a fix\'s word that a newer one replaced goes again an hour after the newer
   const old = await g.look()
   Object.assign(old, { state: 'dropped', why: 'superseded by a newer word of the same kind (2026-11-30 10:00)' })
   g.pass(40 * MIN)
-  g.outbox.push({ ...old, id: 'w-newer', at: g.now, state: 'delivered', deliveredAt: g.now })
+  // About another reading of the block: only the word it replaced is about the block as it stands.
+  g.outbox.push({ ...old, id: 'w-newer', at: g.now, before: 'another', state: 'delivered', deliveredAt: g.now })
   g.pass(59 * MIN)
   assert.equal(await g.look(), null)
   g.pass(MIN)
@@ -648,18 +649,21 @@ test('the cap is the same wherever it is read: the gate, the page\'s row, the st
   const id = await g.make()
   await g.byHand(id, text => text.replace(/^State: .*$/m, 'State: new').replace(/^Refined: ready$/m, 'Refined: open').replace('; ready):', '):'))
   g.pass(50 * MIN)
-  const seen = async () => {
+  const seen = async (state = 'delivered') => {
     // The newest word is about the block as it stands, so the partner still has it.
     const before = refinedKey((await g.step(id)).refined)
-    g.outbox = [1, 2, 3].map(n => ({ id: `t${n}`, to: 'Advisor', command: 'refine', about: id, round: 9, board: true, before, state: 'delivered', at: START + n * MIN, deliveredAt: START + n * MIN }))
+    g.outbox = [1, 2, 3].map(n => ({ id: `t${n}`, to: 'Advisor', command: 'refine', about: id, round: 9, board: true, before, state, at: START + n * MIN, ...(state === 'delivered' ? { deliveredAt: START + n * MIN } : {}) }))
     const items = (await g.read()).items
     const step = await g.step(id)
     return [refineStop(step, g.outbox) !== null, step.refineState === 'stopped', step.refineStopped !== null, step.stepStatus.where === 'stopped', refineWaitOf(items, items.get(id), g.outbox) === null]
   }
   assert.deepEqual(await seen(), [true, true, true, true, true])
+  // Words that failed: none is in flight, so the status says the cap itself, also after the close; the partner's list holds none.
+  assert.deepEqual(await seen('failed'), [true, true, true, true, true])
   const ask = await g.ask('Lead', id, { kind: 'do' })
   await g.do('Lead', { action: 'withdraw', id: ask, why: 'settled' })
   assert.deepEqual(await seen(), [false, false, false, false, false])
+  assert.deepEqual(await seen('failed'), [false, false, false, false, true])
 }))
 
 test('a fix\'s word goes again after an hour, three times at most, also when its return or a closed ask fell in the minute of its first', () => garden(async g => {
