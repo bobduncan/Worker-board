@@ -73,7 +73,8 @@ const isUntaken = (message, now, keep) => message !== undefined && ((message.sta
  * Sends `words` (a message's parts, say.mjs) once per `key`; once more when the first expired untaken (`keep`, the
  * outbox's times). Checked and recorded in one turn per store: the line is put into the outbox first (signals change 4: a
  * chat that is not running is woken by the wake procedure, src/wake.mjs), the key is written after. The message, or
- * null when it is not sent (sent before, or the outbox could not take it).
+ * null when it is not sent (sent before, or the outbox could not write it: B1668, then neither the line nor its key is
+ * left, and the next call sends the only one).
  */
 /**
  * Whether the plan's set word `one` is held this refresh: no main chat, or the newest word for the chat (`last`; `mine()` all of its words)

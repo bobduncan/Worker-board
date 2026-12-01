@@ -162,6 +162,8 @@ async function garden(t, { state = 'refined' } = {}) {
       }
       return [...byId.values()].filter(one => one.command === 'refine' && one.about === 'B5')
     },
+    /** Whether a look of the board could not write the outbox (its error log says so). */
+    writeFailed: async () => /^\S+ look: .*outbox\.jsonl/m.test(await readFile(join(project, '.claude', 'board-errors.log'), 'utf8').catch(() => '')),
     /** What the partner's Workers mod is handed to type now: the texts of the refine words. */
     take: async () => {
       const reply = await bridge('take', { chat: 'Advisor', session: 'advisor-id' })
@@ -241,18 +243,17 @@ describe('back with its round open: the word comes later, and exactly once', { c
     assert.equal((await g.take()).length, 1)
   })
 
-  test('an outbox write that fails: the word still goes, once; a restart before it was typed sends it again', { timeout: 300_000 }, async t => {
+  test('an outbox write that fails, and a restart before one works: the gate sends the word then, once', { timeout: 300_000 }, async t => {
     const g = await garden(t, { state: 'in progress' })
     await g.start()
     await g.looks()
     await g.put(g.outboxFile, await readFile(g.outboxFile, 'utf8').catch(() => ''))
     await chmod(g.outboxFile, 0o444)
     await g.comesBack()
-    const asked = () => g.state().then(state => state?.backlog.flatMap(activity => activity.steps).find(one => one.id === 'B5')?.refineAsk?.isOpen === true)
-    await until('the word, in the board\'s memory', asked)
+    await until('a look that could not write the word', g.writeFailed)
     await g.looks()
-    assert.deepEqual(await g.words(), [], 'nothing written')
-    // The board restarts before it was typed: the gate sends it again.
+    assert.deepEqual([await g.words(), await g.take()], [[], []], 'nothing written, and nothing handed out (B1668)')
+    // The board restarts before a write works: the gate sends it then.
     await g.stop()
     await chmod(g.outboxFile, 0o666)
     await g.start()
@@ -262,20 +263,21 @@ describe('back with its round open: the word comes later, and exactly once', { c
     assert.deepEqual([(await g.take()).length, (await g.take()).length], [1, 0])
   })
 
-  test('an outbox write that fails, and no restart: the word in memory goes, once', { timeout: 300_000 }, async t => {
+  test('an outbox write that fails, and no restart: the word goes at a later look, once (B1668: never from memory)', { timeout: 300_000 }, async t => {
     const g = await garden(t, { state: 'in progress' })
     await g.start()
     await g.looks()
     await g.put(g.outboxFile, await readFile(g.outboxFile, 'utf8').catch(() => ''))
     await chmod(g.outboxFile, 0o444)
     await g.comesBack()
-    await until('the word, in the board\'s memory', async () => (await g.state())?.backlog.flatMap(activity => activity.steps).find(one => one.id === 'B5')?.refineAsk?.isOpen === true)
+    await until('a look that could not write the word', g.writeFailed)
     await g.looks()
-    assert.deepEqual(await g.words(), [], 'nothing written')
+    assert.deepEqual([await g.words(), await g.take()], [[], []], 'nothing written, and nothing handed out')
     await chmod(g.outboxFile, 0o666)
+    isTheWord(await g.first())
     assert.equal((await g.take()).length, 1)
     await g.looks()
-    assert.deepEqual([(await g.take()).length, (await g.words()).length], [0, 0], 'no second word')
+    assert.deepEqual([(await g.take()).length, (await g.words()).length], [0, 1], 'no second word')
   })
 
   test('the partner missing from the list of chats as the step comes back, and then back', { timeout: 300_000 }, async t => {
