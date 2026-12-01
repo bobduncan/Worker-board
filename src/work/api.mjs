@@ -3149,8 +3149,8 @@ async function lineUp(body, w) {
   let next = put(put(put(moved.item, 'Waits on', null), 'Returned', null), 'Branch', branch)
   if (wait !== null) next = said(next, w, reviewWaitWords(wait, w.now))
   next = said(next, w, inLineWords(stamp(w.now).slice(0, 16), go || 'none quoted', place))
-  // The recorded go: one at exactly this head lets the item go on now; none, or one at an older head, holds it until the runner finds a go
-  // that covers the head (that head plus clean merges of main) or chat 1 records one.
+  // The recorded go (the one rule, part B's review): a go is no hold. The item is never held for a go; what is said and shown is whether a
+  // standing go is at exactly this head (`waitsGo` for the status); the runner decides at every look (goliveRunner.mjs `mayLand`).
   const recorded = typeof w.goFile === 'string' && w.goFile !== '' ? goFor(await readGos(w.goFile), branch) : null
   const covered = recorded !== null && recorded.head === remote
   next = said(next, w, covered ? goWords(recorded) : waitsGoWords(remote))
@@ -3165,7 +3165,7 @@ async function lineUp(body, w) {
   const done = await save(item, found.text, w)
   if (!done.ok) return done
   try {
-    await updateLine(w.lineFile, kept => withItem(kept, { step: id, branch, head: remote, given: head, by: w.who, at: w.now, go, result, whole, merged: pre.merged, held: !covered, ...(covered ? { goHead: recorded.head } : { waitsGo: true, waitsGoSince: w.now }) }))
+    await updateLine(w.lineFile, kept => withItem(kept, { step: id, branch, head: remote, given: head, by: w.who, at: w.now, go, result, whole, merged: pre.merged, held: false, ...(covered ? { goHead: recorded.head } : { waitsGo: true, waitsGoSince: w.now, goWhy: waitsGoWords(remote) }) }))
   } catch (error) {
     // The line could not be written: the step goes back as it was, so nothing waits in a line that does not hold it.
     await save(found.item, serializeItem(item), w)
@@ -3192,17 +3192,32 @@ async function lineStep(body, w, { notLanding = true, orLost = false } = {}) {
   return { ok: true, found, id, kept }
 }
 
-/** P3: the main chat or the person holds an item of the line (`on`: "on" / true holds it, "off" / false lets it go on). */
+/**
+ * P3: the main chat or the person holds an item of the line (`on`: "on" / true holds it, "off" / false ends that hold). The one rule
+ * (part B's review): a go is no hold. `held` is only this hold (and a second could-not-check); no go changes it, and "off" ends only it:
+ * an item still waiting for chat 1's go stays where it is, and the answer says so.
+ */
 async function lineHold(body, w) {
   const named = await lineStep(body, w, { notLanding: false })
   if (!named.ok) return named
   const on = !(body.on === false || /^(?:off|no|false)$/i.test(String(body.on ?? 'on').trim()))
-  // The board's own hold or release (the runner, for chat 1's go kept on the board) says why; the main chat's or the person's may too.
   const why = line(body.why, 200)
   await updateLine(w.lineFile, kept => withHeld(kept, named.id, on))
-  const item = ordered(said(copy(named.found.item), w, `${on ? 'held in the go-live line' : 'let go on in the go-live line'}${why === '' ? '' : ` (${why})`}`))
+  const waits = !on && named.kept?.waitsGo === true ? ` It still waits for chat 1's go${typeof named.kept.goWhy === 'string' ? ` (${named.kept.goWhy})` : ''}: the line lands it once a recorded go covers its head.` : ''
+  const item = ordered(said(copy(named.found.item), w, `${on ? 'held in the go-live line' : 'your hold in the go-live line ended'}${why === '' ? '' : ` (${why})`}`))
   const done = await save(item, named.found.text, w)
-  return done.ok ? changed(item, `${named.id} is ${on ? 'held in' : 'going on in'} the go-live line.`) : done
+  return done.ok ? changed(item, `${named.id} is ${on ? 'held in the go-live line.' : `no longer held by you in the go-live line.${waits}`}`) : done
+}
+/** The runner's History line on an item of the line (its go's state), which changes no hold: the board alone (`as` server). */
+async function lineSaid(body, w) {
+  if (w.role !== 'server') return refuse(403, 'Only the board writes this line.')
+  const named = await lineStep(body, w, { notLanding: false })
+  if (!named.ok) return named
+  const why = line(body.why, 300)
+  if (why === '') return refuse(400, 'Say what the line says in "why".')
+  const item = ordered(said(copy(named.found.item), w, why))
+  const done = await save(item, named.found.text, w)
+  return done.ok ? changed(item, `${named.id}: noted.`) : done
 }
 
 /** P3: the main chat or the person puts an item of the line in front of another's (`before`; none: last). */
@@ -6069,6 +6084,7 @@ const CHANGE = {
   'landed-waits': landedWaits,
   line: lineUp,
   'line-hold': lineHold,
+  'line-said': lineSaid,
   'line-move': lineMove,
   'line-out': lineOut,
   'line-go': lineGo,

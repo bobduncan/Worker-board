@@ -7,7 +7,7 @@ import { ROUTING_ACTIONS, ROUTING_READS } from './routing/api.mjs'
 
 /** What only reads (B412: its answer is not kept by request), and what changes the store. */
 export const READS = new Set(['next', 'list', 'pause-state', 'health', ...ROUTING_READS])
-export const CHANGES = new Set(['incident', 'incident-fix', 'incident-told', 'incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'take', 'step', 'ask', 'withdraw', 'answered-in-chat', 'read', 'note', 'report', 'block', 'unblock', 'new', 'queue', 'pin', 'add-to-queue', 'remove-from-queue', 'close', 'drop', 'refine', 'refined', 'answer', 'tick', 'delete', 'refine-answer', 'refine-accept', 'check', 'checked', 'instruction', 'turn-ended', 'pull', 'advance', 'requeue', 'unqueue', 'recheck', 'undo', 'touches', 'rename', 'pause-all', 'resume-all', 'resumed', 'end-resume', 'overturn', 'seen', 'approve-recaps', 'partner-answer', 'escalate', 'partner-answers', 'obsolete-check', 'obsolete', 'obsolete-close', 'recheck-stuck', 'recheck-base', 'retire-queue', 'qa-task', 'qa-end', 'words', 'rethink-hold', 'rethink-free', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'autopilot-undo', 'recap-answered', 'holds-ended', 'asset', 'line', 'line-hold', 'line-move', 'line-out', 'line-go', 'line-landed', 'line-returned', 'line-stopped'])
+export const CHANGES = new Set(['incident', 'incident-fix', 'incident-told', 'incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'take', 'step', 'ask', 'withdraw', 'answered-in-chat', 'read', 'note', 'report', 'block', 'unblock', 'new', 'queue', 'pin', 'add-to-queue', 'remove-from-queue', 'close', 'drop', 'refine', 'refined', 'answer', 'tick', 'delete', 'refine-answer', 'refine-accept', 'check', 'checked', 'instruction', 'turn-ended', 'pull', 'advance', 'requeue', 'unqueue', 'recheck', 'undo', 'touches', 'rename', 'pause-all', 'resume-all', 'resumed', 'end-resume', 'overturn', 'seen', 'approve-recaps', 'partner-answer', 'escalate', 'partner-answers', 'obsolete-check', 'obsolete', 'obsolete-close', 'recheck-stuck', 'recheck-base', 'retire-queue', 'qa-task', 'qa-end', 'words', 'rethink-hold', 'rethink-free', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'autopilot-undo', 'recap-answered', 'holds-ended', 'asset', 'line', 'line-hold', 'line-move', 'line-out', 'line-go', 'line-landed', 'line-returned', 'line-stopped', 'line-said'])
 /**
  * Focus 2: the partner's drafts of the focus goal's goal definition and how. They change the goal map, not the store: the
  * board's `goalDraft` (src/focus.mjs) writes them; only the chat the list names the partner (role advisor) sends them.
@@ -20,7 +20,7 @@ export const OFF_VIEW = new Set(['incident', 'incident-fix', 'incident-told', 'i
 /** What only the person does, on the board's page; and what only the server does. */
 // The Backlog tab's blocks (2026-10-25): the person's "Add to queue" and "Remove" are the page's alone, never a chat's.
 export const PERSON = new Set(['answer', 'read', 'tick', 'delete', 'refine-answer', 'refine-accept', 'recheck', 'undo', 'pause-all', 'resume-all', 'end-resume', 'overturn', 'seen', 'partner-answers', 'obsolete-check', 'obsolete-close', 'autopilot-undo', 'add-to-queue', 'remove-from-queue'])
-export const SERVER = new Set(['incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'incident-told', 'check', 'advance', 'resumed', 'approve-recaps', 'recheck-stuck', 'recheck-base', 'route-confirm', 'quality-job-result', 'retire-queue', 'qa-task', 'qa-end', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'recap-answered', 'holds-ended', 'line-landed', 'line-returned', 'line-stopped'])
+export const SERVER = new Set(['incidents-fixed', 'incidents-rekey', 'incident-gone', 'asks-withdrawn', 'notes-came-down', 'incident-told', 'check', 'advance', 'resumed', 'approve-recaps', 'recheck-stuck', 'recheck-base', 'route-confirm', 'quality-job-result', 'retire-queue', 'qa-task', 'qa-end', 'accept-cards', 'popup-asks', 'landed-waits', 'autopilot', 'recap-answered', 'holds-ended', 'line-landed', 'line-returned', 'line-stopped', 'line-said'])
 /** Who may do what the flow does not decide (the default flow's table, spec section 5). */
 export const ROLES = {
   // refine-stop-tone: the partner, a hold in words on a step nobody holds yet (and its clear), nothing else (blockOn).
@@ -65,8 +65,9 @@ export const ROLES = {
   // P3, the go-live line: a worker puts its own reviewed board branch in (the flow's move, its owner only); the main chat and the
   // person hold, reorder or take an item out, and let a stopped line go on. line-landed, line-returned and line-stopped are the board's (SERVER).
   line: ['worker'],
-  // Chat 1's go kept on the board: the runner (server) releases an item once a go covers its head, and holds one whose go was taken back.
-  'line-hold': ['main', 'person', 'server'],
+  // Part B's review (2026-12-01), the one rule: a go is no hold. line-hold is Main's and the person's alone; the runner writes a History
+  // line on an item's go with line-said (SERVER), which changes no hold.
+  'line-hold': ['main', 'person'],
   'line-move': ['main', 'person'],
   'line-out': ['main', 'person'],
   'line-go': ['main', 'person'],

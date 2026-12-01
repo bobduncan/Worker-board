@@ -383,7 +383,11 @@ export function goliveRunner({ dataDir, boardDir, sleepGapOf = null, git = gitCa
 
   const settle = async item => {
     const result = landingResult(item, await readLandings(), { now: now(), runs, lockPid: lockPid(), awakeMs: awake.awakeMs })
-    if (result === null) return { did: 'landing', step: item.step }
+    if (result === null) {
+      // Review 9: seen running again after a gap (a live lock looks old for up to a minute after a sleep): its gone mark goes.
+      if (Number.isFinite(item.goneAt)) await updateLine(file, line => withChange(line, item.step, { goneAt: undefined }))
+      return { did: 'landing', step: item.step }
+    }
     if (result.kind === 'gone') {
       await updateLine(file, line => withChange(line, item.step, { goneAt: now() }))
       return { did: 'gone', step: item.step }
@@ -421,14 +425,35 @@ export function goliveRunner({ dataDir, boardDir, sleepGapOf = null, git = gitCa
       return { did: 'unchecked', step: item.step, why: `${result.why} (${open}): tried once more, first in the line` }
     }
     const why = `${result.why} twice (${open}): held; Main, tell chat 1`
-    await apply({ action: 'line-hold', id: item.step, on: true, why })
+    // The second could-not-check is a hold (the one rule: one of the three holds, no go changes it); the History says so, held written below.
+    await apply({ action: 'line-said', id: item.step, why: `held in the go-live line (${why})` })
     if (item.uncheckedTold !== true) await apply({ action: 'line-stopped', why: result.why, text: `The go-live line could not check ${item.step} (${item.branch}) twice: ${result.why}; ${open}${result.gateLog ? ` (see ${result.gateLog})` : ''}. It is held; the other items go on. Tell chat 1; line-hold off lets it try again.` })
     await updateLine(file, kept => withChange(kept, item.step, { state: 'waiting', pid: undefined, startedAt: undefined, goneAt: undefined, held: true, unchecked: times, uncheckedTold: true }))
     return { did: 'unchecked-held', step: item.step, why }
   }
 
-  /** The first item to land: waiting, not held, its step in the line by its own file; a closed step's item goes. Null for none. */
-  const pick = async line => {
+  /**
+   * The one rule (part B's review, 2026-12-01): a go is no hold. `held` is a hold by Main, the person or a second could-not-check, and no
+   * go changes it; `waitsGo`, `waitsGoSince` and `goWhy` only tell the status and review-held what to show, no decision reads them. ONE
+   * function says whether an item may land now: waiting, not held, the line not stopped, its step in line by its own file, and a go
+   * that stands for its branch (goliveGo.mjs `goFor`: the newest decision) covering the exact head that would land (`goCoverage`).
+   * `{ ok: true, go }`, or `{ ok: false, why, go }` (`go` the standing go, or null).
+   */
+  const mayLand = async (item, line, head, gos) => {
+    if (item === null || item === undefined) return { ok: false, why: 'the item left the line', go: null }
+    if (item.state !== 'waiting') return { ok: false, why: `${item.step} is not waiting (${item.state})`, go: null }
+    if (item.held) return { ok: false, why: `${item.step} is held`, go: null }
+    if (line.stopped !== null && line.stopped !== undefined) return { ok: false, why: 'the line is stopped', go: null }
+    const state = await stepState(item.step)
+    if (state !== 'in line') return { ok: false, why: `${item.step} is not in line by its own file (${state ?? 'unreadable'})`, go: null }
+    const go = goFor(gos, item.branch)
+    if (go === null) return { ok: false, why: waitsGoWords(head), go: null }
+    const cover = await goCoverage({ branch: item.branch, head }, go, { git, boardDir, gos })
+    return cover.covered ? { ok: true, go } : { ok: false, why: cover.why, go }
+  }
+
+  /** The first item that may land now (`mayLand` on the head it would land from); a closed step's item goes. Null for none. */
+  const pick = async (line, gos) => {
     for (const one of line.items) {
       if (one.state !== 'waiting' || one.held) continue
       const state = await stepState(one.step)
@@ -436,56 +461,72 @@ export function goliveRunner({ dataDir, boardDir, sleepGapOf = null, git = gitCa
         await updateLine(file, kept => withoutItem(kept, one.step))
         continue
       }
-      if (state === 'in line') return one
+      const may = await mayLand(one, line, one.pushing ?? one.head, gos)
+      if (may.ok) return one
     }
     return null
   }
 
   /**
-   * Chat 1's go kept on the board (goliveGo.mjs): the items held for a go go on by themselves once a go covers their head (that head, or
-   * clean merges of main on it: `goCoverage`); an item whose go was taken back is held again while it waits, and the History says so
-   * while it lands (the landing goes on: land.ps1 cannot be stopped halfway). Each change goes through the work API's line-hold with its
-   * why, so the step's History carries every go and withdrawal. Restart-safe: every fact is in the two files and the step.
+   * What the status and review-held show of each waiting item's go (display alone, the one rule above): `waitsGo` with its since and
+   * why while no go covers the head the item would land, none once one does (`goHead` names it); each change is one History line
+   * (`line-said`, which changes no hold). A go taken back while the item lands is said once (`goBackTold`, cleared at every start): the
+   * landing goes on, land.ps1 cannot be stopped halfway. Restart-safe: every fact is in the two files and the step.
    */
-  const settleGos = async line => {
-    const gos = await readGos()
+  const settleGos = async (line, gos) => {
     for (const one of line.items) {
-      if (one.state === 'waiting' && one.held && one.waitsGo === true) {
-        const go = goFor(gos, one.branch)
-        if (go === null) continue
-        const head = one.pushing ?? one.head
-        const cover = await goCoverage({ branch: one.branch, head }, go, { git, boardDir })
-        if (!cover.covered) {
-          if (one.goWhy !== cover.why) await updateLine(file, kept => withChange(kept, one.step, { goWhy: cover.why }))
-          continue
-        }
-        const done = await apply({ action: 'line-hold', id: one.step, on: false, why: goWords(go, head) })
+      if (one.state === 'landing') {
+        if (one.goBackTold === true) continue
+        const back = typeof one.goHead === 'string' ? goAt(gos, one.branch, one.goHead) : null
+        if (back === null || back.withdrawn === null) continue
+        const done = await apply({ action: 'line-said', id: one.step, why: `${goBackWords(back)} while it lands: the landing goes on; Main, tell chat 1` })
+        if (done?.ok === true) await updateLine(file, kept => withChange(kept, one.step, { goBackTold: true }))
+        continue
+      }
+      if (one.state !== 'waiting') continue
+      const head = one.pushing ?? one.head
+      const go = goFor(gos, one.branch)
+      const cover = go === null ? { covered: false, why: waitsGoWords(head) } : await goCoverage({ branch: one.branch, head }, go, { git, boardDir, gos })
+      if (cover.covered) {
+        if (one.waitsGo !== true && one.goHead === go.head) continue
+        const done = await apply({ action: 'line-said', id: one.step, why: `${goWords(go, head)}: the line lands it` })
         if (done?.ok !== true) continue
-        await updateLine(file, kept => withChange(kept, one.step, { held: false, waitsGo: undefined, goHead: go.head, goWhy: undefined }))
-      } else if (typeof one.goHead === 'string') {
-        const go = goAt(gos, one.branch, one.goHead)
-        if (go === null || go.withdrawn === null) continue
-        if (one.state === 'waiting' && !one.held) {
-          const done = await apply({ action: 'line-hold', id: one.step, on: true, why: `${goBackWords(go)}: ${waitsGoWords(one.pushing ?? one.head)}` })
-          if (done?.ok !== true) continue
-          await updateLine(file, kept => withChange(kept, one.step, { held: true, waitsGo: true, waitsGoSince: now(), goHead: undefined }))
-        } else if (one.state === 'landing' && one.goBackTold !== true) {
-          const done = await apply({ action: 'line-hold', id: one.step, on: true, why: `${goBackWords(go)} while it lands: the landing goes on; Main, tell chat 1` })
-          if (done?.ok === true) await updateLine(file, kept => withChange(kept, one.step, { goBackTold: true }))
-        }
+        await updateLine(file, kept => withChange(kept, one.step, { waitsGo: undefined, waitsGoSince: undefined, goWhy: undefined, goHead: go.head }))
+      } else {
+        if (one.waitsGo === true && one.goWhy === cover.why) continue
+        const done = await apply({ action: 'line-said', id: one.step, why: cover.why })
+        if (done?.ok !== true) continue
+        await updateLine(file, kept => withChange(kept, one.step, { waitsGo: true, waitsGoSince: one.waitsGo === true && Number.isFinite(one.waitsGoSince) ? one.waitsGoSince : now(), goWhy: cover.why, goHead: undefined }))
       }
     }
     return readLine(file)
   }
 
+  /** The reads just before land.ps1, with no network after them (review 5): the item, the line, the step, the go, the pause, the mode and the lock. */
+  const lastLook = async (step, head, go) => {
+    const line = await readLine(file)
+    const item = itemFor(line, step)
+    const may = item === null ? { ok: false, why: `${step} left the line while it merged` } : item.held ? { ok: false, why: `${step} is held` } : item.state !== 'waiting' ? { ok: false, why: `${step} is ${item.state}` } : line.stopped !== null ? { ok: false, why: 'the line is stopped' } : null
+    if (may !== null) return may
+    if (await stepState(step) !== 'in line') return { ok: false, why: `${step} left the line while it merged` }
+    const standing = goFor(await readGos(), item.branch)
+    if (standing === null || standing.head !== go.head || standing.at !== go.at) return { ok: false, why: standing === null ? `${goBackWords({ ...go, withdrawn: { by: 'chat 1', at: now() } })}: ${waitsGoWords(head)}` : `chat 1's go changed to ${standing.head.slice(0, 8)} meanwhile: ${waitsGoWords(head)}`, hold: true }
+    const hold = startHold({ stopped: line.stopped, paused: await paused(), level: await level(), lockBusy: lockBusy() })
+    if (hold !== null) return { ok: false, why: `${hold} (after the merge: ${step} waits with its merged head ${String(head).slice(0, 8)})` }
+    const ref = await git(['rev-parse', `refs/heads/${item.branch}`], { cwd: boardDir })
+    if (ref.code !== 0 || ref.out.toLowerCase() !== String(head).toLowerCase()) return { ok: false, why: `the board's ${item.branch} is not at the merged head ${String(head).slice(0, 8)}: tried again at the next look` }
+    return { ok: true, item }
+  }
+
   const once = async () => {
     awake.read()
-    const line = await settleGos(await readLine(file))
+    const gos = await readGos()
+    const line = await settleGos(await readLine(file), gos)
     const landing = landingOf(line)
     if (landing !== null) return settle(landing)
     const hold = startHold({ stopped: line.stopped, paused: await paused(), level: await level(), lockBusy: lockBusy() })
     if (hold !== null) return { did: 'none', why: hold }
-    const next = await pick(line)
+    const next = await pick(line, gos)
     if (next === null) return { did: 'none', why: line.items.length === 0 ? 'the line is empty' : 'no item may land now' }
     // A fault's wait: the item stays first and the line waits for it.
     if (Number.isFinite(next.retryAt) && now() < next.retryAt) return { did: 'none', step: next.step, why: `${next.step} is tried again after its fault (${next.lastError ?? 'a fault'})` }
@@ -498,28 +539,29 @@ export function goliveRunner({ dataDir, boardDir, sleepGapOf = null, git = gitCa
     const merged = await mergeMain(next, { git, boardDir, tempRoot, onPush: head => updateLine(file, kept => withChange(kept, next.step, { pushing: head })) })
     if (merged.conflict === true) return giveBack(next, { why: merged.why })
     if (merged.ok !== true) return fault(next, merged.why)
-    // The main chat or the person may have held it or taken it out while it merged: read it again just before land.ps1.
-    const now_ = await readLine(file)
-    const still = itemFor(now_, next.step)
-    if (still === null || still.held || still.state !== 'waiting' || now_.stopped !== null) return { did: 'none', step: next.step, why: still === null ? `${next.step} left the line while it merged` : `${next.step} was held while it merged` }
-    if (await stepState(next.step) !== 'in line') return { did: 'none', step: next.step, why: `${next.step} left the line while it merged` }
-    // Chat 1's core review of the combo (2026-11-30): Pause all, the CPU mode and the lock, read again just before land.ps1 starts: the merge
-    // took minutes, and a pause or Low that came meanwhile starts no landing. The merged head is kept on the item (`pushing`) for the next look.
-    const holdNow = startHold({ stopped: now_.stopped, paused: await paused(), level: await level(), lockBusy: lockBusy() })
-    if (holdNow !== null) return { did: 'none', step: next.step, why: `${holdNow} (after the merge: ${next.step} waits with its merged head ${String(merged.head).slice(0, 8)})` }
-    // Chat 1's go, checked again on the merged head just before land.ps1: the runner's own merge of main is covered; anything else holds.
-    if (typeof next.goHead === 'string') {
-      const go = goAt(await readGos(), next.branch, next.goHead)
-      const cover = go === null || go.withdrawn !== null ? { covered: false, why: go === null ? waitsGoWords(merged.head) : goBackWords(go) } : await goCoverage({ branch: next.branch, head: merged.head }, go, { git, boardDir })
-      if (!cover.covered) {
-        await apply({ action: 'line-hold', id: next.step, on: true, why: cover.why })
-        await updateLine(file, kept => withChange(kept, next.step, { held: true, waitsGo: true, waitsGoSince: now(), goHead: undefined, goWhy: cover.why }))
-        return { did: 'none', step: next.step, why: `${next.step} is held: ${cover.why}` }
-      }
+    // Review 8: a head the runner pushed is kept as the item's own until it leaves the line; `pushing` is only the push under way.
+    await updateLine(file, kept => withChange(kept, next.step, { pushing: undefined, pushed: [...new Set([...(itemFor(kept, next.step)?.pushed ?? []), merged.head])] }))
+    // The one rule, on the merged head: the git work (goCoverage's fetches) comes FIRST (review 5); then the last look with no network.
+    const go = goFor(gos, next.branch)
+    const cover = go === null ? { covered: false, why: waitsGoWords(merged.head) } : await goCoverage({ branch: next.branch, head: merged.head }, go, { git, boardDir, gos })
+    if (!cover.covered) {
+      await apply({ action: 'line-said', id: next.step, why: cover.why })
+      await updateLine(file, kept => withChange(kept, next.step, { waitsGo: true, waitsGoSince: now(), goWhy: cover.why, goHead: undefined }))
+      return { did: 'none', step: next.step, why: `${next.step} waits: ${cover.why}` }
     }
+    const last = await lastLook(next.step, merged.head, go)
+    if (!last.ok) {
+      if (last.hold === true) {
+        await apply({ action: 'line-said', id: next.step, why: last.why })
+        await updateLine(file, kept => withChange(kept, next.step, { waitsGo: true, waitsGoSince: now(), goWhy: last.why, goHead: undefined }))
+      }
+      return { did: 'none', step: next.step, why: last.why }
+    }
+    // The History names the go that covers the head that lands (its own head, or clean merges of main on it), once per start.
+    await apply({ action: 'line-said', id: next.step, why: `${goWords(go, merged.head)}: the line lands it now` })
     const startedAt = now()
     const pid = await runLand({ branch: next.branch, by: lineBy(next) })
-    await updateLine(file, kept => withChange(kept, next.step, { state: 'landing', head: merged.head, pid: Number.isInteger(pid) ? pid : null, startedAt, lastError: undefined, retryAt: undefined }))
+    await updateLine(file, kept => withChange(kept, next.step, { state: 'landing', head: merged.head, pid: Number.isInteger(pid) ? pid : null, startedAt, lastError: undefined, retryAt: undefined, goHead: go.head, goBackTold: undefined, waitsGo: undefined, waitsGoSince: undefined, goWhy: undefined }))
     return { did: 'started', step: next.step, pid }
   }
 

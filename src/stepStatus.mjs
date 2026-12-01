@@ -206,7 +206,9 @@ export function stepStatusOf(step, ctx = {}) {
       // Chat 1 (part B): how long it has waited for the go, so a wait past the review's two hours shows (review-held says so then too).
       const waitedMs = goWaitedMs(one, now, awakeMs ?? undefined)
       const waited = waitedMs === null ? '' : `, ${Math.round(waitedMs / 60_000)} min`
-      const held = one?.held ? (one.waitsGo === true ? ` (waits for chat 1's go on ${String(one.pushing ?? one.head ?? '').slice(0, 8)}${waited})` : ' (held)') : ''
+      // The one rule (part B's review): the wait for chat 1's go and Main's hold are two things; both show when both stand.
+      const waits = one?.waitsGo === true ? `waits for chat 1's go on ${String(one.pushing ?? one.head ?? '').slice(0, 8)}${waited}` : ''
+      const held = waits !== '' || one?.held ? ` (${[waits, one?.held ? 'held' : ''].filter(Boolean).join('; ')})` : ''
       const words = place === 0 ? 'in the go-live line' : one.state === 'landing' ? `in the go-live line, place ${place}: landing now` : `in the go-live line, place ${place}${held}`
       return status('line', 'In line', words, 'review', { ...base, who: owner })
     }

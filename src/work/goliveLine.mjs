@@ -4,7 +4,7 @@
 // as after a report) or returns it (→ refined with a `Returned` field, first in the hand-out, to its builder when free).
 //
 // This module is the plain logic and the line's file: `<data dir>/golive-line.json`, `{ items: [{ step, branch, head, by, at, go,
-// result, held, state: 'waiting' | 'landing', pid?, startedAt?, goneAt?, retryAt?, pushing? }], faults, lastFault, stopped }`, in the
+// result, held, state: 'waiting' | 'landing', pid?, startedAt?, goneAt?, retryAt?, pushing?, pushed? }], faults, lastFault, stopped }`, in the
 // line's order. The file is the line's truth: an item leaves it only by a work action or a result the runner read.
 // Chat 1's core review (2026-11-28): only the change's own refusal returns a step (a test file that failed again alone, the mod gate, a
 // merge conflict); a fault of the PC or the checkout keeps the item first and tries again after 2, 5 and 10 minutes, and three faults in
@@ -76,6 +76,8 @@ function itemOf(raw) {
   if (Number.isFinite(raw.retryAt)) one.retryAt = raw.retryAt
   if (Number.isFinite(raw.counted)) one.counted = raw.counted
   if (typeof raw.pushing === 'string' && /^[0-9a-f]{40}$/i.test(raw.pushing)) one.pushing = raw.pushing.toLowerCase()
+  // Review 8: every head the runner pushed itself, kept until the item leaves the line.
+  if (Array.isArray(raw.pushed)) { const pushed = [...new Set(raw.pushed.filter(one => typeof one === 'string' && /^[0-9a-f]{40}$/i.test(one)).map(one => one.toLowerCase()))]; if (pushed.length > 0) one.pushed = pushed }
   if (typeof raw.lastError === 'string' && raw.lastError !== '') one.lastError = raw.lastError
   return one
 }
