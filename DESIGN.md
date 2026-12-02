@@ -5669,7 +5669,9 @@ runs /clear (`$.command.run({ command: 'clear' })`, queued for when the chat is 
   (344 s, 46,767 after) at 19:20, and 14 compactions took 56 minutes while messages to it waited; one of 3,592 words, kept
   short by the Advisor itself at 19:30, took 75 s and left 25,042 tokens (proof for the time and the tokens, not for the
   words). So the roles' docs each say it in a line: write a lasting rule or lesson into a memory file in the turn you
-  learn it. Numbers: `logs/b1652/compactions.mjs` (read-only, from the app's own `compact_boundary` rows). Tests:
+  learn it. Numbers: `compactions.mjs` in the project folder's `logs/b1652/` (outside this repository; read-only, from the app's own
+  `compact_boundary` rows: chat, local time, trigger, seconds, tokens before and after, the summary's words; `--check` first finds the
+  three real rows of 2026-11-30 and exits 1 when one is missing). Tests:
   `hooks/chats.test.ts` (the limit in all four roles, what stays out, the person's words, a worker gets none),
   `hooks/chatlist.test.ts` (both ways, all four roles).
 - **When a worker is cleared** (`clearAfter` in `register.tsx`, `clearWhy` in `chats.ts`): when the turn in which it
