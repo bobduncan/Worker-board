@@ -9,7 +9,8 @@
 //   process.exitCode = code
 // folder: the worktree (its top); results: a folder outside it, on the same drive, of this job alone; script: its file, or a list with each
 // other file it reads. A piece's run (and the control) gives `{ answer, ok, text, limit }`: whether it has an answer at all, whether that is
-// right, its words, and whether a test's own time limit gave it (answerOf says when). Anything else, also an error, is no answer.
+// right, its words, and whether a test's own time limit gave it (answerOf says when; never that of a subtest of a test()). Anything else, also an
+// error, is no answer.
 // - A result is saved only with an answer, whole (a new file, moved into place), and counts only for exactly the same commit, script texts,
 //   list of pieces (names and changes, in their order) and text of this file and src/landing.mjs (the rule for what an answer is), in a clean
 //   worktree. Otherwise its piece runs again, and it says why.
@@ -299,10 +300,21 @@ export async function runPieces({ folder: given, results: saves, script, control
 }
 
 /**
+ * The name of the test in a failure's text that node's time limit ended, or undefined: node's sentence is the one line right after the name.
+ * (A group whose hook timed out looks the same, so `limits` must name tests. They cannot name a subtest of a test(): node counts the parent as a
+ * failed test, so its summary counts one.)
+ */
+const limitOf = block => /^test at .+\n✖ (.+) \([\d.]+ms\)\n {2}'test timed out after \d+ms'(?:\n\n|\n?$)/.exec(block)?.[1]
+
+/**
  * What a run of tests (spawnSync's result, as text) answers: `{ answer, ok, text, limit }`. gatePassed (src/landing.mjs) is the one rule: an answer
  * is a run that passed, or one whose own tests failed; all it calls the PC's is none, and neither is a run that was stopped. `limits`, for
  * pieces whose control is right: the names of the tests whose own time limit is an answer ("caught by a time limit"). Only when the run
- * ended by itself with its summary, and every failure it lists is such a test's own limit (never a cancelled one).
+ * ended by itself, its summary counts no failed test (a test that throws node's sentence is one), and every failure it lists is such a test's
+ * own limit (never a cancelled one).
+ * F132: `unsure` (each failure has words of a time limit) is no answer here, though for a go-live it is the tests' failure. KEEP THE TWO APART:
+ * a go-live must never let a real failure through, so what nobody can tell counts against it, and it has the reporter's lines. A job has only text,
+ * and must never keep a wrong result: a slow PC's failure that counts as an answer would say that a mutant was caught.
  */
 export function answerOf({ status, signal, error, stdout, stderr }, { limits = [] } = {}) {
   const none = text => ({ answer: false, ok: false, text, limit: false })
@@ -310,8 +322,9 @@ export function answerOf({ status, signal, error, stdout, stderr }, { limits = [
   if (signal || !Number.isInteger(status)) return none(`it was stopped (${signal ?? 'no exit code'})`)
   const output = stripAnsi(`${stdout}\n${stderr}`)
   const verdict = gatePassed(output, 'board', status)
+  if (verdict.unsure) return none(`${verdict.why}, but each failure has words of a time limit, so text cannot tell whether it is a slow PC`)
   if (verdict.ok || verdict.cause === 'tests') return { answer: true, ok: verdict.ok, text: verdict.why ?? 'green', limit: false }
-  const failed = failuresOf(output).map(one => (/^\s*'test timed out after \d+ms'\s*$/m.test(one) ? /^✖ (.+) \([\d.]+ms\)$/m.exec(one)?.[1] : undefined))
-  const caught = status === 1 && verdict.stop === undefined && /^ℹ tests [1-9]\d*\s*$/m.test(output) && failed.length > 0 && failed.every(name => limits.includes(name))
+  const failed = failuresOf(output).map(limitOf)
+  const caught = verdict.code === 1 && verdict.stop === undefined && /^ℹ tests [1-9]\d*\s*$/m.test(output) && failed.length > 0 && failed.every(name => limits.includes(name))
   return caught ? { answer: true, ok: false, text: `caught by a time limit: ${failed.join(', ')}`, limit: true } : none(verdict.why)
 }
