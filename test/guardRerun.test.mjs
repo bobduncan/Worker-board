@@ -67,6 +67,10 @@ function scenario(files) {
   return { work, runs, drop: () => rmSync(work, { recursive: true, force: true }) }
 }
 const guards = `node "${TEST_TOOL}" --guards`
+const line = (one) => JSON.stringify(one)
+const WHOLE_A = line({ at: 'fail', file: 'test/a.test.mjs', case: null, why: 'end' })
+const WHOLE = line({ at: 'fail', file: 'C:\\w\\test\\a.test.mjs', case: null, why: 'end' })
+const SUMMARY = line({ at: 'summary', tests: 3 })
 
 // Mutants (each one caught below): no rerun; a rerun of a file with a failing case; the whole set again, not the file alone; a second
 // whole failure that passes; a file that runs twice more; a log line without the file; a rerun without a verdict that refuses; a stalled
@@ -101,6 +105,7 @@ test('B1752, real: a second whole-file failure refuses as own-gate naming the fi
 
 test('B1752, real: a rerun that fails a case refuses; a failing case in the first run refuses at once with no rerun, also beside a file that ended badly', windows, () => {
   const again = scenario({ a: guardFile('a'), flaky: guardFile('flaky', { bad: [0], caseFrom: 1 }) })
+  const both = scenario({ a: guardFile('a'), both: guardFile('both', { bad: [0], caseFrom: 0 }) })
   const broken = scenario({
     flaky: guardFile('flaky', { bad: [0] }),
     broken: "import test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('b breaks its rule', () => assert.equal(1, 2))\n",
@@ -114,9 +119,13 @@ test('B1752, real: a rerun that fails a case refuses; a failing case in the firs
     assert.equal(broken.runs('flaky'), 1, 'no rerun beside a failing case')
     assert.doesNotMatch(first.log, /ran again alone/)
     assert.doesNotMatch(first.guardLog, /again alone/)
+    const same = runStage({ work: both.work, command: guards })
+    assert.match(same.out, /^REFUSED \[own-gate\]: .*test[\\/]both\.test\.mjs \(run /m, same.out)
+    assert.equal(both.runs('both'), 1, 'a file with a failing case that then ended badly gets no rerun either')
   } finally {
     again.drop()
     broken.drop()
+    both.drop()
   }
 })
 
@@ -159,9 +168,11 @@ test('B1752, real: a rerun with no verdict is a note and the stage goes on; a fi
     assert.match(quiet.out, /^NO REFUSAL\r?$/m)
     assert.match(quiet.log, /ran again alone and gave no verdict/)
     // A first run that was cut off or stalled: whole-file lines in its output, but no summary, or a stall line: no rerun.
+    // Their reporter's lines are those of a file that failed as a whole in a run that ended, so only the log's own words (no summary, a stall) can stop a rerun.
     const lines = (extra) => `console.log('test files that failed as a whole: 1\\ntest at test/a.test.mjs:1:1\\nx test/a.test.mjs\\n${extra}')`
+    const events = `writeFileSync(process.env.GOLIVE_EVENTS, ${JSON.stringify(`${WHOLE_A}\n${SUMMARY}\n`)})`
     for (const [name, extra] of [['cut', ''], ['stalled', 'stalled: no test output for 5 minutes']]) {
-      writeFileSync(join(s.work, `${name}.mjs`), `import { appendFileSync } from 'node:fs'\nappendFileSync('${name}.runs', 'x')\n${lines(extra)}\nprocess.exit(1)\n`)
+      writeFileSync(join(s.work, `${name}.mjs`), `import { appendFileSync, writeFileSync } from 'node:fs'\nappendFileSync('${name}.runs', 'x')\n${events}\n${lines(extra)}\nprocess.exit(1)\n`)
       const stage = runStage({ work: s.work, command: `node ${name}.mjs` })
       assert.match(stage.out, /^NO REFUSAL\r?$/m, `${name}: ${stage.out}`)
       assert.equal(s.runs(name), 1, `${name}: no rerun`)
@@ -191,9 +202,6 @@ test('B1752, real: `tools/test.mjs --guards <file>` runs that file of the set al
   }
 })
 
-const line = (one) => JSON.stringify(one)
-const WHOLE = line({ at: 'fail', file: 'C:\\w\\test\\a.test.mjs', case: null, why: 'end' })
-const SUMMARY = line({ at: 'summary', tests: 3 })
 
 test('B1752: wholeOnly names the files that failed only as a whole, in a run that ended by itself with no failing case, and no other', () => {
   const named = ['test\\a.test.mjs']
