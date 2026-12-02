@@ -152,6 +152,7 @@ test('a stop after the word but before the click record: Send again sends no sec
     assert.equal(one.words().length, 1, 'no second word')
     assert.deepEqual(await one.open(), ['I1 Do it once'])
     assert.deepEqual(await one.take(), ['Do it once [I1]'], 'the chat gets it once')
+    assert.equal((await one.clicks.get('click-aaaa1111'))?.word, one.words()[0].id, 'the missing click record is written')
     // Send again once more: now the record is there.
     assert.equal((await one.send('Do it once')).message.again, true)
     assert.equal(one.words().length, 1)
@@ -258,4 +259,27 @@ test('an answer, a command and a kept word carry no id and file nothing', async 
   const answer = await one.say({ to: 'Main', ask: 'chat:Main:5', text: 'yes' }, { isOnce: true }).catch(error => ({ ok: false, thrown: error.message }))
   assert.equal(one.filings, 0, answer.thrown ?? 'no filing for an answer')
   assert.deepEqual(await one.open(), [])
+})
+
+test('a kept word whose write failed is filed only once it is on file', async t => {
+  const one = await board(t)
+  one.fails = 1
+  const kept = await one.say({ to: 'Main', text: 'Kept line' }, { isOnce: true })
+  assert.equal(kept.ok, true)
+  assert.equal(one.store.isWritten(one.words()[0]), false, 'the write failed: the word is kept')
+  await one.look()
+  assert.deepEqual(await one.open(), [], 'no instruction for a word that is not on file')
+  await one.store.writeKept()
+  await one.look()
+  assert.deepEqual(await one.open(), ['I1 Kept line'])
+})
+
+test("the board's look files the missing instructions, after the kept words and before anything in it can fail", () => {
+  const look = partOf("const look = () => isClosing ? Promise.resolve() : loops.single('look'", 'await tick(store, state, clock())')
+  const kept = look.indexOf("await loops.run('kept-words', () => store.writeKept())")
+  const typed = look.indexOf("await loops.run('typed-instructions', () => fileTypedInstructions())")
+  assert.ok(kept >= 0 && typed > kept, 'after the kept words')
+  assert.ok(typed < look.indexOf('const state = await readState()'))
+  // The route files right after the word is written, and a failure there never fails the send.
+  assert.match(SAY_ROUTE, /store\.say\(message\)\)\n[^\n]*\n\s*if \(typeof message\.instruction === 'string'\) await fileTypedInstructions\(\)\.catch\(error => loops\.failed\('typed-instructions', error\)\)/)
 })
