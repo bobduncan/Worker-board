@@ -2,11 +2,12 @@
 // copy's module state away and keeps `$.state`. The kit gives every test a module of its own, so each case here is two copies
 // after each other: a first test plays the copy before, and leaves what the host and the disk hold (`left`); the next test
 // starts a new copy on exactly that. Nothing of the kept record is made up here but where a case says so.
-import { describe, expect, mock, test } from 'claude-code/testing'
+import { describe, expect, mock, test as kitTest } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { FsEntry, On } from 'claude-code'
 
 import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY } from './board'
+import { BODIES } from './bodies'
 import { chatText, parseChat } from './chats'
 import { backgroundIn, beginOf, callsOpen, endedTasks, isCallOpen, parseKept, seqAhead } from './kept'
 
@@ -42,10 +43,19 @@ type World = Left & {
   told: Record<string, unknown>[]
   waiting: { id: string; text: string }[]
   handover: unknown
+  /** The ids of its subagents, each with its status behind a colon when it is not running; a list that fails. */
   agents: string[]
+  agentsFail: boolean
+  /** What a Workflow call answers. */
+  workflow: unknown
+  /** What a TaskStop answers. */
+  stop: unknown
   /** Holds the engine's list of subagents; every wait of the mod's own (a stalled app: the clock's bounds do not come). */
   agentsHold: Promise<void> | null
   sleepHold: Promise<void> | null
+  /** Holds one reading of the clock, after `nowSkip` others went through. */
+  nowHold: Promise<void> | null
+  nowSkip: number
   rows: unknown[] | null
   /** Holds a read of the rows (it answers with them as they stood when it began); how many each read asked for; one of all of them fails. */
   rowsHold: Promise<void> | null
@@ -95,14 +105,98 @@ function fresh(): Left {
   }
 }
 
+// A test's mod lives on in the kit for as long as one of its calls is open, and its record then lands in a later test: every copy 1
+// has the same number. So (B1648):
+// 1. a test ends what it started (`endWorlds`), by the calls themselves and never by a time;
+// 2. a world takes no record of another test's process (`stand`, `state.set`): the running test fails, also one that would pass, and
+//    names that test; with no test running any more the whole run fails (`refuse`).
+// What failing would look like: a test of a later part, another one each time, finds no turn, no call or "it may run" after a load.
+/** The running test: the worlds it made, with their way to let go of all they hold, and the records refused in it; `isOver`: none runs. */
+let running = { name: '', isOver: true, worlds: [] as { end: () => void; clock: Clock }[], refused: [] as string[] }
+/** The test each process of the mod ran in, by its mark. */
+const testOf = new Map<string, string>()
+/** How often the clock of a test moves on by a second at its end, for a call that waits on it. Only so that a test that leaves something open fails and does not hang. */
+const END_MOVES = 60
+type Open = Map<Promise<unknown>, { what: string; since: number }>
+
+/** A record of another test's process: never only a line in the output. */
+function refuse(run: unknown): void {
+  const why = `The mod of another test wrote its record here, so that test leaves something running: "${testOf.get(String(run)) ?? 'a test that is not known'}" (process ${String(run)}).`
+  if (!running.isOver) running.refused.push(why)
+  // No test is left to fail: a rejection that nothing handles fails the whole run.
+  else void Promise.reject(new Error(`${why} No test was running any more.`))
+}
+
+/** `$`, with every call of the test's that has not answered yet in `open`, by what it is and since when. */
+function tracked($: Engine, open: Open): Engine {
+  type Call = (...args: unknown[]) => unknown
+  const noun = (of: Record<string, unknown>, name: string): unknown => new Proxy({}, {
+    get: (_none, method) => {
+      const call = of[method as string]
+      if (typeof call !== 'function') return call
+      return (...args: unknown[]): unknown => {
+        const answer = (call as Call).apply(of, args)
+        if (typeof (answer as Promise<unknown> | null)?.then !== 'function') return answer
+        const settled: Promise<unknown> = Promise.resolve(answer).then(() => open.delete(settled), () => open.delete(settled))
+        const call0 = args[0] as { tool?: unknown; tool_use_id?: unknown } | undefined
+        open.set(settled, { what: [`${name}.${String(method)}`, call0?.tool, call0?.tool_use_id].filter(one => typeof one === 'string').join(' '), since: Date.now() })
+        return answer
+      }
+    },
+  })
+  return new Proxy({} as Engine, {
+    get: (_none, name) => {
+      const of = ($ as unknown as Record<string, unknown>)[name as string]
+      return typeof of === 'object' && of !== null ? noun(of as Record<string, unknown>, String(name)) : of
+    },
+  })
+}
+
+/** The test is done: its worlds let go of all they hold, and each call it made is waited for until it has answered. */
+async function endWorlds(open: Open): Promise<void> {
+  for (const world of running.worlds) world.end()
+  for (let moves = 0; open.size > 0; moves += 1) {
+    if (moves === END_MOVES) throw new Error(`this test leaves ${String(open.size)} calls open, so its mod would run on into later tests: ${[...open.values()].map(one => `${one.what} (open for ${String(Date.now() - one.since)} ms)`).join(', ')}`)
+    for (const { clock } of running.worlds) await clock.advance(1_000)
+    await rest()
+  }
+}
+
+/** The kit's test, that ends what it started and fails on a record of another test's. It gets 30 s unless it says otherwise: the kit's own 5 s could end it before it says what is open. */
+const test = ((name: string, ...rest: unknown[]): void => {
+  const body = rest.pop() as ($: Engine, on: On) => unknown
+  const run = async ($: Engine, on: On): Promise<void> => {
+    const open: Open = new Map()
+    running = { name, isOver: false, worlds: [], refused: [] }
+    const failures: unknown[] = []
+    await Promise.resolve().then(() => body(tracked($, open), on)).catch((why: unknown) => failures.push(why))
+    await endWorlds(open).catch((why: unknown) => failures.push(why))
+    // From here on this test cannot fail any more: what is refused now fails the run.
+    running.isOver = true
+    const { refused } = running
+    if (refused.length > 0) throw new Error([...refused, ...failures.map(why => `Then: ${String((why as Error).message)}`)].join('\n'))
+    if (failures.length > 0) throw failures[0]
+  }
+  ;(kitTest as unknown as (...args: unknown[]) => void)(name, ...(rest.length > 0 ? rest : [{ timeoutMs: 30_000 }]), run)
+}) as unknown as typeof kitTest
+
 function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock: Clock } {
+  let end = (): void => {}
+  const ended = new Promise<void>(resolve => { end = resolve })
+  /** What is held, until the test lets go of it or is over. */
+  const held = (hold: Promise<void>): Promise<void> => Promise.race([hold, ended])
+  /** The processes whose record this world takes: the one it was given, and each that marks itself here. */
+  const processes = new Set<unknown>([(from.host.kept?.value as { typedRun?: unknown } | undefined)?.typedRun])
   // The time a test jumped over (no ping runs in it), on top of the kit's clock.
   let jumped = 0
   type Hook = (...args: unknown[]) => Promise<{ value?: unknown }>
   const onto = ((event: string, hook: Hook) => (on as unknown as (event: string, hook: Hook) => unknown)(
-    event, event === 'clock.now' ? async (...args) => ({ value: Number((await hook(...args)).value) + jumped })
+    event, event === 'clock.now' ? async (...args) => {
+      if (w.nowHold !== null && w.nowSkip-- === 0) await held(w.nowHold)
+      return { value: Number((await hook(...args)).value) + jumped }
+    }
       : event === 'clock.sleep' ? async (...args) => {
-        if (w.sleepHold !== null) await w.sleepHold
+        if (w.sleepHold !== null) await held(w.sleepHold)
         return hook(...args)
       } : hook)) as unknown as On
   const kit = mock.clock(onto, { now: from.now })
@@ -126,7 +220,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   }
   const w: World = {
     ...copyOf(from), id: 'units', reports: [], worked: [], answers: {}, typed: [], order: [], told: [], waiting: [], handover: null,
-    agents: [], agentsHold: null, sleepHold: null, rows: null, rowsHold: null, reads: [], wholeFails: false, callHold: null, began: [], pauseHold: null, wrote: [], stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], ...over,
+    agents: [], agentsFail: false, stop: { result: 'stopped' }, workflow: { result: { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow' } }, agentsHold: null, sleepHold: null, nowHold: null, nowSkip: 0, rows: null, rowsHold: null, reads: [], wholeFails: false, callHold: null, began: [], pauseHold: null, wrote: [], stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], ...over,
   }
   on('session.root', () => ({ value: ROOT }))
   on('session.id', () => ({ value: w.id }))
@@ -139,7 +233,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     const newest = (e as { last?: number }).last ?? 4096
     w.reads.push(newest)
     const rows = w.rows === null || (w.wholeFails && newest === 4096) ? null : copyOf(w.rows.slice(-newest))
-    if (w.rowsHold !== null) await w.rowsHold
+    if (w.rowsHold !== null) await held(w.rowsHold)
     return (rows === null ? { deny: 'no messages here' } : { value: rows }) as never
   })
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
@@ -147,8 +241,9 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('tool.register', (_$, e) => ({ value: { tool: `mcp__workers__${e.name}` } }))
   on('agent.list', async () => {
-    if (w.agentsHold !== null) await w.agentsHold
-    return { value: w.agents.map(id => ({ id, description: '', type: 'general-purpose', status: 'running' })) } as never
+    if (w.agentsHold !== null) await held(w.agentsHold)
+    if (w.agentsFail) return { deny: 'no list here' } as never
+    return { value: w.agents.map(one => one.split(':')).map(([id, status = 'running']) => ({ id, description: '', type: 'general-purpose', status })) } as never
   })
   on('ui.toast', () => ({ value: undefined }))
   on('session.compact', () => {
@@ -161,12 +256,17 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     return { text: '' }
   })
   on('state.get', async (_$, e) => {
-    if (w.stateHold !== null && e.key === 'kept') await w.stateHold
+    if (w.stateHold !== null && e.key === 'kept') await held(w.stateHold)
     if (w.stateFails) return { deny: 'the host holds no state' } as never
     return { value: copyOf((e.key === 'kept' ? w.pinned : null) ?? w.host[e.key] ?? { version: 0 }) } as never
   })
   on('state.set', (_$, e) => {
     if (w.stateFails) return { deny: 'the host holds no state' } as never
+    const run = e.key === 'kept' ? (e.value as { typedRun?: unknown }).typedRun : undefined
+    if (e.key === 'kept' && !processes.has(run)) {
+      refuse(run)
+      return { deny: 'a record of another test' } as never
+    }
     const stands = w.host[e.key]?.version ?? 0
     if (e.key === 'kept') w.pinned = null
     if (e.ifVersion !== undefined && e.ifVersion !== stands) return { value: { isSet: false, version: stands } } as never
@@ -177,6 +277,8 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   })
   on('env.get', (_$, e) => ({ value: w.env[e.name] }))
   on('env.set', (_$, e) => {
+    processes.add(e.value)
+    testOf.set(String(e.value), running.name)
     if (w.envRefuses) return { value: { deny: 'not here' } }
     w.env[e.name] = String(e.value)
     return { value: {} }
@@ -185,7 +287,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   on('store.set', async (_$, e) => {
     w.stored[e.key] = copyOf(e.value)
     // The mod keeps its clear in the store right before it queues the /clear: held here, the /clear stands in the app's queue.
-    if (w.clearHold !== null && e.key.startsWith('clear-pending:')) await w.clearHold
+    if (w.clearHold !== null && e.key.startsWith('clear-pending:')) await held(w.clearHold)
     return { value: undefined }
   })
   on('store.delete', (_$, e) => {
@@ -198,7 +300,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     return text === undefined ? { deny: 'ENOENT' } : { value: text }
   })
   on('fs.write', async (_$, e) => {
-    if (w.writeHold !== null) await w.writeHold
+    if (w.writeHold !== null) await held(w.writeHold)
     w.files[slashed(e.path)] = String(e.text)
     return { value: undefined }
   })
@@ -222,7 +324,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     if (e.url.endsWith('/api/bridge/work')) {
       const action = String(body.action)
       if (action === 'pause-state') {
-        if (w.pauseHold !== null) await w.pauseHold
+        if (w.pauseHold !== null) await held(w.pauseHold)
       } else {
         w.worked.push(body)
         w.order.push(action)
@@ -238,7 +340,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
       w.typed.push(e.text)
       w.order.push('prompt')
       w.onTyped?.()
-      if (w.submitHold !== null) await w.submitHold
+      if (w.submitHold !== null) await held(w.submitHold)
     }
     w.contexts.push([...(e.context ?? [])])
     return { text: e.text }
@@ -246,23 +348,28 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   on('tool.call', { tool: 'Bash' }, async (_$, e) => {
     w.began.push(e.tool_use_id)
     if (e.tool_use_id !== LONG) return { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bgate1' } } as never
-    if (w.callHold !== null) await w.callHold
+    if (w.callHold !== null) await held(w.callHold)
     return { result: MOVED } as never
   })
   on('tool.call', { tool: 'Monitor' }, async () => {
-    if (w.callHold !== null) await w.callHold
+    if (w.callHold !== null) await held(w.callHold)
     return { result: { taskId: 'mgate1', timeoutMs: 10 * MIN } } as never
   })
-  on('tool.call', { tool: 'TaskStop' }, () => ({ result: 'stopped' }) as never)
+  on('tool.call', { tool: 'Workflow' }, async () => {
+    if (w.callHold !== null) await held(w.callHold)
+    return w.workflow as never
+  })
+  on('tool.call', { tool: 'TaskStop' }, () => w.stop as never)
   on('tool.call', { tool: 'Read' }, () => ({ result: 'text' }) as never)
   on('tool.call', { tool: 'Write' }, async () => {
-    if (w.formHold !== null) await w.formHold
+    if (w.formHold !== null) await held(w.formHold)
     return { result: 'written' } as never
   })
   on('tool.call', { tool: 'AskUserQuestion' }, async () => {
-    if (w.formHold !== null) await w.formHold
+    if (w.formHold !== null) await held(w.formHold)
     return { result: { answers: { 'Which port?': '4320' } } } as never
   })
+  running.worlds.push({ end, clock })
   return { w, clock }
 }
 
@@ -1602,6 +1709,36 @@ describe('B1647: a call that runs at the load and then starts background work (n
       expect(isLeft(w)).toEqual(NOTHING)
     } },
   ])
+  // Two gaps the check of B1647 found (no change of the mod for them).
+  chain('a task whose end was heard is not counted, also when another call begins after that, both before a late host answer', [
+    { play: runs() },
+    { over: silent, play: async ($, at) => {
+      const { w, clock } = at
+      w.rows = [go, moved, done]
+      await silentStart($, at)
+      await $.prompt.submit(NOTE('blong1') as never)
+      await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_other', command: 'ls' } as never).catch(() => undefined)
+      await endTurn($)
+      await answer(w)
+      await pass(clock, 5_000)
+      expect(taskIds(w)).toEqual(['bgate1'])
+    } },
+  ])
+  chain('a late unsure start finds this copy\'s own task in the rows: it keeps counting, without the 45 minutes of a guess', [
+    { play: async $ => { await $.turn.start({ text: 'go', turnId: 't1' }) } },
+    { between: older, over: silent, play: async ($, at) => {
+      const { w, clock } = at
+      await silentStart($, at)
+      await bash($)
+      await endTurn($)
+      w.rows = [go, call('toolu_own', { result: { backgroundTaskId: 'bgate1' } }), done]
+      await answer(w)
+      expect(tasks(w)).toEqual([{ id: 'bgate1', ends: null, isLimit: false } as never])
+      await clock.run(46 * MIN)
+      expect({ tasks: taskIds(w), said: last(w) }).toEqual({ tasks: ['bgate1'], said: 'idle+background' })
+    } },
+  ])
+
   copies('over 60 rows after the call: found at the turn\'s end by one read of the whole conversation, none while the turn runs', runs(), async ($, at) => {
     const { w, clock } = at
     await startsIn($, at)
@@ -2189,10 +2326,824 @@ describe('0.38.1: what else a load would lose goes on, and nothing is typed twic
   }, { before: { answers: SAVED } })
 })
 
+describe('B1648: the report says whether a helper runs', () => {
+  type Part = Record<string, unknown>
+  /** A report as it went out, without its numbers and its word. */
+  const bodyOf = (report: unknown): unknown => {
+    const { since: _since, run: _run, seq: _seq, word: _word, turn: _turn, ...body } = report as Part
+    return body
+  }
+  const body = (w: World): unknown => bodyOf(w.reports.at(-1))
+  /** Every body that went out since `from` reports, each once while it stays the same. */
+  const bodies = (w: World, from = 0): unknown[] => w.reports.slice(from).map(bodyOf).filter((one, at, all) => at === 0 || JSON.stringify(one) !== JSON.stringify(all[at - 1]))
+  const since = (w: World): number | undefined => w.reports.at(-1)?.since
+  const recordTasks = (w: World): Part[] => recordOf(w).background as Part[]
+  const dropped = (w: World): unknown => recordOf(w).dropped
+  /** The real results and notes of 2026-11-23 (Worker 4's chat), with words of their own. */
+  const launched = (id: string): Part => ({ result: { status: 'async_launched', taskId: id, taskType: 'local_workflow', workflowName: 'judges', runId: 'wf_1', summary: 'Judges', transcriptDir: 'D:\\t', scriptPath: 'D:\\s.js' } })
+  const workflowNote = (id: string): Part => ({
+    text: `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_flow</tool-use-id>\n<output-file>D:\\tasks\\${id}.output</output-file>\n<status>completed</status>\n<summary>Dynamic workflow "Judges" completed</summary>\n<result>["a: 66 of 100"]</result>\n<usage><agent_count>9</agent_count></usage>\n</task-notification>`,
+    origin: { kind: 'task-notification' },
+  })
+  const [FLOW, OTHER_FLOW] = ['w2wzispue', 'w67fppi8o']
+  const flow = ($: Engine, id = FLOW, at: World | null = null): Promise<unknown> => {
+    if (at !== null) at.workflow = launched(id)
+    return $.tool.call({ tool: 'Workflow', tool_use_id: 'toolu_flow', name: 'judges' } as never)
+  }
+  const ask = (): Partial<World> => ({ rows: [{ role: 'user', text: 'go', toolUses: [] }, { role: 'assistant', text: 'Done.', toolUses: [] }] })
+  /** A turn of the chat's own that does `what` and ends. */
+  const turn = async ($: Engine, id: string, what: () => Promise<unknown> = async () => null): Promise<void> => {
+    await $.turn.start({ text: 'go', turnId: id })
+    await what()
+    await rest()
+    await $.turn.complete({ ...ENDED, turnId: id })
+    await rest()
+  }
+  const stop = ($: Engine, id: string): Promise<unknown> => $.tool.call({ tool: 'TaskStop', task_id: id } as never)
+  const clear = async ($: Engine, w: World): Promise<void> => {
+    await $.session.end({ reason: 'clear', sessionId: w.id, resume: { id: w.id } } as never)
+    w.id = 'units2'
+    await rest()
+  }
+
+  /** The same with what the mod does once a typed /clear has run: the card moves, so its pings report again with no turn needed. */
+  const typedClear = async ($: Engine, w: World): Promise<void> => {
+    await clear($, w)
+    await $.command.run({ command: 'clear', args: '', origin: { kind: 'composer' } } as never)
+    await rest()
+  }
+
+  // ---- first: a note that comes into a running turn is heard
+  test('a note that comes into a running turn is heard: what ended is no background work at the turn\'s end', async ($, on) => {
+    const { w } = stand(on, fresh())
+    await started($)
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await bash($)
+    await rest()
+    expect(recordOf(w).background).toEqual([{ id: 'bgate1', ends: null, isLimit: false }])
+    await $.prompt.submit({ ...(NOTE('bgate1') as object), turnId: 't1' } as never)
+    await $.turn.complete({ ...ENDED, turnId: 't1' })
+    await rest()
+    expect(said(w).filter(one => one.startsWith('idle')).at(-1)).toBe('idle')
+    expect(recordOf(w).background).toEqual([])
+  })
+  for (const [id, runs] of [[FLOW, 20_000], [OTHER_FLOW, 7_000]] as const) {
+    test(`the real workflow ${id} of 2026-11-23 ended in the turn that started it, its note in that turn: nothing runs at the turn's end`, async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await $.turn.start({ text: 'go', turnId: 't1' })
+      await flow($, id, w)
+      await rest()
+      expect(recordTasks(w)).toEqual([{ id, ends: null, isLimit: false, isHelper: true }])
+      await clock.advance(runs)
+      await $.prompt.submit({ ...workflowNote(id), turnId: 't1' } as never)
+      await rest()
+      expect(recordTasks(w)).toEqual([])
+      await $.turn.complete({ ...ENDED, turnId: 't1' })
+      await pass(clock, 5_000)
+      expect(bodies(w)).toEqual([BODIES.busy, BODIES.nothing])
+    })
+  }
+
+  // ---- what each report says
+  test('a command alone: "false" at once and with every ping, the whole body as it goes out', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    const from = w.reports.length
+    await turn($, 't1', () => bash($))
+    const { seq } = w.reports.at(-1) ?? { seq: 0 }
+    expect(w.reports.at(-1)).toEqual({ ...BODIES.command, since: 1_000_000, run: 1_000_000, seq, word: null, turn: 1_000_000 } as never)
+    const pings = w.reports.length
+    await pass(clock, 20_000)
+    expect(w.reports.length - pings).toBeGreaterThan(3)
+    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.command])
+  })
+
+  test('a helper alone and beside a command: "true"; one that starts or ends while the command runs is told at the next ping, idle since as long', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    w.agents = ['a1']
+    await turn($, 't1')
+    expect(body(w)).toEqual(BODIES.helper)
+    await clock.advance(60_000)
+    await turn($, 't2', () => bash($))
+    expect(body(w)).toEqual(BODIES.helper)
+    const idleSince = since(w)
+    expect(idleSince).toBe(1_060_000)
+    w.agents = []
+    const told = w.reports.length
+    await pass(clock, 5_000)
+    expect({ body: body(w), since: since(w) }).toEqual({ body: BODIES.command, since: idleSince })
+    // Told at once, before the take of the same ping says it too.
+    expect(w.reports.length - told).toBe(2)
+    w.agents = ['a2']
+    await pass(clock, 5_000)
+    expect({ body: body(w), since: since(w) }).toEqual({ body: BODIES.helper, since: idleSince })
+    w.agents = []
+    await pass(clock, 5_000)
+    await $.prompt.submit(NOTE('bgate1') as never)
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.nothing)
+    expect(since(w)).toBeGreaterThan(idleSince ?? 0)
+  })
+
+  test('a helper counts while it is pending, running or waiting, and no longer when it is idle or has ended', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await turn($, 't1', () => bash($))
+    for (const [status, says] of [['pending', BODIES.helper], ['idle', BODIES.command], ['running', BODIES.helper], ['completed', BODIES.command], ['waiting', BODIES.helper], ['failed', BODIES.command], ['pending', BODIES.helper], ['killed', BODIES.command]] as const) {
+      w.agents = [`a1:${status}`]
+      await pass(clock, 5_000)
+      expect({ status, body: body(w) }).toEqual({ status, body: says })
+    }
+  })
+
+  test('busy and asking never say it, also while a helper and a command run', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    w.agents = ['a1']
+    await turn($, 't1', () => bash($))
+    expect(body(w)).toEqual(BODIES.helper)
+    const from = w.reports.length
+    await $.turn.start({ text: 'go', turnId: 't2' })
+    await pass(clock, 5_000)
+    expect(bodies(w, from)).toEqual([BODIES.busy])
+    let close = (): void => {}
+    w.formHold = new Promise<void>(resolve => { close = resolve })
+    const form = $.tool.call(FORM as never)
+    await rest()
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.asking)
+    // The turn ends while the form is open: still asking; its answer brings idle, with the helper.
+    await $.turn.complete({ ...ENDED, turnId: 't2' })
+    await pass(clock, 5_000)
+    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.asking])
+    w.formHold = null
+    close()
+    await form
+    await rest()
+    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.asking, BODIES.helper])
+  })
+
+  // ---- a list that fails, or does not answer in time
+  test('a list that fails: the idle report goes without it, and the next ping adds it', async ($, on) => {
+    const { w, clock } = stand(on, fresh(), { agentsFail: true })
+    await started($)
+    const from = w.reports.length
+    await turn($, 't1', () => bash($))
+    const idleSince = since(w)
+    await pass(clock, 5_000)
+    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.notKnown])
+    w.agentsFail = false
+    await pass(clock, 5_000)
+    expect({ bodies: bodies(w, from), since: since(w) }).toEqual({ bodies: [BODIES.busy, BODIES.notKnown, BODIES.command], since: idleSince })
+    // It fails again: what it said before is not known any more.
+    w.agentsFail = true
+    await pass(clock, 5_000)
+    expect({ body: body(w), since: since(w) }).toEqual({ body: BODIES.notKnown, since: idleSince })
+  })
+
+  for (const [what, work, later] of [['beside a command', true, BODIES.command], ['with nothing else known, a helper may run', false, BODIES.nothing]] as const) {
+    test(`a list that never answers (${what}): the idle report goes after a second, without it, and the next ping adds it`, async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      const from = w.reports.length
+      await $.turn.start({ text: 'go', turnId: 't1' })
+      if (work) await bash($)
+      await rest()
+      w.agentsHold = new Promise<void>(() => {})
+      const end = $.turn.complete({ ...ENDED, turnId: 't1' })
+      await rest()
+      expect(bodies(w, from)).toEqual([BODIES.busy])
+      await clock.advance(1_000)
+      await end
+      await rest()
+      expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.notKnown])
+      w.agentsHold = null
+      await pass(clock, 5_000)
+      expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.notKnown, later])
+    })
+  }
+
+  test('a turn that begins while a slow list is read at a turn\'s end stays busy', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await bash($)
+    await rest()
+    const from = w.reports.length
+    w.agentsHold = new Promise<void>(() => {})
+    const end = $.turn.complete({ ...ENDED, turnId: 't1' })
+    await rest()
+    const next = $.turn.start({ text: 'and', turnId: 't2' })
+    await rest()
+    await clock.advance(1_000)
+    await Promise.all([end, next])
+    await rest()
+    expect(bodies(w, from)).not.toContainEqual(BODIES.notKnown)
+    w.agentsHold = null
+    await $.turn.complete({ ...ENDED, turnId: 't2' })
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.command)
+  })
+
+  test('a turn that begins while a slow list is read at a ping stays busy', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await turn($, 't1', () => bash($))
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.command)
+    // The clock stops at the ping itself, so its wait of a second still runs when the turn begins.
+    const from = w.reports.length
+    w.agentsHold = new Promise<void>(() => {})
+    await clock.advance(5_000)
+    await rest()
+    expect(bodies(w, from)).not.toContainEqual(BODIES.notKnown)
+    const at = w.reports.length
+    await $.turn.start({ text: 'more', turnId: 't2' })
+    await rest()
+    await clock.advance(1_000)
+    await rest()
+    expect(bodies(w, at)).toEqual([BODIES.busy])
+  })
+
+  test('a turn that has begun but has no number yet when the list comes at the turn\'s end stays busy', async ($, on) => {
+    const { w } = stand(on, fresh())
+    await started($)
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await bash($)
+    await rest()
+    const from = w.reports.length
+    let lists = (): void => {}
+    w.agentsHold = new Promise<void>(resolve => { lists = resolve })
+    const end = $.turn.complete({ ...ENDED, turnId: 't1' })
+    await rest()
+    // The start reads the clock twice: before the turn stands, and before it gets its number.
+    let goesOn = (): void => {}
+    w.nowHold = new Promise<void>(resolve => { goesOn = resolve })
+    w.nowSkip = 1
+    const next = $.turn.start({ text: 'and', turnId: 't2' })
+    await rest()
+    expect(w.nowSkip).toBeLessThan(0)
+    lists()
+    await rest()
+    expect(w.reports.slice(from).map(one => one.state)).not.toContain('idle')
+    w.nowHold = null
+    goesOn()
+    await Promise.all([end, next])
+    await rest()
+    expect(w.reports.slice(from).map(one => one.state)).not.toContain('idle')
+  })
+
+  test('a list that is late at a ping moves nothing: "nothing runs" stays, so does what runs, idle since as long; it is left out until the next', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    const ping = async (): Promise<unknown> => {
+      const { since: before } = w.reports.at(-1) ?? {}
+      w.agentsHold = new Promise<void>(() => {})
+      await clock.advance(5_000)
+      await clock.advance(1_000)
+      await rest()
+      const late = body(w)
+      expect(since(w)).toBe(before)
+      w.agentsHold = null
+      await pass(clock, 5_000)
+      expect(since(w)).toBe(before)
+      return [late, body(w)]
+    }
+    await turn($, 't1')
+    await clock.advance(60_000)
+    const from = w.reports.length
+    expect(await ping()).toEqual([BODIES.nothing, BODIES.nothing])
+    expect(bodies(w, from)).toEqual([BODIES.nothing])
+    w.agents = ['a1']
+    await turn($, 't2')
+    expect(await ping()).toEqual([BODIES.notKnown, BODIES.helper])
+    w.agents = []
+    await turn($, 't3', () => bash($))
+    expect(await ping()).toEqual([BODIES.notKnown, BODIES.command])
+  })
+
+  test('a turn that starts a helper and ends while a ping still waits for the list (a stalled app): that ping does not say that nothing runs', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await turn($, 't1')
+    await clock.advance(5_000)
+    await rest()
+    expect(body(w)).toEqual(BODIES.nothing)
+    // The ping asks; neither the list nor the wait's own second comes.
+    let wakes = (): void => {}
+    w.agentsHold = new Promise<void>(() => {})
+    w.sleepHold = new Promise<void>(resolve => { wakes = resolve })
+    await clock.advance(5_000)
+    await rest()
+    w.agentsHold = null
+    w.agents = ['a1']
+    const from = w.reports.length
+    await turn($, 't2')
+    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.helper])
+    // Now the ping's wait ends, with no list.
+    w.sleepHold = null
+    wakes()
+    await rest()
+    await clock.advance(1_000)
+    await rest()
+    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.helper, BODIES.notKnown])
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.helper)
+  })
+
+  // ---- a workflow (made up, but for the first)
+  test('the real workflow wmjd0xbci of 2026-11-10 ran on for 22 minutes in an idle chat, also over two turns: a helper until its note, a prompt of its own', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    const from = w.reports.length
+    // 22:13:37 its start, 22:13:40 its turn's end; a turn ended at 22:21:40, the next ran from 22:35:11 to 22:35:33; 22:35:36 its note.
+    await turn($, 't1', () => flow($, 'wmjd0xbci', w))
+    await clock.run(8 * MIN)
+    await turn($, 't2')
+    await clock.run(13 * MIN + 31_000)
+    await turn($, 't3')
+    await pass(clock, 3_000)
+    expect(bodies(w, from)).toEqual([BODIES.busy, BODIES.helper, BODIES.busy, BODIES.helper, BODIES.busy, BODIES.helper])
+    await $.prompt.submit(workflowNote('wmjd0xbci') as never)
+    await turn($, 't4')
+    expect(bodies(w, from).slice(-2)).toEqual([BODIES.busy, BODIES.nothing])
+  })
+
+  test('a workflow beside a command: "true" until its end (a note or a TaskStop), then "false", idle since as long', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await turn($, 't1', async () => {
+      await bash($)
+      await flow($)
+    })
+    const idleSince = since(w)
+    expect(body(w)).toEqual(BODIES.helper)
+    await $.prompt.submit(workflowNote(FLOW) as never)
+    await pass(clock, 5_000)
+    expect({ body: body(w), since: since(w) }).toEqual({ body: BODIES.command, since: idleSince })
+    await turn($, 't2', () => flow($, OTHER_FLOW, w))
+    expect(body(w)).toEqual(BODIES.helper)
+    await turn($, 't3', () => stop($, OTHER_FLOW))
+    expect(body(w)).toEqual(BODIES.command)
+    await turn($, 't4', () => stop($, 'bgate1'))
+    expect(body(w)).toEqual(BODIES.nothing)
+  })
+
+  test('a workflow that did not start, or a subagent\'s, is none', async ($, on) => {
+    const { w } = stand(on, fresh())
+    await started($)
+    for (const answer of [{ result: { ...(launched(FLOW).result as Part), error: 'SyntaxError: x' } }, { deny: 'not now' }, { result: 'Error', isError: true }]) {
+      w.workflow = answer
+      await turn($, 't1', () => $.tool.call({ tool: 'Workflow', tool_use_id: 'toolu_flow', name: 'judges' } as never).catch(() => null))
+      expect({ answer, body: body(w) }).toEqual({ answer, body: BODIES.nothing })
+    }
+    w.workflow = launched(FLOW)
+    await turn($, 't2', () => $.tool.call({ tool: 'Workflow', tool_use_id: 'toolu_flow', name: 'judges', agentId: 'a1' } as never).catch(() => null))
+    expect(body(w)).toEqual(BODIES.nothing)
+  })
+
+  // ---- a TaskStop that was refused, or failed
+  const PAUSE = { 'pause-state': { state: 'pausing', since: 1, forChat: { mustStop: true, holds: [] }, resumeList: [] } }
+  const REFUSED = '<tool_use_error>The person pauses all chats: stop or wait for your background agents, then end your turn and start nothing new.\n(This TaskStop call did not run, so that you read this first: run it again only to commit your work.)</tool_use_error>'
+  const notRunning = (status: string): Part => ({ result: `Error: Task ${FLOW} is not running (status: ${status})`, text: `<tool_use_error>Task ${FLOW} is not running (status: ${status})</tool_use_error>`, isError: true })
+  test('a TaskStop that is refused or fails ends no workflow; the app\'s word that it is over does', async ($, on) => {
+    const { w } = stand(on, fresh())
+    await started($)
+    await turn($, 't1', async () => {
+      await bash($)
+      await flow($)
+    })
+    for (const answer of [{ deny: 'not allowed' }, { result: 'Error: timed out', text: '<tool_use_error>timed out</tool_use_error>', isError: true }, notRunning('paused')]) {
+      w.stop = answer
+      await turn($, 't2', () => stop($, FLOW).catch(() => null))
+      expect({ answer, body: body(w) }).toEqual({ answer, body: BODIES.helper })
+    }
+    w.stop = notRunning('completed')
+    await turn($, 't3', () => stop($, FLOW).catch(() => null))
+    expect(body(w)).toEqual(BODIES.command)
+  })
+  copies('a TaskStop that this mod refuses in a pause ends no workflow, also when its row is read after a load', async ($, { w }) => {
+    await turn($, 't1', async () => {
+      await bash($)
+      await flow($)
+    })
+    w.answers = PAUSE
+    await $.turn.start({ text: 'go', turnId: 't2' })
+    const out = await stop($, FLOW) as { deny?: string }
+    expect(String(out.deny)).toContain('This TaskStop call did not run')
+    await $.turn.complete({ ...ENDED, turnId: 't2' })
+    await rest()
+    expect(body(w)).toEqual(BODIES.helper)
+  }, async ($, { w, clock }) => {
+    await started($)
+    await pass(clock, 5_000)
+    expect(w.reads.length).toBeGreaterThan(0)
+    await ownTurn($)
+    expect({ body: body(w), tasks: recordTasks(w).map(one => one.id) }).toEqual({ body: BODIES.helper, tasks: ['bgate1', FLOW] })
+  }, { after: { rows: [
+    { role: 'user', text: 'go', toolUses: [] },
+    { role: 'assistant', text: '', toolUses: [{ tool: 'TaskStop', tool_use_id: 'toolu_stop', input: { task_id: FLOW }, result: REFUSED.replace('<tool_use_error>', 'Error: ').replace('</tool_use_error>', ''), text: REFUSED, isError: true }] },
+    { role: 'assistant', text: 'Paused.', toolUses: [] },
+  ] } })
+
+  // ---- over a /clear: the app lets a workflow run on
+  test('over a /clear a workflow that runs stays a helper (its command goes), alone and beside a new command, until its note in the new conversation', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await turn($, 't1', async () => {
+      await bash($)
+      await flow($)
+    })
+    await clock.advance(60_000)
+    const from = w.reports.length
+    await typedClear($, w)
+    expect(recordTasks(w)).toEqual([{ id: FLOW, ends: 1_060_000 + 360 * MIN, isLimit: true, isHelper: true }])
+    await pass(clock, 10_000)
+    expect(bodies(w, from)).toEqual([BODIES.helper])
+    await turn($, 'fresh', () => bash($))
+    expect(body(w)).toEqual(BODIES.helper)
+    await $.prompt.submit(workflowNote(FLOW) as never)
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.command)
+  })
+  test('... but for six hours at most: then it is dropped, and "false" is not said beside a command', async ($, on) => {
+    const { w, clock } = stand(on, fresh())
+    await started($)
+    await turn($, 't1', () => flow($))
+    await clear($, w)
+    await turn($, 'fresh', () => bash($))
+    await clock.run(359 * MIN)
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.helper, dropped: [] })
+    await clock.run(2 * MIN)
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.notKnown, dropped: [FLOW] })
+  })
+  chain('... one with an end time of ours from a load keeps it, also in the record for the next copy', [
+    { play: async $ => turn($, 't1', () => flow($)) },
+    { play: async ($, { w, clock }) => {
+      await started($)
+      await clock.run(30 * MIN)
+      await clear($, w)
+      expect(recordTasks(w)).toEqual([{ id: FLOW, ends: 1_000_000 + 360 * MIN, isLimit: true, isHelper: true }])
+    } },
+    { over: () => ({ ...ask(), id: 'units2' }), play: async ($, { w }) => {
+      await started($)
+      await turn($, 'fresh', () => bash($))
+      expect(body(w)).toEqual(BODIES.helper)
+    } },
+  ])
+
+  // ---- over a load
+  const command: Play = async $ => turn($, 't1', () => bash($))
+  const workflow: Play = async $ => turn($, 't1', () => flow($))
+  const both: Play = async $ => turn($, 't1', async () => {
+    await bash($)
+    await flow($)
+  })
+  const ownTurn = ($: Engine, id = 'next'): Promise<void> => turn($, id)
+
+  copies('over a load, a command only: left out while a turn may still run, then said, idle since as long', async ($, at) => {
+    await command($, at)
+    expect(body(at.w)).toEqual(BODIES.command)
+    expect(recordOf(at.w).report).toEqual({ state: 'idle', since: 1_000_000, background: true })
+  }, async ($, { w, clock }) => {
+    await started($)
+    expect({ body: bodyOf(w.reports[0]), since: w.reports[0]?.since }).toEqual({ body: BODIES.notKnown, since: 1_000_000 })
+    await clock.run(6 * MIN)
+    expect(recordOf(w).isTurnDoubted).toBe(true)
+    expect(bodies(w)).toEqual([BODIES.notKnown])
+    await clock.run(8 * MIN)
+    expect(recordOf(w).isTurnDoubted).toBe(false)
+    expect({ bodies: bodies(w), since: since(w) }).toEqual({ bodies: [BODIES.notKnown, BODIES.command], since: 1_000_000 })
+  }, { between: later(MIN), after: ask() })
+
+  copies('over a load, a helper that still runs is asked anew: never taken from the record', async ($, at) => {
+    at.w.agents = ['a1']
+    await command($, at)
+    expect(body(at.w)).toEqual(BODIES.helper)
+  }, async ($, { w }) => {
+    await started($)
+    expect(bodies(w)).toEqual([BODIES.notKnown])
+    await ownTurn($)
+    expect(body(w)).toEqual(BODIES.helper)
+  }, { after: { agents: ['a1'] } })
+
+  copies('over a load, a helper that ended between the copies is no longer said', async ($, at) => {
+    at.w.agents = ['a1']
+    await command($, at)
+    expect(body(at.w)).toEqual(BODIES.helper)
+  }, async ($, { w, clock }) => {
+    await started($)
+    await pass(clock, 5_000)
+    expect(bodies(w)).toEqual([BODIES.notKnown])
+    await ownTurn($)
+    expect(bodies(w)).toEqual([BODIES.notKnown, BODIES.busy, BODIES.command])
+  })
+
+  copies('over a load, a workflow goes on as a helper, until its note', workflow, async ($, { w, clock }) => {
+    await started($)
+    expect(recordTasks(w)).toEqual([{ id: FLOW, ends: 1_000_000 + 360 * MIN, isLimit: true, isHelper: true }])
+    await pass(clock, 5_000)
+    expect(bodies(w)).toEqual([BODIES.notKnown])
+    await ownTurn($)
+    expect(body(w)).toEqual(BODIES.helper)
+    await turn($, 't3', () => bash($))
+    expect(body(w)).toEqual(BODIES.helper)
+    await $.prompt.submit(workflowNote(FLOW) as never)
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.command)
+  })
+
+  copies('over a load, a list that is late: the first report goes after a second without it, idle since as long', command, async ($, { w, clock }) => {
+    const start = $.session.start(START)
+    await rest()
+    expect(w.reports).toEqual([])
+    await clock.advance(1_000)
+    await start
+    await rest()
+    expect({ body: bodyOf(w.reports[0]), since: w.reports[0]?.since }).toEqual({ body: BODIES.notKnown, since: 1_000_000 })
+    w.agentsHold = null
+    await ownTurn($)
+    expect(body(w)).toEqual(BODIES.command)
+  }, { between: later(MIN), after: { agentsHold: new Promise<void>(() => {}) } })
+
+  copies('over a load, a record from the version before (no marks, no dropped helpers) still counts: its tasks are commands', command, async ($, { w, clock }) => {
+    await started($)
+    expect(recordTasks(w)).toEqual([{ id: 'bgate1', ends: 1_000_000 + 360 * MIN, isLimit: true }])
+    expect({ body: bodyOf(w.reports[0]), run: w.reports[0]?.run }).toEqual({ body: BODIES.notKnown, run: 1_000_000 })
+    await turn($, 't2', () => $.tool.call({ tool: 'Bash', tool_use_id: LONG, command: 'npm test' } as never))
+    expect(body(w)).toEqual(BODIES.command)
+    await clock.run(361 * MIN)
+    // Dropped, as any command: the one that runs on is still no helper.
+    expect(recordTasks(w).map(one => one.id)).toEqual(['blong1'])
+    expect({ dropped: dropped(w), body: body(w) }).toEqual({ dropped: [], body: BODIES.command })
+  }, { between: damaged(record => {
+    const { dropped: _dropped, ...before } = record
+    return { ...before, report: { ...(record.report as Part), agents: true } }
+  }), after: ask() })
+
+  copies('over a load, not sure what runs (a damaged record): left out for ten minutes, then said', command, async ($, { w, clock }) => {
+    await started($)
+    // A turn of its own ends the doubt of one that may run, not what may run in the background.
+    await turn($, 't2', () => bash($))
+    expect(recordOf(w).isTurnDoubted).toBe(false)
+    await clock.run(9 * MIN)
+    expect([...new Set(w.reports.filter(one => one.state === 'idle').map(one => JSON.stringify(bodyOf(one))))]).toEqual([JSON.stringify(BODIES.notKnown)])
+    await clock.run(2 * MIN)
+    expect(body(w)).toEqual(BODIES.command)
+  }, { between: damaged(() => 'x'), after: ask() })
+
+  let answers = (): void => {}
+  const silent = (): Partial<World> => ({ ...ask(), stateHold: new Promise<void>(resolve => { answers = resolve }) })
+  const silentStart: Play = async ($, { clock }) => {
+    const start = $.session.start(START)
+    await clock.advance(1_000)
+    await start
+    await rest()
+  }
+  const answer = async (w: World): Promise<void> => {
+    w.stateHold = null
+    answers()
+    await rest()
+  }
+
+  chain('a host that does not answer: its record may name a workflow, so it is left out, also past the 45 minutes; its answer brings it', [
+    { play: workflow },
+    { over: silent, play: async ($, at) => {
+      const { w, clock } = at
+      await silentStart($, at)
+      await turn($, 't2', () => bash($))
+      await clock.run(50 * MIN)
+      expect([...new Set(w.reports.filter(one => one.state === 'idle').map(one => JSON.stringify(bodyOf(one))))]).toEqual([JSON.stringify(BODIES.notKnown)])
+      const from = w.reports.length
+      await answer(w)
+      // Its own turn is newer than the record, so nothing is doubted: the first report after the answer says it.
+      expect(bodies(w, from)).toEqual([BODIES.helper])
+    } },
+  ])
+
+  copies('a workflow that starts after the load by a call that ran at it counts as a helper; before its result is read it is left out', async ($, { w }) => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await bash($)
+    w.callHold = new Promise<void>(() => {})
+    void flow($).catch(() => undefined)
+    await rest()
+    expect((recordOf(w).calls as { open: Part[] }).open).toEqual([{ id: 'toolu_flow', ends: null }])
+  }, async ($, { w, clock }) => {
+    await started($)
+    const from = w.reports.length
+    await $.turn.complete({ ...ENDED, turnId: 't1' })
+    await rest()
+    expect(bodies(w, from)).toEqual([BODIES.notKnown])
+    // Also after the ten minutes in which the call alone counts as background work.
+    await clock.run(12 * MIN)
+    expect(bodies(w, from)).toEqual([BODIES.notKnown])
+    const go = { role: 'user', text: 'go', toolUses: [] }
+    w.rows = [go, { role: 'assistant', text: '', toolUses: [{ tool: 'Workflow', tool_use_id: 'toolu_flow', input: {}, ...launched(FLOW) }] }]
+    await pass(clock, 5_000)
+    expect(recordTasks(w).at(-1)).toMatchObject({ id: FLOW, isHelper: true })
+    expect(body(w)).toEqual(BODIES.helper)
+  })
+
+  // ---- a limit drops a workflow whose end nobody heard
+  const DROPS = [
+    { what: 'six hours', first: workflow, then: async ($: Engine, { clock }: At): Promise<void> => {
+      await started($)
+      await turn($, 't2', () => bash($))
+      await clock.run(359 * MIN)
+    } },
+    { what: '45 minutes', first: async ($: Engine): Promise<void> => {
+      await $.turn.start({ text: 'go', turnId: 't1' })
+      await flow($)
+    }, then: async ($: Engine, { clock }: At): Promise<void> => {
+      await started($)
+      await $.tool.call({ tool: 'Read', tool_use_id: 'toolu_read', file_path: 'x' } as never)
+      await bash($)
+      await $.turn.complete({ ...ENDED, turnId: 't1' })
+      await clock.run(44 * MIN)
+    } },
+  ]
+  /** A workflow beside a command, dropped: in the copy before, then in the next. */
+  const drop = (at: (typeof DROPS)[number]): { play: Play; over?: () => Partial<World> }[] => [
+    { play: at.first },
+    { over: ask, play: async ($, here) => {
+      const { w, clock } = here
+      await at.then($, here)
+      expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.helper, dropped: [] })
+      const idleSince = since(w)
+      await clock.run(2 * MIN)
+      expect(recordTasks(w).map(one => one.id)).toEqual(['bgate1'])
+      expect({ body: body(w), since: since(w), dropped: dropped(w) }).toEqual({ body: BODIES.notKnown, since: idleSince, dropped: [FLOW] })
+      // A helper that does run beside it says no more, and neither does a turn of the chat's own.
+      w.agents = ['a1']
+      await pass(clock, 5_000)
+      w.agents = []
+      await ownTurn($)
+      expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.notKnown, dropped: [FLOW] })
+    } },
+  ]
+  for (const at of DROPS) {
+    for (const [how, end] of [
+      ['the note of its end', async ($: Engine) => { await $.prompt.submit(workflowNote(FLOW) as never) }],
+      ['a TaskStop', async ($: Engine) => turn($, 'stop', () => stop($, FLOW))],
+    ] as const) {
+      chain(`a workflow dropped after ${at.what}: left out, also after a second load, until ${how}`, [...drop(at), { over: ask, play: async ($, { w, clock }) => {
+        await started($)
+        await ownTurn($)
+        expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.notKnown, dropped: [FLOW] })
+        await end($)
+        await pass(clock, 5_000)
+        expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.command, dropped: [] })
+      } }])
+    }
+  }
+  chain('... until its note in that very copy', [...drop(DROPS[0] as (typeof DROPS)[number]).slice(0, 1), { over: ask, play: async ($, here) => {
+    const { w, clock } = here
+    await DROPS[0]?.then($, here)
+    await clock.run(2 * MIN)
+    expect(body(w)).toEqual(BODIES.notKnown)
+    await $.prompt.submit(workflowNote(FLOW) as never)
+    await pass(clock, 5_000)
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.command, dropped: [] })
+  } }])
+  const dropNow = drop(DROPS[1] as (typeof DROPS)[number])
+  chain('... until a /clear', [...dropNow, { over: ask, play: async ($, { w, clock }) => {
+    await started($)
+    await clear($, w)
+    expect(dropped(w)).toEqual([])
+    await turn($, 'fresh', () => bash($))
+    await pass(clock, 5_000)
+    expect(body(w)).toEqual(BODIES.command)
+  } }])
+  chain('... a /clear before a late answer too', [...dropNow, { over: silent, play: async ($, at) => {
+    await silentStart($, at)
+    await clear($, at.w)
+    await answer(at.w)
+    await turn($, 'fresh', () => bash($))
+    expect({ body: body(at.w), dropped: dropped(at.w) }).toEqual({ body: BODIES.command, dropped: [] })
+  } }])
+  for (const [when, before, ends] of [['never', [], false], ['before that /clear', [true], true], ['after that /clear', [false], true]] as const) {
+    chain(`over a /clear before a late host answer, the workflow of the record stays a helper (its command goes); its end heard: ${when}`, [
+      { play: both },
+      { over: silent, play: async ($, at) => {
+        const { w, clock } = at
+        await silentStart($, at)
+        if (before[0] === true) await $.prompt.submit(workflowNote(FLOW) as never)
+        await clear($, w)
+        if (before[0] === false) await $.prompt.submit(workflowNote(FLOW) as never)
+        await answer(w)
+        expect(recordTasks(w)).toMatchObject(ends ? [] : [{ id: FLOW, isLimit: true, isHelper: true }])
+        expect(recordTasks(w).length).toBe(ends ? 0 : 1)
+        await turn($, 'fresh', () => bash($))
+        expect(body(w)).toEqual(ends ? BODIES.command : BODIES.helper)
+        if (ends) return
+        await $.prompt.submit(workflowNote(FLOW) as never)
+        await pass(clock, 5_000)
+        expect(body(w)).toEqual(BODIES.command)
+      } },
+    ])
+  }
+  chain('a dropped workflow stays left out after a refused TaskStop, until the app\'s word that it is over', [...drop(DROPS[1] as (typeof DROPS)[number]), { over: ask, play: async ($, { w }) => {
+    await started($)
+    w.stop = { deny: 'not allowed' }
+    await turn($, 'stop', () => stop($, FLOW).catch(() => null))
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.notKnown, dropped: [FLOW] })
+    w.stop = notRunning('completed')
+    await turn($, 'again', () => stop($, FLOW).catch(() => null))
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.command, dropped: [] })
+  } }])
+  chain('... until a new process', [...dropNow, { between: gone, play: async ($, { w }) => {
+    await started($)
+    await turn($, 'fresh', () => bash($))
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.command, dropped: [] })
+  } }])
+  chain('... until its note that came before a late answer brought the record', [...dropNow, { over: silent, play: async ($, at) => {
+    const { w } = at
+    await silentStart($, at)
+    await $.prompt.submit(workflowNote(FLOW) as never)
+    await answer(w)
+    expect(dropped(w)).toEqual([])
+    await ownTurn($)
+    expect(body(w)).toEqual(BODIES.command)
+  } }])
+  chain('... until its note that came between two copies, read from the rows, also with no task left', [
+    ...dropNow,
+    { over: ask, play: async ($, { w, clock }) => {
+      await started($)
+      await ownTurn($)
+      await $.prompt.submit(NOTE('bgate1') as never)
+      await pass(clock, 5_000)
+      expect({ tasks: recordTasks(w), dropped: dropped(w), body: body(w) }).toEqual({ tasks: [], dropped: [FLOW], body: BODIES.nothing })
+    } },
+    { over: ask, play: async ($, { w, clock }) => {
+      await started($)
+      await turn($, 't5', () => bash($))
+      expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.notKnown, dropped: [FLOW] })
+      await pass(clock, 5_000)
+    } },
+    { over: () => ({ rows: [{ role: 'user', text: workflowNote(FLOW).text, toolUses: [] }] }), play: async ($, { w, clock }) => {
+      await started($)
+      await pass(clock, 5_000)
+      expect(dropped(w)).toEqual([])
+      await ownTurn($)
+      expect(body(w)).toEqual(BODIES.command)
+    } },
+  ])
+  chain('... the same when the record names no task at all', [
+    ...dropNow,
+    { over: ask, play: async ($, { w, clock }) => {
+      await started($)
+      await ownTurn($)
+      await $.prompt.submit(NOTE('bgate1') as never)
+      await pass(clock, 5_000)
+      expect({ tasks: recordTasks(w), dropped: dropped(w) }).toEqual({ tasks: [], dropped: [FLOW] })
+    } },
+    { over: () => ({ rows: [{ role: 'user', text: workflowNote(FLOW).text, toolUses: [] }] }), play: async ($, { w, clock }) => {
+      await started($)
+      await pass(clock, 5_000)
+      expect(dropped(w)).toEqual([])
+      await turn($, 't5', () => bash($))
+      expect(body(w)).toEqual(BODIES.command)
+    } },
+  ])
+  copies('a workflow dropped with nothing else running: the chat is idle with nothing, as before', workflow, async ($, { w, clock }) => {
+    await started($)
+    await ownTurn($)
+    expect(body(w)).toEqual(BODIES.helper)
+    await clock.run(361 * MIN)
+    expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.nothing, dropped: [FLOW] })
+  }, { after: ask() })
+  copies('a dropped workflow is not counted again from a call whose result is read only then', async $ => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await flow($)
+  }, async ($, { w, clock }) => {
+    await started($)
+    await $.tool.call({ tool: 'Read', tool_use_id: 'toolu_read', file_path: 'x' } as never)
+    await $.turn.complete({ ...ENDED, turnId: 't1' })
+    await clock.run(46 * MIN)
+    expect(dropped(w)).toEqual([FLOW])
+    w.rows = [{ role: 'user', text: 'go', toolUses: [] }, { role: 'assistant', text: '', toolUses: [{ tool: 'Workflow', tool_use_id: 'toolu_flow', input: {}, ...launched(FLOW) }] }]
+    await pass(clock, 5_000)
+    expect({ calls: (recordOf(w).calls as { open: unknown[] }).open, tasks: recordTasks(w), dropped: dropped(w), body: body(w) }).toEqual({ calls: [], tasks: [], dropped: [FLOW], body: BODIES.nothing })
+  }, { between: damaged(record => ({ ...record, calls: { open: [{ id: 'toolu_flow', ends: null }], until: null, ended: [] } })) })
+  copies('a dropped command and a Monitor past its deadline count as ended: "false" beside another command', async $ => turn($, 't1', async () => {
+    await bash($)
+    await $.tool.call({ tool: 'Monitor', description: 'the gate', timeout_ms: 10 * MIN, command: 'tail -f x' } as never)
+  }), async ($, { w, clock }) => {
+    await started($)
+    await turn($, 't2', () => $.tool.call({ tool: 'Bash', tool_use_id: LONG, command: 'npm test' } as never))
+    await clock.run(11 * MIN)
+    expect({ tasks: recordTasks(w).map(one => one.id), dropped: dropped(w), body: body(w) }).toEqual({ tasks: ['bgate1', 'blong1'], dropped: [], body: BODIES.command })
+    await clock.run(350 * MIN)
+    expect({ tasks: recordTasks(w).map(one => one.id), dropped: dropped(w), body: body(w) }).toEqual({ tasks: ['blong1'], dropped: [], body: BODIES.command })
+  }, { after: ask() })
+})
+
 describe('0.38.1: the record and the conversation\'s rows, read by themselves', () => {
   const RECORD = {
     copy: 2, run: 5, seq: 1000, tickets: 1, typedRun: 'r', isMarked: true, report: { state: 'idle', since: 5, background: true }, word: 'w1', wordTurn: 4,
-    background: [{ id: 'bgate1', ends: null, isLimit: false }, { id: 'mgate1', ends: 99, isLimit: true }], unsureUntil: 70, isTurnDoubted: false, turn: { since: 3, isTold: false, asked: true, reported: true, step: 'B12', more: false, entered: ['w1'] },
+    background: [{ id: 'bgate1', ends: null, isLimit: false }, { id: 'mgate1', ends: 99, isLimit: true }, { id: 'wflow1', ends: 98, isLimit: true, isHelper: true }], dropped: ['wflow2'], unsureUntil: 70, isTurnDoubted: false, turn: { since: 3, isTold: false, asked: true, reported: true, step: 'B12', more: false, entered: ['w1'] },
     forms: 1, asks: [{ id: 'Q7', text: 'Which port?' }], popups: ['Q9'], last: { answer: 'a', asked: false, ended: null, step: null },
     start: ['s'], blockAsks: ['Q1'], blockLeft: [], typed: ['w1'], held: null, waiting: null,
     takes: { count: 1, steps: [['B13', 1]], envelopes: [] }, isClearLate: true,
@@ -2215,6 +3166,12 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
     for (const calls of [null, 'x', [], {}, { open: [{ id: 5, ends: null }], until: null }, { open: [{ id: '', ends: null }], until: null }, { open: [{ id: 'toolu_a' }], until: null }, { open: [], until: 'soon' }, { open: [] }]) {
       expect(parseKept({ ...RECORD, calls }), JSON.stringify(calls)).toBe(null)
     }
+    // B1648: a record of 0.40.0 has no dropped helpers and no mark on a task, and is whole; a damaged part of either is not believed.
+    expect(parseKept({ ...RECORD, dropped: undefined })?.dropped).toEqual([])
+    for (const dropped of ['x', {}, [5], [''], ['no id']]) expect(parseKept({ ...RECORD, dropped }), JSON.stringify(dropped)).toBe(null)
+    for (const isHelper of [false, 'x', 1, null]) expect(parseKept({ ...RECORD, background: [{ id: 'wflow1', ends: null, isLimit: false, isHelper }] })).toBe(null)
+    // Whether a helper runs is asked anew, never read.
+    expect('agents' in (parseKept({ ...RECORD, report: { ...RECORD.report, agents: false } })?.report ?? { agents: 1 })).toBe(false)
     expect(parseKept(null)).toBe(null)
     expect(parseKept([])).toBe(null)
   })
@@ -2264,6 +3221,9 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
       call('Bash', {}, { stdout: 'running in background with ID: not444' }),
       call('Read', {}, { backgroundTaskId: 'not555' }),
       call('TaskStop', { task_id: 'two222' }, 'stopped'),
+      // B1648: this mod's own refusal in a pause (a real row), and a call with no answer yet, ended nothing.
+      { role: 'assistant', text: '', toolUses: [{ tool: 'TaskStop', input: { task_id: 'mon333' }, isError: true, text: '<tool_use_error>The person pauses all chats: end your turn.\n(This TaskStop call did not run, so that you read this first.)</tool_use_error>' }] },
+      call('TaskStop', { task_id: 'mon333' }),
       { role: 'user', text: '<task-notification><task-id>one111</task-id><status>completed</status></task-notification>' },
       // An answer that only speaks of a note ends nothing.
       { role: 'assistant', text: '<task-notification><task-id>mon333</task-id><status>completed</status></task-notification>', toolUses: [] },
@@ -2272,15 +3232,22 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
     expect(backgroundIn([
       call('Bash', {}, { backgroundTaskId: 'one111' }), call('Monitor', {}, { taskId: 'mon222', timeoutMs: 90 * MIN }), call('Monitor', {}, { taskId: 'mon333', timeoutMs: 0, persistent: true }),
     ] as never).open).toEqual([{ id: 'one111', mostMs: null }, { id: 'mon222', mostMs: 30 * MIN }, { id: 'mon333', mostMs: 30 * MIN }])
+    // B1648: a workflow is a helper (by its id, else by its answer's words), with no time of its own.
+    const flow = { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow' }
+    expect(backgroundIn([
+      call('Workflow', {}, flow), { role: 'assistant', toolUses: [{ tool: 'Workflow', input: {}, text: 'Workflow launched in background. Task ID: w67fppi8o\nSummary: Judges' }] },
+      call('Workflow', {}, { ...flow, taskId: 'wbad1', error: 'SyntaxError' }), { role: 'assistant', toolUses: [{ tool: 'Workflow', input: {}, text: 'No run has the task_id wbad2', isError: true }] },
+    ] as never).open).toEqual([{ id: 'w2wzispue', mostMs: null, isHelper: true }, { id: 'w67fppi8o', mostMs: null, isHelper: true }])
+    expect(backgroundIn([call('Workflow', {}, flow), call('TaskStop', { task_id: 'w2wzispue' }, 'stopped')] as never)).toEqual({ open: [], ended: ['w2wzispue'] })
   })
 
   test('the rows name the call of each task, and the calls that may start one and still run', () => {
     const use = (tool: string, id: string, more: object = {}): unknown => ({ role: 'assistant', toolUses: [{ tool, tool_use_id: id, input: {}, ...more }] })
     expect(backgroundIn([use('Bash', 'toolu_a', { result: MOVED })] as never).open).toEqual([{ id: 'blong1', mostMs: null, call: 'toolu_a' }])
     expect(callsOpen([
-      use('Bash', 'toolu_old'), { role: 'user', text: 'go' }, use('Bash', 'toolu_a'), use('PowerShell', 'toolu_b'), use('Monitor', 'toolu_c'), use('Read', 'toolu_d'),
+      use('Bash', 'toolu_old'), { role: 'user', text: 'go' }, use('Bash', 'toolu_a'), use('PowerShell', 'toolu_b'), use('Monitor', 'toolu_c'), use('Workflow', 'toolu_w'), use('Read', 'toolu_d'),
       use('Bash', 'toolu_e', { text: '' }), use('Bash', 'toolu_f', { isError: true }), use('Bash', 'toolu_g', { result: {} }),
-    ] as never).sort()).toEqual(['toolu_a', 'toolu_b', 'toolu_c'])
+    ] as never).sort()).toEqual(['toolu_a', 'toolu_b', 'toolu_c', 'toolu_w'])
     expect(callsOpen([])).toEqual([])
   })
 

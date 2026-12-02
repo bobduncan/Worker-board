@@ -436,3 +436,10 @@ A note "focus goal G<n> has work, none can be handed out: B<n> <its status>" (th
 hand-out holds: its blocker, its standard's foundation, the user's pick). A refine is the board's refine gate's to send, never yours
 to ask for; causes someone has already (a word to the Advisor in flight, a refine waiting for answers or stopped or in the gate's line,
 a rebuild hold, a blocker at work) are left out. It is never the user's: no ask, no Do item. One note per cause and free spell.
+A note "no worker may do B<n>, the check of B<m>: <names> helped build it, and "Workers at most" (<k>) lets the board start no other" (the
+repair `nobody-may-check`, B1700) says a result check waits for ever: every worker the board may use built the step and the limit is reached.
+Only the person can act, so at once file one ask of the check (`work ask`, kind do, of the check), such as: Set "Workers at most" to <the limit the note names, which is not always <k> plus one: more workers can run than the limit allows> until
+B<n> is taken (the new worker stays until you remove it), or check B<m> yourself and mark it done; then `work escalate` it (with Autopilot on a do
+comes back to you first, and a decide with advice is answered with its own advice, so nobody would change the limit). Withdraw the ask once it
+is no longer needed. Never start a worker above the limit, never start a new chat under an old worker's name (the rule goes by name) and never
+drop the check (the board makes a new one that bars the same workers). Above the panel's highest limit the note names only the person's own check.

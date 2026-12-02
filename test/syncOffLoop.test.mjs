@@ -16,6 +16,7 @@ import test from 'node:test'
 
 import { slowCause } from '../src/callTrace.mjs'
 import { powershell, windowsProcesses } from '../src/cpu.mjs'
+import { inUtf8 } from '../src/psText.mjs'
 import { gitRunner } from '../src/folders.mjs'
 import { heldBy, holderWords, rebuildMarks, withHolds } from '../src/rebuildMarks.mjs'
 import { MOST_FAILURES, queueOf, runHere, spawnThread } from '../src/spawnThread.mjs'
@@ -182,7 +183,8 @@ test('git and PowerShell through a thread: the same flags, priority, input and a
   assert.equal(await powershell('Get-Process', '[1]', 9000, run({ code: 0, stdout: '[]', stderr: '', error: null })), '[]')
   const [[file, args, options]] = asked
   assert.equal(file, 'powershell.exe')
-  assert.deepEqual(args.slice(-2), ['-Command', 'Get-Process'])
+  // B1712: the script runs behind the one UTF-8 rule (src/psText.mjs).
+  assert.deepEqual(args.slice(-2), ['-Command', inUtf8('Get-Process')])
   assert.deepEqual(options, { input: '[1]', timeoutMs: 9000, maxBuffer: 256 * 1024 * 1024, priority: 10 })
   await assert.rejects(powershell('x', '', 9000, run({ code: 1, stdout: '', stderr: 'Access denied\nmore', error: null })), /^Error: Access denied$/)
   await assert.rejects(powershell('x', '', 9000, run({ code: null, stdout: '', stderr: '', error: 'timeout' })), /^Error: PowerShell did not answer in 9 s$/)

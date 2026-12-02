@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { landingRestarts, lockHolder } from '../src/landing.mjs'
 import { parseStop } from '../src/boardSelf.mjs'
 import { boardsFile, readBoards } from '../src/ports.mjs'
-import { LIST_SCRIPT, keepersOf, parseProcessList, powershell, startKeeper, logLine } from '../src/keeperStart.mjs'
+import { keepersOf, listNodeProcesses, startKeeper, logLine } from '../src/keeperStart.mjs'
 import { watchDecision, watcherRecordOf } from '../src/boardWatcher.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -87,7 +87,7 @@ const readJson = async file => {
  * or null), `start({ dir })`, `now`, `record`/`keepRecord`, `log(dir, text)`, `isDry`. Answers `[{ folder, port, do, why }]`.
  */
 export async function watchOnce({
-  boards, answers = boardAnswers, listProcesses = async () => parseProcessList(await powershell(LIST_SCRIPT, 30_000), { ownPid: process.pid }), start = ({ dir }) => startKeeper({ dir, args: START_ARGS }),
+  boards, answers = boardAnswers, listProcesses = () => listNodeProcesses(), start = ({ dir }) => startKeeper({ dir, args: START_ARGS }),
   now = Date.now(), record = { boards: {} }, keepRecord = async () => {}, log = logLine, isDry = false, wait = waitForAnswer, readStarted = dir => readJson(join(dir, 'data', 'started.json')),
 } = {}) {
   const outcomes = []
