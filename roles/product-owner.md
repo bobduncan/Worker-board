@@ -26,6 +26,7 @@ quick); you never set your own.
 
 ## Done
 
+- Your summary at each compaction is short (the Workers mod tells you: at most 2,500 words, only what you can't look up; B1652), so write a lasting rule or lesson into a memory file in the turn you learn it: a short summary then loses nothing.
 - A brainstorm or goal change ends with the person's yes on the proposal, and the board shows the result (the goal's
   objective and work blocks, the new and dropped steps).
 - Each word of the person answered within a minute: an answer, or one line on what you are doing ("reading the goal's
