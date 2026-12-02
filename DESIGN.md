@@ -2128,9 +2128,24 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   of the mod's own to the board waits 1.5 s at most and goes on without it; a refusal (B301: a board without a work
   store answers 503) changes nothing for the chat, and the next call asks again. A chat started anew asks once
   (`next`) for its open ones.
-- **A line typed on the board** (`say.mjs`, `withInstruction`): Talk to Main or a line to any chat is filed as the
-  person's instruction first and goes with its id at its end ("Queue the menu [I17]"); an answer to a request and the
-  board's own words are not filed.
+- **A line typed on the board** (`say.mjs`, `withInstruction`, `fileInstructions`): Talk to Main or a line to any chat
+  goes with an instruction id at its end ("Queue the menu [I17]"); an answer to a request and the board's own words
+  get none. B1704: the word goes first. `withInstruction` only reserves the id (`instruction` with `reserve`: the next
+  `I` number, nothing filed; a failed send only uses up a number, as steps have gaps too); the word is written with it
+  (`instruction` on the word); and once the word is on file (`store.isWritten`) its instruction is filed under that
+  id (`instruction` with `id` and `at`), as the person, once (an item that is there already changes nothing). So a chat
+  never sees an instruction for a line that was not sent: not after a failed write, nor after the person sent other
+  words instead, nor after a board restart. `Since` and `Filed` are the word's own time, so a turn that starts between
+  the word and its filing counts it right. Only the board's own calls (as the person or the server) can reserve or
+  file under an id; from a chat both fields do nothing. The filing runs right after the word is written (server.mjs
+  `fileTypedInstructions`, a failure never makes the page say "Not sent") and at each look, after the kept words, in
+  the loop `typed-instructions`, which shows a failure and files the missing ones at the next look that can (words
+  of the last 7 days only, `FILE_WITHIN_MS`, so a restored store never brings old lines back as open). What remains: for
+  a moment (0.1 to 3 s in the trace of 2026-12-01) the chat can have the line while its instruction is not filed yet;
+  `work close` then says "no such item", and once it is filed the chat sees it as open and can close it. The word
+  also keeps its click id and the hash of its input (`click`, `inputHash`): a Send again of that click, after a stop
+  between the word and the click's record, finds the word in the outbox, writes the missing record and answers with
+  that word, so the line is never sent twice; other input under that click is refused (`CLASH`), as with a record.
 - **What you see** (`work/lists.mjs`, `instructionsOf`; the page's `instructionGroups`): under Needs your attention a
   part "Open instructions", per chat: the missed ones first, in red with their turns, then the open ones, then the
   ones closed within a day, grey, with "→ <Closed as>". The main chat's name opens the talk with it. Since the calm
@@ -5267,7 +5282,7 @@ own: the Supervisor does not file incidents from them.
 - **Unsure**: what the records cannot tell apart is listed in the line's `unsure` `[{ at, kind, what, why }]`, never guessed and
   never counted (a lone start with no proof of who started it; an interrupted chat going on by itself or typed into; a chat the
   history does not track; in the backfill, every number the old records could not hold). A finding a later pass proves leaves `unsure`.
-- **The records** (in `data/`): `clicks.jsonl` (one JSON line per click of the page that stores an input and queues its word, `{ click, via, key, route, at, say, word | notSent, notSentAt }`, the last line of a click wins; `src/clicks.mjs`), `actions.jsonl` (one line per action of the person: `{ at, by: 'person', via, action, id }`, a click of the page adds its `click` id,
+- **The records** (in `data/`): `clicks.jsonl` (one JSON line per click of the page that stores an input and queues its word, `{ click, via, key, route, at, say, word | notSent, notSentAt }`, the last line of a click wins; `src/clicks.mjs`; B1704: a plain word of the page also keeps its `click` and `inputHash` on the word in the outbox, so a click whose record was never written still finds its word), `actions.jsonl` (one line per action of the person: `{ at, by: 'person', via, action, id }`, a click of the page adds its `click` id,
   written in the one place of the work API's dispatcher after a person's change returns ok, plus `/api/restart` and the person's
   commands of `/api/say`; never a read or a list), `ready-minutes.jsonl` (one line a minute while the board owns the loops:
   `{ at, free: [{ chat, could }] }`, an empty minute `free: []`, pruned to 31 days at the first write of a day), and
