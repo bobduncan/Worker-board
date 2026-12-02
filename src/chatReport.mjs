@@ -59,7 +59,7 @@ export function parseReport(value, now) {
 }
 
 /**
- * B1612: whether a helper (a subagent) is among a report's background work, as `{ agents }`; `{}` when the mod does not say
+ * B1612: whether a helper (a subagent, B1648: or a workflow) is among a report's background work, as `{ agents }`; `{}` when the mod does not say
  * (an older one, or one whose app did not answer) or there is none: then the board does not know, and Pause all takes it as
  * one that may be (work/pause.mjs `backgroundKindOf`).
  */

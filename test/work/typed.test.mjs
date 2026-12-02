@@ -1,5 +1,5 @@
-// B298: a line typed on the board to a chat is filed as an instruction first and carries its id; an answer to a request
-// is not one. Made-up samples only.
+// B298: a line typed on the board to a chat carries an instruction id; an answer to a request is not one. B1704: the id is
+// only reserved with the word; its instruction is filed once the word is on file. Made-up samples only.
 
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -8,26 +8,32 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { messageText } from '../../src/bridge.mjs'
-import { withInstruction } from '../../src/say.mjs'
+import { fileInstructions, withInstruction } from '../../src/say.mjs'
 import { workApi } from '../../src/work/api.mjs'
 import { valueOf } from '../../src/work/item.mjs'
 import { readStore } from '../../src/work/store.mjs'
 
 const NOW = new Date(2026, 9, 17, 11, 5).getTime()
 
-test('a plain line is filed for its chat and ends with its id; the typed words carry it', async () => {
+test('a plain line reserves an id and ends with it; its instruction is filed once the word is on file', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'work-typed-'))
   try {
     const file = body => workApi(body, { dir, now: NOW, roleOf: chat => (chat === 'Main' ? 'main' : null), as: 'person' })
     const message = await withInstruction({ to: 'Main', ask: null, step: null, title: null, verdict: null, text: 'Queue the menu' }, file)
     assert.deepEqual([message.text, message.instruction], ['Queue the menu [I1]', 'I1'])
+    assert.equal((await readStore(dir)).items.has('I1'), false, 'nothing is filed before the word is on file')
+    // A picture without words is reserved the same way, and its next number is the next.
+    const picture = await withInstruction({ to: 'Main', ask: null, text: '', picture: 'pictures/talk/a.png' }, file)
+    assert.equal(picture.text, '[I2]')
+    // Once their words are on file, each is filed under its own id; a second pass files nothing more.
+    const words = [{ ...message, id: 'w1', at: NOW }, { ...picture, id: 'w2', at: NOW }]
+    assert.deepEqual(await fileInstructions({ words, items: (await readStore(dir)).items, isWritten: () => true, file, now: NOW }), [])
     const filed = (await readStore(dir)).items.get('I1')
     assert.deepEqual(['Chat', 'Via', 'Text'].map(key => valueOf(filed, key)), ['Main', 'board', 'Queue the menu'])
     assert.equal(messageText({ ...message, at: NOW }, () => '11:05'), 'Queue the menu [I1]\n(typed on the worker board, 11:05)')
-    // A picture without words is filed by its path.
-    const picture = await withInstruction({ to: 'Main', ask: null, text: '', picture: 'pictures/talk/a.png' }, file)
-    assert.equal(picture.text, '[I2]')
     assert.equal(valueOf((await readStore(dir)).items.get('I2'), 'Text'), '(a picture: pictures/talk/a.png)')
+    assert.deepEqual(await fileInstructions({ words, items: (await readStore(dir)).items, isWritten: () => true, file, now: NOW }), [])
+    assert.equal((await readStore(dir)).items.size, 2)
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }

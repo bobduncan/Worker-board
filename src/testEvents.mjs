@@ -94,7 +94,7 @@ export function readRun(text, file = null) {
       // One of the three: late, sure (a whole mark and nothing else), or unsure. A line that does not say is one that nobody can read.
       const late = one.late === true
       const { place, same } = one
-      const sure = !late && one.unsure === undefined && typeof place === 'string' && /^\d+:\d+(?: < \d+:\d+)*$/.test(place) && typeof same === 'string' && /^[0-9a-f]{64}$/.test(same)
+      const sure = !late && one.unsure === undefined && typeof place === 'string' && /^(?:[^<>\n]+:)?\d+:\d+(?: < (?:[^<>\n]+:)?\d+:\d+)*$/.test(place) && typeof same === 'string' && /^[0-9a-f]{64}$/.test(same)
       run.late.push(late)
       run.marks.push(sure ? { place, same } : null)
       run.unsure.push(late || sure ? null : typeof one.unsure === 'string' ? one.unsure : 'unreadable')

@@ -11,6 +11,7 @@
 // Elsewhere than Windows, and when PowerShell does not answer, nothing is named (null): the line stays as it was.
 
 import { spawn } from 'node:child_process'
+import { inUtf8, withoutMark } from '../psText.mjs'
 
 /** Most programs named in one line; the rest are counted. */
 export const NAMED_MAX = 3
@@ -47,7 +48,6 @@ const SCRIPT = [
   "try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}",
   // A reader that fails says so (it ends with an error, and prints no MARK): never an empty list that reads as "none".
   "$ErrorActionPreference = 'Stop'",
-  '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
   `Add-Type -TypeDefinition @'\n${READER}\n'@`,
   "$folder = ($env:BOARD_HOLDERS_OF -replace '/', '\\').TrimEnd('\\').ToLowerInvariant()",
   '$all = @(Get-CimInstance Win32_Process)',
@@ -57,11 +57,12 @@ const SCRIPT = [
   `'${MARK}' + (ConvertTo-Json -Compress -InputObject @($found))`,
 ].join("\n")
 
-/** Runs `script` (PowerShell) with `env` added; answers its output, or null when PowerShell failed or took longer than `timeoutMs`. */
-function runScript(script, env, timeoutMs) {
+/** Runs `script` (PowerShell, behind psText.mjs's UTF-8 rule: B1712, one rule in place of each script's own) with `env` added; answers its
+ * output, or null when PowerShell failed or took longer than `timeoutMs`. */
+export function runScript(script, env, timeoutMs) {
   return new Promise(resolve => {
     // What the script reads goes in by the environment and the script encoded, so no quoting can change either.
-    const encoded = Buffer.from(script, 'utf16le').toString('base64')
+    const encoded = Buffer.from(inUtf8(script), 'utf16le').toString('base64')
     let child
     try {
       child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...env } })
@@ -82,7 +83,7 @@ const runReader = (folder, timeoutMs) => runScript(SCRIPT, { BOARD_HOLDERS_OF: f
 
 /** The reader's answer (MARK, then its JSON) as holders `{ pid, name, parent, command }`; null when it is none. */
 export function parseHolders(text) {
-  const line = String(text ?? '').split('\n').map(one => one.trim()).find(one => one.startsWith(MARK))
+  const line = withoutMark(text).split('\n').map(one => one.trim()).find(one => one.startsWith(MARK))
   if (line === undefined) return null
   let parsed
   try {
@@ -174,7 +175,6 @@ public static class FileHolders {
 const FILE_SCRIPT = [
   "try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}",
   "$ErrorActionPreference = 'Stop'",
-  '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
   `Add-Type -TypeDefinition @'\n${FILE_READER}\n'@`,
   // The files come in by the environment, one per line (a path holds no line break).
   "$files = [string[]]@(($env:BOARD_HOLDERS_OF_FILES -split \"`n\") | Where-Object { $_ -ne '' })",

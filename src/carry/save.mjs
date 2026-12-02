@@ -11,7 +11,8 @@ import { assetsOf, dataOf, picturesOf } from '../projectPaths.mjs'
 import { parsePause, checkpointOf } from '../work/pause.mjs'
 import { valueOf } from '../work/item.mjs'
 import { aheadOf, blobOf, commitAndPush, ensureDataClone, isAnonymouslyReadable, lines, localBranches, peekDataClone, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
-import { boardStepsOf, heldStepsOf, heldWordsOf, reviewStepsOf, saveGuards, secretsIn, TEXT_MOST_BYTES } from './guards.mjs'
+import { FILE_WITHIN_MS } from '../say.mjs'
+import { boardStepsOf, heldStepsOf, heldWordsOf, pendingInstructionsOf, reviewStepsOf, saveGuards, secretsIn, TEXT_MOST_BYTES } from './guards.mjs'
 import { timesOf } from './times.mjs'
 import { readRecord, writeRecord } from './record.mjs'
 
@@ -155,6 +156,7 @@ export async function save(roots, options = {}, deps) {
     secrets: secretsIn([...files, ...Object.entries(settings).map(([to, text]) => ({ to, text }))], secrets),
     oversized, remotePublic: await isAnonymouslyReadable(git, roots.boardDir, roots.remote), driveShort: null,
     reviewSteps: reviewStepsOf(items),
+    pendingInstructions: pendingInstructionsOf(await fs.readFile(join(roots.boardDir, 'data', 'outbox.jsonl'), 'utf8').catch(() => ''), items, now, FILE_WITHIN_MS),
     noCheckpointSince: held.filter(step => pause?.state === 'pausing' && !(Number.isFinite(checkpointOf(items.get(step.id))?.at) && checkpointOf(items.get(step.id)).at >= pause.since)).map(step => ({ id: step.id, chat: step.chat })),
     branchesGone,
   }

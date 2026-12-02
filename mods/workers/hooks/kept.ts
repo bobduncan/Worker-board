@@ -2,7 +2,7 @@
 // own rows say of background work. No engine here.
 import type { BoardRole, ChatRole } from '../types'
 
-import { MONITOR_MOST_MS, NO_OUTCOME, TASK_ID, backgroundStartOf, mayStartBackground, monitorEndsAt, parseEnvelope } from './board'
+import { MONITOR_MOST_MS, NO_OUTCOME, TASK_ID, backgroundStartOf, mayStartBackground, monitorEndsAt, parseEnvelope, startsHelper, stoppedTask } from './board'
 import type { Envelope, Outcome, TurnContext, TurnReport } from './board'
 import { roleFrom } from './chats'
 
@@ -31,14 +31,18 @@ export type KeptCopy = {
   tickets: number
   typedRun: string
   isMarked: boolean
-  report: TurnReport
+  /** Without `agents` (B1648): the next copy asks anew, as a helper may start or end in between. */
+  report: Omit<TurnReport, 'agents'>
   word: string | null
   wordTurn: number | null
   /**
    * The one list of background work (`backgroundIds`, `backgroundEnds`), each id with its end time; `isLimit`: that time is a
-   * limit of ours on a task taken over or guessed (a PC that sleeps moves it), not a Monitor's own deadline.
+   * limit of ours on a task taken over or guessed (a PC that sleeps moves it), not a Monitor's own deadline. `isHelper` (B1648):
+   * a workflow; a task without it is a command or a Monitor, also in a record from before it.
    */
-  background: { id: string; ends: number | null; isLimit: boolean }[]
+  background: { id: string; ends: number | null; isLimit: boolean; isHelper?: true }[]
+  /** B1648: the helpers such a limit took off that list, with no end heard (register.tsx `droppedHelpers`). */
+  dropped: string[]
   /** Not sure what runs until then (null: sure), and whether a turn may run that this copy knows nothing of. */
   unsureUntil: number | null
   isTurnDoubted: boolean
@@ -87,14 +91,17 @@ function callsOf(raw: unknown): KeptCalls | null {
 
 /**
  * The record as the host gives it back, or null for anything that is none. What says whether the chat works (its order, its
- * report, its background work and the calls that may start some, its turn, its open questions) must be whole: one damaged part there and the record is not
+ * report, its background work, the helpers dropped from it, the calls that may start some, its turn, its open questions) must be whole: one damaged part there and the record is not
  * believed at all, so nothing of it can read as "idle, nothing runs". The rest falls back part by part.
  */
 export function parseKept(raw: unknown): KeptCopy | null {
   if (!isRecord(raw) || !isCount(raw.copy) || !isTime(raw.run) || !isCount(raw.seq) || !isCount(raw.tickets) || typeof raw.typedRun !== 'string' || raw.typedRun === '') return null
   const report = raw.report
   if (!isRecord(report) || !['busy', 'idle', 'asking', 'ended'].includes(String(report.state)) || !isTime(report.since) || typeof report.background !== 'boolean') return null
-  if (!Array.isArray(raw.background) || !raw.background.every(one => isRecord(one) && typeof one.id === 'string' && TASK_ID.test(one.id) && (one.ends === null || isTime(one.ends)) && typeof one.isLimit === 'boolean')) return null
+  if (!Array.isArray(raw.background) || !raw.background.every(one => isRecord(one) && typeof one.id === 'string' && TASK_ID.test(one.id) && (one.ends === null || isTime(one.ends)) && typeof one.isLimit === 'boolean' && (one.isHelper === undefined || one.isHelper === true))) return null
+  // B1648: a record from before it (0.40.0) has none and is whole without: those versions noted no workflow.
+  const dropped: unknown = raw.dropped ?? []
+  if (!Array.isArray(dropped) || !dropped.every((id): id is string => typeof id === 'string' && TASK_ID.test(id))) return null
   if (!(raw.unsureUntil === null || isTime(raw.unsureUntil)) || typeof raw.isTurnDoubted !== 'boolean') return null
   const turn = raw.turn
   if (turn !== null && !(isRecord(turn) && (turn.since === null || isTime(turn.since)) && typeof turn.isTold === 'boolean')) return null
@@ -108,7 +115,7 @@ export function parseKept(raw: unknown): KeptCopy | null {
     copy: raw.copy, run: raw.run, seq: raw.seq, tickets: raw.tickets, typedRun: raw.typedRun, isMarked: raw.isMarked === true,
     report: { state: report.state as TurnReport['state'], since: report.since, background: report.background },
     word: textOf(raw.word), wordTurn: isTime(raw.wordTurn) ? raw.wordTurn : null,
-    background: raw.background as KeptCopy['background'], unsureUntil: raw.unsureUntil, isTurnDoubted: raw.isTurnDoubted,
+    background: raw.background as KeptCopy['background'], dropped, unsureUntil: raw.unsureUntil, isTurnDoubted: raw.isTurnDoubted,
     turn: turn === null ? null : { since: turn.since as number | null, isTold: turn.isTold as boolean, asked: turn.asked === true, reported: turn.reported === true, step: textOf(turn.step), more: turn.more === true, entered: textsOf(turn.entered) },
     forms: raw.forms,
     asks: Array.isArray(raw.asks) ? raw.asks.filter((one): one is { id: string; text: string } => isRecord(one) && typeof one.id === 'string' && typeof one.text === 'string') : [],
@@ -165,15 +172,15 @@ export function endedTasks(text: string): string[] {
 export type SeenRow = { role?: unknown; text?: unknown; toolResults?: readonly unknown[]; toolUses?: readonly SeenUse[] }
 /** A call in a row: its id is the one its `tool.call` carried. */
 type SeenUse = { tool?: unknown; tool_use_id?: unknown; input?: unknown; result?: unknown; text?: unknown; isError?: unknown }
-/** A task the rows say was started and not ended: the longest it can run by its own start (a Monitor's deadline; null: no such time), and the call that started it. */
-export type OpenTask = { id: string; mostMs: number | null; call: unknown }
+/** A task the rows say was started and not ended: the longest it can run by its own start (a Monitor's deadline; null: no such time), the call that started it, and whether it is a helper (B1648). */
+export type OpenTask = { id: string; mostMs: number | null; call: unknown; isHelper?: true }
 
 /**
  * What the conversation's own rows say of background work: the tasks started and not ended (`open`), and those that ended, by
- * the rules the mod notes a call and a note by (`backgroundStartOf`, `endedTasks`, TaskStop). An open task of theirs is a guess,
+ * the rules the mod notes a call and a note by (`backgroundStartOf`, `endedTasks`, `stoppedTask`). An open task of theirs is a guess,
  * never more: the rows may reach back before this process, and they are the conversation's user and assistant rows alone. A note
  * that came into a running turn is kept by the app as an attachment, in no row here (about one note in four), and a Monitor's may
- * carry no status: both tasks read as open. Which open ones count: all of them at an unsure start (register.tsx `beginAnew`), else
+ * carry no status: both tasks read as open (B1648: so do the two real workflows of 2026-11-23, which ended in the turn that started them). Which open ones count: all of them at an unsure start (register.tsx `beginAnew`), else
  * only those of a call that ran at the load (B1647, `readGap`): the end of one an earlier call started may be in no row.
  */
 export function backgroundIn(rows: readonly SeenRow[]): { open: OpenTask[]; ended: string[] } {
@@ -186,11 +193,13 @@ export function backgroundIn(rows: readonly SeenRow[]): { open: OpenTask[]; ende
   for (const row of rows) {
     for (const use of row.toolUses ?? []) {
       const input = isRecord(use.input) ? use.input : {}
-      if (use.tool === 'TaskStop') end(String(input.task_id ?? input.shell_id ?? ''))
-      else {
+      if (use.tool === 'TaskStop') {
+        const id = stoppedTask(input, use)
+        if (id !== null) end(id)
+      } else {
         const id = backgroundStartOf(String(use.tool ?? ''), input, { result: use.result, text: use.text })
         // The longest a Monitor runs: its own time, or the app's most when it gives none (a persistent one).
-        if (id !== null && !ended.has(id)) open.set(id, { id, call: use.tool_use_id, mostMs: use.tool === 'Monitor' ? monitorEndsAt({ result: use.result }, 0) ?? MONITOR_MOST_MS : null })
+        if (id !== null && !ended.has(id)) open.set(id, { id, call: use.tool_use_id, mostMs: use.tool === 'Monitor' ? monitorEndsAt({ result: use.result }, 0) ?? MONITOR_MOST_MS : null, ...(startsHelper(String(use.tool)) ? { isHelper: true } : {}) })
       }
     }
     if (row.role === 'user' && typeof row.text === 'string') for (const id of endedTasks(row.text)) end(id)

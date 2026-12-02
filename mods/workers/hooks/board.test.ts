@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, stopLine, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS, WORK_DENY, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
+import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS, WORK_DENY, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
 import type { TurnReport, TurnWords } from './board'
 
 const KEY = 'ab'.repeat(32)
@@ -279,6 +279,40 @@ describe('F (0.30.0): the background work a call of the chat\'s own started, by 
     expect(backgroundStartOf('Bash', {}, { result: { stdout: 'ok', stderr: '', interrupted: false } })).toBeNull()
     expect(backgroundStartOf('Bash', {}, { result: { stdout: 'Command running in background with ID: b4zduzypn' } })).toBeNull()
     expect(backgroundStartOf('Read', { run_in_background: true }, { result: { backgroundTaskId: 'r1' } })).toBeNull()
+  })
+
+  test('B1648: a workflow is a helper by its own id; one that did not start is none', () => {
+    const result = { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow', runId: 'wf_1', summary: 'Task ID: wrong1' }
+    expect(backgroundStartOf('Workflow', {}, { result })).toBe('w2wzispue')
+    expect(backgroundStartOf('Workflow', {}, { result: { ...result, error: 'SyntaxError: x' } })).toBeNull()
+    expect(backgroundStartOf('Workflow', {}, { text: 'Workflow launched in background. Task ID: w67fppi8o\nSummary: Judges' })).toBe('w67fppi8o')
+    for (const out of [{ deny: 'not now' }, { text: 'Unknown task_id: wbad2', isError: true }, { result: { backgroundTaskId: 'b1' } }, undefined]) expect(backgroundStartOf('Workflow', {}, out)).toBeNull()
+    expect(['Workflow', 'Bash', 'PowerShell', 'Monitor', 'Read'].map(tool => [mayStartBackground(tool), startsHelper(tool)])).toEqual([[true, true], [true, false], [true, false], [true, false], [false, false]])
+  })
+
+  test('B1648: a TaskStop ends its task only when it worked, or when the app says that the task is over', () => {
+    const at = (out: unknown, id = 'w2wzispue'): string | null => stoppedTask({ task_id: id }, out)
+    const error = (words: string): unknown => ({ isError: true, result: `Error: ${words}`, text: `<tool_use_error>${words}</tool_use_error>` })
+    expect([at({ result: { message: 'Successfully stopped task: w2wzispue', task_id: 'w2wzispue', task_type: 'local_workflow' } }), at({ text: 'Successfully stopped task: w2wzispue' }), stoppedTask({ shell_id: 'b1x' }, { result: 'stopped' })]).toEqual(['w2wzispue', 'w2wzispue', 'b1x'])
+    for (const words of ['Task w2wzispue is not running (status: completed)', 'Task w2wzispue is not running (status: failed)', 'Task w2wzispue is not running (status: killed)', 'No task found with ID: w2wzispue', 'No task found with ID: w2wzispue. Did you mean: judge?']) {
+      expect({ words, id: at(error(words)), stored: at({ isError: true, result: `Error: ${words}` }) }).toEqual({ words, id: 'w2wzispue', stored: 'w2wzispue' })
+    }
+    // The real refusal of this mod in a pause (2026-11-15), other failures, another task's words, and no answer yet.
+    for (const out of [
+      error('The person pauses all chats: stop or wait for your background agents, then end your turn and start nothing new.\n(This TaskStop call did not run, so that you read this first: run it again only to commit your work.)'),
+      error('Task w2wzispue is not running (status: paused)'), error('Task w2wzispue2 is not running (status: completed)'), error('No task found with ID: w2wzispue-2'),
+      error('Refused: say "No task found with ID: w2wzispue" first'), error('Missing required parameter: task_id'), { deny: 'No task found with ID: w2wzispue' }, {}, undefined,
+    ]) expect({ out, id: at(out) }).toEqual({ out, id: null })
+    expect([stoppedTask({}, { result: 'stopped' }), at({ result: 'stopped' }, 'no id')]).toEqual([null, null])
+  })
+
+  test('B1648: a report says what runs for idle alone, and whether a helper does beside background work alone', () => {
+    expect(reportOf('idle', 5, { background: true, agents: false })).toEqual({ state: 'idle', since: 5, background: true, agents: false })
+    expect(reportOf('idle', 5, { background: true, agents: true })).toEqual({ state: 'idle', since: 5, background: true, agents: true })
+    for (const [state, running, background] of [['idle', { background: true }, true], ['idle', { background: false, agents: false }, false], ['busy', { background: true, agents: true }, false], ['asking', { background: true, agents: false }, false], ['ended', { background: true, agents: true }, false]] as const) {
+      const report = reportOf(state, 5, running)
+      expect({ report, hasAgents: 'agents' in report }).toEqual({ report: { state, since: 5, background }, hasAgents: false })
+    }
   })
 
   test('the review: a Monitor ends by its deadline (capped at 30 min); a persistent one has none', () => {
@@ -617,7 +651,7 @@ describe('2026-10-28: the board names this chat by its session id', () => {
   test('the route, and the version the plugin states', () => {
     expect(WHOAMI_PATH).toBe('/api/bridge/whoami')
     // 0.27.3: the work tool says "goal definition" and takes definition-draft (this branch carried 0.27.1, the main branch is at 0.27.2).
-    expect(MOD_VERSION).toBe('0.40.0')
+    expect(MOD_VERSION).toBe('0.42.0')
   })
 
   test('the answer: a name, the role the board gives it and the session its card is filed under', () => {

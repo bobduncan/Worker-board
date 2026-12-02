@@ -86,7 +86,7 @@ import { createSpendingCollector } from './src/work/routing/collector.mjs'
 import { readRoutingRecord } from './src/work/routing/records.mjs'
 import { parseRoutingPolicy } from './src/work/routing/policy.mjs'
 import { adoptPicture, findDemo, findPicture, readDemo, writeFeedback, PICTURE_BYTES as SHOWN_PICTURE_BYTES, pictureProblem, pictureTooBig, shownFolders, shownRoots } from './src/pictures.mjs'
-import { recapFeedbackWords, recapRoundWords, answerWords, boardLanes, checkSay, focusWords, goalStepFor, goalStepOf, recommendYesAnswer, obsoleteWords, recommendYesOf, reportedBackgroundDue, resumesDue, sayStopWords, spawnWhenAlone, wakesStopped, withInstruction, workWords } from './src/say.mjs'
+import { recapFeedbackWords, recapRoundWords, answerWords, boardLanes, checkSay, fileInstructions, focusWords, goalStepFor, goalStepOf, recommendYesAnswer, obsoleteWords, recommendYesOf, reportedBackgroundDue, resumesDue, sayStopWords, spawnWhenAlone, wakesStopped, withInstruction, workWords } from './src/say.mjs'
 import { keepTalkPicture } from './src/talkPicture.mjs'
 import { firstLook, refineQueue, refineWhenDue } from './src/refineGate.mjs'
 import { recheckText, roundText, roundsNow } from './src/rounds.mjs'
@@ -108,7 +108,8 @@ import { productPlanFile, readMove } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
-import { keptReadingsOf, newestPerWindow, readingOfAnswer } from './src/limits.mjs'
+import { newestPerWindow, readingOfAnswer } from './src/limits.mjs'
+import { keptReadingsForWrite, readingsKeeper, writeBackReadings } from './src/limitReadings.mjs'
 import { readSetup, setupAction, startSetup, FINISHED as SETUP_FINISHED } from './src/providers/setup.mjs'
 import { providerCards, mayUse as mayUseProvider, verifyOne, checkKey } from './src/providers/choose.mjs'
 import { KEY_VARIABLE, keyChecked, saveKey } from './src/providers/elevenlabs-key.mjs'
@@ -2201,6 +2202,17 @@ async function main(args) {
     if (found === null) return { commit, pushed: false, onMain: false }
     return { commit, pushed: found.onBranch(named), onMain: found.onBranch(found.repo.base) }
   }
+  /**
+   * B1704: the instructions of the typed words that are on file and have none yet, filed as the person under the id each word
+   * reserved. Right after a word is written, and at each look. Only on the board that writes the store. Throws what failed.
+   */
+  const fileTypedInstructions = async () => {
+    if (workDir === null || workWriters === null || isShowOnly) return
+    const words = store.outbox().filter(word => typeof word.instruction === 'string')
+    if (words.length === 0) return
+    const failed = await fileInstructions({ words, items: (await work())?.items ?? new Map(), isWritten: word => store.isWritten(word), file: body => workAction(body, 'person'), now: clock() })
+    if (failed.length > 0) throw new Error(failed.join('; '))
+  }
   const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
     if (workWriters === null && !workReads.has(body?.action)) return { ok: false, status: 409, why: `This board only shows. Change the work on the board that delivers: http://${HOST}:${recordingPort}/` }
@@ -2762,14 +2774,11 @@ async function main(args) {
   // B640: the newest limit reading of each window, kept with the project: the supervisor chat looks the limits up and is
   // cleared after its turn, and the board reads only a chat's new transcript, so the lookup would be lost at once.
   const READINGS_FILE = isDemo || config.project === '' ? null : localFile(config, 'limit-readings.json')
-  const readingsOnDisk = async () => {
-    if (READINGS_FILE === null) return []
-    try {
-      return keptReadingsOf(JSON.parse((await readHead(READINGS_FILE, 16 * 1024))?.text ?? ''))
-    } catch {
-      return []
-    }
-  }
+  // B1707 (chat 1's review): both reads of the kept readings are written back, so only a file that is not there (or does not parse,
+  // as before) is none; any other error throws (tried again first), so the kept readings are never replaced by the new one alone.
+  const readingsOnDisk = async () => (READINGS_FILE === null ? [] : keptReadingsForWrite(READINGS_FILE))
+  // B1707 (chat 1's review of 8929fb65): a read that failed builds the state with the last readings read successfully.
+  const readingsKept = readingsKeeper(readingsOnDisk)
   // Signals change 7 (B914, 2026-11-02): the board's own memory of when each worker's plan words changed (state.mjs
   // `planLineOf`), in memory as the asleep map was kept: a restart forgets it, which only makes the words look new.
   let planSeen = {}
@@ -2817,7 +2826,10 @@ async function main(args) {
     const given = await readRaw(mark)
     const facts = await mark.part('assets', () => withAssets({ ...given, planWrites: PLAN_WRITES_FILE }))
     const demoRaw = facts.sources ?? null
-    const keptReadings = await readingsOnDisk()
+    // B1707 (chat 1's review): these readings are written back below, so a read that failed (not a file that is not there) keeps
+    // the write from replacing them, and the state takes the last readings read successfully, so no limit's stop ends for a look.
+    const readingsLook = await readingsKept.look()
+    const keptReadings = readingsLook.readings
     // The review of Pause 2: a line the person's pause holds does not grow late (store.mjs isLate, pause.mjs heldMs). B1579: the
     // loop's own read of the store (the store's items are no longer read here for the build).
     keep.pause = (demoRaw === null ? (await mark.part('store', () => work()))?.pause : demoRaw.work?.pause) ?? null
@@ -2872,9 +2884,9 @@ async function main(args) {
     planSeen = state.planSeen ?? {}
     noWorkSeen = state.noWorkSeen ?? null
     // Only the board that runs the loops writes; a copy beside it reads what that one kept.
-    if (READINGS_FILE !== null && !isShowOnly && JSON.stringify(state.limitReadings) !== JSON.stringify(keptReadings)) {
-      await writeAtomic(READINGS_FILE, JSON.stringify(state.limitReadings)).catch(error => loops.failed('limit-readings', error))
-    }
+    // B1707 (chat 1's review of 8929fb65): one loop run, so a failed read or write shows, and a look that read and needs no write
+    // (or wrote) clears it.
+    if (READINGS_FILE !== null && !isShowOnly) await loops.run('limit-readings', () => writeBackReadings({ look: readingsLook, now: state.limitReadings, write: text => writeAtomic(READINGS_FILE, text) }))
     // B173: the Advisor's rounds as the clock has them, for the Advice & Chat tab.
     const rounds = { morningRound: config.morningRound, weeklyRound: config.weeklyRound, last: roundsKept, group: config.advisorSuggestions }
     // B132: whether the project has a game to run; the demo has its made-up one.
@@ -4202,7 +4214,7 @@ async function main(args) {
       return path === null ? { ok: false, status: 409, why: 'Too many pictures in this minute: wait a minute.' } : { ok: true, result: { path } }
     },
     // B1668: `isOnce` (the board's own calls, never the page's): the caller never sends this word again, so one that can't be written is kept.
-    say: sayNow = async (body, { isOnce = false } = {}) => {
+    say: sayNow = async (body, { isOnce = false, clickOf = null } = {}) => {
       // Reactive board, brief P4a: a plain word of the page (the talk's Send, Talk to Main, the re-check) that carries a click id
       // is queued once: the same id again answers the first word and queues no second. Its one line goes to the actions log.
       const click = clickIdOf(body)
@@ -4213,8 +4225,17 @@ async function main(args) {
           if (before !== null && typeof before.hash === 'string' && before.hash !== bodyHash(body)) return CLASH
           if (before !== null && typeof before.word === 'string') return { ok: true, message: { id: before.word, again: true } }
           const via = ['talk-send', 'main-talk-send', 'recheck', 'nudge', 'ask-pictures', 'recommend'].includes(body.via) ? body.via : 'say'
+          // B1704: a word of this click is on file already (the board ended before the click's record was written): that word
+          // is the answer, so the line is never sent twice. Other input under the click was refused above only when its record
+          // was there; here the word's own hash says it.
+          const sent = store.outbox().find(word => word.click === click)
+          if (sent !== undefined) {
+            if (typeof sent.inputHash === 'string' && sent.inputHash !== bodyHash(body)) return CLASH
+            await clicks.put({ click, via, key: null, route: null, hash: bodyHash(body), at: clock(), word: sent.id })
+            return { ok: true, message: { id: sent.id, again: true } }
+          }
           // Reactive board, brief P4c: a free message of the person (no command) keeps its kind on its word, so its line is drawn where its button was.
-          const done = await sayNow({ ...body, click: undefined, via: undefined, free: FREE_OF_VIA[body.via], freeAbout: typeof body.freeAbout === 'string' ? body.freeAbout.slice(0, 120) : undefined })
+          const done = await sayNow({ ...body, click: undefined, via: undefined, free: FREE_OF_VIA[body.via], freeAbout: typeof body.freeAbout === 'string' ? body.freeAbout.slice(0, 120) : undefined }, { clickOf: { click, hash: bodyHash(body) } })
           if (done.ok && typeof done.message?.id === 'string') {
             await clicks.put({ click, via, key: null, route: null, hash: bodyHash(body), at: clock(), word: done.message.id })
             if (logClick !== null) await logClick({ via, action: 'say', id: null, click })
@@ -4273,8 +4294,10 @@ async function main(args) {
         readState.reset()
         return ticked
       }
-      // B298: a line to a chat is filed as an instruction first and carries its id.
+      // B298: a line to a chat carries an instruction id. B1704: the id is only reserved; the instruction is filed once the word is on file.
       message = await withInstruction(message, body => workAction(body, 'person'))
+      // B1704: the word keeps its click and the hash of its input, so a Send again after a stop finds it (no second word).
+      if (clickOf !== null) message = { ...message, click: clickOf.click, inputHash: clickOf.hash }
       // B769: Stop task and Remove worker go by code for a worker whose mod can (told at its next tool call), and a
       // remove also for one whose chat does not run (a hand closes it); else the main chat does them, as before.
       if (message.command === 'stop' || message.command === 'remove') {
@@ -4284,6 +4307,8 @@ async function main(args) {
         if (isNew || isOff) message = { ...message, byCode: true }
       }
       await (isOnce ? store.sayKept([message]) : store.say(message))
+      // B1704: the word is on file: now its instruction. A failure never fails the send; the look files it again.
+      if (typeof message.instruction === 'string') await fileTypedInstructions().catch(error => loops.failed('typed-instructions', error))
       // Sent to a chat that is not running: signals change 4, the wake procedure wakes it (src/wake.mjs), no start word.
       // What was sent shows at once.
       readState.reset()
@@ -4919,7 +4944,9 @@ async function main(args) {
       for (const [id, text] of Object.entries(texts)) {
         const reading = READINGS_FILE === null || isShowOnly ? null : readingOfAnswer(text, Number(id.slice('usage:'.length)) || clock())
         if (reading === null) continue
-        await writeAtomic(READINGS_FILE, JSON.stringify(newestPerWindow([...(await readingsOnDisk()), reading])))
+        // B1707 (chat 1's review of 8929fb65): the read and the write in one loop run: a failure shows and skips this reading, and
+        // never stops what the hand reports (its words are settled below).
+        await loops.run('limit-readings', async () => writeAtomic(READINGS_FILE, JSON.stringify(newestPerWindow([...(await readingsOnDisk()), reading]))))
         readState.reset()
       }
       // B847: one line in board.log for each replaced chat archived (or refused, with why); the lane leaves the leftovers.
@@ -5239,6 +5266,8 @@ async function main(args) {
       }
       // B1668: the words no sender sends again and that could not be written are written again; until then nobody can take them.
       await loops.run('kept-words', () => store.writeKept())
+      // B1704: a loop of its own: the instruction of each typed word that is on file and has none yet (a failed filing, or a stop in between).
+      await loops.run('typed-instructions', () => fileTypedInstructions())
       const state = await readState()
       await tick(store, state, clock())
       // B446: a loop of its own: its failure shows and is logged, and the look goes on.

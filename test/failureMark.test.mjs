@@ -7,14 +7,15 @@ import { deserialize, serialize } from 'node:v8'
 
 import { failureMark } from '../src/failureMark.mjs'
 
-const FILE = 'C:\\gate one\\test\\x.test.mjs'
+/** The worktree the run is in (the reporter's own folder), and the test file in it. */
+const [ROOT, FILE] = ['C:\\gate one', 'C:\\gate one\\test\\x.test.mjs']
 const at = (place, file = FILE, how = 'TestContext.<anonymous> ') => `    at ${how}(${file.startsWith('node:') || file.startsWith('file:') ? file : file.endsWith('.cjs') ? file : pathToFileURL(file).href}:${place})`
 const RUNNER = at('1382:25', 'node:internal/test_runner/test', 'Test.run ')
 /** A failed assertion as node's reporters get it from the test's own process: only data. `frames` are its stack's lines after the message. */
 const failed = ({ message = '1 !== 2', frames = [at('10:5'), RUNNER], ...over } = {}) => Object.create(Error.prototype, Object.getOwnPropertyDescriptors({
   name: 'AssertionError', message, stack: `AssertionError [ERR_ASSERTION]: ${message}\n${frames.join('\n')}`, code: 'ERR_ASSERTION', actual: 1, expected: 2, operator: 'strictEqual', ...over,
 }))
-const mark = (cause, over = {}) => failureMark({ file: FILE, details: { error: { failureType: 'testCodeFailure', cause } }, ...over })
+const mark = (cause, over = {}, root = ROOT) => failureMark({ file: FILE, details: { error: { failureType: 'testCodeFailure', cause } }, ...over }, root)
 const without = (one, name) => {
   const { [name]: _left, ...rest } = Object.getOwnPropertyDescriptors(one)
   return Object.create(Error.prototype, rest)
@@ -48,15 +49,24 @@ test('each condition of a sure failure: an assertion by its type, code and name,
 
 // Mutants: only the first frame of the test file, all of them past the runner's, no runner's frame needed, one before them enough, frames of other
 // files in the place, frames read out of the message, the message not looked for, a frame that eval made, another spelling of the file.
-test('its place is every frame of the test file itself, from the first one to the next frame of node\'s runner, with the message taken out of the stack; without such a runner\'s frame, or without the message in the stack, it is unsure', () => {
+test('its place is every frame of the test file itself and of the files in the worktree\'s test/ and fixtures/, from the first one to the next frame of node\'s runner, with the message taken out of the stack; without a frame of the test file before such a runner\'s frame, or without the message in the stack, it is unsure', () => {
   const placeOf = over => mark(failed(over))
+  // A helper of the tests, which the change cannot have changed (then nothing is compared), and code of the board, which it may have.
   const other = at('3:3', 'C:\\gate one\\test\\kit.mjs', 'helper ')
+  const fixture = at('8:1', 'C:\\gate one\\fixtures\\land\\gate.mjs', 'gate ')
+  const code = at('5:9', 'C:\\gate one\\src\\code.mjs', 'code ')
+  const near = at('5:9', 'C:\\gate one\\tests\\kit.mjs', 'near ')
+  const outside = at('5:9', 'C:\\elsewhere\\test\\kit.mjs', 'outside ')
   const node = at('227:14', 'node:async_hooks', 'Test.runInAsyncScope ')
   for (const [what, frames, place] of [
     ['one frame', [at('10:5'), node, RUNNER], '10:5'],
-    ['a helper in another file, then node itself', [other, at('10:5'), node, RUNNER], '10:5'],
+    ['a helper in another file, then node itself', [other, at('10:5'), node, RUNNER], 'test/kit.mjs:3:3 < 10:5'],
+    ['another assertion of that helper', [at('4:3', 'C:\\gate one\\test\\kit.mjs', 'helper '), at('10:5'), node, RUNNER], 'test/kit.mjs:4:3 < 10:5'],
+    ['a fixture, in capitals', [fixture.replace('gate.mjs', 'GATE.mjs'), at('10:5'), RUNNER], 'fixtures/land/gate.mjs:8:1 < 10:5'],
+    ['the board\'s code, a folder like test, and one outside the worktree, are left out', [code, near, outside, at('10:5'), code, RUNNER], '10:5'],
+    ['the board\'s code before a helper', [code, other, at('10:5'), RUNNER], 'test/kit.mjs:3:3 < 10:5'],
     ['a helper in the test file, called from it', [at('7:31', FILE, 'check '), at('16:41'), RUNNER], '7:31 < 16:41'],
-    ['the same with another file in between', [at('7:31', FILE, 'check '), other, at('16:41'), RUNNER], '7:31 < 16:41'],
+    ['the same with another file in between', [at('7:31', FILE, 'check '), other, at('16:41'), RUNNER], '7:31 < test/kit.mjs:3:3 < 16:41'],
     ['after the runner, as for a subtest', [at('7:31'), RUNNER, at('5:5'), RUNNER], '7:31'],
     ["the runner's own assertion first (t.assert)", [RUNNER, at('10:5'), node, RUNNER], '10:5'],
     ['after an await', [at('10:5', FILE, 'async TestContext.<anonymous> '), at('9:9', 'node:internal/test_runner/test', 'async Test.run ')], '10:5'],
@@ -64,10 +74,19 @@ test('its place is every frame of the test file itself, from the first one to th
     ['without a function, after an await', [`    at async ${pathToFileURL(FILE).href}:10:5`, RUNNER], '10:5'],
     ['in capitals, and with a query', [`    at x (${pathToFileURL(FILE).href.toUpperCase().replace('FILE:', 'file:')}?v=1:10:5)`, RUNNER], '10:5'],
     ['a made function in between', [at('7:31'), `    at eval (eval at <anonymous> (${pathToFileURL(FILE).href}:5:3), <anonymous>:1:1)`, RUNNER], '7:31'],
+    ['a made function of a helper in between', [at('7:31'), `    at eval (eval at <anonymous> (${pathToFileURL('C:\\gate one\\test\\kit.mjs').href}:5:3), <anonymous>:1:1)`, RUNNER], '7:31'],
   ]) assert.equal(placeOf({ frames }).place, place, what)
+  // A worktree in a folder with '(' in its name, and one on a share: the same place, ESM and CommonJS.
+  for (const root of ['C:\\gate (1)', 'C:\\a (b) c\\gate (1)', '\\\\server\\share (2)\\gate']) {
+    const [file, cjs, kit] = ['test\\x.test.mjs', 'test\\y.cjs', 'test\\kit.mjs'].map(one => `${root}\\${one}`)
+    const of = (frames, own = file) => failureMark({ file: own, details: { error: { failureType: 'testCodeFailure', cause: failed({ frames: [...frames, RUNNER] }) } } }, `${root}\\`).place
+    assert.equal(of([at('4:3', kit, 'helper '), at('10:5', file)]), 'test/kit.mjs:4:3 < 10:5', root)
+    assert.equal(of([`    at helper (${kit}:4:3)`, `    at Object.<anonymous> (${cjs}:10:5)`], cjs), 'test/kit.mjs:4:3 < 10:5', `${root}, CommonJS`)
+  }
   assert.equal(mark(failed({ frames: ['    at Object.<anonymous> (C:\\gate one\\test\\y.cjs:4:2)', RUNNER] }), { file: 'C:\\gate one\\test\\y.cjs' }).place, '4:2', 'CommonJS, by its path')
   for (const [what, over] of [
-    ['no frame of the test file', { frames: [other, RUNNER] }], ['no frame at all', { frames: [] }],
+    ['no frame of the test file', { frames: [other, RUNNER] }], ['no frame of the test file before the runner', { frames: [other, RUNNER, at('10:5'), RUNNER] }], ['no frame at all', { frames: [] }],
+    ['a helper whose name cannot stand in a place', { frames: [at('4:3', 'C:\\gate one\\test\\a < b.mjs', 'helper '), at('10:5'), RUNNER] }],
     ['no runner after it, as in a timer', { frames: [at('10:5'), at('635:17', 'node:internal/timers', 'listOnTimeout ')] }],
     ['the runner only before it', { frames: [RUNNER, at('10:5')] }],
     ['cut off at ten frames', { frames: Array.from({ length: 10 }, () => at('9:64', FILE, 'down ')) }],
@@ -82,6 +101,8 @@ test('its place is every frame of the test file itself, from the first one to th
   // What looks like a frame in the message is none.
   assert.equal(placeOf({ message: `it said:\n${at('1:1')}\n${RUNNER}\nthe end` }).place, '10:5')
   assert.deepEqual(mark(failed(), { file: undefined }), { unsure: 'place' })
+  assert.deepEqual(mark(failed(), {}, 7), { unsure: 'place' }, 'no folder of the worktree')
+  assert.equal(mark(failed({ frames: [other, at('10:5'), RUNNER] }), {}, 'C:\\gate one\\').place, 'test/kit.mjs:3:3 < 10:5', 'the folder with its own slash')
   // An error of its own while it is read: never out of it.
   assert.deepEqual(placeOf({ frames: [at('10:5'), '    at x (file:///C:/a%2Fb.mjs:1:1)', RUNNER] }), { unsure: 'unreadable' })
 })
