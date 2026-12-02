@@ -25,7 +25,7 @@ import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { goAt, goFileOf, goFor, readGos, withGo, withWithdrawn, writeGos } from '../../src/work/goliveGo.mjs'
 import { LOCK_FILES, lockGos, recordGo } from '../../tools/go.mjs'
 import { lockPidOf, STALE_LOCK_MS } from '../../src/landing.mjs'
-import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, LINE_FILES, START_GRACE_MS, awakeMsOf, awakeRecordOf, goWaitedMs, itemFor, landingResult, landingsOf, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
+import { ENDED_WITHOUT_LINE, FAULT_BACKOFF_MS, GONE_MS, LANDING_CAP_MS, LINE_FILES, REASON_CHARS, START_GRACE_MS, awakeMsOf, awakeRecordOf, goWaitedMs, itemFor, landingResult, landingsOf, lineFileOf, nextItem, parseLine, placeOf, readLine, returnedField, shortWhy, startHold, updateLine, withFault, withHeld, withItem, withMoved, withSettled } from '../../src/work/goliveLine.mjs'
 import { overlapIn } from '../../src/work/guards.mjs'
 import { holdingOf, holdsForGive } from '../../src/work/handover.mjs'
 import { idleWorkers, match, readyList, RETURNED_RANK } from '../../src/work/handOut.mjs'
@@ -299,7 +299,7 @@ test('review 6: the line call is the builder\'s report (its clear owed); a board
 })
 
 /** A fake git for the runner: every call recorded; `heads` the branches on origin, `conflicts` the branches whose merge conflicts. */
-function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMerge = async () => {}, onFetch = async () => {}, mainHolds = new Set(), fails = new Set(), mainLog = '', sameTree = new Set(), since = new Map(), remerge = new Map() }) {
+function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMerge = async () => {}, onFetch = async () => {}, mainHolds = new Set(), fails = new Set(), mainLog = '', sameTree = new Set(), since = new Map(), remerge = new Map(), unknown = new Set() }) {
   let cwdBranch = null
   return async (args, { cwd } = {}) => {
     calls.push({ args, cwd })
@@ -337,6 +337,8 @@ function fakeGit({ heads, conflicts = new Set(), merged = new Map(), calls, onMe
     if (verb === 'cat-file') return { code: 0, out: '', err: '' }
     // The board's own branch: the branch's head as the fake knows it (fault 2: the runner never moves it; land.ps1 gets the head itself).
     if (verb === 'rev-parse' && String(args[1]).startsWith('refs/heads/')) { const b = args[1].slice('refs/heads/'.length); return { code: 0, out: merged.get(b) ?? heads.get(b) ?? '', err: '' } }
+    // A head the checkout does not hold (`unknown`, until its branch is fetched) is no commit git can compare: 128, as the real git.
+    if (verb === 'merge-base' && unknown.has(args[2])) return { code: 128, out: '', err: `fatal: Not a valid commit name ${args[2]}` }
     if (verb === 'merge-base' && args[3] === 'refs/remotes/origin/main') return { code: mainHolds.has(args[2]) ? 0 : 1, out: '', err: '' }
     if (verb === 'merge-base') return { code: 0, out: '', err: '' }
     if (verb === 'log') return { code: 0, out: mainLog, err: '' }
@@ -781,6 +783,17 @@ test('third look C: a head origin/main already holds, with no landing revert aft
   // Third check (4): a newer revert of that revert makes the landing live again.
   const again = await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [], mainHolds: new Set([hex(1)]), mainLog: `${hex('d')}\tRevert "Revert the landing of b1-lamps (aaaaaaa..1111111): x"\n${hex('c')}\tRevert the landing of b1-lamps (aaaaaaa..1111111): x` }), boardDir: 'C:/b' })
   assert.deepEqual(again, { landed: true, merged: hex(1) })
+  // Fault 3: the item's CURRENT head alone counts. An older head the line pushed for it (kept in `pushed`) on main says nothing about
+  // the fix approved on top of it: not landed, so the line lands the new head next.
+  const older = await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(2), pushed: [hex(1), hex(2)] }, { git: fakeGit({ heads, calls: [], mainHolds: new Set([hex(1)]), mainLog: '' }), boardDir: 'C:/b' })
+  assert.deepEqual(older, { landed: false })
+  // The one fact: a head the checkout does not hold yet (pushed after the entry) is fetched by its branch, once, and then compared: a
+  // revert on main after it is still found (without the fetch the head would be skipped as unknown and the revert missed).
+  const unknown = new Set([hex(1)])
+  const fetches = []
+  const late = await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [], mainHolds: new Set([hex(1)]), unknown, onFetch: branch => { fetches.push(branch); if (branch === 'b1-lamps') unknown.delete(hex(1)) }, mainLog: `${hex('c')}\tRevert the landing of b1-lamps (aaaaaaa..1111111): the canary did not come back` }), boardDir: 'C:/b' })
+  assert.deepEqual(late, { landed: false, reverted: hex('c') })
+  assert.deepEqual(fetches, ['main', 'b1-lamps'], 'main first, then the branch once')
   assert.equal((await landedOnMain({ step: 'B1', branch: 'b1-lamps', head: hex(1) }, { git: fakeGit({ heads, calls: [] }), boardDir: 'C:/b' })).landed, false)
   // In the runner: landed at once, its branch gone from origin (land.ps1 removed it) or not, and no merge, no land.ps1 (the one fact: the
   // look's one ls-remote reads origin's heads first, and finds the branch gone).
@@ -1289,12 +1302,16 @@ test('the one rule (part B\'s review): an item without a go is not held, it wait
     const heads = new Map([['b-lamps', hex('a')], ['b-other', hex('b')]])
     const clock = { now: NOW + 10 * 60_000 }
     const started = []
-    assert.deepEqual((await runnerOf({ store, data, heads, clock, started, calls: [] }).pass()).did, 'none', 'nothing lands without the go')
+    const calls = []
+    assert.deepEqual((await runnerOf({ store, data, heads, clock, started, calls }).pass()).did, 'none', 'nothing lands without the go')
+    // Without a go the item may not land: no merge of main, no push, no land.ps1 (the runner's own merge comes only after `mayLand`).
+    assert.deepEqual(calls.filter(one => ['merge', 'push', 'worktree', 'land.ps1'].includes(one.args[0])), [], 'without a go nothing is merged, pushed or started')
     // Review 2: Main's "line-hold off" (the end of its own hold, or an answer to an item that stands still) lands nothing: no go, no landing.
     const off = await store.later(52 * 60_000, 'Keeper')({ action: 'line-hold', id, on: 'off' })
     assert.equal(off.ok, true, off.why)
     assert.match(off.result.text, /no longer held by you in the go-live line\. It still waits for chat 1's go \(waits for chat 1's go on aaaaaaaa\)/)
-    assert.deepEqual((await runnerOf({ store, data, heads, clock, started, calls: [] }).pass()).did, 'none', 'land.ps1 never starts without a go')
+    assert.deepEqual((await runnerOf({ store, data, heads, clock, started, calls }).pass()).did, 'none', 'land.ps1 never starts without a go')
+    assert.deepEqual(calls.filter(one => ['merge', 'push', 'worktree', 'land.ps1'].includes(one.args[0])), [], 'still nothing merged, pushed or started')
     assert.equal(started.length, 0)
     // Review 3: Main holds the item on purpose; chat 1's go then ends only the wait for the go, never Main's hold.
     assert.equal((await store.later(53 * 60_000, 'Keeper')({ action: 'line-hold', id, on: 'on', why: 'not today' })).ok, true)
@@ -2029,6 +2046,9 @@ test('small check 5: a merge resolved by hand in six files is said once, naming 
     assert.match(said[0], /resolved by hand in src\/work\/aVeryLongFileNameOfTheBoard-1\.mjs, src\/work\/aVeryLongFileNameOfTheBoard-2\.mjs, src\/work\/aVeryLongFileNameOfTheBoard-3\.mjs and 3 more/)
     const kept = (await readLine(lineFileOf(data))).items[0]
     assert.ok(kept.goWhy.length <= 300 && kept.waitsGo === true, kept.goWhy)
+    // The one form of a reason: cut to REASON_CHARS (300), a short one as it is, none for nothing.
+    assert.equal(shortWhy('x'.repeat(REASON_CHARS + 50)), 'x'.repeat(REASON_CHARS))
+    assert.deepEqual([shortWhy('short'), shortWhy(null), shortWhy(undefined)], ['short', '', ''])
   } finally {
     await done()
   }

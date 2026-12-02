@@ -300,6 +300,9 @@ test('byHandOf (chat 1\'s small check, 4): clean only when known clean: a plain 
   assert.deepEqual(byHandOf({ status: '', full: 'diff: warning: Skipping remerge-diff for octopus merges.\n' }), ['diff: warning: Skipping remerge-diff for octopus merges.'])
   assert.deepEqual(byHandOf({ status: 'M\0DESIGN.md\0', full: 'remerge CONFLICT (content): Merge conflict in DESIGN.md\n' }), ['DESIGN.md'], 'a conflict kept by hand in DESIGN.md is no plain change')
   assert.deepEqual(byHandOf({}), [])
+  // Only a plain change (M) of DESIGN.md is no work by hand: DESIGN.md deleted, added or renamed in the merge is.
+  assert.deepEqual(byHandOf({ status: 'D\0DESIGN.md\0', full: '' }), ['DESIGN.md'], 'DESIGN.md deleted by hand')
+  assert.deepEqual(byHandOf({ status: 'A\0DESIGN.md\0', full: '' }), ['DESIGN.md'], 'DESIGN.md added by hand')
   // 6d: the lines of a hunk are file content, never git's words.
   assert.deepEqual(byHandOf({ status: 'M\0DESIGN.md\0', full: 'diff --git a/DESIGN.md b/DESIGN.md\n@@ -1,3 +1,3 @@\n-it says a warning once\n+it says a warning once\n remerge CONFLICT in a quoted line\n' }), [])
   assert.deepEqual(byHandOf({ status: '', full: 'diff: warning: Skipping remerge-diff for octopus merges.\n' }), ['diff: warning: Skipping remerge-diff for octopus merges.'])
@@ -345,7 +348,7 @@ const gitBut = ({ when, then, run = true }) => async (args, options) => {
 }
 const history = one => one.sections.get('History') ?? []
 const originHeadOf = async (board, branch = 'b') => (await git(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: board })).out.split(/\s+/)[0]
-const TAKES = /takes the head origin has for b now: [0-9a-f]{8} \(was [0-9a-f]{8}[^)]*\); a go on it lands it/
+const TAKES = /takes the head origin has for b now: [0-9a-f]{8} \(was [0-9a-f]{8}[^)]*\); a go for that head lands it/
 
 test('chat 1\'s read 1, real git: go on H0, the merge M1 pushed, a pause stops the start; the go taken back and a new one given on origin\'s head M1: the item lands from M1', async t => {
   const { author, board } = await repos(t)

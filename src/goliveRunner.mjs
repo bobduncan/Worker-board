@@ -613,7 +613,7 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
       if (one.goneOrigin === true) await updateLine(file, kept => withChange(kept, one.step, { goneOrigin: undefined }))
       if (head === one.head.toLowerCase()) continue
       const own = ownHeadsOf(one).includes(head)
-      const done = await apply({ action: 'line-said', id: one.step, why: `takes the head origin has for ${one.branch} now: ${head.slice(0, 8)} (was ${one.head.slice(0, 8)}${own ? '; the line\'s own merge, whose answer was lost' : ''}); a go on it lands it` })
+      const done = await apply({ action: 'line-said', id: one.step, why: `takes the head origin has for ${one.branch} now: ${head.slice(0, 8)} (was ${one.head.slice(0, 8)}${own ? '; the line\'s own merge, whose answer was lost' : ''}); a go for that head lands it` })
       if (done?.ok !== true) continue
       // Fault 4: a builder's head clears the one shared list (nothing of the old head decides: its pushed heads, go, wait, fault, could-not-check
       // marks); the line's own merge is the same change: it keeps the fault and could-not-check marks, and clears only the go's fields.
