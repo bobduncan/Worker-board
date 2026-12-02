@@ -1655,8 +1655,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   **helper** (the report's `agents` true) still changes files, so it holds Safe, and the card says "Worker 2 (background
   helper runs)"; a **command** alone (`agents` false) leaves its chat still and holds nothing: "Worker 1 (background
   command runs)", and the details say that an app restart ends it; where the board is not told which (`unknown`: a Workers
-  mod that sends no `agents` (every mod until the one that does is live), or a chat read from its transcript), or not by the
-  chat's word now, it may be a helper, so it holds Safe as "background
+  mod that does not say it, an older one or one that does not know (B1648, *Whether a helper runs* under *What is
+  reported*), or a chat read from its transcript), or not by the chat's word now, it may be a helper, so it holds Safe as "background
   work", never as working (principle 3). An asleep chat's background work ended with its process. A lane the board
   cannot read still counts as working (B1611), and Resume all's reading of background work is unchanged (`showsWork`).
   *Only the chat's word now counts* (chat 1's review): a command's end starts a turn by itself, which the board does not
@@ -4329,6 +4329,7 @@ stuck that day was found by the person. They are now one list in the board, each
 | `refine-again` | (T9.4) a step still new whose refine word the Advisor took (arrived) 30 min ago or more, with no block written since, none waiting for the person's answers, the board not stopped on it (`refineStop`), not a fix | the Advisor woken with the same word, every 30 min, three times (Woke); then one note to the person (Sent) |
 | `incident-again` | (T9.4; signals change 6, B915) an incident "with the supervisor" for 2 h or more (the pause not counted), with no fix named and not closed | one note to the person (Sent), once; no asks again since change 6 |
 | `old-hold` | (B1693) a new, refined or queued step held in words (`work block on="<words>"`, its "held:" line) for every 48 h of the board's running time (its off time left out, a pause that ended not) since its newest "held:" line; not the person's own hold, not a rethink hold; not while the person pauses or a limit is full | its setter asked once per 48 h, ONE decision per key (step, the line's time, which 48 h), chat 1's review: Main's note for the key filed (the loop's own `noted`, given to the rules in their ctx, kept in sync.json) or a word with the key that waits or arrived (taken, delivered, or its copy stands for it: unaskedWord.mjs `hasEnded`): nothing more, whatever the partner's chat does after; every word with the key ended without arriving (dropped after 30 min, expired, failed): one note to Main instead, its failed words closed first (the loop's port `closeWords`; one that can't be closed leaves the note to the next look), as the outbox would send a failed word again once its chat is replaced; no word yet: the partner's own hold, its chat there with its mod loaded, one word (Woke; a `quiet` wake: a write that failed files no note, the next look sends it), else one note to Main (Sent). So one word to the partner or one note to Main per 48 running hours, and a word that didn't arrive becomes a note to Main. No second try and no new kind of word. It depends on the outbox file keeping every word (it is never trimmed; a test reloads it) and on `noted` keeping the newest 500 keys (90 notes were ever filed), so both outlast 48 running hours, which can be many days by the clock; whoever trims either keeps old-hold's keys that long. A key reaches delivered.json only after its word is on file (sendOnce after `say`, B1668's `add`), so a `quiet` wake can't be silent for a key with no word. A known limit until B1717 is live (chat 1, 2026-12-01): store.close changes the word in memory before its write; when that write fails the look files no note, but the next one reads the word closed and files it, while the file still says failed; should the board then restart and that chat be replaced, the outbox sends the failed word again (`revive`), so the partner gets a word after Main's note. Three rare things in a row, never on the normal path; B1717 settles memory and the file after a write that fails, hangs or lands late. New words start the 48 h again. Failing looks like: a review-held case for a chain that ends in a hold in words, more than one word or note for the same 48 h, or a hold older than 50 running hours that nobody was asked about (pauses and full limits aside) |
+| `nobody-may-check` | (B1700) a ready result check (a Quality Assurance task, pinned to nobody) that bars every worker the board may use (`nobodyMay` in `src/work/handOut.mjs`: the stored `Not by` and the builders of the step and its fix chain; a worker counts when it is not off, or is off and cannot be woken; one off with no free place, the main chat and leftovers do not), while the board may start no other: `maxWorkers` is reached and nobody is on the way, for 10 minutes (`NOBODY_MS`, `seen` and `observed`, as `owner-gone`; the time starts again after a pause or a full limit, when nothing is said) | one note to the main chat (Sent) per check and limit (key `nobody-may-check <check> <limit>`: no time, no names), naming the check, the workers and the limit and the limit it needs (the places taken plus one; above the panel's highest, `MAX_WORKERS_RANGE`, only the person's own check). It is no incident: only the person can raise the limit or check the step. roles/main.md says what to do |
 | `worktrees` | a worktree of a repository the board knows, or an empty folder one left in the project folder (2026-10-24) | removed by the board when safe (Cleaned); else listed with why (Left), no chat told: "Worktree clean-up" below |
 | `browsers` | a headless or remote-driven Edge main process with its profile in the temp folder, more than one thread and its starter gone, over 30 min old or its tree over 2 cores for 5 min in a row (2026-11-13) | its tree closed once (each process while its creation time holds; not while a landing runs or a live process is connected to its DevTools port) and the tool's own folder removed (Cleaned, the row naming the profile's prefix and the tree's CPU); one that could not be, or was tried before, Left with why; the PC's first board alone; no chat told: "Leaked headless browsers" below |
 
@@ -5516,7 +5517,7 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
 - **A call that runs at the load (B1647, Workers mod 0.40.0)** and then starts background work (a long command the app moves there
   itself, a call that waited for a popup): the old copy notes the task when the call ends, after the new one went on from the
   record, so the chat said that nothing runs, and a worker read "Stopped" while its work went on. Now the record names the chat's
-  own Bash, PowerShell and Monitor calls that still run (`calls`, each by its `tool_use_id`, which the rows name too; written when
+  own Bash, PowerShell, Monitor and (B1648) Workflow calls that still run (`calls`, each by its `tool_use_id`, which the rows name too; written when
   such a call's hook begins, before it waits for anything, and when it ends, never with neither the call nor its task in it). The
   new copy reads their results from the rows (`readGap`, the one read of the rows after a load, for a note between the copies
   too): at every ping, also in the turn (a compaction may take the row), and at the turn's end before it is told, for a second
@@ -5539,6 +5540,27 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   - **What failing would look like:** a worker reads "Stopped", or a chat idle with nothing in the background, while a command
     called before a load still runs; or a chat says background for up to 45 minutes after such a command ended. **Not proven
     live:** no load is made on purpose, so the tests are its proof.
+- **Whether a helper runs (B1648, `agents`)** is never in the record: one may start or end between two copies, so the first
+  report asks the engine's list anew (a late one leaves it out), and `since` stays. While a turn is doubted it is left out
+  too: so in an idle chat for about the first 10 minutes after a load, or until its own next turn ends. Only a workflow
+  is in the record, as no list names it: `isHelper` marks its task (a task without the mark, as in a record of 0.40.0, is a
+  command or a Monitor). It is a call that may start background work too, so the rules of B1647 hold for it: a
+  workflow whose call ran at the load counts as a guess, and while that call is not read yet `agents` is left out,
+  also after the 10 minutes in which the call itself counts. **Its note may be in no row:** the app keeps a note that
+  came into a running turn as an attachment (as both of 2026-11-23), so after a load such an end is not seen. The task
+  then stays until its limit: 45 minutes or 6 hours, as any task taken over or guessed.
+  - **When that limit drops a workflow with no end heard**, it may still run, so the mod never says false after that
+    (`dropBackground`, `droppedHelpers`): `agents` is left out until its end's note, a TaskStop, a /clear or a new
+    process. A load does not end this: the record keeps the dropped ids (`dropped`), also with no task left; an end that was
+    heard before the record was read counts, and the rows are read once for a note between the copies. A dropped id is not
+    counted again. The time that ran out is no end of it. For a command or a Monitor it is, as before.
+    **A damaged record loses the marks and the dropped ids:** that start is not sure for 10 minutes. After that, `agents` may
+    say false beside a command while such a workflow runs, unless the newest rows name it (a guess, 45 minutes, then dropped).
+  - **This changes `agents` alone** (chat 1's rule). Beside a command the report stays `background: true`, so Safe is held as
+    "background work". **With nothing else running it says `background: false`, as before: the chat reads free, and Safe can
+    come while that workflow may still run.** If it were held on, the board would refuse the very clear that ends this.
+    A chat that is never cleared (the main chat, a partner) keeps leaving `agents` out until that end or a new process, also
+    when the workflow ended unheard long ago.
 - **A host that refuses or is late decides nothing.** No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
   late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a
@@ -5562,7 +5584,14 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   load at the latest; the next turn's start ends it too. These times do not count while the PC sleeps: a ping over 2 minutes
   late moves them on by that long (`stayAwake`); a Monitor's own deadline stays. A copy never writes over a newer one's record.
 - **A /clear** (a new session in the same process): 0.30.0's rule F stays. The old conversation's shells may run on and their
-  notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too.
+  notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too. **A workflow that
+  still runs stays (B1648, the core review):** the app lets it run on after a /clear (read in the app's code, 2.1.330), and it
+  still changes files. Without this the chat would say that nothing runs, or `agents` false beside a new command, and Safe
+  could come. Like the subagents, which the engine's list still names, it counts until its end's note in the new conversation or
+  a TaskStop (`clearBackground`). It gets a limit of 6 hours when it has none, as its end may not be heard any more. A /clear
+  before a late host answer does the same for the workflows in the record. The dropped ones go. Two it does not keep:
+  one whose call ran at the load and is not read yet, and one that only an unsure start's look at the rows would have found.
+  Until a late answer comes, the chat says after that /clear that nothing runs.
 
 **What goes on besides** the report, the background list (the one list there is), the turn and the open questions (their asks,
 and a popup's, are closed at the turn's end): the last turn's context for a clear (a chat that waits for another chat's answer
@@ -5572,7 +5601,8 @@ twice), the takes that make such a line stale, the ids typed, the run stamped on
 two was never told typed), the words beside the next prompt, who the chat is.
 
 **What a load still loses, at a cost** (each only after a call that ran at the load, so rare; then as before B1647: the task is
-not counted, once the 10 or 45 minutes of "it may run" are over): its call had its result before an unsure start read the rows (the
+not counted, once the 10 or 45 minutes of "it may run" are over; B1648: if it was a workflow, `agents` may then say false beside a
+command while it runs): its call had its result before an unsure start read the rows (the
 host answered late), or that one read failed; a compaction took its row before any ping read it; the load came in the few milliseconds between the start of the call's hook and
 the write of its record; the load of 0.40.0 itself, as 0.39.0
 named no calls. And a task whose end came into a running turn unheard, or whose Monitor's note had no status, counts its whole 45
@@ -5984,13 +6014,59 @@ timers. Now each chat says it (principle 3, know don't guess).
 - **What is reported** (the Workers mod 0.19.0): `busy` from a turn's start, `idle` at its end, `asking` while a
   question to the person (the app's form, AskUserQuestion) is open, each with since when. Idle carries `background:
   true` while background work of the chat still runs: the shells and monitors it started (the mod keeps their task ids
-  from its own tool calls; a TaskStop and the app's note that a task ended take one out) and the subagents it started
-  (`$.agent.list`; B1612: with `agents`, whether one of these runs, left out when the app does not answer; the board
+  from its own tool calls; a TaskStop and the app's note that a task ended take one out), the workflows it started (B1648,
+  kept the same way) and its subagents (`$.agent.list`), with `agents` beside it (*Whether a helper runs*, below; the board
   keeps it over a restart, and only Pause all reads it); since 0.25.1 no Stop hook is behind it (the app's guard skips the classic hooks on a work login). Its
   end wakes the chat with a turn of its own, whose end says it again. A turn that ends while the form is open stays
   asking until the answer: then busy, or idle when no turn runs. A turn cut short (Esc, an API error) changes no id:
   what the chat started and the app has not said ended stands. When its session ends (not a /clear) it reports
   `ended` once. Model and effort are not reported: the app's record of the chat stays the one place for them.
+- **Whether a helper runs** (B1648, 2026-12-01, the mod's part of B1612; the person, 2026-11-30: "A the mod says when a
+  helper runs"). An idle report with `background: true` also says `agents`: **true** while a helper of the chat runs, **false**
+  when only commands and monitors do. No other report has it (board.ts `reportOf`).
+  - *A helper* is a subagent that the engine's list names as pending, running or waiting (`agentsRunning`, the one rule: the
+    clear and the compaction go by it too, `busyWhy`), or a **workflow**. The list leaves a workflow's agents out (the
+    API types of Claude Code 2.1.330), so a workflow is kept like a background command, by the `taskId` of its result
+    (`startsHelper`, `helperIds`), until its end's note or a TaskStop, also over a /clear. Without that, `agents` would be false beside a
+    command while the workflow's agents work, and alone the chat would read as free. A result with an `error` started nothing.
+  - *A TaskStop* is the end of any task, live and in the rows, only when it worked, or when the app answers that the task is
+    over. That answer starts with one of two texts (Claude Code 2.1.330) and names the id that was asked for: "Task <id> is
+    not running (status: completed)" (or failed, or killed) or "No task found with ID: <id>"; 12 of 635 real calls got
+    one. Without them a TaskStop could not end a task whose end nobody heard, and the board would keep refusing the
+    chat's clear. One rule, `stoppedTask`: a refused call (this mod's own word in a pause is a real row like that), any
+    other text, status (paused) or id, or no answer yet ends nothing. When a later app changes the texts, the cost is a
+    needless "true", never a wrong "false". Before, after a load, such a refused call ended a workflow that still ran.
+  - *Left out* where the mod does not know, as a wrong "false" lets Safe come while a helper still writes (left out, the board
+    takes it as one that may run): the list failed, or gave no answer within a second; after a load, while it is not sure
+    what runs, a turn may still run, a call that ran at the load is not read yet, or the host has not answered; and after a
+    dropped workflow ("A load of the mod inside a running chat"). Every ping asks again.
+  - *The list is now read beside a command too*, and for a second at most, so no idle report waits for a slow one. With
+    nothing else known a late list means, at a turn's end and after a load, that a helper may run: `background: true` until
+    the next ping (before, the report waited for it). Its cost: the board may refuse an owed clear at that turn's end, and
+    the next task's line then comes without it. **At a ping** a late list changes neither `background` nor `since`, as no helper
+    starts while the chat is idle; `agents` alone is left out, so in a pause a chat with only a command loses Safe for about 5
+    seconds. A turn that begins meanwhile stays busy.
+  - *A change of `agents` alone* is told at once and keeps `since`: the chat has been idle for as long as before (before, the
+    mod compared only the state and `background`, so a helper that ended beside a command would have held Safe for good).
+  - *Limits.* The two workflows in Worker 4's chat (2026-11-23) ended in the turn that started them, with their note in that
+    turn (the mod hears it as a prompt). Others ran on while their chat was idle: one of 2026-11-10 from 22:13:37 to
+    22:35:31 UTC, with its note as a prompt of its own. Both kinds are tests. A workflow that was already running when 0.41.0
+    came is not known: older versions noted none.
+  - *A workflow stopped with the app's Stop button, or paused, stays "true"* (read in the app's code, 2.1.330; no real case
+    found). A stop there sends only a passive note, which starts no turn and never reaches the mod, also not with a
+    later turn. The note of a pause has no status, so it is no end (the workflow may go on), and a resume gives it a new
+    id. So the chat says that a helper runs when none does: nothing is lost, but Safe is held and the chat's own clear
+    is refused. What ends it: a TaskStop of that id, its limit after a load or a /clear (45 minutes or 6 hours; the
+    time alone says no "false", see dropped workflows), or a new process.
+  - *What reads it:* the pause card with its Safe (B1612), each chat's Paused status in the pause (B1646), and from that a
+    step's worked time (B1651, `history.mjs` `isWorkedLine`): in the person's pause a chat with only commands (`agents`
+    false) has the status Paused, so its step's time left stands still. A wrong "false" would stop that time too while a
+    helper works; left out, it counts on.
+  - *What failing would look like:* "safe to restart" while a subagent or a workflow still works, or a time left that stands
+    still in a pause while one does; a chat that reads Free while its workflow runs; or
+    a chat with only a command that holds a pause as "background work" or a helper that is long gone
+    (right only after a load, after a dropped workflow, and for a workflow stopped or paused in the app). Tests: `mods/workers/hooks/reload.test.ts` (B1648) for the
+    bodies the mod sends, and `test/pauseBanner.test.mjs` from the same bodies (`bodies.ts`, one copy) to the card and Safe.
 - **When:** at once on every change (`POST /api/bridge/report`, not awaited: no turn waits on the board), and with
   every take, the mod's 5-second ping (`report` in its body). While a clear is on its way the take is skipped and the
   report alone goes at every ping, so a clear that takes long does not turn the chat unknown; the idle of the turn's
@@ -6201,12 +6277,22 @@ its turn back at once, one 10-minute net. The reconciler's own give, its later l
   its chat missing from the list, 10 minutes after the give; never while its envelope is in flight, nor for a worker whose mod
   the board has no version of yet, each for 10 minutes after the give at most: Fix 0.31.0, below). History "queued → refined (taken
   back from <worker>: <why>)".
+- **A check no worker may do (B1700).** `nobodyMay` (`src/work/handOut.mjs`) is the one rule for it: a ready check that every worker the board
+  may use is barred from (`isBarred`: the stored `Not by` and the builders of the step and its fix chain, by the name without the prefix) while
+  the board may start no other (`maxWorkers` reached, nobody on the way). `placesOf` is the one reading of who is off, who is on the way and how
+  many places are taken, for it and for `workerStart`. `reconcile.mjs` works the list out and passes it on in `reconciled.nobody` (state.mjs),
+  the view's `nobody` and `findStuck`; the repair `nobody-may-check` tells the main chat once. `ready-while-free` reads the same `isBarred`.
+  Among the workers that are off, `workerStart` starts first one that may take the first waiting task that counts, then the one off longest, as
+  before; when all are barred one is still started. Who a check bars, and that a builder never checks its own work, are unchanged. What failing
+  would look like: a check ready for 15 minutes while its `Not by` and its builders name every worker, the limit is reached and the main chat has
+  no note; or a note while another worker may still get it; or two for the same check and limit. Tests: `test/nobodyMay.test.mjs` and
+  `test/nobodyMayLoop.test.mjs`.
 - **One more worker** (`workerStart`): when ready tasks that a new worker could take wait (kept for nobody, their
   Touches overlapping nothing given or under way, as `match` checks), more of them than the workers asked for in the
   last 10 minutes that have not reported yet (a start word whose worker has not reported since; a spawn word, which
   carries how many workers had reported then), no idle worker is left after the gives, and fewer workers than
   `maxWorkers` (5 unless set, B-max) are not off, the main chat is asked once per need (`board-start <who> <how
-  many ran> <start window>`, once per 10-minute window, B728: a once-ever key silenced a start for ever after one went for the same worker and count): `start "<worker>"` for a worker of the list whose chat is off or free and known not to run (shown "Not running"; the one off longest first; B1279, X205: with the wake record the start is a wake need of that worker, `byWake`, carried by the wake procedure and never a start word only a hand could carry, `workerStart` passes over one whose wake failed on every path in its spell and counts one it is waking as on its way, a start word of it still waiting is closed at the outbox sweep (`reconciled.startsByWake`), and when none can be woken the hand-out names them (`passedOver`, also while a start or a new worker is on its way or the workers are full, B1304): no start, a new worker in their place only when the last launch did start a chat (B1304: `wakeableOf`'s `lastLaunch`, wake.mjs `lastLaunchOf`: the record's newest launch with a verdict, any chat's, of the last 2 hours, a failed one older than the app's return or cut off by the board's restart not counted; none counts as may), the notice adding "a new worker is asked for in its place" (for as long as that spawn word is on its way) or "no new worker in its place: the last launch (HH:MM) started no chat"; a worker it cannot wake keeps its place under `maxWorkers` (it may run again; counted apart from the workers on their way, and as reported in a spawn word, so its own later report is not the new worker's), and the one wake notice, "could not wake Worker 4: ...; open its chat", stays the attention line for them for as long as the ready work waits, also with no try in the spell), else (no worker off, or the replacement above) `spawn
+  many ran> <start window>`, once per 10-minute window, B728: a once-ever key silenced a start for ever after one went for the same worker and count): `start "<worker>"` for a worker of the list whose chat is off or free and known not to run (shown "Not running"; first one that may take the first waiting task that counts, then the one off longest, B1700; B1279, X205: with the wake record the start is a wake need of that worker, `byWake`, carried by the wake procedure and never a start word only a hand could carry, `workerStart` passes over one whose wake failed on every path in its spell and counts one it is waking as on its way, a start word of it still waiting is closed at the outbox sweep (`reconciled.startsByWake`), and when none can be woken the hand-out names them (`passedOver`, also while a start or a new worker is on its way or the workers are full, B1304): no start, a new worker in their place only when the last launch did start a chat (B1304: `wakeableOf`'s `lastLaunch`, wake.mjs `lastLaunchOf`: the record's newest launch with a verdict, any chat's, of the last 2 hours, a failed one older than the app's return or cut off by the board's restart not counted; none counts as may), the notice adding "a new worker is asked for in its place" (for as long as that spawn word is on its way) or "no new worker in its place: the last launch (HH:MM) started no chat"; a worker it cannot wake keeps its place under `maxWorkers` (it may run again; counted apart from the workers on their way, and as reported in a spawn word, so its own later report is not the new worker's), and the one wake notice, "could not wake Worker 4: ...; open its chat", stays the attention line for them for as long as the ready work waits, also with no try in the spell), else (no worker off, or the replacement above) `spawn
   workers` with `Count: 1`, `Why: ready tasks wait and no worker is free`. `maxWorkers` set to no number (a unit test only) asks for none.
   Main does this without judgment: it is the board's hands (roles/main.md, "Main is the board's hands").
 - **The flow** (`src/work/flow.mjs`, `examples/work/flow.json`): `{ "from": "refined", "to": "queued", "by": "server",
@@ -8080,6 +8166,11 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    `test/work/qaNoChangeBuilders.test.mjs`, the live shape). Not in it: barring the root's builder from a fix's check. A task nobody took is held (and the
    repair drops it) while its step waits for something else than a check (the person's answer, an open fix). A rename also
    renames the chats in an open task's `Not by`.
+   B1700: when every worker the board may use is barred from a ready check while `maxWorkers` is reached and nobody is on the way, the
+   check waits for ever and the old code told nobody. `nobodyMay` lists such a check (check, step, the workers that count, the limit, the
+   limit that would start one more: the places taken plus one); `reconcile.mjs` makes the list (empty while the hand-out is off or the flow
+   gives no task), `workerStart` starts, among the workers that are off, first one that may take the first waiting task, and
+   `ready-while-free` reads the same `isBarred`. Who a check bars is unchanged.
 4. **Doing it** (roles/worker.md, "A Quality Assurance task"): the worker takes it without a branch, checks the step itself and
    files `work checked B<id>`. Only the worker that holds the open task, once in progress, may (`checkHolder`); the board's own
    filing (role server, the person's answers) may too; a builder, another worker, the Advisor, its helper and the main chat are
@@ -8094,7 +8185,8 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    task for the board as the person would, its History naming `server`; with or without a partner), and ends one a worker holds
    whose check was filed (`qa-end`); it does nothing while the person pauses. `review-stuck` counts from the task and clears a task
    a worker is on or that is ready or given and not taken yet (`ready-while-free`, which does not count a free builder named in
-   the task's `notBy`, and `not-taking` watch those); the health line names where the task stands. The sweep closes every old
+   the task's `notBy`, and `not-taking` watch those); the health line names where the task stands. B1700: a check every worker
+   is barred from at the limit is the repair `nobody-may-check`'s: one note to the main chat per check and limit, no incident. The sweep closes every old
    `result-check` word (and the sync check's `unchecked` wake), whatever the step's state: the Advisor can no longer file a step check.
 6. **The page**: a step in review reads "waits for its check: B730, queued since 16:14" or "B730: Worker 3 is checking it since
    16:20" (the step's `reviewStand`, from the task); the Advisor's waiting list has no checks; a task shows on the Backlog and on its
@@ -11443,3 +11535,37 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
   30 minutes, and `repair-repeats` speaks up at a third word within a day.
 - **Tests**: `test/supervisor/unaskedWord.test.mjs` (over time, with the outbox on disk and restarts), `test/guardWaiting.test.mjs` (the
   file) and `test/guardWaitingBoard.test.mjs` (the goal guard on a running board).
+
+## PowerShell's text: one rule (B1712, F127, 2026-12-01)
+
+The fault: Windows PowerShell 5.1 writes its output in the console's code page (850 on this PC) and the board read it as UTF-8. In
+that page 31 characters of a command line become control characters (→ ← • ○ ▲ ...), six become a plain quote (“ ” „ ...) and ＼ a
+backslash. While any program with such a character ran, both process lists broke ("Bad control character", "Expected ',' or '}'",
+or a null list): the watcher started nothing, so a board that was down stayed down, and the CPU levels and the sync check lost their
+list. é came back as �, so a keeper in a folder named é was not found, and curly quotes that looked like JSON could add a made-up
+process to the list (which also decides which browsers the board closes). Trials: `logs/process-list-trial/` in the project folder.
+
+The rule (`src/psText.mjs`), for every PowerShell whose text the board reads:
+
+- The runner puts `UTF8_RULE` (`[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false`, in a try) in front of the script
+  (`inUtf8`), before the script's own `$ErrorActionPreference = 'Stop'`; a console that refuses it leaves the output as before.
+  Chosen over "PowerShell writes only ASCII" (`\uXXXX` after ConvertTo-Json): one rule for every script, path and error text, where
+  the ASCII way fits JSON only and must end each script.
+- Every reader reads UTF-8 (`setEncoding('utf8')`: a character of several bytes may be cut between two chunks) and drops a
+  byte-order mark at the start (`withoutMark`, `parsePsJson`).
+- A listing that cannot be read throws, never reads as an empty list, and keeps its reason: which way it failed ("was not JSON: <JSON's
+  fault> at position N", or "lacks this process") and never a piece of the listing (a command line may hold a key or the person's
+  words). `jsonFault` keeps only Node's whole messages of a known form (chat 1's review of 017ab98d): one ending in " at position N"
+  keeps its words without " in JSON" and that position, from the end ("Expected ',' or '}' after property value at position 58");
+  "Unexpected end of JSON input" as it is; an "Unexpected token" message, which quotes the start of the text, only "Unexpected token",
+  no position; anything else "not JSON". `keeperStart.mjs` `readProcessList` / `listNodeProcesses` give it to start-board.mjs (runs;
+  `--stop` through `keepersToStop`), the watcher, `tools/carry.mjs` and `startKeeper`'s fallback line.
+- Not changed: an empty answer to cpu.mjs's process listing still reads as an empty list (`parseListing`, as on main); no real way to
+  that is known (a failing script ends with an error).
+
+The places: `cpu.mjs` `powershell` (the CPU levels, the sync check, the busiest programs, the topology, Away's keepers;
+`parseListing`, `parseMasks`, `parseSetAnswer`), `keeperStart.mjs` `powershell` (the node listing, the WMI start),
+`work/holders.mjs` `runScript` (its two scripts no longer set the page themselves), `supervisor/browsers.mjs` (error texts),
+`codex.mjs` `findStoreCodex` (a path), `newProject.mjs` `makeShortcuts` (names and error texts). Not changed: land.ps1 (it writes
+its list into a UTF-8 file itself), the test queue's fence (numbers only), netstat (port and process id only), and what the board
+sends on PowerShell's standard input. Tests: `test/psText.test.mjs`, `test/psTextWindows.test.mjs` (real processes, Windows only).

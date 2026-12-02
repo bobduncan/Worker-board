@@ -18,8 +18,19 @@ export const REPORT_PATH = '/api/bridge/report'
  * Redesign Part 1: this chat's turn state: a turn runs (`busy`), it ended (`idle`, with `background` while background
  * work it started still runs), or a question to the person is open (`asking`); `since` when it became so. The review
  * of chat-reports: `ended` once, when its session ends (not a /clear): the board shows it not running at once.
+ * B1648: `agents` stands beside background work alone: true while a helper (a subagent or a workflow, which still changes files) is
+ * among it, false when only commands and monitors run, left out when that is not known. While the person pauses, the board waits
+ * for a helper and for what may be one, never for a command alone. What failing would look like: "safe to restart" while a helper
+ * works, or a pause that waits for hours for a chat that has only a command.
  */
-export type TurnReport = { state: 'busy' | 'idle' | 'asking' | 'ended'; since: number; background: boolean }
+export type TurnReport = { state: 'busy' | 'idle' | 'asking' | 'ended'; since: number; background: boolean; agents?: boolean }
+/** B1648: what still runs after the turn, as a report says it. */
+export type Running = Pick<TurnReport, 'background' | 'agents'>
+/** B1648: the report of a state: what still runs counts for idle only, and `agents` beside background work only. */
+export function reportOf(state: TurnReport['state'], since: number, running: Running): TurnReport {
+  const background = state === 'idle' && running.background
+  return { state, since, background, ...(background && running.agents !== undefined ? { agents: running.agents } : {}) }
+}
 
 /**
  * 8c (0.30.0; .claude/plans/2026-11-02-wait-line-turn-code-check.md, the lead's decision): the board's wait line guessed a
@@ -237,7 +248,7 @@ export const REQUEST_HEADER = 'X-Work-Request'
  * chat that runs an older Workers mod than the one installed. The same as `version` in .claude-plugin/plugin.json.
  */
 export const MOD_HEADER = 'X-Workers-Mod'
-export const MOD_VERSION = '0.40.0'
+export const MOD_VERSION = '0.41.0'
 /** The longest text typed for the board: its own limit for an answer, with room for the request's name around it. */
 export const MOST_CHARS = 3000
 
@@ -264,10 +275,19 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 /** A background task's id as the app writes it: letters, digits, "-" and "_". */
 export const TASK_ID = /^[\w-]{3,80}$/
+/**
+ * B1648: whether the background work this tool starts is a helper, which still changes files. A workflow is one: the engine's list
+ * of the chat's agents leaves its agents out, so it counts by its own id.
+ */
+export function startsHelper(tool: string): boolean {
+  return tool === 'Workflow'
+}
 /** Whether a call of this tool can start background work that is counted by its id (a subagent is asked of the engine). */
 export function mayStartBackground(tool: string): boolean {
-  return tool === 'Bash' || tool === 'PowerShell' || tool === 'Monitor'
+  return tool === 'Bash' || tool === 'PowerShell' || tool === 'Monitor' || startsHelper(tool)
 }
+/** A workflow's start in the words of its answer. */
+const WORKFLOW_ID = /Workflow launched in background\. Task ID: ([\w-]{3,80})/
 /** A background start in the words of a tool's answer: "Command running in background with ID: b4zduzypn", or a task id. */
 const STARTED_ID = /(?:running in background with ID|[Tt]ask ID|task_id|backgroundTaskId|taskId)["':\s]+([\w-]{3,80})/
 
@@ -277,7 +297,8 @@ const STARTED_ID = /(?:running in background with ID|[Tt]ask ID|task_id|backgrou
  * PowerShell call that runs on in the background with `backgroundTaskId` in its result (also one it moved there itself: a
  * timeout, Ctrl+B, a message queued for the model), and a Monitor with `taskId`; the mod read only the words "running in
  * background with ID", which the structured result does not carry, so the report said no background while the gate ran.
- * The words still count for a call run in the background (a build that answers in words only).
+ * The words still count for a call run in the background (a build that answers in words only). B1648: a Workflow answers
+ * with `taskId`; one whose script has an `error` started nothing, so no note of its end would ever come.
  */
 /** The longest a Monitor runs: the app caps its deadline at 30 minutes. */
 export const MONITOR_MOST_MS = 1_800_000
@@ -296,10 +317,25 @@ export function monitorEndsAt(out: unknown, startedAt: number): number | null {
 export function backgroundStartOf(tool: string, input: { run_in_background?: unknown }, out: unknown): string | null {
   if (!mayStartBackground(tool)) return null
   const result = isRecord(out) && isRecord(out.result) ? out.result : null
-  const id = tool === 'Monitor' ? result?.taskId : result?.backgroundTaskId
+  if (startsHelper(tool) && typeof result?.error === 'string' && result.error !== '') return null
+  const id = tool === 'Monitor' || startsHelper(tool) ? result?.taskId : result?.backgroundTaskId
   if (typeof id === 'string' && TASK_ID.test(id)) return id
+  if (startsHelper(tool)) return WORKFLOW_ID.exec(JSON.stringify(out ?? ''))?.[1] ?? null
   if (tool !== 'Monitor' && input.run_in_background !== true) return null
   return STARTED_ID.exec(JSON.stringify(out ?? ''))?.[1] ?? null
+}
+
+/**
+ * B1648: the id of the task that a TaskStop call shows to be over, or null. The call stopped it, or the app says itself that it is
+ * over: it is not running (completed, failed or killed), or the app knows no such task. A call that was refused (this mod's own word
+ * in a pause too), failed in another way or has no answer yet ended nothing.
+ */
+export function stoppedTask(input: { task_id?: unknown; shell_id?: unknown }, out: unknown): string | null {
+  const id = String(input.task_id ?? input.shell_id ?? '')
+  if (!TASK_ID.test(id) || !isRecord(out) || out.deny !== undefined) return null
+  if (out.isError !== true) return out.result === undefined && out.text === undefined ? null : id
+  const isOver = new RegExp(`^(?:<tool_use_error>)?(?:Error: )?(?:No task found with ID: ${id}(?![\\w-])|Task ${id} is not running \\(status: (?:completed|failed|killed)\\))`)
+  return isOver.test(String(out.text ?? out.result)) ? id : null
 }
 
 /**

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 import { answer, line, step, typed } from '../fixtures/lines.mjs'
+import { BODIES } from '../mods/workers/hooks/bodies.ts'
 import { noteReport } from '../src/bridge.mjs'
 import { parseConfig } from '../src/config.mjs'
 import { savedEntry } from '../src/reportsKept.mjs'
@@ -229,6 +230,29 @@ test('B1612: the card, from the reports: a command alone leaves its chat still a
   assert.deepEqual(helper.groups, [{ state: 'background', text: 'Board (background helper runs)' }, { state: 'still', text: 'Main, Support' }])
   assert.deepEqual(helper.slices, ['still', 'background', 'still'])
   assert.deepEqual(ringWith(undefined).groups[0], { state: 'background', text: 'Board (background work)' })
+})
+
+// B1648: the same with the very bodies the Workers mod sends (bodies.ts, one copy: the mod's own tests check that it sends exactly
+// these), one after the other as a chat tells them.
+test('B1648: the card, from the bodies the mod sends: a command alone is safe, a helper and what may be one hold Safe, a helper that ends frees it', () => {
+  const reports = new Map()
+  const since = PAUSED - 60 * MIN
+  let seq = 0
+  const say = body => {
+    seq += 1
+    assert.equal(noteReport(reports, { report: { ...body, since, run: since, seq, word: null, turn: since }, session: 'cli-Board', mod: '0.41.0' }, { ok: true, chat: 'Board' }, NOW - 5_000), true)
+    const kept = savedEntry(JSON.parse(JSON.stringify(reports.get('Board'))), NOW)
+    assert.deepEqual([kept.since, 'agents' in kept, kept.agents], [since, 'agents' in body, body.agents])
+    const state = build({ pause: { state: 'pausing', since: PAUSED, by: 'person' }, reports: new Map([['Board', kept]]) })
+    return [state.pause.isSafe, pauseRingOf(state.pause).groups.find(group => group.text.includes('Board')).text]
+  }
+  assert.deepEqual(say(BODIES.busy), [false, 'Board'])
+  assert.deepEqual(say(BODIES.helper), [false, 'Board (background helper runs)'])
+  assert.deepEqual(say(BODIES.command), [true, 'Board (background command runs)'])
+  assert.deepEqual(say(BODIES.notKnown), [false, 'Board (background work)'])
+  assert.deepEqual(say(BODIES.command), [true, 'Board (background command runs)'])
+  assert.deepEqual(say(BODIES.nothing), [true, 'Main, Board, Support'])
+  assert.equal(say(BODIES.asking)[0], false)
 })
 
 // B1612, chat 1's review: the row of the same chat, from the same reading as the card; the review's old reports through the whole state.
