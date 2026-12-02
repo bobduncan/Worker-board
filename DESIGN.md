@@ -10442,7 +10442,7 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
      nothing: the last try comes at once, and the refusal says "not compared with main: <why>". The kind is `own-gate` once a run
      alone on the change failed for its tests, `pc-fault` when each failed for the PC.
 
-  **A case** is its full name with the groups around it; the error text is not compared. One that failed twice under the same full
+  **A case** is its full name with the groups around it; one that is not late is excused only by the very same failure (F132, at the end of this file). One that failed twice under the same full
   name must fail at least as often on main. Only runs that ended by themselves and named their failed cases are compared, so not one
   that stalled, crashed or failed outside any case (the table above), and not a rerun that ran fewer tests than main's run: tests that
   disappear could hide behind an old failure. Every failure of the run counts, and node gives a case the file that calls `test()`. So a
@@ -11401,10 +11401,15 @@ refused all the same, and in the third the file was green alone.
   2. **Nothing speaks of a time limit:** no text anywhere in the error has such words (`failureKind`; else `limit`), and the test did not skip itself
      (else `skipped`). Every text is looked at by itself, as `inspect` cuts what is long, and its time grows with the square of two
      stacks' lines (22 ms for 4,000 lines each, about four times as long for twice as many).
-  3. **Its place can be read** (else `place`): every frame of the test file itself, from the first one to the next frame of node's test runner.
-     That file is the same on both sides, as a changed one is never compared. One frame is not enough: its own helper, called
-     twice, has the same first frame. The message is taken out of the stack first, as it may look like frames; a stack
-     without it is not read. Without the runner's frame after them the stack may be cut off (node keeps 10 frames).
+  3. **Its place can be read** (else `place`): every frame of the test file itself ("16:41"), and of every file in the worktree's test/ and
+     fixtures/ by its path from there ("test/kit.mjs:4:3"), from the first of them to the next frame of node's test runner. Those files are
+     the same on both sides, as a change of the test file or of any of them is never compared. The board's own code is left out: it moves.
+     One frame is not enough: the test file's own helper, called twice, has the same first frame. Nor are the test file's frames alone
+     (F132's second look): test/qaKit.mjs has three `assert.equal(x.ok, true)` without words, so main failing at the first and the change at
+     the third looked the same. The message is taken out of the stack first, as it may look like frames; a stack without it is not
+     read. Without a frame of the test file before the runner's, or without the runner's, the stack may be cut off (node keeps 10 frames). The
+     place of a frame is the last `:line:col` of its line, so a worktree in a folder with "(" or on a share is read too; a frame of a made
+     function (`eval`) is left out, and a path with "<" in it gives no place.
   4. **Its values can be read** (else `values`): `same` is one hash of the message, the operator and both values (`v8.serialize` of what node passed on). The message alone is
      not enough: node cuts the values in it (from about 10,000 characters), so it can be the same for two long texts. node passes no
      function or symbol on; it leaves that key out.
@@ -11420,8 +11425,8 @@ refused all the same, and in the third the file was green alone.
   - **`assert.throws`, `rejects` and `ifError` with another error than expected** excuse nothing: their value is a real error, with its folder in its stack.
 - **The price:** main's red test excuses nothing when its failure is another error than an assertion, has other words each time (a
   path, a time), has a value that node did not pass on or that is too big, or comes from a timer's callback (its stack has no frame of
-  the runner). Its fix can still go live, as its own run is green. Also when node keeps the same value in two forms: a long
-  text with one or two bytes a letter, or a list with or without room for gaps. No go-live had ever been excused before F132.
+  the runner). Its fix can still go live, as its own run is green. Also when node keeps the same text in two forms (a long one
+  with one or two bytes a letter), and when the keys of an object or a Map came in another order (that changes its message too). No go-live had ever been excused before F132.
 - **The refusal says why** main does not excuse it: another place, another message or other values, something else than an assertion, words of a
   time limit, skipped, or not readable, here or on main. When nobody can tell on either side, and the last try failed
   too, it also says that its test, or what it tests or waits for, has to be fixed first. A green last try says

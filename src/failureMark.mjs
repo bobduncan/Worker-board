@@ -73,34 +73,54 @@ function textsIn(value) {
 const dataOf = (one, name) => (typeof one === 'object' && one !== null && !types.isProxy(one) ? Reflect.getOwnPropertyDescriptor(one, name)?.value : undefined)
 
 const asPath = path => path.replace(/\\/g, '/').toLowerCase()
-/** A line of a stack as `{ file, at }` (its place in the file), `file` node's own name ("node:...") or a path; null when it has none (a made function, `<anonymous>`). */
+/**
+ * A line of a stack as `{ file, at }` (its place in the file), `file` node's own name ("node:...") or a path; null when it has none (`<anonymous>`) or is
+ * of a made function (`eval`). The place is the last `:line:col` of the line, so a path may hold "(" (`C (1)`), and it may be on a share.
+ */
 function frameOf(line) {
-  const [, where, at] = /(?:^ {4}at (?:async )?| \()((?:file:\/\/|node:|[A-Za-z]:\\|\/)[^()]*):(\d+:\d+)\)?$/.exec(line) ?? []
+  if (line.includes('(eval at ')) return null
+  const [, where, at] = /^ {4}at (?:async )?(?:.*? \()?((?:file:\/\/|node:|[A-Za-z]:\\|\\\\|\/).*):(\d+:\d+)\)?$/.exec(line) ?? []
   if (where === undefined) return null
   return { file: where.startsWith('file:') ? asPath(fileURLToPath(where)) : asPath(where), at }
 }
 /** More frames, or longer ones, are not read (node keeps 10). */
 const [MOST_FRAMES, LONGEST] = [200, 1000]
+/** The folders of a worktree that hold what the tests share: a change of them is never compared with main (src/compareWithMain.mjs neverCompared). */
+const SHARED = /^(?:test|fixtures)\//
 /**
- * Where an assertion failed: each frame of the test file `file` itself, from the first one to the next frame of node's test runner ("16:41", or
- * "7:31 < 16:41" when its own helper was called there). null: not readable. The message is taken out first, as it may have lines that look like
- * frames. Without the runner's frame after them the stack was cut off (node keeps 10), or it is of a timer, and then nobody knows who called.
+ * Where an assertion failed: each frame of the test file `file` itself ("16:41"), and of every file in the worktree `root`'s test/ and fixtures/, by its
+ * path from there ("test/kit.mjs:4:3"), from the first of them to the next frame of node's test runner: "test/kit.mjs:4:3 < 16:41". A helper's frames
+ * tell its assertions apart (F132's second look: test/qaKit.mjs has three alike). Those files are the same on both sides, as a change of one is never
+ * compared; the board's own code is left out, as it moves. null: not readable. The message is taken out first, as it may have lines that look like
+ * frames. Without a frame of the test file before the runner's, or without the runner's frame, the stack was cut off (node keeps 10), or it is of a
+ * timer, and then nobody knows who called.
  */
-function placeOf({ message, stack }, file) {
-  if (typeof message !== 'string' || typeof stack !== 'string' || typeof file !== 'string' || !stack.includes(message)) return null
+function placeOf({ message, stack }, file, root) {
+  if (typeof message !== 'string' || typeof stack !== 'string' || typeof file !== 'string' || typeof root !== 'string' || !stack.includes(message)) return null
   const lines = stack.slice(stack.indexOf(message) + message.length).split('\n').filter(line => line.startsWith('    at '))
   if (lines.length > MOST_FRAMES || lines.some(line => line.length > LONGEST)) return null
   const own = asPath(file)
+  const base = `${asPath(root).replace(/\/+$/, '')}/`
+  const kept = (one) => {
+    if (one === null) return null
+    if (one.file === own) return one.at
+    const path = one.file.startsWith(base) ? one.file.slice(base.length) : null
+    return path !== null && SHARED.test(path) ? `${path}:${one.at}` : null
+  }
   const frames = lines.map(frameOf)
-  const first = frames.findIndex(one => one?.file === own)
+  const first = frames.findIndex(one => kept(one) !== null)
   const end = frames.findIndex((one, at) => at > first && one?.file.startsWith('node:internal/test_runner/'))
-  return first < 0 || end < 0 ? null : frames.slice(first, end).filter(one => one?.file === own).map(one => one.at).join(' < ')
+  if (first < 0 || end < 0 || !frames.slice(first, end).some(one => one?.file === own)) return null
+  const place = frames.slice(first, end).map(kept).filter(one => one !== null)
+  // " < " parts the frames, so no path in it may hold "<".
+  return place.some(one => /[<\n]/.test(one)) ? null : place.join(' < ')
 }
 
 /**
  * What node's failure of a case says of the code (the data of its `test:fail`):
  * - `{ late: true }`: nothing, by node's own type of it (failureKind, the one rule for that);
- * - `{ place, same }`: it is sure. It is an assertion of that case without words of a time limit, `place` is where it failed (placeOf), and `same` is
+ * - `{ place, same }`: it is sure. It is an assertion of that case without words of a time limit, `place` is where it failed (placeOf, in the worktree
+ *   `root`: the reporter's own folder), and `same` is
  *   a hash of its whole message, its operator and both values. Not only of its message: node cuts that. Two failures of a case with the same
  *   place and hash are the same failure;
  * - `{ unsure }`: nobody can tell, and this says why: `skipped` (it skipped itself before it failed), `limit` (words of a time limit), `other` (no assertion
@@ -109,7 +129,7 @@ function placeOf({ message, stack }, file) {
  *   Any doubt is unsure.
  * It never throws, and never has a value of the error. PURE.
  */
-export function failureMark({ file, skip, details } = {}) {
+export function failureMark({ file, skip, details } = {}, root = process.cwd()) {
   const { failureType, cause } = details?.error ?? {}
   if (failureKind({ failureType }) === 'late') return { late: true }
   try {
@@ -119,7 +139,7 @@ export function failureMark({ file, skip, details } = {}) {
     if (failureType !== 'testCodeFailure' || dataOf(cause, 'code') !== 'ERR_ASSERTION' || dataOf(cause, 'name') !== 'AssertionError') return { unsure: 'other' }
     // From here on it is only data, so its values can be read as usual.
     if (texts === null) return { unsure: 'unreadable' }
-    const place = placeOf(cause, file)
+    const place = placeOf(cause, file, root)
     if (place === null) return { unsure: 'place' }
     const values = ['message', 'operator', 'actual', 'expected']
     if (!values.every(name => Object.hasOwn(cause, name))) return { unsure: 'values' }

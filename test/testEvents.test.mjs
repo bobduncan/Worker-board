@@ -256,7 +256,7 @@ test("F132, the real run: a case is late only by node's own timeout or cancellat
 const CASES = `import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test, { afterEach, beforeEach, describe, it } from 'node:test'
-import { deep, isTwo, laterTwo } from './helper.mjs'
+import { deep, isTwo, laterTwo, twoChecks } from './helper.mjs'
 import { first, onMain, second, status, tail } from '../src/code.mjs'
 const wait = ms => new Promise(done => setTimeout(done, ms))
 const bad = () => assert.equal(1, 2)
@@ -287,6 +287,7 @@ describe('the same group', () => { it('the same, in it', bad); it('the same, in 
 test('another line', () => { if (onMain) bad(); assert.equal(1, 2) })
 test('another column', () => { onMain ? assert.equal(1, 2) : assert.equal(1, 2) })
 test('another call of its own helper', () => { check(first); check(second) })
+test('another assertion of a helper in another file', () => { twoChecks(!onMain, onMain) })
 test('another call of its own helper, after an await', async () => { await checkLater(first); await checkLater(second) })
 test('other values', () => { assert.equal(status, 200) })
 test('other values under its own message', () => { assert.equal(status, 200, 'the page answers') })
@@ -333,6 +334,10 @@ const HELPER = `import assert from 'node:assert/strict'
 export const isTwo = value => assert.equal(value, 2)
 export const laterTwo = async (value) => { await new Promise(done => setTimeout(done, 2)); assert.equal(value, 2) }
 export const deep = (n, value) => (n === 0 ? assert.equal(value, 2) : deep(n - 1, value))
+export const twoChecks = (one, two) => {
+  assert.equal(one, true)
+  assert.equal(two, true)
+}
 `
 const SAID = {
   place: 'in a place that cannot be read', other: 'with something else than an assertion', limit: 'with words of a time limit', skipped: 'after it had skipped itself',
@@ -342,7 +347,7 @@ const [PLACE, WORDS] = ['failed in another place', 'failed in the same place, bu
 /** What the go-live says of each case, or null when main excuses it. */
 const ANSWERS = [
   [/^the same/, null], [/^limit: (?:another round of a loop|ok only says false|a wait that only returned false)$/, null],
-  [/^another (?:line|column|call)/, PLACE], [/^(?:other values|another message|another end|a path in its message)/, WORDS],
+  [/^another (?:line|column|call|assertion)/, PLACE], [/^(?:other values|another message|another end|a path in its message)/, WORDS],
   [/^(?:our (?:wait|start)|a type error|a text thrown|an abort|a code of its own) .*on main$/, { on: 'main', why: 'other' }], [/^our wait on both sides$/, { on: 'both', why: 'other' }],
   [/^a time limit in its words on main$/, { on: 'main', why: 'limit' }], [/^a time limit .*on both sides$/, { on: 'both', why: 'limit' }],
   [/^skipped, .*, on main$/, { on: 'main', why: 'skipped' }], [/^skipped, .*, on both sides$/, { on: 'both', why: 'skipped' }], [/^an? (?:after )?hook on both sides/, { on: 'both', why: 'other' }],
@@ -355,7 +360,8 @@ test('F132, the real runs of both sides of a go-live: main excuses only the very
     return { text, result: runResult({ verdict: gateVerdict(out, 'board', status), events: text, file: 'test/x.test.mjs', open: [], changed: [] }) }
   }
   const main = side('main-', "export const onMain = true\nexport const [first, second, status, tail] = [1, 2, 500, 'one end']\n")
-  const alone = side('the change of it ', "export const onMain = false\nexport const [first, second, status, tail] = [2, 1, 404, 'two ends']\n")
+  // F132's second look: a folder with '(' in its name.
+  const alone = side('the change (1) of it ', "export const onMain = false\nexport const [first, second, status, tail] = [2, 1, 404, 'two ends']\n")
   for (const { text, result } of [main, alone]) {
     assert.deepEqual([result.ok, result.cause, result.run.whole, result.run.fileFailed, result.run.elsewhere], [false, 'tests', true, false, false])
     // Never a value, a message or a path of one: only the kind, the place and the hash.
@@ -547,12 +553,12 @@ test('a run that did not end by itself has no summary line, so it did not end an
 test('F132: a failure is sure only with both a place and a hash in their own form, and nothing else about it; any other that is not late is unsure, and nobody can read it when its line does not say why', () => {
   const same = 'a'.repeat(64)
   const of = over => kindsOf(readRun(`${JSON.stringify({ at: 'fail', run: 'r', file: 'x', case: ['a'], ...over })}\n`))
-  for (const place of ['1:2', '10:5 < 20:3 < 4:44']) assert.deepEqual(of({ place, same }), ['sure'])
+  for (const place of ['1:2', '10:5 < 20:3 < 4:44', 'test/kit.mjs:4:3 < 10:5', 'fixtures/a b (1)/g.mjs:1:2 < 3:4']) assert.deepEqual(of({ place, same }), ['sure'], place)
   assert.deepEqual(readRun(`${JSON.stringify({ at: 'fail', run: 'r', file: 'x', case: ['a'], place: '1:2', same })}\n`).marks, [{ place: '1:2', same }])
   assert.deepEqual(readRun(`${JSON.stringify({ at: 'fail', run: 'r', file: 'x', case: ['a'], late: true, place: '1:2', same })}\n`).marks, [null], 'a late one has no mark')
   assert.deepEqual([of({ late: true }), of({ late: true, place: '1:2', same }), of({ late: true, unsure: 'limit' }), of({ unsure: 'limit' }), of({ unsure: 'limit', place: '1:2', same })], [['late'], ['late'], ['late'], ['limit'], ['limit']])
   for (const over of [
-    {}, { place: '1:2' }, { same }, { place: '', same }, { place: '1:2 <', same }, { place: '1:2,3:4', same }, { place: 'x 1:2', same }, { place: ['1:2'], same }, { place: 1, same },
+    {}, { place: '1:2' }, { same }, { place: '', same }, { place: '1:2 <', same }, { place: '1:2,3:4', same }, { place: 'x 1:2', same }, { place: ':1:2', same }, { place: 'test/kit.mjs:4 < 1:2', same }, { place: 'a<b:1:2', same }, { place: ['1:2'], same }, { place: 1, same },
     { place: '1:2', same: '' }, { place: '1:2', same: same.slice(1) }, { place: '1:2', same: `${same}a` }, { place: '1:2', same: 'A'.repeat(64) }, { place: '1:2', same: [same] }, { place: '1:2', same: null },
     { unsure: true }, { unsure: false, place: '1:2', same }, { unsure: null, place: '1:2', same }, { late: 1 }, { late: 'true' },
   ]) assert.deepEqual(of(over), ['unreadable'], JSON.stringify(over))
