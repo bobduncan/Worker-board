@@ -52,6 +52,8 @@ export function saveGuards(facts, { practice = false, anyway = [], dryRun = fals
   for (const one of facts.oversized ?? []) refusals.push(refusal('too-big', `${one.path} is ${Math.round(one.bytes / 1048576)} MB: over 10 MB, it does not travel in git`, 'you'))
   if (facts.remotePublic) refusals.push(refusal('public-remote', 'the data remote answers an anonymous read: it must be private', 'you'))
   if (facts.driveShort) refusals.push(refusal('drive-full', `the Drive folder lacks the space: ${Math.ceil(facts.driveShort.need / 1048576)} MB needed, ${Math.floor(facts.driveShort.free / 1048576)} MB free`, 'you'))
+  // B1704: a typed word whose instruction is not filed yet cannot travel (the outbox does not); the chat has its id.
+  for (const one of facts.pendingInstructions ?? []) warnings.push(`${one.id} (typed to ${one.chat}) is not filed yet: the outbox does not travel, so on the other PC \`work close ${one.id}\` finds nothing; start the board for a minute so its look files it, then save again`)
   for (const id of facts.reviewSteps ?? []) warnings.push(`${id} is in review: it travels as it is (its check goes on here or there)`)
   for (const one of facts.noCheckpointSince ?? []) warnings.push(`${one.id} (${one.chat}) has no checkpoint since the pause began: it goes on from its branch and History`)
   for (const one of facts.branchesGone ?? []) warnings.push(`${one.id}: its branch ${one.branch} is ${one.why}; nothing to push`)
@@ -98,6 +100,24 @@ export function heldWordsOf(outboxText) {
   return [...byId.values()].filter(one => one.state === 'waiting' && one.command !== 'resume' && typeof one.to === 'string')
     .sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
     .map(one => ({ id: one.id, chat: one.to, step: typeof one.step === 'string' ? one.step : null, words: String(one.text ?? ''), at: Number.isFinite(one.at) ? one.at : null }))
+}
+
+/**
+ * B1704: the typed words of the last `withinMs` whose instruction has no item in the store yet (`items`, by id): the look files
+ * them, but the outbox does not travel. `[{ id, chat }]`, oldest first.
+ */
+export function pendingInstructionsOf(outboxText, items, now, withinMs) {
+  const byId = new Map()
+  for (const raw of String(outboxText ?? '').split(/\r?\n/)) {
+    try {
+      const one = JSON.parse(raw)
+      if (typeof one?.id === 'string') byId.set(one.id, { ...byId.get(one.id), ...one })
+    } catch {
+      // a torn line is no word
+    }
+  }
+  return [...byId.values()].filter(one => typeof one.instruction === 'string' && !items.has(one.instruction) && now - one.at < withinMs)
+    .sort((a, b) => a.at - b.at).map(one => ({ id: one.instruction, chat: String(one.to) }))
 }
 
 /**
