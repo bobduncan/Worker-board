@@ -2,6 +2,7 @@
 // Each command prints one line of ASCII JSON; its exit code is the verdict: 0 ok, 1 not ok, 2 a wrong call.
 //
 //   node tools/landing.mjs gate-check --kind board|mod --file <gate log> [--exit <code>]
+//   node tools/landing.mjs guard-rerun --file <the guard run's log> --events <its reporter's lines>   (B1752: the guard files that may run once more alone)
 //   node tools/landing.mjs check-of --file <gate log, before any rerun>   (One check: the PC's speed and the main run's time)
 //   node tools/landing.mjs daily-due --log <data/landings.jsonl> --changed <paths>   (One check: whether this go-live makes the daily run)
 //   node tools/landing.mjs daily-own --day <YYYY-MM-DD> --file <gate log> [--reruns <rerun-step's --notes>] --out <json>
@@ -33,6 +34,7 @@ import { asRepoPath, pathsOf } from '../src/goliveFiles.mjs'
 import { guardFiles } from '../src/guardFiles.mjs'
 import { STALE_LOCK_MS, asciiJson, checkOf, pidRuns, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
 import { stopKind } from '../src/runStop.mjs'
+import { wholeOnly } from '../src/testEvents.mjs'
 
 const MIN = 60_000
 
@@ -117,6 +119,13 @@ export function command(name, args) {
     const result = gateVerdict(readText(need(given, 'file')), kind, exit)
     say(result)
     return result.ok ? 0 : 1
+  }
+  if (name === 'guard-rerun') {
+    // B1752: which red guard files may run once more alone (src/testEvents.mjs wholeOnly is the one rule): the log's named files, as gate-check reads them.
+    const verdict = gateVerdict(readText(need(given, 'file')), 'board', given.exit === undefined ? undefined : Number(given.exit))
+    const files = wholeOnly(readText(need(given, 'events')), verdict.files ?? [])
+    say({ files })
+    return files.length > 0 ? 0 : 1
   }
   if (name === 'check-of') {
     say(checkOf(readText(need(given, 'file'))))
@@ -226,7 +235,7 @@ export function command(name, args) {
     process.stdout.write(`${line}\n`)
     return 0
   }
-  throw new Error(`a wrong call: the command ${name} is not one of gate-check, check-of, daily-due, daily-own, daily-run, stop-kind, run-result, rerun-step, awake-gap, lock-take, lock-refresh, lock-release, inspect, log-line`)
+  throw new Error(`a wrong call: the command ${name} is not one of gate-check, guard-rerun, check-of, daily-due, daily-own, daily-run, stop-kind, run-result, rerun-step, awake-gap, lock-take, lock-refresh, lock-release, inspect, log-line`)
 }
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
