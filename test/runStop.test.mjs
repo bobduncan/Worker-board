@@ -491,9 +491,9 @@ test('F135: a run takes away what an earlier one of the same name left, writes d
 
 // Mutants: the record of the last look decides for a run that was not stopped (the daily run's open files).
 test('F135, the real run: in a run that ends by itself, what its last look wrote down changes nothing, though by that its file was still open', { timeout: 60_000 }, () => inFolder(async (dir) => {
-  // It ends once a look has written down that it is open.
+  // It ends once a look has written down that it is open (or after 20 s: a tool that writes nothing down must not keep the file open for good).
   const name = 'x.test.mjs'
-  writeFileSync(join(dir, name), "import { existsSync } from 'node:fs'\nimport test from 'node:test'\ntest('waits for a look', async () => { while (!existsSync('events.jsonl.open')) await new Promise(done => setTimeout(done, 10)); throw new Error('no') })\n")
+  writeFileSync(join(dir, name), "import { existsSync } from 'node:fs'\nimport test from 'node:test'\ntest('waits for a look', async () => { for (const end = Date.now() + 20000; !existsSync('events.jsonl.open') && Date.now() < end;) await new Promise(done => setTimeout(done, 10)); throw new Error('no') })\n")
   const eventsFile = join(dir, 'events.jsonl')
   const { NODE_TEST_CONTEXT: _context, ...env } = process.env
   let text = ''
