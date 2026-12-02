@@ -6,11 +6,12 @@
 // run; a line is still written when a project process uses over a core, so a lag in a game names its cause (F87, 2026-11-27 17:15).
 
 import { execFile, spawn } from 'node:child_process'
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { isChatProcess, isHeavyRun, keyOf } from './cpu.mjs'
+import { again, writeUnflushed } from './write.mjs'
 
 /** How often a line is written. */
 export const EVERY_MS = 60_000
@@ -275,9 +276,9 @@ export function nvidiaGpu({ run = execFile } = {}) {
  * The recorder. `hear(listing)` takes each of the limiter's listings (`{ list, found, adopted, level, at }`); `minute()` writes the
  * minute's line (the board calls it every EVERY_MS); `tidy()` drops old lines (at start and once a day). `probe`, `gpu`, `cpus`,
  * `threads` and `runs` are the seams: probeChild().run, nvidiaGpu(), os.cpus, the person's threads (their numbers; none without a core
- * map), and how many heavy runs hold a slot (a failed look is null).
+ * map), and how many heavy runs hold a slot (a failed look is null). B1707: `read` (the log's text) and `write` (writeUnflushed) of tidy are a test's.
  */
-export function lagRecorder({ file, cores, probe, gpu = async () => null, cpus = () => [], threads = () => [], runs = async () => null, level = () => 'full', boardPids = [], now = Date.now, log = () => {} }) {
+export function lagRecorder({ file, cores, probe, gpu = async () => null, cpus = () => [], threads = () => [], runs = async () => null, level = () => 'full', boardPids = [], now = Date.now, log = () => {}, read = path => readFile(path, 'utf8'), write = writeUnflushed }) {
   let before = null
   let after = null
   let tidiedAt = -Infinity
@@ -292,9 +293,10 @@ export function lagRecorder({ file, cores, probe, gpu = async () => null, cpus =
   const tidy = async () => {
     tidiedAt = now()
     let text
-    try { text = await readFile(file, 'utf8') } catch (error) { if (error?.code === 'ENOENT') return 0; throw error }
+    try { text = await again(() => read(file)) } catch (error) { if (error?.code === 'ENOENT') return 0; throw error }
     const kept = keepRecent(text, now())
-    if (kept.dropped > 0) await writeFile(file, kept.text)
+    // B1707: written beside and put in place, never a plain write over the kept log (a shortage of open files empties it).
+    if (kept.dropped > 0) await write(file, kept.text)
     return kept.dropped
   }
   const minute = async () => {

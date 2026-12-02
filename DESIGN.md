@@ -1655,8 +1655,8 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   **helper** (the report's `agents` true) still changes files, so it holds Safe, and the card says "Worker 2 (background
   helper runs)"; a **command** alone (`agents` false) leaves its chat still and holds nothing: "Worker 1 (background
   command runs)", and the details say that an app restart ends it; where the board is not told which (`unknown`: a Workers
-  mod that sends no `agents` (every mod until the one that does is live), or a chat read from its transcript), or not by the
-  chat's word now, it may be a helper, so it holds Safe as "background
+  mod that does not say it, an older one or one that does not know (B1648, *Whether a helper runs* under *What is
+  reported*), or a chat read from its transcript), or not by the chat's word now, it may be a helper, so it holds Safe as "background
   work", never as working (principle 3). An asleep chat's background work ended with its process. A lane the board
   cannot read still counts as working (B1611), and Resume all's reading of background work is unchanged (`showsWork`).
   *Only the chat's word now counts* (chat 1's review): a command's end starts a turn by itself, which the board does not
@@ -3667,6 +3667,18 @@ automatically create follow up steps".
    asked or an overturn; a point's " · " and a long gap no longer break the line.
 7. The second review: the page keeps the overturn's confirm for its second click (the dot and the menu); No to "Did we reach
    the goal?" takes an open re-check back too, so a later pass cannot tick it; a take-back is no change Undo takes back.
+8. B422 (place 10 of docs/robustness-2026-10.md): the verdict stays the first part of the line, no token in the brackets: it
+   already stands first, and a second form would mean reading both. `recheckOf` reads it trimmed and in any case ("Passed" by hand is
+   passed); any other word, an empty one too, is `unknown`: never failed, never passed, never an attempt. Every reader
+   leaves it out the same way: the goal guard's attempts (`goalAttempts`), the run's rounds (`roundOf`), the focus's
+   attempts, a new re-check's attempts and the overturn's why ("after a re-check whose outcome is unknown"). The page shows
+   it as unknown ("re-check outcome unknown", the run's card "The re-check's outcome is unknown"). The gap and "for you" are
+   cut at `RECHECK_GAP_CHARS` (400) with "…" within it, never through a character (`cutWords`, goalGuard.mjs, the goal's one
+   cut). Failing would look like a hand-edited "Passed" counted as an attempt, or a goal tripping its guard on lines that
+   name no failure.
+   Not changed: the rebuild ask is still found by its title, "Rebuild G<n>" at its start (`rebuildAsksOf`, rethinkFocus.mjs).
+   Every rebuild ask the partner filed since 2026-10-25 begins so; a field set by the board for any ask of the goal while it
+   is evaluated would be a guess, and a real field needs the Workers mod (chat 1, 2026-12-01).
 
 ## The goal's steps beside the map (B383)
 
@@ -3967,7 +3979,25 @@ someone deleted it.
 1. `src/write.mjs` holds the board's writes. `writeAtomic(file, data)` writes beside (`<file>.<pid>.<random>.tmp`),
    flushes to disk and puts the new file in place with a rename: the file is whole, the old one or the new one.
    `again` tries a rename, a delete or an append again on EPERM, EBUSY and EACCES (five tries; Windows holds a file for
-   a moment while a virus scanner or the indexer reads it). Every write of the board goes through it: the data files,
+   a moment while a virus scanner or the indexer reads it, and refuses a rename over a file any program has open, also for
+   an ordinary read). Its waits (40 ms times the try) end on the clock's tick; only the rename's tries come off it (B1707,
+   point 6 below). B1707 (chat 1, 2026-12-01): `again` also tries a shortage of open files again (EMFILE in this process,
+   ENFILE on the PC; `SHORT`, a list of its own and never in `BUSY`, which the loop claim reads as another process's claim:
+   a shortage there stays an error). The real case: 14 November, 12:10:50 to 12:10:58, five such errors in
+   board-errors.log. On Windows an open that fails this way has made its file already, so `writeBeside` writes each try of
+   the new file under a new name and removes the failed one (`writeAtomic`, the work store's `putInPlace`, the goal map's
+   `rewrite`); and a plain writeFile has emptied the file it should replace, so a plain write over a kept file is never
+   right (the project's settings.local.json in codeJobs.mjs, the app's account record, the lag log: beside and in place
+   since B1707, with their reads tried again too). A long shortage: each read, append and write gives up with EMFILE after
+   about 0.45 s; nothing is emptied, torn or left beside; a call or loop that needs a file fails, shows it and tries again at
+   its next look. A read whose result is written back over the same file (chat 1's review of B1707) is tried again too, and only a
+   file that is not there counts as empty (or one that does not parse, where the code took that before): any other error stops
+   the write, as the write now outlasts a shortage that the read gave up on. Such reads: the PC's list of boards, the providers' setup,
+   the backlog view and its record, the kept limit readings (src/limitReadings.mjs: a failed read builds the state from the last
+   readings read, so no limit's stop ends for it; each read and write there is one run of the loop 'limit-readings', so a failure
+   shows, clears once it works, and never stops a hand's report), the plan's record of the board's writes, the asset queue's asks,
+   the app's account record, the person's demo feedback and the backup load's config.json and user settings. Failing would
+   look like an EMFILE line in board-errors.log with an emptied or missing file. Every write of the board goes through it: the data files,
    the settings, the launch entry, the list of boards, the work store (`putInPlace`, `removeItem`), the goal map and
    its daily copy, the ideas, the backlog view, the CPU level, the port file, a new project's files and Codex's
    pictures. A module that takes its file functions as `fs` (the tests' files in memory) keeps them; without `open` a
@@ -3994,7 +4024,25 @@ someone deleted it.
    recap that could not be written is said in the goal's re-check; the chats' names record holds a held rename once.
 5. The tests take their folders away with retries (`test/tempDir.mjs`, `maxRetries` on every clean-up); the two-board
    test runs on fixed ports below the system's own range and waits for a stopped board's port.
-6. Not in it: the data layout of any file; files made new under a name of their own (a pasted picture, a brainstorm
+6. **A file that is read often (B1707, chat 1's F126, 2026-12-01).** In B1674's go-live readForWait.test.mjs's case "the wait
+   also waits for a field that comes in a later write" failed once on its 3 s limit; its write was still trying its rename.
+   Windows refuses a rename over a file while any program has it open, also for an ordinary read, and all timers on the PC
+   end on one clock tick (about every 15.6 ms; 64 to 71% of one program's timers ended within 1 ms of another's). So the
+   rename's fixed waits met the readers that woke with them: with one program that read every 20 ms, 3 of 85 writes failed
+   for good. `moveInPlace` now makes ten quick tries first (a timer of 1 ms before each, `RENAME_QUICK`), then the seven waits
+   as before (60 ms times the wait), and after each timer it lets a random 0 to 16 ms pass without one (`TICK_MOST_MS`), a
+   turn of the loop at a time (`renamePause`, setImmediate), so the try comes off the tick: with 2 to 16 programs that read
+   every 20 ms no write failed. It blocks nothing else, costs at most 16 ms of one core per refused try and never gives up
+   earlier than before (the case after the PC woke). Everything that goes through `moveInPlace` gets it (the work store,
+   `writeAtomic`, `writeUnflushed`, the goal map); `again`'s other uses (reads, deletes, appends) wait as
+   before. What stays: a reader that never pauses (with one, 3 of 54 writes failed), and a read that stands still for over
+   about 2 s (single opens and renames stood still for up to 1.9 s beside a go-live check; why is not known). The test's two
+   waiting cases go by what happened, never by the clock (the write starts after the second look and takes as long as it
+   needs; the first look after its end must see it; a failed write ends the wait with its own error), and "at once" counts
+   the looks. `writeFeedback` (the person's answers in a demo) goes through `writeAtomic` too: its one rename had no second
+   try. Failing would look like one of these cases failing in a go-live again, or a new refused rename in board-errors.log
+   while no other program holds that file for longer. Trials: the project's logs/read-blocks-write-trial/.
+7. Not in it: the data layout of any file; files made new under a name of their own (a pasted picture, a brainstorm
    thread's first file, the store's id claims), which are never written over.
 
 ## An ask's title and its context (B452)
@@ -4222,7 +4270,7 @@ reads, so all of them were looked at:
    longer "it is not there". 2026-11-13 (chat 1): a rename refused once with EPERM right after the PC woke (an indexer or
    a virus scanner holding the file) had the head line say "Loop-lock failing since 20:59 ... also telling the chats where the
    board is" for over an hour while both files were fine, because nothing cleared either: now `moveInPlace` tries the rename
-   eight times (`RENAME_TRIES`, 60 ms times the try: about 1.7 s), `loopGate` reports every heartbeat that answered
+   eight times (`RENAME_TRIES`, 60 ms times the try: about 1.7 s; since B1707 ten quick tries first, above (B406, point 6)), `loopGate` reports every heartbeat that answered
    (`onSucceeded` → `loops.succeeded('loop-lock')`), the bridge note is claimed until it is written (src/bridgeClaim.mjs
    `claimUntilWritten`, a backoff up to a minute, the board closing ends it; the start and the loops' gain wait for its FIRST
    try alone, so the note is there for the chats before the loops run and a lasting refusal holds nothing longer than one write;
@@ -5454,7 +5502,7 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
 - **A call that runs at the load (B1647, Workers mod 0.40.0)** and then starts background work (a long command the app moves there
   itself, a call that waited for a popup): the old copy notes the task when the call ends, after the new one went on from the
   record, so the chat said that nothing runs, and a worker read "Stopped" while its work went on. Now the record names the chat's
-  own Bash, PowerShell and Monitor calls that still run (`calls`, each by its `tool_use_id`, which the rows name too; written when
+  own Bash, PowerShell, Monitor and (B1648) Workflow calls that still run (`calls`, each by its `tool_use_id`, which the rows name too; written when
   such a call's hook begins, before it waits for anything, and when it ends, never with neither the call nor its task in it). The
   new copy reads their results from the rows (`readGap`, the one read of the rows after a load, for a note between the copies
   too): at every ping, also in the turn (a compaction may take the row), and at the turn's end before it is told, for a second
@@ -5477,6 +5525,27 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   - **What failing would look like:** a worker reads "Stopped", or a chat idle with nothing in the background, while a command
     called before a load still runs; or a chat says background for up to 45 minutes after such a command ended. **Not proven
     live:** no load is made on purpose, so the tests are its proof.
+- **Whether a helper runs (B1648, `agents`)** is never in the record: one may start or end between two copies, so the first
+  report asks the engine's list anew (a late one leaves it out), and `since` stays. While a turn is doubted it is left out
+  too: so in an idle chat for about the first 10 minutes after a load, or until its own next turn ends. Only a workflow
+  is in the record, as no list names it: `isHelper` marks its task (a task without the mark, as in a record of 0.40.0, is a
+  command or a Monitor). It is a call that may start background work too, so the rules of B1647 hold for it: a
+  workflow whose call ran at the load counts as a guess, and while that call is not read yet `agents` is left out,
+  also after the 10 minutes in which the call itself counts. **Its note may be in no row:** the app keeps a note that
+  came into a running turn as an attachment (as both of 2026-11-23), so after a load such an end is not seen. The task
+  then stays until its limit: 45 minutes or 6 hours, as any task taken over or guessed.
+  - **When that limit drops a workflow with no end heard**, it may still run, so the mod never says false after that
+    (`dropBackground`, `droppedHelpers`): `agents` is left out until its end's note, a TaskStop, a /clear or a new
+    process. A load does not end this: the record keeps the dropped ids (`dropped`), also with no task left; an end that was
+    heard before the record was read counts, and the rows are read once for a note between the copies. A dropped id is not
+    counted again. The time that ran out is no end of it. For a command or a Monitor it is, as before.
+    **A damaged record loses the marks and the dropped ids:** that start is not sure for 10 minutes. After that, `agents` may
+    say false beside a command while such a workflow runs, unless the newest rows name it (a guess, 45 minutes, then dropped).
+  - **This changes `agents` alone** (chat 1's rule). Beside a command the report stays `background: true`, so Safe is held as
+    "background work". **With nothing else running it says `background: false`, as before: the chat reads free, and Safe can
+    come while that workflow may still run.** If it were held on, the board would refuse the very clear that ends this.
+    A chat that is never cleared (the main chat, a partner) keeps leaving `agents` out until that end or a new process, also
+    when the workflow ended unheard long ago.
 - **A host that refuses or is late decides nothing.** No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
   late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a
@@ -5500,7 +5569,14 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   load at the latest; the next turn's start ends it too. These times do not count while the PC sleeps: a ping over 2 minutes
   late moves them on by that long (`stayAwake`); a Monitor's own deadline stays. A copy never writes over a newer one's record.
 - **A /clear** (a new session in the same process): 0.30.0's rule F stays. The old conversation's shells may run on and their
-  notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too.
+  notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too. **A workflow that
+  still runs stays (B1648, the core review):** the app lets it run on after a /clear (read in the app's code, 2.1.330), and it
+  still changes files. Without this the chat would say that nothing runs, or `agents` false beside a new command, and Safe
+  could come. Like the subagents, which the engine's list still names, it counts until its end's note in the new conversation or
+  a TaskStop (`clearBackground`). It gets a limit of 6 hours when it has none, as its end may not be heard any more. A /clear
+  before a late host answer does the same for the workflows in the record. The dropped ones go. Two it does not keep:
+  one whose call ran at the load and is not read yet, and one that only an unsure start's look at the rows would have found.
+  Until a late answer comes, the chat says after that /clear that nothing runs.
 
 **What goes on besides** the report, the background list (the one list there is), the turn and the open questions (their asks,
 and a popup's, are closed at the turn's end): the last turn's context for a clear (a chat that waits for another chat's answer
@@ -5510,7 +5586,8 @@ twice), the takes that make such a line stale, the ids typed, the run stamped on
 two was never told typed), the words beside the next prompt, who the chat is.
 
 **What a load still loses, at a cost** (each only after a call that ran at the load, so rare; then as before B1647: the task is
-not counted, once the 10 or 45 minutes of "it may run" are over): its call had its result before an unsure start read the rows (the
+not counted, once the 10 or 45 minutes of "it may run" are over; B1648: if it was a workflow, `agents` may then say false beside a
+command while it runs): its call had its result before an unsure start read the rows (the
 host answered late), or that one read failed; a compaction took its row before any ping read it; the load came in the few milliseconds between the start of the call's hook and
 the write of its record; the load of 0.40.0 itself, as 0.39.0
 named no calls. And a task whose end came into a running turn unheard, or whose Monitor's note had no status, counts its whole 45
@@ -5922,13 +5999,59 @@ timers. Now each chat says it (principle 3, know don't guess).
 - **What is reported** (the Workers mod 0.19.0): `busy` from a turn's start, `idle` at its end, `asking` while a
   question to the person (the app's form, AskUserQuestion) is open, each with since when. Idle carries `background:
   true` while background work of the chat still runs: the shells and monitors it started (the mod keeps their task ids
-  from its own tool calls; a TaskStop and the app's note that a task ended take one out) and the subagents it started
-  (`$.agent.list`; B1612: with `agents`, whether one of these runs, left out when the app does not answer; the board
+  from its own tool calls; a TaskStop and the app's note that a task ended take one out), the workflows it started (B1648,
+  kept the same way) and its subagents (`$.agent.list`), with `agents` beside it (*Whether a helper runs*, below; the board
   keeps it over a restart, and only Pause all reads it); since 0.25.1 no Stop hook is behind it (the app's guard skips the classic hooks on a work login). Its
   end wakes the chat with a turn of its own, whose end says it again. A turn that ends while the form is open stays
   asking until the answer: then busy, or idle when no turn runs. A turn cut short (Esc, an API error) changes no id:
   what the chat started and the app has not said ended stands. When its session ends (not a /clear) it reports
   `ended` once. Model and effort are not reported: the app's record of the chat stays the one place for them.
+- **Whether a helper runs** (B1648, 2026-12-01, the mod's part of B1612; the person, 2026-11-30: "A the mod says when a
+  helper runs"). An idle report with `background: true` also says `agents`: **true** while a helper of the chat runs, **false**
+  when only commands and monitors do. No other report has it (board.ts `reportOf`).
+  - *A helper* is a subagent that the engine's list names as pending, running or waiting (`agentsRunning`, the one rule: the
+    clear and the compaction go by it too, `busyWhy`), or a **workflow**. The list leaves a workflow's agents out (the
+    API types of Claude Code 2.1.330), so a workflow is kept like a background command, by the `taskId` of its result
+    (`startsHelper`, `helperIds`), until its end's note or a TaskStop, also over a /clear. Without that, `agents` would be false beside a
+    command while the workflow's agents work, and alone the chat would read as free. A result with an `error` started nothing.
+  - *A TaskStop* is the end of any task, live and in the rows, only when it worked, or when the app answers that the task is
+    over. That answer starts with one of two texts (Claude Code 2.1.330) and names the id that was asked for: "Task <id> is
+    not running (status: completed)" (or failed, or killed) or "No task found with ID: <id>"; 12 of 635 real calls got
+    one. Without them a TaskStop could not end a task whose end nobody heard, and the board would keep refusing the
+    chat's clear. One rule, `stoppedTask`: a refused call (this mod's own word in a pause is a real row like that), any
+    other text, status (paused) or id, or no answer yet ends nothing. When a later app changes the texts, the cost is a
+    needless "true", never a wrong "false". Before, after a load, such a refused call ended a workflow that still ran.
+  - *Left out* where the mod does not know, as a wrong "false" lets Safe come while a helper still writes (left out, the board
+    takes it as one that may run): the list failed, or gave no answer within a second; after a load, while it is not sure
+    what runs, a turn may still run, a call that ran at the load is not read yet, or the host has not answered; and after a
+    dropped workflow ("A load of the mod inside a running chat"). Every ping asks again.
+  - *The list is now read beside a command too*, and for a second at most, so no idle report waits for a slow one. With
+    nothing else known a late list means, at a turn's end and after a load, that a helper may run: `background: true` until
+    the next ping (before, the report waited for it). Its cost: the board may refuse an owed clear at that turn's end, and
+    the next task's line then comes without it. **At a ping** a late list changes neither `background` nor `since`, as no helper
+    starts while the chat is idle; `agents` alone is left out, so in a pause a chat with only a command loses Safe for about 5
+    seconds. A turn that begins meanwhile stays busy.
+  - *A change of `agents` alone* is told at once and keeps `since`: the chat has been idle for as long as before (before, the
+    mod compared only the state and `background`, so a helper that ended beside a command would have held Safe for good).
+  - *Limits.* The two workflows in Worker 4's chat (2026-11-23) ended in the turn that started them, with their note in that
+    turn (the mod hears it as a prompt). Others ran on while their chat was idle: one of 2026-11-10 from 22:13:37 to
+    22:35:31 UTC, with its note as a prompt of its own. Both kinds are tests. A workflow that was already running when 0.41.0
+    came is not known: older versions noted none.
+  - *A workflow stopped with the app's Stop button, or paused, stays "true"* (read in the app's code, 2.1.330; no real case
+    found). A stop there sends only a passive note, which starts no turn and never reaches the mod, also not with a
+    later turn. The note of a pause has no status, so it is no end (the workflow may go on), and a resume gives it a new
+    id. So the chat says that a helper runs when none does: nothing is lost, but Safe is held and the chat's own clear
+    is refused. What ends it: a TaskStop of that id, its limit after a load or a /clear (45 minutes or 6 hours; the
+    time alone says no "false", see dropped workflows), or a new process.
+  - *What reads it:* the pause card with its Safe (B1612), each chat's Paused status in the pause (B1646), and from that a
+    step's worked time (B1651, `history.mjs` `isWorkedLine`): in the person's pause a chat with only commands (`agents`
+    false) has the status Paused, so its step's time left stands still. A wrong "false" would stop that time too while a
+    helper works; left out, it counts on.
+  - *What failing would look like:* "safe to restart" while a subagent or a workflow still works, or a time left that stands
+    still in a pause while one does; a chat that reads Free while its workflow runs; or
+    a chat with only a command that holds a pause as "background work" or a helper that is long gone
+    (right only after a load, after a dropped workflow, and for a workflow stopped or paused in the app). Tests: `mods/workers/hooks/reload.test.ts` (B1648) for the
+    bodies the mod sends, and `test/pauseBanner.test.mjs` from the same bodies (`bodies.ts`, one copy) to the card and Safe.
 - **When:** at once on every change (`POST /api/bridge/report`, not awaited: no turn waits on the board), and with
   every take, the mod's 5-second ping (`report` in its body). While a clear is on its way the take is skipped and the
   report alone goes at every ping, so a clear that takes long does not turn the chat unknown; the idle of the turn's
@@ -10948,6 +11071,15 @@ only showed in the full gate's result after the slot's wait and the whole run.
   verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
+- **F133 (2026-12-01):** B1693's go-live was refused after its full run (6.5 min) on the supervisor's boundary test, which reads every file's
+  imports but was not on the list. So eight more whole-repository tests are on it: each test file that lists the repository's own files, or a whole
+  folder of them, for a rule, where a change elsewhere can turn it red, that is fast, and in which nothing depends on time. Alone each took 0.2 to 0.5 s, and the
+  step status test 2.0 s. The whole set of 14 took 2.5 to 4.3 s (1 s before).
+  **Off on purpose:** compareWithMain (one such test; it also has real PowerShell and node runs with limits of 60 s, so it depends on time, and a
+  slow PC could refuse a good change), goliveFiles (two such tests, 9.0 s alone; with it and compareWithMain the set took 17 s, over the 15 s it
+  may take) and goalDefinition (one such test, only for the help pictures; 3.8 s). A test of a fixed list of some files is no guard.
+  A guard file that is red refuses the go-live in its first seconds, with no second run alone and no comparison with main, so it must not
+  depend on time. In 302 go-live logs the eight were red three times, each time on such a rule (boundary twice, pickRuleWording once).
 
 ## Ticket order: a waiting run is never out of sight (2026-11-30, chat 4, chat 1's word and review)
 
@@ -11388,3 +11520,37 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
   30 minutes, and `repair-repeats` speaks up at a third word within a day.
 - **Tests**: `test/supervisor/unaskedWord.test.mjs` (over time, with the outbox on disk and restarts), `test/guardWaiting.test.mjs` (the
   file) and `test/guardWaitingBoard.test.mjs` (the goal guard on a running board).
+
+## PowerShell's text: one rule (B1712, F127, 2026-12-01)
+
+The fault: Windows PowerShell 5.1 writes its output in the console's code page (850 on this PC) and the board read it as UTF-8. In
+that page 31 characters of a command line become control characters (→ ← • ○ ▲ ...), six become a plain quote (“ ” „ ...) and ＼ a
+backslash. While any program with such a character ran, both process lists broke ("Bad control character", "Expected ',' or '}'",
+or a null list): the watcher started nothing, so a board that was down stayed down, and the CPU levels and the sync check lost their
+list. é came back as �, so a keeper in a folder named é was not found, and curly quotes that looked like JSON could add a made-up
+process to the list (which also decides which browsers the board closes). Trials: `logs/process-list-trial/` in the project folder.
+
+The rule (`src/psText.mjs`), for every PowerShell whose text the board reads:
+
+- The runner puts `UTF8_RULE` (`[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false`, in a try) in front of the script
+  (`inUtf8`), before the script's own `$ErrorActionPreference = 'Stop'`; a console that refuses it leaves the output as before.
+  Chosen over "PowerShell writes only ASCII" (`\uXXXX` after ConvertTo-Json): one rule for every script, path and error text, where
+  the ASCII way fits JSON only and must end each script.
+- Every reader reads UTF-8 (`setEncoding('utf8')`: a character of several bytes may be cut between two chunks) and drops a
+  byte-order mark at the start (`withoutMark`, `parsePsJson`).
+- A listing that cannot be read throws, never reads as an empty list, and keeps its reason: which way it failed ("was not JSON: <JSON's
+  fault> at position N", or "lacks this process") and never a piece of the listing (a command line may hold a key or the person's
+  words). `jsonFault` keeps only Node's whole messages of a known form (chat 1's review of 017ab98d): one ending in " at position N"
+  keeps its words without " in JSON" and that position, from the end ("Expected ',' or '}' after property value at position 58");
+  "Unexpected end of JSON input" as it is; an "Unexpected token" message, which quotes the start of the text, only "Unexpected token",
+  no position; anything else "not JSON". `keeperStart.mjs` `readProcessList` / `listNodeProcesses` give it to start-board.mjs (runs;
+  `--stop` through `keepersToStop`), the watcher, `tools/carry.mjs` and `startKeeper`'s fallback line.
+- Not changed: an empty answer to cpu.mjs's process listing still reads as an empty list (`parseListing`, as on main); no real way to
+  that is known (a failing script ends with an error).
+
+The places: `cpu.mjs` `powershell` (the CPU levels, the sync check, the busiest programs, the topology, Away's keepers;
+`parseListing`, `parseMasks`, `parseSetAnswer`), `keeperStart.mjs` `powershell` (the node listing, the WMI start),
+`work/holders.mjs` `runScript` (its two scripts no longer set the page themselves), `supervisor/browsers.mjs` (error texts),
+`codex.mjs` `findStoreCodex` (a path), `newProject.mjs` `makeShortcuts` (names and error texts). Not changed: land.ps1 (it writes
+its list into a UTF-8 file itself), the test queue's fence (numbers only), netstat (port and process id only), and what the board
+sends on PowerShell's standard input. Tests: `test/psText.test.mjs`, `test/psTextWindows.test.mjs` (real processes, Windows only).

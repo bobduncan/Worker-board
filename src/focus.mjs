@@ -530,7 +530,9 @@ async function overturnTick(node, ctx, goalsAt) {
     if (now === undefined) return { ok: false, why: 'gone' }
     late = now.state === 'done'
     if (late) return { ok: false, why: 'late' }
-    why = isRecheckOpen(now) ? 'before its re-check came' : now.rechecks.at(-1)?.verdict === 'failed' ? 'after the re-check failed' : 'without its re-check'
+    // B422: a re-check whose verdict the board can't read is neither failed nor missing.
+    const last = now.rechecks.at(-1)?.verdict
+    why = isRecheckOpen(now) ? 'before its re-check came' : last === 'failed' ? 'after the re-check failed' : last === 'unknown' ? 'after a re-check whose outcome is unknown' : 'without its re-check'
     // 2026-10-24: a ticked goal ends the guard's trip: its evaluation, and the board's ask before one (withdrawn).
     withdraw = askingOf(now)
     const state = setGoalState(text, node.id, 'done')

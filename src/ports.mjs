@@ -20,7 +20,7 @@ import { basename, dirname, join } from 'node:path'
 
 import { parseWorktrees } from './folders.mjs'
 import { pathKey } from './games.mjs'
-import { again, removeFile, writeAtomic } from './write.mjs'
+import { absentAs, again, removeFile, writeAtomic } from './write.mjs'
 
 /** A copy's own port is taken from here up: above the ports that were given by hand (4311, 4312). */
 export const OWN_PORTS_FROM = 4320
@@ -237,9 +237,13 @@ export function chooseHome({ project, configured, gamePort, boards, busy = [], p
 
 const isThere = path => stat(path).then(() => true, () => false)
 
-/** The boards of the PC's list whose project folder is still there: a project that is gone holds no port. */
-export async function readBoards(file) {
-  const boards = parseBoards(await again(() => readFile(file, 'utf8')).catch(() => ''))
+/**
+ * The boards of the PC's list whose project folder is still there: a project that is gone holds no port. B1707 (chat 1's review):
+ * `strict` for a read whose list is written back (register, unregister): only a list that is not there is empty; any other error
+ * (a file held for longer, too many open files) throws, so the write never replaces the list with one board. `read`: a test's.
+ */
+export async function readBoards(file, { strict = false, read = readFile } = {}) {
+  const boards = parseBoards(await again(() => read(file, 'utf8')).catch(strict ? absentAs('') : () => ''))
   const there = await Promise.all(boards.map(one => isThere(one.project)))
   return boards.filter((_one, at) => there[at])
 }
@@ -297,9 +301,9 @@ async function withLock(file, work) {
  * Writes a board into the PC's list (`{ project, folder, port, gamePort, asked }`), in the place of its project's
  * entry. Projects that are gone leave the list. The file is written whole and then moved into place.
  */
-export async function registerHome(file, board) {
+export async function registerHome(file, board, { read = readFile } = {}) {
   return withLock(file, async () => {
-    const listed = await readBoards(file)
+    const listed = await readBoards(file, { strict: true, read })
     const mine = { project: board.project, folder: board.folder, port: board.port, gamePort: board.gamePort, asked: board.asked }
     const at = listed.findIndex(one => pathKey(one.project) === pathKey(board.project))
     const boards = at < 0 ? [...listed, mine] : listed.map((one, index) => (index === at ? mine : one))
@@ -309,9 +313,9 @@ export async function registerHome(file, board) {
 }
 
 /** B320: takes a project's board out of the PC's list (a new project that could not be made). */
-export async function unregisterHome(file, project) {
+export async function unregisterHome(file, project, { read = readFile } = {}) {
   return withLock(file, async () => {
-    const boards = (await readBoards(file)).filter(one => pathKey(one.project) !== pathKey(project))
+    const boards = (await readBoards(file, { strict: true, read })).filter(one => pathKey(one.project) !== pathKey(project))
     await writeAtomic(file, `${JSON.stringify({ boards }, null, 2)}\n`)
     return boards
   })
