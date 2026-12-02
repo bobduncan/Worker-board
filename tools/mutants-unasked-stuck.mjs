@@ -26,6 +26,7 @@ const MUTANTS = [
   ['the board off time counts', STUCK, 'const ms = view.now - from - offBetween(view.gaps, from, view.now)', 'const ms = view.now - from'],
   ['a word that is only taken gets 60 minutes', STUCK, 'if (ms > (one.stand.typed ? UNASKED_ACT_MS : UNASKED_TAKEN_MS))', 'if (ms > UNASKED_ACT_MS)'],
   ['a word that is only taken is never late', STUCK, "if (one.stand?.is !== 'arrived') continue", "if (one.stand?.is !== 'arrived' || !one.stand.typed) continue"],
+  ['the hour begins again after a pause even for a wait stuck when it began (the incident flickers gone and back)', STUCK, 'if (ms > limit || wasStuck)', 'if (ms > limit)'],
   ['the key has no start of the wait', 'src/supervisor/rules/watch.mjs', 'key: `unasked-stuck ${one.id} ${one.since}`', 'key: `unasked-stuck ${one.id}`'],
   ['the key has the time of the look', 'src/supervisor/rules/watch.mjs', 'key: `unasked-stuck ${one.id} ${one.since}`', 'key: `unasked-stuck ${one.id} ${view.now}`'],
   ['the health line always belongs to the rule', STUCK, "export const canActOn = (view, id) => ['arrived', 'spent'].includes(unaskedWaitsOf(view).find(one => one.id === id)?.stand?.is)", 'export const canActOn = () => true'],

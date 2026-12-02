@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { goneOf } from '../../src/supervisor/gone.mjs'
 import { oddLines } from '../../src/supervisor/health.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import { UNASKED_WHY } from '../../src/work/resultCheck.mjs'
@@ -29,7 +30,7 @@ async function watch(w, base, from, to, { pauses = [], gaps = [], on = {} } = {}
     const pause = pauses.find(one => now >= one.from && now < one.to)
     const ended = pauses.filter(one => one.to <= now).at(-1)
     for (const one of await w.look(now, {
-      pause: pause !== undefined ? { state: 'pausing', since: pause.from } : ended === undefined ? null : { state: 'running', since: ended.to },
+      pause: pause !== undefined ? { state: 'pausing', since: pause.from } : ended === undefined ? null : { state: 'running', since: ended.to, pausedSince: ended.from },
       gaps: gaps.filter(gap => gap.to <= now),
     })) {
       if (!first.has(one.key)) first.set(one.key, m)
@@ -182,7 +183,7 @@ for (const kind of KINDS) {
       ['a pause from 30 to 150: the hour begins again when it ends', [[30, 150]], [], 213],
       ['a pause that spans the hour (50 to 150)', [[50, 150]], [], 213],
       ['a pause after the hour (90 to 150): it was found at 63 already', [[90, 150]], [], 63],
-      ['two pauses (30 to 60 and 100 to 160)', [[30, 60], [100, 160]], [], 222],
+      ['two pauses (30 to 60 and 100 to 160): the record keeps only the last, whose start is an hour after the wait began, so it stands on at once', [[30, 60], [100, 160]], [], 162],
       ['the board off from 30 to 630 minutes', [], [[30, 630]], 663],
     ]) {
       const { w, found } = await hour(pauses, gaps, 24 * 60)(t)
@@ -192,8 +193,8 @@ for (const kind of KINDS) {
       if (pauses.length > 0 && minute > 63) assert.ok(w.notes[0].at >= base + pauses[0][1] * MIN, 'no note while the person pauses')
     }
     const { found } = await hour([[90, 150]])(t)
-    // Not at the pause itself (90 to 147); the hour begins again when it ends, so again from 213, under the same key (one incident).
-    assert.equal(found.looks.get(keyOf(kind)), (87 - 63) / 3 + 1 + (12 * 60 - 213) / 3 + 1)
+    // Not at the pause itself (90 to 147); it was stuck when the pause began, so it stands on at once after it, under the same key.
+    assert.equal(found.looks.get(keyOf(kind)), (12 * 60 - 63) / 3 + 1 - 20)
   })
 
   test(`${kind.name}: a restart at any point: the same minute, one incident, one note`, async t => {
@@ -301,4 +302,30 @@ test('the incident and the note are one text, and the two kinds of wait say diff
     said.push(incident.evidence.replace(/B7's wait began at [\d: -]+; its word was typed at \d\d:\d\d\. /, ''))
   }
   assert.notEqual(said[0], said[1])
+})
+
+test('a pause that ends: the incident never goes gone and comes back inside one wait (the gone clock of an hour, gone.mjs)', async t => {
+  for (const [what, pause, standsOn] of [['stuck when the pause began (90 to 150)', [90, 150], true], ['not yet stuck (30 to 150): the hour begins again', [30, 150], false]]) {
+    const w = await world(t, PLAIN.items())
+    await typedAt(w, PLAIN)
+    let lastSeen = null
+    let runs = {}
+    const base = PLAIN.due
+    const pauses = [{ from: base + pause[0] * MIN, to: base + pause[1] * MIN }]
+    const gone = []
+    for (let m = 3; m <= 6 * 60; m += 3) {
+      const now = base + m * MIN
+      const inPause = now >= pauses[0].from && now < pauses[0].to
+      const found = await w.look(now, {
+        pause: inPause ? { state: 'pausing', since: pauses[0].from } : now >= pauses[0].to ? { state: 'running', since: pauses[0].to, pausedSince: pauses[0].from } : null,
+      })
+      runs = w.answer.runs
+      if (found.length > 0) lastSeen = now
+      if (lastSeen !== null && goneOf({ incident: { lastSeen }, runs: runs['unasked-stuck'], now, gaps: [] }).gone) gone.push(m)
+      if (m === 210 && standsOn) assert.equal(found.length, 1, what)
+    }
+    // Stuck before the pause: never gone. Not yet stuck: no incident before the pause, so nothing to go gone, and one from 213.
+    assert.deepEqual([what, gone], [what, []])
+    assert.equal(w.notes.length, 1, what)
+  }
 })

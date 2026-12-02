@@ -60,9 +60,14 @@ export function unaskedStuckOf(view) {
   for (const one of unaskedWaitsOf(view)) {
     if (one.stand?.is === 'spent') found.push({ ...one, kind: 'lost', ms: 0 })
     if (one.stand?.is !== 'arrived') continue
+    const limit = one.stand.typed ? UNASKED_ACT_MS : UNASKED_TAKEN_MS
     const from = afterPause(view.pause, one.stand.at)
     const ms = view.now - from - offBetween(view.gaps, from, view.now)
-    if (ms > (one.stand.typed ? UNASKED_ACT_MS : UNASKED_TAKEN_MS)) found.push({ ...one, kind: 'silent', ms })
+    // The hour begins again when a pause ends, unless the wait was stuck when that pause began (the record keeps `pausedSince`): then it
+    // stands on, or its incident would go gone (an hour unseen) and come back inside one wait.
+    const paused = view.pause?.state === 'running' ? view.pause.pausedSince : undefined
+    const wasStuck = Number.isFinite(paused) && paused - one.stand.at - offBetween(view.gaps, one.stand.at, paused) > limit
+    if (ms > limit || wasStuck) found.push({ ...one, kind: 'silent', ms: Math.max(ms, 0) })
   }
   return found
 }

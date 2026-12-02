@@ -102,6 +102,7 @@ export async function world(t, items) {
       self.clock = now
       Object.assign(self, more)
       const answer = await self.runner.run()
+      self.answer = answer
       return answer.findings.filter(one => one.rule === 'unasked-stuck')
     },
     /** The state of the world as the health summary reads it. */
