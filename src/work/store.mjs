@@ -19,7 +19,7 @@ import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'nod
 import { join, resolve } from 'node:path'
 
 import { UNMARKED } from '../rebuildMarks.mjs'
-import { absentAs, again, besideOf, moveInPlace, removeFile, writeNew } from '../write.mjs'
+import { absentAs, again, moveInPlace, removeFile, writeBeside } from '../write.mjs'
 import { storeProblems } from './adapter.mjs'
 import { DEFAULT_FLOW, parseFlow } from './flow.mjs'
 import { parseItem, serializeItem, validateHead, valueOf } from './item.mjs'
@@ -28,6 +28,7 @@ import { heldLine } from './names.mjs'
 import { stamp } from './migrate.mjs'
 import { PAUSE_FILE, parsePause } from './pause.mjs'
 import { PARTNER_FILE, parsePartnerAnswers } from './partnerAnswers.mjs'
+import { writerName } from './reportLines.mjs'
 import { CLEARED_FILE, parseAutopilotCleared } from './autopilotCleared.mjs'
 import { OBSOLETE_FILE, parseObsolete } from './obsolete.mjs'
 
@@ -49,10 +50,11 @@ async function putInPlace(file, text, fs, expected) {
   const before = await readOr(fs, file, null)
   if (expected !== undefined && before !== expected) return { ok: false, why: `${file.split(/[\\/]/).at(-1)} changed in the meantime` }
   if (before === text) return { ok: true, changed: false }
-  // B406: flushed beside, and put in place tried again while Windows holds the file.
-  const beside = besideOf(file)
+  // B406: flushed beside, and put in place tried again while Windows holds the file. B1707: the file beside under a new name
+  // for each try (writeBeside), as a failed open has made its file already.
+  let beside = null
   try {
-    await writeNew(beside, text, fs)
+    beside = await writeBeside(file, text, fs)
     if (await readOr(fs, file, null) !== before) {
       await fs.rm(beside, { force: true })
       return { ok: false, why: `${file.split(/[\\/]/).at(-1)} changed in the meantime` }
@@ -61,7 +63,7 @@ async function putInPlace(file, text, fs, expected) {
     forget(fs, file)
     return { ok: true, changed: true }
   } catch (error) {
-    await fs.rm(beside, { force: true }).catch(() => {})
+    if (beside !== null) await fs.rm(beside, { force: true }).catch(() => {})
     return { ok: false, why: `${file.split(/[\\/]/).at(-1)} could not be written: ${error.code ?? error.message}` }
   }
 }
@@ -369,7 +371,7 @@ async function claimId(dir, letter, fs) {
 /** The item with one more History line: `- <date time> <who>: <what>`. */
 export function appendHistory(item, who, what, now) {
   const sections = new Map(item.sections)
-  sections.set('History', [...(sections.get('History') ?? []), `- ${stamp(now)} ${who}: ${what}`])
+  sections.set('History', [...(sections.get('History') ?? []), `- ${stamp(now)} ${writerName(who)}: ${what}`])
   return { ...item, head: new Map(item.head), sections }
 }
 

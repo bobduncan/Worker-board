@@ -405,8 +405,11 @@ test('review 9: sideWordsOf passes only a session the board does not know under 
   const b = await open(t)
   const asMain = await workApi({ action: 'note', to: 'main', text: 'hi', chat: 'Main' }, ctx(b, NOW, 'side'))
   assert.equal(asMain.status, 403, 'a side call named Main has no list role')
+  // B1682: the API refuses a listed chat's name by itself, also for the words; a name of its own is taken.
   const said = await workApi({ ...wordsOn('G60'), chat: 'Main' }, ctx(b, NOW, 'side'))
-  assert.equal(said.ok, true, said.why)
+  assert.equal(said.status, 403, 'a side call named Main is refused')
+  const own = await workApi({ ...wordsOn('G60'), chat: SIDE }, ctx(b, NOW, 'side'))
+  assert.equal(own.ok, true, own.why)
   assert.equal((await chat(b, SIDE, wordsOn('G60'))).status, 403, 'a chat that is no list chat is a side chat only when the bridge says so')
   assert.equal((await chat(b, 'Worker 5', wordsOn('G60'))).status, 403, 'a worker does not call words')
   assert.equal((await chat(b, 'Advisor', wordsOn('G60'))).status, 403, 'the partner does not call words')

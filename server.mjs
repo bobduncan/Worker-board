@@ -108,7 +108,8 @@ import { productPlanFile, readMove } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
-import { keptReadingsOf, newestPerWindow, readingOfAnswer } from './src/limits.mjs'
+import { newestPerWindow, readingOfAnswer } from './src/limits.mjs'
+import { keptReadingsForWrite, readingsKeeper, writeBackReadings } from './src/limitReadings.mjs'
 import { readSetup, setupAction, startSetup, FINISHED as SETUP_FINISHED } from './src/providers/setup.mjs'
 import { providerCards, mayUse as mayUseProvider, verifyOne, checkKey } from './src/providers/choose.mjs'
 import { KEY_VARIABLE, keyChecked, saveKey } from './src/providers/elevenlabs-key.mjs'
@@ -151,7 +152,7 @@ import { stillTruePass } from './src/stillTrue.mjs'
 import { HANDOVER_COMMAND, envelopesOf, onSequence, outcomeOf, stagesOf } from './src/work/handover.mjs'
 import { addStages, closeClearOnly, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
 import { coalesce } from './src/work/again.mjs'
-import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, createSupervisor, incidentCards, loopGate, loopOwner, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
+import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, closeWordsIn, createSupervisor, incidentCards, loopGate, loopOwner, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
 import { FILES as WORKTREE_FILES, cleanLeftover, stepLeftovers } from './src/work/worktrees.mjs'
 import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
@@ -2762,14 +2763,11 @@ async function main(args) {
   // B640: the newest limit reading of each window, kept with the project: the supervisor chat looks the limits up and is
   // cleared after its turn, and the board reads only a chat's new transcript, so the lookup would be lost at once.
   const READINGS_FILE = isDemo || config.project === '' ? null : localFile(config, 'limit-readings.json')
-  const readingsOnDisk = async () => {
-    if (READINGS_FILE === null) return []
-    try {
-      return keptReadingsOf(JSON.parse((await readHead(READINGS_FILE, 16 * 1024))?.text ?? ''))
-    } catch {
-      return []
-    }
-  }
+  // B1707 (chat 1's review): both reads of the kept readings are written back, so only a file that is not there (or does not parse,
+  // as before) is none; any other error throws (tried again first), so the kept readings are never replaced by the new one alone.
+  const readingsOnDisk = async () => (READINGS_FILE === null ? [] : keptReadingsForWrite(READINGS_FILE))
+  // B1707 (chat 1's review of 8929fb65): a read that failed builds the state with the last readings read successfully.
+  const readingsKept = readingsKeeper(readingsOnDisk)
   // Signals change 7 (B914, 2026-11-02): the board's own memory of when each worker's plan words changed (state.mjs
   // `planLineOf`), in memory as the asleep map was kept: a restart forgets it, which only makes the words look new.
   let planSeen = {}
@@ -2817,7 +2815,10 @@ async function main(args) {
     const given = await readRaw(mark)
     const facts = await mark.part('assets', () => withAssets({ ...given, planWrites: PLAN_WRITES_FILE }))
     const demoRaw = facts.sources ?? null
-    const keptReadings = await readingsOnDisk()
+    // B1707 (chat 1's review): these readings are written back below, so a read that failed (not a file that is not there) keeps
+    // the write from replacing them, and the state takes the last readings read successfully, so no limit's stop ends for a look.
+    const readingsLook = await readingsKept.look()
+    const keptReadings = readingsLook.readings
     // The review of Pause 2: a line the person's pause holds does not grow late (store.mjs isLate, pause.mjs heldMs). B1579: the
     // loop's own read of the store (the store's items are no longer read here for the build).
     keep.pause = (demoRaw === null ? (await mark.part('store', () => work()))?.pause : demoRaw.work?.pause) ?? null
@@ -2872,9 +2873,9 @@ async function main(args) {
     planSeen = state.planSeen ?? {}
     noWorkSeen = state.noWorkSeen ?? null
     // Only the board that runs the loops writes; a copy beside it reads what that one kept.
-    if (READINGS_FILE !== null && !isShowOnly && JSON.stringify(state.limitReadings) !== JSON.stringify(keptReadings)) {
-      await writeAtomic(READINGS_FILE, JSON.stringify(state.limitReadings)).catch(error => loops.failed('limit-readings', error))
-    }
+    // B1707 (chat 1's review of 8929fb65): one loop run, so a failed read or write shows, and a look that read and needs no write
+    // (or wrote) clears it.
+    if (READINGS_FILE !== null && !isShowOnly) await loops.run('limit-readings', () => writeBackReadings({ look: readingsLook, now: state.limitReadings, write: text => writeAtomic(READINGS_FILE, text) }))
     // B173: the Advisor's rounds as the clock has them, for the Advice & Chat tab.
     const rounds = { morningRound: config.morningRound, weeklyRound: config.weeklyRound, last: roundsKept, group: config.advisorSuggestions }
     // B132: whether the project has a game to run; the demo has its made-up one.
@@ -4919,7 +4920,9 @@ async function main(args) {
       for (const [id, text] of Object.entries(texts)) {
         const reading = READINGS_FILE === null || isShowOnly ? null : readingOfAnswer(text, Number(id.slice('usage:'.length)) || clock())
         if (reading === null) continue
-        await writeAtomic(READINGS_FILE, JSON.stringify(newestPerWindow([...(await readingsOnDisk()), reading])))
+        // B1707 (chat 1's review of 8929fb65): the read and the write in one loop run: a failure shows and skips this reading, and
+        // never stops what the hand reports (its words are settled below).
+        await loops.run('limit-readings', async () => writeAtomic(READINGS_FILE, JSON.stringify(newestPerWindow([...(await readingsOnDisk()), reading]))))
         readState.reset()
       }
       // B847: one line in board.log for each replaced chat archived (or refused, with why); the lane leaves the leftovers.
@@ -5620,6 +5623,13 @@ async function main(args) {
           dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
           now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
         }),
+        // B1693 (chat 1's review): old-hold's failed words closed as dropped before its note to Main; false when one could not be (taken or
+        // sent again meanwhile): the rule decides anew at its next look.
+        closeWords: async (ids, why) => {
+          const closed = await closeWordsIn(store, ids, why, clock())
+          if (closed) readState.reset()
+          return closed
+        },
         clean: one => cleanLeftover(one),
         // Leaked headless browsers (2026-11-13): the close of one (its tree, each process while its creation time holds; the tool's own folder); Windows only, and only on
         // the PC's first board (chat 1's review: three boards on this PC would each close the same browser and split the leak count), the
