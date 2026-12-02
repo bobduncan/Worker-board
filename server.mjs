@@ -104,7 +104,7 @@ import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
 import { guardWaiting, keepTripped, lookAtWaiting } from './src/guardWaiting.mjs'
-import { productPlanFile, readMove, recapRowsNow } from './src/sources.mjs'
+import { keptRows, productPlanFile, readMove, recapRowsNow } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
@@ -2009,9 +2009,9 @@ async function main(args) {
     const state = found.state
     // B1749 (X93): `next` answers from the kept state also after a write (keptState.mjs KEPT_SAFE_ACTIONS); the one store-derived fact
     // its answer must show fresh, the recap rows' verdicts (its row words), it reads now itself, by the state build's own rule
-    // (sources.mjs `recapRowsNow`). A read that fails falls back to a whole read, as before.
+    // (sources.mjs `recapRowsNow`); a recap that read gives no rows for keeps the kept state's rows (sources.mjs `keptRows`).
     const recapRows = action === 'next' && found.why === 'kept'
-      ? await recapRowsNow(config).catch(async () => (await readState()).recapRows ?? null)
+      ? keptRows(await recapRowsNow(config), state.recapRows)
       : state.recapRows ?? null
     const lanes = (state.chats ?? []).filter(lane => !lane.isLeftover)
     const roles = new Map(lanes.map(lane => [lane.name, lane.isMain ? 'main' : 'worker']))

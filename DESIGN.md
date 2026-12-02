@@ -8815,8 +8815,10 @@ heard were awaited inside the answer. The person (2026-11-11): the held items on
   the day's 128 `next` calls came after a write somewhere. `next` is now kept-safe (keptState.mjs `KEPT_SAFE_ACTIONS`). What its answer
   must show fresh is read at the call, never by a rebuild: the store (the call's own read, as always) and the recap rows' standing
   verdicts, which its row words show (api.mjs `rowWordsBlock`): server.mjs `workCtx` reads them with sources.mjs `recapRowsNow`, the
-  state build's own rule (`readShownRecaps`, then recaps.mjs `recapVerdictsOf`), whenever a `next` is answered from the kept state; a
-  read that fails falls back to a whole read. From the kept state, lagging as list's do: the wait words of its lines (the ready list's
+  state build's own rule (`readShownRecaps`, then recaps.mjs `recapVerdictsOf`), whenever a `next` is answered from the kept state. That
+  read never fails: a file it cannot read now (Windows holding it while a Send or a goal-map write renames over it) is left out, as the
+  build does, and a recap it gives no rows for keeps the kept state's rows (sources.mjs `keptRows`), so no verdict the kept state has is
+  dropped; a recap just removed shows until the kept state is read again. From the kept state, lagging as list's do: the wait words of its lines (the ready list's
   held steps, the recap waits), which a chat reads but acts on by the store's states. A kept state that is none, old, or doesn't know
   the chat still reads once (`keptStateWhy`). The page, the loops and the hand-over still rebuild after a write: the rebuild moves out
   of the call, it isn't removed. The rule board-slow's words count how many of a slow action's calls waited for a whole read after a

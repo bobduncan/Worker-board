@@ -113,8 +113,10 @@ test('a write, the person\'s recap verdict, then next: answered from the kept st
   }))
   await writeStore(join(project, '.claude', 'work'), migrateBacklog('## Garden\n- [ ] B12 Round the shapes (for Digger; about 1 h)\n', { now: NOW }), undefined, { now: NOW })
   const port = await freePort()
-  await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'next-kept', project, port, gamePort: 7380, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
-  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_READ_DELAY_MS: String(READ_MS) })
+  await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'next-kept', project, port, gamePort: 7380, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'), refreshSeconds: 3600 }))
+  // Chat 1's review: the trace's `rebuilds` counts every rebuild that starts during the call, so no loop of the board may start one by a
+  // timer meanwhile (the reconciler every refreshSeconds, the look every tick): only what the calls themselves do reads the state here.
+  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_READ_DELAY_MS: String(READ_MS), WORKER_BOARD_TICK_MS: String(3_600_000) })
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   const base = `http://127.0.0.1:${port}`
   const bridge = (path, body, request) => fetch(`${base}/api/bridge/${path}`, {

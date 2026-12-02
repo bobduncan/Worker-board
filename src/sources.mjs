@@ -184,10 +184,6 @@ export function productPlanFile(config) {
 }
 
 /**
- * `readFolders()` answers the working folders (see folders.mjs). B296, B301: `readWork()` answers the work store (see
- * work/read.mjs, `storeKeeper`); undefined where the board has none. The backlog file is not read: it is the store's view.
- */
-/**
  * The recaps as the board reads them, one rule for the state build and a work call's fresh read (B1749): `{ goalRecap, recaps }`.
  * 2026-11-01: the focus goal's recap file (its Demo line, else the newest demo.json of the goal): ONE file counts, never two. B878: the
  * goals' recaps whose parts name the steps they show (src/recaps.mjs), with the person's rounds of feedback; of the focus goal only its
@@ -202,13 +198,29 @@ export async function readShownRecaps(config, goalsText) {
 /**
  * B1749 (X93): the recap rows' standing verdicts read now (src/recaps.mjs `recapVerdictsOf` of `readShownRecaps`, the state build's own
  * rule: state.mjs `recapRows`), from the goal map as it is on disk, for a `work next` answered from the kept state: a verdict the person
- * just gave reaches its row words at once, without a whole rebuild inside the call.
+ * just gave reaches its row words at once, without a whole rebuild inside the call. It never rejects: a file it cannot read is left out,
+ * as the build does (`keptRows` below keeps the kept state's rows of such a recap).
  */
 export async function recapRowsNow(config) {
   const goalsText = await readText(projectFile(config, 'goals'))
   return recapVerdictsOf((await readShownRecaps(config, goalsText)).recaps)
 }
 
+/**
+ * B1749 (chat 1's review): the rows read now (`fresh`, `recapRowsNow`), and the kept state's rows (`kept`) of every recap the fresh read
+ * has none of, by its path: a recap file Windows holds for a moment (a Send or a goal-map write renaming over it) or a goal map it could not
+ * read then drops no verdict the kept state has; a recap just removed shows until the kept state is read again (60 s at most). PURE.
+ */
+export function keptRows(fresh, kept) {
+  const now = Array.isArray(fresh) ? fresh : []
+  const seen = new Set(now.map(row => row.path))
+  return [...now, ...(Array.isArray(kept) ? kept : []).filter(row => !seen.has(row.path))]
+}
+
+/**
+ * `readFolders()` answers the working folders (see folders.mjs). B296, B301: `readWork()` answers the work store (see
+ * work/read.mjs, `storeKeeper`); undefined where the board has none. The backlog file is not read: it is the store's view.
+ */
 export async function readSources(config, readFolders, now = Date.now(), readBranches = async () => null, readWork = async () => undefined, readAccount = async () => null) {
   // B1273: the Claude app's account and the board's (src/appAccount.mjs): the board's chats are read in the board's account.
   const account = await Promise.resolve(readAccount()).catch(() => null)
