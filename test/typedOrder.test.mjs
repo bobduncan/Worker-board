@@ -12,6 +12,8 @@ import test from 'node:test'
 import { CLASH, clickIdOf, clickLedger } from '../src/clicks.mjs'
 import { FILE_WITHIN_MS, checkSay, fileInstructions, withInstruction } from '../src/say.mjs'
 import { fileStore } from '../src/store.mjs'
+import { pendingInstructionsOf, saveGuards } from '../src/carry/guards.mjs'
+import { instructionsOf } from '../src/work/lists.mjs'
 import { workApi } from '../src/work/api.mjs'
 import { valueOf } from '../src/work/item.mjs'
 import { readStore } from '../src/work/store.mjs'
@@ -44,7 +46,9 @@ async function board(t) {
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const work = join(root, 'work')
   await mkdir(work)
-  const one = { work, now: AT, fails: 0, clickFails: 0, filingFails: 0, filingThrows: 0, filings: 0, failures: [], written: 0, store: null, clicks: null, say: null, look: null }
+  const left = new Set()
+  const roleOf = chat => (chat === 'Main' && !left.has(chat) ? 'main' : null)
+  const one = { left, work, now: AT, fails: 0, clickFails: 0, filingFails: 0, filingThrows: 0, filings: 0, failures: [], written: 0, store: null, clicks: null, say: null, look: null }
   const options = {
     append: (path, text) => {
       if (one.fails > 0) {
@@ -76,7 +80,7 @@ async function board(t) {
         return { ok: false, status: 409, why: 'filing made to fail' }
       }
     }
-    return workApi(body, { dir: work, now: one.now, roleOf: chat => (chat === 'Main' ? 'main' : null), as: 'person' })
+    return workApi(body, { dir: work, now: one.now, roleOf, as: 'person' })
   }
   one.restart = async () => {
     one.store = await fileStore(join(root, 'out'), AT, options)
@@ -102,6 +106,10 @@ return { say: sayNow, look: fileTypedInstructions }`)
   await one.restart()
   /** One Send of the page: the same click is the same Send again. Answers what the page gets, or what made it fail. */
   one.send = async (text, click = 'click-aaaa1111', more = {}) => one.say({ to: 'Main', text, click, ...more }).catch(error => ({ ok: false, thrown: error.message }))
+  /** What the chat reads: its own calls to the work API (`next`, `close`, `turn-ended`). */
+  one.asChat = (action, more = {}) => workApi({ action, chat: 'Main', ...more }, { dir: work, now: one.now, roleOf: chat => (chat === 'Main' ? 'main' : null) })
+  /** The page's list of instructions. */
+  one.page = async () => instructionsOf({ ok: true, ...(await readStore(work)) }, one.now).map(entry => `${entry.id} ${entry.turns} ${entry.closedAs ?? 'open'}`)
   one.items = async () => (await readStore(work)).items
   /** What the chat reads as open: the open instructions of Main, as `id text`. */
   one.open = async () => [...(await one.items()).values()].filter(item => valueOf(item, 'Kind') === 'instruction' && valueOf(item, 'State') === 'open').map(item => `${valueOf(item, 'Id')} ${valueOf(item, 'Text')}`).sort()
@@ -282,4 +290,83 @@ test("the board's look files the missing instructions, after the kept words and 
   assert.ok(typed < look.indexOf('const state = await readState()'))
   // The route files right after the word is written, and a failure there never fails the send.
   assert.match(SAY_ROUTE, /store\.say\(message\)\)\n[^\n]*\n\s*if \(typeof message\.instruction === 'string'\) await fileTypedInstructions\(\)\.catch\(error => loops\.failed\('typed-instructions', error\)\)/)
+})
+
+test('a typed line whose delivery failed and goes again (retryFailed, revive) keeps one instruction and one id', async t => {
+  for (const way of ['retryFailed', 'revive']) {
+    const one = await board(t)
+    await one.send('Paint it blue')
+    const [word] = one.words()
+    assert.deepEqual(await one.take(), ['Paint it blue [I1]'])
+    await one.store.update(word.id, { state: 'failed', failedAt: AT, tries: way === 'revive' ? 3 : 1, failedSession: 'old' })
+    const again = () => (way === 'retryFailed'
+      ? one.store.retryFailed(AT + 2 * MIN, KEEP, { newId: () => 'copy1' })
+      : one.store.revive(new Map([['Main', 'new']]), AT + 2 * MIN, KEEP, { newId: () => 'copy1' }))
+    assert.equal((await again()).length, 1, way)
+    assert.deepEqual(await one.take(), ['Paint it blue [I1]'], `${way}: the copy carries the same id`)
+    await one.look()
+    await one.restart()
+    await one.look()
+    assert.deepEqual(await one.open(), ['I1 Paint it blue'], `${way}: one instruction, one id`)
+    assert.deepEqual([...(await one.items()).keys()], ['I1'], way)
+  }
+})
+
+test('after each step the chat and the page read the same: no instruction before its word is on file, one after, and a turn that began in between counts it', async t => {
+  const one = await board(t)
+  one.fails = 1
+  assert.equal((await one.send('Move the bridge')).ok, false)
+  const readings = async () => [JSON.stringify(await one.asChat('next')).includes('I1'), (await one.asChat('close', { id: 'I1', as: 'done' })).ok, await one.page()]
+  assert.deepEqual(await readings(), [false, false, []], 'the failed send: the chat has no I1, the page lists none')
+  // The line goes (its filing fails once), and a turn that began between the word and the filing ends before the look.
+  one.filingFails = 1
+  assert.equal((await one.send('Move the bridge')).ok, true)
+  assert.deepEqual(await one.page(), [], 'the word is out, its instruction not filed yet')
+  assert.equal((await one.asChat('close', { id: 'I2', as: 'done' })).ok, false, 'work close says no such item for a moment')
+  one.now = AT + 5 * MIN
+  await one.look()
+  assert.deepEqual(await one.page(), ['I2 0 open'])
+  const ended = await one.asChat('turn-ended', { since: AT + MIN })
+  assert.equal(ended.ok, true)
+  assert.deepEqual(await one.page(), ['I2 1 open'], 'the turn that began after the word, before the filing, missed it')
+  assert.equal(JSON.stringify(await one.asChat('next')).includes('I2'), true)
+  const closed = await one.asChat('close', { id: 'I2', as: 'done' })
+  assert.equal(closed.ok, true)
+  assert.deepEqual(await one.page(), ['I2 1 done'])
+  await one.look()
+  assert.deepEqual(await one.open(), [], 'what the chat closed is not opened again')
+})
+
+test('a chat that left the list between Send and the look still gets its instruction filed', async t => {
+  const one = await board(t)
+  one.filingFails = 1
+  assert.equal((await one.send('Last words')).ok, true)
+  one.left.add('Main')
+  await one.look()
+  assert.deepEqual(await one.open(), ['I1 Last words'])
+})
+
+test('two looks side by side give one item', async t => {
+  const one = await board(t)
+  one.filingFails = 1
+  await one.send('Twice looked at')
+  await Promise.all([one.look(), one.look(), one.look()])
+  assert.deepEqual([...(await one.items()).keys()], ['I1'])
+  assert.deepEqual(await one.open(), ['I1 Twice looked at'])
+})
+
+test('a save names the typed words whose instruction is not filed yet, as a warning', () => {
+  const outbox = [{ id: 'w1', at: AT, to: 'Main', text: 'a [I7]', instruction: 'I7' }, { id: 'w2', at: AT, to: 'Main', text: 'b [I8]', instruction: 'I8' }, { id: 'w3', at: AT - FILE_WITHIN_MS - 1, to: 'Main', text: 'old [I1]', instruction: 'I1' }, { id: 'w4', at: AT, to: 'Main', text: 'plain' }]
+    .map(word => JSON.stringify(word)).join('\n')
+  const pending = pendingInstructionsOf(outbox, new Map([['I8', {}]]), AT + MIN, FILE_WITHIN_MS)
+  assert.deepEqual(pending, [{ id: 'I7', chat: 'Main' }])
+  const guarded = saveGuards({ pause: { state: 'pausing' }, pendingInstructions: pending })
+  assert.deepEqual(guarded.refusals, [])
+  assert.equal(guarded.warnings.length, 1)
+  assert.match(guarded.warnings[0], /^I7 \(typed to Main\) is not filed yet/)
+})
+
+test('the save asks for the typed words that wait for their filing', () => {
+  const save = readFileSync(new URL('../src/carry/save.mjs', import.meta.url), 'utf8')
+  assert.match(save, /pendingInstructions: pendingInstructionsOf\(await fs\.readFile\(join\(roots\.boardDir, 'data', 'outbox\.jsonl'\), 'utf8'\)\.catch\(\(\) => ''\), items, now, FILE_WITHIN_MS\)/)
 })
