@@ -4330,6 +4330,36 @@ describe('T8.5: the board\'s hand-over as one envelope (Workers mod 0.27.0)', ()
     expect(untimed(outcomes(w)).map(one => one.outcome)).toEqual([{ ...DONE, cleared: true, typed: true }])
   })
 
+  test('B1653: a hand-over line that waits is not typed, nor its clear run, while the chat compacts; once the compaction ended it goes as before', async ($, on) => {
+    const { w, clock } = await worker($, on, handover(envelope()))
+    await $.turn.complete({ ...ENDED, turnId: 't1' })
+    await wait(50)
+    await $.prompt.submit({ text: 'one more thing', origin: { kind: 'composer' } } as never)
+    expect((await $.command.run(CLEAR_BY_MOD)).text).toBe('Not cleared: a new prompt came in before the clear ran.')
+    for (let i = 0; i < 20; i++) await settle()
+    // The person's /compact runs (no turn of the prompt began): the line waits, past the idle time that would type it.
+    let release = (): void => {}
+    w.holdCompaction = new Promise<void>(done => { release = done })
+    const compaction = $.session.compact({ trigger: 'manual', messages: [{ role: 'user' as const, text: 'the transcript', toolUses: [] }] } as never)
+    await settle()
+    w.order = []
+    w.typedIn = []
+    for (let i = 0; i < 6; i++) {
+      await clock.advance(5000)
+      for (let j = 0; j < 20; j++) await settle()
+    }
+    expect(steps(w)).toEqual([])
+    expect(w.typedIn).toEqual([])
+    w.holdCompaction = null
+    release()
+    await compaction
+    for (let i = 0; i < 3; i++) {
+      await clock.advance(5000)
+      for (let j = 0; j < 20; j++) await settle()
+    }
+    expect(w.typedIn).toEqual(['plugin:as the person:work: B13 is yours; run work next'])
+  })
+
   test('B1228, the real case (X201, Worker 5 on 2026-11-14 18:19-18:22): the person\'s answer comes in before the clear; in its turn the chat takes the line\'s step itself and reports it: the waiting line is never typed ("its step was taken already"), and the next hand-over\'s clear runs (mutants: the line typed at once; the stale line typed)', async ($, on) => {
     const { w, clock } = await worker($, on, handover(envelope()))
     // B12 (B1218 then) reported: the envelope with its clear and the line of B13 (B1221); its /clear is queued.
