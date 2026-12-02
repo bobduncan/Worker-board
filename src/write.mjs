@@ -1,6 +1,10 @@
 // B406: how the board writes its files. A file is written beside, flushed to disk and put in place by a rename, so a
 // write cut off by a restart or a power cut leaves the old file whole; Windows may hold a file for a moment (a virus
-// scanner, the search indexer), so a rename, a delete or an append is tried again on EPERM, EBUSY and EACCES. An
+// scanner, the search indexer, or any program that reads it: Windows refuses a rename over a file somebody has open, also
+// for an ordinary read), so a rename, a delete or an append is tried again on EPERM, EBUSY and EACCES. B1707: so is a
+// shortage of open files (EMFILE, ENFILE): each try of a new file takes a new name, as a failed open has made its file
+// already; a long shortage gives up after about 0.45 s, with nothing emptied, torn or left beside. So a kept file is never
+// replaced by a plain writeFile: that empties the file first, and a shortage then leaves it empty. An
 // appended record starts on a line of its own, also after a line torn by a power cut. A kept file that does not parse
 // is set aside at the board's start instead of stopping it.
 
@@ -12,18 +16,26 @@ const files = { open, writeFile, rename, rm, readFile, appendFile, readdir, stat
 
 /** The codes with which Windows refuses a file it holds for a moment. */
 export const BUSY = ['EPERM', 'EBUSY', 'EACCES']
+/**
+ * B1707: too many open files, in this process (EMFILE) or on the PC (ENFILE). Tried again as BUSY is, but a list of its own,
+ * never in BUSY: the loop claim (supervisor/claimFile.mjs, loop.mjs takeClaim) reads BUSY as another process's claim, and
+ * would answer a shortage with "not mine" and no error.
+ */
+export const SHORT = ['EMFILE', 'ENFILE']
 
 /**
- * `work()`, tried again while Windows holds the file: five tries in all, waiting `waitMs` times the try in between.
- * Any other error (a file that is not there) is no reason to try again.
+ * `work()`, tried again while Windows holds the file or no file can be opened (B1707): five tries in all, waiting
+ * `waitMs` times the try in between, or `pause(at)` after try `at` when given (moveInPlace's: `renamePause`). Any other
+ * error (a file that is not there) is no reason to try again. These waits end on the clock's tick (below); only the
+ * rename's come off it.
  */
-export async function again(work, { tries = 5, waitMs = 40 } = {}) {
+export async function again(work, { tries = 5, waitMs = 40, pause = at => new Promise(done => setTimeout(done, waitMs * at)) } = {}) {
   for (let at = 1; ; at += 1) {
     try {
       return await work()
     } catch (error) {
-      if (at >= tries || !BUSY.includes(error?.code)) throw error
-      await new Promise(done => setTimeout(done, waitMs * at))
+      if (at >= tries || !(BUSY.includes(error?.code) || SHORT.includes(error?.code))) throw error
+      await pause(at)
     }
   }
 }
@@ -56,13 +68,49 @@ export async function writeNew(beside, data, fs = files, { flush = true } = {}) 
 }
 
 /**
+ * B1707: the new text in a file of its own beside `file`, written as `writeNew` does: its name. Tried again as `again` does;
+ * each try takes a new name and the failed one is removed, as an open that fails for a shortage of open files (EMFILE) has
+ * made its file already, and the same name would then give EEXIST.
+ */
+export const writeBeside = (file, data, fs = files, options = {}) => again(async () => {
+  const beside = besideOf(file)
+  try {
+    await writeNew(beside, data, fs, options)
+    return beside
+  } catch (error) {
+    await removeFile(beside, fs, { force: true }).catch(() => {})
+    throw error
+  }
+})
+
+/**
  * The rename's tries: 2026-11-13 20:59, right after the PC woke, the loop lock's rename got EPERM beyond five tries (an indexer or a
- * virus scanner held the file for a second or more): eight tries, 60 ms times the try in between (about 1.7 s in all).
+ * virus scanner held the file for a second or more): seven waits of 60 ms times the wait (about 1.7 s in all), the last of the tries.
+ * B1707 (F126, 2026-12-01): Windows refuses a rename over a file while any program has it open, also for an ordinary read, and all
+ * timers on the PC end on one clock tick (about every 15.6 ms; 64 to 71% of one program's timers ended within 1 ms of another's). So
+ * a try right after a timer meets the readers that woke with it: with one program that read every 20 ms, 3 of 85 writes failed for
+ * good. Now ten quick tries come first (a timer of 1 ms before each), then the seven waits as before, and after each timer a random
+ * 0 to 16 ms pass without one, a turn of the loop at a time (setImmediate), so the try comes off the tick: no write failed then with
+ * 2 to 16 readers every 20 ms. It blocks nothing else in the process, costs at most 16 ms of one core per refused try, and never
+ * gives up earlier than before. What stays: a reader that never pauses (3 of 54 writes failed with one), and a read that stands
+ * still for over about 2 s.
  */
 export const RENAME_TRIES = 8
 export const RENAME_WAIT_MS = 60
-/** Puts `beside` in the place of `file`: a rename, tried again while Windows holds either. */
-export const moveInPlace = (beside, file, fs = files) => again(() => fs.rename(beside, file), { tries: RENAME_TRIES, waitMs: RENAME_WAIT_MS })
+/** B1707: the quick tries, before the seven waits. A reader holds the file a few ms at a time, so one of them falls between two reads. */
+export const RENAME_QUICK = 10
+/** B1707: Windows ends all timers on one clock tick, about every 15.6 ms: the longest random part after a timer. */
+export const TICK_MOST_MS = 16
+/**
+ * B1707: the wait after the rename's try `at`: a timer (1 ms for the quick tries, then 60 ms times the wait as before), then a
+ * random 0 to TICK_MOST_MS without a timer, a turn of the loop at a time, so the next try is off the clock's tick.
+ */
+export async function renamePause(at, { random = Math.random, timer = ms => new Promise(done => setTimeout(done, ms)), now = () => performance.now(), turn = () => new Promise(done => setImmediate(done)) } = {}) {
+  await timer(at <= RENAME_QUICK ? 1 : (at - RENAME_QUICK) * RENAME_WAIT_MS)
+  for (const end = now() + random() * TICK_MOST_MS; now() < end;) await turn()
+}
+/** Puts `beside` in the place of `file`: a rename, tried again while Windows holds either (B1707: quick tries first, off the tick). */
+export const moveInPlace = (beside, file, fs = files, pause = renamePause) => again(() => fs.rename(beside, file), { tries: RENAME_QUICK + RENAME_TRIES, pause: at => pause(at) })
 
 /** A file beside `file` as `besideOf` names them (`<file>.<pid>.<8 hex>.tmp`). */
 const BESIDE = /\.\d{1,10}\.[0-9a-f]{8}\.tmp$/
@@ -102,9 +150,8 @@ export const removeFile = (file, fs = files, options = undefined) => again(() =>
  * not be written, and leaves nothing beside it. `flush` false: see `writeUnflushed`.
  */
 export async function writeAtomic(file, data, fs = files, { flush = true } = {}) {
-  const beside = besideOf(file)
+  const beside = await writeBeside(file, data, fs, { flush })
   try {
-    await writeNew(beside, data, fs, { flush })
     await moveInPlace(beside, file, fs)
   } catch (error) {
     await removeFile(beside, fs, { force: true }).catch(() => {})

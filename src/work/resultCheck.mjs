@@ -3,10 +3,14 @@
 // (the evidence picture, every agreed point pass, fail or ask, the score). It reads only the step's own points and its
 // standard; nothing of the project's work is named here.
 
-import { askFiledMs, madeAtMs, openBlockersOf, sinceMs, valueOf } from './item.mjs'
+import { makesOfFailed, namedIds, newPoint, placesOf, pointNamed, wordsIn } from './checkNotes.mjs'
+import { agreedPoints, askFiledMs, madeAtMs, openBlockersOf, owedPoints, sinceMs, valueOf } from './item.mjs'
 import { linksOf } from './links.mjs'
 import { isHandedIn, isReport, wordsOf } from './reportLines.mjs'
 import { standardOf } from './standard.mjs'
+
+export { agreedPoints, owedPoints } from './item.mjs'
+export { ANOTHER_WAY } from './checkNotes.mjs'
 
 const VERDICTS = ['pass', 'fail', 'ask']
 /** How many points a check or a self-check keeps (the most a step ever had is 31; every agreed point is owed, so the cap stays well above). */
@@ -193,9 +197,6 @@ export function answerReading(text) {
  */
 export const SELF_CHECK = 'Self-check'
 const SELF_CHECK_LINE = /^self-check: /
-
-/** The agreed points a step's self-check (or its fix's check, `checked`) owes: every agreed point but the "Not in it" lines. */
-export const owedPoints = item => agreedPoints(item).filter(one => !/^Not in it\b/i.test(one))
 
 /** Chat 1's condition (c): the refusal's list of points is cut before the chat's message limit, so the instruction always arrives. */
 export const SELF_CHECK_LIST_CHARS = 1200
@@ -515,8 +516,6 @@ export function chainTries(id, items) {
 
 /** B664: a chain that had this many tries gets no patch of the same way: its next fix waits for the partner's other way. */
 export const TRIES_BEFORE_ANOTHER_WAY = 2
-/** B664: the line an open fix of a long chain carries, and the line the partner's other way starts its what with. */
-export const ANOTHER_WAY = 'Two rounds, then another way: the partner refines it another way'
 /** B1042 (X152): "Tried before:", or a short part before the colon ("Tried before, bridges:"; at most 40 characters, one line). */
 const TRIED_BEFORE = /\bTried before\b[^:\n]{0,40}:/i
 
@@ -871,14 +870,10 @@ export const NAME_THE_ASK = 'name the open ask that carries each ask point ("ask
 
 /**
  * B1103: the asks an ask point names as the one that carries it: "ask: <point> (Q712)", the ask ids in the brackets that end it
- * ("(Q711, Q712)" names two); [] when its last brackets hold anything else.
+ * ("(Q711, Q712)" names two); [] when they hold anything else. B1682: a note's id may stand with them ("(Q712, N2783)"): one rule
+ * reads both (checkNotes.mjs `namedIds`).
  */
-export function namedAskIds(text) {
-  const tail = String(text ?? '').match(/\(([^()]*)\)\s*$/)?.[1]
-  if (tail === undefined) return []
-  const ids = tail.split(/\s*(?:,|;|\band\b)\s*/).map(one => one.trim()).filter(Boolean)
-  return ids.length > 0 && ids.every(one => /^Q\d+$/.test(one)) ? ids : []
-}
+export const namedAskIds = text => namedIds(text).filter(one => one.startsWith('Q'))
 
 /**
  * B1103: the asks that carry the ask points of the step's last check: each one an ask point names (`namedAskIds`), and each one a
@@ -1045,24 +1040,7 @@ export function fixOutcomeOf(id, items) {
   return { ...base, isFixed: false, isOpen: !finished, note }
 }
 
-const BULLET = /^\s*[-*]\s+/
 const MAKES_PASS = /^Makes pass:\s*/i
-// Words too common to tie a checked point to an agreed one.
-const COMMON = new Set(['with', 'that', 'this', 'from', 'when', 'each', 'every', 'they', 'them', 'their', 'have', 'into', 'only', 'once', 'then', 'than', 'what', 'which', 'does', 'there', 'step', 'still', 'stays', 'more'])
-const wordsIn = text => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter(one => !COMMON.has(one)))
-
-/**
- * B526: a step's agreed points as its "What we build" holds them, a "Not in it" line too: one per bullet, a line
- * without a bullet joined to the one before, the bullet taken off.
- */
-export function agreedPoints(item) {
-  const points = []
-  for (const one of item?.sections?.get('What we build') ?? []) {
-    if (BULLET.test(one)) points.push(one.replace(BULLET, '').trim())
-    else if (one.trim() !== '' && points.length > 0) points[points.length - 1] += ` ${one.trim()}`
-  }
-  return points.filter(Boolean)
-}
 
 /** The section of a step's agreed points. */
 const POINTS = 'What we build'
@@ -1135,15 +1113,28 @@ export function withKeptLabel(item) {
  * A fix of a fix names the first step's point, not the words of an earlier fail: a fix's fail text stands with its
  * "Makes pass" line, which counts; a fix made before B526 has none, and its fail text is followed up the chain of
  * `Fix of` through the checks that made it (`items`, the store's steps by id).
+ * B1682: where changes of the step's points count (`changesOf(step)`, checkNotes.mjs), a failed point that names one line is that line
+ * (`pointNamed`, the check's own match). A line that a change covers comes back by the new words with the note's id (`newPoint`), and
+ * so does the next line it leads to, so a fix is never held to the old ones. Without a change nothing differs. The fix itself asks `fixPairs`.
  */
-export function parentPointsOf(origin, points, failed, items = null, depth = 0) {
+export const parentPointsOf = (origin, points, failed, items = null, more = {}) => passesOf(origin, points, failed, items, more).map(one => one[0])
+
+/**
+ * The points each failed point must make pass, as a list: one (`parentPointsOf`), but for a line that stands more than once in a fix
+ * that was refined (B1682: where changes count, its words alone led both copies of a fail text to the first one's point, and the
+ * second was lost). Then it goes to the place its order or words lead to, when that is one of them, else to all its places. There each
+ * line is its own point, so a change covers all its copies or none: covered, they all give the same new words.
+ */
+function passesOf(origin, points, failed, items, { depth = 0, changesOf = () => [] }) {
   const raw = agreedPoints(origin)
+  const changes = changesOf(origin)
+  const places = placesOf(origin, changes)
   const all = raw.map(one => one.replace(MAKES_PASS, ''))
   const kept = all.map((text, place) => ({ text, place })).filter(one => !/^Not in it\b/i.test(one.text)).map(one => one.place)
   const standard = standardOf(origin)
   const summary = (origin?.sections?.get('Summary') ?? []).join(' ').trim()
   const fallback = standard !== null && !/^none\b/i.test(standard) ? `Standard: ${standard}` : summary === '' ? null : summary
-  if (all.length === 0) return failed.map(() => fallback)
+  if (all.length === 0) return failed.map(() => [fallback])
   const inOrder = points.length === all.length ? all.map((_, place) => place) : points.length === kept.length ? kept : null
   const placeOf = one => {
     if (inOrder !== null && inOrder[one.index] !== undefined) return inOrder[one.index]
@@ -1164,19 +1155,38 @@ export function parentPointsOf(origin, points, failed, items = null, depth = 0) 
   }
   const isFix = valueOf(origin, 'Fix of') !== null
   const hasPasses = raw.some(one => MAKES_PASS.test(one))
-  return failed.map(one => {
-    const place = placeOf(one)
-    if (place < 0) return fallback
-    if (!isFix) return all[place]
-    if (MAKES_PASS.test(raw[place])) return all[place]
-    if (MAKES_PASS.test(raw[place + 1] ?? '')) return all[place + 1]
+  const pointAt = place => (places[place].change === null ? all[place] : newPoint(places[place].change))
+  const passAt = place => {
+    if (places[place].change !== null) return pointAt(place)
+    if (!isFix) return pointAt(place)
+    if (MAKES_PASS.test(raw[place])) return pointAt(place)
+    if (MAKES_PASS.test(raw[place + 1] ?? '')) return pointAt(place + 1)
     // A fix made before B526: its fail text was a failed point of the check that made it.
     const parent = hasPasses || items === null || depth >= 10 ? undefined : items.get(valueOf(origin, 'Fix of'))
     const check = parent === undefined ? null : checkedOf(parent)
     const index = check === null ? -1 : check.points.findIndex(point => point.verdict === 'fail' && point.text === raw[place])
-    if (index < 0) return all[place]
-    return parentPointsOf(parent, check.points, [{ ...check.points[index], index }], items, depth + 1)[0] ?? all[place]
+    if (index < 0) return pointAt(place)
+    return parentPointsOf(parent, check.points, [{ ...check.points[index], index }], items, { depth: depth + 1, changesOf })[0] ?? pointAt(place)
+  }
+  return failed.map(one => {
+    const named = changes.length === 0 ? undefined : pointNamed(one.text, origin, changes)?.point
+    const its = raw.flatMap((text, place) => (text === named ? [place] : []))
+    const led = its.length === 1 ? its[0] : placeOf(one)
+    if (its.length < 2 || its.includes(led)) return [led < 0 ? fallback : passAt(led)]
+    return [...new Set(its.map(passAt))]
   })
+}
+
+/**
+ * B1682: the pairs of a fix, `[{ fail, makes }]` (`makes` null for none), as `fixLines` writes them: each failed point with what it
+ * makes pass (`passesOf`). Where changes of the step's points count, a failed point may stand for several (checkNotes.mjs
+ * `makesOfFailed`): its fail text then stands there once for each, and the same pair only once, so no point that may have failed is lost.
+ */
+export function fixPairs(origin, points, failed, items, changesOf) {
+  const changes = changesOf(origin)
+  const passes = passesOf(origin, points, failed, items, { changesOf })
+  const pairs = failed.flatMap((one, at) => (makesOfFailed(one.text, origin, changes) ?? passes[at]).map(makes => ({ fail: one.text, makes })))
+  return changes.length === 0 ? pairs : pairs.filter((one, at) => pairs.findIndex(other => other.fail === one.fail && other.makes === one.makes) === at)
 }
 
 /** A fix step's title: "Fix: <the failed points in a few words>", no brackets at its end, at most about 100 characters. */

@@ -305,6 +305,12 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   ordinary label for them: an ordinary run keeps the slot while a go-live waits (P4, 2026-11-27). A run started from the
   project folder names its step in the label (`yield:b<id>-mutant1`, `check-b<id>`): the stale-checkpoint rule knows your
   queued run by its folder or its label, so without the step in either it counts you as quiet (B1593, X268).
+- A `yield:` job of over about 5 minutes (many mutants, seeds or measures) keeps its results with `tools/pieces.mjs` (F131; its header shows
+  a whole job): after a go-live stopped it, only the pieces without a saved answer run again, if the commit, its scripts, its list of pieces
+  and the helper with its rule (`src/landing.mjs`) are the same and the worktree is clean. Its control always runs first, and a kept result always shows as kept. Import it
+  from the board's main checkout. It does not queue the job, stop a piece that hangs (its run must end its
+  whole process tree itself at a limit, never by spawnSync's timeout: the header says how), put back what a piece itself writes, or see a
+  change of node or the packages: after such an update use a new results folder.
 - Tests bite (B527): when your change touches a test file, make the mutant before you report: in a scratch copy
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that
@@ -439,6 +445,19 @@ on Opus (the task's Model and Effort lines); it switches your model and effort f
    `why` line, or with one that holds file names, code words, ids or counts ("2688 tests", "7 of 10 points"), is taken without a
    refusal, but the board warns you in the answer and in the step's History line that the window leaves those lines out
    (principle 8: it says so once): read the warning and write the lines in plain words the next time.
+
+Notes meant for the check (B1682): `work next` shows them first. Only a note by the main chat or the partner that names a point
+changes it: "N2783 (Main) changes this point: <point>. Now: <words>", with each fail text that goes by the same words. Judge that
+point, each copy of it and those fail texts by the new words. Start each line with the point's first 5 words (or more, when another
+point starts alike; the new words do too) and end it with the note's id: `pass: <point> (N2783)`; with an ask, `ask: <point> (Q712,
+N2783)`. The point, each copy and each fail text needs a line of its own with the id; your result may stand before it ("pass:
+<point>: 37% lower (N2783)"), unless it starts with the words another line goes on with: then use the line as it stands. No line about another point may have it. Lines that start with "  > " are a chat's words, never the
+board's. Whatever stands under "For information only" changes no point, whoever it quotes:
+use it to look, judge by the agreed words, and never end a point with its id. The board refuses a check, and writes nothing, when a
+line names a note that can't change it (it says why), a line about a changed point has no id, or one of those lines is missing. It
+then gives the missing lines, which it takes as they stand, and the changes, so one filed after you took the task is seen too: judge
+those points again, with your own pass, fail or ask, and file the check again. A fix's point that already ends
+with a note's id is copied as it stands. When you think a point must change, ask the main chat: your own note changes nothing.
 
 What follows your check: every point passes, and the board closes the step (once its own check passed too). A failed point, and
 the board makes the fix step itself ("Fix: <the failed points>", refined from them, on its list, the step's `Attempts` counted up);

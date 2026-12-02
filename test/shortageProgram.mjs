@@ -1,0 +1,142 @@
+// B1707: a program of its own for writeShortage.test.mjs. It really opens files until no more can be opened (EMFILE: about
+// 8,189 on Windows), then runs the board's reads and writes of kept files, and prints what came of each as JSON.
+//   node test/shortageProgram.mjs <folder> good   the shortage lasts until every one of them ended
+//   node test/shortageProgram.mjs <folder> ends   it ends 150 ms after they started (64 files are closed), while they try again
+// A shortage gives each read or write its error after its tries; nothing is emptied, torn, left beside or there twice.
+
+import { closeSync, openSync } from 'node:fs'
+import { mkdir, open, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { accountWatch } from '../src/appAccount.mjs'
+import { allowCodeJobs } from '../src/codeJobs.mjs'
+import { files as goalFiles, rewrite } from '../src/goalsWrite.mjs'
+import { lagRecorder } from '../src/lag.mjs'
+import { writeNames } from '../src/work/store.mjs'
+import { again, appendLines, writeAtomic, writeUnflushed } from '../src/write.mjs'
+
+const [dir, mode] = process.argv.slice(2)
+const BOARD = '26b81206-0000-4000-8000-0000000000a1'
+const OTHER = '7b36a87b-0000-4000-8000-0000000000b2'
+const path = name => join(dir, name)
+
+// The files as they were, each with its old text.
+const old = {
+  'full.json': '{"a":1}',
+  'log.jsonl': '{"n":1}\n',
+  'store/names.json': '{"names":{"old":1}}\n',
+  'goals.md': '# Goals\n- [ ] G1 Old\n',
+  'project/.claude/settings.local.json': '{"permissions":{"allow":["Old"]}}',
+  'project2/.claude/settings.local.json': '{"permissions":{"allow":["Old"]}}',
+  'store2/names.json': '{"names":{"old":1}}\n',
+  'goals2.md': '# Goals\n- [ ] G1 Old\n',
+  'lag2.jsonl': `${JSON.stringify({ at: '2000-01-01T00:00:00Z' })}\n${JSON.stringify({ at: new Date().toISOString() })}\n`,
+  'lag.jsonl': `${JSON.stringify({ at: '2000-01-01T00:00:00Z' })}\n${JSON.stringify({ at: new Date().toISOString() })}\n`,
+  'board/app-account.json': `${JSON.stringify({ account: BOARD, by: 'main chat', at: 1, kept: 'yes' })}\n`,
+  'config.json': JSON.stringify({ lastKnownAccountUuid: OTHER }),
+}
+for (const [name, text] of Object.entries(old)) {
+  await mkdir(join(path(name), '..'), { recursive: true })
+  await writeFile(path(name), text)
+}
+await mkdir(path('claude-code-sessions'), { recursive: true })
+await writeFile(path('filler.txt'), 'x')
+
+let held = []
+let code = null
+const fill = () => {
+  for (;;) {
+    try {
+      held.push(openSync(path('filler.txt'), 'r'))
+    } catch (error) {
+      code = error.code
+      return
+    }
+  }
+}
+const free = count => { for (const one of held.splice(0, count)) closeSync(one) }
+const run = (name, work) => {
+  const start = performance.now()
+  return work().then(() => ({ name, out: 'worked' }), error => ({ name, out: error.code ?? error.message })).then(one => ({ ...one, ms: Math.round(performance.now() - start) }))
+}
+const ending = () => (mode === 'ends' ? new Promise(done => setTimeout(() => { free(64); done() }, 150)) : null)
+
+fill()
+const count = held.length
+const ended = ending()
+const out = await Promise.all([
+  run('read', () => again(() => readFile(path('full.json'), 'utf8'))),
+  run('append', () => appendLines(path('log.jsonl'), '{"n":2}')),
+  run('writeAtomic', () => writeAtomic(path('full.json'), '{"a":2}')),
+  run('store item', async () => { const done = await writeNames(path('store'), { names: { new: 1 } }); if (!done.ok) throw Object.assign(new Error(done.why), { code: /EMFILE|ENFILE/.exec(done.why)?.[0] }) }),
+  run('goal map', async () => { const done = await rewrite(path('goals.md'), before => ({ ok: true, text: `${before}- [ ] G2 New\n` }), goalFiles); if (!done.ok) throw new Error(done.why) }),
+  run('project settings', async () => { const done = await allowCodeJobs({ project: path('project'), tools: ['New'] }); if (!done.ok) throw new Error(done.why) }),
+  run('lag log', () => lagRecorder({ file: path('lag.jsonl'), cores: 1, probe: async () => null }).tidy()),
+])
+await ended
+free(held.length)
+
+/** Real files, whose first read of `name` starts the shortage once it has read: the write after it meets the shortage. */
+const afterRead = name => {
+  let started = false
+  return {
+    ...goalFiles,
+    readFile: async (file, ...rest) => {
+      const text = await readFile(file, ...rest)
+      if (file === path(name) && !started) { started = true; fill(); ending() }
+      return text
+    },
+  }
+}
+/** The `wx` opens of a new file beside each target that ended with EMFILE (chat 1's review: proof that the write met the shortage). */
+const shortAtWrite = {}
+/**
+ * B1707 (chat 1's review of e9ed23bb): real files, whose first `wx` open of a new file beside `name` (`<name>.<pid>.<hex>.tmp`) starts
+ * the shortage first and then runs: the write itself meets it, whatever it read before.
+ */
+const atWrite = name => {
+  let started = false
+  shortAtWrite[name] = 0
+  return {
+    ...goalFiles,
+    open: async (file, flags, ...rest) => {
+      const isBeside = flags === 'wx' && String(file).startsWith(`${path(name)}.`) && String(file).endsWith('.tmp')
+      if (isBeside && !started) { started = true; fill(); ending() }
+      try {
+        return await open(file, flags, ...rest)
+      } catch (error) {
+        if (isBeside && error?.code === 'EMFILE') shortAtWrite[name] += 1
+        throw error
+      }
+    },
+  }
+}
+/** One write that meets the shortage itself (its read came before it), then the shortage ends. */
+const afterItsRead = async (name, work) => {
+  out.push(await run(name, work))
+  await new Promise(done => setTimeout(done, 200))
+  free(held.length)
+}
+// The project's settings, read before the shortage: a plain write would have emptied them.
+await afterItsRead('project settings, after their read', async () => { const done = await allowCodeJobs({ project: path('project2'), tools: ['New'], fs: afterRead('project2/.claude/settings.local.json') }); if (!done.ok) throw new Error(done.why) })
+await afterItsRead('store item, after its read', async () => { const done = await writeNames(path('store2'), { names: { new: 1 } }, atWrite('store2/names.json')); if (!done.ok) throw Object.assign(new Error(done.why), { code: /EMFILE|ENFILE/.exec(done.why)?.[0] }) })
+await afterItsRead('goal map, after its read', async () => { const done = await rewrite(path('goals2.md'), before => ({ ok: true, text: `${before}- [ ] G2 New\n` }), atWrite('goals2.md')); if (!done.ok) throw new Error(done.why) })
+const lagFiles = atWrite('lag2.jsonl')
+await afterItsRead('lag log, after its read', () => lagRecorder({ file: path('lag2.jsonl'), cores: 1, probe: async () => null, write: (file, text) => writeUnflushed(file, text, lagFiles) }).tidy())
+// The app's account record: its read of the app's config starts the shortage, so the record's own read and write meet it.
+const watch = accountWatch({
+  appSessions: () => path('claude-code-sessions'),
+  setting: BOARD,
+  record: path('board/app-account.json'),
+  chatHome: dir,
+  folders: async () => [],
+  list: async () => ({ prefix: 'Game - ', main: 'Main' }),
+  fs: afterRead('config.json'),
+})
+out.push(await run('app account', async () => { const taken = await watch.take(); if (!taken.ok) throw new Error(taken.why) }))
+await new Promise(done => setTimeout(done, 200))
+free(held.length)
+
+const after = {}
+for (const name of Object.keys(old)) after[name] = await readFile(path(name), 'utf8').catch(error => `(${error.code})`)
+console.log(JSON.stringify({ code, count, out, old, after, shortAtWrite }))

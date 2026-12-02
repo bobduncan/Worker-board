@@ -12392,6 +12392,8 @@ function goalRecheckLine(node) {
   const attempts = (node.rechecks ?? []).filter(one => one.verdict === 'failed').length
   if (last.verdict === 'passed') return `re-checked: ${last.summary}`
   if (last.verdict === 'waits for you') return `re-check waits for you: ${last.gap ?? last.summary}`
+  // B422: a verdict the board can't read is shown as unknown, never as failed.
+  if (last.verdict === 'unknown') return `re-check outcome unknown${last.summary ? `: ${last.summary}` : ''}`
   return `re-check failed (attempt ${attempts}): ${last.gap ?? last.summary}`
 }
 
@@ -16467,6 +16469,8 @@ function focusRecheckView(focus) {
   if (last === null || last.verdict === 'passed') return null
   // B533: with the button to the partner's questions under Needs your attention.
   if (last.verdict === 'waits for you') return { tone: 'waits', title: 'The re-check waits for you', text: `${last.summary}; for you to judge: ${last.gap ?? 'see the questions from your partner'}.`, needs: { label: 'Open your partner\'s questions', ask: null } }
+  // B422: a verdict the board can't read (an edit by hand) is unknown: no gap, no attempt.
+  if (last.verdict === 'unknown') return { tone: 'unknown', title: 'The re-check\'s outcome is unknown', text: `${last.summary || 'Its line names no outcome the board knows'}; it counts as no attempt.` }
   return { tone: 'failed', title: `The re-check found a gap (attempt ${focus.attempts ?? 1})`, text: `${last.summary}; the gap: ${last.gap ?? 'named under the goal'}. Your partner makes the steps that close it.` }
 }
 

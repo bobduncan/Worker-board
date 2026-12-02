@@ -214,6 +214,10 @@ written as a field by one module and never read back from a sentence.**
 - **Refactor:** the verdict as its own token (`Rechecked (<at>, <by>, failed): …`), and an unknown verdict read as
   `unknown`, never `failed`; the rebuild ask gets a `Rebuild: G12` head field the API sets, not a title to match.
 - **Size:** **2.5 h**. **Tests:** goalGuard.test.mjs:72-74 covers the title regex only.
+- **Done (B422, 2026-12-01):** an unknown verdict is `unknown` in every reader (never failed, never an attempt), read in any
+  case, and the page says so; the gap and "for you" are cut with a visible mark (DESIGN.md, "The goal re-check before its
+  tick", 8). Kept as it is: the verdict's place (first in the line, not in the brackets) and the rebuild ask found by its
+  title (chat 1: no case known since 2026-10-25; a real field needs the Workers mod).
 
 ## The three to do first
 
