@@ -5700,7 +5700,7 @@ runs /clear (`$.command.run({ command: 'clear' })`, queued for when the chat is 
   (`typingHeld` in `board.ts`, the one test shared with a clear on its way); the take is not asked, so the board keeps
   what it has, and only the report goes out every 5 s, with `compacting` (the time it began; the board reads Compacting,
   see "One status per chat"). It always ends: when the compaction ends, fails, is refused or is cut off, at the chat's next
-  turn, at a /clear, at a load of the mod or a new process (nothing of it is kept), 10 minutes after it began at the
+  turn or tool call of its own (a missed end never sticks, chat 1's condition), at a /clear, at a load of the mod or a new process (nothing of it is kept), 10 minutes after it began at the
   latest (`COMPACT_MOST_MS`, above the longest measured, 344 s), and 2 minutes after the mod queued its own /compact when it
   has not begun (`COMPACT_START_MS`). At the end the board is told at once and what waited is taken in, in its order (the
   hand-over first, as at any take). Lines of the person and of other chats are not held: the app keeps them, as before. A

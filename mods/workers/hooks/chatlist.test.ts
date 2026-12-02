@@ -5867,6 +5867,21 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
     expect(w.typedIn.map(line => line.split(':').pop())).toEqual(['after ten minutes'])
   })
 
+  test('a missed end never sticks: a tool call of the chat\'s own ends it (a helper\'s does not)', async ($, on) => {
+    const { w } = await joined($, on)
+    bash(on)
+    held(w)
+    void $.session.compact({ trigger: 'manual', messages: MESSAGES }).catch(() => null)
+    await settle()
+    expect(compactings(w).at(-1)).toBe(1000)
+    await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never)
+    await settle()
+    expect(compactings(w).at(-1)).toBe(1000)
+    await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+    await settle()
+    expect(compactings(w).at(-1)).toBe(null)
+  })
+
   test('a precompute and a helper\'s own compaction do not count', async ($, on) => {
     const { w, clock } = await joined($, on)
     const release = held(w)

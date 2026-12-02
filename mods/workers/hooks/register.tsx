@@ -4803,6 +4803,8 @@ export const register: Register = on => {
   // end (idle, with background work or not) reads: a Stop hook's list is no source on a work login.
   on('tool.call', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
+    // B1653 (chat 1's condition 1): a tool call of the chat's own runs after any compaction ended: one whose end was missed ends here.
+    if (compacting !== null) compactEnds($, null)
     // B1647: a call of the model's that may start background work stands in the record while its hook runs, from before any wait of
     // it (the board's pause answer may take a second): a copy that loads meanwhile never hears it end, and reads its result from the
     // rows. It stands there until its task is noted, so no record holds neither of the two; a call refused below leaves it too.
