@@ -9,7 +9,7 @@ import { dirname } from 'node:path'
 
 import { ASSET_KINDS, providerFor } from './index.mjs'
 import { mayUse } from './choose.mjs'
-import { writeAtomic } from '../write.mjs'
+import { absentAs, again, writeAtomic } from '../write.mjs'
 
 /** The state of a board that never sees the setup. */
 export const FINISHED = Object.freeze({ done: [...ASSET_KINDS], finished: true })
@@ -27,9 +27,10 @@ export async function readSetup(file) {
 }
 
 /** Starts the setup of a new board: writes the empty state when `file` is absent and the settings never named providers. */
-export async function startSetup(file, { hasProvidersKey }) {
+export async function startSetup(file, { hasProvidersKey, read = readFile }) {
   if (hasProvidersKey) return false
-  const there = await readFile(file, 'utf8').then(() => true, () => false)
+  // B1707 (chat 1's review): only a file that is not there is absent; any other error throws, so a finished setup is never written over.
+  const there = await again(() => read(file, 'utf8')).then(() => true, absentAs(false))
   if (there) return false
   await mkdir(dirname(file), { recursive: true })
   await writeAtomic(file, `${JSON.stringify({ done: [], finished: false }, null, 2)}\n`)

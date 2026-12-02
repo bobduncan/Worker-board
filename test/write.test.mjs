@@ -7,7 +7,7 @@ import { appendFile, open, readdir, readFile, rename, rm, writeFile } from 'node
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { RENAME_TRIES, absentAs, again, appendLines, readKept, sweepBeside, writeAtomic, writeUnflushed } from '../src/write.mjs'
+import { BUSY, RENAME_QUICK, RENAME_TRIES, RENAME_WAIT_MS, SHORT, TICK_MOST_MS, absentAs, again, appendLines, moveInPlace, readKept, renamePause, sweepBeside, writeAtomic, writeUnflushed } from '../src/write.mjs'
 import { tempDir } from './tempDir.mjs'
 
 const real = { open, writeFile, rename, rm, readFile, appendFile }
@@ -47,20 +47,138 @@ test('a write Windows refuses once with EBUSY goes through on the next try', asy
   assert.equal(await readFile(file, 'utf8'), '{"ok":1}')
 })
 
-test('2026-11-13: a rename Windows refuses seven times with EPERM (the PC just woke) still goes through on the eighth try; the ninth refusal is the error', async t => {
-  assert.equal(RENAME_TRIES, 8)
+test('2026-11-13, B1707: a rename Windows refuses seventeen times with EPERM (ten quick tries, then the seven waits of the PC that just woke) still goes through; the eighteenth refusal is the error', async t => {
+  assert.deepEqual([RENAME_QUICK, RENAME_TRIES, RENAME_WAIT_MS], [10, 8, 60])
   const dir = await tempDir(t)
   const file = join(dir, 'lock.json')
   let refused = 0
-  const seven = { ...real, rename: async (from, to) => { if (refused++ < 7) throw busy('EPERM'); return rename(from, to) } }
-  await writeUnflushed(file, '{"pid":1}', seven)
+  const seventeen = { ...real, rename: async (from, to) => { if (refused++ < 17) throw busy('EPERM'); return rename(from, to) } }
+  await writeUnflushed(file, '{"pid":1}', seventeen)
   assert.equal(await readFile(file, 'utf8'), '{"pid":1}')
-  // The mutant (five tries): the eight refusals below would pass; eight tries give up on the eighth refusal, and nothing is left beside.
+  // The mutants (the quick tries replace the waits, or none): eighteen refusals give up on the eighteenth, and nothing is left beside.
   let count = 0
-  const eight = { ...real, rename: async () => { count += 1; throw busy('EPERM') } }
-  await assert.rejects(writeUnflushed(join(dir, 'other.json'), 'x', eight), { code: 'EPERM' })
-  assert.equal(count, 8)
+  const always = { ...real, rename: async () => { count += 1; throw busy('EPERM') } }
+  await assert.rejects(writeUnflushed(join(dir, 'other.json'), 'x', always), { code: 'EPERM' })
+  assert.equal(count, 18)
   assert.deepEqual((await readdir(dir)).filter(name => name.endsWith('.tmp')), [])
+})
+
+test('B1707: moveInPlace pauses after each refused try 1 to 17 in turn, then gives up; a rename refused once takes one quick pause', async () => {
+  const pauses = []
+  let renames = 0
+  const refuse = { rename: async () => { renames += 1; throw busy('EBUSY') } }
+  await assert.rejects(moveInPlace('a.tmp', 'a', refuse, async at => { pauses.push(at) }), { code: 'EBUSY' })
+  assert.deepEqual([renames, pauses], [18, Array.from({ length: 17 }, (_, at) => at + 1)])
+  pauses.length = 0
+  let once = 0
+  await moveInPlace('a.tmp', 'a', { rename: async () => { if (once++ === 0) throw busy('EPERM') } }, async at => { pauses.push(at) })
+  assert.deepEqual(pauses, [1])
+  pauses.length = 0
+  await assert.rejects(moveInPlace('a.tmp', 'a', { rename: async () => { throw busy('ENOENT') } }, async at => { pauses.push(at) }), { code: 'ENOENT' })
+  assert.deepEqual(pauses, [], 'another error is not tried again')
+})
+
+/**
+ * A made-up clock for renamePause: each turn moves it on by `step` ms, but only after a real turn of the loop (chat 1's review: a
+ * pause that spins without awaiting its turn never sees the clock move). A spin fails by an assertion: at most 1,000 looks at it.
+ */
+function madeUp({ random, step = 1 }) {
+  const seen = { timers: [], turns: 0, at: 0, looks: 0 }
+  return {
+    seen,
+    options: {
+      random: () => random,
+      timer: async ms => { seen.timers.push(ms); seen.at += ms },
+      now: () => {
+        seen.looks += 1
+        assert.ok(seen.looks <= 1000, 'the pause spins: its clock moves only after a real turn of the loop')
+        return seen.at
+      },
+      turn: async () => { await new Promise(done => setImmediate(done)); seen.turns += 1; seen.at += step },
+    },
+  }
+}
+
+test('B1707: renamePause: ten timers of 1 ms, then the seven waits as before (60 ms times the wait); after each timer a random part of up to 16 ms without one', async () => {
+  assert.equal(TICK_MOST_MS, 16)
+  const timers = []
+  for (let at = 1; at <= 17; at += 1) {
+    const { seen, options } = madeUp({ random: 0.5 })
+    await renamePause(at, options)
+    timers.push(...seen.timers)
+    assert.equal(seen.turns, 8, `try ${at}: half of 16 ms, a turn of 1 ms at a time, before the next try`)
+  }
+  assert.deepEqual(timers, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 60, 120, 180, 240, 300, 360, 420])
+  // Two values of random give two lengths; none gives no random part at all.
+  const lengths = []
+  for (const random of [0.25, 1, 0]) {
+    const { seen, options } = madeUp({ random })
+    await renamePause(1, options)
+    lengths.push(seen.turns)
+  }
+  assert.deepEqual(lengths, [4, 16, 0])
+})
+
+test('B1707: renamePause blocks nothing: other work of the process runs while its random part passes, and the real pause takes its timer and up to 16 ms more', async () => {
+  let other = 0
+  let running = true
+  const others = (async () => { while (running) { other += 1; await new Promise(done => setImmediate(done)) } })()
+  // Chat 1's review: only the turns inside the random part count, from the moment random() is called (right after the timer).
+  let atRandom = null
+  const from = performance.now()
+  await renamePause(1, { random: () => { atRandom = other; return 1 } })
+  const took = performance.now() - from
+  const during = other - atRandom
+  running = false
+  await others
+  assert.ok(took >= TICK_MOST_MS, `the random part passed in full (${took} ms)`)
+  assert.ok(during >= 3, `other work ran during the random part (${during} turns)`)
+})
+
+test('B1707: again without a pause waits as before (its reads, deletes and appends): 40, 80, 120 and 160 ms', async () => {
+  const from = performance.now()
+  await assert.rejects(again(async () => { throw busy('EPERM') }), { code: 'EPERM' })
+  assert.ok(performance.now() - from >= 390, 'the four waits of 40 ms times the try')
+})
+
+test('B1707 (held.mjs): an ordinary read handle refuses the rename over its file; once it is closed after the third refusal, the write ends', { skip: process.platform !== 'win32' && 'Windows refuses a rename over an open file; others do not' }, async t => {
+  const dir = await tempDir(t)
+  const file = join(dir, 'reports.json')
+  await writeFile(file, 'old')
+  const reader = await open(file, 'r')
+  let refused = 0
+  const held = { ...real, rename: (from, to) => rename(from, to).catch(async error => { refused += 1; if (refused === 3) await reader.close(); throw error }) }
+  await writeUnflushed(file, 'new', held)
+  assert.ok(refused >= 3, `refused ${refused} times: the reader's three, and any a scanner adds`)
+  assert.equal(await readFile(file, 'utf8'), 'new')
+  assert.deepEqual(await readdir(dir), ['reports.json'])
+})
+
+test('B1707: a shortage of open files (EMFILE, ENFILE) is tried again, each new file beside under a new name; the failed one is removed', async t => {
+  const dir = await tempDir(t)
+  const file = join(dir, 'reports.json')
+  await writeFile(file, 'old')
+  for (const code of ['EMFILE', 'ENFILE']) {
+    const names = []
+    // As on Windows: the open fails after it made its file.
+    const short = { ...real, open: async (path, flags) => { names.push(path); if (names.length <= 2) { await writeFile(path, ''); throw busy(code) } return open(path, flags) } }
+    await writeAtomic(file, `new ${code}`, short)
+    assert.equal(new Set(names).size, 3, `${code}: a new name for each try`)
+    assert.equal(await readFile(file, 'utf8'), `new ${code}`)
+    assert.deepEqual(await readdir(dir), ['reports.json'], `${code}: nothing left beside`)
+  }
+  // One that never ends: the write gives up with it after five tries, the file as it was.
+  let tries = 0
+  const never = { ...real, open: async path => { tries += 1; await writeFile(path, ''); throw busy('EMFILE') } }
+  await assert.rejects(writeAtomic(file, 'lost', never), { code: 'EMFILE' })
+  assert.equal(tries, 5)
+  assert.equal(await readFile(file, 'utf8'), 'new ENFILE')
+  assert.deepEqual(await readdir(dir), ['reports.json'])
+})
+
+test('B1707: SHORT is a list of its own, never in BUSY (the loop claim reads BUSY as another process\'s claim)', () => {
+  assert.deepEqual(BUSY, ['EPERM', 'EBUSY', 'EACCES'])
+  assert.deepEqual(SHORT, ['EMFILE', 'ENFILE'])
 })
 
 test('2026-11-13: sweepBeside removes the files a cut-off write left beside the file, older than a minute; a fresh one, the file itself and other names stay', async t => {
@@ -76,8 +194,8 @@ test('2026-11-13: sweepBeside removes the files a cut-off write left beside the 
   assert.deepEqual(await sweepBeside(join(dir, 'no-such-folder', 'x.json')), [], 'a folder that is not there answers none')
 })
 
-test('again tries five times on EPERM, EBUSY and EACCES, and never on anything else', async () => {
-  for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
+test('again tries five times on EPERM, EBUSY and EACCES (B1707: and on EMFILE and ENFILE), and never on anything else', async () => {
+  for (const code of ['EPERM', 'EBUSY', 'EACCES', 'EMFILE', 'ENFILE']) {
     let tries = 0
     await assert.rejects(again(async () => { tries += 1; throw busy(code) }, { waitMs: 1 }), { code })
     assert.equal(tries, 5)

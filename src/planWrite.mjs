@@ -6,7 +6,7 @@
 import { stat } from 'node:fs/promises'
 
 import { dayOf, files, rewrite } from './goalsWrite.mjs'
-import { writeAtomic } from './write.mjs'
+import { absentAs, again, writeAtomic } from './write.mjs'
 
 // The file is handled as its bytes (latin1): a UTF-8 "·" reads "Â·" here and a lone latin1 "·" (one stands in the real
 // plan) reads "·", so a heading is found either way, and every byte a change does not touch stays what it was.
@@ -165,9 +165,15 @@ export async function writeDecisions(file, ops, now, fs = files, { log = null } 
 
 const mtimeOf = file => stat(file).then(one => one.mtimeMs, () => null)
 
+/**
+ * B1707 (chat 1's review): the record is written back, so only a file that is not there or does not parse is {}; any other error
+ * throws (tried again first), and the note is left for the board's next write: the record is never replaced by one plan file's line.
+ */
 async function readLog(logFile, fs) {
+  const bytes = await again(() => fs.readFile(logFile)).catch(absentAs(null))
+  if (bytes === null) return {}
   try {
-    const kept = JSON.parse((await fs.readFile(logFile)).toString('utf8'))
+    const kept = JSON.parse(bytes.toString('utf8'))
     return kept !== null && typeof kept === 'object' && !Array.isArray(kept) ? kept : {}
   } catch {
     return {}
@@ -179,10 +185,11 @@ async function readLog(logFile, fs) {
  * board's last write (`mtime`), the time it had from the last write that was not the board's (`partnerAt`), and the ids
  * written. A write of the partner changes the time again, so it is told apart by the time alone.
  */
-async function noteBoardWrite(logFile, file, before, ops, now, fs) {
+export async function noteBoardWrite(logFile, file, before, ops, now, fs) {
   const after = await mtimeOf(file)
   if (after === null) return
-  const kept = await readLog(logFile, fs)
+  const kept = await readLog(logFile, fs).catch(() => null)
+  if (kept === null) return
   const last = kept[file]
   const partnerAt = last !== undefined && last.mtime === before ? last.partnerAt : before
   kept[file] = { mtime: after, partnerAt, ids: ops.map(one => one.id), at: now }
@@ -196,6 +203,6 @@ async function noteBoardWrite(logFile, file, before, ops, now, fs) {
  */
 export async function partnerPageAt(mtime, logFile, file, fs = files) {
   if (mtime === null || mtime === undefined || logFile === null || logFile === undefined) return mtime ?? null
-  const last = (await readLog(logFile, fs))[file]
+  const last = (await readLog(logFile, fs).catch(() => ({})))[file]
   return last !== undefined && last.mtime === mtime ? (last.partnerAt ?? null) : mtime
 }
