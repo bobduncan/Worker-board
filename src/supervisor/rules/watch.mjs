@@ -21,6 +21,7 @@ import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
+import { isBarred } from '../../work/handOut.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
 import { isFailedForGood, stoppedChats, whyClosed } from '../../work/outboxSweep.mjs'
 import { FIRST_SAYING, chatsByRole, oldModFinding } from '../../oldMods.mjs'
@@ -208,7 +209,7 @@ function readyWhileFree(view, ctx) {
     const mine = plain(lane.name, view.prefix)
     // The tasks this worker could have been given: not one it is named off (notBy), a kept task only for its own worker, no Touches overlap.
     const waiting = view.ready.filter(one => {
-      if ((one.notBy ?? []).some(name => plain(name, view.prefix) === mine)) return false
+      if (isBarred(one, lane, view.prefix)) return false
       if ((one.keptFor ?? null) !== null && plain(one.keptFor, view.prefix) !== mine) return false
       const item = view.items.get(one.id)
       return item !== undefined && overlapIn(view.items, item, GIVEN_OR_UNDER_WAY) === null

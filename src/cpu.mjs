@@ -15,6 +15,7 @@
 
 import { readFile, mkdir } from 'node:fs/promises'
 import { runHere } from './spawnThread.mjs'
+import { inUtf8, parsePsJson } from './psText.mjs'
 import { constants as osConstants, cpus, setPriority } from 'node:os'
 import { dirname } from 'node:path'
 
@@ -659,10 +660,12 @@ export const MASK_SCRIPT = [
  * (src/spawnThread.mjs `runChild`, windowsHide): `run` the children's thread's `run` (sync: its start never holds the board's loop), or by
  * default `runHere`, in this process, as before. A board at Low runs at Idle and its child starts at Idle too, starved on a busy PC
  * before the script lowers itself: the child gets BelowNormal at once, from outside (2026-10-27: a switch back to Full took minutes).
+ * B1712: the script runs behind psText.mjs's UTF-8 rule, and the runner reads UTF-8 (spawnThread.mjs setEncoding), so no character of a
+ * command line breaks a listing.
  */
 export function powershell(script, input = '', timeoutMs = 20_000, run = runHere) {
   // Lens 2: null (no thread given, `windowsProcesses.list()`) is the default runner too, never a call of null.
-  return (typeof run === 'function' ? run : runHere)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { input, timeoutMs, maxBuffer: POWERSHELL_MAX_BUFFER, priority: osConstants.priority.PRIORITY_BELOW_NORMAL })
+  return (typeof run === 'function' ? run : runHere)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', inUtf8(script)], { input, timeoutMs, maxBuffer: POWERSHELL_MAX_BUFFER, priority: osConstants.priority.PRIORITY_BELOW_NORMAL })
     .then(done => {
       if (done.error === null && done.code === 0) return done.stdout
       if (done.error === 'timeout') throw new Error(`PowerShell did not answer in ${Math.round(timeoutMs / 1000)} s`)
@@ -672,9 +675,10 @@ export function powershell(script, input = '', timeoutMs = 20_000, run = runHere
 /** B1603: a PowerShell answer is never cut (before the one runner it had no limit); a listing of every process is a few MB at most. */
 const POWERSHELL_MAX_BUFFER = 256 * 1024 * 1024
 
-/** A listing's JSON as processes; one process comes back as an object, not a list. */
+/** A listing's JSON as processes; one process comes back as an object, not a list. B1712: a byte-order mark is allowed; a text that is not
+ * JSON throws with what went wrong and where, never with a piece of the text (a command line may hold a key). */
 export function parseListing(text) {
-  const parsed = JSON.parse(text.trim() === '' ? '[]' : text)
+  const parsed = parsePsJson(text, { empty: [], what: 'the process listing' })
   const list = Array.isArray(parsed) ? parsed : [parsed]
   return list.filter(one => one !== null && Number.isInteger(one.pid)).map(one => ({
     pid: one.pid,
@@ -693,9 +697,15 @@ export function parseListing(text) {
 
 /** F44: the mask script's JSON as a Map of pid to mask; one process comes back as an object, none as nothing. */
 export function parseMasks(text) {
-  const parsed = JSON.parse(text.trim() === '' ? '[]' : text)
+  const parsed = parsePsJson(text, { empty: [], what: 'the core masks' })
   const list = Array.isArray(parsed) ? parsed : [parsed]
   return new Map(list.filter(one => Number.isInteger(one?.pid) && typeof one.mask === 'string').map(one => [one.pid, one.mask]))
+}
+
+/** The set script's answer: the pids it set (one comes back as a number, none as nothing; a byte-order mark allowed). */
+export function parseSetAnswer(text) {
+  const done = parsePsJson(text, { empty: [], what: 'the set answer' })
+  return (Array.isArray(done) ? done : [done]).filter(Number.isInteger)
 }
 
 /** The one function that talks to Windows; tests give their own. */
@@ -705,8 +715,7 @@ export const windowsProcesses = {
   masks: async pids => parseMasks(await powershell(MASK_SCRIPT, JSON.stringify(pids))),
   set: async changes => {
     const out = await powershell(SET_SCRIPT, JSON.stringify(changes.map(({ pid, priority, affinity, eco }) => ({ pid, priority, affinity, eco: eco === true }))))
-    const done = JSON.parse(out.trim() === '' ? '[]' : out)
-    return (Array.isArray(done) ? done : [done]).filter(Number.isInteger)
+    return parseSetAnswer(out)
   },
 }
 

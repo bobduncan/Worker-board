@@ -2954,7 +2954,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     reconciled: reconciled === null ? null : { moves: reconciled.moves, deliveries: reconciled.deliveries, efforts: efforts.words, notes: reconciled.notes ?? [], partnerAsks: reconciled.partnerAsks ?? [], escalations: reconciled.escalations ?? [], restarts: rollout?.words ?? [], restFree: reconciled.restFree ?? [], handedBack: reconciled.handedBack ?? [], start: reconciled.start ?? null, retired: reconciled.retired ?? [], stranded: reconciled.stranded ?? [], handOutHeld: reconciled.handOutHeld === true,
       // B1279 (X205): the outbox sweep closes a waiting start word of the hand-out once the wake procedure starts workers; the notice
       // keeps "could not wake ...; open its chat" for a worker the hand-out passed over while ready work waits.
-      startsByWake: reconciled.startsByWake === true, passedOver: reconciled.passedOver ?? [], replacement: reconciled.replacement ?? null },
+      startsByWake: reconciled.startsByWake === true, passedOver: reconciled.passedOver ?? [], replacement: reconciled.replacement ?? null, nobody: reconciled.nobody ?? [] },
     // B570: what each chat on an older Workers mod waits for, by name (the partner, its helper, the supervisor too).
     modRuns: Object.fromEntries(rollout?.runs ?? []),
     // Partner answers (2026-10-19): whether the partner answers detail questions first (the Focus page's switch); null

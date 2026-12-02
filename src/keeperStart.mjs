@@ -15,6 +15,7 @@ import { constants as osConstants, setPriority } from 'node:os'
 import { join } from 'node:path'
 
 import { startEnv } from './keeper.mjs'
+import { inUtf8, parsePsJson } from './psText.mjs'
 
 /** How long the WMI start may take (a loaded PC: PowerShell's cold start and three CIM calls pass 10 s; chat 1's review). */
 export const WMI_START_MS = 30_000
@@ -71,12 +72,12 @@ export function parseCreated(text) {
   return { ret: Number(found[1]), pid: found[2] === '' ? null : Number(found[2]) }
 }
 
-/** Runs a PowerShell script hidden; resolves to its output, rejects when it fails or takes longer than `timeoutMs`. */
+/** Runs a PowerShell script hidden, behind psText.mjs's UTF-8 rule (B1712); resolves to its output, rejects when it fails or takes longer than `timeoutMs`. */
 export function powershell(script, timeoutMs = WMI_START_MS, { raise = raiseChild } = {}) {
   return new Promise((resolve, reject) => {
     let child
     try {
-      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', inUtf8(script)], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     } catch (error) {
       reject(error)
       return
@@ -121,7 +122,7 @@ export function logLine(dir, text, now = Date.now()) {
  * folder made since the call (`list`) are looked for first, and the fallback runs only when none was made (chat 1's review). The
  * fallback alone runs when `env.WORKER_BOARD_START_ROUTE` is 'child' (the proof's mutant in test/startBoard.test.mjs).
  */
-export async function startKeeper({ dir, args = [], node = process.execPath, run = powershell, spawnChild = spawnDetached, platform = process.platform, env = process.env, log = logLine, list = async () => parseProcessList(await powershell(LIST_SCRIPT, WMI_START_MS), { ownPid: process.pid }), now = Date.now }) {
+export async function startKeeper({ dir, args = [], node = process.execPath, run = powershell, spawnChild = spawnDetached, platform = process.platform, env = process.env, log = logLine, list = () => listNodeProcesses({ timeoutMs: WMI_START_MS }), now = Date.now }) {
   const commandLine = keeperCommandLine({ node, dir, args })
   let why = null
   if (env?.WORKER_BOARD_START_ROUTE === 'child') why = 'WORKER_BOARD_START_ROUTE=child'
@@ -144,8 +145,9 @@ export async function startKeeper({ dir, args = [], node = process.execPath, run
         // This board's keepers only (its port, demo or not: a demo keeper of the folder is not it; chat 1's round-3 check).
         const made = keepersOf((listed?.processes ?? []).filter(one => Number.isFinite(one.createdAt) && one.createdAt >= since), dir, portOfArgs(args), { isDemo: args.includes('--demo') })
         if (made.length > 0) return { pid: made[0].pid, how: 'wmi', why: null, late: why }
-      } catch {
-        // no listing: the fallback below
+      } catch (error) {
+        // no listing: the fallback below, with why (B1712: the reason is kept, never a piece of the listing)
+        why = `${why}; the PC's processes could not be listed (${error instanceof Error ? error.message : String(error)})`
       }
     }
   } else why = 'not Windows'
@@ -211,21 +213,38 @@ export const LIST_SCRIPT = [
 ].join('; ')
 
 /**
- * The listing read: `{ bootAt (ms), logonAt (ms or null), processes }`; null for anything that is not one, and null for a listing that
- * lacks `ownPid` (the caller's own node process must be in a list of the PC's node processes: one without it is a broken read, never
- * "no keeper"; chat 1's re-check of F10).
+ * The listing read: `{ list, reason }`. `list` is `{ bootAt (ms), logonAt (ms or null), processes }`, or null for anything that is not one,
+ * and null for a listing that lacks `ownPid` (the caller's own node process must be in a list of the PC's node processes: one without it is
+ * a broken read, never "no keeper"; chat 1's re-check of F10). B1712: `reason` says which of the two it was, with JSON's fault and its
+ * position, and never holds a piece of the listing (a command line may hold a key or the person's words); null with a list.
  */
-export function parseProcessList(text, { ownPid = null } = {}) {
+export function readProcessList(text, { ownPid = null } = {}) {
+  let parsed
   try {
-    const parsed = JSON.parse(String(text ?? '').replace(/^﻿/, ''))
-    const list = Array.isArray(parsed?.processes) ? parsed.processes : parsed?.processes ? [parsed.processes] : []
-    const bootAt = Date.parse(parsed?.boot)
-    const logonAt = Date.parse(parsed?.logon)
-    if (Number.isInteger(ownPid) && !list.some(one => one?.pid === ownPid)) return null
-    return { bootAt: Number.isFinite(bootAt) ? bootAt : null, logonAt: Number.isFinite(logonAt) ? logonAt : null, processes: list.filter(one => Number.isInteger(one?.pid)).map(one => ({ pid: one.pid, parent: Number.isInteger(one.parent) ? one.parent : -1, commandLine: typeof one.commandLine === 'string' ? one.commandLine : '', createdAt: Number.isFinite(Date.parse(one.created)) ? Date.parse(one.created) : null })) }
-  } catch {
-    return null
+    parsed = parsePsJson(text, { what: 'the listing' })
+  } catch (error) {
+    return { list: null, reason: error.message }
   }
+  const list = Array.isArray(parsed?.processes) ? parsed.processes : parsed?.processes ? [parsed.processes] : []
+  if (Number.isInteger(ownPid) && !list.some(one => one?.pid === ownPid)) return { list: null, reason: `the listing lacks this process (${ownPid}) among ${list.length} node process${list.length === 1 ? '' : 'es'}` }
+  const bootAt = Date.parse(parsed?.boot)
+  const logonAt = Date.parse(parsed?.logon)
+  return { list: { bootAt: Number.isFinite(bootAt) ? bootAt : null, logonAt: Number.isFinite(logonAt) ? logonAt : null, processes: list.filter(one => Number.isInteger(one?.pid)).map(one => ({ pid: one.pid, parent: Number.isInteger(one.parent) ? one.parent : -1, commandLine: typeof one.commandLine === 'string' ? one.commandLine : '', createdAt: Number.isFinite(Date.parse(one.created)) ? Date.parse(one.created) : null })) }, reason: null }
+}
+
+/** `readProcessList`'s list, or null (its reason dropped). */
+export const parseProcessList = (text, options) => readProcessList(text, options).list
+
+/** `readProcessList`'s list; throws an Error with its reason when there is none (start-board.mjs, the watcher, startKeeper). */
+export function processListOrThrow(text, options) {
+  const read = readProcessList(text, options)
+  if (read.list === null) throw new Error(read.reason)
+  return read.list
+}
+
+/** The PC's node processes, listed and read (`run`: the PowerShell runner); throws with the reason when the listing cannot be read. */
+export async function listNodeProcesses({ run = powershell, timeoutMs = 30_000, ownPid = process.pid } = {}) {
+  return processListOrThrow(await run(LIST_SCRIPT, timeoutMs), { ownPid })
 }
 
 /** The pid listening on the TCP port in `netstat -ano` output (any local address), or null when none. */
