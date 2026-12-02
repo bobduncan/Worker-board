@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 import { workWords } from '../../src/say.mjs'
 import { fileStore } from '../../src/store.mjs'
-import { syncRunner } from '../../src/supervisor/loop.mjs'
+import { closeWordsIn, syncRunner } from '../../src/supervisor/loop.mjs'
 import { REPAIR_RULES } from '../../src/supervisor/rules/repair.mjs'
 import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
@@ -90,6 +90,7 @@ export async function world(t, items) {
           for (const line of body.text.slice(1)) self.notes.push({ at: self.clock, text: line })
           return { ok: true }
         },
+        closeWords: (ids, why) => closeWordsIn(outbox, ids, why, self.clock),
         wake: one => self.send(one.key, self.clock, { chat: one.chat, id: one.id, text: one.text }),
         noted: { load: async () => kept, save: async value => { kept = value } }, now: () => self.clock,
       }, REPAIR_RULES, WATCH_RULES)

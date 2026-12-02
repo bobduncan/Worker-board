@@ -36,8 +36,8 @@ import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
 import { isReportOrAsked, writerName } from '../../work/reportLines.mjs'
 import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
-import { hasEnded, nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
-import { unaskedStuckHow, unaskedStuckOf, unaskedStuckText } from '../../work/unaskedStuck.mjs'
+import { hasEnded, nextUnasked, unaskedKey, unaskedWordsOf } from '../../work/unaskedWord.mjs'
+import { unaskedNoteKey, unaskedStuckHow, unaskedStuckOf, unaskedStuckText } from '../../work/unaskedStuck.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
 import { leakedWords } from '../browsers.mjs'
@@ -929,11 +929,13 @@ function nobodyMayCheck(view, { seen = new Map(), observed = [] } = {}) {
 function unaskedNote(view, { noted = new Set() } = {}) {
   const { isHeld } = factsOf(view)
   if (isHeld) return []
-  return unaskedStuckOf(view).flatMap(one => {
-    const key = `unasked-note ${one.id} ${one.since}`
+  return unaskedStuckOf(view, noted).flatMap(one => {
+    const key = unaskedNoteKey(one.id, one.since)
     if (noted.has(key)) return []
     const text = `${unaskedStuckText(one)}. ${unaskedStuckHow(one)}`
-    return [finding('unasked-note', key, one.id, text, { do: 'send', text })]
+    // A lost wait closes its failed words with no copy first, as old-hold does: the outbox sends a failed word again once its chat is replaced.
+    const close = one.kind === 'lost' ? unaskedWordsOf(one.key, view.outbox ?? []).filter(message => message.state === 'failed' && message.retriedAs === undefined).map(message => message.id) : []
+    return [finding('unasked-note', key, one.id, text, { do: 'send', text, ...(close.length > 0 ? { close } : {}) })]
   })
 }
 

@@ -796,8 +796,8 @@ function fixDropped(view, ctx) {
  * are work/unaskedStuck.mjs's, which the repair `unasked-note` and the health summary read too. The pause and the board's off time
  * are left out; nothing is filed while the person pauses.
  */
-function unaskedStuck(view) {
-  return unaskedStuckOf(view).map(one => ({
+function unaskedStuck(view, ctx = {}) {
+  return unaskedStuckOf(view, ctx.noted).map(one => ({
     rule: 'unasked-stuck', key: `unasked-stuck ${one.id} ${one.since}`, subject: one.id,
     text: unaskedStuckText(one), evidence: unaskedStuckEvidence(one),
   }))

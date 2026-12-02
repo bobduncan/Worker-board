@@ -11522,7 +11522,7 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
   copy (`retriedAs`) stands for its word and is no lost word. A word that still waits is `undelivered`'s, and while the partner's chat is
   missing no word is made (B1634): neither is this rule's. The decision is one function (`unaskedStand` in `unaskedWord.mjs` for how the
   words stand, `unaskedStuckOf` in `unaskedStuck.mjs` for the times); the pause and the board's off time are left out as in the other rules
-  (`afterPause`, `offBetween`), and the hour begins again when a pause ends. The health line of such a step belongs to the rule only when
+  (`afterPause`, `offBetween`), and the hour begins again when a pause ends, except for a wait whose note to the main chat was filed before (the loop's `noted`, also read by the watch rule): that one stands on, so its incident never goes gone and comes back inside one wait; the pause record keeps only the last pause, so the running time before it is not added up (two pauses within the hour would count the first as running time). A 'lost' wait closes its failed words with no copy first, as old-hold does, so a new session of the partner's chat brings no copy after the note. The health line of such a step belongs to the rule only when
   it can still act (a word arrived, or all three are spent); with no word yet, or one that waits, it stays unowned and starts a sweep.
   Who acts: only the person (one line) and the Supervisor hear of an incident; the Supervisor can only close it or file a fix step, and
   neither ends the wait. The main chat can: it files the look of the step itself (a new look ends the wait; a note that names an ask, or

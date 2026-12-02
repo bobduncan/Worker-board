@@ -23,6 +23,9 @@ import { valueOf } from './item.mjs'
 import { reviewWaitOf } from './resultCheck.mjs'
 import { unaskedKey, unaskedStand } from './unaskedWord.mjs'
 
+/** The key of a wait's one note to the main chat (the repair `unasked-note`); the loop's `noted` holds it once the note was filed. */
+export const unaskedNoteKey = (id, since) => `unasked-note ${id} ${since}`
+
 const MIN = 60_000
 const HOUR = 60 * MIN
 
@@ -52,9 +55,11 @@ export function unaskedWaitsOf(view) {
 
 /**
  * The waits to act on now: `{ id, since, kind: 'lost' | 'silent', ms, stand, wait }` (`ms` the running time since the word
- * was typed, or taken; 0 for lost). Nothing while the person pauses.
+ * was typed, or taken; 0 for lost). Nothing while the person pauses. `noted` the loop's keys the main chat was told of: a wait whose
+ * note was filed was stuck before any pause since, and stands on (the record keeps only the last pause, so the time before it cannot be
+ * added up: two pauses would count the first as running time).
  */
-export function unaskedStuckOf(view) {
+export function unaskedStuckOf(view, noted = new Set()) {
   if (isPaused(view)) return []
   const found = []
   for (const one of unaskedWaitsOf(view)) {
@@ -63,11 +68,10 @@ export function unaskedStuckOf(view) {
     const limit = one.stand.typed ? UNASKED_ACT_MS : UNASKED_TAKEN_MS
     const from = afterPause(view.pause, one.stand.at)
     const ms = view.now - from - offBetween(view.gaps, from, view.now)
-    // The hour begins again when a pause ends, unless the wait was stuck when that pause began (the record keeps `pausedSince`): then it
-    // stands on, or its incident would go gone (an hour unseen) and come back inside one wait.
-    const paused = view.pause?.state === 'running' ? view.pause.pausedSince : undefined
-    const wasStuck = Number.isFinite(paused) && paused - one.stand.at - offBetween(view.gaps, one.stand.at, paused) > limit
-    if (ms > limit || wasStuck) found.push({ ...one, kind: 'silent', ms: Math.max(ms, 0) })
+    // The hour begins again when a pause ends, unless the wait was stuck before it (its note was filed): then it stands on, or its
+    // incident would go gone (an hour unseen) and come back inside one wait. It reads at least the hour then, not the minutes since the pause.
+    const wasStuck = noted.has(unaskedNoteKey(one.id, one.since))
+    if (ms > limit || wasStuck) found.push({ ...one, kind: 'silent', ms: wasStuck ? Math.max(ms, limit) : ms })
   }
   return found
 }

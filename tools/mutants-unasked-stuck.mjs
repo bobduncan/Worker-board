@@ -18,24 +18,43 @@ const WORD = 'src/work/unaskedWord.mjs'
 const STUCK = 'src/work/unaskedStuck.mjs'
 const MUTANTS = [
   ['(a) is missing: three ended words make no incident', STUCK, "if (one.stand?.is === 'spent') found.push({ ...one, kind: 'lost', ms: 0 })", ''],
-  ['(b) is missing: a word that arrived and nothing follows makes no incident', STUCK, "if (ms > (one.stand.typed ? UNASKED_ACT_MS : UNASKED_TAKEN_MS)) found.push({ ...one, kind: 'silent', ms })", ''],
+  ['(b) is missing: a word that arrived and nothing follows makes no incident', STUCK, "if (ms > limit || wasStuck) found.push({ ...one, kind: 'silent', ms: wasStuck ? Math.max(ms, limit) : ms })", ''],
   ['one ended word is enough for (a)', WORD, 'if (Math.max(0, ...words.map(tryOf)) < UNASKED_TRIES) return null\n  return { is: \'spent\'', "if (Math.max(0, ...words.map(tryOf)) < 1) return null\n  return { is: 'spent'"],
   ['a copy counts as a lost word (words, not tries)', WORD, 'if (Math.max(0, ...words.map(tryOf)) < UNASKED_TRIES) return null\n  return { is: \'spent\'', "if (words.length < UNASKED_TRIES) return null\n  return { is: 'spent'"],
   ['(b) counts from when the word was made', WORD, '{ at: message.deliveredAt ?? message.takenAt ?? message.at, typed: true }', '{ at: message.at, typed: true }'],
   ['paused time counts', STUCK, 'const from = afterPause(view.pause, one.stand.at)', 'const from = one.stand.at'],
   ['the board off time counts', STUCK, 'const ms = view.now - from - offBetween(view.gaps, from, view.now)', 'const ms = view.now - from'],
-  ['a word that is only taken gets 60 minutes', STUCK, 'if (ms > (one.stand.typed ? UNASKED_ACT_MS : UNASKED_TAKEN_MS))', 'if (ms > UNASKED_ACT_MS)'],
+  ['a word that is only taken gets 60 minutes', STUCK, 'const limit = one.stand.typed ? UNASKED_ACT_MS : UNASKED_TAKEN_MS', 'const limit = UNASKED_ACT_MS'],
   ['a word that is only taken is never late', STUCK, "if (one.stand?.is !== 'arrived') continue", "if (one.stand?.is !== 'arrived' || !one.stand.typed) continue"],
-  ['the hour begins again after a pause even for a wait stuck when it began (the incident flickers gone and back)', STUCK, 'if (ms > limit || wasStuck)', 'if (ms > limit)'],
+  ['the hour begins again after a pause even for a wait stuck before it (the incident flickers gone and back)', STUCK, 'if (ms > limit || wasStuck)', 'if (ms > limit)'],
+  ['the watch rule does not know what the main chat was told (the incident flickers)', 'src/supervisor/loop.mjs', 'observed: looked, noted: new Set(noted) }', 'observed: looked }'],
+  ['a wait stuck is judged by the time to the last pause (two pauses within the hour file early)', STUCK, 'const wasStuck = noted.has(unaskedNoteKey(one.id, one.since))', 'const wasStuck = Number.isFinite(view.pause?.pausedSince) && view.pause.pausedSince - one.stand.at > limit'],
+  ['the note of a lost wait closes no failed word', 'src/supervisor/rules/repair.mjs', "{ do: 'send', text, ...(close.length > 0 ? { close } : {}) }", "{ do: 'send', text }"],
+  ['the text of a wait that stands on reads the minutes since the pause', STUCK, 'ms: wasStuck ? Math.max(ms, limit) : ms', 'ms'],
   ['the key has no start of the wait', 'src/supervisor/rules/watch.mjs', 'key: `unasked-stuck ${one.id} ${one.since}`', 'key: `unasked-stuck ${one.id}`'],
   ['the key has the time of the look', 'src/supervisor/rules/watch.mjs', 'key: `unasked-stuck ${one.id} ${one.since}`', 'key: `unasked-stuck ${one.id} ${view.now}`'],
   ['the health line always belongs to the rule', STUCK, "export const canActOn = (view, id) => ['arrived', 'spent'].includes(unaskedWaitsOf(view).find(one => one.id === id)?.stand?.is)", 'export const canActOn = () => true'],
-  ['the main chat gets no note', 'src/supervisor/rules/repair.mjs', 'return unaskedStuckOf(view).flatMap(one => {', 'return [].flatMap(one => {'],
-  ['the main chat gets a note at each look', 'src/supervisor/rules/repair.mjs', 'const key = `unasked-note ${one.id} ${one.since}`', 'const key = `unasked-note ${one.id} ${one.since} ${view.now}`'],
+  ['the main chat gets no note', 'src/supervisor/rules/repair.mjs', 'return unaskedStuckOf(view, noted).flatMap(one => {', 'return [].flatMap(one => {'],
+  ['the main chat gets a note at each look', 'src/supervisor/rules/repair.mjs', 'const key = unaskedNoteKey(one.id, one.since)', 'const key = `${unaskedNoteKey(one.id, one.since)} ${view.now}`'],
   ['both kinds get the same text', STUCK, 'const main = wait.answered === true', 'const main = false'],
 ]
 
-if (existsSync(copy)) throw new Error(`${copy} is there already: take it away first (node tools/remove-task-folder.mjs)`)
+// --check: no copy, no test run; only that each pattern is in the head's code exactly once (the dry check before a commit).
+if (process.argv.includes('--check')) {
+  const wrong = MUTANTS.filter(([, file, from]) => readFileSync(join(root, file), 'utf8').split(from).length !== 2)
+  for (const [name] of wrong) console.log(`NO SINGLE HIT: ${name}`)
+  console.log(wrong.length === 0 ? `all ${MUTANTS.length} patterns hit once` : `${wrong.length} patterns do not hit once`)
+  process.exit(wrong.length === 0 ? 0 : 1)
+}
+
+// A run the queue stopped (a yield gives way to a gate) leaves its copy behind with a mutant applied: it is this tool's own detached worktree of
+// this repository, so it is put back and taken away by the board's tool (a link in it, never what it points to), never by --force.
+if (existsSync(copy)) {
+  const listed = git('worktree', 'list', '--porcelain').split('\n').some(line => line.startsWith('worktree ') && resolve(line.slice(9).trim()) === resolve(copy))
+  if (!listed) throw new Error(`${copy} is there and is no worktree of this repository: take it away by hand`)
+  execFileSync('git', ['-C', copy, 'checkout', '--', '.'], { stdio: 'inherit', windowsHide: true })
+  execFileSync(process.execPath, [join(root, 'tools', 'remove-task-folder.mjs'), copy], { stdio: 'inherit', windowsHide: true })
+}
 git('worktree', 'add', '--detach', copy, 'HEAD')
 let bad = 0
 try {

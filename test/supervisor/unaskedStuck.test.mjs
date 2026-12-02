@@ -10,7 +10,7 @@ import { goneOf } from '../../src/supervisor/gone.mjs'
 import { oddLines } from '../../src/supervisor/health.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import { UNASKED_WHY } from '../../src/work/resultCheck.mjs'
-import { HOUR, KINDS, MIN, T0, ask, at, itemsOf, qa, step, world } from './unaskedFixtures.mjs'
+import { HOUR, KEEP, KINDS, MIN, T0, ask, at, itemsOf, qa, step, world } from './unaskedFixtures.mjs'
 
 const PLAIN = KINDS[0]
 const keyOf = kind => `unasked-stuck B7 ${stamp(kind.since)}`
@@ -101,8 +101,31 @@ for (const kind of KINDS) {
       assert.match(w.notes[0].text, /none of the three words to the partner arrived/)
       assert.match(w.notes[0].text, HOW[kind.answered])
       assert.match(w.notes[0].text, /the words got lost: file a fix step; never close the incident while B7 still waits/)
-      assert.deepEqual(w.words().map(one => one[1]), ['dropped', 'expired', 'failed'])
+      // The note closed the failed word first (as old-hold does), so the outbox cannot send it again when its chat is replaced.
+      assert.deepEqual(w.words().map(one => one[1]), ['dropped', 'expired', 'dropped'])
     }
+  })
+
+  test(`${kind.name}: a lost wait whose last word failed closes it before the note: a new session of the partner's chat brings no copy`, async t => {
+    const w = await world(t, kind.items())
+    let now = kind.due
+    for (const n of [1, 2, 3]) {
+      await w.look(now)
+      if (n < 3) await w.drop(`m${n}`, now + MIN)
+      else {
+        await w.take(now + MIN)
+        await w.outbox.settle('Partner', { failed: ['m3'], why: { m3: 'the prompt box was full' } }, now + MIN)
+      }
+      now += MIN
+    }
+    const found = await watch(w, now, 0, 6)
+    assert.deepEqual(found.keys, [key])
+    assert.equal(w.notes.length, 1)
+    assert.deepEqual(w.words().map(one => one[1]), ['dropped', 'dropped', 'dropped'])
+    const sent = await w.outbox.revive(new Map([['Partner', 'session-2']]), now + HOUR, KEEP)
+    assert.deepEqual(sent, [], 'no word comes back after the note')
+    assert.equal(w.words().length, 3)
+    assert.equal(w.notes.length, 1)
   })
 
   test(`${kind.name}: a word only taken counts from its take, for 4 hours: nothing at 3 hours, the incident at 4`, async t => {
@@ -183,7 +206,8 @@ for (const kind of KINDS) {
       ['a pause from 30 to 150: the hour begins again when it ends', [[30, 150]], [], 213],
       ['a pause that spans the hour (50 to 150)', [[50, 150]], [], 213],
       ['a pause after the hour (90 to 150): it was found at 63 already', [[90, 150]], [], 63],
-      ['two pauses (30 to 60 and 100 to 160): the record keeps only the last, whose start is an hour after the wait began, so it stands on at once', [[30, 60], [100, 160]], [], 162],
+      ['two pauses (30 to 60 and 100 to 160): not stuck at either (28 and 40 running minutes), so the hour begins again at 160', [[30, 60], [100, 160]], [], 222],
+      ['two pauses within the hour (10 to 70 and 75 to 80): 13 running minutes only, the hour begins again at 80, no early incident and note', [[10, 70], [75, 80]], [], 141],
       ['the board off from 30 to 630 minutes', [], [[30, 630]], 663],
     ]) {
       const { w, found } = await hour(pauses, gaps, 24 * 60)(t)
