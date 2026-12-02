@@ -564,6 +564,13 @@ test('F132: a failure is sure only with both a place and a hash in their own for
   ]) assert.deepEqual(of(over), ['unreadable'], JSON.stringify(over))
 })
 
+// F132. Mutants: one name for every run, no name, a name of another form.
+test('F132, the real run: each run of the reporter gives its lines a name of its own, the same on its failures and its summary', () => {
+  const names = [1, 2].map(() => play({ 'x.test.mjs': `${HEAD}test('old', bad)\n` }).text.split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(one => one.at === 'fail' || one.at === 'summary').map(one => one.run))
+  for (const one of names) assert.deepEqual([one.length, new Set(one).size, /^[0-9a-f]{12}$/.test(one[0])], [2, 1, true], one.join(' '))
+  assert.notEqual(names[0][0], names[1][0])
+})
+
 // F132: only the lines of one whole run say what kind of failure it had. Mutants: each of these counts as whole, a run that is not whole loses its cases.
 test("F132: a run's lines are whole only with one summary after all its failures, each line read, and its own name on each failure and the summary; its cases stay, whole or not", () => {
   const line = one => JSON.stringify(one)
