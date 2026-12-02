@@ -137,6 +137,9 @@ type World = {
   storedAtClear?: Record<string, unknown>[]
   /** The whole-branch review: the next call of `$.session.id()` (only that one) resolves once this does, then it is taken out. */
   holdNextId?: Promise<void> | null
+  /** B1653: the app's compaction beneath the mod runs until this lets go; then it fails with `compactionFails` (a cut-off, an API error). */
+  holdCompaction?: Promise<void> | null
+  compactionFails?: string | null
 }
 
 /** The review of chat-reports: a report as the board reads what it says, without its order (`run`, `seq`); 8c's `word` and `turn` are tested apart. */
@@ -234,7 +237,9 @@ function stand(on: On, w: World): void {
     w.tokens = 90_000
     return { text: 'Compacted.' }
   })
-  on('session.compact', (_$, e) => {
+  on('session.compact', async (_$, e) => {
+    if (w.holdCompaction !== undefined && w.holdCompaction !== null) await w.holdCompaction
+    if (typeof w.compactionFails === 'string') throw new Error(w.compactionFails)
     if (w.isHeadless) return { skip: '$.session.compact: not available in a headless (-p / SDK) session yet: compaction here runs inside a turn (a /compact prompt); catch it and carry on' }
     w.compactions.push(e.instructions ?? '')
     if (w.refusesCompact) return { skip: 'another hook keeps the conversation' }
@@ -5688,5 +5693,205 @@ describe('0.31.1 (F4): no hook of the mod outlives the engine\'s budget', () => 
     await first
     const told = w.contexts.map(one => one.join(' ').includes('Resume: wake each chat'))
     expect(told.filter(Boolean).length).toBe(1)
+  })
+})
+
+describe('B1653 (F103 part 2): while the chat compacts the board reads Compacting and nothing is typed in', () => {
+  /** The reports the board got, each its state and the time its compaction began (or none). */
+  const compactings = (w: World): (number | null)[] => w.reports.map(body => {
+    const report = (JSON.parse(body) as { report: { compacting?: number } }).report
+    return report.compacting ?? null
+  })
+  const takes = (w: World): number => w.fetched.filter(one => one.url.endsWith('/api/bridge/take')).length
+  const MESSAGES = [{ role: 'user' as const, text: 'the transcript', toolUses: [] }]
+  async function joined($: Engine, on: On, now = 1000): Promise<{ w: World; clock: ReturnType<typeof mock.clock> }> {
+    const clock = mock.clock(on, { now })
+    const w = world('main', { ...listed(), [BOARD]: board })
+    stand(on, w)
+    w.workAnswer = { status: 503, text: 'No work store.' }
+    await startedAs($, w, 'Main')
+    return { w, clock }
+  }
+  /** A compaction the test holds: `release` ends it, as the app's own would end. */
+  function held(w: World): () => void {
+    let release = (): void => {}
+    w.holdCompaction = new Promise<void>(done => { release = done })
+    return () => {
+      w.holdCompaction = null
+      release()
+    }
+  }
+
+  test('the real case (the Advisor, 19:05:09-19:10:48 on 2026-11-30): the board hears when it began at once, at every ping meanwhile, and its end at once', async ($, on) => {
+    const { w, clock } = await joined($, on)
+    const release = held(w)
+    await clock.advance(4000)
+    const compaction = $.session.compact({ trigger: 'plugin', instructions: 'keep it short', messages: MESSAGES })
+    await settle()
+    expect(compactings(w)).toEqual([5000])
+    // Every ping meanwhile carries it (5 min 39 s, here a minute).
+    await clock.advance(60_000)
+    await settle()
+    const pings = w.fetched.filter(one => one.url.endsWith('/api/bridge/report')).length + w.reports.length
+    expect(pings).toBeGreaterThan(1)
+    expect(compactings(w).every(one => one === 5000)).toBe(true)
+    release()
+    await compaction
+    await settle()
+    expect(compactings(w).at(-1)).toBe(null)
+    // Its state stays idle all along, with the same since: only the field came and went.
+    const states = w.reports.map(body => (JSON.parse(body) as { report: { state: string; since: number } }).report)
+    expect(new Set(states.map(one => `${one.state}@${one.since}`)).size).toBe(1)
+  })
+
+  test('the hook hands back exactly what the compaction gave, also a refusal, and passes its failure on as it came', async ($, on) => {
+    const { w } = await joined($, on)
+    const done = await $.session.compact({ trigger: 'manual', instructions: 'x', messages: MESSAGES })
+    expect(done).toEqual({ messages: [{ role: 'user', text: 'A summary of the work so far.', toolUses: [] }], tokensBefore: 50_000, tokensAfter: 90_000 })
+    w.refusesCompact = true
+    expect(await $.session.compact({ trigger: 'manual', messages: MESSAGES })).toEqual({ skip: 'another hook keeps the conversation' })
+    w.refusesCompact = false
+    w.compactionFails = 'Compaction canceled.'
+    await expect($.session.compact({ trigger: 'manual', messages: MESSAGES })).rejects.toThrow('Compaction canceled.')
+    await settle()
+    // Each ended: the last report says none runs.
+    expect(compactings(w).at(-1)).toBe(null)
+  })
+
+  test('nothing is typed in while it compacts (no take); two words that came meanwhile go in afterwards, once and in their order', async ($, on) => {
+    const { w, clock } = await joined($, on)
+    const release = held(w)
+    const compaction = $.session.compact({ trigger: 'plugin', messages: MESSAGES })
+    await settle()
+    const before = takes(w)
+    w.waiting.push({ id: 'm1', text: 'first' }, { id: 'm2', text: 'second' })
+    for (let i = 0; i < 6; i++) {
+      await clock.advance(5000)
+      await settle()
+    }
+    expect(takes(w)).toBe(before)
+    expect(w.typedIn).toEqual([])
+    // The board still hears the chat at every ping meanwhile.
+    expect(w.reports.length).toBeGreaterThan(1)
+    release()
+    await compaction
+    await settle()
+    await clock.advance(5000)
+    await settle()
+    expect(w.typedIn.map(line => line.split(':').pop())).toEqual(['first', 'second'])
+  })
+
+  test('a failed, refused or cut-off compaction lets typing go on at once', async ($, on) => {
+    for (const end of ['fails', 'refused', 'cut off'] as const) {
+      const { w, clock } = await joined($, on, 1000)
+      const release = held(w)
+      if (end === 'refused') w.refusesCompact = true
+      if (end !== 'refused') w.compactionFails = end === 'fails' ? 'the API failed' : 'Compaction canceled.'
+      const compaction = $.session.compact({ trigger: 'manual', messages: MESSAGES }).catch(() => null)
+      await settle()
+      expect(compactings(w).at(-1)).not.toBe(null)
+      release()
+      await compaction
+      await settle()
+      w.waiting.push({ id: `m-${end}`, text: end })
+      await clock.advance(5000)
+      await settle()
+      expect(w.typedIn.map(line => line.split(':').pop())).toEqual([end])
+      w.refusesCompact = false
+      w.compactionFails = null
+    }
+  })
+
+  test('it always ends: at the next turn\'s start, at a /clear, and 10 minutes after it began at the latest', async ($, on) => {
+    const { w, clock } = await joined($, on)
+    held(w)
+    void $.session.compact({ trigger: 'manual', messages: MESSAGES }).catch(() => null)
+    await settle()
+    expect(compactings(w).at(-1)).toBe(1000)
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await settle()
+    expect(compactings(w).at(-1)).toBe(null)
+    await $.turn.complete({ ...ENDED, turnId: 't1' })
+    await settle()
+
+    void $.session.compact({ trigger: 'manual', messages: MESSAGES }).catch(() => null)
+    await settle()
+    expect(compactings(w).at(-1)).not.toBe(null)
+    await $.command.run({ command: 'clear', args: '', origin: { kind: 'composer' } } as never).catch(() => null)
+    await settle()
+    expect(compactings(w).at(-1)).toBe(null)
+
+    void $.session.compact({ trigger: 'manual', messages: MESSAGES }).catch(() => null)
+    await settle()
+    const began = compactings(w).at(-1)
+    expect(began).not.toBe(null)
+    await clock.advance(9 * 60_000)
+    await settle()
+    expect(compactings(w).at(-1)).toBe(began)
+    await clock.advance(61_000 + 5000)
+    await settle()
+    expect(compactings(w).at(-1)).toBe(null)
+    w.waiting.push({ id: 'm1', text: 'after ten minutes' })
+    await clock.advance(5000)
+    await settle()
+    expect(w.typedIn.map(line => line.split(':').pop())).toEqual(['after ten minutes'])
+  })
+
+  test('a precompute and a helper\'s own compaction do not count', async ($, on) => {
+    const { w, clock } = await joined($, on)
+    const release = held(w)
+    const one = $.session.compact({ trigger: 'precompute', messages: MESSAGES })
+    const two = $.session.compact({ trigger: 'auto', agentId: 'a1', messages: MESSAGES })
+    await settle()
+    expect(compactings(w).every(one => one === null)).toBe(true)
+    w.waiting.push({ id: 'm1', text: 'typed meanwhile' })
+    await clock.advance(5000)
+    await settle()
+    expect(w.typedIn.map(line => line.split(':').pop())).toEqual(['typed meanwhile'])
+    release()
+    await one
+    await two
+  })
+
+  test('the app\'s own compaction in a turn (auto) is reported too; the turn stays busy', async ($, on) => {
+    const { w } = await joined($, on)
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await settle()
+    const release = held(w)
+    const compaction = $.session.compact({ trigger: 'auto', messages: MESSAGES })
+    await settle()
+    const last = (JSON.parse(w.reports.at(-1) ?? '{}') as { report: { state: string; compacting?: number } }).report
+    expect([last.state, last.compacting]).toEqual(['busy', 1000])
+    release()
+    await compaction
+  })
+
+  test('the mod\'s own /compact holds typing from its queueing; one that has not begun after 2 minutes holds nothing more', async ($, on) => {
+    const clock = mock.clock(on, { now: 1000 })
+    const w = world('main', { ...listed(), [BOARD]: board })
+    stand(on, w)
+    w.isHeadless = true
+    let release = (): void => {}
+    w.holdCompact = new Promise<void>(done => { release = done })
+    w.workAnswer = { status: 503, text: 'No work store.' }
+    await startedAs($, w, 'Main')
+    w.tokens = 400_000
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await $.turn.complete({ ...ENDED, turnId: 't1' })
+    await afterForm()
+    expect(w.commanded.length).toBe(1)
+    // Queued, not begun: nothing typed, and the board is told of no compaction yet.
+    w.waiting.push({ id: 'm1', text: 'waits for the compact' })
+    await clock.advance(5000)
+    await settle()
+    expect(w.typedIn).toEqual([])
+    expect(compactings(w).every(one => one === null)).toBe(true)
+    await clock.advance(2 * 60_000)
+    await settle()
+    await clock.advance(5000)
+    await settle()
+    expect(w.typedIn.map(line => line.split(':').pop())).toEqual(['waits for the compact'])
+    release()
+    await afterForm()
   })
 })

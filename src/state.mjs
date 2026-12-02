@@ -909,6 +909,8 @@ function card(chat, raw, { now, aliveAt = null, config, last, lines, main, prefi
       // Start-up check, MUST 1: the session's start (the mod's run id), to tell that the chat ran after a failed wake (wake.mjs `ranSince`).
       ...(Number.isFinite(reported.entry.run) ? { run: reported.entry.run } : {}),
       ...(reported.entry.word === undefined ? {} : { word: reported.entry.word }), ...(Number.isFinite(reported.entry.turn) ? { turn: reported.entry.turn } : {}), ...(Number.isFinite(reported.entry.busyAt) ? { busyAt: reported.entry.busyAt } : {}),
+      // B1653: the time its compaction began, while its mod says one runs (chatStatus.mjs reads it for Compacting; display only).
+      ...(Number.isFinite(reported.entry.compacting) ? { compacting: reported.entry.compacting } : {}),
       // F26: the work spell (bridge.mjs `spellOf`) and the chat's rest, for the timers' reading of a holder's busy spell.
       ...(Number.isFinite(reported.entry.workFrom) ? { workFrom: reported.entry.workFrom } : {}), ...(Number.isFinite(reported.entry.longEndAt) ? { longEndAt: reported.entry.longEndAt } : {}), ...(Number.isFinite(reported.entry.restAt) ? { restAt: reported.entry.restAt } : {}),
       ...(Number.isFinite(reported.entry.heardAt) ? { heardAt: reported.entry.heardAt } : {}) },

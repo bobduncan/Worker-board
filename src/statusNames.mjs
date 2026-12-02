@@ -5,6 +5,6 @@
 /** The statuses, in the order the head counts and the legends show them. */
 export const STATUSES = Object.freeze({
   WORKING: 'Working', WAITING: 'Waiting for you', CHECKING: 'Checking', HANDING: 'Handing', OFFERED: 'Offered', HELD: 'Held',
-  NO_ANSWER: 'Did not answer', PAUSED: 'Paused', RESTARTING: 'Restarting', STOPPED: 'Stopped', FREE: 'Free', ASLEEP: 'Asleep',
+  NO_ANSWER: 'Did not answer', PAUSED: 'Paused', RESTARTING: 'Restarting', COMPACTING: 'Compacting', STOPPED: 'Stopped', FREE: 'Free', ASLEEP: 'Asleep',
   NOT_RUNNING: 'Not running', UNKNOWN: 'Unknown', LINK_GONE: 'Link gone',
 })

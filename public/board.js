@@ -55,6 +55,8 @@ const STATUS_VIEW = {
   'Did not answer': { key: 'noanswer', tone: 'attention' },
   'Paused': { key: 'paused', tone: 'quiet' },
   'Restarting': { key: 'restarting', tone: 'quiet' },
+  // B1653: the chat compacts its conversation between turns (quiet, like Restarting).
+  'Compacting': { key: 'compacting', tone: 'quiet' },
   'Stopped': { key: 'stopped', tone: 'quiet' },
   'Free': { key: 'free', tone: 'quiet' },
   'Asleep': { key: 'asleep', tone: 'quiet' },
@@ -101,6 +103,8 @@ function statusLabel(found, now = Date.now()) {
   if (found === null) return ''
   if (found.status === 'Unknown') return found.age !== null ? `Unknown · no report for ${ageSpan(found.age)}` : found.isReported ? 'Unknown · no report yet' : 'Unknown'
   if (found.status === 'Asleep' && found.since !== null) return `Asleep · since ${sinceClock(found.since, now)}`
+  // B1653: a compaction says when it began, as Asleep does.
+  if (found.status === 'Compacting' && found.since !== null) return `Compacting · since ${sinceClock(found.since, now)}`
   if (found.age !== null && found.age > AGE_SHOWN_MS) return `${found.status} · ${ageSpan(found.age)} ago`
   return found.status
 }

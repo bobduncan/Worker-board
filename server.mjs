@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url'
 import { minutesOf } from './src/backlog.mjs'
 import { answerReport, answerWhoami, appOfShown, bridgeNote, checkTake, checkTyped, clearRefusal, fitsMod, isUnknownSession, laneRole, messageText, modSaid, movedHere, noteCall, noteReport, noteWhoami, shownChats, shownSessions, sideWordsOf, whoamiOf, whoamiSession, withModHeader } from './src/bridge.mjs'
 import { cardFiledUnder } from './src/chatCards.mjs'
-import { hasMoved } from './src/chatReport.mjs'
+import { hasCompactingMoved, hasMoved } from './src/chatReport.mjs'
 import { landedLines, runningLanding } from './src/landing.mjs'
 import { unknownFields } from './src/work/actions.mjs'
 import { landedWaitOf } from './src/work/landedWait.mjs'
@@ -2541,6 +2541,9 @@ async function main(args) {
     if (before !== 'idle' && after === 'idle') {
       readState.reset()
       void reconcileSoon()
+    } else if (checked?.ok === true && hasCompactingMoved(entryBefore, entryAfter)) {
+      // B1653: a compaction that began or ended reaches the page as fast as a turn's end; it starts nothing (no hand-out, no word).
+      readState.reset()
     }
     // The wait line (T22, the signals lead's decision of 2026-11-02): what the lines saw (a turn that ended) is kept on its word at
     // the moment the report moves (its state, the turn it began, the word it runs on), not only every 30 s; never on the 5-second

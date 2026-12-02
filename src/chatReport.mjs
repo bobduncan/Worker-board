@@ -55,8 +55,27 @@ export function parseReport(value, now) {
   const since = Number.isFinite(value.since) && value.since <= now ? value.since : now
   const seq = Number.isSafeInteger(value.seq) && value.seq >= 0 ? value.seq : null
   const run = Number.isFinite(value.run) || (typeof value.run === 'string' && value.run.length <= 64) ? value.run : null
-  return { state: value.state, since, background: value.background === true, run, seq, ...agentsOf(value), ...wordOf(value, now) }
+  return { state: value.state, since, background: value.background === true, run, seq, ...agentsOf(value), ...wordOf(value, now), ...compactingOf(value, now) }
 }
+
+/**
+ * B1653: the longest compaction the board believes. The Workers mod ends its own `compacting` after 10 minutes at the latest
+ * (hooks/board.ts `COMPACT_MOST_MS`, above the longest measured, 344 s); a report that still says one began longer ago is from a
+ * mod that missed its end, and the board reads it as no compaction.
+ */
+export const COMPACT_MOST_MS = 10 * 60_000
+
+/**
+ * B1653: the report's `compacting`, the time the chat's compaction began, kept only when the mod says one runs: a finite time
+ * not after `now`. Beside `state` (idle or busy as before), so an older board ignores it; a report from an older mod has none.
+ * It is never saved (reportsKept.mjs `savedEntry`): after its own restart the board trusts it only from the chat's next report.
+ */
+function compactingOf(value, now) {
+  return Number.isFinite(value.compacting) && value.compacting <= now ? { compacting: value.compacting } : {}
+}
+
+/** B1653: whether a kept report's `compacting` came or went (or moved): the page is then built anew at once, as for a turn's end. */
+export const hasCompactingMoved = (before, after) => (before?.compacting ?? null) !== (after?.compacting ?? null)
 
 /**
  * B1612: whether a helper (a subagent, B1648: or a workflow) is among a report's background work, as `{ agents }`; `{}` when the mod does not say

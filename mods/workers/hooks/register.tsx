@@ -7,8 +7,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, FsEntry, Register, Timer } from 'claude-code'
 
 import type { BoardRole, BoardStatus, ChatFile, ChatList, ChatRole, ChatRow, ChatsView, FolderRow, FoldersView } from '../types'
-import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOST, contextForTake, restoredDropped, takeWordsOf, typedWordsKey, MOST_CHARS, MOST_STAGES, NO_OUTCOME, GAVE_WAY_WHY, TAKEN_ALREADY_WHY, heldLineVerdict, isTurnOrPromptWhy, NO_TURN_WORDS, REPORT_PATH, REQUEST_HEADER, TAKE_PATH, TASK_ID, TYPED_PATH, WHOAMI_PATH, WORK_ACTIONS, WORK_PATH, backgroundStartOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, pendingClearKey, boardStarts, isPaused, parseBoard, parseHandover, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, shownName, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
-import type { Board, BoardStart, ClearStage, Envelope, Handover, Outcome, PauseState, PauseWhere, PendingClear, Running, StopAsk, TurnContext, TurnReport, TurnWords, TypedWord, Whoami } from './board'
+import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOST, contextForTake, restoredDropped, takeWordsOf, typedWordsKey, MOST_CHARS, MOST_STAGES, NO_OUTCOME, GAVE_WAY_WHY, TAKEN_ALREADY_WHY, heldLineVerdict, isTurnOrPromptWhy, NO_TURN_WORDS, REPORT_PATH, REQUEST_HEADER, TAKE_PATH, TASK_ID, TYPED_PATH, WHOAMI_PATH, WORK_ACTIONS, WORK_PATH, backgroundStartOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, pendingClearKey, boardStarts, compactingNow, isOwnCompaction, typingHeld, isPaused, parseBoard, parseHandover, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, shownName, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
+import type { Board, BoardStart, ClearStage, Compacting, Envelope, Handover, Outcome, PauseState, PauseWhere, PendingClear, Running, StopAsk, TurnContext, TurnReport, TurnWords, TypedWord, Whoami } from './board'
 import {
   BEAT_MS, CHATS_DIR, LEFT_MAX_SIZE, LEFT_TEXT, LIST_FILE, afterTurn, atTurnStart, chatNote, clearWhy, clearedStart, compactKeep, compactWhy, chatText, chatsSummary, fileName,
   boardReading, cardStep, foldersAbove, formAnswer, formQuestions, hasLeft, instructionsLine, isAgentId, isFiled, isOwnerChat, lineOf, modNote, movedText, nameFromTitle, openFrom, orderChats, parseChat, personsWords, parseList, recordedLine, roleFrom, roleOrOwner, sessionOf, uniqueByName,
@@ -154,6 +154,14 @@ let storedClear: PendingClear | null = null
 let isStoreLooked = false
 /** Clear after each step: a /compact this process queued is on its way: no other is queued meanwhile. */
 let compactQueued = false
+/**
+ * B1653 (F103 part 2): the compaction of this chat's own conversation that runs now (board.ts `Compacting`), or null: nothing is
+ * typed in meanwhile (`typingHeld`) and the board is told when it began (`reportBody`). Never kept across a load or a process:
+ * a new copy starts with none. `compactToken` counts the compactions this copy heard begin, `compactEnded` the last one ended.
+ */
+let compacting: Compacting | null = null
+let compactToken = 0
+let compactEnded = 0
 /**
  * T8.5 (Workers mod 0.27.0, the hand-over as one sequence): the board's envelopes this mod has carried out, by id, also kept
  * in the mod's store across its processes (`CARRIED_KEY`, the newest `CARRIED_KEEP`): an id carried out before never again.
@@ -887,7 +895,7 @@ async function askBoard($: EngineInterface, board: Board, path: string, more: Re
     headers: { 'Content-Type': 'application/json', 'X-Board-Key': board.key, [MOD_HEADER]: MOD_VERSION },
     // Redesign Part 1: a take (the ping) and a report carry the chat's turn state as it stands when they go out. 8c (0.30.0):
     // with the word its turn runs on and the turn's own start (`reportBody`), for the board's wait line.
-    body: JSON.stringify({ chat: myself.name, session: await $.session.id(), ...more, ...(path === TAKE_PATH || path === REPORT_PATH ? { report: reportBody(turnReport, turnWords, reportRun, (reportSeq += 1)) } : {}) }),
+    body: JSON.stringify({ chat: myself.name, session: await $.session.id(), ...more, ...(path === TAKE_PATH || path === REPORT_PATH ? { report: reportBody(turnReport, turnWords, reportRun, (reportSeq += 1), compacting) } : {}) }),
   })
   // B463: a chat renamed in the app learns its new name here, at the next take, whatever wakes it.
   if (answer.status === 409) await followShown($, answer.text)
@@ -1508,8 +1516,9 @@ async function reportTyped($: EngineInterface, board: Board, typed: string[], fa
 async function takeFromBoard($: EngineInterface): Promise<void> {
   // Clear after each step: nothing is typed in while a clear is on its way: it waits for the conversation after it.
   if (myself === null || chatsDir === null) return
-  // Redesign Part 1, Review Focus 1: the board still hears the chat's report at every ping meanwhile.
-  if (clearing !== null || isDecidingClear) return pingReport($)
+  // Redesign Part 1, Review Focus 1: the board still hears the chat's report at every ping meanwhile. B1653: nor while it compacts:
+  // the board keeps what it has for this chat (words, an envelope) until the compaction ended.
+  if (typingHeld({ isClearing: clearing !== null || isDecidingClear, compacting }) !== null) return pingReport($)
   const now = await $.clock.now()
   if (!takeDue(isTaking, takingSince, now, TAKE_MS)) return
   isTaking = true
@@ -1715,6 +1724,8 @@ async function compactByCommand($: EngineInterface, instructions: string, before
   compactQueued = true
   try {
     const now = await $.clock.now()
+    // B1653: from its queueing nothing is typed in: its words would go before the /compact or be merged into it.
+    if (compacting === null) compacting = { at: now, started: false }
     await changeMine($, mine => ({ ...mine, compactNote: { at: now, why: 'compacting with /compact once this chat is idle' } }))
   } catch {
     // the card only learns of it later
@@ -1728,6 +1739,8 @@ async function compactByCommand($: EngineInterface, instructions: string, before
     await changeMine($, mine => ({ ...mine, compacted: { at, before, after: isSmaller ? after : 0 }, compactNote: undefined }))
   }, (err: unknown) => note(`/compact did not run: ${reason(err)}`)).catch(() => null).finally(() => {
     compactQueued = false
+    // B1653: a /compact that ended with no compaction begun (refused before it, or not run) holds nothing more.
+    if (compacting !== null && !compacting.started) compactEnds($, null)
   })
 }
 
@@ -2223,7 +2236,7 @@ async function clearEnvelope($: EngineInterface, envelope: Envelope, outcome: Ou
  */
 function lineAfterClear($: EngineInterface): void {
   const waiting = lineWaiting
-  if (waiting === null || clearing !== null || movingAfterClear !== null) return
+  if (waiting === null || typingHeld({ isClearing: clearing !== null, compacting }) !== null || movingAfterClear !== null) return
   lineWaiting = null
   // The app hands a mod's own prompt to none of its own hooks: the start's words go into the prompt's text, before the line.
   // The lazy clear: a line whose clear did not run goes into the old conversation, with no start's words.
@@ -2439,7 +2452,7 @@ async function letHeldGo($: EngineInterface, held: HeldLine): Promise<void> {
  */
 async function retryHeldLine($: EngineInterface, at: EnvelopeAt | null): Promise<void> {
   const held = heldLine
-  if (held === null || clearing !== null || movingAfterClear !== null || isDecidingClear) return
+  if (held === null || typingHeld({ isClearing: clearing !== null || isDecidingClear, compacting }) !== null || movingAfterClear !== null) return
   heldLine = null
   // 0.38.1: the record lets go of it first (see `lineAfterClear`).
   await keptFirst($)
@@ -2666,9 +2679,44 @@ async function tick($: EngineInterface): Promise<void> {
   await backgroundAgain($)
   // 0.38.1: what no hook kept (a detached change), and a record that is gone, at the latest here.
   void keepCopy($, true)
+  // B1653: a compaction past its limit (2 min unbegun, 10 min begun) holds nothing more, before anything is typed in.
+  await settleCompacting($).catch(() => null)
   await heldLineAtPing($).catch(() => null)
   lineAfterClear($)
   await takeFromBoard($)
+}
+
+/**
+ * B1653: a compaction of this chat began (its `session.compact` event, the `token` of that event): the board is told at once.
+ * One that ended before the clock answered is not begun after all. It never throws (the compaction never waits on it).
+ */
+async function compactBegins($: EngineInterface, token: number): Promise<void> {
+  const now = await $.clock.now()
+  if (compactToken !== token || compactEnded >= token) return
+  compacting = { at: now, started: true }
+  void reportToBoard($)
+}
+
+/**
+ * B1653: the compaction holds no more: it ended, failed, was refused or cut off (`token`, its event's), or the next turn began, a
+ * /clear ran, the mod's own /compact never began, or its limit passed (`token` null). The board is told at once, and what waited
+ * for it is taken in, in its order. A token of an older compaction ends nothing while a newer one runs.
+ */
+function compactEnds($: EngineInterface, token: number | null): void {
+  if (token !== null) {
+    compactEnded = Math.max(compactEnded, token)
+    if (token !== compactToken) return
+  }
+  if (compacting === null) return
+  compacting = null
+  void reportToBoard($)
+  void takeFromBoard($).catch(() => null)
+}
+
+/** B1653: at a tick, a compaction past its limit (board.ts `compactingNow`) ends. */
+async function settleCompacting($: EngineInterface): Promise<void> {
+  if (compacting === null) return
+  if (compactingNow(compacting, await $.clock.now()) === null) compactEnds($, null)
 }
 
 /**
@@ -4678,6 +4726,24 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // B1653 (F103 part 2): every way to compact (a typed /compact, the mod's own, the app's at its threshold) runs through this event:
+  // while it runs the chat reads Compacting on the board and nothing is typed in. It hands back exactly what `next(e)` gives, changes
+  // nothing on the way, and its own bookkeeping never stops or delays the compaction. A precompute and a helper's own do not count.
+  on('session.compact', async ($, e, next) => {
+    if (!isOwnCompaction(e)) return next(e)
+    const token = (compactToken += 1)
+    void compactBegins($, token).catch(() => undefined)
+    try {
+      return await next(e)
+    } finally {
+      try {
+        compactEnds($, token)
+      } catch {
+        // only the board's status waits for the next tick
+      }
+    }
+  })
+
   on('turn.start', async ($, e, next) => {
     // 0.31.1 (F4): a subagent's turn (inside the chat's own, or an async one after it) is none of the list's: it starts nothing here
     // (three judges at once piled their say('working') on the card chain, and set isInTurn after the chat's turn had ended).
@@ -4695,6 +4761,8 @@ export const register: Register = on => {
       isCommandTurn = true
       return next(e)
     }
+    // B1653: the chat's next turn ends a compaction that still holds (one the app runs in this turn begins anew with its event).
+    if (compacting !== null) compactEnds($, null)
     early.turn = true
     await withinHook($, ownTurnStarts($, e), () => undefined, next)
     void keepCopy($)
@@ -4883,6 +4951,8 @@ export const register: Register = on => {
   // decided stops it, and the chat is left as it is (its new work has started).
   on('command.run', { command: 'clear' }, async ($, e, next) => {
     await begun($, next)
+    // B1653: a /clear ends a compaction that still holds.
+    if (compacting !== null) compactEnds($, null)
     // The person's own /clear, or another plugin's, runs as it is.
     if (e.origin.kind !== 'plugin' || e.origin.name !== PLUGIN) return clearThenPrepare($, next(e), next)
     // This mod's: B944, it runs the clear still on its way, whatever the order of its queue (`clearRun`), while that
