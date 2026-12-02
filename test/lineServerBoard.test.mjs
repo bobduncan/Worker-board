@@ -36,8 +36,9 @@ const git = (args, cwd) => new Promise(done => execFile('git', ['-c', 'user.name
 const must = async (args, cwd) => { const done = await git(args, cwd); assert.equal(done.code, 0, `git ${args.join(' ')}: ${done.err || done.out}`); return done.out }
 const freePort = () => new Promise(done => { const server = createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => done(port)) }) })
 
-// The test's board is the person's board, outside any queued run: the marks the queue tool sets for its command (HEAVY_RUN_HELD and its
-// companions) would make it "a board in a gate's run", which keeps no go-live line (cpuTopology.mjs writesModeOf): red in the queue, green by hand.
+// The test's board is the person's board (heavyModeWriter: true), outside any queued run: with the marks the queue tool sets for its command
+// (HEAVY_RUN_HELD and its companions) a heavyModeWriter board counts as "a board in a gate's run" and keeps no go-live line (cpuTopology.mjs
+// writesModeOf): red in the queue, green by hand. Any test that sets heavyModeWriter needs this; no other test board can hit the rule.
 const outsideQueue = ({ HEAVY_RUN_HELD: _held, HEAVY_RUN_PID: _pid, HEAVY_RUN_AT_ONCE: _atOnce, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, HEAVY_RUN_PRIORITY: _priority, ...plain }) => plain
 function run(started, board, env) {
   const child = spawn(process.execPath, [join(board, 'server.mjs')], { cwd: board, env: { ...outsideQueue(process.env), CLAUDE_CONFIG_DIR: join(dirname(board), 'claude-config'), WORKER_BOARD_TICK_MS: '1000', ...env, WORKER_BOARD_CHILD: '1' }, windowsHide: true })
