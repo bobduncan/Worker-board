@@ -14,7 +14,7 @@ import { listPictures, mentionedPaths } from './pictures.mjs'
 import { movedTo, ownCard, ownCardKey } from './planLines.mjs'
 import { conversationStart, readDeep, readTail } from './transcript.mjs'
 import { storeBacklog } from './work/read.mjs'
-import { readRecaps } from './recaps.mjs'
+import { readRecaps, recapVerdictsOf } from './recaps.mjs'
 import { readGoalRecap } from './recapCard.mjs'
 
 /** A transcript's name comes from a file another program wrote; only a plain id may become part of a path. */
@@ -187,6 +187,28 @@ export function productPlanFile(config) {
  * `readFolders()` answers the working folders (see folders.mjs). B296, B301: `readWork()` answers the work store (see
  * work/read.mjs, `storeKeeper`); undefined where the board has none. The backlog file is not read: it is the store's view.
  */
+/**
+ * The recaps as the board reads them, one rule for the state build and a work call's fresh read (B1749): `{ goalRecap, recaps }`.
+ * 2026-11-01: the focus goal's recap file (its Demo line, else the newest demo.json of the goal): ONE file counts, never two. B878: the
+ * goals' recaps whose parts name the steps they show (src/recaps.mjs), with the person's rounds of feedback; of the focus goal only its
+ * one file. A file it cannot read is left out (the build's way): no recap file, no recap.
+ */
+export async function readShownRecaps(config, goalsText) {
+  const goalRecap = await readGoalRecap(config, goalsText).catch(() => null)
+  const recaps = (await readRecaps(config, goalsText).catch(() => [])).filter(one => goalRecap === null || one.goal !== goalRecap.goal || one.path === goalRecap.path)
+  return { goalRecap, recaps }
+}
+
+/**
+ * B1749 (X93): the recap rows' standing verdicts read now (src/recaps.mjs `recapVerdictsOf` of `readShownRecaps`, the state build's own
+ * rule: state.mjs `recapRows`), from the goal map as it is on disk, for a `work next` answered from the kept state: a verdict the person
+ * just gave reaches its row words at once, without a whole rebuild inside the call.
+ */
+export async function recapRowsNow(config) {
+  const goalsText = await readText(projectFile(config, 'goals'))
+  return recapVerdictsOf((await readShownRecaps(config, goalsText)).recaps)
+}
+
 export async function readSources(config, readFolders, now = Date.now(), readBranches = async () => null, readWork = async () => undefined, readAccount = async () => null) {
   // B1273: the Claude app's account and the board's (src/appAccount.mjs): the board's chats are read in the board's account.
   const account = await Promise.resolve(readAccount()).catch(() => null)
@@ -266,10 +288,7 @@ export async function readSources(config, readFolders, now = Date.now(), readBra
     }
   }))
 
-  // 2026-11-01: the focus goal's recap file (its Demo line, else the newest demo.json of the goal): ONE file counts, never two.
-  const goalRecap = await readGoalRecap(config, goalsText).catch(() => null)
-  // B878: the goals' recaps whose parts name the steps they show (src/recaps.mjs), with the person's rounds of feedback; of the focus goal only its one file.
-  const recaps = (await readRecaps(config, goalsText).catch(() => [])).filter(one => goalRecap === null || one.goal !== goalRecap.goal || one.path === goalRecap.path)
+  const { goalRecap, recaps } = await readShownRecaps(config, goalsText)
 
   return {
     account, listText, appChats, appFiles: [...appFiles], appElsewhere: Object.fromEntries(appElsewhere), moved, planLineTexts, planLineAt, tails, conversationAt: conversationAts, adviceText, folders, askTexts, goalsText, threadTexts, productPlanText,

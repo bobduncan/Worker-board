@@ -33,7 +33,18 @@ test('workCtx answers from the kept state: no rebuild of its own, but for an unk
   // B1502: the state comes with why (kept, or why it was read anew), which the call's trace keeps as `stateWhy`.
   const ctx = bodyOf('  const workCtx = async ({ kept = false, chat = null, action = null, of = null, forYou = false, trace = null } = {}) => {')
   assert.match(ctx, /const found = kept \? \{ state: readState\.last\(\) \?\? await readState\(\), why: 'kept' \} : await keptStateFor\(chat, action, of, forYou\)\n\s+trace\?\.set\(\{ stateWhy: found\.why \}\)\n\s+const state = found\.state\n/)
-  assert.doesNotMatch(ctx.replace(/await keptStateFor\(chat, action, of, forYou\)/, '').replace(/readState\.last\(\) \?\? await readState\(\)/, ''), /await readState\(\)/, 'no other rebuild inside the context')
+  // B1749: a next answered from the kept state reads the recap rows itself (the state build's rule); only a failed read falls back to a whole one.
+  assert.match(ctx, /const recapRows = action === 'next' && found\.why === 'kept'\n\s+\? await recapRowsNow\(config\)\.catch\(async \(\) => \(await readState\(\)\)\.recapRows \?\? null\)\n\s+: state\.recapRows \?\? null\n/)
+  assert.match(ctx, /\n\s+recapRows,\n/)
+  assert.doesNotMatch(ctx, /recapRows: state\.recapRows/)
+  assert.doesNotMatch(ctx.replace(/await keptStateFor\(chat, action, of, forYou\)/, '').replace(/readState\.last\(\) \?\? await readState\(\)/, '').replace(/\.catch\(async \(\) => \(await readState\(\)\)\.recapRows \?\? null\)/, ''), /await readState\(\)/, 'no other rebuild inside the context')
+  // One rule, one place: the state build and the fresh read take the recaps by one function, and the rows by recaps.mjs recapVerdictsOf.
+  const sources = readFileSync(join(ROOT, 'src', 'sources.mjs'), 'utf8')
+  assert.equal((sources.match(/await readRecaps\(/g) ?? []).length, 1, 'one read of the recaps in sources.mjs')
+  assert.equal((sources.match(/await readGoalRecap\(/g) ?? []).length, 1, 'one read of the focus goal\'s recap in sources.mjs')
+  assert.match(sources, /const \{ goalRecap, recaps \} = await readShownRecaps\(config, goalsText\)\n/)
+  assert.match(sources, /return recapVerdictsOf\(\(await readShownRecaps\(config, goalsText\)\)\.recaps\)/)
+  assert.match(readFileSync(join(ROOT, 'src', 'state.mjs'), 'utf8'), /recapRows: recapVerdictsOf\(raw\.recaps\),/)
   // The decision is src/keptState.mjs's (pure, tested below); the server hands it the kept state, the clock, the dirty flag and laneRole.
   const kept = bodyOf('  const keptStateFor = async (chat, action, of = null, forYou = false) => {')
   assert.match(kept, /keptStateWhy\(\{ last, now: clock\(\), chat, action, of, forYou, dirty: readState\.readAt\(\) === -Infinity, roleOf: laneRole, maxMs: KEPT_STATE_MS, pause \}\)/)
@@ -55,9 +66,13 @@ test('workCtx answers from the kept state: no rebuild of its own, but for an unk
   assert.equal(keptStateWhy({ last, now: 2000, chat: null, action: 'answer', dirty: false, roleOf }), 'kept', 'the person or the server, no chat to know')
   // A write since the last read: a checkpoint, a take, a report, a turn end, a pull, a read still answer from the kept state; an ask, a
   // new step, a note of a goal, a refine, the pause state wait for a fresh one (they read the goal map, the recaps, the ready list, the lanes).
-  for (const action of ['step', 'report', 'turn-ended', 'pull', 'health', 'asset', 'list', 'block', 'unblock']) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action, dirty: true, roleOf }), 'kept', action)
-  // take and next carry the recap rows' words of the step (the verifier of 2026-11-11): a verdict just written must reach them.
-  for (const action of ['take', 'next', 'ask', 'new', 'refine', 'refined', 'answer', 'resumed', 'withdraw', 'words', 'checked', 'drop', 'close', null]) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action, dirty: true, roleOf }), 'dirty', String(action))
+  for (const action of ['step', 'report', 'turn-ended', 'pull', 'health', 'asset', 'list', 'block', 'unblock', 'next']) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action, dirty: true, roleOf }), 'kept', action)
+  // B1749 (X93): next too, as it reads the recap rows itself (below); but a kept state that is none, old, or doesn't know the chat still reads.
+  assert.equal(keptStateWhy({ last: null, now: 2000, chat: 'Worker 5', action: 'next', dirty: true, roleOf }), 'none')
+  assert.equal(keptStateWhy({ last, now: 1000 + KEPT_STATE_MS + 1, chat: 'Worker 5', action: 'next', dirty: true, roleOf }), 'old')
+  assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 9', action: 'next', dirty: true, roleOf }), 'unknown')
+  // take carries the recap rows' words of the step (the verifier of 2026-11-11): a verdict just written must reach it.
+  for (const action of ['take', 'ask', 'new', 'refine', 'refined', 'answer', 'resumed', 'withdraw', 'words', 'checked', 'drop', 'close', null]) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action, dirty: true, roleOf }), 'dirty', String(action))
   // B1139 (X93, chat 1's condition): pause-state answers from the kept state while the store's pause is running or none (the mods'
   // running-state polls, 56 of the week's 200 slow calls); Pause all just written (pausing) or a resume reads fresh, so the very next
   // pause-state answers pausing with lanes no older than the last write, and a resume's not-started list is never older than it.
