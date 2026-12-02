@@ -5672,7 +5672,23 @@ runs /clear (`$.command.run({ command: 'clear' })`, queued for when the chat is 
   theirs ended, nothing of theirs runs on) above `compactAbove`, once per turn and one /compact on its way at a time
   (`"compactAtRest": false` stops this alone), told to keep what their role needs
   (`compactKeep`: the main chat its workers, queues and the person's open words; the partner its focus goal, refines,
-  checks and routed asks; the helper its task from the Advisor).
+  checks and routed asks; the helper its task from the Advisor; the Product owner its talks and the focus goal).
+  **The summary is kept short (B1652, F103).** The same four texts carry one shared limit (`COMPACT_LIMIT` in `chats.ts`,
+  written once): a summary of at most 2,500 words and only what the chat can't look up (open decisions with their reason,
+  what it still owes to whom, what waits for what); closed steps, commit details and the contents of steps stay out, the
+  step's id is enough since its file has them; a rule or lesson that stands in a file is named by it, never written out;
+  and the person's words not built yet, with the questions still open, stay word for word whatever the limit (everything
+  else is shortened first). Both ways to compact pass these words (`$.session.compact` takes them as `instructions`, the
+  /compact of `compactByCommand` as its `args`: one `compactKeep` text). A worker's words are unchanged. Why: with nothing
+  bounding it the Advisor's summary grew from 5,884 words (109 s, 25,531 tokens after) on 2026-11-30 at 09:18 to 20,314
+  (344 s, 46,767 after) at 19:20, and 14 compactions took 56 minutes while messages to it waited; one of 3,592 words, kept
+  short by the Advisor itself at 19:30, took 75 s and left 25,042 tokens (proof for the time and the tokens, not for the
+  words). So the roles' docs each say it in a line: write a lasting rule or lesson into a memory file in the turn you
+  learn it. Numbers: `compactions.mjs` in the project folder's `logs/b1652/` (outside this repository; read-only, from the app's own
+  `compact_boundary` rows: chat, local time, trigger, seconds, tokens before and after, the summary's words; `--check` first finds the
+  three real rows of 2026-11-30 and exits 1 when one is missing). Tests:
+  `hooks/chats.test.ts` (the limit in all four roles, what stays out, the person's words, a worker gets none),
+  `hooks/chatlist.test.ts` (both ways, all four roles).
 - **When a worker is cleared** (`clearAfter` in `register.tsx`, `clearWhy` in `chats.ts`): when the turn in which it
   reported its step has ended (where the compaction ran), also when more work follows. Not, and compacted instead with
   the reason on its card (`clearNote`), when the board's answer to the turn's end does not name it a worker (`role`), the
