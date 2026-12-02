@@ -175,6 +175,8 @@ const PERSON_BACKLOG = '# Backlog\n\n## Board work #focus\n- [ ] B1 A step of th
  * second run on two cores (measured 2026-12-02); in a queue job beside another run the file took 107 s, not 3 s, and two tests ran out
  * of their 30 s. These tests ask which
  * steps a pass files, not whether a file reached the disk: so their stores get a file system that skips the flush and counts it.
+ * The proof's queue job (logs/b1758-proof.log, the file twice at once on two cores, 5 rounds): the slowest of the three went from
+ * 976 ms at most to 371 ms at most, and a flushing neighbour no longer slows them.
  */
 const flushes = { skipped: 0, real: 0 }
 const noFlush = {
