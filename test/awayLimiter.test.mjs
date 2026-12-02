@@ -168,7 +168,7 @@ test('the server: keepers only on the mode-writer board, synced on every listing
   const server = await readFile(join(HERE, '..', 'server.mjs'), 'utf8')
   assert.match(server, /const awayKeepers = heavyMode === null \? null : keepers\(/)
   assert.match(server, /awayHere: awayKeepers !== null/)
-  assert.match(server, /onLevel: state => \{\s*heavyMode\?\.level\(state\)\s*awayKeepers\?\.sync\(state\.away, null\)/)
+  assert.match(server, /onLevel: state => \{\s*const written = heavyMode\?\.level\(state\)\s*awayKeepers\?\.sync\(state\.away, null\)/)
   assert.match(server, /onList: listing => \{\s*lag\?\.hear\(listing\)\s*awayKeepers\?\.sync\(listing\.away, listing\)/)
   assert.match(server, /leftover: leftoverFile\(join\(HERE, 'data', 'away-keepers\.json'\)\)/)
   // The route: who comes from levelWho, both shapes reach the limiter, both together are refused.

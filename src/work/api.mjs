@@ -20,7 +20,7 @@ import { GIVE_GUARD, flowHandsOut, mayMove } from './flow.mjs'
 import { isPlacedBefore } from './handOut.mjs'
 import { handedBackOf } from '../clearOwed.mjs'
 import { blockersOpen, CLEARED, overlapsIn, touchesOf, waitIds, waitWords } from './guards.mjs'
-import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, askFiledMs, fixFirst, isFix, newestReportOf, reportsOf, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
+import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, LINE_ENDS, askFiledMs, fixFirst, isFix, newestReportOf, reportsOf, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
 import { isAlike, joinTarget, stepOfAsk } from './askPlace.mjs'
 import { askStepOf } from './askStep.mjs'
 import { forYouAsks } from '../forYouGrammar.mjs'
@@ -34,11 +34,12 @@ import { acceptRefine, answerRefine } from './refineText.mjs'
 import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from '../places.mjs'
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
-import { ACCEPT_OPTIONS, ACCEPT_VIA, ANOTHER_WAY, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixesThrough, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parentPointsOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
+import { ACCEPT_OPTIONS, ACCEPT_VIA, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixPairs, fixesThrough, fixRootsOf, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
+import { NOTE_CHANGES, alikePoints, changesOf, changesSection, fixLines, followNotes, followedLines, followedOf, followedWords, mayChangePoints, notedWords, notesShown, readChanges, samePoint, speaksOfChange, withAnswer } from './checkNotes.mjs'
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
-import { isReport, isReportOrAsked } from './reportLines.mjs'
+import { isReport, isReportOrAsked, isSideNameOf, sideName, writerName } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
 import { kindsNamed, noneForLook, parseStandard, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
@@ -49,7 +50,7 @@ import { KEPT_WORDS, MOVED_WORDS, NON_BLOCKING_WORDS, REOPENED_WORDS, SHOWN_MS, 
 import { checkWords, isLate, obsoletePointsOf, openItemsOf } from './obsolete.mjs'
 import { NOTE_LINE, PARTNER_ANSWER_MS, isDecidedForYou, isRoutedToPartner, routesToPartner, takenBackWords } from './partnerAnswers.mjs'
 import { noteCameDownWords, stillTrueLeaves, stillTrueStep } from './stillTrueRules.mjs'
-import { ASKS_NOTHING_WHY, isInNoBlock, HANDED_KEPT_WORDS, KEPT_LOOK_WORDS, PLACED_BY_LINK, RECAP_GOES_ON, REFINE_BACK_WORDS, SENT_BACK, TOOK_ADVICE, adviceAnswerOf, asksNothingOf, autopilotRoute, dropsStep, earlierCardWords, handOverOf, handedOnKeptWords, isRecapVerdictAsk, isTakenBack, refineStaysPersonsOf, earlierOfCard, focusRecapPathOf, isAutopilotRouted, isBoardRoutedPerson, isExplicitPerson, isKeptLook, isOfRecapGoal, linksRecap, recapClosesAsk, recapGoneWords, recapRowNumberOf, recapVerdictWords, refineAdviceOf, routedAt, routedWords, rowNumberOfTitle, shortAnswer } from './autopilot.mjs'
+import { ASKS_NOTHING_WHY, isInNoBlock, HANDED_KEPT_WORDS, KEPT_LOOK_WORDS, PLACED_BY_LINK, RECAP_GOES_ON, REFINE_BACK_WORDS, SENT_BACK, TOOK_ADVICE, adviceAnswerOf, asksNothingOf, autopilotRoute, dropsStep, earlierCardWords, handOverOf, handedOnKeptWords, isRecapVerdictAsk, isTakenBack, putUnderWords, refineStaysPersonsOf, earlierOfCard, focusRecapPathOf, isAutopilotRouted, isBoardRoutedPerson, isExplicitPerson, isKeptLook, isOfRecapGoal, linksRecap, recapClosesAsk, recapGoneWords, recapRowNumberOf, recapVerdictWords, refineAdviceOf, routedAt, routedWords, rowNumberOfTitle, shortAnswer } from './autopilot.mjs'
 import { HELD, afterPause, checkpointLine, isHolding, pauseAnswer, pauseFacts, stampSecond } from './pause.mjs'
 import { LANDING_ASK_WHY, landingAskOf } from './landingAsk.mjs'
 import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
@@ -67,7 +68,7 @@ import { routingAction } from './routing/api.mjs'
 import { CHANGES, GOAL_MAP, OFF_VIEW, PERSON, READS, ROLES, SERVER } from './actions.mjs'
 import { writeView } from './view.mjs'
 import { rowWordsOf, rowWordsText } from './rowWords.mjs'
-import { groupOfStep } from '../goalGuard.mjs'
+import { cutWords, groupOfStep } from '../goalGuard.mjs'
 import { HOLD_MINUTES, HOLD_ROUTE, heldAsksDue, heldFrom, holdHistory, holdLine, isHeld, notRecheckedLine, saysStillStands, stillStandsLine, wasReleased } from './askHold.mjs'
 import { offMsOf } from './handoverBoard.mjs'
 import { HOLDABLE, WITH_WORKER, heldBy, rethinkHolds, rethinkLine, rethinkWords, withHold, withoutHoldOf } from './rethink.mjs'
@@ -112,6 +113,8 @@ const STEP_ID = /^B\d+$/
 const CLOSED_STEP = ['done', 'dropped']
 const ANY_ID = /^(?:[A-Z]\d+|L-[0-9a-f]{8})$/
 const ONLY_IDS = /^B\d+(?:(?:\s*,\s*|\s+and\s+)B\d+)*$/
+/** B358, B422: the most characters a goal's re-check keeps of its gap or its "for you" points, the "…" of a cut among them. */
+export const RECHECK_GAP_CHARS = 400
 const TEXT_CHARS = 4000
 const LINE_CHARS = 300
 /** B856: in the text or picture of a new step, this becomes the step's own id (the Bugs tab names its pictures by it). */
@@ -123,9 +126,14 @@ const refuse = (status, why) => ({ ok: false, status, why })
 
 /** One line of words: no line ends, at most `max` characters; '' for none. */
 const line = (value, max = LINE_CHARS) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '')
-/** Lines of words, blank ones left out, each at most `max` characters. */
-const lines = (value, max = TEXT_CHARS) => {
-  const all = Array.isArray(value) ? value.filter(one => typeof one === 'string') : typeof value === 'string' ? value.split('\n') : []
+/**
+ * Lines of words, blank ones left out, each at most `max` characters. B1682: a list's entries end at their line ends too, as a string
+ * does. `perEntry`: each entry of a list is one thing (a point, a question, an option), so its line ends are spaces in it.
+ */
+const lines = (value, max = TEXT_CHARS, { perEntry = false } = {}) => {
+  const isWhole = perEntry && Array.isArray(value)
+  const all = (Array.isArray(value) ? value : [value]).filter(one => typeof one === 'string')
+    .flatMap(one => (isWhole ? one.split(LINE_ENDS).map(part => part.trim()).filter(Boolean).join(' ') : one.split(LINE_ENDS)))
   return all.map(one => one.replace(/\s+$/, '').slice(0, max)).filter(one => one.trim() !== '')
 }
 /**
@@ -243,8 +251,13 @@ async function act(body, ctx) {
     // Rule 15: a side chat of the app (the bridge decided it is none of the board's chats: its session is unknown and its name matches no
     // shown chat, bridge.mjs `sideWordsOf`) may only say the person's words. It never gets a list role, whatever its name: a duplicate
     // a second chat titled like the main chat, from another session, must not move Main's lane or the main chat's work.
-    who = line(body.chat, 80)
+    // B1682: by the name its History lines have (`sideName`), never one of the list's in that form: refused here too, whatever the bridge said.
+    who = line(sideName(body.chat), 80)
     if (who === '') return refuse(400, 'Name the chat.')
+    const prefix = ctx.prefix ?? ''
+    const isListed = [who, bare(who, prefix), `${prefix}${bare(who, prefix)}`].some(name => (ctx.roleOf?.(name) ?? null) !== null)
+      || [...(ctx.chats ?? [])].some(name => isSideNameOf(who, name, prefix))
+    if (isListed) return refuse(403, `${who} is the name of a chat of the list: a side chat's words need a name of its own.`)
     role = 'side'
     if (action !== 'words') return refuse(403, `${who} is no chat of the list.`)
   } else {
@@ -489,6 +502,7 @@ function steady(body, w, chat) {
 
 /**
  * T9.1.1: what `work next` adds for a Quality Assurance task: the step it checks (its title, where it stands, who built it),
+ * B1682: the notes for it (checkNotes.mjs `noteLines`: first what changes its points, then the rest for information only),
  * that step's agreed points and its standard, the lines the board's check word used to carry (`Why:`, `Board warnings:`,
  * `Demand:`, from the task's Context), and where the job is written. '' for any other task.
  */
@@ -499,17 +513,21 @@ function qaWords(item, items, w = { store: { items } }) {
   const context = (item.sections.get('Context') ?? []).map(one => one.trim()).filter(one => /^(?:Built by|Why|Board warnings|Demand|The person said):/.test(one))
   const points = step === undefined ? [] : agreedPoints(step)
   const standard = step === undefined ? null : standardOf(step)
+  // B1682: the changes stand first; the notes for information only after the board's own words, each of their lines marked.
+  const notes = step === undefined ? { changes: [], information: [] } : notesShown(item, step, items, typeof w.workPrefix === 'string' ? w.workPrefix : '')
   // Your words (2026-10-30): what the person said on the step checked, each point with what it answered.
   const words = step === undefined ? [] : step.sections.get(YOUR_WORDS) ?? []
   return [
     '',
     '',
     `Quality Assurance task: check ${checks}${step === undefined ? '' : ` "${valueOf(step, 'Title') ?? ''}" (${stateOf(step)})`} against its agreed points and its standard. Read roles/worker.md, "A Quality Assurance task"; you file the check with work checked ${checks}; you never work report this task.`,
+    ...notes.changes,
     ...(points.length === 0 ? [] : ['Agreed points:', ...points.map(one => `- ${one}`)]),
     ...(standard === null ? [] : [`Standard: ${standard}`]),
     // B1103: an ask point an open ask already asks names that ask; the person is never asked twice.
     `Ask points: ${NAME_THE_ASK}.`,
     ...context,
+    ...notes.information,
     ...(words.length === 0 ? [] : [`The person's words on ${checks} (check each point too, met or not met; never ask the person what they answered there):`, ...words]),
   ].join('\n') + rowWordsBlock(step, w, { budget: 6000, chars: 400 })
 }
@@ -1008,7 +1026,7 @@ async function ask(body, w, { alone = false } = {}) {
   // live; it tells chat 1 (src/work/landingAsk.mjs; Autopilot routes one filed anyway to the person). Before the title's shape: a
   // shorter title would only meet this refusal next.
   if (!['person', 'server'].includes(w.role)) {
-    const lands = landingAskOf([...text, ...lines(body.options, LINE_CHARS)].join(' '))
+    const lands = landingAskOf([...text, ...lines(body.options, LINE_CHARS, { perEntry: true })].join(' '))
     if (lands !== null) return refuse(409, `${LANDING_ASK_WHY} (refused: "${line(lands, 160)}")`)
   }
   const problem = via === null && w.role !== 'person' ? titleProblem(line(text[0], TEXT_CHARS)) : null
@@ -1043,7 +1061,7 @@ async function ask(body, w, { alone = false } = {}) {
   if (qaHeld !== null && !(await joinOpenAskOf(w, of.item, kind, text, { anyKind: true })).found) {
     return keepAsAskPoint(qaHeld, of.item, text, w)
   }
-  const options = lines(body.options, LINE_CHARS).slice(0, 8)
+  const options = lines(body.options, LINE_CHARS, { perEntry: true }).slice(0, 8)
   // T20.1 (the person's "Yes, fold them", 2026-11-04), while Autopilot is on: the app's form is not filed again while the chat's own ask
   // with the same words stands open (the live Q629 and Q632: the mod filed the same popup twice, 46 minutes apart): the first is kept.
   const isChatAsk = w.autopilot === true && !['person', 'server'].includes(w.role)
@@ -1819,6 +1837,9 @@ async function note(body, w) {
   if (to === null) return refuse(400, '"to" is you or main.')
   const text = lines(body.text)
   if (text.length === 0) return refuse(400, 'Say it in "text".')
+  // B1682: read before anything is written, so a refused change leaves nothing behind.
+  const changes = pointChanges(body, text, w)
+  if (!changes.ok) return changes
   if (body.of !== undefined) {
     const of = await load(body.of, w)
     if (!of.ok) return of
@@ -1831,8 +1852,45 @@ async function note(body, w) {
   }
   // The supervisor (spec 2026-10-24): the board's line to the person about a new or returning incident.
   const via = w.role === 'server' && body.via === 'supervisor' ? 'supervisor' : null
-  const made = await makeNote(w, to, text, body.of === undefined ? null : body.of, via)
-  return made.ok ? changed(made.item, `${valueOf(made.item, 'Id')}: noted for ${to === 'you' ? 'the person' : 'the main chat'}.`) : made
+  const made = await makeNote(w, to, text, body.of === undefined ? null : body.of, via, w.who, { role: w.role, changes: changes.section })
+  return made.ok ? changed(made.item, `${valueOf(made.item, 'Id')}: noted for ${to === 'you' ? 'the person' : 'the main chat'}.${changes.words}`) : made
+}
+
+/**
+ * B1682 (checkNotes.mjs): what a note says it changes of the agreed points of the step it is about, or of the step whose open check task
+ * it is about: `{ ok: true, section, words }`, `section` its `## Changes` (null for none), `words` what the answer adds. A "Changes
+ * point:" of the main chat or the partner that does not fit is refused; anyone else's is filed as it is and changes nothing.
+ */
+function pointChanges(body, text, w) {
+  const read = readChanges(text)
+  const none = { ok: true, section: null, words: '' }
+  if (read.changes.length === 0 && read.problems.length === 0) {
+    return speaksOfChange(text) ? { ...none, words: ' It changes no agreed point: "Changes point:" and "Now:" each start a line of their own.' } : none
+  }
+  if (!mayChangePoints(w.role)) return { ...none, words: ' It changes no agreed point: only a note by the main chat or the partner does. Ask one of them when a point must change.' }
+  const about = typeof body.of === 'string' ? w.store.items.get(body.of) : undefined
+  const step = about !== undefined && isQaTask(about) ? w.store.items.get(valueOf(about, 'Checks')) : about
+  if (step === undefined || kindOf(step) !== 'step') return refuse(400, 'Nothing was filed: name the step whose point changes, or its open check task, in "of" (B12).')
+  const closed = [about, step].find(one => CLOSED_STEP.includes(stateOf(one)))
+  if (closed !== undefined) return refuse(409, `Nothing was filed: ${valueOf(closed, 'Id')} is ${stateOf(closed)}${closed === step ? ', so no check goes by its points' : `; name ${valueOf(step, 'Id')} in "of"`}.`)
+  const kept = changesSection(step, w.store.items, read)
+  if (!kept.ok) return refuse(409, kept.why)
+  const id = valueOf(step, 'Id')
+  const fixes = openFixesOf(id, w.store.items)
+  const alike = alikePoints(step, kept.changes)
+  // A change stays with its step. A parent of a fix may be checked again, by its own points: the answer names one that says the same.
+  const parents = fixRootsOf(id, w.store.items).map(one => w.store.items.get(one)).filter(one => one !== undefined && stateOf(one) === 'review')
+    .flatMap(parent => kept.changes.flatMap(one => {
+      const same = samePoint(parent, w.store.items, one)
+      return same === null ? [] : [`${valueOf(parent, 'Id')}, which it fixes, has this point too and may be checked again: change it there too: ${same}`]
+    }))
+  return {
+    ok: true, section: kept.section,
+    words: [` It changes ${kept.changes.length === 1 ? 'one agreed point' : `${kept.changes.length} agreed points`} of ${id}; its next check goes by the new words:`,
+      ...kept.changes.map(one => `- ${one.point}. Now: ${one.now}`),
+      ...(alike.length === 0 ? [] : ['Also says something like this, and is not changed:', ...alike.map(one => `- ${one}`)]),
+      ...(fixes.length === 0 ? [] : [`Its open fix ${fixes.join(', ')} has points of its own: change them too when they say the old words.`]), ...parents].join('\n'),
+  }
 }
 
 /**
@@ -1844,7 +1902,7 @@ async function dailyNoteMade(body, w) {
   if (w.role !== 'advisor') return refuse(403, 'Only the partner writes the note of a goal (its daily note).')
   if ((body.to ?? 'you') !== 'you') return refuse(400, 'The note of a goal is to you, the person.')
   if (w.hasGoal?.(body.of) !== true) return refuse(409, `${body.of} is not in the goal map.`)
-  const decided = lines(body.decided, LINE_CHARS).map(one => line(one)).filter(Boolean).slice(0, 12)
+  const decided = lines(body.decided, LINE_CHARS, { perEntry: true }).map(one => line(one)).filter(Boolean).slice(0, 12)
   const needs = [...new Set((Array.isArray(body.needs) ? body.needs : typeof body.needs === 'string' ? body.needs.split(',') : []).map(one => line(String(one), 20)).filter(Boolean))]
   const text = lines(body.text)
   if (decided.length === 0 && needs.length === 0 && text.length === 0) return refuse(400, 'Say what you decided for the person in "decided", or which asks need them in "needs".')
@@ -2121,7 +2179,7 @@ async function routeAsk(id, to, w, card = null, step = null, { said = null, plac
   if (card !== null) item.sections.set('Route', [card])
   if (said !== null) item = appendHistory(item, said.by, said.words, w.now)
   item = appendHistory(item, 'server', routedWords(to), w.now)
-  if (isPlaced) item = appendHistory(item, 'server', `autopilot: put under ${step}, ${placed ?? "which the goal's recap names"}`, w.now)
+  if (isPlaced) item = appendHistory(item, 'server', putUnderWords(step, placed ?? "which the goal's recap names"), w.now)
   if (to === 'recap' && valueOf(item, 'Blocking') === 'yes') item = appendHistory(put(item, 'Blocking', 'no'), 'server', RECAP_GOES_ON, w.now)
   item = ordered(item)
   const of = valueOf(item, 'Of')
@@ -2636,7 +2694,8 @@ async function partnerSetting(body, w) {
 }
 
 // F65 (chat 1's review): the one-line `Text` the board page shows is cut at a word's end with "…" (`wordCut`); the Text section keeps all.
-async function makeNote(w, to, text, of, via = null, from = w.who) {
+// B1682: `role` is the author's, kept only for a note a chat files itself (`note`), and `changes` the points it changes (checkNotes.mjs).
+async function makeNote(w, to, text, of, via = null, from = w.who, { role = null, changes = null } = {}) {
   const id = await nextId(w.dir, 'N', w.fs)
   // P5: the Supervisor's note about an incident names it (`Incidents`), so the board can take it down once it is fixed or gone (src/stillTrue.mjs).
   // Only from `of` (the incident the note is about), never from the words: a note about B995 that quotes "Fix X12" is about B995 and must
@@ -2644,9 +2703,9 @@ async function makeNote(w, to, text, of, via = null, from = w.who) {
   const incidents = via === 'supervisor' && typeof of === 'string' && /^X\d+$/.test(of) ? [of] : []
   const item = said({
     head: new Map([['Id', id], ['Kind', 'note'], ['From', from], ['To', to], ...(via === null ? [] : [['Via', via]]), ...(incidents.length === 0 ? [] : [['Incidents', incidents.join(', ')]]), ['State', 'unread'], ['Since', stamp(w.now)], ['Text', wordCut(text.join(' '), LINE_CHARS)]]),
-    sections: new Map([['Text', text], ...(of === null ? [] : [['About', [of]]])]),
+    sections: new Map([['Text', text], ...(of === null ? [] : [['About', [of]]]), ...(changes === null ? [] : [[NOTE_CHANGES, changes]])]),
     problem: null,
-  }, w, 'noted')
+  }, w, role === null ? 'noted' : notedWords(role))
   const done = await save(item, null, w)
   return done.ok ? { ok: true, item } : done
 }
@@ -3673,6 +3732,8 @@ async function qaEnd(body, w) {
  * kept beside the points and never counted), `score` at will ("82 of 75"). Kept under "## Checked". All pass: the step is done once the board's
  * own check passed too. A failed point makes a fix step for the same worker (fixStep) and counts an attempt; a point
  * only the person can judge (ask) makes none: the worker that checked asks them, and the step waits in review.
+ * B1682: a point judged by a note's new words ends with the note's id ("pass: <point> (N2783)"). A note that cannot change it, or a
+ * change that counts and no point names, is refused (checkNotes.mjs `followNotes`); "## Checked" and History keep the notes followed.
  */
 async function checked(body, w) {
   // B358: the re-check of a goal before its tick (T9.1.1: still the partner's).
@@ -3698,6 +3759,11 @@ async function checked(body, w) {
   // every fail text and "Makes pass" line; the checker of any other step keeps its own points (the brief: the check stays as it is).
   const few = fewPointsWhy(id, found.item, read.points.length, { fixOnly: true })
   if (few !== null) return refuse(400, few)
+  // B1682: the board's own filing repeats the last check's points and the notes it followed, so it is never refused for a note.
+  const isBoards = w.role === 'server' || w.boardFiles === true
+  const noteRule = isBoards ? null : followNotes(found.item, w.store.items, read.points)
+  if (noteRule !== null && !noteRule.ok) return refuse(409, noteRule.why)
+  const followed = noteRule === null ? followedOf(found.item) : followedLines(noteRule.followed)
   // One question per task (2026-10-31): what the checker asked while it checked was kept on its task as ask: points; the check
   // carries each one it leaves out.
   const askedWhileChecking = holder.qa === null ? [] : (holder.qa.sections.get('Ask points') ?? []).map(one => one.replace(/^-\s*/, '').trim()).filter(Boolean)
@@ -3720,7 +3786,7 @@ async function checked(body, w) {
   let item = copy(found.item)
   // B701: the plain lines for the person's task window, kept beside the points.
   const noted = NOTES.filter(name => read.notes?.[name] !== undefined).map(name => `${name[0].toUpperCase()}${name.slice(1)}: ${read.notes[name]}`)
-  item.sections.set('Checked', [`Evidence: ${evidence}`, ...(score === '' ? [] : [`Score: ${score}`]), ...noted, ...points.map(one => `- ${one.verdict}: ${one.text}`)])
+  item.sections.set('Checked', [`Evidence: ${evidence}`, ...(score === '' ? [] : [`Score: ${score}`]), ...noted, ...followed, ...points.map(one => `- ${one.verdict}: ${one.text}`)])
   let fix = null
   if (failed.length > 0) {
     // B832: the fix step it makes carries the checker's size (B821 had none).
@@ -3738,8 +3804,8 @@ async function checked(body, w) {
   // B706 (principle 8): a failed check whose plain lines are missing or not plain is taken, and says so once: in the answer and the History line.
   const unplain = checkLinesWarning(read.notes, failed.length)
   const words = failed.length > 0
-    ? `result check failed: ${summary}; fix ${fix} for ${owner}${judged.length === 0 ? '' : `; ${judged.length} for you to judge`}${unplain === '' ? '' : `; ${unplain}`}`
-    : judged.length > 0 ? `result check waits for you: ${summary}; ${judged.length} for you to judge` : `result check passed: ${summary}`
+    ? `result check failed: ${summary}; fix ${fix} for ${owner}${judged.length === 0 ? '' : `; ${judged.length} for you to judge`}${followedWords(followed)}${unplain === '' ? '' : `; ${unplain}`}`
+    : `${judged.length > 0 ? `result check waits for you: ${summary}; ${judged.length} for you to judge` : `result check passed: ${summary}`}${followedWords(followed)}`
   item = said(ordered(item), w, words)
   if (failed.length === 0 && judged.length === 0) {
     const closed = move(item, 'done', 'server', w, flowCtx(w, [item]))
@@ -3783,8 +3849,8 @@ async function goalCheck(body, w) {
   const judged = points.filter(one => one.verdict === 'ask').map(one => one.text)
   const summary = `${points.filter(one => one.verdict === 'pass').length} of ${points.length} points pass${score === '' ? '' : `, score ${score}`}`
   const verdict = failed.length > 0 ? 'failed' : judged.length > 0 ? 'waits for you' : 'passed'
-  // The review: the gap is cut, never the evidence after it.
-  const tail = failed.length > 0 ? ` · gap: ${failed.join('; ').slice(0, 400)}` : judged.length > 0 ? ` · for you: ${judged.join('; ').slice(0, 400)}` : ''
+  // The review: the gap is cut, never the evidence after it. B422: with a visible mark, never through a character (goalGuard.mjs `cutWords`).
+  const tail = failed.length > 0 ? ` · gap: ${cutWords(failed.join('; '), RECHECK_GAP_CHARS)}` : judged.length > 0 ? ` · for you: ${cutWords(judged.join('; '), RECHECK_GAP_CHARS)}` : ''
   const done = await w.goalChecked({ id, verdict, line: `${verdict} · ${summary}${tail} · evidence ${evidence}`, by: w.who })
   if (!done.ok) return done
   const { ticked, title, attempts, why, doneWhen } = done.result
@@ -3839,8 +3905,8 @@ async function fixStep(origin, failed, w, points = failed, size = '', { open = f
   const effort = liftEffortLine(effortLineOf(origin), guarded)
   const model = liftModelLine(modelLineOf(origin), guarded)
   // B526: under each failed point, the agreed point of the step it fixes that it must make pass, so its check ticks
-  // the intent, not only the words of the fail.
-  const passes = parentPointsOf(origin, points, failed, w.store.items)
+  // the intent, not only the words of the fail. B1682: a point a note changed, by its new words.
+  const pairs = fixPairs(origin, points, failed, w.store.items, step => changesOf(step, w.store.items))
   // B664 (X8 a third time: chains of four and five patches of the same way): a chain that had two tries already gets
   // its next fix open, not refined, so no worker takes a third patch of the same way: the board's refine word brings it
   // to the partner, who refines it another way ("Tried before: ..."), roles/partner.md "Two rounds, then another way".
@@ -3848,9 +3914,8 @@ async function fixStep(origin, failed, w, points = failed, size = '', { open = f
   const anotherWay = tries.length >= TRIES_BEFORE_ANOTHER_WAY
   // B883: the person's Send back of a step nothing else closed: its fix waits open for the partner's refine, as B664's does.
   const isOpen = anotherWay || open
-  const what = [...(anotherWay ? [`- ${ANOTHER_WAY} (tried: ${tries.join(', ')})`] : []),
-    ...failed.flatMap((one, place) => [`- ${one.text}`, ...(passes[place] === null ? [] : [`- Makes pass: ${passes[place]}`])])]
-  const named = passes.filter(one => one !== null)
+  const what = fixLines(pairs, anotherWay ? tries : [])
+  const named = pairs.map(one => one.makes).filter(one => one !== null)
   const summary = (named.length === 0
     ? `Fix what the result check of ${originId} found: ${failed.map(one => one.text).join('; ')}`
     : `Fix what the result check of ${originId} found, so its agreed ${named.length === 1 ? 'point passes' : 'points pass'}: ${named.join('; ')}. Found: ${failed.map(one => one.text).join('; ')}`).slice(0, 600)
@@ -4290,7 +4355,7 @@ async function make(call, w) {
  */
 function withStandard(body) {
   if (body.standard !== undefined || body.what === undefined) return body
-  const all = lines(body.what, 300)
+  const all = lines(body.what, 300, { perEntry: true })
   const at = all.findIndex(one => /^(?:[-*]\s+)?Standard:\s*\S/i.test(one.trim()))
   if (at < 0) return body
   return { ...body, standard: all[at].trim().replace(/^(?:[-*]\s+)?Standard:\s*/i, ''), what: all.filter((one, index) => index !== at) }
@@ -4458,7 +4523,8 @@ export function stepsMadeSince(items, chat, since, prefix = '') {
   const minute = since - (since % 60_000)
   return [...items.values()].filter(one => kindOf(one) === 'step').filter(one => {
     const made = MADE.exec((one.sections.get('History') ?? [])[0] ?? '')
-    return made !== null && plain(made[2], prefix) === plain(chat, prefix) && sinceMs(made[1]) >= minute
+    // B1682: the line has the chat's name as `writerName` writes it.
+    return made !== null && [plain(chat, prefix), plain(writerName(bare(chat, prefix)))].includes(plain(made[2], prefix)) && sinceMs(made[1]) >= minute
   }).map(one => valueOf(one, 'Id')).sort(byId)
 }
 
@@ -4903,7 +4969,7 @@ function howBlock(body, goal, w, standard = null, effort = null, model = null) {
   if (goal === '') return refuse(400, 'A step from the agreed how names its goal in "goal" (G17).')
   const summary = line(body.summary, 600)
   if (summary === '') return refuse(400, 'Give the summary in "summary".')
-  const what = lines(body.what, 300).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
+  const what = lines(body.what, 300, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
   if (what.length === 0) return refuse(400, 'Say what we build in "what", one line per part.')
   const picture = line(body.picture, 200)
   const size = line(body.size, 40).replace(/^about\s+/i, '')
@@ -4936,7 +5002,7 @@ const REPORTED_STATES = ['review', 'in line']
 function refineRefused(item, w) {
   if (!REPORTED_STATES.includes(stateOf(item))) return null
   const id = valueOf(item, 'Id')
-  return refuse(409, `${id} is ${stateOf(item) === 'review' ? 'in review' : stateOf(item)}: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}) and tell ${checkerWords(item, w)}.${stateOf(item) === 'in line' ? ' If the line gives it back, call refined then.' : ''}`)
+  return refuse(409, `${id} is ${stateOf(item) === 'review' ? 'in review' : stateOf(item)}: a reported step is not refined, because its result check reads the points it was built to. Nothing changed. Write the change in a work note of ${id} (work note, to main, of ${id}), with two lines for each point: "Changes point: <its first words>" and "Now: <what counts instead>". Then tell ${checkerWords(item, w)}.${stateOf(item) === 'in line' ? ' If the line gives it back, call refined then.' : ''}`)
 }
 
 /**
@@ -4972,7 +5038,7 @@ async function refine(call, w) {
   const goal = line(body.goal, 20)
   if (goal !== '' && !/^G\d+$/.test(goal)) return refuse(400, 'A goal is named by its id (G17).')
   const size = line(body.size, 40).replace(/^about\s+/i, '')
-  const questions = lines(body.questions, 600).map(one => one.replace(/^[-*]\s+/, '').trim())
+  const questions = lines(body.questions, 600, { perEntry: true }).map(one => one.replace(/^[-*]\s+/, '').trim())
   // B462: each question is an ask, so it leads with an ask's short title.
   const long = questions.findIndex(one => refineQuestionProblem(one) !== null)
   if (long >= 0) return refuse(400, `Question ${long + 1} ${refineQuestionProblem(questions[long])}`)
@@ -5106,7 +5172,7 @@ async function refined(call, w) {
   // one its worker filed.
   const waiting = openAsksUnder(w.store.items, id, found.item)
   if (waiting.length > 0) return refuse(409, `${id}: ${waiting.map(one => `${valueOf(one, 'Id')} ("${valueOf(one, 'Title')}")`).join(', ')} ${waiting.length === 1 ? 'is' : 'are'} still open: the person answers first.`)
-  const what = lines(body.what, 300).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
+  const what = lines(body.what, 300, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
   if (what.length === 0) return refuse(400, 'Say what we build in "what", one line per part.')
   // B354: a step that names a kind of work of the settings is ready only with its standard (given now, or before).
   const given = body.standard === undefined ? null : parseStandard(body.standard, w.kinds)
@@ -5313,7 +5379,7 @@ async function refileCheck(stepId, w) {
     id: stepId,
     evidence: check.evidence ?? `none (the person answered ${ids})`,
     ...(check.score === null ? {} : { score: check.score }),
-    points: check.points.map(one => (one.verdict !== 'ask' ? `${one.verdict}: ${one.text}` : isNo ? `fail: ${one.text} (the person said: ${spoken})` : `pass: ${one.text}`)),
+    points: check.points.map(one => (one.verdict !== 'ask' ? `${one.verdict}: ${one.text}` : isNo ? `fail: ${withAnswer(one.text, spoken)}` : `pass: ${one.text}`)),
   }, { ...fresh, boardFiles: true })
   if (!filed.ok) return tell()
   const { fix, qa } = filed.result

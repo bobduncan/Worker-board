@@ -97,7 +97,16 @@
           <button class="cpu-level cpu-step" type="button" data-setting="testSlots" data-step="-1" title="One test run fewer at once" aria-label="One test run fewer at once">−</button>
           <span class="cpu-number" id="test-slots-value" role="status"></span>
           <button class="cpu-level cpu-step" type="button" data-setting="testSlots" data-step="1" title="One test run more at once" aria-label="One test run more at once">+</button>
+          <span class="cpu-count" id="test-slots-now"></span>
           <span class="cpu-count">In Full. Go-live checks and measurements run alone, and Low is always 1. Runs already going finish first. More than 1 hasn't been measured on this PC yet: tests may fail more often.</span>
+        </div>
+        <div class="cpu board-setting" id="test-slots-away" role="group" aria-label="Test runs at once while Away" hidden>
+          <span class="cpu-label">Test runs at once while Away</span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlotsAway" data-step="-1" title="One test run fewer while Away" aria-label="One test run fewer while Away">−</button>
+          <span class="cpu-number" id="test-slots-away-value" role="status"></span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlotsAway" data-step="1" title="One test run more while Away" aria-label="One test run more while Away">+</button>
+          <button class="cpu-level" type="button" data-setting="testSlotsAway" data-value="null" title="Away has no number of its own: the normal number counts">Same as normal</button>
+          <span class="cpu-count">While Away is on, until its end time. Then the normal number is back. Runs already going finish first.</span>
         </div>
         <section class="code-jobs" id="code-jobs" aria-labelledby="code-jobs-title" hidden>
           <span class="cpu-label" id="code-jobs-title">What the board does by itself on this PC</span>

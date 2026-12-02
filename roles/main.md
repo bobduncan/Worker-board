@@ -130,6 +130,7 @@ back at once and its lane says "held: <why>"; one not answered in 10 minutes giv
   names, paths and words from the settings. Bigger changes go in small increments, one at a time, each its own step.
 - Anything that is not a step you tell a worker with SendMessage to its session id (`local_...`), starting "Note from
   <main>, ...", or with `work note`.
+- A changed point of a step (also one you pass on for another chat): `work note` of the step or its open check task, with two lines for each point, `Changes point: <its first words>`, then `Now: <what counts instead>`; the other lines are the reason (B1682). Its check must follow it. In a fix that was never refined, change the point ("Makes pass: ..."): its fail texts go by it. Read the answer: it gives each changed point in full, the points much like it that still say the old words, and the step the fix is for when that has the point too and is in review: change it there too. Without those lines a note is for information only and changes no point, and its checker sees it only at its next `work next`: message an urgent one.
 - The board flags what is stuck on the worker's lane: a step held by a chat that does not run (with a button that asks
   you to start it), a failed check, a card that names another step. Act on the flag; do not resend the step.
 
@@ -425,6 +426,11 @@ A step nobody holds yet (new, refined or queued with no owner) that waits on pur
 (`work block id=B<n> on="<what it waits for>" why="<why>"`, 2026-11-11): it writes `Waits for`, the board hands it to nobody, its status
 reads "held: waits for <words>" and the Advisor card says it quietly. No step or ask id in the words (for a step: `on=B12`). Clear it
 with `work unblock id=B<n>`. A rethink hold (the user's Stop and rethink) is not yours: your clear lifts only your own words beside it.
+B1693: such a hold is a wait on purpose for the board's watch, for as long as it stands. Every 48 h of the board's running time it stands
+with no new words, the repair old-hold notes it to you ("B<n> has been held in words for 48 h ... Still right?"): give it new words if it
+still counts (`work block` again, today's date is enough; the same words change nothing), else `work unblock` it. A note for the
+partner's own hold comes to you when its chat is missing or its Workers mod is unloaded, or when the board's word to it did not arrive
+("(the word to <partner> did not arrive)"): one word to the partner or one note to you per 48 running hours, never both.
 A note "focus goal G<n> has work, none can be handed out: B<n> <its status>" (the repair `none-ready`, P7 of the one wait system,
 2026-11-10) says a worker has been free for 10 running minutes while every step of the focus goal waits: act on its cause (a step the
 hand-out holds: its blocker, its standard's foundation, the user's pick). A refine is the board's refine gate's to send, never yours

@@ -706,6 +706,25 @@ function drawModNote(state) {
 
 // cpu:start
 /**
+ * Test-slots: how many test runs the queue lets go at once now, in words ('' without the number). Away part 3: and why, when Away is on
+ * (`cpu.testSlotsWhy`): its own number, or the normal one because it has none. The panel's line also has Away's end and Low (`isWhole`);
+ * the CPU line says both already.
+ */
+function testSlotsWords(cpu, isWhole = false) {
+  if (!Number.isInteger(cpu?.testSlots)) return ''
+  const why = cpu.testSlotsWhy ?? null
+  const until = isWhole && Number.isFinite(why?.until) ? `, until ${endText(why.until)}` : ''
+  const because = why === null ? '' : why.by === 'away' ? ` (Away${until})` : why.by === 'normal' ? ' (the normal number)' : isWhole ? ' (Low)' : ''
+  return `${cpu.testSlots === 1 ? 'one test run at a time' : `up to ${cpu.testSlots} test runs at once`}${because}`
+}
+/** Away's end: "19:00", with its day before it when that is not today. */
+function endText(ms) {
+  const at = new Date(ms)
+  const two = n => String(n).padStart(2, '0')
+  const day = at.toDateString() === new Date().toDateString() ? '' : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][at.getDay()]} ${at.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} `
+  return `${day}${two(at.getHours())}:${two(at.getMinutes())}`
+}
+/**
  * B311, B735: the head's control "CPU for Claude" (`cpu` from the state: `available`, `level`, `count`, `fault`, `cores`,
  * `lowCores`): which level is lit, the line beside it, its tip, and the note on top when the board could not read
  * the processes. Null: no control (the demo).
@@ -723,17 +742,13 @@ function cpuView(cpu, pending = null) {
   const day = at === null || today ? '' : `${at.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} `
   const set = pending === null && at !== null && typeof cpu.who === 'string' && cpu.who !== '' ? ` · set ${day}${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')} by ${cpu.who}` : ''
   // Away: full power and the PC kept awake, until the chosen time or until Away is switched off.
-  const two = n => String(n).padStart(2, '0')
   const until = cpu.away?.until
-  const endAt = Number.isFinite(until) ? new Date(until) : null
-  const endDay = endAt === null || endAt.toDateString() === new Date().toDateString() ? '' : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][endAt.getDay()]} ${endAt.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][endAt.getMonth()]} `
   // While the keepers' note is up nobody knows that the PC stays awake, so the line does not say it.
   const isNoted = typeof cpu.awayNote === 'string' && cpu.awayNote !== ''
-  const awayLine = `Away: full power${isNoted ? '' : ', the PC stays awake'} ${endAt === null ? 'until you switch Away off' : `until ${endDay}${two(endAt.getHours())}:${two(endAt.getMinutes())}`}`
+  const awayLine = `Away: full power${isNoted ? '' : ', the PC stays awake'} ${Number.isFinite(until) ? `until ${endText(until)}` : 'until you switch Away off'}`
   // A chat's keeper pair after the person switched Away off: plain information in this quiet line, never the problem banner.
   const info = !awayOn && typeof cpu.awayInfo === 'string' && cpu.awayInfo !== '' ? ` · ${cpu.awayInfo}` : ''
-  // Test-slots: how many test runs the queue lets go at once now.
-  const slots = !Number.isInteger(cpu.testSlots) ? '' : ` · ${cpu.testSlots === 1 ? 'one test run at a time' : `up to ${cpu.testSlots} test runs at once`}`
+  const slots = testSlotsWords(cpu) === '' ? '' : ` · ${testSlotsWords(cpu)}`
   const count = pending !== null ? '' : (awayOn && level === 'full' ? `${awayLine}${slots}` : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${slots}${set}${info}`)
   const map = typeof cpu.coreMap === 'string' && cpu.coreMap !== '' ? ` ${cpu.coreMap}` : ''
   const title = `${level === 'full' ? 'Claude runs at full power.' : `Applies to everything the project started, the board included: ${processes(cpu.count)} now.`}${map}`
@@ -943,7 +958,7 @@ let settingPending = null
 
 /** B-max: the ends of "Workers at most" (the board's own range is MAX_WORKERS_RANGE in src/boardSettings.mjs). */
 /** The panel's steppers: the setting, its group's id (the number's is `<id>-value`) and the ends of its range. */
-const STEPPERS = [['maxWorkers', 'max-workers', [1, 10]], ['testSlots', 'test-slots', [1, 3]]]
+const STEPPERS = [['maxWorkers', 'max-workers', [1, 10]], ['testSlots', 'test-slots', [1, 3]], ['testSlotsAway', 'test-slots-away', [1, 3]]]
 
 /**
  * B361: "Approve rebuilds by itself" and (B-max) "Workers at most" in the settings panel, lit as the board runs them.
@@ -965,12 +980,19 @@ function drawBoardSettings(state) {
   }
   if (autopilot !== null) $('autopilot-words').textContent = autopilotWords(autopilot)
   if (shown === null) return
+  // Away part 3: Away's own number is null until it is set: its row shows the normal number then, and a step starts from that.
+  const pendingOr = key => (settingPending !== null && settingPending.key === key ? settingPending.value : shown[key])
+  const isOwn = Number.isInteger(pendingOr('testSlotsAway'))
+  $('test-slots-away').hidden = !Number.isInteger(shown.testSlots) || shown.testSlotsAway === undefined
+  $('test-slots-away-value').classList.toggle('is-same', !isOwn)
+  const slotsNow = testSlotsWords(state.cpu ?? null, true)
+  $('test-slots-now').textContent = slotsNow === '' ? '' : `Now: ${slotsNow}.`
   // B-max: the number, and the two buttons that send it one lower or one higher (the answer's number, kept in range);
   // the button at an end of the range is off, as is each of them while a change is on its way.
   for (const [key, id, [least, most]] of STEPPERS) {
-    const number = settingPending !== null && settingPending.key === key ? settingPending.value : shown[key]
+    const number = pendingOr(key) ?? (key === 'testSlotsAway' ? pendingOr('testSlots') : undefined)
     if (Number.isInteger(number)) $(`${id}-value`).textContent = String(number)
-    for (const button of $('settings').querySelectorAll(`[data-setting="${key}"]`)) {
+    for (const button of $('settings').querySelectorAll(`[data-setting="${key}"][data-step]`)) {
       const step = Number(button.dataset.step)
       button.dataset.value = String(Math.min(most, Math.max(least, number + step)))
       const atEnd = step > 0 ? number >= most : number <= least
@@ -1103,7 +1125,7 @@ $('settings').addEventListener('click', async event => {
   if (button === null || button.disabled || board === null || sending.has('setting') || board.boardSettings?.canSet !== true) return
   const key = button.dataset.setting
   // B-max: "Workers at most" sends a number (the stepper's `data-value`), the others a word or a flag.
-  const value = key === 'approveRebuilds' || key === 'autopilot' || key === 'handOutBeyondFocus' ? button.dataset.value === 'true' : STEPPERS.some(one => one[0] === key) ? Number(button.dataset.value) : button.dataset.value
+  const value = key === 'approveRebuilds' || key === 'autopilot' || key === 'handOutBeyondFocus' ? button.dataset.value === 'true' : STEPPERS.some(one => one[0] === key) ? (button.dataset.value === 'null' ? null : Number(button.dataset.value)) : button.dataset.value
   if (board.boardSettings[key] === value) return
   settingPending = { key, value }
   sending.add('setting')
@@ -12370,6 +12392,8 @@ function goalRecheckLine(node) {
   const attempts = (node.rechecks ?? []).filter(one => one.verdict === 'failed').length
   if (last.verdict === 'passed') return `re-checked: ${last.summary}`
   if (last.verdict === 'waits for you') return `re-check waits for you: ${last.gap ?? last.summary}`
+  // B422: a verdict the board can't read is shown as unknown, never as failed.
+  if (last.verdict === 'unknown') return `re-check outcome unknown${last.summary ? `: ${last.summary}` : ''}`
   return `re-check failed (attempt ${attempts}): ${last.gap ?? last.summary}`
 }
 
@@ -16445,6 +16469,8 @@ function focusRecheckView(focus) {
   if (last === null || last.verdict === 'passed') return null
   // B533: with the button to the partner's questions under Needs your attention.
   if (last.verdict === 'waits for you') return { tone: 'waits', title: 'The re-check waits for you', text: `${last.summary}; for you to judge: ${last.gap ?? 'see the questions from your partner'}.`, needs: { label: 'Open your partner\'s questions', ask: null } }
+  // B422: a verdict the board can't read (an edit by hand) is unknown: no gap, no attempt.
+  if (last.verdict === 'unknown') return { tone: 'unknown', title: 'The re-check\'s outcome is unknown', text: `${last.summary || 'Its line names no outcome the board knows'}; it counts as no attempt.` }
   return { tone: 'failed', title: `The re-check found a gap (attempt ${focus.attempts ?? 1})`, text: `${last.summary}; the gap: ${last.gap ?? 'named under the goal'}. Your partner makes the steps that close it.` }
 }
 

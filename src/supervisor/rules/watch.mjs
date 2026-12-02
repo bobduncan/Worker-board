@@ -39,8 +39,8 @@ import { isSleep, stallWords } from '../../stallWords.mjs'
 import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
 import { isRethinkHold, rethinkWords } from '../../work/rethink.mjs'
+import { isWordsHold, wordsHoldOf } from '../../work/wordsHold.mjs'
 import { isRunOf, isSeenKeyOf } from '../../testQueue.mjs'
-import { focusGoalsOf } from '../../stepStatus.mjs'
 import { WAIT_ON_MINUTES, waitsOnOf } from '../../work/waitsOn.mjs'
 
 const MIN = 60_000
@@ -807,21 +807,17 @@ function personHold(view, held) {
 
 /** B1295: a held why that is a hold in words (guards.mjs `readyHold`: "waits for: <words>", set by work block, cleared by the partner or Main). */
 const WORDS_HOLD = /^waits for: /
-/** B1295 (chat 1's review): how long a hold in words on a fix of the focus goal is a wait on purpose (X209 lasted ~10 h). */
-export const FOCUS_WORDS_HOLD_MS = 12 * 60 * MIN
 
 /**
- * B1295 (X209: B1159 in review behind its fix B1288, held in words by the partner on purpose, read as stuck every hour): whether a
- * held fix waits on purpose: a hold in words (not the rethink, which `personHold` reads) on a fix whose Goal is the focus goal or
- * a goal under it, for FOCUS_WORDS_HOLD_MS. The rule none-ready (stepStatus.mjs `noneReadyOf`) takes such a hold to the partner and
- * Main, but only when the ready list is empty and a worker is free: on a busy board a forgotten hold would stay silent for days, so
- * past the cap review-held judges it again (chat 1's review, 2026-11-21). Outside the focus nothing else follows it up, so
- * review-held judges it there as before.
+ * B1693 (X274: B1583 in review behind its fix B1614, blocked by B1607, which the partner held in words for the person's word; X209 before
+ * it, B1295: the fix itself held so), the ONE rule for a held refined step, for the fix itself (`reviewLateOf`) and for each blocker
+ * (`refinedMoves`): its hold is a wait on purpose when it is the person's (`personHold`: their open ask or rethink, or a block by steps
+ * that all wait for them), a hold in words with its "held:" line (wordsHold.mjs `isWordsHold`: set on purpose by the partner, Main or
+ * the person; in every goal and with no time limit, as the Supervisor can neither lift nor confirm it: the repair old-hold asks its
+ * setter every 48 running hours instead), or a block by steps that move (`holdMoves`). B1295's 12 h in the focus goal are gone with it.
  */
-function focusWordsHold(view, fixId, held) {
-  if (!WORDS_HOLD.test(held ?? '') || isRethinkHold(held) || typeof view.focus !== 'string') return false
-  const goal = valueOf(view.items.get(fixId), 'Goal')
-  return typeof goal === 'string' && focusGoalsOf(view.focus, view.goals).has(goal)
+function waitsOnPurpose(view, id, why, visited = new Set(), of = null) {
+  return personHold(view, why) || (WORDS_HOLD.test(why ?? '') && isWordsHold(view.items.get(id))) || holdMoves(view, why, visited, of)
 }
 
 /**
@@ -863,6 +859,13 @@ function stepMoves(view, id, visited) {
   if (MOVING.includes(state)) return true
   if (state === 'in line') return inLineMoves(view, id)
   if (state === 'refined') return refinedMoves(view, id, visited)
+  // B1693: no list shows a new step's hold, so its own hold in words is read the same way; a new step without one stands still. Chat 1's
+  // review, point 3: its own open blockers still count, read as holdMoves reads them (each with its own copy of `visited`), so a block
+  // by a step that stands still, or a loop, is not hidden behind the words.
+  if (state === 'new') {
+    const blockers = openBlockersOf(step, view.items)
+    return isWordsHold(step) && (blockers.length === 0 || holdMoves(view, `blocked by ${blockers.join(', ')}`, visited))
+  }
   if (state !== 'review') return false
   const chain = chainWaitOf(id, view.items, view.held, view.now, view.recaps)
   if (chain === null) return false
@@ -874,14 +877,15 @@ function stepMoves(view, id, visited) {
  * B1615 (X274) and chat 1's re-check of the combo (2026-11-30), the ONE rule for a refined step: a step the board put down (F74), a fix
  * nobody holds, a chain's last fix: it moves when the ready list lists it (it waits only for a free worker: ready-while-free and
  * handover-unanswered watch that wait); one the ready list holds moves only when its own hold moves: the person's open ask or rethink
- * hold (B660, `personHold`: the person has it on their list already), or a block by steps that move or wait for the person
- * (`holdMoves`). Held for anything else (a hold in words, a standard, an answer not folded in yet, its refine open, outside the focus),
- * or on neither list, it stands still (B1021's chain end read "refined" as moving before; the hand-out's own answer decides now).
+ * hold (B660, `personHold`: the person has it on their list already), a hold in words with its "held:" line (B1693, `waitsOnPurpose`),
+ * or a block by steps that move or wait for the person (`holdMoves`). Held for anything else (a hold in words without its line, a
+ * standard, an answer not folded in yet, its refine open, outside the focus), or on neither list, it stands still (B1021's chain end read
+ * "refined" as moving before; the hand-out's own answer decides now).
  */
 function refinedMoves(view, id, visited) {
   if (stateOf(view.items.get(id)) !== 'refined') return false
   const why = (view.held ?? []).find(one => one.id === id)?.why ?? null
-  if (why !== null) return personHold(view, why) || holdMoves(view, why, visited, id)
+  if (why !== null) return waitsOnPurpose(view, id, why, visited, id)
   // Not held: listed, it waits only for a free worker; neither (its refine open, a view without the hand-out's lists): it stands still.
   return (view.ready ?? []).some(one => one.id === id)
 }
@@ -930,8 +934,10 @@ export function holdMoves(view, held, visited = new Set(), of = null) {
  * ending in a refined fix that moves; B1615, X274: a refined blocker the ready list lists, or holds for the person's open ask or a why that moves) is a wait, no case; nothing is said while a limit is full (the rule does not run, so the
  * watch forgets the key and the hold counts again from the first run after it, and from the limit's reset at the earliest,
  * `limitEndOf`). A chain that stands still after the reset fires as before.
- * B1295 (X209): nor is a hold in words ("waits for: <words>", not the rethink) on a fix of the focus goal or a goal under it, for its
- * first 12 h (`focusWordsHold`, FOCUS_WORDS_HOLD_MS): none-ready follows it up; past the cap, or outside the focus, it is a case.
+ * B1693 (X274, after B1295's X209): nor is a hold in words ("waits for: <words>", not the rethink) with its "held:" line, on the fix or on
+ * any blocker down the chain, in any goal and for any time (`waitsOnPurpose`): the repair old-hold asks its setter every 48 running
+ * hours. Until B1693 it was a wait only on the fix itself, in the focus goal and for 12 h; outside the focus, or past 12 h, it was a case.
+ * A case names each blocker's own hold in its evidence (`blockersHeld`).
  */
 function reviewHeld(view, ctx) {
   const found = []
@@ -952,10 +958,29 @@ function reviewHeld(view, ctx) {
     found.push({
       rule: 'review-held', key: `review-held ${id}`, subject: id,
       text: `${id} in review behind its fix ${wait.end}, held ${minutes(ms)} min: ${wait.held}`,
-      evidence: `the chain ${[id, ...wait.chain].join(' → ')}; the ready list has held ${wait.end} since ${clockOf(view.now - ms)}: ${wait.held}`,
+      evidence: `the chain ${[id, ...wait.chain].join(' → ')}; the ready list has held ${wait.end} since ${clockOf(view.now - ms)}: ${wait.held}${blockersHeld(view, wait.held)}`,
     })
   }
   return found
+}
+
+/**
+ * B1693, part 4 (X274's case said only "blocked by B1607 (refined)", and the Supervisor had to look up what held B1607): what holds each
+ * blocker a held why names, for review-held's evidence: its own held why from the ready list, or its state when the list does not hold it
+ * (a new step, with its hold in words if it has one). "" for a why that names no blockers.
+ */
+function blockersHeld(view, held) {
+  if (!BLOCKED_HOLD.test(held ?? '')) return ''
+  const ids = [...new Set(held.match(/B[0-9]+/g) ?? [])]
+  const said = ids.map(id => {
+    const why = (view.held ?? []).find(one => one.id === id)?.why ?? null
+    if (why !== null) return `${id} held: ${why}`
+    const step = view.items.get(id)
+    if (step === undefined) return `${id}: not in the store`
+    const words = wordsHoldOf(step)?.words ?? null
+    return `${id}: ${stateOf(step)}${words === null ? '' : `, waits for: ${words}`}`
+  })
+  return `; ${said.join('; ')}`
 }
 
 /**
@@ -963,8 +988,8 @@ function reviewHeld(view, ctx) {
  * late a step in review is by what it waits for (`wait`, resultCheck.mjs `reviewWaitOf`), one judgement for the rules
  * review-stuck, dropped-fix and review-held and the health summary (health.mjs). `seenOf(key)`: since when the watch
  * first saw the key (the rules' own watch; the health summary reads the supervisor's memory), undefined for not yet. Not
- * late: the person's answer, a hold that is their open ask or a block by steps that all wait for them alone (B916), a hold in words on
- * a fix of the focus goal for its first 12 h (B1295), a check whose QA task a worker is at work on or that is ready or
+ * late: the person's answer, a hold that is their open ask or a block by steps that all wait for them alone (B916), a hold in words
+ * with its "held:" line on the fix or a blocker, in any goal and for any time (B1693, `waitsOnPurpose`), a check whose QA task a worker is at work on or that is ready or
  * given and not taken yet (the hand-over's to move, and the rules ready-while-free and handover-unanswered watch it), a
  * report whose check failed (the hand-over tells its worker), anything while the person pauses. Any other hold counts from when the watch first saw it, a check from when its QA task was made (T9.1.1;
  * from when it was asked, with none), a dropped fix from the drop, each from the end of the last pause at the earliest.
@@ -1020,14 +1045,11 @@ export function reviewLateOf(view, item, wait, seenOf = () => undefined) {
   }
   if (wait.kind === 'fix' && wait.held !== null) {
     // B1021 (X148): nothing is handed out while a limit is full, and a block by steps that move is a wait the board planned.
-    if (isPaused(view) || isFull(view) || personHold(view, wait.held) || holdMoves(view, wait.held, new Set(), wait.end)) return not
+    if (isPaused(view) || isFull(view) || waitsOnPurpose(view, wait.end, wait.held, new Set(), wait.end)) return not
     // Counted per why, from when the board first saw this hold (the fix's Since is its move to refined, long before a
     // blocker or an ask may have cleared: B614 refined at 16:39, blocked by B623 until 19:56), and from the end of a full limit.
     const key = `review-held ${wait.end} ${wait.held.slice(0, 80)}`
     const ms = spanOf(view, seenOf, key, null, { floor: limitEndOf(view) })
-    // B1295 (X209): a hold in words on a fix of the focus goal is a wait on purpose for 12 h (none-ready follows it up while a worker is
-    // free and nothing else is ready); the key stays with the watch, so the hold's time counts on and past the cap it is a case again.
-    if (focusWordsHold(view, wait.end, wait.held) && ms <= FOCUS_WORDS_HOLD_MS) return { ...not, key, ms }
     return { ...not, late: ms > view.settings.reviewMinutes * MIN, key, ms }
   }
   return null

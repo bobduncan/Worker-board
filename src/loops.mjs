@@ -28,6 +28,8 @@ export const LOOP_WORDS = {
   guard: 'the goal guard',
   // B528: an evaluation that has not ended, asked of the partner again.
   'evaluate-again': 'asking an evaluation again',
+  // B1669: the goals whose guard could not run while the partner's chat was missing (src/guardWaiting.mjs).
+  'guard-waiting': 'the goal guards that waited for the partner\'s chat',
   'goal-demo': 'asking the partner for the goal demo',
   // T17.1: a next try of the recap's round that turned done, told to the partner.
   'recap-round': 'telling the partner a next try of the recap is done',

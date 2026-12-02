@@ -93,7 +93,18 @@ function firstRefinedAt(node, items) {
 }
 
 const GOAL_GROUP = 'goal'
-const cutWords = (text, chars) => (text.length > chars ? `${text.slice(0, chars - 1).trimEnd()}…` : text)
+/**
+ * Words cut to at most `chars` characters (UTF-16 units, as `.length` counts them), the "…" mark within them, never through the middle
+ * of a character: a cut that would split a surrogate pair stops before it. Words that fit stay as they are. B422: the one cut of a
+ * goal's words (a chain's title, a failed check in the evaluation's word, and a re-check's gap or "for you" in api.mjs `goalCheck`).
+ */
+export function cutWords(text, chars) {
+  const words = String(text)
+  if (words.length <= chars) return words
+  let end = Math.max(0, chars - 1)
+  if (end > 0 && /[\uD800-\uDBFF]/.test(words[end - 1])) end -= 1
+  return `${words.slice(0, end).trimEnd()}…`
+}
 
 /** The step a fix chain starts from: `Fix of` followed up while the store holds the step it names. */
 function rootOf(id, byId) {
@@ -363,7 +374,7 @@ const EVALUATE_CHARS = 2000
  * "Evaluation asked" says) makes it the repeat of a word the evaluation has not ended yet.
  */
 export function evaluateWords({ to, goal, attempts: all, part = null, approveRebuilds, job, maxChars = EVALUATE_CHARS, again = null }) {
-  const cut = text => (text.length > FAILURE_CHARS ? `${text.slice(0, FAILURE_CHARS - 1).trimEnd()}…` : text)
+  const cut = text => cutWords(text, FAILURE_CHARS)
   // B669: of a part the words are about that part alone (`part`, a group of goalAttempts); the other parts go on.
   const attempts = part === null ? all : attemptsOfGroup(all, part)
   const ofPart = part === null || part.key === GOAL_GROUP ? null : lineOf(part.title)
@@ -412,7 +423,8 @@ export const EVALUATE_AGAIN_MS = 30 * 60_000
 
 /**
  * B528: the goals whose word goes to the partner again now: an open goal with "Evaluation asked" whose last `evaluate`
- * word about it in the outbox (else the time "Evaluation asked" says) is `EVALUATE_AGAIN_MS` old. A word the chat could
+ * word about it in the outbox (else the time "Evaluation asked" says) is `EVALUATE_AGAIN_MS` old. B1669: never before that long
+ * after "Evaluation asked": between that line and its word, the last word is an earlier evaluation's, which sent a second one. A word the chat could
  * not type (failed, expired) counts as sent then: the ask is kept, and the next word goes at the same pace. B791: not while
  * an open ask of the goal titled "Rebuild G<n>" waits for the person (`asks` the store's items); once it closed, 30 minutes after.
  */
@@ -427,7 +439,7 @@ export function evaluationsDue(nodes, outbox, now, asks) {
     const asked = sinceMs(node.evaluationAsked)
     // The pick (answered, withdrawn) of the rebuild counts as a word: the partner first gets the person's answer.
     const closed = rebuilds.map(one => historyOf(one).at(-1)?.[1]).filter(Boolean).map(sinceMs).filter(Number.isFinite)
-    const since = Math.max(last?.at ?? asked, ...closed)
+    const since = Math.max(last?.at ?? asked, ...(Number.isFinite(asked) ? [asked] : []), ...closed)
     if (Number.isFinite(since) && now - since >= EVALUATE_AGAIN_MS) due.push(node)
   }
   return due

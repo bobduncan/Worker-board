@@ -236,10 +236,10 @@ test('S4: the head\'s CPU line names who set the level and when, with the date w
   assert.equal(page.cpuView({ ...cpu, level: 'full', coreMap: 'No core map (x): heavy runs are not fenced.' }).title, 'Claude runs at full power. No core map (x): heavy runs are not fenced.')
 })
 
-test('S4: the server wires the writer: opt-in, level without waiting, beat on every CPU pass, stop on exit, who from the call', async () => {
+test('S4: the server wires the writer: opt-in, a level only a click waits for, beat on every CPU pass, stop on exit, who from the call', async () => {
   const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
   assert.match(server, /const heavyMode = writesModeOf\(\{ config, isDemo, isShowOnly, historyFrom \}\) \? modeWriter\(/)
-  assert.match(server, /onLevel: state => \{\s*heavyMode\?\.level\(state\)/)
+  assert.match(server, /onLevel: state => \{\s*const written = heavyMode\?\.level\(state\)/)
   assert.match(server, /loops\.run\('cpu', \(\) => cpu\.apply\(\)\)\.then\(\(\) => heavyMode\?\.beat\(\)\)/)
   assert.match(server, /process\.on\('exit', \(\) => heavyMode\.stop\(\)\)/)
   assert.match(server, /cpu\(\{ \.\.\.parsed, who: levelWho\(req\.headers, parsed\) \}\)/)

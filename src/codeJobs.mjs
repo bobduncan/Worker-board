@@ -6,13 +6,14 @@
 // `.claude/settings.local.json`, on the person's click (a chat may not change its own permissions: the app refuses it).
 // T14 (2026-10-30): the wake row needs the send-message tool allowed too wherever the chats run in Auto mode.
 
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { maySend, startTaskIds, workerTaskIds } from './hands.mjs'
 import { scheduledTaskOf } from './projectPaths.mjs'
 import { OWNER_LABEL, ownerTaskIds } from './talkPartner.mjs'
+import { again, writeAtomic } from './write.mjs'
 
 /** The jobs, in the order the page lists them, each with the app tools its code needs allowed with no question. */
 export const CODE_JOBS = [
@@ -191,7 +192,7 @@ export function taskWords({ folder, prefix, board, slots = [1], owner = null }) 
   return `Make the worker board's stored routines, one for each worker and one for the ${OWNER_LABEL}: ${workerLine}; then ${ownerLine}. Then say in one line that they are made.`
 }
 
-const FILES = { readFile, writeFile, mkdir, stat }
+const FILES = { readFile, writeFile, mkdir, stat, open, rename, rm }
 
 /**
  * What the setup check reads from this PC: `{ allowed, tasks, times }`, the allow rules and the stored tasks' ids found (T12:
@@ -214,12 +215,13 @@ export async function readCodeJobs({ project, folder, maxWorkers, upTo = 0, home
 /** Writes `rules` into the project's `.claude/settings.local.json` under `permissions.<key>`, made when missing: `{ ok, added }` or why not. */
 async function writeRules({ project, key, rules, fs }) {
   const file = join(project, '.claude', 'settings.local.json')
-  const text = await fs.readFile(file, 'utf8').catch(error => (error?.code === 'ENOENT' ? '' : null))
+  const text = await again(() => fs.readFile(file, 'utf8')).catch(error => (error?.code === 'ENOENT' ? '' : null))
   if (text === null) return { ok: false, why: 'the project\'s settings.local.json cannot be read' }
   const next = withRules(text, key, rules)
   if (!next.ok || next.added.length === 0) return next
   await fs.mkdir(dirname(file), { recursive: true })
-  await fs.writeFile(file, next.text, 'utf8')
+  // B1707: written beside and put in place, never a plain write over the project's kept settings (a shortage of open files empties it).
+  await writeAtomic(file, next.text, fs)
   return { ok: true, added: next.added }
 }
 

@@ -4,10 +4,9 @@
 
 import { valueOf } from './item.mjs'
 import { isHeld } from './askHold.mjs'
-import { isKeptLook } from './keptLook.mjs'
 import { REST_GUARD, workingOnOther } from './parked.mjs'
 import { fixesThrough, gitCheckPassed, owesResultCheck, resultCheckOf } from './resultCheck.mjs'
-import { refineAsksOf } from './stepAsks.mjs'
+import { holdsBack, refineAsksOf } from './stepAsks.mjs'
 import { rethinkWords } from './rethink.mjs'
 import { putDownOf } from './holderTimers.mjs'
 import { isReturned } from './goliveLine.mjs'
@@ -19,7 +18,8 @@ const isOpen = ask => valueOf(ask, 'State') === 'open'
 // A look the partner handed over that Autopilot keeps for the goal's recap holds no worker (2026-11-02): it parks no step and its step goes on.
 // Rule 15: nor does an ask held for the person's words (Route asker): it asks nobody until its chat re-asks, withdraws or releases it.
 const isHeldBlocking = ask => isHeld(ask) && valueOf(ask, 'Blocking') === 'yes'
-const isHolding = ask => isOpen(ask) && !isKeptLook(ask) && !isHeld(ask)
+// B1666: the one rule (stepAsks.mjs `holdsBack`).
+const isHolding = holdsBack
 /** B305: what a step's `Blocked by` names no longer holds it: a step done or dropped, an ask answered or withdrawn. */
 export const CLEARED = ['done', 'dropped', 'answered', 'withdrawn']
 /** B306: the steps and asks a step's `Waits for` names (B<n>, Q<n>); its other words are only what they wait for. */
@@ -43,6 +43,7 @@ const isFree = (item, ctx) => blockersOpen(item, ctx).length === 0 && waitWords(
  * Redesign Part 2 (2026-10-25): why a refined step is not ready for a worker, in one line, or null when it is: its refine
  * is not ready, an id it is blocked by or waits for is open, words it waits for are not cleared, an ask under it with
  * Blocking yes is open, or (B309) an ask under it counts as a refine question still (open, or answered and not folded in).
+ * B1666: an open ask held for the person's words or kept for the recap holds neither (stepAsks.mjs `holdsBack`, `holdsRefined`).
  */
 export function readyHold(item, ctx) {
   if (valueOf(item, 'Refined') !== 'ready') return 'its refine is not ready'
@@ -50,7 +51,7 @@ export function readyHold(item, ctx) {
   const open = blockersOpen(item, ctx)
   if (open.length > 0) return `blocked by ${open.map(id => `${id} (${items.has(id) ? valueOf(items.get(id), 'State') : 'not in the store'})`).join(', ')}`
   if (waitWords(item) !== null) return `waits for: ${waitWords(item)}`
-  const blocking = asksOf(item, ctx).filter(ask => isOpen(ask) && valueOf(ask, 'Blocking') === 'yes').map(ask => valueOf(ask, 'Id'))
+  const blocking = asksOf(item, ctx).filter(ask => holdsBack(ask) && valueOf(ask, 'Blocking') === 'yes').map(ask => valueOf(ask, 'Id'))
   if (blocking.length > 0) return `waits for the answer to ${blocking.join(', ')}`
   const asks = refineAsksOf(items, item)
   if (asks.length === 0) return null
@@ -92,7 +93,7 @@ export const GUARDS = {
     const owner = valueOf(item, 'Owner')
     return isFree(item, ctx) && owner !== null && (ctx.freeChats?.has(owner) ?? false)
   },
-  'an ask with Blocking yes is open': (item, ctx) => asksOf(item, ctx).some(ask => isOpen(ask) && !isHeld(ask) && valueOf(ask, 'Blocking') === 'yes'),
+  'an ask with Blocking yes is open': (item, ctx) => asksOf(item, ctx).some(ask => holdsBack(ask) && valueOf(ask, 'Blocking') === 'yes'),
   // B567: an ask under it is open; how long its worker has rested on it is the reconciler's to see (the lanes).
   [REST_GUARD]: (item, ctx) => asksOf(item, ctx).some(isHolding),
   // B567: and its worker is not on another step now: it stays parked until that one is reported.

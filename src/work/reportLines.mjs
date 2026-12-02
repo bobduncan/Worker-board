@@ -18,12 +18,43 @@ const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
 /**
  * The words of a History line ("- <date time> <who>: <words>"): what follows the first ": " after the time. The
  * second review (B356): only there, so free words further on ("no longer waits for: result check passed") never count.
- * A chat whose name holds ": " ("Maps: 2") is not read. Only for the result check does that fail safe (its step waits). Its real
- * reports are missed by recap.mjs, selfUpdate.mjs, api.mjs (reportedAtMs, cutField, stuckChecks) and repair.mjs faults-gone, which
- * counted them before B1642 (DESIGN.md says what that costs). clearOwed.mjs (and health.mjs through it), handover.mjs and held.mjs
- * never read a name with a ":". No chat has such a name (2026-12-01). Never skip to a later ": " for one: free words would count again.
+ * A chat whose name holds ": " ("Maps: 2") has it without the colon in every line since B1682 (`writerName`), so its lines are read
+ * as any other's. Only a line written before that is not read (DESIGN.md says what that cost; the store had none on 2026-12-01).
+ * Never skip to a later ": " for one: free words would count again.
  */
 export const wordsOf = line => String(line).replace(HISTORY_TIME, '').match(/^.*?:\s(.*)$/)?.[1] ?? ''
+/** B1666: the minute of a History line ("YYYY-MM-DD HH:MM"), by the same time `wordsOf` takes off; null for none. */
+export const minuteOf = line => String(line).match(HISTORY_TIME)?.[0].replace(/^-\s+/, '').trim() ?? null
+
+/**
+ * B1682 (a side chat titled "Maps: refined is ready (2" ended a change of the main chat's: what `wordsOf` reads began inside its name):
+ * a chat's name as a History line has it (store.mjs `appendHistory`): its colons with white space after them as one space, so
+ * `wordsOf` and each reader that looks for ": " finds the words only after the name. U+0085 too, which the store writes as a space.
+ * A colon with nothing after it stays in a listed chat's name; held.mjs, handover.mjs, clearOwed.mjs, repair.mjs (`partnerTouchMs`)
+ * and api.mjs (`historyWords`) stop at that one too. A side chat's name has no colon at all (`sideName`). A reader that compares a
+ * line's writer with a chat's name compares it with this.
+ */
+export const writerName = name => String(name).replace(/:+[\s\u0085]+/g, ' ')
+
+/**
+ * B1682 (the last review: a side chat titled "Worker: 3" passed the bridge, its line said "Worker 3", and with "→ taken" in its words
+ * Worker 3 counted as a builder): a side chat's name, any chat's own choice, as the board uses and writes it. Every colon, line end
+ * and run of white space is one space, so no reader of History stops inside it. It is compared in this form (`isSideNameOf`).
+ */
+export const sideName = name => (typeof name === 'string' ? name.replace(/[:\s\u0085]+/g, ' ').trim() : '')
+
+/**
+ * Whether a side chat's name is the listed chat's (`listed`) as they would be written: both as `sideName` has them, without the
+ * list's `prefix` and in any case. The bridge (`sideWordsOf`) and the work API (`act`) each refuse such a name by themselves.
+ */
+export function isSideNameOf(name, listed, prefix = '') {
+  const first = sideName(prefix).toLowerCase()
+  const plain = one => {
+    const words = sideName(one).toLowerCase()
+    return (words.startsWith(first) ? words.slice(first.length) : words).trim()
+  }
+  return plain(name) === plain(listed)
+}
 
 /**
  * B1629 (chat 1's review): the words of a move as api.mjs `move` writes them, to one of `states`, or one of the board's own words

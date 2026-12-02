@@ -213,6 +213,9 @@ test('reading this PC and Allow work through the file system they are given', as
   const fs = {
     readFile: async path => { if (!files.has(norm(path))) throw Object.assign(new Error('none'), { code: 'ENOENT' }); return files.get(norm(path)) },
     writeFile: async (path, text) => { files.set(norm(path), text) },
+    // B1707: the settings are written beside and put in place.
+    rename: async (from, to) => { files.set(norm(to), files.get(norm(from))); files.delete(norm(from)) },
+    rm: async path => { files.delete(norm(path)) },
     mkdir: async () => {},
     stat: async path => { if (!files.has(norm(path))) throw new Error('none'); return { isFile: () => true } },
   }
@@ -330,6 +333,9 @@ test('the new project\'s settings.local.json gets the allow rules and then the f
   const fs = {
     readFile: async path => { if (!files.has(norm(path))) throw Object.assign(new Error('none'), { code: 'ENOENT' }); return files.get(norm(path)) },
     writeFile: async (path, text) => { files.set(norm(path), text) },
+    // B1707: the settings are written beside and put in place.
+    rename: async (from, to) => { files.set(norm(to), files.get(norm(from))); files.delete(norm(from)) },
+    rm: async path => { files.delete(norm(path)) },
     mkdir: async () => {},
   }
   const file = 'P/.claude/settings.local.json'

@@ -589,13 +589,26 @@ its "In progress" chip and filter and the warning before a step is closed no lon
 - **Which steps, and when** (B1691: none for 5 minutes after a round was written, unless something happened since; below).
   However a step came back (`line-returned`, `line-out`, a give-back, a put-down): one word when
   its round is open, or when it is ready and a decide or a look (or a do answered with a no) was answered since; none while
-  an ask under it is open, and none when it is ready with nothing new. In the gate's table `back` (the store says refined,
+  an ask under it is open that holds it (B1666: not one held for the person's words or kept for the recap, nor a how's decision), and none when it is ready with nothing new. In the gate's table `back` (the store says refined,
   whatever the step's number) comes after `answer` and before `new`: finished work waits behind it.
 - **One more word as an ask closes.** The block's key (`refinedKey`) also holds the asks under the step that closed, each with
   its id and the minute it closed (`closedAsksOf`, `src/work/stepAsks.mjs`, as `refined.closed`), so once one is answered or
   withdrawn the block is asked about once more. Not the refine's own questions (`Via: refine`) nor a how's decisions. `withAsks`
   adds them, and every reading of a block passes them (`overview`, `queue`, `refinedOfItem`): a reading without them has
   another key, so a word about the block reads as answered at once. Without a closed ask the key is as it was.
+- **One more word as an ask stops holding (B1666, chat 1's review).** An open ask that held the step and then stops holding it,
+  held for the person's words (rule 15) or kept for the goal's recap after its filing (the partner's or the main chat's
+  hand-over, a later Autopilot pass), is an event as a close is: `freedAsksOf` (`src/work/stepAsks.mjs`) lists it with its id and
+  the minute (its newest hold line, or its "autopilot: routed to recap" line), as `refined.freed`, in the block's key and in
+  `countsFrom`. Without it, an ask filed after the block's one word went, then held or kept, left the step with nothing holding
+  it and the key of that word: no word went, perhaps until the recap. The entry stays while the ask is open, so a released hold or
+  a look no longer kept never brings back an old key. Not listed, as they never held the step: a look kept at its filing (its
+  routed line right after its "asked" line and in the same minute: makeAsk writes both in one call; a look a later Autopilot pass
+  keeps, filed while Autopilot was off, is listed), and an ask put under the step only as it was kept ("autopilot: put under
+  <step>" right after its routed line, keptLook.mjs `putUnderWords`). Known limits: Autopilot switched on within the minute a look
+  was filed reads as a keep at filing; a writer's name with ": " in it is not read (reportLines.mjs `wordsOf`), but a hold is
+  (askHold.mjs reads its whole line, made by `holdHistory`, whatever the name). When the person's own Refine stands open as the ask stops holding, one more word goes: allowed.
+  B1691's five-minute wait after a round is written does not read `freed`, so its word comes after that wait.
 - **Only a step that is new or refined** gets a word, in every row of the gate's table (`queued` too): any other stored state
   gets none, also without a Branch or a card, where its status reads open or queued. Without a stored state the status decides.
 - **A waiting word is dropped** once its step is refined in the store and its block is ready with nothing to fold in (the
@@ -618,10 +631,10 @@ its "In progress" chip and filter and the warning before a step is closed no lon
   whose outbox write failed: that write leaves no word behind (B1668, "A word that could not be written").
 - **What failing would look like.** A step whose status reads "held: its refine is not ready" (its round is open) or "held:
   waits for the partner to fold in the answer to Q9" (ready, with an answer to fold in: B1533 and B1149) for longer than the
-  words before it take (half an hour each), with no ask open under it, no refine word since it came back or its last ask
-  closed, and the board not stopped on it: the gate missed it. A refined step's status never says the cap: it shows in the
+  words before it take (half an hour each), with no ask open under it that holds it (B1666), no refine word since it came back,
+  its last ask closed or its last ask stopped holding it, and the board not stopped on it: the gate missed it. A refined step's status never says the cap: it shows in the
   Refine list ("stopped") and on the Advisor's card (`refineStopped`). Two refine words on their way at once, or two delivered for one
-  step with nothing changed between them (no block, no closed ask, no failed or dropped word; a fix's hourly word aside): a
+  step with nothing changed between them (no block, no closed ask, no ask that stopped holding (B1666), no failed or dropped word; a fix's hourly word aside): a
   reading of the block has another key, or a status another rule. A go-live line whose item stays "landing" after its
   landing ended: its runner waits for something again.
 Tests: `test/refineBack.test.mjs` (the two cases, every way back by its real call, every way an ask closes, the key, the cap),
@@ -686,6 +699,19 @@ from the times, the same minute counting as after. `work refined` is refused whi
 naming them; a queue asked before the refine waits for them and for that round (`queueAsked`, the guard "a queue was
 asked before its refine"), and Main's queue of a refined step with such asks keeps the wish the same way. A step with no
 block keeps its first round: an open ask holds back only a fold round.
+B1666 (the Advisor's find of 2026-11-30, no live case): two kinds of open asks hold back nothing, an ask held for the person's
+words (rule 15, Route asker) and a look kept for the goal's recap (Autopilot), and with a how's decision (Focus 2) they are left
+out by ONE rule, `src/work/stepAsks.mjs` `holdsRefined` (on `holdsBack`, which leaves out the first two only). `work refined`
+(`openAsksOf`), the refine gate, the ready list and the Advisor tab's Refine part (`refineAsksOf`) all go by it; before,
+`refined` left them out but the gate and the ready list counted them, so such an ask kept a ready step from every worker
+("waits for the answer to Q7") and its round from the Advisor until the recap. Answers stay: one answered after the block was
+written is folded in as any, held or kept before or not; a released hold or a look no longer kept holds again at the next
+refresh. One difference stays on purpose (chat 1 decides): a how's decision marked blocking holds the hand-out
+(readyHold's blocking line reads `holdsBack`), never `refined`. Failing would look like a ready step that reads "waits for
+the answer to Q<n>" on a held or kept ask, or a step under "Your answers waiting" with only such asks open
+(`test/askHoldsRefined.test.mjs`; by the real calls, `test/askHoldsRefinedReal.test.mjs`). Chat 1's review: the rest planner
+(`parked.mjs` `openAskIds`) and the recap wait (`waitsOn.mjs` `keptRecapWaitOf`) read `holdsBack` too, and an ask that stops
+holding is an event of the refine gate (B1659's list below, `freedAsksOf`).
 
 **Stop, move or take out of the queue (B83).** The person, 2026-10-14, of the two choices: "1. A" (stop lets the worker
 reach a safe point: work committed and pushed, nothing new started) and "2. A" (the main chat makes the change). A
@@ -1285,7 +1311,9 @@ expected and queued is what they plan with.
 
 **Where an answer goes.** The person talks with the advisor on the second tab, and the board answers the workers:
 an answer is addressed to the chat that asked and to no other. The server checks each answer against the request
-it is for (`src/say.mjs`) and keeps it in `data/outbox.jsonl`. Delivery is the bridge in the mod, as described
+it is for (`src/say.mjs`) and keeps it in `data/outbox.jsonl`. That file keeps every word, closed ones included, and nothing trims it: the repair
+`old-hold` (B1693) depends on that, reading whether its word for a key ever went and how it ended (one that trims it must keep
+old-hold's words, `syncKey` "old-hold ...", for at least 48 of the board's running hours, which can be many days). Delivery is the bridge in the mod, as described
 below, with one change the person confirmed on 2026-10-12 ("yes i want this to be picked up and queue if needed
 or just removed from the backlog if accepted"): every chat of the project picks up what is addressed to it, where
 the first design let only the main chat receive.
@@ -2140,7 +2168,9 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   (History "no longer waits for: <words>"; a worker may not). A hold in words (refine-stop-tone, 2026-11-11): `block B<id>
   on="<words>"` on a step nobody holds yet (new, refined or queued with no owner) writes them, by the main chat, the partner or
   the person (never a worker; no id in the words; the History "held: waits for <words>"); the step's status reads "held: waits for
-  <words>". A rethink hold keeps its own words beside them ("; "): the main chat's or the partner's clear lifts only the other words,
+  <words>". B1693: review-held reads such a hold, with its "held:" line, as a wait on purpose wherever it stands in a chain, in every
+  goal and for any time, and the repair `old-hold` asks whoever set it every 48 h of the board's running time whether it still counts
+  (wordsHold.mjs `wordsHoldOf`, the one reading of it: its words, the newest "held:" line's setter and time). A rethink hold keeps its own words beside them ("; "): the main chat's or the partner's clear lifts only the other words,
   and is refused (409) when the rethink is all there is; the person's clear lifts all. The board does not deliver it; `take` refuses it naming
   the words ("B243 waits for: today's board work; the main chat clears it with work unblock B243") or the open ids;
   `next` shows it "waiting: ...". The reconciler flags (`waits`, on the Owner's lane) a queued step whose only wait is
@@ -2806,7 +2836,8 @@ never sent again, with nobody told why. Now:
 1. A word the chat's work stands on waits as long as an answer does (`answerKeepHours`, store.mjs `keepMs`): a partner
    word (`say.mjs` `isPartnerWord`: refine, result check, evaluate, the plan's words, the Focus page's), a round of the
    board's clock and the main chat's `start` of a closed chat. B548 (the result check of B532): so do a line the person
-   typed to a chat and a resume; a person's answer waits however old. A word that steers a chat now (stop, clear, a
+   typed to a chat and a resume; a person's answer waits however old (B1669: so does the word `unasked`, while its step
+   waits that way). A word that steers a chat now (stop, clear, a
    model or effort, a sweep) keeps its minutes: no old order turns up in a chat. A word over 10 minutes old goes with
    its age under its words ("this word waited for you: sent 3 hours ago, at 15:00"); its first line stays the board's
    own, which the chat reads.
@@ -3636,6 +3667,18 @@ automatically create follow up steps".
    asked or an overturn; a point's " · " and a long gap no longer break the line.
 7. The second review: the page keeps the overturn's confirm for its second click (the dot and the menu); No to "Did we reach
    the goal?" takes an open re-check back too, so a later pass cannot tick it; a take-back is no change Undo takes back.
+8. B422 (place 10 of docs/robustness-2026-10.md): the verdict stays the first part of the line, no token in the brackets: it
+   already stands first, and a second form would mean reading both. `recheckOf` reads it trimmed and in any case ("Passed" by hand is
+   passed); any other word, an empty one too, is `unknown`: never failed, never passed, never an attempt. Every reader
+   leaves it out the same way: the goal guard's attempts (`goalAttempts`), the run's rounds (`roundOf`), the focus's
+   attempts, a new re-check's attempts and the overturn's why ("after a re-check whose outcome is unknown"). The page shows
+   it as unknown ("re-check outcome unknown", the run's card "The re-check's outcome is unknown"). The gap and "for you" are
+   cut at `RECHECK_GAP_CHARS` (400) with "…" within it, never through a character (`cutWords`, goalGuard.mjs, the goal's one
+   cut). Failing would look like a hand-edited "Passed" counted as an attempt, or a goal tripping its guard on lines that
+   name no failure.
+   Not changed: the rebuild ask is still found by its title, "Rebuild G<n>" at its start (`rebuildAsksOf`, rethinkFocus.mjs).
+   Every rebuild ask the partner filed since 2026-10-25 begins so; a field set by the board for any ask of the goal while it
+   is evaluated would be a guess, and a real field needs the Workers mod (chat 1, 2026-12-01).
 
 ## The goal's steps beside the map (B383)
 
@@ -3936,7 +3979,25 @@ someone deleted it.
 1. `src/write.mjs` holds the board's writes. `writeAtomic(file, data)` writes beside (`<file>.<pid>.<random>.tmp`),
    flushes to disk and puts the new file in place with a rename: the file is whole, the old one or the new one.
    `again` tries a rename, a delete or an append again on EPERM, EBUSY and EACCES (five tries; Windows holds a file for
-   a moment while a virus scanner or the indexer reads it). Every write of the board goes through it: the data files,
+   a moment while a virus scanner or the indexer reads it, and refuses a rename over a file any program has open, also for
+   an ordinary read). Its waits (40 ms times the try) end on the clock's tick; only the rename's tries come off it (B1707,
+   point 6 below). B1707 (chat 1, 2026-12-01): `again` also tries a shortage of open files again (EMFILE in this process,
+   ENFILE on the PC; `SHORT`, a list of its own and never in `BUSY`, which the loop claim reads as another process's claim:
+   a shortage there stays an error). The real case: 14 November, 12:10:50 to 12:10:58, five such errors in
+   board-errors.log. On Windows an open that fails this way has made its file already, so `writeBeside` writes each try of
+   the new file under a new name and removes the failed one (`writeAtomic`, the work store's `putInPlace`, the goal map's
+   `rewrite`); and a plain writeFile has emptied the file it should replace, so a plain write over a kept file is never
+   right (the project's settings.local.json in codeJobs.mjs, the app's account record, the lag log: beside and in place
+   since B1707, with their reads tried again too). A long shortage: each read, append and write gives up with EMFILE after
+   about 0.45 s; nothing is emptied, torn or left beside; a call or loop that needs a file fails, shows it and tries again at
+   its next look. A read whose result is written back over the same file (chat 1's review of B1707) is tried again too, and only a
+   file that is not there counts as empty (or one that does not parse, where the code took that before): any other error stops
+   the write, as the write now outlasts a shortage that the read gave up on. Such reads: the PC's list of boards, the providers' setup,
+   the backlog view and its record, the kept limit readings (src/limitReadings.mjs: a failed read builds the state from the last
+   readings read, so no limit's stop ends for it; each read and write there is one run of the loop 'limit-readings', so a failure
+   shows, clears once it works, and never stops a hand's report), the plan's record of the board's writes, the asset queue's asks,
+   the app's account record, the person's demo feedback and the backup load's config.json and user settings. Failing would
+   look like an EMFILE line in board-errors.log with an emptied or missing file. Every write of the board goes through it: the data files,
    the settings, the launch entry, the list of boards, the work store (`putInPlace`, `removeItem`), the goal map and
    its daily copy, the ideas, the backlog view, the CPU level, the port file, a new project's files and Codex's
    pictures. A module that takes its file functions as `fs` (the tests' files in memory) keeps them; without `open` a
@@ -3963,7 +4024,25 @@ someone deleted it.
    recap that could not be written is said in the goal's re-check; the chats' names record holds a held rename once.
 5. The tests take their folders away with retries (`test/tempDir.mjs`, `maxRetries` on every clean-up); the two-board
    test runs on fixed ports below the system's own range and waits for a stopped board's port.
-6. Not in it: the data layout of any file; files made new under a name of their own (a pasted picture, a brainstorm
+6. **A file that is read often (B1707, chat 1's F126, 2026-12-01).** In B1674's go-live readForWait.test.mjs's case "the wait
+   also waits for a field that comes in a later write" failed once on its 3 s limit; its write was still trying its rename.
+   Windows refuses a rename over a file while any program has it open, also for an ordinary read, and all timers on the PC
+   end on one clock tick (about every 15.6 ms; 64 to 71% of one program's timers ended within 1 ms of another's). So the
+   rename's fixed waits met the readers that woke with them: with one program that read every 20 ms, 3 of 85 writes failed
+   for good. `moveInPlace` now makes ten quick tries first (a timer of 1 ms before each, `RENAME_QUICK`), then the seven waits
+   as before (60 ms times the wait), and after each timer it lets a random 0 to 16 ms pass without one (`TICK_MOST_MS`), a
+   turn of the loop at a time (`renamePause`, setImmediate), so the try comes off the tick: with 2 to 16 programs that read
+   every 20 ms no write failed. It blocks nothing else, costs at most 16 ms of one core per refused try and never gives up
+   earlier than before (the case after the PC woke). Everything that goes through `moveInPlace` gets it (the work store,
+   `writeAtomic`, `writeUnflushed`, the goal map); `again`'s other uses (reads, deletes, appends) wait as
+   before. What stays: a reader that never pauses (with one, 3 of 54 writes failed), and a read that stands still for over
+   about 2 s (single opens and renames stood still for up to 1.9 s beside a go-live check; why is not known). The test's two
+   waiting cases go by what happened, never by the clock (the write starts after the second look and takes as long as it
+   needs; the first look after its end must see it; a failed write ends the wait with its own error), and "at once" counts
+   the looks. `writeFeedback` (the person's answers in a demo) goes through `writeAtomic` too: its one rename had no second
+   try. Failing would look like one of these cases failing in a go-live again, or a new refused rename in board-errors.log
+   while no other program holds that file for longer. Trials: the project's logs/read-blocks-write-trial/.
+7. Not in it: the data layout of any file; files made new under a name of their own (a pasted picture, a brainstorm
    thread's first file, the store's id claims), which are never written over.
 
 ## An ask's title and its context (B452)
@@ -4191,7 +4270,7 @@ reads, so all of them were looked at:
    longer "it is not there". 2026-11-13 (chat 1): a rename refused once with EPERM right after the PC woke (an indexer or
    a virus scanner holding the file) had the head line say "Loop-lock failing since 20:59 ... also telling the chats where the
    board is" for over an hour while both files were fine, because nothing cleared either: now `moveInPlace` tries the rename
-   eight times (`RENAME_TRIES`, 60 ms times the try: about 1.7 s), `loopGate` reports every heartbeat that answered
+   eight times (`RENAME_TRIES`, 60 ms times the try: about 1.7 s; since B1707 ten quick tries first, above (B406, point 6)), `loopGate` reports every heartbeat that answered
    (`onSucceeded` → `loops.succeeded('loop-lock')`), the bridge note is claimed until it is written (src/bridgeClaim.mjs
    `claimUntilWritten`, a backoff up to a minute, the board closing ends it; the start and the loops' gain wait for its FIRST
    try alone, so the note is there for the chats before the loops run and a lasting refusal holds nothing longer than one write;
@@ -4234,6 +4313,7 @@ stuck that day was found by the person. They are now one list in the board, each
 | `partner-ask` | an ask routed to the partner open 10 min with no line about it in that time (the partner was busy) | the partner woken, busy or not (Woke) |
 | `refine-again` | (T9.4) a step still new whose refine word the Advisor took (arrived) 30 min ago or more, with no block written since, none waiting for the person's answers, the board not stopped on it (`refineStop`), not a fix | the Advisor woken with the same word, every 30 min, three times (Woke); then one note to the person (Sent) |
 | `incident-again` | (T9.4; signals change 6, B915) an incident "with the supervisor" for 2 h or more (the pause not counted), with no fix named and not closed | one note to the person (Sent), once; no asks again since change 6 |
+| `old-hold` | (B1693) a new, refined or queued step held in words (`work block on="<words>"`, its "held:" line) for every 48 h of the board's running time (its off time left out, a pause that ended not) since its newest "held:" line; not the person's own hold, not a rethink hold; not while the person pauses or a limit is full | its setter asked once per 48 h, ONE decision per key (step, the line's time, which 48 h), chat 1's review: Main's note for the key filed (the loop's own `noted`, given to the rules in their ctx, kept in sync.json) or a word with the key that waits or arrived (taken, delivered, or its copy stands for it: unaskedWord.mjs `hasEnded`): nothing more, whatever the partner's chat does after; every word with the key ended without arriving (dropped after 30 min, expired, failed): one note to Main instead, its failed words closed first (the loop's port `closeWords`; one that can't be closed leaves the note to the next look), as the outbox would send a failed word again once its chat is replaced; no word yet: the partner's own hold, its chat there with its mod loaded, one word (Woke; a `quiet` wake: a write that failed files no note, the next look sends it), else one note to Main (Sent). So one word to the partner or one note to Main per 48 running hours, and a word that didn't arrive becomes a note to Main. No second try and no new kind of word. It depends on the outbox file keeping every word (it is never trimmed; a test reloads it) and on `noted` keeping the newest 500 keys (90 notes were ever filed), so both outlast 48 running hours, which can be many days by the clock; whoever trims either keeps old-hold's keys that long. A key reaches delivered.json only after its word is on file (sendOnce after `say`, B1668's `add`), so a `quiet` wake can't be silent for a key with no word. A known limit until B1717 is live (chat 1, 2026-12-01): store.close changes the word in memory before its write; when that write fails the look files no note, but the next one reads the word closed and files it, while the file still says failed; should the board then restart and that chat be replaced, the outbox sends the failed word again (`revive`), so the partner gets a word after Main's note. Three rare things in a row, never on the normal path; B1717 settles memory and the file after a write that fails, hangs or lands late. New words start the 48 h again. Failing looks like: a review-held case for a chain that ends in a hold in words, more than one word or note for the same 48 h, or a hold older than 50 running hours that nobody was asked about (pauses and full limits aside) |
 | `worktrees` | a worktree of a repository the board knows, or an empty folder one left in the project folder (2026-10-24) | removed by the board when safe (Cleaned); else listed with why (Left), no chat told: "Worktree clean-up" below |
 | `browsers` | a headless or remote-driven Edge main process with its profile in the temp folder, more than one thread and its starter gone, over 30 min old or its tree over 2 cores for 5 min in a row (2026-11-13) | its tree closed once (each process while its creation time holds; not while a landing runs or a live process is connected to its DevTools port) and the tool's own folder removed (Cleaned, the row naming the profile's prefix and the tree's CPU); one that could not be, or was tried before, Left with why; the PC's first board alone; no chat told: "Leaked headless browsers" below |
 
@@ -4250,8 +4330,9 @@ stuck that day was found by the person. They are now one list in the board, each
   parts and the loop's delays then to `data/sync-runs.jsonl`.
 - **How it fixes**: unblock and requeue through the work API as the board (`server` may now do both; the History line
   ends "(the board's sync check: <why>)"); a wake is a `work` line of kind `sync` sent once per finding
-  (`sendOnce`, key `sync <finding>`), which the board does not withdraw as stale and which carries `syncKey`, so the
-  next run knows it was woken; a chat not running makes the board ask the main chat to start it, as for any line.
+  (`sendOnce`, key `sync <finding>`), which carries `syncKey`, so the next run knows it was woken. The board withdraws it as
+  stale: once what it is about closed, or after 30 minutes untaken (`SYNC_LINE_MS`); only the word `unasked` has no 30
+  minutes (B1669, "What was missed while the partner's chat was gone", below); a chat not running makes the board ask the main chat to start it, as for any line.
 - **The main chat is told once**: what the list cannot fix (For Main) and what it sends (Sent) go in one note per run,
   `The board's sync check at HH:MM: what it could not fix itself`, a line each, only for findings it was not told
   before; the keys stand in `<project>/.claude/sync.json` (`noted`, the newest 500; B482). A note that could not be filed is tried at the
@@ -4284,7 +4365,7 @@ stuck that day was found by the person. They are now one list in the board, each
   it for 30 minutes (`seen`, `observed`: a chat file the app rewrites is skipped for one read, an account switch drops
   chats for a while), and a blocker in review only once its board check passed. The helper has one key per time it
   stops running, so the main chat is told once. A sync line is withdrawn once what it is about closed, once the step is
-  another chat's, or after 30 minutes (`SYNC_LINE_MS`). A fix whose file changed meanwhile is tried at the next run, not
+  another chat's, or after 30 minutes (`SYNC_LINE_MS`; B1669: not the word `unasked`). A fix whose file changed meanwhile is tried at the next run, not
   told; a wake that throws is one row. A later run that finds nothing clears what the board found by itself.
 - Not in it: the limits beyond "full". A worker woken at a stop point of its own (a weekly share it keeps) pauses again.
 - **B482** (the result check of B465): a blocker in review holds its step until its result check passed too, when it
@@ -4673,10 +4754,13 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   "blocked by B<n>, ..." when every blocker waits for the person alone, `waitsForPerson`: their answer, verdict in a recap or Accept, also at
   the end of the blocker's chain of fixes with no link at work; one blocker that waits for a check or a worker keeps it a case; once their wait
   ends the hold counts from then, as nothing was watched meanwhile; B1021, X148: nor is a block by steps that all move, `holdMoves`: each
-  with a worker, or behind a chain at work or ending in a refined fix that moves, or a refined step the ready list lists or holds for the person's open ask or a why that moves (B1615, X274: a fix blocked on purpose by a ready step waiting for a free worker); B1295, X209: nor is a hold in words, "waits for: <words>"
-  (work block, not the rethink), on a fix whose Goal is the focus goal or under it, a wait on purpose for 12 h (`FOCUS_WORDS_HOLD_MS`;
-  none-ready takes it to the partner and Main, but only when nothing is ready and a worker is free, so past the cap it is a case
-  again); on any other goal it is a case at 60 min as before; and nothing is said while a limit is full, the rule does not run,
+  with a worker, or behind a chain at work or ending in a refined fix that moves, or a refined step the ready list lists or holds for the person's open ask or a why that moves (B1615, X274: a fix blocked on purpose by a ready step waiting for a free worker); B1693, X274 again (B1583 behind its fix B1614,
+  blocked by B1607, which the partner held in words for the person's word): nor is a hold in words, "waits for: <words>" (work block, not
+  the rethink) with its "held:" line, on the fix itself or on any blocker down the chain (a new blocker by its own "Waits for"), in every
+  goal and for any time (`waitsOnPurpose`, the one rule for a held refined step): the Supervisor can neither lift nor confirm it, so the
+  repair `old-hold` asks its setter every 48 running hours instead (until B1693, B1295's rule: only on the fix itself, in the focus goal,
+  for 12 h; outside it, or past 12 h, a case). A hold in words without its "held:" line, a blocker whose round is open, and a chain with
+  one blocker that stands still stay cases, and so does a NEW blocker held in words whose own open "Blocked by" stands still or loops (chat 1's review: read as holdMoves reads it); a case's evidence names each blocker's own held why, or its state (`blockersHeld`); and nothing is said while a limit is full, the rule does not run,
   the watch forgets the key and the hold counts again from the limit's reset at the earliest, `limitEndOf`; a chain that stands still after it fires as before); one case per chain, named by its first step, with the
   held why; a chain whose last fix is at work is no case, however deep; its line reads "waits for its fix B<n>, held:
   <why>" on the Backlog tab, in work next and list, and in the health summary, which counts review chains, not steps),
@@ -4690,7 +4774,7 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   after an hour, `FIX_RETRY_MS`, up to BOARD_TRIES; a round with questions waits for the person and is no case; B985, X139: nor is a fix of a goal with an open ask titled `Rebuild G<n>` that covers it, the whole goal or the evaluated part (`rebuildHoldOf`, goalGuard.mjs, as B791 holds the evaluate word): the refine gate types no word for it and skips it, so the gate stays free (`refineQueue`, `state.rebuildHolds`), and once the ask is answered or withdrawn the hour counts from that close, not from the fix's Since). B664: the health
   summary judges a step in review as review-stuck, dropped-fix and review-held do, through one helper (`reviewLateOf`,
   with the supervisor's memory of when it first saw each key): a check whose QA task a worker is on, the person's open ask,
-  a block by steps that all wait for the person alone (B916), a block by steps that all move and any hold while a limit is full (B1021), a hold in words on a fix of the focus goal for its first 12 h (B1295) and a hold the watch only just saw are not odd there either,
+  a block by steps that all wait for the person alone (B916), a block by steps that all move and any hold while a limit is full (B1021), a hold in words with its "held:" line anywhere in the chain (B1693) and a hold the watch only just saw are not odd there either,
   `stale-checkpoint` (B572, the fix of X24: a step in progress over 120 min with no checkpoint within them, or whose
   last checkpoint's next action is to report, written over 30 min ago; one finding per step and checkpoint; not while
   the person pauses, a limit is full or its worker is suspended for the limit, and its suspended time does not count; B1302, the fix of X211: not while a run of the step's
@@ -6067,7 +6151,8 @@ its turn back at once, one 10-minute net. The reconciler's own give, its later l
 - **One ready list** (`src/work/handOut.mjs` `readyList`, `src/work/guards.mjs` `readyHold`): every step in state
   refined whose refine is ready (`Refined: ready`), with nothing it is blocked by or waits for open (a blocker in review
   still holds: the worker's own take needs it done), no words to clear, no blocking ask open and no answer the partner
-  has not folded in (B309), not held by its kind's standard (the guard of 2026-10-21) or its routing record. In one
+  has not folded in (B309; B1666: an open ask held for the person's words or kept for the recap holds nothing here,
+  stepAsks.mjs `holdsBack`/`holdsRefined`), not held by its kind's standard (the guard of 2026-10-21) or its routing record. In one
   order: `Priority: fix` first, then the goal map's focus goal's, then the rest, each by id. The rest is held, each
   with one line why. The page shows it under the Workers ("Ready for a worker", "Refined, but held"), the main chat's
   sync words name it ("Ready for a worker: ..."), the supervisor reads it.
@@ -7953,12 +8038,14 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    ask is answered is judged from that answer, pass or fail, never left for the person"), which the QA brief (`NAME_THE_ASK`)
    says too; a named ask withdrawn before the line counts for nothing. Its guard: when the check of a task made for an answered
    ask point names only asks answered by its line again, the step is kind `unasked` with `answered` ("its checker left an
-   answered ask for the person"), no third task, and the partner gets one word to read that answer (test
+   answered ask for the person"), no third task, and the partner gets one word to read that answer (B1669: sent as below; test
    `test/supervisor/answeredAskRecheck.test.mjs`, B1096's records replayed). The guard: past UNCHECKED_MS with no ask filed or named, the
    new task's `Why:` is `UNASKED_WHY` ("its checker filed no ask point: file its check again; name the open ask ..."); when the
    check of such a task waits that way again, the step is kind `unasked` ("its checker filed no ask point"), the repair makes no
-   third task and wakes the partner once per wait (key `unasked B<id> <time>`) to file the ask or name the open one; the watch
-   judges it late as a dropped fix. Test: `test/supervisor/namedAskWait.test.mjs` (B1091's records replayed).
+   third task and wakes the partner (key `unasked B<id> <time>`) to file the ask or name the open one. B1669: one such word
+   arrives per wait, of either kind: it waits as long as its step waits that way, and one that ended without arriving goes
+   again ("... <time> 2"), three at most. After 30 minutes the health summary marks the step late, as a dropped fix, also
+   while the chat is missing. No rule files an incident for it: the unowned line starts a sweep of the Supervisor. Test: `test/supervisor/namedAskWait.test.mjs` (B1091's records replayed).
    B1081: never for a step with an open fix (`openFixesOf`), a report again included: `qaStep` refuses (409, "waits for its fix
    B<n>: no Quality Assurance task while it is open"), the check path asks for none and `qa-task` refuses, as `work checked`
    would refuse its check; the step closes by itself once that fix passes.
@@ -7987,7 +8074,7 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    (`routesToPartner`, `byChecker`). A failed point still makes the fix step, which later gets its own task. A task whose check
    was filed but whose close failed is ended by the board (`qa-end`, the repair `unchecked`: a result check line newer than the take).
 5. **The supervisor**: `unchecked` makes the missing task (only when the settings name a partner; B1634: also while its chat is
-   missing, when its one word `unasked` waits until the chat is back and then goes once) and drops an open task whose step left review
+   missing, when no word `unasked` is made; it goes once the chat is back. B1669: one made before waits for the chat) and drops an open task whose step left review
    or is not due (the board drops its own task: the flow lets the person and the main chat drop a step, so the work API drops a QA
    task for the board as the person would, its History naming `server`; with or without a partner), and ends one a worker holds
    whose check was filed (`qa-end`); it does nothing while the person pauses. `review-stuck` counts from the task and clears a task
@@ -8001,6 +8088,118 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
    queue clears through the workers; `helper` leaves `.claude/chats/list.json` (the helper code stays: a list without one works);
    the Advisor is set to Opus high.
 8. Not in it: refines (they stay with the Advisor), the Architect role, removing the helper code, changing what a check looks at.
+9. **The notes meant for the checker (B1682; `src/work/checkNotes.mjs`, PURE).** Main filed chat 1's word that 37% was fine where
+   B1577 said 60% (N2783 on the step, N2784 on its check task B1673), 23 minutes before the task was taken. The checker's `work
+   next` showed neither, it failed the 60% (2026-12-01 08:21), and the board made a fix nobody needed (B1678). One rule now holds
+   for the note, the task, the check, the fix and the next check of the step:
+   - **Who.** Only a note by the main chat or the partner changes a point, and it names the point. The role is the one the caller
+     had when the note was filed. The board keeps it in the note's first History line (`notedWords`, "noted (role: main)"), so a
+     chat that is gone or renamed changes nothing later, and a name in the text never counts. The helper and the Product owner file
+     notes as a worker and an owner, which change nothing. It is no key of the head, so an older board still reads the note. A
+     note without a role (an older one, the board's own, or one whose file has a problem) is for information only.
+   - **No text becomes the board's own record.** While building this, a worker's note made itself Main's with a "## History" in its
+     text (the review found the same in a list's entry). `serializeItem` (item.mjs), which writes every item, keeps a head value
+     and a History line in one line and puts a space before a line that would start a section; a file that was read is written as it
+     was. `lines()` (api.mjs) ends a line at every kind of line end (`LINE_ENDS`), also inside an entry of a list. Where each
+     entry of a list is one thing (`perEntry`: `what`, `questions`, `options`, `decided`), its line ends become spaces instead: half
+     a sentence is never a point of its own. In the check task each line of a note's own starts with "  > ", which no line of the
+     board's does.
+   - **A name is never the board's words.** A reader of History takes what follows the first ": " after the time, so a side chat
+     titled "Maps: refined is ready (2" ended a change of Main's with one `work words` (the second review). `appendHistory`
+     (store.mjs), which writes every such line, writes the name by `writerName` (reportLines.mjs): its colons with white space after
+     them as one space. A listed chat's name is otherwise written as it is. Who compares a line's writer with a chat's name:
+     `stepsMadeSince` (api.mjs), which found a listed name with ": " before, compares it with `writerName` too. `heldByChat`
+     (api.mjs), `buildersOf` (qaTask.mjs), `reportsOf` (clearOwed.mjs), `activityOf` (held.mjs), `lastTakeAt` (handover.mjs), the
+     take line (holderTimers.mjs) and `partnerTouchMs` (repair.mjs) do not match a listed chat named "Maps: 2": before, they read it
+     as "Maps", now as "Maps 2". Only lines from before this are read as "Maps"; the store had none, and no listed chat had such a
+     name, on 2026-12-01.
+   - **A side chat never passes for a listed one.** Any chat may choose its name, so only the form that is written counts (the last
+     review: "Worker: 3" passed the bridge, its line said "Worker 3", and with "→ taken" in its words Worker 3 counted as a builder
+     of the step, so it could not check it; a name per worker, and nobody could). `sideName` (beside `writerName`) makes every
+     colon (also one with nothing after it: "Worker 3:x" was read as Worker 3), every line end and every run of white space one
+     space. Two guards, each by itself, refuse a name that is a listed chat's in that form, without the prefix and in any case
+     (`isSideNameOf`): the bridge (`sideWordsOf`) against the shown chats, and the work API (`act()`) against the list, by its names
+     and by its roles. The API writes the name in that form. Failing would look like: a History line "the person's words noted"
+     whose writer is a listed chat that may not call `words`, or a check task's `Not by` with a chat that never took the step.
+   - **How** (`readChanges`, `changesSection`, api.mjs `pointChanges`). Two lines for each point: "Changes point: <its first
+     words>", then "Now: <what counts instead>". When a point is not clear or a "Now:" is missing, nothing is filed and the points
+     are listed. A change of a step or a task that ended is refused too. The note keeps the tied points and new words under
+     `## Changes`, and nothing reads its own lines again.
+   - **Which point a text names** (`pointNamed`): one function for the note, the check, the fix and the parent's next check. It
+     compares the text with all the step's different points ("Not in it" lines left out), with and without "Makes pass:", and with
+     the new words of each changed point as another name for it. Only letters and digits count, without the ids at the end. A text
+     can name a point when both start with the same 5 words, when it starts with the whole of a shorter point, or when it is the
+     point's first words; new words of under 5 words must be the whole text. The longest shared start wins. When several share as
+     much, those that are the text whole are left (as it stands, with or without the ids that end it; else by its words). What is
+     left may still be several points: a "Changes point:" is then refused with them quoted until they differ, but a point that is
+     its words as they stand goes first. The person's answer in a line ("(the person said: ...)") is cut off only beside a point
+     without one. So a copy of a whole point, with any ids after it, can always name that point: every refusal has a way out. (The
+     first version compared a line with the changed points only: on the real store the id on another point passed for 140 pairs
+     of points in 54 steps, while the changed one failed by its old words.)
+   - **Which lines a change covers** (`placesOf`, `pairsOf`). Each place in the list stands for one point, also when the same
+     fail text stands under two. The point and all its copies. In a fix as the board made it (no "refined is
+     ready"), also the fail texts that stand with it: the fix's lines are pairs, a fail text and under it the point it makes pass.
+     `fixLines` writes them, `pairsOf` beside it reads them by their order alone, as a fail text may start with "Makes pass:" too
+     (B1678). Such a fail text only says what was wrong, so it is never changed itself: the refusal names its point. When the lines
+     are no such pairs throughout (an older form, a file edited by hand), and in a fix that was refined, each line is a point of its
+     own, as in any other step. Chat 1 decided this on 2026-12-01, from the 156 real fixes with "Makes pass:" lines: all 136 that
+     were never refined are such pairs; in the 20 refined ones the line above a "Makes pass:" line is mostly the partner's own work.
+   - **Known limit: a refined fix that says the old words in two lines needs two changes.** The note's answer gives each changed
+     point in full with its new words. As a hint that changes nothing it also lists the points no change covers that have at
+     least four of the changed point's words (four letters or more, common ones left out) and at least half of the words of the one
+     with fewer (`alikePoints`: 442 of 6,400 real points would get one, most often a single line).
+   - **Until when.** `## Changes` also keeps how often the points had been agreed (`agreedTimes`, the step's "refined is ready"
+     lines; 0 for a fix, whose points come with it). A change counts while that count is the same, so a change from before the
+     report counts and a new `refined` ends it. A count and not a time, because both stand to the minute. Of one point, the newest
+     change counts. A note about any check task of the step counts for the step.
+   - **The task** (`notesShown` in `qaWords`). First the changes that count, each with its fail texts, where a fix's points got
+     their words from when a note on another step gave them (`cameFrom`), and the notes' other lines as the reason. Then the agreed
+     points, the standard and the board's other lines, and then "For information only, these change no point": the step's notes
+     since its newest report (its minute counts) and the task's own, the newest first, each with its author and time, and why when
+     it speaks of a change, closed by a line of the board's own. Left out: the board's copies of a report (`Via: report`) and its
+     recaps. A note is shown whole up to 2000 characters, all of them together up to 6000; any other is named with its file.
+   - **The check** (`followNotes`). One rule reads the ids in the brackets that end a point, for asks and notes (`namedIds`,
+     `namedAskIds`, `namedNoteIds`). The id says which change, and the words only have to fit it: a note's id stands only on a
+     line that can name a line its change covers (when it can name several, one that fits is enough). A line without one is
+     refused when every line it can name is covered; when it can name an uncovered one too, it counts as that one. And the lines
+     with ids must share out over the covered lines: each covered line, a copy too, gets one of its own that can name it and has its
+     change's id (`unshared`, plain matching over the whole check, always in the same order). Nobody says which belongs to which,
+     and more lines with an id are fine. A count per change was weaker: in B1577 the fail text split in two lines with the id
+     would have stood for its point too, while the checker's real line on that point ("Makes pass: Proof with ..."), which names no
+     point, failed it by the old words. Nothing is written when a check is refused. The refusal gives a line for each covered line
+     that got none (`suggested`: the shortest start of five words or more that names only that point, else all of it, never a
+     cut one). The check always takes it as it stands, and with a result before the id unless the result starts with the words another
+     line goes on with (B1405's fail text repeats its whole point and goes on): that text is then the other line's, and the answer
+     gives the same line again. A fix's own point may end with a note's id: a copy of it names nothing. A check of a step with no change, whose
+     points name no note, is not looked at. `## Checked` keeps "Followed: N2783 (Main): <new words>" and History "; followed N2783
+     (Main)". The board's own filing of the person's answers repeats the last check, its Followed lines too, and is never refused
+     for a note (a change filed while the person had the ask is not looked at).
+   - **Two known limits of the check.** A line that names no point at all ("the sum isn't 60% lower") beside the right lines: no
+     matching can see whether it judges by the old words, and it may rightly be about the person's own words. And a line without
+     an id that can name a covered and an uncovered point: it counts as the uncovered one, and may judge the other by its old words
+     (the line with the id still has to be there). When such a line fails, the fix has the new words if the line leads to the changed
+     point (by its words, or by its order when the check has a line for each point), never that point's old ones. It may also lead
+     to another point, or, when it leads to none, to the step's Standard line or Summary.
+   - **The fix and its parent** (`fixPairs`, `makesOfFailed`, `parentPointsOf`). Without a change that counts, all as before. With
+     one, a failed line with ids gives the new words, with the note's id, of every change it follows; one without an id, in a fix as
+     the board made it, gives the pairs it can stand for, and when they are several only those no change covers. So a fail text may
+     stand in the next fix once for each point, the same pair only once: no point that may have failed is lost, and `pairsOf`
+     reads that fix back. Any other failed line goes as before, but by the line it names, and a covered place gives the new words; a
+     changed line of a refined fix gives its own, never the next line's. A fix of a fix keeps those words. The parent closes as before, and a later check of it shows and
+     needs its own changes. A change never reaches another step by itself: filed on a step with an open fix, its answer says that
+     the fix has points of its own; filed on a fix, it names each step up the chain that is in review with the same point
+     (`samePoint`: the same words without ids, its own or those any of its changes since the points were agreed gave it; not when its
+     newest change already has the new words).
+   - **What failing would look like.** A check task with a "Changes point:" of the main chat or the partner under "For information
+     only" and no reason beside it; a step whose newest check names no note though its `## Changes` still counts (but for the
+     board's own filing); a fix whose "Makes pass" line has words that a note had replaced; a checker refused over the same note
+     again and again (its step then waits for its check: `review-stuck`); a never-refined fix whose fail text can be changed (its
+     lines were not read as pairs); a line the board gave that it then refuses; a History line whose chat's name holds ": "; or a
+     fix like B1678 that the main chat drops as needless.
+   - Not in it: the builder's self-check, the person's words (the task shows those already), notes of a goal, the mod (no new
+     field). A note for information that comes after the take is shown only at the next `work next`: the main chat messages an
+     urgent one. Tests: `test/work/checkNotes.test.mjs` (B1577's points and N2783's words, both reviews' sequences, and made-up steps from
+     fixed seeds, checked against a slow sharing that tries every way: `test/work/checkNotesSeeds.mjs`).
 
 ## Two rounds, then another way (B752, 2026-10-28)
 
@@ -8026,6 +8225,8 @@ and see what other options we have and present that to me?" It replaces the ask 
 4. From before: a `Fable asked` line whose ask was answered keeps the mode it gave (A Fable, else Opus) for that
    evaluation; one whose ask still stands open starts the evaluation on Opus, and the board takes the ask back outside the
    map's turn (`ctx.withdrawAsk`); one whose ask is gone starts on Opus and its line goes.
+   B1669: a trip while the partner's chat is missing starts its evaluation once the chat is back ("What was missed while the
+   partner's chat was gone", below).
 5. Tests: `test/goalGuard.test.mjs` (two without progress trip, with progress the third; the word), `test/goalGuardParts.test.mjs`,
    `test/fableAsk.test.mjs` (no ask, no Fable; the asks from before).
 6. The refusal (B1236, X202: B1155 → B1196 → B1214 → B1230, a refine round written with no "Tried before:" was handed out
@@ -9618,7 +9819,7 @@ every change of the map; the Goals part draws one quiet line each), or as a poin
 **The record.** Every OPEN ask, owned by a chat the board shows (not the board's own Accept cards, not `Via: form` popups or `Via: refine`, not a recap or verdict look, never one released before), of the goal (`Of` the goal, or a step of the goal) or, for words on a step, of that step alone, filed BEFORE the
 words and not held already, gets `Route: asker`, a line in its `## Route` section (`held from <old route>: your words at HH:MM may change this
 (<chat>)`) and a History line. A held ask is in no list of the person's (`ROUTED_AWAY`, `storeWaits`, `reconcile`), no wait of any step
-(`openAsksOf`), not the partner's (`isRoutedToPartner`) and never re-routed or answered by Autopilot; its step's window shows it ("Held for your
+(`openAsksOf`; B1666: nor a refine question or a hold of the ready list, `holdsRefined`), not the partner's (`isRoutedToPartner`) and never re-routed or answered by Autopilot; its step's window shows it ("Held for your
 words" and, for goal-level asks too, one quiet `held` line on Needs your attention: "Q711 held: Worker 5 re-checks it after your words at 16:20"; no card, no count). A held ask counts for no step state either (`openAskIds`, `guards.mjs`, `hasBlockingAsk`). Its asking chat gets one word through the result's `wakes` (`the person's words at HH:MM on G<n>: re-ask or withdraw Q<n>, or say it
 still stands`). The unstarted steps of the goal (new, refined, queued) are named in ONE note from the board to the main chat, "For the partner (<name>): ..." (a note is read only where its To is main or the person, lists.mjs `notesToMain`; the main chat relays it, as it relays every "For <chat>" note); no step is held.
 
@@ -10778,6 +10979,15 @@ only showed in the full gate's result after the slot's wait and the whole run.
   verdict and its priority are read from the full run alone (a guard summary had hidden a full run that wrote none). The refusal
   passes `own-gate` (P3, chat 4, reads it). test/guardFiles.test.mjs runs the stage itself in PowerShell with land.ps1's own
   pieces: green, red, no verdict (a note, never a refusal), no list.
+- **F133 (2026-12-01):** B1693's go-live was refused after its full run (6.5 min) on the supervisor's boundary test, which reads every file's
+  imports but was not on the list. So eight more whole-repository tests are on it: each test file that lists the repository's own files, or a whole
+  folder of them, for a rule, where a change elsewhere can turn it red, that is fast, and in which nothing depends on time. Alone each took 0.2 to 0.5 s, and the
+  step status test 2.0 s. The whole set of 14 took 2.5 to 4.3 s (1 s before).
+  **Off on purpose:** compareWithMain (one such test; it also has real PowerShell and node runs with limits of 60 s, so it depends on time, and a
+  slow PC could refuse a good change), goliveFiles (two such tests, 9.0 s alone; with it and compareWithMain the set took 17 s, over the 15 s it
+  may take) and goalDefinition (one such test, only for the help pictures; 3.8 s). A test of a fixed list of some files is no guard.
+  A guard file that is red refuses the go-live in its first seconds, with no second run alone and no comparison with main, so it must not
+  depend on time. In 302 go-live logs the eight were red three times, each time on such a rule (boundary twice, pickRuleWording once).
 
 ## Ticket order: a waiting run is never out of sight (2026-11-30, chat 4, chat 1's word and review)
 
@@ -10965,8 +11175,8 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
 - **Its time** is optional, at most 7 days ahead, rounded up to a whole minute; at that time Away ends by itself. Without one it goes on until
   it is switched off. A half-filled box is refused at the click (`validity.badInput`: the browser gives '' for it, as for an empty box, so
   Away went on with no end). With Away on and no end the box is empty.
-- **Kept** in `data/cpu.json` beside the level, so a restart keeps it, and written into the mode file with `slots` beside it. It changes no
-  number of test runs (its own number comes after 2 at once is measured). A kept one that cannot stand (with Low, past its time, over 7 days,
+- **Kept** in `data/cpu.json` beside the level, so a restart keeps it, and written into the mode file with `slots` beside it. Its own
+  number of test runs is part 3, below. A kept one that cannot stand (with Low, past its time, over 7 days,
   a board without keepers) is dropped.
 - **One read** (`readKept`): the level, its time, who and Away come from one text, tried again while Windows holds the file. Only a file that
   is not there, or broken, means "no Away". On any other error the pass ends and the next one reads it again; until then nothing is told,
@@ -11087,6 +11297,41 @@ head or when no step is at four looks any more; no "undefined:" and no look coun
 `gitCall` answers NO_ANSWER (-1) with the reason when git did not run or was cut off, which every reader counts as "cannot"; `byHandOf` reads
 git's own lines only, never file content. The driver (test/work/goliveDrive.test.mjs): the real runner on made-up repositories, random
 orders of events from fixed seeds, with the checks the review named.
+## The Away switch, part 3: its own number of test runs (2026-12-01, chat 4; chat 1's decisions)
+
+- **One number.** `testSlotsAway` (src/config.mjs: 1 to 3, this PC's key) counts while Away is on and its end has not passed, else `testSlots`.
+  The board writes the one that counts into the mode file's `slots.full`; the queue tool did not change, so every copy of it follows.
+- **Not set (null): the normal number.** The go-live of this part changed nothing by itself. "Same as normal" in the panel takes it out of
+  config.json again.
+- **When.** `modeWriter` asks `testSlotsNow(config, away, at)` at every write, with the Away switch and the moment which that write itself carries.
+  It writes at every beat (after each CPU pass: every `refreshSeconds`, at least 5 s; 10 s on this PC, 30 s by
+  default), at once when the level or Away changes (before the switch saves it, saved
+  or not), and at once when one of the two settings changes. The end is looked at there too, so the number drops also when the pass that
+  ends Away has not come yet.
+- **Low** is one, by the queue's own rule, and Low ends Away. Runs that already go are never stopped: none starts until fewer go than the
+  number now lets.
+- **The board is down:** its process is gone, so the queue takes one. After a restart the kept Away counts again, or is dropped when its end
+  has passed. A mode file that is old (2 minutes), broken or missing is one, as before.
+- **Known limit:** the number drops at the first beat after the end: up to `refreshSeconds` later (10 s on this PC), plus the pass before it. A
+  pass may have several Windows calls after each other (the board's own priority, the list, the cores after Low, the changes), each of up to
+  20 s. Never more than the 2 minutes after which the mode file is old.
+- **Told first, then saved** (`changed` in src/cpu.mjs, the review): the mode file's writer and the keepers hear a change before cpu.json is
+  written. Before, a save that hung kept Away's number, and a click on Low, from the queue for as long as it lasted. Nobody relied on the old
+  order: both already heard a change whose save failed, and nothing else reads cpu.json. For Low: the queue, new runs and the go-live line see
+  it before the save; what runs already gets Low's limits after it, or in a timed pass. A board that ends in between comes back with the
+  old choice, as after a save that failed. A save that never ends still holds up the click's answer.
+- **A click's answer** (`clicked` in src/cpu.mjs) waits for that click's own write of the mode file, `ANSWER_WAIT_MS` (2 s) at most, and then
+  reads the number and why. A write that fails or hangs never fails the click. No CPU pass waits for it, and neither does the first one at a
+  start (F24). Before the review, almost every click on Away answered with the number and why of before it, and the page showed that until
+  its next refresh.
+- **The page** says which number counts and why, in the CPU line and in the ⚙ panel: "up to 3 test runs at once (Away, until 19:00)", "(the
+  normal number)" when Away is on without one of its own, "(Low)" in the panel, nothing when Away is off. The CPU line
+  has only "(Away)" there, as it says the end already. `testSlotsWhy` takes why from the mode file as it was last written. It says nothing when
+  the queue's own number is another one, or when the switch is no longer as it is in that file (a write that is late or failed).
+- `keepAwakeDir` is this PC's key too now (`PC_KEYS`): it is a folder on this PC.
+
+Tests: test/testSlotsAway.test.mjs (the real switch, writer and queue rule with a clock of their own, and real runs whose Away ends),
+test/testSlots.test.mjs.
 
 ## F125: a test never reaches a real git repository (2026-12-01)
 
@@ -11166,13 +11411,10 @@ in one commit.
   - `isReportOrAsked` (a report, or the person's "check asked again"): a stuck check's runs (`stuckChecks`) and `faults-gone`.
 - **The board's check line** (`boardCheckOf`) is as strict, for the step handed back and the check that runs: only a line that the
   board wrote. Before, a checkpoint that quoted "server: check failed" could end a running check too early in `checkPendingOf`.
-- **A chat's name with ": " in it** ("Maps: 2"): `wordsOf` stops at the first ": ", so none of its lines is read. Only for the result
-  check does that fail safe (its step waits). Where the old patterns counted its reports, they are missed now: a second report
-  gets no recap of its own when the first one had one; the board's own update does not wait for its log; `work next` can leave out
-  its report's warnings; a check can name an earlier report's cut; a stuck check's runs are counted from before its report; and
-  `faults-gone` does not see its report (the "check pending" line after a report still holds that rule back). The clear owed, the
-  hand-over, the health summary and "Last task" never read a name with a ":" in it. No chat has such a name (2026-12-01). The
-  rule stays strict: if it skipped to a later ": ", free words would count again.
+- **A chat's name with ": " in it** ("Maps: 2"): since B1682 its lines have the name without the colon (`writerName`, "A name is
+  never the board's words"), so `wordsOf` reads them as any other chat's. Only a line written before that could be missed, as
+  `wordsOf` stops at its first ": "; the store had none on 2026-12-01. The rule stays strict: if it skipped to a later ": ", free
+  words would count again.
 - **Not changed**: `handOut.mjs` `FINISHED_MOVE`, an eleventh reader of a report, still takes " → review" or " → done" after any
   words. It affects only the follow-up: its time, and which worker a step prefers. The other patterns that read the board's own
   words in History stand as they were too, among them the cut, a check run again, and the check lines that the rule
@@ -11183,3 +11425,97 @@ in one commit.
 - **Tests**: `test/work/reportLines.test.mjs`: the whole chain through `buildState` to `decide`, each reader with each kind of free
   words before, after and between real reports, and every real report line of 2026-12-01 (`fixtures/report-lines.txt`, the names
   are stand-ins: 1,277 moves to review, 105 "reported again", 9 "check asked again").
+
+## F131: a long `yield:` job keeps its results (2026-12-01, chat 2; chat 1's plan and decisions)
+
+A go-live stops a `yield:` run, and its command starts over: a job of 40 minutes that is stopped at 35 lost 35. Some scripts kept their
+results in ways of their own. `tools/pieces.mjs` is the one way: a job gives it a control and a list of pieces, and the pieces that had
+ended are kept. Its header is the manual (a whole job, what counts, what it does not do); roles/worker.md says when to use it.
+
+- **Never a wrong result is the rule; a lost one only costs time.** A result is saved only with an answer (`answerOf`: `gatePassed`,
+  src/landing.mjs, is the one rule) and counts only for exactly the same commit, script texts, list of pieces and text of pieces.mjs and
+  src/landing.mjs, in a clean worktree. Those two are the whole judge: landing.mjs imports only node's own modules (a test says when not). All else runs again and says why. The unchanged control runs first at every start. A kept result always says so.
+- **A piece's changes to files** (a mutant) are the helper's own: it knows their bytes from before and after. What a kill left is put back
+  first, only with the same commit and every file exactly as it was or as the piece made it, else nothing is touched and nothing runs.
+- **A start after a kill loads its modules while the kill's changes are still there.** With such pieces pieces.mjs itself may not be in that
+  worktree (a changed src/landing.mjs would judge every piece), nor may a piece change a file the script names. What the script imports
+  without naming it is not seen.
+- **A go-live lets jobs start again before it moves the board's checkout** (land.ps1 ends its hand-off, then merges). A job that loads the
+  helper just then could have the old rule in memory and the new text on disk, and save its results under the new one. So it is refused when
+  one of the two files was written after its process began. A change later is harmless: the identity is of what was loaded.
+- **Whole or nothing:** each file is written as a new one, flushed and moved into place. **Two starts at once:** a named pipe per worktree
+  and per results folder, which Windows frees when its process ends; so no lock file that a kill leaves.
+- **A time limit** counts as an answer only for tests the job names, when the run ended by itself and nothing else failed ("caught by a time limit").
+- **Known limits:** a failure whose own words say "cancelled" or "timed out" counts as the PC's (gatePassed), so it is no answer; a change of node, the packages or the PC is not seen (use a new results folder); a piece that hangs needs a limit
+  of its own that ends its whole process tree, as what is left could change the worktree during the next piece (spawnSync's timeout and
+  maxBuffer end only the first process, TEST_TIMEOUT_MS only fails a test; TEST_STALL_MS ends the whole tree of tools/test.mjs); what a piece itself writes stays; only the bytes of files that pieces change are compared, for the rest git's word counts.
+- **Failing would look like:** a kept result after a change that mattered; a worktree left with a mutant in it and no line about it.
+- **Tests:** `test/pieces.test.mjs`, with real kills at each of the ten points of a piece, two starts at once, and real runs of `node --test`.
+## What was missed while the partner's chat was gone (B1669, chat 1's review of B1634, 2026-11-30)
+
+Two things were lost for good when the partner's chat could not take them: archived for a restart, in a long turn, or the person
+paused. No real case is known. The word was run on made-up data; the goal guard was read in the code, then shown by a running board.
+
+- **The word `unasked`** (B1103, B1118: the partner files or names the ask of a step whose checkers twice did not). It was dropped
+  after 30 minutes untaken, as every word of the sync check. No other went: the repair `unchecked` stopped at any word with its
+  key, and `sendOnce` had kept the key. Now:
+  - It stands as long as its wait does: `reviewWaitOf` says kind `unasked` with the same `since` (`workLines.mjs` `workLineWhy`).
+    Once that ends (its ask is filed or named, the step left review, a new check), it is dropped with why. It is never late
+    for its chat (`store.mjs` `keepMs`): after `answerKeepHours` it could not be taken, and would have kept every other from going.
+    It holds back only the other words of its own wait. While the wait lasts and the chat never takes it, it stays: the health
+    summary marks the step late, and `undelivered` names the word. It ends when it is taken or when its wait ends. When the
+    settings name another partner, it is closed as the next word goes, and counts as a try. So a third word that waits for the
+    old partner stays until its wait ends (or that chat takes it), and the new partner gets none. It's rare, and three words are the limit.
+  - A word that ended without arriving (dropped, expired, failed for good) is not counted as sent. While the wait is the same and
+    the chat is in the list, another goes under its own key, at the next run. That includes one dropped before B1669. While one
+    waits, and once one arrived (taken, delivered, copied), none goes. At most `UNASKED_TRIES` (3) words go per wait; a new wait
+    counts anew.
+  - One place says so: `src/work/unaskedWord.mjs` `nextUnasked`. The rule asks it for the key, and `sendOnce` asks it again in its
+    turn, with the outbox as it is then, so two runs at once send one word. Before another goes, `sendOnce` closes the words that
+    could still arrive: one that failed (`revive` sends it again once its chat is replaced), and one that waits for a chat that
+    is no longer the partner. A copy that went by itself (`retriedAs`) stands for its word. Not covered, as it is rare: that
+    close can't be written to the disk, the next word goes, the board restarts, and the chat is replaced within a day of the
+    failure. The failed word then goes again beside the new one.
+  - The third word that goes for one step within a day makes the incident of `repair-repeats`. Its subject is the step, and its
+    evidence ends with the word's key (the wait). It comes when that word is sent, whether it arrives or not. The check tasks that
+    `unchecked` makes for the step that day count too, so it can come sooner. Three words
+    spread over more than a day make none: then only the late line of the health summary is left (a rule for that is a step of its own).
+  - A refresh that withdraws a word (`withdrawStale`) closes it with `close`, which looks at its state again. A word its chat took
+    while the store was read stays taken; before, it became 'dropped', which now means that it did not arrive. This holds for
+    every work line: one taken in that moment stays taken (then delivered or failed, as its chat says), and is not counted as
+    withdrawn. Its start word is not closed for it, and a notes line taken so holds the next one for `NOTE_TAKEN_MS`, as any taken one does.
+  - Every other word of the sync check keeps its 30 minutes and its key that is sent once.
+- **The goal guard** (B359). It runs only after a failed check or an answer, and stopped when the partner's chat was missing.
+  `evaluateAgainNow` then looked only at evaluations already asked for, so the goal's own never started before another failed check
+  or answer. Now, when the settings name a partner (`namesPartner`) whose chat is missing, `guardNow` keeps the goal's id if
+  the goal trips the guard at that moment: `guardTrips` (`src/focus.mjs`) asks `needsEvaluation`, the guard's own rule, with the
+  goal map and the store as they are then. If one of them can't be read, the goal is kept too, and the loop `guard` shows the error.
+  - **The file**: `data/guard-waiting.json` in the board's folder, `{ "goals": ["G3"] }`, each goal once (`src/guardWaiting.mjs`). A
+    restart keeps it. A board whose settings name no partner keeps none.
+  - Once the chat is back and the person does not pause, the look of `waitingGuardsNow` runs `guardNow` for each kept goal. The
+    guard decides anew: nothing starts for a goal that is done, trips no more or has its evaluation. `guardGoal` runs one at a
+    time, so a failed check at the same moment gives one evaluation and one word.
+  - A goal leaves the file only after a run that worked. After an error, or when the chat went missing again meanwhile, it stays
+    for the next look. A file that can't be read never counts as empty: it stays as it is, and the loop `guard-waiting` shows
+    as failing. The goals that could not be written wait in memory. They run all the same once the chat is back, and until they
+    are on file every pass tries to write them, also while the chat is missing or the person pauses. From then on a restart keeps them.
+  - **A file that hangs** (the review's finding, the same fault as B1668's point 5): no pass waits for the look (`lookAtWaiting`
+    starts it with `loops.single`: one at a time, shown as failing once it runs for 10 minutes). One update of the file runs at
+    a time, and the calls made meanwhile share the next one, so no write starts beside one that hangs. A call waits 5 s at most
+    (`FILE_WAIT_MS`), then fails with "still writing since 12:40" (or reading). The update goes on, and counts when it ends.
+    After a write, only what is on file now leaves memory, so a goal kept during it is written next. If the update never ends,
+    the file stays as it is until a restart: the goals in memory still run, those only on file don't. A restart can cut a look
+    off: its goal stays on file until the look is done, and an evaluation that started but got no word is asked again after 30 minutes.
+  - The look starts after `evaluateAgainNow` and can run beside it. Between `Evaluation asked` and its word, `evaluationsDue` took an
+    earlier evaluation's word as the last one, so it could ask again at once: two words. Now it counts from `Evaluation asked`
+    at the earliest. (By reading, a guard after a failed check could already run beside it like this.)
+  - Only the kept goals are looked at, never every open one, and a failed check that trips nothing keeps no goal. Three failed
+    checks from before a Go don't trip a goal, but once the person's No reopens its how, they do. A look at every goal, or at one
+    kept without tripping, would start an evaluation right after that No.
+- **Failing would look like**: a step that reads "its checker filed no ask point" (or "its checker left an answered ask for the
+  person") while no word of its wait waits or arrived and fewer than three went; two that arrived for one wait; a goal that trips
+  the guard with no `Evaluation asked`, minutes after the chat is back; "The goal guards that waited for the partner's chat failing
+  since ..." at the top of the page. No rule watches the first three themselves; the health summary marks such a step late after
+  30 minutes, and `repair-repeats` speaks up at a third word within a day.
+- **Tests**: `test/supervisor/unaskedWord.test.mjs` (over time, with the outbox on disk and restarts), `test/guardWaiting.test.mjs` (the
+  file) and `test/guardWaitingBoard.test.mjs` (the goal guard on a running board).

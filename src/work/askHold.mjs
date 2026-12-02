@@ -12,7 +12,6 @@ export const HOLD_ROUTE = 'asker'
 export const HOLD_MINUTES = 60
 
 const HELD_LINE = /^held from (\w+): your words at (\d\d:\d\d) may change this \((.*)\)$/
-const HELD_HISTORY = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s.*? held: the person's words at /
 
 /** Whether the ask is held (open, Route asker). */
 export const isHeld = item => valueOf(item, 'Kind') === 'ask' && valueOf(item, 'State') === 'open' && valueOf(item, 'Route') === HOLD_ROUTE
@@ -22,6 +21,12 @@ export const holdLine = (route, minute, chat) => `held from ${route ?? 'person'}
 
 /** The History words of a hold. */
 export const holdHistory = (minute, goal) => `held: the person's words at ${minute} on ${goal} may change this`
+// B1666 (chat 1's checks): the whole of a hold's History line, its words made by `holdHistory` itself and read to the end of the line,
+// whatever the writer's name ("Review: lamp colours" too); a line that only quotes part of the words never counts. The minute and its
+// seconds apart.
+const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const [HOLD_HEAD, HOLD_ON, HOLD_TAIL] = holdHistory('\n', '\n').split('\n').map(escaped)
+const HELD_HISTORY = new RegExp(`^-\\s+(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2})(:\\d{2})?\\s+.+?: ${HOLD_HEAD}\\d{1,2}:\\d{2}${HOLD_ON}[BG]\\d+${HOLD_TAIL}$`)
 
 /** The Route line of a hold that ran out: the board's, never a chat's or the person's hand-over. */
 export const notRecheckedLine = (chat, minute) => `not re-checked by ${chat} since your words at ${minute}`
@@ -48,11 +53,17 @@ export function heldFrom(item) {
   return found === undefined ? null : { route: found[1], minute: found[2], chat: found[3] }
 }
 
+/** The ask's newest hold line in its History, matched (`HELD_HISTORY`), or null. */
+const heldLineOf = item => (item?.sections?.get('History') ?? []).map(one => String(one).trim()).findLast(one => HELD_HISTORY.test(one))?.match(HELD_HISTORY) ?? null
+
 /** When (ms, to the minute) the ask was held last, from its History; NaN for none. */
 export function heldAtMs(item) {
-  const line = (item?.sections?.get('History') ?? []).map(String).findLast(one => HELD_HISTORY.test(one))
-  return line === undefined ? Number.NaN : sinceMs(line.match(HELD_HISTORY)[1])
+  const found = heldLineOf(item)
+  return found === null ? Number.NaN : sinceMs(`${found[1]}${found[2] ?? ''}`)
 }
+
+/** B1666: the minute ("YYYY-MM-DD HH:MM") the ask was held last, from its History (the line `heldAtMs` reads); null for none. */
+export const heldAtMinute = item => heldLineOf(item)?.[1] ?? null
 
 /** Whether a note's words say the ask still stands ("still stands: <why>"). */
 export const saysStillStands = text => /^still stands\b/i.test(String(text ?? '').trim())
