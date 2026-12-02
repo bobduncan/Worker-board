@@ -2391,6 +2391,8 @@ async function main(args) {
   // B142: the version this board runs (the commit its folder was on when it started), and whether the folder holds
   // a newer one. A board its keeper runs can be started anew from its page; it ends when its keeper is gone.
   const canRestart = typeof process.send === 'function'
+  // A second way out: on Windows the keeper's board is not detached, so libuv's kill-on-close job already ends it with its
+  // keeper. This line is needed only for a detached board or off Windows (test-boards-end: no test tells the two apart).
   if (canRestart) process.on('disconnect', () => process.exit(0))
   const running = (await gitRunner()(['-C', HERE, 'rev-parse', '--short', 'HEAD']))?.trim() || null
   const versionNow = cached(() => readVersion(gitRunner(), HERE, running), VERSION_MS)
