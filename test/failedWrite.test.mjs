@@ -353,7 +353,7 @@ test('every sender that never sends again keeps its word', () => {
     assert.doesNotMatch(part, /store\.say(All)?\(/, from)
   }
   // The board's own calls of the page's say that go once: both resumes and Autopilot's refine.
-  assert.match(SERVER, /say: sayNow = async \(body, \{ isOnce = false \} = \{\}\) => \{/)
+  assert.match(SERVER, /say: sayNow = async \(body, \{ isOnce = false, clickOf = null \} = \{\}\) => \{/)
   assert.match(SERVER, /await \(isOnce \? store\.sayKept\(\[message\]\) : store\.say\(message\)\)/)
   assert.equal(SERVER.split('{ isOnce: true })').length - 1, 3)
   assert.match(SERVER, /const answer = await say\(parsed\)\n/, 'the page cannot ask for it')

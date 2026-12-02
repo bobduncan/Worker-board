@@ -86,7 +86,7 @@ import { createSpendingCollector } from './src/work/routing/collector.mjs'
 import { readRoutingRecord } from './src/work/routing/records.mjs'
 import { parseRoutingPolicy } from './src/work/routing/policy.mjs'
 import { adoptPicture, findDemo, findPicture, readDemo, writeFeedback, PICTURE_BYTES as SHOWN_PICTURE_BYTES, pictureProblem, pictureTooBig, shownFolders, shownRoots } from './src/pictures.mjs'
-import { recapFeedbackWords, recapRoundWords, answerWords, boardLanes, checkSay, focusWords, goalStepFor, goalStepOf, recommendYesAnswer, obsoleteWords, recommendYesOf, reportedBackgroundDue, resumesDue, sayStopWords, spawnWhenAlone, wakesStopped, withInstruction, workWords } from './src/say.mjs'
+import { recapFeedbackWords, recapRoundWords, answerWords, boardLanes, checkSay, fileInstructions, focusWords, goalStepFor, goalStepOf, recommendYesAnswer, obsoleteWords, recommendYesOf, reportedBackgroundDue, resumesDue, sayStopWords, spawnWhenAlone, wakesStopped, withInstruction, workWords } from './src/say.mjs'
 import { keepTalkPicture } from './src/talkPicture.mjs'
 import { firstLook, refineQueue, refineWhenDue } from './src/refineGate.mjs'
 import { recheckText, roundText, roundsNow } from './src/rounds.mjs'
@@ -104,7 +104,7 @@ import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
 import { guardWaiting, keepTripped, lookAtWaiting } from './src/guardWaiting.mjs'
-import { productPlanFile, readMove } from './src/sources.mjs'
+import { keptRows, productPlanFile, readMove, recapRowsNow } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
@@ -2008,6 +2008,12 @@ async function main(args) {
     const found = kept ? { state: readState.last() ?? await readState(), why: 'kept' } : await keptStateFor(chat, action, of, forYou)
     trace?.set({ stateWhy: found.why })
     const state = found.state
+    // B1749 (X93): `next` answers from the kept state also after a write (keptState.mjs KEPT_SAFE_ACTIONS); the one store-derived fact
+    // its answer must show fresh, the recap rows' verdicts (its row words), it reads now itself, by the state build's own rule
+    // (sources.mjs `recapRowsNow`); a recap that read gives no rows for keeps the kept state's rows (sources.mjs `keptRows`).
+    const recapRows = action === 'next' && found.why === 'kept'
+      ? keptRows(await recapRowsNow(config), state.recapRows)
+      : state.recapRows ?? null
     const lanes = (state.chats ?? []).filter(lane => !lane.isLeftover)
     const roles = new Map(lanes.map(lane => [lane.name, lane.isMain ? 'main' : 'worker']))
     if (state.advisor) roles.set(state.advisor.name, 'advisor')
@@ -2106,7 +2112,7 @@ async function main(args) {
       // B878: the steps the goals' recaps show, so a step whose part waits for the person's verdict says so in work next and list.
       recaps: state.recapWaits ?? null,
       // The person's "Yes, clear them" (2026-11-04): every row of the recaps and its standing verdict (src/recaps.mjs `recapVerdictsOf`), for the asks the recap has answered.
-      recapRows: state.recapRows ?? null,
+      recapRows,
       // Signals change 6 (B915 4b.4): the first words of the keys the code rules file: a sweep's finding under one is refused.
       ruleKeys: SUPERVISOR_RULE_KEYS,
       // B775: the facts the obsolete check hands the Advisor for each open item: its step, the commits naming it since, its chat.
@@ -2202,6 +2208,17 @@ async function main(args) {
     const found = await remoteBranchesOf(commit)
     if (found === null) return { commit, pushed: false, onMain: false }
     return { commit, pushed: found.onBranch(named), onMain: found.onBranch(found.repo.base) }
+  }
+  /**
+   * B1704: the instructions of the typed words that are on file and have none yet, filed as the person under the id each word
+   * reserved. Right after a word is written, and at each look. Only on the board that writes the store. Throws what failed.
+   */
+  const fileTypedInstructions = async () => {
+    if (workDir === null || workWriters === null || isShowOnly) return
+    const words = store.outbox().filter(word => typeof word.instruction === 'string')
+    if (words.length === 0) return
+    const failed = await fileInstructions({ words, items: (await work())?.items ?? new Map(), isWritten: word => store.isWritten(word), file: body => workAction(body, 'person'), now: clock() })
+    if (failed.length > 0) throw new Error(failed.join('; '))
   }
   const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
@@ -4206,7 +4223,7 @@ async function main(args) {
       return path === null ? { ok: false, status: 409, why: 'Too many pictures in this minute: wait a minute.' } : { ok: true, result: { path } }
     },
     // B1668: `isOnce` (the board's own calls, never the page's): the caller never sends this word again, so one that can't be written is kept.
-    say: sayNow = async (body, { isOnce = false } = {}) => {
+    say: sayNow = async (body, { isOnce = false, clickOf = null } = {}) => {
       // Reactive board, brief P4a: a plain word of the page (the talk's Send, Talk to Main, the re-check) that carries a click id
       // is queued once: the same id again answers the first word and queues no second. Its one line goes to the actions log.
       const click = clickIdOf(body)
@@ -4217,8 +4234,17 @@ async function main(args) {
           if (before !== null && typeof before.hash === 'string' && before.hash !== bodyHash(body)) return CLASH
           if (before !== null && typeof before.word === 'string') return { ok: true, message: { id: before.word, again: true } }
           const via = ['talk-send', 'main-talk-send', 'recheck', 'nudge', 'ask-pictures', 'recommend'].includes(body.via) ? body.via : 'say'
+          // B1704: a word of this click is on file already (the board ended before the click's record was written): that word
+          // is the answer, so the line is never sent twice. Other input under the click was refused above only when its record
+          // was there; here the word's own hash says it.
+          const sent = store.outbox().find(word => word.click === click)
+          if (sent !== undefined) {
+            if (typeof sent.inputHash === 'string' && sent.inputHash !== bodyHash(body)) return CLASH
+            await clicks.put({ click, via, key: null, route: null, hash: bodyHash(body), at: clock(), word: sent.id })
+            return { ok: true, message: { id: sent.id, again: true } }
+          }
           // Reactive board, brief P4c: a free message of the person (no command) keeps its kind on its word, so its line is drawn where its button was.
-          const done = await sayNow({ ...body, click: undefined, via: undefined, free: FREE_OF_VIA[body.via], freeAbout: typeof body.freeAbout === 'string' ? body.freeAbout.slice(0, 120) : undefined })
+          const done = await sayNow({ ...body, click: undefined, via: undefined, free: FREE_OF_VIA[body.via], freeAbout: typeof body.freeAbout === 'string' ? body.freeAbout.slice(0, 120) : undefined }, { clickOf: { click, hash: bodyHash(body) } })
           if (done.ok && typeof done.message?.id === 'string') {
             await clicks.put({ click, via, key: null, route: null, hash: bodyHash(body), at: clock(), word: done.message.id })
             if (logClick !== null) await logClick({ via, action: 'say', id: null, click })
@@ -4277,8 +4303,10 @@ async function main(args) {
         readState.reset()
         return ticked
       }
-      // B298: a line to a chat is filed as an instruction first and carries its id.
+      // B298: a line to a chat carries an instruction id. B1704: the id is only reserved; the instruction is filed once the word is on file.
       message = await withInstruction(message, body => workAction(body, 'person'))
+      // B1704: the word keeps its click and the hash of its input, so a Send again after a stop finds it (no second word).
+      if (clickOf !== null) message = { ...message, click: clickOf.click, inputHash: clickOf.hash }
       // B769: Stop task and Remove worker go by code for a worker whose mod can (told at its next tool call), and a
       // remove also for one whose chat does not run (a hand closes it); else the main chat does them, as before.
       if (message.command === 'stop' || message.command === 'remove') {
@@ -4288,6 +4316,8 @@ async function main(args) {
         if (isNew || isOff) message = { ...message, byCode: true }
       }
       await (isOnce ? store.sayKept([message]) : store.say(message))
+      // B1704: the word is on file: now its instruction. A failure never fails the send; the look files it again.
+      if (typeof message.instruction === 'string') await fileTypedInstructions().catch(error => loops.failed('typed-instructions', error))
       // Sent to a chat that is not running: signals change 4, the wake procedure wakes it (src/wake.mjs), no start word.
       // What was sent shows at once.
       readState.reset()
@@ -5245,6 +5275,8 @@ async function main(args) {
       }
       // B1668: the words no sender sends again and that could not be written are written again; until then nobody can take them.
       await loops.run('kept-words', () => store.writeKept())
+      // B1704: a loop of its own: the instruction of each typed word that is on file and has none yet (a failed filing, or a stop in between).
+      await loops.run('typed-instructions', () => fileTypedInstructions())
       const state = await readState()
       await tick(store, state, clock())
       // B446: a loop of its own: its failure shows and is logged, and the look goes on.

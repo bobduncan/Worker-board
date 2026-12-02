@@ -751,6 +751,16 @@ test('a run of tests has an answer only when its summary says it: passed, or its
   assert.match(answerOf({ ...failed, error: Object.assign(new Error('spawnSync timed out'), { code: 'ETIMEDOUT' }) }).text, /timed out/)
 })
 
+// F132: a go-live calls these the tests' failure, but a job has only text, and a mutant that a slow PC seems to catch is a wrong result. Mutants: unsure
+// is an answer, a real failure beside it is none.
+test("failures that all have words of a time limit are no answer, as text cannot tell them from a slow PC's; with one real failure beside them they are", () => {
+  for (const why of ["AssertionError [ERR_ASSERTION]: ✔ one\n  ℹ fail 0\n  ℹ cancelled 0", '[TimeoutError: The operation was aborted due to timeout]', 'Error: timed out waiting for the board', LIMIT]) {
+    const ran = (...cases) => answerOf({ ...RAN, status: 1, stdout: `${summary(cases.length)}${failing(...cases)}` })
+    assert.deepEqual(ran(['a case', why]), { answer: false, ok: false, text: 'the summary says fail 1, but each failure has words of a time limit, so text cannot tell whether it is a slow PC', limit: false }, why)
+    assert.deepEqual(ran(['a case', why], ['another', WRONG]), { answer: true, ok: false, text: 'the summary says fail 2', limit: false }, why)
+  }
+})
+
 test('only a named test that its own time limit caught is an answer, and only when the run ended by itself', () => {
   const limits = ['it waits', 'it waits too']
   const of = (...cases) => ({ ...RAN, status: 1, stdout: `${summary(0, cases.length)}${failing(...cases)}` })
@@ -763,6 +773,13 @@ test('only a named test that its own time limit caught is an answer, and only wh
     ['a named one that its parent ended', of(['it waits', "'test did not finish before its parent and was cancelled'"])],
     ['a named one and one that its parent ended', of(['it waits', LIMIT], ['it waits too', "'test did not finish before its parent and was cancelled'"])],
     ['a named one whose own words say it', of(['it waits', "Error: the fake server timed out after 1000ms"])],
+    // F132: a test that throws node's sentence is a failed test for the summary, and its sentence counts only as the one line right after the name.
+    ['its sentence, thrown by the test', { ...RAN, status: 1, stdout: `${summary(1)}${failing(['it waits', LIMIT])}` }],
+    ['its sentence further down, in a diff', of(['it waits', `AssertionError [ERR_ASSERTION]: no\n  ${LIMIT}`])],
+    ['its sentence first, with more after it', of(['it waits', `${LIMIT}\n  at a line of the test`])],
+    ['its sentence inside a line', of(['it waits', `Error: ${LIMIT}`])],
+    ['its sentence in a name of two lines', of([`it waits (1ms)\n  ${LIMIT}\nmore`, WRONG])],
+    ['its sentence deeper than node writes it', of(['it waits', `  ${LIMIT}`])],
     ['no failures listed', { ...RAN, status: 1, stdout: summary(0, 1) }],
     ['without its summary', { ...RAN, status: 1, stdout: failing(['it waits', LIMIT]) }],
     ['stopped from outside', { ...of(['it waits', LIMIT]), status: null, signal: 'SIGTERM' }],
@@ -791,11 +808,13 @@ test('the same with a real run of node --test: a test and a group that wait for 
     writeFileSync(file, `import test from 'node:test'\nconst wait = () => new Promise(resolve => setTimeout(resolve, 5000).unref())\nconst keep = setTimeout(() => {}, 1500)\n${code}\n`)
     return runProgram(process.execPath, ['--test', '--test-reporter=spec', file], { env, timeout: 30_000 })
   }
-  const [waits, group, fails, green] = await Promise.all([
+  const [waits, group, fails, green, throws, says] = await Promise.all([
     "test('it waits', { timeout: 300 }, wait)\ntest('it passes', () => {})",
     "test('a group', { timeout: 300 }, async (t) => { await t.test('it waits', wait) })",
     "test('it fails', () => { throw new Error('no') })\ntest('it waits', { timeout: 300 }, wait)",
     "test('it passes', () => {})",
+    "test('it waits', () => { throw 'test timed out after 300ms' })",
+    "test('it fails', () => { throw new Error('ℹ cancelled 0') })",
   ].map(run))
   assert.equal(answerOf(waits).answer, false, waits.stdout)
   assert.deepEqual(answerOf(waits, { limits: ['it waits'] }), { answer: true, ok: false, text: 'caught by a time limit: it waits', limit: true }, waits.stdout)
@@ -803,6 +822,7 @@ test('the same with a real run of node --test: a test and a group that wait for 
   assert.equal(answerOf(group, { limits: ['it waits'] }).answer, false, `the inner one was cancelled: ${group.stdout}`)
   assert.deepEqual(answerOf(fails, { limits: ['it waits'] }), { answer: true, ok: false, text: 'the summary says fail 1', limit: false }, fails.stdout)
   assert.deepEqual(answerOf(green, { limits: ['it waits'] }), { answer: true, ok: true, text: 'green', limit: false }, green.stdout)
+  assert.deepEqual([answerOf(throws, { limits: ['it waits'] }), answerOf(says)].map(one => [one.answer, one.limit]), [[false, false], [false, false]], `${throws.stdout}${says.stdout}`)
 })
 
 describe('pieces.mjs', { concurrency: 8 }, () => {

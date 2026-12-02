@@ -1579,7 +1579,9 @@ const SLOW_WORDS_CHARS = INCIDENT_EVIDENCE_CHARS - 700
 function slowWords(cause) {
   const slow = Array.isArray(cause.slow) ? cause.slow : []
   const full = slow.map(one => [
-    `slow ${one.action}: ${one.part === null || !Number.isFinite(one.pct) ? 'no part marked' : `${PART_WORDS[one.part] ?? one.part} ${one.pct}%`} of ${one.calls} call${one.calls === 1 ? '' : 's'}`,
+    `slow ${one.action}: ${one.part === null || !Number.isFinite(one.pct) ? 'no part marked' : `${PART_WORDS[one.part] ?? one.part} ${one.pct}%`} of ${one.calls} call${one.calls === 1 ? '' : 's'}`
+      // B1749 (X93): how many of them waited for a whole read because a write came since the last one (callTrace.mjs `slowActionsOf`).
+      + (one.afterWrite > 0 ? `, ${one.afterWrite} after a write` : ''),
     Number.isFinite(one.inFlight) ? `${one.inFlight} in flight at most` : null,
     !Number.isFinite(one.rebuilds) ? null : one.rebuilds === 0 ? 'no state rebuild' : `up to ${one.rebuilds} state rebuild${one.rebuilds === 1 ? '' : 's'} in one call`,
   ].filter(Boolean).join(', '))

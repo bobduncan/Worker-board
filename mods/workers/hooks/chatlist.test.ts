@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { FsEntry, On } from 'claude-code'
 
 import type { ChatFile, ChatTask } from '../types'
-import { LEFT_TEXT, chatText, parseChat } from './chats'
+import { COMPACT_LIMIT, LEFT_TEXT, chatText, compactKeep, parseChat } from './chats'
 import { forYouTail } from './foryou'
 import { MOD_VERSION, WORK_ACTIONS } from './board'
 
@@ -3142,6 +3142,30 @@ describe('clear after each step', () => {
     expect(w.sequence).not.toContain('save-log')
     expect(w.commanded).toEqual([])
   })
+
+  // B1652: one test per role and way (the kit allows one world per test).
+  for (const [role, name] of [['main', 'Main'], ['advisor', 'Advisor'], ['helper', 'Advisor 2'], ['owner', 'Product owner']] as const) {
+    for (const isHeadless of [false, true]) {
+      test(`B1652: ${role} gets the same words with the one limit, ${isHeadless ? 'as the args of the /compact command' : 'as the instructions of $.session.compact'}`, async ($, on) => {
+        mock.clock(on)
+        const w = world(role, { [`${CHATS}/list.json`]: '{ "prefix": "Game - ", "main": "Main", "compactAbove": 150000 }\n', [BOARD]: board })
+        stand(on, w)
+        w.isHeadless = isHeadless
+        w.byAction = { 'turn-ended': ok({ missed: [], open: [], role, pause: RUNNING }) }
+        await startedAs($, w, name)
+        w.tokens = 400_000
+        await $.turn.start({ text: 'go', turnId: 't1' })
+        await $.turn.complete({ ...ENDED, turnId: 't1' })
+        await wait(50)
+        // $.session.compact takes them as `instructions`, the /compact command as its `args`: the same text from `compactKeep`.
+        const given = isHeadless ? w.commanded : w.compactions
+        expect(given.length).toBe(1)
+        expect(given[0]).toBe(compactKeep(`Game - ${name}`, 'Game - Main', role))
+        expect(given[0]).toContain(COMPACT_LIMIT)
+        expect(given[0]).toContain('at most 2,500 words')
+      })
+    }
+  }
 
   test('Redesign Part 1, Review Focus 1: the idle report goes out before the clear; while the clear runs the take is skipped, the report still goes every ping', async ($, on) => {
     const clock = mock.clock(on)
