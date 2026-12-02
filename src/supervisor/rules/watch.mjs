@@ -27,6 +27,7 @@ import { FIRST_SAYING, chatsByRole, oldModFinding } from '../../oldMods.mjs'
 import { EFFORTS, chatEffort, effortOf, effortSaid, familyOf, modelOf } from '../../work/effort.mjs'
 import { chainTries, chainWaitOf, noTriedBefore, reviewWaitOf, unblockedOf, waitsForPerson } from '../../work/resultCheck.mjs'
 import { madeAtMs, openQaTaskOf, qaStandOf } from '../../work/qaTask.mjs'
+import { unaskedStuckEvidence, unaskedStuckOf, unaskedStuckText } from '../../work/unaskedStuck.mjs'
 import { isWordingOnly } from '../../work/recapWords.mjs'
 import { BAN_WHY_MARK, CLEAR_ONLY_CLOSED_WHY, CLEAR_ONLY_TAKEN_WHY, NET_MS, STATES, UNANSWERED_WHY, clearOutcomesOf, envelopesOf } from '../../work/handover.mjs'
 import { readingAgeMinutes } from '../../limits.mjs'
@@ -785,6 +786,21 @@ function fixDropped(view, ctx) {
     })
   }
   return found
+}
+
+/**
+ * 12c. B1722 (chat 1's review of B1669: nobody got an incident when the words to the partner never arrived, or one arrived and nothing
+ * followed): a step in review that waits for its ask point (`reviewWaitOf` kind 'unasked') whose words are all lost (three ended, none
+ * arrived), or whose word arrived and the step still waits after an hour of running time from when it was typed (a word only taken: 4
+ * hours from the take). One incident per wait (the step and the start of the wait); the decision, the times and the words of who acts
+ * are work/unaskedStuck.mjs's, which the repair `unasked-note` and the health summary read too. The pause and the board's off time
+ * are left out; nothing is filed while the person pauses.
+ */
+function unaskedStuck(view) {
+  return unaskedStuckOf(view).map(one => ({
+    rule: 'unasked-stuck', key: `unasked-stuck ${one.id} ${one.since}`, subject: one.id,
+    text: unaskedStuckText(one), evidence: unaskedStuckEvidence(one),
+  }))
 }
 
 /** B660: a held why that is the person's open ask (guards.mjs `readyHold`). */
@@ -2057,6 +2073,7 @@ export const WATCH_RULES = [
   { id: 'odd-effort', kind: 'watch', says: 'a chat whose effort is not a level', check: oddEffort },
   { id: 'review-stuck', kind: 'watch', says: 'a step in review with no result check for too long', check: reviewStuck, skips: SKIPS_ON_PAUSE },
   { id: 'dropped-fix', kind: 'watch', says: 'a step in review whose fix was dropped, with no new fix, no new check and no block for over 30 min', check: fixDropped, skips: SKIPS_ON_PAUSE },
+  { id: 'unasked-stuck', kind: 'watch', says: 'a step in review that waits for its ask point whose words to the partner never arrived (three ended), or whose word arrived an hour of running time ago (a word only taken: 4 hours) and the step still waits; one incident per wait, with who acts', check: unaskedStuck, skips: SKIPS_ON_PAUSE },
   { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move or are ready, waiting only for a free worker)', check: reviewHeld, skips: SKIPS_HELD },
   { id: 'chain-long', kind: 'watch', says: 'a chain of three tries or more whose newest fix names no "Tried before:" (a patch of the same way again)', check: chainLong },
   { id: 'open-fix', kind: 'watch', says: 'a step in review behind a fix the partner has not refined for over 60 min, its last refine word unanswered for 30 (not while the person\'s pick on a rebuild of its goal is open; then 60 min from the pick)', check: openFix, skips: SKIPS_ON_PAUSE },

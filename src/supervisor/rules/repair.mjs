@@ -37,6 +37,7 @@ import { isReportOrAsked, writerName } from '../../work/reportLines.mjs'
 import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
 import { hasEnded, nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
+import { unaskedStuckHow, unaskedStuckOf, unaskedStuckText } from '../../work/unaskedStuck.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
 import { leakedWords } from '../browsers.mjs'
@@ -919,6 +920,23 @@ function nobodyMayCheck(view, { seen = new Map(), observed = [] } = {}) {
   })
 }
 
+/**
+ * B1722: a step in review whose wait for its ask point is stuck (work/unaskedStuck.mjs: all three words to the partner lost, or its word
+ * typed an hour of running time ago and the step still waits): the main chat gets one note per wait with who acts and how, the same
+ * words as the watch rule's incident, because an incident never reaches it. The loop's own `noted` (kept in sync.json over restarts) makes it
+ * once: a note that was not filed is told at the next look, one that was never again, also after a restart. Nothing while the person pauses.
+ */
+function unaskedNote(view, { noted = new Set() } = {}) {
+  const { isHeld } = factsOf(view)
+  if (isHeld) return []
+  return unaskedStuckOf(view).flatMap(one => {
+    const key = `unasked-note ${one.id} ${one.since}`
+    if (noted.has(key)) return []
+    const text = `${unaskedStuckText(one)}. ${unaskedStuckHow(one)}`
+    return [finding('unasked-note', key, one.id, text, { do: 'send', text })]
+  })
+}
+
 export const REPAIR_RULES = [
   { id: 'blocked', kind: 'repair', says: 'a step blocked by one done, dropped or in review, or by one the store does not hold', check: blocked, countsBy: 'key' },
   { id: 'owner-gone', kind: 'repair', says: 'a step held by, or pinned to, a chat no longer in the list', check: ownerGone },
@@ -938,6 +956,7 @@ export const REPAIR_RULES = [
   { id: 'none-ready', kind: 'repair', says: 'the focus goal has work, none can be handed out, and a worker is free for 10 running minutes: told to the main chat once per cause and to the partner once per free spell', check: noneReady, countsBy: 'key' },
   { id: 'old-hold', kind: 'repair', says: 'a step held in words for every 48 h of the board\'s running time with no new words: whoever set it is asked once: one word to the partner (its own hold) or one note to the main chat per 48 h, and a word that did not arrive becomes a note to the main chat (the person\'s own hold nothing)', check: oldHold, countsBy: 'key' },
   { id: 'nobody-may-check', kind: 'repair', says: 'a check that every worker the board may use is barred from, while it may start no other: told to the main chat once', check: nobodyMayCheck, countsBy: 'key' },
+  { id: 'unasked-note', kind: 'repair', says: 'a step that waits for its ask point in vain (its words to the partner lost, or its word typed an hour of running time ago): one note to the main chat per wait, who acts and how', check: unaskedNote, countsBy: 'key' },
   { id: 'worktrees', kind: 'repair', says: 'a leftover worktree, or an empty folder one left in the project folder', check: worktrees },
   { id: 'browsers', kind: 'repair', says: 'a headless test browser in the temp folder whose starter is gone, over 30 min old or over 2 cores for 5 min', check: browsers, skips: browsersSkips },
 ]
@@ -978,7 +997,7 @@ export const CHECKS = REPAIR_RULES.map(rule => ({ key: rule.id, words: rule.says
  * runner has seen what only counts once it has lasted (an owner missing from the list, the helper not running); what
  * is seen now is added to `observed` (an array), so the runner keeps it and forgets the rest.
  */
-export function findStuck({ items = new Map(), lanes = [], partner = null, hasPartner = true, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], nobody = [], recaps = [], seen = new Map(), observed = [] }) {
-  const view = { items, lanes, partner, hasPartner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, nobody, recaps }
-  return REPAIR_RULES.filter(rule => rule.id !== 'worktrees' && rule.id !== 'browsers').flatMap(rule => rule.check(view, { seen, observed }))
+export function findStuck({ items = new Map(), lanes = [], partner = null, hasPartner = true, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], nobody = [], recaps = [], gaps = [], noted = new Set(), seen = new Map(), observed = [] }) {
+  const view = { items, lanes, partner, hasPartner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, nobody, recaps, gaps }
+  return REPAIR_RULES.filter(rule => rule.id !== 'worktrees' && rule.id !== 'browsers').flatMap(rule => rule.check(view, { seen, observed, noted }))
 }
