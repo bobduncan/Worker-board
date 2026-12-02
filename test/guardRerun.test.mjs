@@ -45,7 +45,7 @@ function runStage({ work, command, seconds = 120 }) {
 }
 
 /** A made-up guard file that counts its runs in `<name>.runs` (one letter each): its process ends badly (after its green cases) on the runs `bad` names, and a case fails from run `caseFrom` on. */
-const guardFile = (name, { bad = [], caseFrom = Infinity } = {}) => [
+const guardFile = (name, { bad = [], caseFrom = Infinity, code = 3 } = {}) => [
   "import { appendFileSync, existsSync, readFileSync } from 'node:fs'",
   "import assert from 'node:assert/strict'",
   "import test, { after } from 'node:test'",
@@ -53,7 +53,7 @@ const guardFile = (name, { bad = [], caseFrom = Infinity } = {}) => [
   `appendFileSync('${name}.runs', 'x')`,
   "test('holds one', () => {})",
   "test('holds two', () => {})",
-  `if (${JSON.stringify(bad)}.includes(runs)) after(() => { setTimeout(() => process.exit(3), 50) })`,
+  `if (${JSON.stringify(bad)}.includes(runs)) after(() => { setTimeout(() => process.exit(${code}), 50) })`,
   `if (runs >= ${caseFrom}) test('then a case fails', () => assert.equal(1, 2))`, '',
 ].join('\n')
 
@@ -87,6 +87,23 @@ test('B1752, real: a guard file whose process ended badly once with every case g
     assert.equal(existsSync(`${stage.gateLog}.guards.events`), false, 'the reporter lines are gone')
   } finally {
     s.drop()
+  }
+})
+
+test('B1752, real: a process that ended with code 1 after its summary (a failed test own code, no reason of its own) runs once more alone too: once passes, twice refuses', windows, () => {
+  const once = scenario({ a: guardFile('a'), flaky: guardFile('flaky', { bad: [0], code: 1 }) })
+  const twice = scenario({ a: guardFile('a'), flaky: guardFile('flaky', { bad: [0, 1], code: 1 }) })
+  try {
+    const passed = runStage({ work: once.work, command: guards })
+    assert.match(passed.out, /^NO REFUSAL\r?$/m, passed.out)
+    assert.match(passed.log, /^guards: test\/flaky\.test\.mjs failed as a whole in the first run \(.*\), ran again alone and passed/m, passed.log)
+    assert.equal(once.runs('flaky'), 2)
+    const refused = runStage({ work: twice.work, command: guards })
+    assert.match(refused.out, /^REFUSED \[own-gate\]: .* test\/flaky\.test\.mjs \(run /m, refused.out)
+    assert.equal(twice.runs('flaky'), 2, 'one rerun, not two')
+  } finally {
+    once.drop()
+    twice.drop()
   }
 })
 
@@ -214,6 +231,12 @@ test('B1752: wholeOnly names the files that failed only as a whole, in a run tha
   assert.deepEqual(wholeOnly(`${WHOLE}\n${SUMMARY}\n`, []), [])
   assert.deepEqual(wholeOnly(`${WHOLE}\n${SUMMARY}\n`, undefined), [])
   assert.deepEqual(wholeOnly(`${WHOLE}\n${line({ at: 'fail', file: 'C:\\w\\test\\a.test.mjs', case: null, why: 'late' })}\n${SUMMARY}\n`, named).map((one) => one.file), ['test/a.test.mjs'], 'once per file')
+  const CODE = line({ at: 'fail', file: 'C:\\w\\test\\a.test.mjs', case: null })
+  assert.deepEqual(wholeOnly(`${CODE}
+${SUMMARY}
+`, named).map((one) => one.file), ['test/a.test.mjs'], 'a failure of the file with no reason of its own (code 1)')
+  assert.deepEqual(wholeOnly(`${CODE}
+`, named), [], 'still only in a run that ended')
   assert.deepEqual(wholeOnly('', named), [])
 })
 

@@ -2,7 +2,7 @@
 // Each command prints one line of ASCII JSON; its exit code is the verdict: 0 ok, 1 not ok, 2 a wrong call.
 //
 //   node tools/landing.mjs gate-check --kind board|mod --file <gate log> [--exit <code>]
-//   node tools/landing.mjs guard-rerun --file <the guard run's log> --events <its reporter's lines>   (B1752: the guard files that may run once more alone)
+//   node tools/landing.mjs guard-rerun --file <the guard run's log> --events <its reporter's lines> [--exit <code>]   (B1752: the guard files that may run once more alone)
 //   node tools/landing.mjs check-of --file <gate log, before any rerun>   (One check: the PC's speed and the main run's time)
 //   node tools/landing.mjs daily-due --log <data/landings.jsonl> --changed <paths>   (One check: whether this go-live makes the daily run)
 //   node tools/landing.mjs daily-own --day <YYYY-MM-DD> --file <gate log> [--reruns <rerun-step's --notes>] --out <json>
