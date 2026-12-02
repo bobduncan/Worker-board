@@ -5,7 +5,7 @@
 
 import { GIVE_BACK_GUARD, GIVE_GUARD, flowHandsOut, mayMove, statesOf } from './flow.mjs'
 import { blockersOpen, overlapsIn, waitWords } from './guards.mjs'
-import { idleWorkers, oldQueued, readyList, strandedGives, workerStart } from './handOut.mjs'
+import { idleWorkers, nobodyMay, oldQueued, readyList, strandedGives, workerStart } from './handOut.mjs'
 import { followUpMsOf } from './readyNow.mjs'
 import { NET_MS } from './handover.mjs'
 import { handedBackOf } from '../clearOwed.mjs'
@@ -347,5 +347,6 @@ export function reconcile({ store, flow = store.flow, lanes = [], now, times, pr
   const start = asked === null ? null : asked.spawn > 0 ? { spawn: asked.spawn } : Array.isArray(asked.passedOver) ? null : asked
   // B1304: a new worker asked for in their place (`replaces`), or held as the last launch started nothing (`held`): the notice says which.
   const replacement = passedOver.length === 0 ? null : asked.replaces === true ? { asked: true } : Number.isFinite(asked.held?.at) ? { heldAt: asked.held.at } : null
-  return { moves, deliveries, flags, notes, partnerAsks, escalations, restFree, handedBack: [...handedBack], ready, start, retired, stranded, handOutHeld, startsByWake: wakeable !== null, passedOver, replacement }
+  const nobody = !handsOut || !isHandoverOn ? [] : nobodyMay({ ready: ready.ready, lanes: live, maxWorkers: settings.maxWorkers, items, sent, now, prefix, wakeable })
+  return { moves, deliveries, flags, notes, partnerAsks, escalations, restFree, handedBack: [...handedBack], ready, nobody, start, retired, stranded, handOutHeld, startsByWake: wakeable !== null, passedOver, replacement }
 }

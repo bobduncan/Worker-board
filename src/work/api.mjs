@@ -67,7 +67,7 @@ import { routingAction } from './routing/api.mjs'
 import { CHANGES, GOAL_MAP, OFF_VIEW, PERSON, READS, ROLES, SERVER } from './actions.mjs'
 import { writeView } from './view.mjs'
 import { rowWordsOf, rowWordsText } from './rowWords.mjs'
-import { groupOfStep } from '../goalGuard.mjs'
+import { cutWords, groupOfStep } from '../goalGuard.mjs'
 import { HOLD_MINUTES, HOLD_ROUTE, heldAsksDue, heldFrom, holdHistory, holdLine, isHeld, notRecheckedLine, saysStillStands, stillStandsLine, wasReleased } from './askHold.mjs'
 import { offMsOf } from './handoverBoard.mjs'
 import { HOLDABLE, WITH_WORKER, heldBy, rethinkHolds, rethinkLine, rethinkWords, withHold, withoutHoldOf } from './rethink.mjs'
@@ -112,6 +112,8 @@ const STEP_ID = /^B\d+$/
 const CLOSED_STEP = ['done', 'dropped']
 const ANY_ID = /^(?:[A-Z]\d+|L-[0-9a-f]{8})$/
 const ONLY_IDS = /^B\d+(?:(?:\s*,\s*|\s+and\s+)B\d+)*$/
+/** B358, B422: the most characters a goal's re-check keeps of its gap or its "for you" points, the "…" of a cut among them. */
+export const RECHECK_GAP_CHARS = 400
 const TEXT_CHARS = 4000
 const LINE_CHARS = 300
 /** B856: in the text or picture of a new step, this becomes the step's own id (the Bugs tab names its pictures by it). */
@@ -3806,8 +3808,8 @@ async function goalCheck(body, w) {
   const judged = points.filter(one => one.verdict === 'ask').map(one => one.text)
   const summary = `${points.filter(one => one.verdict === 'pass').length} of ${points.length} points pass${score === '' ? '' : `, score ${score}`}`
   const verdict = failed.length > 0 ? 'failed' : judged.length > 0 ? 'waits for you' : 'passed'
-  // The review: the gap is cut, never the evidence after it.
-  const tail = failed.length > 0 ? ` · gap: ${failed.join('; ').slice(0, 400)}` : judged.length > 0 ? ` · for you: ${judged.join('; ').slice(0, 400)}` : ''
+  // The review: the gap is cut, never the evidence after it. B422: with a visible mark, never through a character (goalGuard.mjs `cutWords`).
+  const tail = failed.length > 0 ? ` · gap: ${cutWords(failed.join('; '), RECHECK_GAP_CHARS)}` : judged.length > 0 ? ` · for you: ${cutWords(judged.join('; '), RECHECK_GAP_CHARS)}` : ''
   const done = await w.goalChecked({ id, verdict, line: `${verdict} · ${summary}${tail} · evidence ${evidence}`, by: w.who })
   if (!done.ok) return done
   const { ticked, title, attempts, why, doneWhen } = done.result
@@ -4451,13 +4453,23 @@ const chatOf = (body, w) => (w.role === 'person' || w.role === 'server' ? line(b
 async function instruction(body, w) {
   const chat = chatOf(body, w)
   if (chat === '') return refuse(400, 'Name the chat.')
-  if (w.who !== chat && (w.roleOf?.(chat) ?? null) === null) return refuse(404, `${chat} is no chat of the list.`)
+  // B1704: only the board's own calls (as the person or the server) may reserve an id, or file under the one they reserved
+  // (then the chat was checked when the id was reserved). From a chat, `reserve` and `id` do nothing.
+  const isBoards = w.role === 'person' || w.role === 'server'
+  const given = isBoards && /^I\d+$/.test(String(body.id ?? '')) ? body.id : null
+  if (given === null && w.who !== chat && (w.roleOf?.(chat) ?? null) === null) return refuse(404, `${chat} is no chat of the list.`)
   const typed = lines(body.text, Infinity).join('\n')
   const text = lines(withoutAppBlocks(typed))
   if (text.length === 0) return refuse(400, typed.trim() !== '' ? 'Only the app\'s own notes: no words of the person\'s to file.' : 'Say it in "text".')
-  const id = await nextId(w.dir, 'I', w.fs)
+  // A reserved id files nothing: the line's word is written first, and its instruction is filed under this id once that word is on file.
+  if (isBoards && body.reserve === true) return { ok: true, result: { id: await nextId(w.dir, 'I', w.fs), changed: false } }
+  // Filed under a reserved id once: when that item is there already (a look beside this one, or the chat closed it), nothing changes.
+  if (given !== null && (await readItemFile(w.dir, given, w.fs)) !== null) return { ok: true, result: { id: given, again: true, changed: false } }
+  const id = given ?? await nextId(w.dir, 'I', w.fs)
+  // The word's own time, so a turn that starts between the word and its filing still counts it right.
+  const filedAt = given !== null && Number.isFinite(body.at) ? body.at : w.now
   const item = said({
-    head: new Map([['Id', id], ['Kind', 'instruction'], ['Chat', chat], ['State', 'open'], ['Since', toSecond(w.now)], ['Filed', String(w.now)], ['Via', w.role === 'person' ? 'board' : 'chat'], ['Text', line(text.join(' '), LINE_CHARS)]]),
+    head: new Map([['Id', id], ['Kind', 'instruction'], ['Chat', chat], ['State', 'open'], ['Since', toSecond(filedAt)], ['Filed', String(filedAt)], ['Via', w.role === 'person' ? 'board' : 'chat'], ['Text', line(text.join(' '), LINE_CHARS)]]),
     sections: new Map([['Text', text]]),
     problem: null,
   }, w, 'filed')

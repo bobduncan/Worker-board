@@ -44,7 +44,7 @@ test('the real case: a program holds the file without share-delete, the rename g
     const loops = loopRecord({ now: clock.now, holders: paths => fileHolders(paths, { timeoutMs: 90_000 }) })
     const measure = async () => { await writeAtomic(file, '{"a":1}') }
     await loops.run('measure', measure)
-    assert.equal(loops.failing()[0].error.startsWith('EPERM'), true, 'the rename past its five tries gets EPERM')
+    assert.equal(loops.failing()[0].error.startsWith('EPERM'), true, 'the rename past its tries (ten quick ones, then seven waits) gets EPERM')
     clock.move(HOLDER_AFTER_MS)
     await loops.run('measure', measure)
     await loops.lookups()

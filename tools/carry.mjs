@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { expandEnv, loadConfig, settingsFileOf, transcriptsOf, workFolder } from '../src/config.mjs'
 import { chatFile, chatHomeOf, dataOf } from '../src/projectPaths.mjs'
 import { boardsFile, readBoards, readOwnPort, whoseBoard } from '../src/ports.mjs'
-import { LIST_SCRIPT, keepersOf, parseProcessList, powershell } from '../src/keeperStart.mjs'
+import { LIST_SCRIPT, keepersOf, powershell, readProcessList } from '../src/keeperStart.mjs'
 import { landingRestarts, lockHolder } from '../src/landing.mjs'
 import { userCodexHome } from '../src/codex.mjs'
 import { readKey } from '../src/providers/elevenlabs-key.mjs'
@@ -128,11 +128,12 @@ export async function boardsAnswering({ project, boardDir, env = process.env }) 
 }
 
 /** The keepers of this board folder among the PC's node processes (Windows; elsewhere none). */
-export async function keepersHere(boardDir) {
-  if (process.platform !== 'win32') return []
-  const listed = parseProcessList(await powershell(LIST_SCRIPT, 30_000), { ownPid: process.pid })
-  if (listed === null) throw new Error('the PC\'s processes could not be listed: whether a keeper runs is unknown')
-  return keepersOf(listed.processes, boardDir)
+export async function keepersHere(boardDir, { platform = process.platform, run = powershell } = {}) {
+  if (platform !== 'win32') return []
+  const read = readProcessList(await run(LIST_SCRIPT, 30_000), { ownPid: process.pid })
+  // B1712: the reason is kept (which way it failed, never a piece of the listing).
+  if (read.list === null) throw new Error(`the PC's processes could not be listed (${read.reason}): whether a keeper runs is unknown`)
+  return keepersOf(read.list.processes, boardDir)
 }
 
 /** The secret values that must never travel: the bridge key (its file in the chat home, `bridgeFile`), the Codex token, the ElevenLabs key. `[{ kind, value }]`. */

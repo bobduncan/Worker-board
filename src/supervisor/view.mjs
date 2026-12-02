@@ -62,6 +62,8 @@ export function buildView({ state = {}, items = new Map(), outbox = [], keep = n
     goliveLine: state.goliveLine !== null && typeof state.goliveLine === 'object' && Array.isArray(state.goliveLine.items) ? state.goliveLine : null,
     // Redesign Part 2: the board's ready list (the rule ready-while-free).
     ready: Object.freeze([...(state.readyList?.ready ?? [])].map(one => Object.freeze({ ...one }))),
+    // The checks no worker may do (work/handOut.mjs `nobodyMay`): the rule nobody-may-check.
+    nobody: Object.freeze([...(state.reconciled?.nobody ?? [])].map(one => Object.freeze({ ...one }))),
     // Gap 3: what the list holds back, `{ id, why }` (outside the focus goal, a blocker, an ask, a standard), or null
     // without a list: the health summary tells them apart, so a sweep does not take them for work a free worker misses.
     held: Array.isArray(state.readyList?.held) ? Object.freeze(state.readyList.held.map(one => Object.freeze({ ...one }))) : null,
