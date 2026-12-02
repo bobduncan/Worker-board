@@ -20,6 +20,8 @@
 export const LOOK_MS = 2000
 /** How many looks in a row must find no such process. */
 export const GONE_LOOKS = 2
+/** The largest pid signal 0 takes (a 32-bit signed number). */
+export const MAX_PID = 2147483647
 
 /**
  * The `--owner` word among a keeper's arguments: `{ isGiven, pid, rest }`. `pid` is null for anything but a whole number above 0; `rest` is the
@@ -30,7 +32,8 @@ export function ownerWord(args) {
   if (at < 0) return { isGiven: false, pid: null, rest: args }
   const next = args[at + 1]
   const hasValue = next !== undefined && !next.startsWith('--')
-  const pid = hasValue && /^[1-9]\d{0,9}$/.test(next) ? Number(next) : null
+  // Above 2147483647 signal 0 throws ERR_INVALID_ARG_TYPE, never ESRCH: such a watch could never fire, so it is a bad value (review 2026-12-02).
+  const pid = hasValue && /^[1-9]\d{0,9}$/.test(next) && Number(next) <= MAX_PID ? Number(next) : null
   return { isGiven: true, pid, rest: args.filter((word, index) => index !== at && !(hasValue && index === at + 1)) }
 }
 

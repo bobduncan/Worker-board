@@ -45,7 +45,8 @@ test('the word: a whole number above 0 is the owner; the word and its value go, 
   assert.deepEqual(ownerWord(['--demo', '--port', '4311']), { isGiven: false, pid: null, rest: ['--demo', '--port', '4311'] })
   assert.deepEqual(ownerWord(['--demo', '--port', '4311', '--owner', '77']), { isGiven: true, pid: 77, rest: ['--demo', '--port', '4311'] })
   assert.deepEqual(ownerWord(['--owner', '77', '--demo']), { isGiven: true, pid: 77, rest: ['--demo'] })
-  for (const bad of ['0', '-5', '1.5', '12x', ' 12', '', 'x', '012', '99999999999']) {
+  assert.deepEqual(ownerWord(['--demo', '--owner', '2147483647']), { isGiven: true, pid: 2147483647, rest: ['--demo'] }, 'the largest pid signal 0 takes')
+  for (const bad of ['0', '-5', '1.5', '12x', ' 12', '', 'x', '012', '99999999999', '2147483648', '4294967295']) {
     assert.deepEqual(ownerWord(['--demo', '--owner', bad]), { isGiven: true, pid: null, rest: ['--demo'] }, `"${bad}"`)
   }
   assert.deepEqual(ownerWord(['--demo', '--owner']), { isGiven: true, pid: null, rest: ['--demo'] })

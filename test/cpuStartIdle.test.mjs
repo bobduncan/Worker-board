@@ -148,6 +148,10 @@ test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW 
 })
 
 test('F24b, the CPU job: a copy of the board at Full started at Idle on two cores runs its keeper and board at Normal on all cores', windows, async t => {
+  // A run that was ended (a queue's give-way, cap or stop: taskkill /T /F) never ran its t.after, and this copy's keeper, made by WMI, is
+  // in no tree: first end what such a run left, only the processes that run a copy of this case under the temp folder (review 2026-12-02).
+  const leftover = `${inLike(tmpdir())}\\board-idle-*\\kiwi-board\\server.mjs`
+  ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${leftover}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
   const dir = await mkdtemp(join(tmpdir(), 'board-idle-'))
   const board = join(dir, 'kiwi-board')
   t.after(async () => {
