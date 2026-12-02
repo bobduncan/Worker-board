@@ -171,8 +171,9 @@ const PERSON_BACKLOG = '# Backlog\n\n## Board work #focus\n- [ ] B1 A step of th
 
 /**
  * B1758: the store flushes each file it writes to disk (src/write.mjs writeNew; test/write.test.mjs tests that flush). In these tests the flush
- * was what grew with load: 180 flushes per five stores, 9.7 ms each alone and up to 1.5 s each with a second run on two cores (measured
- * 2026-12-02); in a queue job beside another run the file took 107 s, not 3 s, and two tests ran out of their 30 s. These tests ask which
+ * was what grew with load: 84 flushes over their nine stores (12, 33 and 39 per test), 9.7 ms each alone and up to 1.5 s each with a
+ * second run on two cores (measured 2026-12-02); in a queue job beside another run the file took 107 s, not 3 s, and two tests ran out
+ * of their 30 s. These tests ask which
  * steps a pass files, not whether a file reached the disk: so their stores get a file system that skips the flush and counts it.
  */
 const flushes = { skipped: 0, real: 0 }
