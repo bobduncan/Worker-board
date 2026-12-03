@@ -121,6 +121,7 @@ async function garden({ workers = ['W1'], tasks = ['B1'] }) {
     for (; g.now <= T0 + until * MIN; g.now += MIN) {
       await each(Math.round((g.now - T0) / MIN))
       await g.look()
+      g.writesAt = { ...(g.writesAt ?? {}), [Math.round((g.now - T0) / MIN)]: g.writes }
       if (g.watch === true) g.alarms.push([Math.round((g.now - T0) / MIN), (await g.unanswered()).length])
       const b1 = await g.read('B1')
       g.states = [...(g.states ?? []), `${valueOf(b1, 'State')}${valueOf(b1, 'Owner') ? ` ${valueOf(b1, 'Owner')}` : ''}`]
@@ -177,6 +178,8 @@ for (const how of ['waiting', 'taken']) {
     assert.equal((await takeBacks(g)).length, 1)
     assert.deepEqual(g.thrown, [])
     assert.deepEqual(alarmed(g), [10, 11, 12, 13, 14])
+    // The net's close and mark: one write of the outbox (mutant: two writes).
+    assert.equal(g.writesAt[10], 1)
   })
 
   test(`${how}: the outbox blocked from 9 to 12 min: back at 12, the looks at 10 and 11 fail, no closed envelope is handed out, the alarm waits for it (mutants: a failed write stands in memory; the alarm too early)`, async t => {
@@ -205,6 +208,8 @@ for (const how of ['waiting', 'taken']) {
       await g.play(16)
       assert.ok([10, 11].includes(backAt(g)), `back at ${backAt(g)}`)
       assert.equal((await takeBacks(g)).length, 1)
+      // Once back it stays back: the worker that did not answer is not given it again a minute later (mutant: the mark after the take-back).
+      assert.deepEqual(g.states.slice(backAt(g)).filter(state => state !== 'refined'), [])
     })
   }
 
