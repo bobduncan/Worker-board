@@ -73,15 +73,6 @@ test('a give whose envelope was lost (the board ended before it was on file): ha
   assert.equal(after.give?.id ?? after.give, 'B2')
 })
 
-test('a give with an envelope of its own behind a newer word to the worker is no lost give: no take-back by the clock, as before (mutant: any envelope but the newest counts as lost)', () => {
-  const own = envelope({ state: 'taken' })
-  const word = envelope({ id: 'e2', at: at(10, 1), step: null, line: 'back to you' })
-  const now = at(10, 15)
-  const later = decide({ worker: heard(now), items: given(), ready: ready('B2'), envelopes: [own, word], now })
-  assert.notEqual(later.takeBack?.why, LOST_WHY)
-  assert.equal(later.takeBack?.id === 'B1', false)
-})
-
 test('a lost give goes back at once in a pause and with a full limit, like any other', () => {
   for (const [more, why] of [[{ paused: true }, PAUSED_WHY], [{ limitFull: true }, LIMIT_WHY]]) {
     const now = at(10, 2)
@@ -106,6 +97,49 @@ test('an older envelope of the same step never counts for a new give whose own e
   assert.deepEqual([fresh.state, fresh.takeBack], [STATES.HANDING, null])
   const net = decide({ worker: heard(at(10, 40)), items, ready: ready('B2'), envelopes: [old, own], now: at(10, 40) })
   assert.deepEqual([net.takeBack, net.net], [{ id: 'B1', why: UNANSWERED_WHY }, 'e2'])
+})
+
+// Chat 1's early core review of B1703 (2026-12-03, .claude/plans/review-b1703-2026-12-03.md): findings 1+5, 3, 2 and the newer word.
+
+test('review 1+5: an envelope is tied to its give by the give\'s own Since: a give stamped 2 minutes after its pass began keeps its envelope, its HELD and its net (mutant: the envelope judged by the pass\'s time)', () => {
+  // The pass began at 10:00:00 (the envelope's `at`); the give reached the work API at 10:02:10 (its Since 10:02).
+  const items = given('2026-11-03 10:02')
+  const own = envelope({ givenSince: '2026-11-03 10:02' })
+  const failed = { ...own, state: 'failed', settledAt: at(10, 3), failedAt: at(10, 3), outcome: { cleared: null, set: false, typed: false, restarted: null, background: false, why: 'the set did not run' } }
+  const held = decide({ worker: heard(at(10, 4)), items, ready: ready('B2'), envelopes: [failed], now: at(10, 4) })
+  assert.equal(held.state, STATES.HELD, 'HELD at once, not handing as a lost give')
+  assert.equal(held.takeBack?.id, 'B1')
+  const due = decide({ worker: heard(at(10, 10)), items, ready: ready('B2'), envelopes: [own], now: at(10, 10) })
+  assert.deepEqual([due.takeBack, due.net], [{ id: 'B1', why: UNANSWERED_WHY }, 'e1'], 'its own net, with the mark')
+  // An envelope written before B1703 (no givenSince) keeps the minute's slack.
+  const older = decide({ worker: heard(at(10, 10)), items: given('2026-11-03 10:00'), ready: ready('B2'), envelopes: [envelope()], now: at(10, 10) })
+  assert.equal(older.net, 'e1')
+})
+
+test('review 3: an envelope of an older give a minute before a re-give never counts for it: the re-give whose envelope was lost is a lost give, no mark (mutant: a time window in place of the give\'s Since)', () => {
+  // B1 given at 10:00:20, taken back by a pause at 10:00:40 (E1 closed), given again at 10:01:15; that envelope lost at a restart.
+  const e1 = envelope({ at: at(10, 0, 20), state: 'dropped', why: PAUSED_WHY, closedAt: at(10, 0, 40), givenSince: '2026-11-03 10:00' })
+  const items = given('2026-11-03 10:01')
+  const soon = decide({ worker: heard(at(10, 5)), items, ready: ready('B2'), envelopes: [e1], now: at(10, 5) })
+  assert.deepEqual([soon.state, soon.takeBack, soon.net], [STATES.HANDING, null, null])
+  const due = decide({ worker: heard(at(10, 11)), items, ready: ready('B2'), envelopes: [e1], now: at(10, 11) })
+  assert.deepEqual([due.takeBack, due.net], [{ id: 'B1', why: LOST_WHY }, null])
+})
+
+test('review: a give whose own envelope stands behind a newer word to the worker keeps its net by the step: back at 10 minutes, never queued past it (mutant: only the newest envelope counts)', () => {
+  const own = envelope({ givenSince: '2026-11-03 10:00' })
+  const word = envelope({ id: 'e2', at: at(10, 1), step: null, line: 'back to you' })
+  const early = decide({ worker: heard(at(10, 9, 59)), items: given(), ready: ready('B2'), envelopes: [own, word], now: at(10, 9, 59) })
+  assert.deepEqual([early.takeBack, early.give], [null, null])
+  const due = decide({ worker: heard(at(10, 10)), items: given(), ready: ready('B2'), envelopes: [own, word], now: at(10, 10) })
+  assert.deepEqual([due.takeBack, due.net], [{ id: 'B1', why: UNANSWERED_WHY }, 'e1'])
+})
+
+test('review 2: a closed envelope with no answer and no net while its step is still queued (a pause\'s close whose take-back failed) goes back at once with its own why: no net, no mark (mutant: it waits for the net)', () => {
+  const closed = envelope({ state: 'dropped', why: PAUSED_WHY, closedAt: at(10, 3), givenSince: '2026-11-03 10:00' })
+  const now = at(10, 4)
+  const again = decide({ worker: heard(now), items: given(), ready: ready('B2'), envelopes: [closed], now })
+  assert.deepEqual([again.takeBack, again.net, again.close, again.give], [{ id: 'B1', why: PAUSED_WHY }, null, null, null])
 })
 
 // The outbox's one line.

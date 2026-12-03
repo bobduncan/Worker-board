@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rename, rm, rmdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -82,7 +82,8 @@ async function garden({ workers = ['W1'], tasks = ['B1'] }) {
     }, { lines: [], outbox: g.store.outbox(), runs: [], board: { startedAt: T0 - 60 * MIN, offSince: null }, seen: { shown: { Lead: g.now }, other: {} }, reports: g.reports, now: g.now, config })
   }
   const roles = name => (name === 'Lead' ? 'main' : workers.includes(name) ? 'worker' : null)
-  const api = body => workApi(body, { dir, now: g.now, prefix: 'Garden · ', roleOf: roles, as: 'server' })
+  // `apiAheadMs`: the work API's clock ahead of the pass's (a slow pass: the give reaches the API later than the pass began).
+  const api = body => workApi(body, { dir, now: g.now + (g.apiAheadMs ?? 0), prefix: 'Garden · ', roleOf: roles, as: 'server' })
   const apply = async body => {
     const why = body.takeBack === undefined ? null : g.refuses(body)
     if (why === 'throw') throw new Error('the board ends here')
@@ -435,4 +436,65 @@ test('an envelope without a step whose mark can\'t be written gets it at a later
   }
   assert.equal(g.store.outbox().find(one => one.id === 'b1').netAt, T0 + 12 * MIN)
   assert.deepEqual(failedAt(g), [10, 11])
+})
+
+// Chat 1's early core review of B1703 (2026-12-03): findings 1+5, 2 and 6, played.
+
+test('review 1+5: the work API\'s clock 2 minutes ahead of the pass (a slow pass): the give keeps its own envelope, its net at 10 minutes with the mark, and the alarm (mutant: no givenSince on the envelope)', async t => {
+  const g = await garden({})
+  t.after(() => g.close())
+  g.apiAheadMs = 2 * MIN + 10_000
+  g.report('W1', 'idle', T0 - MIN)
+  await g.look()
+  const [own] = g.store.outbox().filter(one => one.command === 'handover')
+  assert.equal(own.givenSince, valueOf(await g.read('B1'), 'Since'))
+  g.now += MIN
+  g.states = ['queued W1']
+  g.watch = true
+  await g.play(14)
+  assert.equal(backAt(g), 10)
+  const lines = await takeBacks(g)
+  assert.equal(lines.length, 1)
+  assert.ok(lines[0].endsWith(`taken back from W1: ${UNANSWERED_WHY})`), lines[0])
+  assert.equal(own.netAt, T0 + 10 * MIN)
+  assert.deepEqual(alarmed(g), [10, 11, 12, 13, 14])
+})
+
+const pauseFile = g => join(g.dir, 'pause.json')
+const pauseAt = (g, state) => writeFile(pauseFile(g), `${JSON.stringify({ state, since: g.now, by: 'person' })}\n`)
+
+test('review 2: a pause whose take-back fails, then a resume: the step goes back at the next look with the pause\'s why; no net, no mark, no alarm (mutant: a closed envelope waits for the net)', async t => {
+  const g = await started(t, 'waiting')
+  g.watch = true
+  g.refuses = () => (g.now === T0 + 3 * MIN ? 'B1.md could not be written' : null)
+  let lane = null
+  await g.play(14, async minute => {
+    if (minute === 3) await pauseAt(g, 'pausing')
+    if (minute === 4) await pauseAt(g, 'running')
+    if (minute === 6) lane = await g.lane('W1')
+  })
+  assert.deepEqual(failedAt(g), [3])
+  assert.equal(backAt(g), 4)
+  const lines = await takeBacks(g)
+  assert.equal(lines.length, 1)
+  assert.doesNotMatch(lines[0], new RegExp(UNANSWERED_WHY))
+  const [envelope] = g.store.outbox().filter(one => one.command === 'handover')
+  assert.equal('netAt' in envelope, false, 'no mark')
+  assert.deepEqual(alarmed(g), [], 'no alarm')
+  assert.notEqual(lane?.state, 'unknown')
+})
+
+test('review 6: the net\'s take-back fails, then a pause takes the step back: the miss still reaches handover-unanswered (mutant: any take-back after the mark counts as handled)', async t => {
+  const g = await started(t, 'waiting')
+  g.watch = true
+  g.refuses = () => (g.now === T0 + 10 * MIN ? 'B1.md could not be written' : null)
+  await g.play(14, async minute => {
+    if (minute === 11) await pauseAt(g, 'pausing')
+  })
+  assert.deepEqual(failedAt(g), [10])
+  assert.equal(backAt(g), 11)
+  const lines = await takeBacks(g)
+  assert.equal(lines.length, 1)
+  assert.doesNotMatch(lines[0], new RegExp(UNANSWERED_WHY), 'taken back by the pause')
+  assert.deepEqual(alarmed(g), [11, 12, 13, 14])
 })

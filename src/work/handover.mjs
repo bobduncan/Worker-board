@@ -46,6 +46,8 @@ export const STATES = Object.freeze({
 /** The History words of the take-backs (spec part 3: "the take-back with a new why"). */
 export const NOT_TAKEN_WHY = 'did not take it in its turn'
 export const LOST_WHY = 'its hand-over was lost'
+/** B1703: an envelope's states once closed without an answer (a close whose take-back failed leaves it so while its step is queued). */
+const CLOSED = ['dropped', 'expired']
 export const UNANSWERED_WHY = 'did not answer its hand-over'
 /**
  * The lazy clear (D8) and Fix 0.31.0 part 4: the whys the board's start sweep (handoverBoard.mjs `closeClearOnly`) closes a lone
@@ -426,17 +428,21 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   const last = envelopes.at(-1) ?? null
   // The safety net goes by the step: a step given to this worker is in flight for as long as it's queued for it, also when the net
   // fired already (its take-back failed) or it has no envelope at all (the board ended before one was on file).
-  // An envelope of an older give of the same step (made before the step's Since, a minute's slack for the rounding) never counts
-  // for a new give whose own envelope was lost: that one goes by its Since.
+  // An envelope belongs to the give whose Since it carries (`givenSince`, the work API's answer to the give: chat 1's review of
+  // B1703, findings 1, 3 and 5), by equality: an envelope of an older give of the same step never counts for a new give, also not
+  // one a minute before it, and a slow pass never makes a give's own envelope older. Only an envelope written before B1703 (no
+  // `givenSince`) is judged by its time, with a minute's slack for the rounding.
   const isThisGive = envelope => {
-    const since = sinceMs(valueOf(items.get(envelope.step), 'Since'))
-    return !Number.isFinite(since) || !Number.isFinite(envelope.at) || envelope.at >= since - MIN
+    const since = valueOf(items.get(envelope.step), 'Since')
+    if (typeof envelope.givenSince === 'string') return envelope.givenSince === since
+    const sinceAt = sinceMs(since)
+    return !Number.isFinite(sinceAt) || !Number.isFinite(envelope.at) || envelope.at >= sinceAt - MIN
   }
-  const inFlight = last !== null && typeof last.step === 'string' && isQueuedFor(items, last.step, name, prefix) && isThisGive(last) ? last : null
-  // Lost: no envelope of this give at all. One that has an envelope of its own behind a newer word to the worker is as before
-  // (that word's own rules decide; no new take-back by the clock).
-  const hasOwn = id => envelopes.some(envelope => envelope.step === id && isThisGive(envelope))
-  const lost = inFlight === null ? [...items.values()].find(item => kindOf(item) === 'step' && isQueuedFor(items, valueOf(item, 'Id'), name, prefix) && !hasOwn(valueOf(item, 'Id'))) ?? null : null
+  // The newest envelope of this give, also behind a newer word to the worker: the net goes by the step, so a step with an envelope
+  // of its own never stays queued for the worker past its net.
+  const inFlight = envelopes.findLast(envelope => typeof envelope.step === 'string' && isQueuedFor(items, envelope.step, name, prefix) && isThisGive(envelope)) ?? null
+  // Lost: a step queued for the worker with no envelope of this give at all.
+  const lost = inFlight === null ? [...items.values()].find(item => kindOf(item) === 'step' && isQueuedFor(items, valueOf(item, 'Id'), name, prefix)) ?? null : null
   const queuedId = inFlight !== null ? inFlight.step : lost === null ? null : valueOf(lost, 'Id')
   const closeOf = envelope => (envelope?.state === 'waiting' ? envelope.id : null)
 
@@ -486,6 +492,11 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   if (inFlight !== null) {
     const id = inFlight.step
     if (Number.isFinite(inFlight.netAt)) return result(STATES.UNKNOWN, `${UNANSWERED_WHY} (${id})`, { step: id, takeBack: { id, why: UNANSWERED_WHY }, close: closeOf(inFlight) })
+    // Chat 1's review, finding 2: closed with no answer and no net (a pause, limit or wake close, or a turn end's, whose take-back
+    // failed): the take-back again at once with its own why; no net, no mark, no alarm (the worker never got its line).
+    if (CLOSED.includes(inFlight.state) && (inFlight.outcome ?? null) === null) {
+      return result(STATES.HANDING, null, { step: id, takeBack: { id, why: typeof inFlight.why === 'string' && inFlight.why !== '' ? inFlight.why : LOST_WHY } })
+    }
     const isCarried = inFlight.state !== 'waiting'
     // B1160: its set word was refused by the app: the same task again at once, without its set (no take-back, no bounce).
     if (isSetRefused(inFlight)) {

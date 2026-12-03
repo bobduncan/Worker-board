@@ -1765,8 +1765,9 @@ function handledSince(item, since, name = null) {
     if (found === null) return false
     const at = sinceMs(found[1])
     if (!Number.isFinite(at) || at <= since) return false
-    // The net's own take-back, which can come after its mark: it handles nothing.
-    if (name !== null && found[3].includes(`taken back from ${name}: ${UNANSWERED_WHY}`)) return false
+    // The board's own take-back from that worker, which can come after the net's mark (its own, or a pause's, a limit's or a
+    // suspended worker's when the net's failed: chat 1's review of B1703, finding 6): it handles nothing.
+    if (name !== null && found[3].includes(`(taken back from ${name}: `)) return false
     return found[2].trim().toLowerCase() === 'person' || / → /.test(found[3]) || /\bgiven (?:by the board )?to\b/.test(found[3])
   })
 }
