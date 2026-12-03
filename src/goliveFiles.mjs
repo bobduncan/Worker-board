@@ -15,7 +15,7 @@ import path from 'node:path'
  */
 export const RUNNER_FILES = [
   'package.json', 'test/guard-files.json', 'tools/land.ps1', 'tools/landing.mjs', 'src/landing.mjs', 'tools/test.mjs',
-  'tools/openFilesReporter.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/testEvents.mjs', 'src/compareWithMain.mjs',
+  'tools/openFilesReporter.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/testEvents.mjs', 'src/failureMark.mjs', 'src/compareWithMain.mjs',
   'src/awakeClock.mjs', 'src/pcSpeed.mjs', 'src/guardFiles.mjs', 'src/runStop.mjs', 'src/goliveDaily.mjs', 'src/gitEnv.mjs',
 ]
 /** The one test file that not every go-live runs, and the files that could make it fail (its own always counts). */

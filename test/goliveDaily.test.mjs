@@ -123,6 +123,40 @@ test('the daily run by itself: green; red with its failed cases, also when they 
   assert.equal(run(summary(0), { exit: 5 }).result, 'none', 'it counted no failed test, but its command failed')
 })
 
+// F132: node's summary counts no failed hook of a group, so the run's own lines say it. Mutants: no verdict as before, which hook or its case left out, a hook
+// that timed out is no red, red for what node only timed out or cancelled, for lines that are not whole, in a stopped run, or without a failure.
+test('F132: a hook that failed makes the daily run red, though the log counts no failed test, and its line says which hook', () => {
+  const line = one => JSON.stringify({ run: 'r', ...one })
+  const FILE = 'C:\\gate\\test\\landScriptFull.test.mjs'
+  const fail = (name, over = {}) => line({ at: 'fail', file: FILE, case: [name], ...over })
+  const end = line({ at: 'summary', tests: 9 })
+  const run = (lines, output = summary(0), exit = 1) => dailyOf({ day: DAY, output, log: 'C:\\logs\\x.log.daily', verdict: gateVerdict(output, 'board', exit), events: lines.join('\n'), open: [LAND_TEST] })
+  const base = { day: DAY, file: LAND_TEST, own: false, open: [], log: 'C:\\logs\\x.log.daily', result: 'red' }
+  for (const unsure of [undefined, true]) {
+    const before = run([fail('never ran', { late: true }), fail('group', { hook: 'before', unsure }), end])
+    assert.deepEqual(before, { ...base, cases: [['never ran'], ['group']], why: "the log counts no failed test, but the before hook of 'group' failed", hooks: ["the before hook of 'group'"] })
+  }
+  const two = run([fail('one', { hook: 'after' }), fail('two', { hook: 'afterEach' }), end], summary(1))
+  assert.deepEqual([two.result, two.why, two.hooks], ['red', "the summary says fail 1; the after hook of 'one' and the afterEach hook of 'two' failed", ["the after hook of 'one'", "the afterEach hook of 'two'"]])
+  const other = run([fail('not a hook'), end])
+  assert.deepEqual([other.result, other.why, other.hooks], ['red', "the log counts no failed test, but 'not a hook' failed", undefined])
+  assert.equal(run([fail('one', { hook: 'after' }), end], summary(0), 7).result, 'red', 'with any code')
+  for (const [what, lines, output, exit] of [
+    ['only what node timed out or cancelled', [fail('a', { late: true }), end]], ['no failure', [end]], ['no lines', []], ['cut off', [fail('group', { hook: 'before' })]],
+    ['lines of another run', [fail('group', { hook: 'before', run: 'other' }), end]], ['a line cut off', [fail('group', { hook: 'before' }), fail('x').slice(0, 20), end]],
+    ['a stopped run', [fail('group', { hook: 'before' }), end], `${summary(0)}\nstalled: no test output for 15 minutes; files still open: none named\n`],
+    ['no summary in its log', [fail('group', { hook: 'before' }), end], ''],
+  ]) assert.deepEqual([run(lines, output, exit)].map(one => [one.result, one.hooks]), [['none', undefined]], what)
+  assert.equal(run([fail('group', { hook: 'before' }), end], summary(0), 0).result, 'green', 'its code is 0: the go-live goes by that')
+  // The step of it says it too.
+  const [owed] = dailyOwed(`${JSON.stringify({ at: '2026-11-30T12:00:00.000Z', head: 'abcdef0123', branch: 'b', result: 'landed', daily: { ...run([fail('group', { hook: 'before' }), end]), day: '2026-11-30' } })}\n`, Date.parse('2026-11-30T13:00:00.000Z'))
+  assert.deepEqual(owed.step().text.slice(1, 4), ['Failed cases:', "- 'group'", "A hook failed: the before hook of 'group'."])
+  for (const wrong of ['before', null, [7, null]]) {
+    const [one] = dailyOwed(`${JSON.stringify({ at: '2026-11-30T12:00:00.000Z', head: 'abcdef0123', branch: 'b', result: 'landed', daily: { ...base, day: '2026-11-30', cases: [], why: 'x', hooks: wrong } })}\n`, Date.parse('2026-11-30T13:00:00.000Z'))
+    assert.equal(one.step().text.some(text => text.startsWith('A hook failed')), false, JSON.stringify(wrong))
+  }
+})
+
 // Mutants: an own red owed, a green or a try owed, two tries or four owed, a day with a verdict owed, an old one owed, the cases, the
 // open files or its own log left out of the step, a line end in a name kept, a long name not cut, an own result that did not land
 // counts, or one that landed does not.

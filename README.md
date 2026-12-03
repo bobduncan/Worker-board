@@ -467,7 +467,8 @@ check and a card that names another step, and a file of the store the board cann
 
 `<project>\.claude\chats\list.json`: `prefix` and `main` (the main chat's title is the two together), `boards` (the
 launch entries the mod keeps running) and `compactAbove` (a chat larger than this many tokens is compacted: a worker
-after it reports, the main chat and the partners while they rest; 250000 unless set, 0 for never). An empty `boards`
+after it reports, the main chat, the partners and the Product owner while they rest; 250000 unless set, 0 for never; a
+summary of a chat at rest is told to stay within 2,500 words and keep only what the chat can't look up, B1652). An empty `boards`
 list switches the automatic start off. `helper` names the partner's helper (B424): a chat shown under the Advisor and
 never given a queue, whose refines and result checks the work tool takes as the partner's. `afterStep` says what
 becomes of a worker after its reported step: `"compact"` (unless set: above `compactAbove`, and not while more of the
