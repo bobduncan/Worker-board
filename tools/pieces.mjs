@@ -309,7 +309,7 @@ export async function runPieces({ folder: given, results: saves, script, control
 const limitOf = block => /^test at .+\n✖ (.+) \([\d.]+ms\)\n {2}'test timed out after \d+ms'(?:\n\n|\n?$)/.exec(block)?.[1]
 
 /** Whether a name is a test file's path, not a case: with a name that no case has (--test-name-pattern), node lists the file itself as one passed test. */
-const isFile = name => /\.[cm]?[jt]sx?$/.test(name) && (!/\s/.test(name) || /[\/]/.test(name))
+const isFile = name => /\.[cm]?[jt]sx?$/.test(name) && (!/\s/.test(name) || /[/\\]/.test(name))
 /** The names of the cases a run lists, as passed or failed, in both reporters (spec's ✔ and ✖ lines, tap's ok and not ok lines). */
 const casesOf = output => output.split(/\r?\n/).flatMap((line) => {
   const name = /^\s*[✔✖] (.+) \([\d.]+ms\)/.exec(line)?.[1] ?? /^\s*(?:not )?ok \d+ - (.+?)(?: # .*)?$/.exec(line)?.[1]
