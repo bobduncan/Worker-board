@@ -13,13 +13,15 @@
  * since B1598: work/keptDecide.mjs; with a
  * block it files asks, which read the goal map, the recaps and the card's step: `readsStoreFacts`), `pull` (its line is written after
  * the answer), `health` (B736's own path), `asset`, `incident`, `incident-fix`, `save-log`, `whoami`, `list` (a read whose wait
- * words lag as the page's do), and `note` unless it is of a goal. Not `take` nor `next` (the verifier of 2026-11-11): their answer
- * carries the recap rows' words of the step (`rowWordsBlock`), which a verdict just written must reach; the take path reads the
- * state anew itself anyway. Everything else (ask, new, refine, refined, answer, withdraw, words, pause-state while pausing or resuming (B1139: kept-safe while the store's pause is running), pause, resumed, drop,
+ * words lag as the page's do), `note` unless it is of a goal, and since B1749 `next` (X93: 49 of 2 December's 73 slow calls were a
+ * `next` waiting 3 to 9 s for a whole rebuild after a write): its answer carries the recap rows' words of the step (`rowWordsBlock`),
+ * which a verdict just written must reach (the verifier of 2026-11-11), so a `next` answered from the kept state reads the recap rows
+ * itself (server.mjs `workCtx`, sources.mjs `recapRowsNow`); its wait words of the lines (the ready list's held steps, the recap waits)
+ * lag as list's do. Not `take`: its own path reads the state anew anyway. Everything else (ask, new, refine, refined, answer, withdraw, words, pause-state while pausing or resuming (B1139: kept-safe while the store's pause is running), pause, resumed, drop,
  * close, checked, ...) reads the goal map, the recaps, the ready list or the lanes and waits for a fresh state when a write came
  * since the last read.
  */
-export const KEPT_SAFE_ACTIONS = Object.freeze(new Set(['step', 'report', 'block', 'unblock', 'turn-ended', 'pull', 'health', 'asset', 'incident', 'incident-fix', 'save-log', 'whoami', 'list']))
+export const KEPT_SAFE_ACTIONS = Object.freeze(new Set(['step', 'report', 'block', 'unblock', 'turn-ended', 'pull', 'health', 'asset', 'incident', 'incident-fix', 'save-log', 'whoami', 'list', 'next']))
 
 /** A kept state older than this is read anew before a work call is answered from it (no page open, no loop ran). */
 export const KEPT_STATE_MS = 60_000

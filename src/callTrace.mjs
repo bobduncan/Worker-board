@@ -311,7 +311,7 @@ function callOf(arrivals) {
   const own = arrivals.filter(one => one.repeat !== true)
   const worked = (own.length === 0 ? arrivals : own).reduce((a, b) => ((b.marks?.answered ?? 0) > (a.marks?.answered ?? 0) ? b : a))
   return { ...last, arrived: first.arrived, beforeBoard: first.beforeBoard, marks: worked.marks, cut: worked.cut, inFlight: worked.inFlight,
-    action: worked.action ?? last.action, decideWhy: worked.decideWhy, rebuilds: mostOf(arrivals, 'rebuilds'), arrivals: arrivals.length }
+    action: worked.action ?? last.action, decideWhy: worked.decideWhy, stateWhy: worked.stateWhy, rebuilds: mostOf(arrivals, 'rebuilds'), arrivals: arrivals.length }
 }
 
 /**
@@ -382,7 +382,9 @@ export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc =
  * each slow call by code (until B1631 only the slowest action's largest part: a call behind a slower one was never named): the calls
  * grouped by their action and their own largest part (null without a marked part), `[{ action, part, pct, calls, inFlight, rebuilds }]`,
  * the longest waited in all first and none left out: that part's share of the group's time, its calls' count, the most calls in flight
- * at one's arrival and the most state rebuilds during one (null where the trace does not say). PURE.
+ * at one's arrival and the most state rebuilds during one (null where the trace does not say). B1749 (X93): and `afterWrite`, how many of
+ * its calls read the state anew because a write came since the last read (their `stateWhy` 'dirty', server.mjs `keptStateFor`): a whole
+ * rebuild the call waited for after a write somewhere. PURE.
  */
 export function slowActionsOf(calls) {
   const groups = new Map()
@@ -401,7 +403,7 @@ export function slowActionsOf(calls) {
     const shares = sharesOf(list)
     const whole = Object.values(shares).reduce((a, b) => a + b, 0)
     return { action, part, pct: part !== null && whole > 0 ? Math.round((shares[part] / whole) * 100) : null, calls: list.length,
-      inFlight: mostOf(list, 'inFlight'), rebuilds: mostOf(list, 'rebuilds') }
+      inFlight: mostOf(list, 'inFlight'), rebuilds: mostOf(list, 'rebuilds'), afterWrite: list.filter(call => call.stateWhy === 'dirty').length }
   })
 }
 
