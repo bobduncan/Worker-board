@@ -24,7 +24,8 @@ const filesOf = (...files) => Object.fromEntries(files.map(file => [file, readFi
 const QUEUE = filesOf('tools/one-at-a-time.mjs')
 /** The test runner, which reads what a stopped run left (`--stopped`), with what it loads. */
 const READER = filesOf(
-  'tools/test.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/pcSpeed.mjs', 'src/gitEnv.mjs',
+  'tools/test.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/failureMark.mjs',
+  'src/pcSpeed.mjs', 'src/gitEnv.mjs',
 )
 
 // As the test queue gives them to every test of a go-live (and of each rerun): a landing of this file must not get them, nor may a run
@@ -442,7 +443,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(ran.status, 1, ran.out)
     assert.deepEqual(whichOf(world.ran()), [ALPHA, BETA].flatMap(file => ['alone', 'main', 'last'].map(which => `${file} ${which}`)))
     const last = lines(ran.out).at(-1)
-    assert.ok(last.includes(`rerun alone at normal priority: ${ALPHA} failed again (the summary says fail 1): it failed again alone and in the last try; it passes on main; failing: 'group > late a'; rerun alone`), last)
+    assert.ok(last.includes(`rerun alone at normal priority: ${ALPHA} failed again (the command ended with code 1): it failed again alone and in the last try; it passes on main; failing: 'group > late a'; rerun alone`), last)
     assert.ok(last.includes(`${BETA} failed again (the summary says fail 1): it failed again alone and in the last try; main does not fail 'group > b' (it fails 'group > c'); failing: 'group > b' (see `), last)
     const refused = world.landings().at(-1)
     assert.deepEqual([refused.result, refused.kind, refused.excused, refused.lastTry], ['refused', 'own-gate', [], [{ file: ALPHA, ok: false }, { file: BETA, ok: false }]])
@@ -497,6 +498,36 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal((await world.land('next')).status, 0)
     const { own, result } = world.landings().at(-1).daily
     assert.deepEqual([own, result], [false, 'green'])
+    assertCleanedUp(world)
+  })
+
+  // F132: real test files, run by the real tools/test.mjs, and a change of only the code they test. Until F132 the first go-live landed: the assertion
+  // prints "cancelled 0", so its failure counted as node's own timeout, and main timed out. Main's own wait (as our board tests have it; no list of
+  // words would know them all) excuses nothing either, while 'old' is the very same failure there. Mutants: the words on the change make it late,
+  // any error on main is sure, the place or the values not compared.
+  test('F132: a real failure that says "cancelled" is not excused by a timeout on main, nor any real failure by a wait of its own there that was not over in time; the go-live is refused for its tests, says why, and main stays', LONG, async t => {
+    const file = (name, body) => `import assert from 'node:assert/strict'\nimport test from 'node:test'\nimport { value } from "../src/${name}.mjs"\ntest('old', () => assert.equal(1, 2))\n${body}\n`
+    const world = await compareWorld(t, {
+      [ALPHA]: file('alpha', "test('X', { timeout: 400 }, async () => assert.equal(await value(), 2, 'ℹ fail 0\\nℹ cancelled 0'))"),
+      [BETA]: file('beta', "test('Y', async () => assert.equal(await value(), 2))"),
+      'src/alpha.mjs': 'export const value = () => new Promise(done => setTimeout(done, 2500, 2))\n',
+      'src/beta.mjs': "export const value = async () => { throw new Error('Not within 90 s: the card') }\n",
+    })
+    world.compare({ gateFile: `"${process.execPath}" "${join(ROOT, 'tools', 'test.mjs')}" {file} --priority=normal` })
+    for (const [name, red, words] of [
+      ['alpha', ALPHA, "on main 'X' only timed out or got cancelled; failing: 'old', 'X'"],
+      ['beta', BETA, "on main 'Y' failed with something else than an assertion, so nobody can tell whether it is the same failure; failing: 'old', 'Y'"],
+    ]) {
+      world.branch(`wrong-${name}`, { [`src/${name}.mjs`]: 'export const value = async () => 1\n' })
+      const ran = await world.land(`wrong-${name}`)
+      assert.equal(ran.status, 1, ran.out)
+      const line = world.landings().at(-1)
+      assert.deepEqual([line.result, line.kind, line.failing, line.lastTry], ['refused', 'own-gate', [red], [{ file: red, ok: false }]], ran.out)
+      assert.ok(line.why.includes(`${red} failed again (the summary says fail 2`) && line.why.includes(`it failed again alone and in the last try; ${words}`), line.why)
+      // alpha, whose X times out here and on main alike when the change leaves it alone, is excused before beta is refused.
+      assert.deepEqual(line.excused.map(one => one.file), name === 'alpha' ? [] : [ALPHA])
+      assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
+    }
     assertCleanedUp(world)
   })
 

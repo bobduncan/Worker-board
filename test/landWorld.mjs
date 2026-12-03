@@ -87,8 +87,10 @@ export async function boardState(port) {
  * This process's environment without the queue's and the go-live's own variables. A test runs inside a run of the test queue in every
  * go-live, and that gives it HEAVY_RUN_HELD=1: a queue tool it starts would then take no slot and say no "runs now" (the core review
  * of 2026-11-30: a test of the mod check's slot would have failed in every go-live, and passed when run by itself).
+ * F132: nor what a test run gives its files (NODE_TEST_CONTEXT, NODE_TEST_WORKER_ID) or its own limits (TEST_STALL_MS and so on). No test run
+ * starts a real go-live. With NODE_TEST_CONTEXT, a test run that the go-live starts skips every file: code 0 and no summary.
  */
-export const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:HEAVY_RUN|GOLIVE)_/i.test(name)))
+export const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:HEAVY_RUN|GOLIVE|NODE_TEST|TEST)_/i.test(name)))
 
 /** Gives the made-up checkouts, remote, boards and settings of one test; everything is removed after it. */
 export async function makeWorld(t, { live = false } = {}) {
