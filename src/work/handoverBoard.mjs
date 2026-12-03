@@ -401,3 +401,27 @@ export async function handoverPass({ state, dir, outbox, apply, config, installe
   }
   return { decided, wrote, failed }
 }
+
+/**
+ * B1703: the look's delivery and then the hand-over's pass. A delivery that fails no longer keeps the pass from running (a given
+ * task must still go back): its error fails the look as before, once the pass ran. `runPass(fn)` runs the pass as the loop
+ * `handover` (null: the board is not on the sequence); inside it a pass's failures (one worker's failed write or take-back, tried
+ * again at the next pass) fail that loop, after the reads are `reset`, so the next look reads what did get written.
+ */
+export async function deliverAndPass({ deliver, reset, runPass, pass }) {
+  let deliveryFailed = null
+  const done = await deliver().catch(error => {
+    deliveryFailed = error
+    return null
+  })
+  if (done !== null && done.moved.length + done.sent.length + done.withdrawn.length + done.closed.length > 0) reset()
+  if (typeof runPass === 'function') {
+    await runPass(async () => {
+      const passed = await pass()
+      const failed = passed.failed ?? []
+      if (passed.wrote > 0 || failed.length > 0) reset()
+      if (failed.length > 0) throw new Error(failed.join('; '))
+    })
+  }
+  if (deliveryFailed !== null) throw deliveryFailed
+}

@@ -2931,7 +2931,7 @@ page click with its Retry, a failed word's new copy after a restart); no real ca
    restart ends it: a rule then makes its word again, but a click's word, or `settle`'s new word for a stopped chat, is lost.
 7. **Limits.** If every append takes over 60 seconds, the kept words are written again and again at that pace, and can't
    be taken until one is faster; the loop shows it as a failure. A board that restarts before a kept word is written has
-   lost it, as before. A write that fails after
+   lost it, as before; a hand-over envelope lost so no longer strands its task (B1703: the net goes by the step). A write that fails after
    some of its lines reached the file (a full disk) leaves them there, and the next start reads them: a word can then go
    twice, also one that `retryFailed` or `revive` sent again, which went once before B1668. A close that lands before its
    word's own first line (a `say` whose write Windows holds up) reads as waiting after a restart. A key that can't be
@@ -6713,6 +6713,11 @@ idle with nothing in the background (B), the take (K: working). The refresh only
 board's running time (`NET_MS`; the time the board was off left out): the task goes back once ("did not answer its
 hand-over"), the envelope is marked (`netAt`), the worker shows **unknown** "did not answer its hand-over (B12)" and gets
 nothing until its next event. The net never retries by the clock (the person's answer to question 4).
+B1703: the net goes by the step. A step queued for the worker counts as given for as long as it is queued: an envelope whose net
+fired (`netAt`) while its step is still queued (its take-back failed, or the board ended first) has the step taken back again at
+each pass, with no second mark; and a give with no envelope of its own (the board ended before one was on file) has the worker
+handing for 10 minutes of running time from the step's Since, then the step goes back "its hand-over was lost", with no mark and
+no alarm. Only the board's own take-back is tried again, never the hand-over (see "A given task always goes back (B1703)").
 
 **The envelope** is one outbox message, command `handover`, to the worker, with its fields beside the usual ones (kept
 like a work line, never retried by the outbox, closed when its task is no longer given to it). It is the turn-ended
@@ -6750,6 +6755,9 @@ for another, and since step 6 the old rules are gone for every worker:
   In place of not-taking. Fix 0.31.0: not for a lone clear that the board's start sweep settled (`dropped` with the
   why "a lone clear from before 0.31.0, never answered" or the older "no clear goes alone since Workers mod 0.31.0: ..."): X141 counted ba127291
   104 times. Not every `dropped` envelope: the net closes its own waiting envelope `dropped` too, and that one is the miss.
+  B1703: it counts a net only once its step is no longer queued for that worker (until then the pass takes it back again and the
+  loop `handover` shows why), and the net's own take-back ("taken back from <worker>: did not answer its hand-over"), which can
+  now come after its mark, is no handling.
 - `ready-while-free`: such a worker is free only in the hand-over's own **free** (its lane's `handover.state`), never by
   the hand-out's older reading (R7, X111). B1008 (X142-X147): one finding per free worker, key `ready-while-free <worker>`,
   its waiting tasks in text and evidence, never one per ready task (one cause made six incidents).
@@ -9748,7 +9756,8 @@ a clear. Tests: `test/lazyClearReplay.test.mjs` (the real records, `test/fixture
    `test/typedKeepsMod.test.mjs`.
 2. **strandedGives never takes back a step whose hand-over envelope is in flight, and an unknown mod is not "off"** (`src/work/handOut.mjs`
    `strandedGives` with the outbox `sent`, passed in by reconcile.mjs as `decide` gets its envelopes; `isEnvelopeInFlight`: command
-   `handover`, a task, `waiting` or `taken`, no outcome, the net not fired for it). A lane that is off the sequence keeps a step the
+   `handover`, a task, `waiting` or `taken`, no outcome, the net not fired for it; B1703: one the net fired for is decide's, which takes
+   its step back at each pass until it is). A lane that is off the sequence keeps a step the
    board gave it while an envelope of that step to it is in flight, and while its mod is null (the board has heard no version: a
    worker just after its clear). Only a lane with a KNOWN mod older than `HANDOVER_MOD`, or the setting "timers", loses the given
    step at once. Both holds last 10 minutes (`NET_MS`) after the give at most, so nothing waits for ever (an unknown lane has no
@@ -11699,3 +11708,42 @@ The places: `cpu.mjs` `powershell` (the CPU levels, the sync check, the busiest 
 `codex.mjs` `findStoreCodex` (a path), `newProject.mjs` `makeShortcuts` (names and error texts). Not changed: land.ps1 (it writes
 its list into a UTF-8 file itself), the test queue's fence (numbers only), netstat (port and process id only), and what the board
 sends on PowerShell's standard input. Tests: `test/psText.test.mjs`, `test/psTextWindows.test.mjs` (real processes, Windows only).
+
+## A given task always goes back (B1703, 2026-12-03; chat 1's B1668 review)
+
+Before: when the hand-over's net fired, the pass closed the envelope and wrote its mark (`netAt`) in two writes that changed memory
+first, then took the step back and ignored the answer. A failed write (the outbox held by Windows from minute 9 to 12, or only the
+mark's write, once), a take-back that could not be written, or a board that ended just before it, left the mark standing and the
+step queued for that worker for good: later passes saw `netAt` and stopped, the worker got nothing else, and `handover-unanswered`
+said the step went back. A board that ended right after a give, before its envelope was on file, left no envelope at all: no rule
+said anything and the worker read as free. Trials: `logs/blocked-outbox-trial/` in the project folder (19 played cases; no real case
+was found in 1,159 hand-overs).
+
+Now (`src/work/handover.mjs` `decide`, `src/work/handoverBoard.mjs` `handOver`, `handoverPass`, `deliverAndPass`, `src/store.mjs`
+`endHandover`, `src/supervisor/rules/watch.mjs`):
+
+1. **The net goes by the step.** An envelope counts as in flight for as long as its step is queued for the worker, also after its
+   net fired: then the next pass takes the step back again (`UNANSWERED_WHY`), with no second mark. An envelope of an older give of
+   the same step (made before the step's Since, a minute's slack) never counts for a new give. A step queued for the worker with no
+   envelope of its own is a lost hand-over: the worker reads as handing for `NET_MS` of running time from the Since (the board's off
+   time left out), then the step goes back with `LOST_WHY` ("its hand-over was lost"): not the worker's fault, so no mark, no alarm,
+   and it may get the next step. In a pause or with a full limit it goes back at once, like any other.
+2. **One line ends the envelope** (`endHandover`): the close (only while it waits) and `netAt` in one write, before the take-back.
+   In memory it is closed first, so nobody takes it meanwhile; when the write fails, only the fields this call set go back, and
+   only while they still say what it set (an answer of the chat's that came during the write stays), and the next pass decides
+   anew. Why not the mark last: if only its write failed, the step would be back with nothing saying the worker did not answer,
+   and the same step would go to it again a minute later. `close` and `update` stay as they are for everyone else.
+3. **The take-back's answer is read.** Refused or thrown: the step is read again; still queued for this worker, the pass names
+   "B12 could not be taken back from Worker 1: <why>"; taken by the worker meanwhile, no failure. Either way nothing is given in
+   that pass. At a turn's end a failed take-back fails no call (the server logs it): nothing is given, and the net takes the step
+   back at the latest. A give-back whose "go on" line can't be closed still answers that the step went back, with the failure.
+4. **Each worker on its own** (`handoverPass`): what fails for one never stops another's take-back or give; the pass returns
+   `failed`. The look (`deliverAndPass`): the pass runs also when the delivery failed (whose error still fails the look as
+   before), and a pass with failures resets the reads, then fails the loop `handover`, which clears at the next pass that works.
+5. **The alarm** (`handover-unanswered`) counts a net only once its step is no longer queued for that worker.
+
+Not in it: failed writes of `close` and `update` elsewhere (B1717), a turn's waiting line (`LINE_WAIT_MS`), the wake's rules, when
+the net fires, and any new try of a hand-over. Failing looks like: a step queued for the same worker over 15 minutes of running time
+with no waiting line; `handover-unanswered` saying a step went back while it is queued; a worker given the line of a step no
+longer its own. Tests: `test/work/handoverNet.test.mjs` (decide, the one line, the look, the give-back),
+`test/work/handoverNetPlayed.test.mjs` (the played cases with the real state, pass, work API and file store).

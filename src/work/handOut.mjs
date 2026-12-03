@@ -258,7 +258,8 @@ const ENVELOPE_COMMAND = 'handover'
 
 /**
  * Fix 0.31.0: whether an outbox message is a hand-over envelope with a task that is still in flight: waiting or taken, no
- * outcome, and the net not fired for it (handover.mjs `decide` takes the task of one the net fired for back itself).
+ * outcome, and the net not fired for it (handover.mjs `decide` takes the task of one the net fired for back itself, again at each
+ * pass while it is still queued: B1703).
  */
 export const isEnvelopeInFlight = message => message?.command === ENVELOPE_COMMAND && typeof message.step === 'string' && ['waiting', 'taken'].includes(message.state)
   && (message.outcome ?? null) === null && message.netAt === undefined
