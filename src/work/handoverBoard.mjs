@@ -14,7 +14,7 @@
 
 import { RESTART_COMMAND, restartWords } from './modRollout.mjs'
 import { EFFORTS, chatEffort, effortOf, effortWords, isSetRefused, modelOf, readBackMarkOf, runSettings, sameModel, setsRefusedOf, settingOf } from './effort.mjs'
-import { CLEAR_ONLY_CLOSED_WHY, CLEAR_ONLY_TAKEN_WHY, HANDOVER_COMMAND, contractOf, decide, envelopesOf, failedWhy, isClearOwedOnly, mergeStages, onSequence } from './handover.mjs'
+import { CLEAR_ONLY_CLOSED_WHY, CLEAR_ONLY_TAKEN_WHY, HANDOVER_COMMAND, contractOf, decide, envelopesOf, failedWhy, isClearOwedOnly, isQueuedFor, mergeStages, onSequence } from './handover.mjs'
 import { giveBackStep } from './giveBack.mjs'
 import { GIVE_BACK_MINUTES, RESUME_MINUTES, continuationOf, standOf } from './holderTimers.mjs'
 import { isHolding } from './pause.mjs'
@@ -265,13 +265,28 @@ export async function handOver({ lane, state, dir, outbox, apply, config, instal
   // waiting "go on" line is closed only once the step went back: a refused give-back changes nothing.
   if (decision.giveBack !== null) {
     const back = await giveBackStep({ ...decision.giveBack, apply, ...(typeof log === 'function' ? { log } : {}) })
-    if (back?.ok === true && decision.close !== null) await outbox.close(decision.close, 'dropped', `${decision.giveBack.step} was given back by the board`, now)
-    return { decision: { ...decision, givenBack: back?.ok === true }, envelope: null }
+    // B1703: a close that fails after the step went back never hides the give-back: the answer still says it went back, the failure
+    // shows (the pass's `failed`), and the outbox sweep closes the line later.
+    let failed = null
+    if (back?.ok === true && decision.close !== null) {
+      await outbox.close(decision.close, 'dropped', `${decision.giveBack.step} was given back by the board`, now)
+        .catch(error => { failed = `${decision.giveBack.step}'s go-on line could not be closed for ${lane.name}: ${String(error?.message ?? error)}` })
+    }
+    return { decision: { ...decision, givenBack: back?.ok === true }, envelope: null, ...(failed === null ? {} : { failed }) }
   }
-  if (decision.close !== null) await outbox.close(decision.close, 'dropped', decision.takeBack?.why ?? decision.why ?? 'its hand-over ended', now)
-  if (decision.net !== null) await outbox.update(decision.net, { netAt: now })
+  if (decision.close !== null || decision.net !== null) {
+    const why = decision.close === null ? null : decision.takeBack?.why ?? decision.why ?? 'its hand-over ended'
+    await outbox.endHandover(decision.close ?? decision.net, { why, netAt: decision.net === null ? null : now }, now)
+  }
   if (decision.takeBack !== null) {
-    await apply({ action: 'advance', id: decision.takeBack.id, to: 'refined', takeBack: { chat: lane.name, stuck: false, why: decision.takeBack.why } }).catch(() => null)
+    const { id, why } = decision.takeBack
+    const back = await apply({ action: 'advance', id, to: 'refined', takeBack: { chat: lane.name, stuck: false, why } }).catch(error => ({ ok: false, why: String(error?.message ?? error) }))
+    if (back?.ok !== true) {
+      // B1703: still given to it: nothing more for this worker now, and the next pass takes it back again. Else the worker just took
+      // it: no failure. A store that can't be read counts as still given.
+      const isStill = await readStore(dir, fs).then(again => isQueuedFor(again.items, id, lane.name, state.chatPrefix ?? ''), () => true)
+      return { decision: { ...decision, give: null, envelope: null }, envelope: null, failed: isStill ? `${id} could not be taken back from ${lane.name}: ${back?.why ?? 'no answer'}` : null }
+    }
   }
   const refused = new Set()
   for (let tries = 0; decision.give !== null && tries < 3; tries += 1) {
@@ -336,7 +351,9 @@ export async function handoverPass({ state, dir, outbox, apply, config, installe
   // Signals change 4, D.5: the running workers first, so a ready task goes to a running free one before a sleeper.
   const lanes = (state.chats ?? []).filter(lane => onSequence(lane, config)).sort((a, b) => (a.isRunning === true ? 0 : 1) - (b.isRunning === true ? 0 : 1))
   const decided = []
+  const failed = []
   let wrote = 0
+  // Each worker on its own: what fails for one never keeps another's task from going back.
   for (const lane of lanes) {
     await inTurn(dir, async () => {
       const sent = outbox.outbox()
@@ -379,7 +396,8 @@ export async function handoverPass({ state, dir, outbox, apply, config, installe
       const done = await handOver({ lane, state, dir, outbox, apply, config, installed, now, newId, event: { kind: 'pass' }, fs, isPushed, log, wakes, landingNow, landingsOf })
       decided.push({ chat: lane.name, state: done.decision.state })
       if (done.envelope !== null || done.decision.takeBack !== null) wrote += 1
-    })
+      if (typeof done.failed === 'string') failed.push(done.failed)
+    }).catch(error => { failed.push(String(error?.message ?? error)) })
   }
-  return { decided, wrote }
+  return { decided, wrote, failed }
 }

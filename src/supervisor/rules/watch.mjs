@@ -28,7 +28,7 @@ import { EFFORTS, chatEffort, effortOf, effortSaid, familyOf, modelOf } from '..
 import { chainTries, chainWaitOf, noTriedBefore, reviewWaitOf, unblockedOf, waitsForPerson } from '../../work/resultCheck.mjs'
 import { madeAtMs, openQaTaskOf, qaStandOf } from '../../work/qaTask.mjs'
 import { isWordingOnly } from '../../work/recapWords.mjs'
-import { BAN_WHY_MARK, CLEAR_ONLY_CLOSED_WHY, CLEAR_ONLY_TAKEN_WHY, NET_MS, STATES, UNANSWERED_WHY, clearOutcomesOf, envelopesOf } from '../../work/handover.mjs'
+import { BAN_WHY_MARK, CLEAR_ONLY_CLOSED_WHY, CLEAR_ONLY_TAKEN_WHY, NET_MS, STATES, UNANSWERED_WHY, clearOutcomesOf, envelopesOf, isQueuedFor } from '../../work/handover.mjs'
 import { readingAgeMinutes } from '../../limits.mjs'
 import { OTHER_ACCOUNT_TAIL, RESTART_WHY } from '../../ownChat.mjs'
 import { BOUNDED_RULES, COUNTS_BY_KEY } from './repair.mjs'
@@ -1758,13 +1758,15 @@ const HISTORY_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):\s*
  * Change 4's follow-up: whether a step was handled after `since`: a History line after it that moves the step (" → "),
  * gives it to a worker ("given by the board to", "given to"), or is the person's. Null item: not handled.
  */
-function handledSince(item, since) {
+function handledSince(item, since, name = null) {
   if (item === null || item === undefined || !Number.isFinite(since)) return false
   return (item.sections?.get('History') ?? []).some(entry => {
     const found = HISTORY_WHO.exec(entry)
     if (found === null) return false
     const at = sinceMs(found[1])
     if (!Number.isFinite(at) || at <= since) return false
+    // The net's own take-back, which can come after its mark: it handles nothing.
+    if (name !== null && found[3].includes(`taken back from ${name}: ${UNANSWERED_WHY}`)) return false
     return found[2].trim().toLowerCase() === 'person' || / → /.test(found[3]) || /\bgiven (?:by the board )?to\b/.test(found[3])
   })
 }
@@ -1789,7 +1791,9 @@ function handoverUnanswered(view) {
       if (envelope.state === 'delivered') continue
       // Change 4's follow-up (2026-11-02, X119 counted 71 times hours after its net): a miss whose task was handled since
       // (taken, given to another worker, moved or touched by the person) is not found again: its look ends at that move.
-      if (typeof envelope.step === 'string' && handledSince(view.items?.get(envelope.step), envelope.netAt)) continue
+      if (typeof envelope.step === 'string' && handledSince(view.items?.get(envelope.step), envelope.netAt, lane.name)) continue
+      // The net counts once its step is back: until then the pass takes it back again at each look, and its failure shows.
+      if (typeof envelope.step === 'string' && isQueuedFor(view.items ?? new Map(), envelope.step, lane.name, view.prefix)) continue
       // The key (2026-11-02, the lead's defect note after change 4: a key with the wake record's spell took a lane or report
       // time, so the same misses opened again at every lane change, X124-X130 in 17 minutes): the rule, the chat and the
       // envelope's id, which never changes. One finding per envelope; a bounce through four workers is four misses.

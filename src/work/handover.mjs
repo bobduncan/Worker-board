@@ -45,6 +45,7 @@ export const STATES = Object.freeze({
 
 /** The History words of the take-backs (spec part 3: "the take-back with a new why"). */
 export const NOT_TAKEN_WHY = 'did not take it in its turn'
+export const LOST_WHY = 'its hand-over was lost'
 export const UNANSWERED_WHY = 'did not answer its hand-over'
 /**
  * The lazy clear (D8) and Fix 0.31.0 part 4: the whys the board's start sweep (handoverBoard.mjs `closeClearOnly`) closes a lone
@@ -227,7 +228,7 @@ export const holdsForGive = (items, name, prefix = '') => [...items.values()].so
 /** The step the worker holds now (taken, in progress or waiting on you), or undefined. */
 export const holdingOf = (items, name, prefix) => [...items.values()].find(item => kindOf(item) === 'step' && HOLDS.includes(stateOf(item)) && isMine(item, name, prefix))
 
-const isQueuedFor = (items, id, name, prefix) => {
+export const isQueuedFor = (items, id, name, prefix) => {
   const item = items.get(id)
   return item !== undefined && stateOf(item) === 'queued' && isMine(item, name, prefix)
 }
@@ -423,7 +424,17 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   const envelopes = all.filter(one => one?.kind !== RESUME_KIND)
   const resumes = all.filter(one => one?.kind === RESUME_KIND)
   const last = envelopes.at(-1) ?? null
-  const inFlight = last !== null && typeof last.step === 'string' && last.netAt === undefined && isQueuedFor(items, last.step, name, prefix) ? last : null
+  // The safety net goes by the step: a step given to this worker is in flight for as long as it's queued for it, also when the net
+  // fired already (its take-back failed) or it has no envelope at all (the board ended before one was on file).
+  // An envelope of an older give of the same step (made before the step's Since, a minute's slack for the rounding) never counts
+  // for a new give whose own envelope was lost: that one goes by its Since.
+  const isThisGive = envelope => {
+    const since = sinceMs(valueOf(items.get(envelope.step), 'Since'))
+    return !Number.isFinite(since) || !Number.isFinite(envelope.at) || envelope.at >= since - MIN
+  }
+  const inFlight = last !== null && typeof last.step === 'string' && isQueuedFor(items, last.step, name, prefix) && isThisGive(last) ? last : null
+  const lost = inFlight === null ? [...items.values()].find(item => kindOf(item) === 'step' && isQueuedFor(items, valueOf(item, 'Id'), name, prefix)) ?? null : null
+  const queuedId = inFlight !== null ? inFlight.step : lost === null ? null : valueOf(lost, 'Id')
   const closeOf = envelope => (envelope?.state === 'waiting' ? envelope.id : null)
 
   // 1. The pause and the limits come first: nothing starts a turn; the clear waits for the resume (open question 3).
@@ -434,7 +445,7 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     const held = holdingOf(items, name, prefix)
     const staleGoOn = held === undefined ? null : resumes.find(one => one.state === 'waiting' && markerStep(one.resume) === valueOf(held, 'Id')) ?? null
     const closing = inFlight !== null ? closeOf(inFlight) : staleGoOn === null ? null : staleGoOn.id
-    return result(STATES.SUSPENDED, why, inFlight === null ? (closing === null ? {} : { close: closing }) : { takeBack: { id: inFlight.step, why }, close: closing, step: inFlight.step })
+    return result(STATES.SUSPENDED, why, queuedId === null ? (closing === null ? {} : { close: closing }) : { takeBack: { id: queuedId, why }, close: inFlight === null ? null : closing, step: queuedId })
   }
   // 2. Its own step: the take ended the hand-over.
   const holding = holdingOf(items, name, prefix)
@@ -465,8 +476,13 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   // The one task in flight (the spec's events table: T, D and the net).
   const report = worker.report ?? null
   let takenBack = null
+  if (lost !== null) {
+    return runningMs(sinceMs(valueOf(lost, 'Since'))) < NET_MS ? result(STATES.HANDING, null, { step: queuedId })
+      : result(STATES.UNKNOWN, `${LOST_WHY} (${queuedId})`, { step: queuedId, takeBack: { id: queuedId, why: LOST_WHY } })
+  }
   if (inFlight !== null) {
     const id = inFlight.step
+    if (Number.isFinite(inFlight.netAt)) return result(STATES.UNKNOWN, `${UNANSWERED_WHY} (${id})`, { step: id, takeBack: { id, why: UNANSWERED_WHY }, close: closeOf(inFlight) })
     const isCarried = inFlight.state !== 'waiting'
     // B1160: its set word was refused by the app: the same task again at once, without its set (no take-back, no bounce).
     if (isSetRefused(inFlight)) {

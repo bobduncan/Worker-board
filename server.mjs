@@ -3315,7 +3315,9 @@ async function main(args) {
         done = await decideBy('kept failed')
       }
       if (done === null) return null
-      if (done.envelope !== null || done.decision.takeBack !== null || done.decision.give !== null || done.decision.net !== null) {
+      // B1703: a take-back that failed at a turn's end fails no call: nothing was given, and the next pass takes the step back.
+      if (typeof done.failed === 'string') console.log(`Hand-over: ${done.failed}; the next pass tries again.`)
+      if (done.envelope !== null || done.decision.takeBack !== null || done.decision.give !== null || done.decision.net !== null || typeof done.failed === 'string') {
         work.reset?.()
         readState.reset()
       }
@@ -5525,11 +5527,14 @@ async function main(args) {
         // Autopilot (2026-10-31): the board routes the open asks, takes the advice, wakes the main chat for its asks and hands on
         // what waited too long (src/work/autopilot.mjs); on its own, so a failure stops no delivery.
         await loops.run('autopilot', () => autopilotNow(state))
+        // B1703: a delivery that fails no longer keeps the hand-over's pass from running (a given task must still go back); its
+        // error still fails this look as before, once the pass ran.
+        let deliveryFailed = null
         const done = await deliverWork({
           state, dir: workDir, assetsDir, outbox: store, apply: body => workAction(body, 'server'), now: clock(), maxChars: config.maxMessageChars,
           newId: () => randomBytes(8).toString('hex'), keep,
-        })
-        if (done.moved.length + done.sent.length + done.withdrawn.length + done.closed.length > 0) {
+        }).catch(error => { deliveryFailed = error; return null })
+        if (done !== null && done.moved.length + done.sent.length + done.withdrawn.length + done.closed.length > 0) {
           work.reset?.()
           readState.reset()
         }
@@ -5538,12 +5543,16 @@ async function main(args) {
         if (config.handover === 'sequence') {
           await loops.run('handover', async () => {
             const passed = await handoverPass({ state: await readState(), dir: workDir, outbox: store, apply: body => workAction(body, 'server'), config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }) })
-            if (passed.wrote > 0) {
+            // B1703: a failed write or take-back of one worker (tried again at the next pass) shows as this loop's failure, after the
+            // reads are reset, so the next look reads what did get written.
+            if (passed.wrote > 0 || passed.failed?.length > 0) {
               work.reset?.()
               readState.reset()
             }
+            if (passed.failed?.length > 0) throw new Error(passed.failed.join('; '))
           })
         }
+        if (deliveryFailed !== null) throw deliveryFailed
         loops.succeeded('reconcile')
         // P5 (2026-11-09): every item on the person's lists re-checks itself with a test the board already has (an ask whose step ended, a wake line
         // of a chat that ran since, a Supervisor's alarm whose incidents are over); what is not true comes down with a record of why. On its own,
