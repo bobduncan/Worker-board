@@ -333,6 +333,11 @@ const assertedBy = (output) => {
   }
   return undefined
 }
+/** What caught() needs of a failed run, only what there is: the first case that failed by an assertion, and the test files that failed whole. */
+const extra = (output) => {
+  const [by, files] = [assertedBy(output), filesFailed(output)]
+  return { ...(by === undefined ? {} : { by }), ...(files.length === 0 ? {} : { files }) }
+}
 /** The test files a run lists as failed whole (they cannot load, or throw outside a case), for the words of a run that was not caught. */
 const filesFailed = output => failuresOf(output).map(block => failureOfCase(block)).filter(one => one.name !== undefined && isFile(one.name)).map(one => `${one.name} (${one.error})`)
 
@@ -368,7 +373,7 @@ export function answerOf({ status, signal, error, stdout, stderr }, { limits = [
   const verdict = gatePassed(output, 'board', status)
   if (verdict.unsure) return none(`${verdict.why}, but each failure has words of a time limit, so text cannot tell whether it is a slow PC`)
   if (verdict.ok && casesOf(output).length === 0) return none('no case ran')
-  if (verdict.ok || verdict.cause === 'tests') return { answer: true, ok: verdict.ok, text: verdict.why ?? 'green', limit: false, by: assertedBy(output), files: filesFailed(output) }
+  if (verdict.ok || verdict.cause === 'tests') return { answer: true, ok: verdict.ok, text: verdict.why ?? 'green', limit: false, ...extra(output) }
   const failed = failuresOf(output).map(limitOf)
   const byLimit = verdict.code === 1 && verdict.stop === undefined && /^ℹ tests [1-9]\d*\s*$/m.test(output) && failed.length > 0 && failed.every(name => limits.includes(name))
   return byLimit ? { answer: true, ok: false, text: `caught by a time limit: ${failed.join(', ')}`, limit: true } : none(verdict.why)

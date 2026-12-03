@@ -718,8 +718,10 @@ for (const [what, more] of [
   })
 }
 
+/** An answer without what only caught() reads (`by`, `files`). */
+const core = ({ by: _by, files: _files, ...rest }) => rest
 const RAN = { status: 0, signal: null, stdout: '', stderr: '' }
-const summary = (fail, cancelled = 0) => `✔ a test\nℹ tests ${fail + cancelled + 3}\nℹ pass 3\nℹ fail ${fail}\nℹ cancelled ${cancelled}\n`
+const summary = (fail, cancelled = 0) => `✔ a test (0.5ms)\nℹ tests ${fail + cancelled + 3}\nℹ pass 3\nℹ fail ${fail}\nℹ cancelled ${cancelled}\n`
 const failing = (...cases) => `\n✖ failing tests:\n${cases.map(([name, why]) => `\ntest at test\\a.test.mjs:1:1\n✖ ${name} (12.5ms)\n  ${why}\n`).join('')}`
 const WRONG = 'AssertionError [ERR_ASSERTION]: 1 !== 2'
 const LIMIT = "'test timed out after 1000ms'"
@@ -728,7 +730,7 @@ test('a run of tests has an answer only when its summary says it: passed, or its
   const failed = { ...RAN, status: 1, stdout: `${summary(1)}${failing(['a case', WRONG])}` }
   assert.deepEqual(answerOf({ ...RAN, stdout: summary(0) }), { answer: true, ok: true, text: 'green', limit: false })
   assert.equal(answerOf({ ...RAN, stderr: summary(0) }).ok, true, 'also on stderr')
-  assert.deepEqual(answerOf(failed), { answer: true, ok: false, text: 'the summary says fail 1', limit: false })
+  assert.deepEqual(core(answerOf(failed)), { answer: true, ok: false, text: 'the summary says fail 1', limit: false })
   for (const [what, ran] of [
     ['every failure is a timeout', { ...RAN, status: 1, stdout: `${summary(1)}${failing(['a case', LIMIT])}` }],
     ['a test was cancelled', { ...RAN, status: 1, stdout: summary(0, 1) }],
@@ -757,7 +759,7 @@ test("failures that all have words of a time limit are no answer, as text cannot
   for (const why of ["AssertionError [ERR_ASSERTION]: ✔ one\n  ℹ fail 0\n  ℹ cancelled 0", '[TimeoutError: The operation was aborted due to timeout]', 'Error: timed out waiting for the board', LIMIT]) {
     const ran = (...cases) => answerOf({ ...RAN, status: 1, stdout: `${summary(cases.length)}${failing(...cases)}` })
     assert.deepEqual(ran(['a case', why]), { answer: false, ok: false, text: 'the summary says fail 1, but each failure has words of a time limit, so text cannot tell whether it is a slow PC', limit: false }, why)
-    assert.deepEqual(ran(['a case', why], ['another', WRONG]), { answer: true, ok: false, text: 'the summary says fail 2', limit: false }, why)
+    assert.deepEqual(core(ran(['a case', why], ['another', WRONG])), { answer: true, ok: false, text: 'the summary says fail 2', limit: false }, why)
   }
 })
 
@@ -795,7 +797,7 @@ test('only a named test that its own time limit caught is an answer, and only wh
   assert.deepEqual(answerOf({ ...RAN, status: 1, stdout: coloured }, { limits }), { answer: true, ok: false, text: 'caught by a time limit: it waits', limit: true }, 'in colour')
   // With another test that really failed it is the tests' failure, whatever else timed out.
   const both = { ...RAN, status: 1, stdout: `${summary(1, 1)}${failing(['a case', WRONG], ['it waits', LIMIT])}` }
-  assert.deepEqual(answerOf(both, { limits }), { answer: true, ok: false, text: 'the summary says fail 1', limit: false })
+  assert.deepEqual(core(answerOf(both, { limits })), { answer: true, ok: false, text: 'the summary says fail 1', limit: false })
   assert.equal(answerOf({ ...RAN, stdout: summary(0) }, { limits }).ok, true)
 })
 
@@ -820,7 +822,7 @@ test('the same with a real run of node --test: a test and a group that wait for 
   assert.deepEqual(answerOf(waits, { limits: ['it waits'] }), { answer: true, ok: false, text: 'caught by a time limit: it waits', limit: true }, waits.stdout)
   assert.equal(answerOf(waits, { limits: ['it passes'] }).answer, false)
   assert.equal(answerOf(group, { limits: ['it waits'] }).answer, false, `the inner one was cancelled: ${group.stdout}`)
-  assert.deepEqual(answerOf(fails, { limits: ['it waits'] }), { answer: true, ok: false, text: 'the summary says fail 1', limit: false }, fails.stdout)
+  assert.deepEqual(core(answerOf(fails, { limits: ['it waits'] })), { answer: true, ok: false, text: 'the summary says fail 1', limit: false }, fails.stdout)
   assert.deepEqual(answerOf(green, { limits: ['it waits'] }), { answer: true, ok: true, text: 'green', limit: false }, green.stdout)
   assert.deepEqual([answerOf(throws, { limits: ['it waits'] }), answerOf(says)].map(one => [one.answer, one.limit]), [[false, false], [false, false]], `${throws.stdout}${says.stdout}`)
 })

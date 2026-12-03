@@ -11482,6 +11482,12 @@ ended are kept. Its header is the manual (a whole job, what counts, what it does
 - **Never a wrong result is the rule; a lost one only costs time.** A result is saved only with an answer (`answerOf`: `gatePassed`,
   src/landing.mjs, is the one rule) and counts only for exactly the same commit, script texts, list of pieces and text of pieces.mjs and
   src/landing.mjs, in a clean worktree. Those two are the whole judge: landing.mjs imports only node's own modules (a test says when not). All else runs again and says why. The unchanged control runs first at every start. A kept result always says so.
+- **A piece for a mutant uses `caught(got)`, never `ok: !got.ok` (B1741, 2026-12-03).** `!got.ok` counts a test file that cannot load (a typing
+  error in the change) and a file whose cases are all gone as caught, and names no case. `caught` is right only when a case failed by an
+  assertion (`code: 'ERR_ASSERTION'`) or ran into its own named time limit, and its words name that case; else it says why not (the file that
+  failed whole, or no case that failed by an assertion). It never makes an answer. And `answerOf` gives no answer for a green run in which no
+  case ran (a `--test-name-pattern` that no case has: node lists the file itself as one passed test, `tests 1`), in the spec and the tap
+  reporter. Tests: test/piecesCaught.test.mjs (real jobs on a made-up repository). The change makes every saved piece run again (its RULES hash).
 - **A piece's changes to files** (a mutant) are the helper's own: it knows their bytes from before and after. What a kill left is put back
   first, only with the same commit and every file exactly as it was or as the piece made it, else nothing is touched and nothing runs.
 - **A start after a kill loads its modules while the kill's changes are still there.** With such pieces pieces.mjs itself may not be in that
