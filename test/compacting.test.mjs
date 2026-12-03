@@ -3,7 +3,9 @@
 // 2026-11-30 and the board showed it as Free. Made-up names only.
 
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import vm from 'node:vm'
 
 import { noteReport } from '../src/bridge.mjs'
 import { COMPACT_MOST_MS, hasCompactingMoved, laneFromReport, parseReport } from '../src/chatReport.mjs'
@@ -12,6 +14,7 @@ import { parseConfig } from '../src/config.mjs'
 import { reportsOfFile, savedEntry, textOfReports } from '../src/reportsKept.mjs'
 import { buildState } from '../src/state.mjs'
 import { storeFromText } from '../src/work/read.mjs'
+import { pauseFacts } from '../src/work/pause.mjs'
 
 const SEC = 1000
 const MIN = 60 * SEC
@@ -85,7 +88,10 @@ test('the one rule: an idle chat with the field is Compacting, before Paused, Re
   assert.equal(status(lane('free'), { handover: handover('suspended', 'the weekly limit is full') }).status, STATUSES.COMPACTING)
   // Restarting: a mod rollout asked of it, a new conversation.
   assert.equal(status(lane('free'), { modRun: { status: 'asked' } }).status, STATUSES.COMPACTING)
-  assert.equal(status(lane('free'), { clearedAt: NOW - 3 * SEC - 3 * MIN }).status, STATUSES.COMPACTING)
+  // A new conversation (a clear a minute ago that has not reported since): Restarting without the field, Compacting with it.
+  const cleared = { clearedAt: NOW - MIN, unknownAfterMs: 2 * MIN }
+  assert.equal(status(lane('free', { report: report('idle', { at: NOW - 70 * SEC, compacting: undefined }) }), cleared).status, STATUSES.RESTARTING)
+  assert.equal(status(lane('free', { report: report('idle', { at: NOW - 70 * SEC, compacting: NOW - 70 * SEC }) }), cleared).status, STATUSES.COMPACTING)
   // Stopped: idle while holding a step.
   assert.equal(status(lane('interrupted')).status, STATUSES.COMPACTING)
   // A worker on the hand-over that reads FREE.
@@ -155,4 +161,54 @@ test('in a turn the board\'s receipt of the turn start and the work spell do not
   send(reports, 'Advisor', BEGAN + 5 * SEC, { state: 'busy', since: BEGAN - 20 * SEC, background: false, run: 1, seq: 2, compacting: BEGAN })
   const during = reports.get('Advisor')
   assert.deepEqual([during.since, during.busyAt, during.workFrom], [before.since, before.busyAt, before.workFrom])
+})
+
+test('chat 1\'s review, 3: Pause all counts a chat that compacts as in flight (no Safe) until its compaction ends or its cap; then still', () => {
+  const pause = { state: 'pausing', since: NOW - MIN }
+  const facts = lanes => pauseFacts({ pause, items: new Map(), lanes, now: NOW, unknownAfterMs: 30 * SEC })
+  const idle = (more = {}) => ({ name: 'Advisor', state: 'free', isRunning: true, report: report('idle', more) })
+  const compacting = facts([idle()])
+  assert.equal(compacting.isSafe, false)
+  assert.deepEqual(compacting.chats, [{ name: 'Advisor', state: 'background', background: 'compacting' }])
+  assert.equal(facts([idle({ compacting: undefined })]).isSafe, true, 'none runs')
+  assert.equal(facts([idle({ compacting: NOW - COMPACT_MOST_MS - SEC })]).isSafe, true, 'past its cap')
+  assert.equal(facts([idle({ at: NOW - 31 * SEC })]).isSafe, true, 'an old report')
+})
+
+// The page's own functions, cut out of public/board.js by its marks and by name (as test/removePage.test.mjs does).
+const pageScript = await readFile(new URL('../public/board.js', import.meta.url), 'utf8')
+const cutPart = name => pageScript.slice(pageScript.indexOf(`// ${name}:start`), pageScript.indexOf(`// ${name}:end`))
+const cutFunction = name => {
+  const from = pageScript.indexOf(`\nfunction ${name}(`)
+  return from < 0 ? '' : pageScript.slice(from, pageScript.indexOf('\n}\n', from) + 3)
+}
+const pageFns = {}
+const pageParts = ['times', 'chatstatus', 'remove', 'lanetime'].map(cutPart).join('\n')
+const pageExtra = ['laneWindowChip', 'isHeldRow', 'asleepWords'].filter(name => !pageParts.includes(`function ${name}(`)).map(cutFunction).join('\n')
+vm.runInNewContext(`const MIN = 60000\nconst HOUR = 60 * MIN\n${pageParts}\n${pageExtra}\nObject.assign(this, { removalView, laneWindowChip, timeOf })`, pageFns)
+
+test('chat 1\'s review, 4: a compacting worker that holds a step keeps its remove warning, its lane window and its "Goes on" time', () => {
+  const { removalView, laneWindowChip, timeOf } = pageFns
+  const base = { name: 'Worker 2', isRunning: true, status: STATUSES.COMPACTING, why: null, since: BEGAN, reportAt: NOW - 2 * SEC, age: 2 * SEC, task: { text: 'Fix the bridge', step: 2, steps: 4 }, queue: [], held: null }
+  const stopped = { ...base, state: 'interrupted', suspended: null }
+  assert.match(removalView(stopped, 'Lead', NOW).reasons.join(' '), /stopped in the middle of "Fix the bridge"/)
+  assert.equal(laneWindowChip(stopped), 'Stopped')
+  const limited = { ...base, state: 'suspended', suspended: { by: 'note', limit: 'fiveHour', since: NOW - MIN, until: NOW + 30 * MIN, isBack: false } }
+  assert.match(removalView(limited, 'Lead', NOW).reasons.join(' '), /paused for the limit until/)
+  assert.equal(laneWindowChip(limited), 'Paused')
+  assert.equal(timeOf(limited, NOW).label, 'Goes on')
+  // A free one that compacts holds nothing: no warning, no window.
+  const free = { ...base, state: 'free', suspended: null, task: null }
+  assert.equal(removalView(free, 'Lead', NOW).reasons.length, 0)
+  assert.equal(laneWindowChip(free), undefined)
+})
+
+test('chat 1\'s review, 6: the server builds the page anew when only the field changes, and a held take hands nothing out', async () => {
+  const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
+  const route = server.slice(server.indexOf('const keepReport = '), server.indexOf('// The supervisor\'s Part 2: the version of each chat\'s Workers mod'))
+  assert.match(route, /\} else if \(checked\?\.ok === true && hasCompactingMoved\(entryBefore, entryAfter\)\) \{\s+(\/\/[^\n]*\n\s+)*readState\.reset\(\)\s+\}/)
+  const take = server.slice(server.indexOf('    take: counted(async body => {'), server.indexOf('    hands: counted(async body => {'))
+  assert.match(take, /if \(body\?\.hold === true\) \{\s+const \{ statuses \} = await handedWithStatuses\(\{ hand: async \(\) => null, readState, now: clock\(\) \}\)\s+return \{ ok: true, result: \{ messages: \[\], startedAt, /)
+  // The held answer comes before anything is taken from the outbox or handed out.
+  assert.ok(take.indexOf('body?.hold === true') < take.indexOf('takeFor('))
 })

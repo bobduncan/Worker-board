@@ -140,6 +140,9 @@ type World = {
   /** B1653: the app's compaction beneath the mod runs until this lets go; then it fails with `compactionFails` (a cut-off, an API error). */
   holdCompaction?: Promise<void> | null
   compactionFails?: string | null
+  /** B1653: the board's answer to the next hands call (once), and a take the board answers only once this lets go. */
+  handsJobs?: string | null
+  takeHold?: Promise<void> | null
 }
 
 /** The review of chat-reports: a report as the board reads what it says, without its order (`run`, `seq`); 8c's `word` and `turn` are tested apart. */
@@ -397,6 +400,16 @@ function stand(on: On, w: World): void {
     }
     w.fetched.push({ url: e.url, key: e.init?.headers?.['X-Board-Key'] ?? '', body: e.init?.body ?? '' })
     if (w.takeHangs && e.url.endsWith('/api/bridge/take')) return new Promise<never>(() => {})
+    if (e.url.endsWith('/api/bridge/hands') && typeof w.handsJobs === 'string') {
+      const jobs = w.handsJobs
+      w.handsJobs = null
+      return { value: { status: 200, ok: true, headers: {}, text: jobs } }
+    }
+    if (e.url.endsWith('/api/bridge/take') && w.takeHold !== undefined && w.takeHold !== null) {
+      const hold = w.takeHold
+      w.takeHold = null
+      return hold.then(() => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ messages: w.waiting.splice(0) }) } }))
+    }
     const refused = e.url.endsWith('/api/bridge/take') ? w.takeAnswers.shift() : undefined
     if (refused !== undefined) return { value: { status: refused.status, ok: refused.status === 200, headers: {}, text: refused.text } }
 
@@ -922,6 +935,25 @@ describe('what the person answers on the worker board reaches the chat it is for
     const listed = (await $.tool.call({ tool: 'mcp__workers__chat', action: 'list' } as never)).result as string
     expect(listed).toContain('○ Cleanup  Not running · its chat is closed')
     expect(listed).toContain('● Units  Working')
+  })
+
+  test('B1653 (chat 1\'s review, 1): while this chat compacts its takes go with hold, so its own pane shows the board\'s Compacting, never "board not reached"', async ($, on) => {
+    const { w, clock, text } = await paneWorld($, on, 100_000)
+    let release = (): void => {}
+    w.holdCompaction = new Promise<void>(done => { release = done })
+    const compaction = $.session.compact({ trigger: 'manual', messages: [{ role: 'user' as const, text: 'the transcript', toolUses: [] }] } as never)
+    for (let i = 0; i < 40; i++) w.takeAnswers.push(answer([status('Units', 'Compacting', { since: 100_000, reportAt: 100_000 }), status('Cleanup', 'Free')]))
+    // Three minutes: past the 120 s a pane trusts statuses for.
+    for (let i = 0; i < 36; i++) await clock.advance(5000)
+    const line = await text('Units')
+    expect(line).toContain('Compacting')
+    expect(line).not.toContain('board not reached')
+    const takes = w.fetched.filter(one => one.url.endsWith('/api/bridge/take')).map(one => JSON.parse(one.body) as { hold?: unknown })
+    expect(takes.length).toBeGreaterThan(10)
+    expect(takes.slice(1).every(one => one.hold === true)).toBe(true)
+    w.holdCompaction = null
+    release()
+    await compaction
   })
 
   test('0.32.0, point 2: a fresh board verdict that this chat holds nothing clears the card\'s stale task, once, with why; not in the board\'s start window, not while the person pauses, not from an older board', async ($, on) => {
@@ -5734,10 +5766,11 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
   })
   const takes = (w: World): number => w.fetched.filter(one => one.url.endsWith('/api/bridge/take')).length
   const MESSAGES = [{ role: 'user' as const, text: 'the transcript', toolUses: [] }]
-  async function joined($: Engine, on: On, now = 1000): Promise<{ w: World; clock: ReturnType<typeof mock.clock> }> {
+  async function joined($: Engine, on: On, now = 1000, beneath: (() => void) | null = null): Promise<{ w: World; clock: ReturnType<typeof mock.clock> }> {
     const clock = mock.clock(on, { now })
     const w = world('main', { ...listed(), [BOARD]: board })
     stand(on, w)
+    beneath?.()
     w.workAnswer = { status: 503, text: 'No work store.' }
     await startedAs($, w, 'Main')
     return { w, clock }
@@ -5781,11 +5814,14 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
     w.refusesCompact = true
     expect(await $.session.compact({ trigger: 'manual', messages: MESSAGES })).toEqual({ skip: 'another hook keeps the conversation' })
     w.refusesCompact = false
+    // A failure beneath (the kit skips a hook that throws and rejects the call, as the app's core rejects a cut-off) comes up as a
+    // rejection, untouched by the mod's hook.
     w.compactionFails = 'Compaction canceled.'
-    await expect($.session.compact({ trigger: 'manual', messages: MESSAGES })).rejects.toThrow('Compaction canceled.')
+    await expect($.session.compact({ trigger: 'manual', messages: MESSAGES })).rejects.toThrow()
+    w.compactionFails = null
     await settle()
-    // Each ended: the last report says none runs.
-    expect(compactings(w).at(-1)).toBe(null)
+    // Each ended (one that ends before its start was told sends nothing): the last report, if any, says none runs.
+    expect(compactings(w).at(-1) ?? null).toBe(null)
   })
 
   test('nothing is typed in while it compacts (no take); two words that came meanwhile go in afterwards, once and in their order', async ($, on) => {
@@ -5812,8 +5848,9 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
   })
 
   test('a failed, refused or cut-off compaction lets typing go on at once', async ($, on) => {
+    const { w, clock } = await joined($, on, 1000)
     for (const end of ['fails', 'refused', 'cut off'] as const) {
-      const { w, clock } = await joined($, on, 1000)
+      w.typedIn = []
       const release = held(w)
       if (end === 'refused') w.refusesCompact = true
       if (end !== 'refused') w.compactionFails = end === 'fails' ? 'the API failed' : 'Compaction canceled.'
@@ -5868,8 +5905,7 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
   })
 
   test('a missed end never sticks: a tool call of the chat\'s own ends it (a helper\'s does not)', async ($, on) => {
-    const { w } = await joined($, on)
-    bash(on)
+    const { w } = await joined($, on, 1000, () => { bash(on) })
     held(w)
     void $.session.compact({ trigger: 'manual', messages: MESSAGES }).catch(() => null)
     await settle()
@@ -5880,6 +5916,53 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
     await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
     await settle()
     expect(compactings(w).at(-1)).toBe(null)
+  })
+
+  test('a hand job the mod runs mid-compaction ends nothing: the chat stays Compacting and nothing is typed (chat 1\'s review, 2)', async ($, on) => {
+    const used: string[] = []
+    const { w, clock } = await joined($, on, 1000, () => {
+      on('tool.call', { tool: 'mcp__ccd_session_mgmt__get_usage' }, () => {
+        used.push('usage')
+        return { result: { plan: { windows: [] } } } as never
+      })
+    })
+    w.files[BOARD] = JSON.stringify({ url: 'http://127.0.0.1:4311', key: 'ab'.repeat(32), startedAt: 1, hands: true })
+    held(w)
+    void $.session.compact({ trigger: 'manual', messages: MESSAGES }).catch(() => null)
+    await settle()
+    w.handsJobs = JSON.stringify({ jobs: [{ id: 'usage:1', chat: 'Worker 1', usage: true }] })
+    w.waiting.push({ id: 'm1', text: 'after the compaction' })
+    for (let i = 0; i < 6; i++) {
+      await clock.advance(5000)
+      await settle()
+    }
+    expect(used).toEqual(['usage'])
+    expect(compactings(w).at(-1)).toBe(1000)
+    expect(w.typedIn).toEqual([])
+  })
+
+  test('a take already on its way when a compaction begins types nothing in; what it brought goes in once the compaction ended (chat 1\'s review, 8)', async ($, on) => {
+    const { w, clock } = await joined($, on)
+    let answer = (): void => {}
+    w.takeHold = new Promise<void>(done => { answer = done })
+    w.waiting.push({ id: 'm1', text: 'came in flight' })
+    await clock.advance(5000)
+    await settle()
+    const release = held(w)
+    const compaction = $.session.compact({ trigger: 'manual', messages: MESSAGES })
+    await settle()
+    answer()
+    for (let i = 0; i < 3; i++) {
+      await clock.advance(5000)
+      await settle()
+    }
+    expect(w.typedIn).toEqual([])
+    release()
+    await compaction
+    await settle()
+    await clock.advance(5000)
+    await settle()
+    expect(w.typedIn.map(line => line.split(':').pop())).toEqual(['came in flight'])
   })
 
   test('a precompute and a helper\'s own compaction do not count', async ($, on) => {

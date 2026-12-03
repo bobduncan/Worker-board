@@ -6,7 +6,7 @@
 // holding a step (HELD, review left out). (B764's task given and not taken is gone with T8.5 step 6: a pause takes the one
 // task in flight back, and the resume decides each worker's hand-over anew.) Nothing here reads a chat's words.
 
-import { latestTurnStart } from '../chatReport.mjs'
+import { compactingAt, latestTurnStart } from '../chatReport.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { keptRecapWaitOf, waitsOnOf } from './waitsOn.mjs'
 import { assetWaitOf } from './assetWait.mjs'
@@ -277,6 +277,9 @@ export function pauseFacts({ pause, items, lanes = [], prefix = '', pending = []
       if (asking.includes(name)) return { name, state: 'asking' }
       if (working.includes(name)) return { name, state: 'working' }
       if (isTyped(lane)) return { name, state: 'typing' }
+      // B1653 (chat 1's review, 3): a chat that compacts is in flight: no Safe until its compaction ends or its cap passes (chatReport.mjs
+      // `compactingAt`, 10 minutes at most), named as background work ("compacting") on the card.
+      if (compactingAt(lane.report, now, unknownAfterMs) !== null) return { name, state: 'background', background: 'compacting' }
       const kind = backgroundKindOf(lane, { now, unknownAfterMs })
       // B1612: a helper, or what may be one, holds Safe; a background command alone does not.
       if (kind !== null) return { name, state: kind === 'command' ? 'still' : 'background', background: kind }

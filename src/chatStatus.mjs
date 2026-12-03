@@ -14,7 +14,7 @@ import { BAN_WHY_MARK, REFUSED_MARK, UNANSWERED_WHY } from './work/handover.mjs'
 import { chatWaitWords, isChatWait, isRecapWait, recapSuspensionWords } from './work/waitsOn.mjs'
 import { assetWaitWords, isAssetWait } from './work/assetWait.mjs'
 import { MOD_GONE_WHY } from './modGone.mjs'
-import { COMPACT_MOST_MS } from './chatReport.mjs'
+import { compactingAt } from './chatReport.mjs'
 
 const MIN = 60_000
 
@@ -123,9 +123,9 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
   // B1051 (X153): a free worker the board gives no step of a model (its set failed) says so; the page reads this why.
   const banWhy = typeof handover?.why === 'string' && (handover.why.includes(BAN_WHY_MARK) || handover.why.includes(REFUSED_MARK)) ? handover.why : null
   const partner = (lane.waitsForPartner ?? []).length > 0 || lane.heldBy === 'partner'
-  // B1653: the time the chat's compaction began, from a fresh report only (the statuses' age limit) and for 10 minutes at most
-  // (chatReport.mjs `COMPACT_MOST_MS`); null when none runs. Display only: nothing decides on it.
-  const compacting = finite(report?.compacting) && reportAt !== null && now - reportAt <= unknownAfterMs && now - report.compacting <= COMPACT_MOST_MS ? report.compacting : null
+  // B1653: the time the chat's compaction began, from a fresh report only and for 10 minutes at most (chatReport.mjs `compactingAt`,
+  // the one rule); null when none runs. The status shows it; only Pause all decides on it (work/pause.mjs).
+  const compacting = compactingAt(report, now, unknownAfterMs)
 
   // 1. Working: a fresh report says busy (also background work after a reported step, and a wait for the partner). A fresh busy
   // report beats a pause note read from a lagging transcript; only the app's own stop line and the person's pause hold it.

@@ -162,6 +162,8 @@ let compactQueued = false
 let compacting: Compacting | null = null
 let compactToken = 0
 let compactEnded = 0
+/** B1653 (chat 1's review, 8): what a take brought while a compaction began (its words, its envelope), typed once it ended. */
+let heldTake: { board: Board; taken: NonNullable<ReturnType<typeof parseTaken>> } | null = null
 /**
  * T8.5 (Workers mod 0.27.0, the hand-over as one sequence): the board's envelopes this mod has carried out, by id, also kept
  * in the mod's store across its processes (`CARRIED_KEY`, the newest `CARRIED_KEEP`): an id carried out before never again.
@@ -1516,11 +1518,19 @@ async function reportTyped($: EngineInterface, board: Board, typed: string[], fa
 async function takeFromBoard($: EngineInterface): Promise<void> {
   // Clear after each step: nothing is typed in while a clear is on its way: it waits for the conversation after it.
   if (myself === null || chatsDir === null) return
-  // Redesign Part 1, Review Focus 1: the board still hears the chat's report at every ping meanwhile. B1653: nor while it compacts:
-  // the board keeps what it has for this chat (words, an envelope) until the compaction ended.
-  if (typingHeld({ isClearing: clearing !== null || isDecidingClear, compacting }) !== null) return pingReport($)
+  // Redesign Part 1, Review Focus 1: the board still hears the chat's report at every ping meanwhile.
+  if (typingHeld({ isClearing: clearing !== null || isDecidingClear, compacting: null }) !== null) return pingReport($)
+  // B1653 (chat 1's review, 8): what a take brought while a compaction began is typed now, before anything new, in its order.
+  if (compacting === null && heldTake !== null) {
+    const kept = heldTake
+    heldTake = null
+    useTaken($, kept.board, kept.taken)
+  }
   const now = await $.clock.now()
   if (!takeDue(isTaking, takingSince, now, TAKE_MS)) return
+  // B1653 (chat 1's review, 1): while it compacts the take still goes, with `hold`: the board hands out nothing (its words and its
+  // envelope wait there) and answers the statuses, so this chat's own Workers pane shows Compacting, never "board not reached".
+  const isHeld = typingHeld({ isClearing: false, compacting }) !== null
   isTaking = true
   takingSince = now
   const mine = (takeNumber += 1)
@@ -1530,7 +1540,7 @@ async function takeFromBoard($: EngineInterface): Promise<void> {
     const board = parseBoard(await $.fs.read(inFolder(project, BOARD_FILE)))
     if (board === null) return
     isBoardKnown = true
-    const answer = await askBoard($, board, TAKE_PATH)
+    const answer = await askBoard($, board, TAKE_PATH, isHeld ? { hold: true } : {})
     // B738: a board that does not answer leaves the list as the files say; the list reads this, never waits for the board.
     const taken = answer === null ? null : parseTaken(answer)
     // 2c: the board's statuses of its chats, kept with the time they came. A null take (board down, a 409 after a rename) leaves
@@ -1551,10 +1561,39 @@ async function takeFromBoard($: EngineInterface): Promise<void> {
     if (taken !== null && taken.statuses !== null) void clearStaleCard($, taken, now).catch(() => null)
     if (taken === null) return
     if (taken.refused.length > 0) void reportTyped($, board, [], [], taken.why, taken.refused)
+    // B1653: a held take's answer carries no stop (the board said nothing of it): the one asked stays.
+    if (isHeld) {
+      // An older board that handed words out anyway: they wait here, as below.
+      if (taken.messages.length > 0 || taken.handover !== null) heldTake = { board, taken: mergedTaken(heldTake?.taken ?? null, taken) }
+      return
+    }
     // The lazy clear (0.31.0, D5): a clear the board names at a take (B547's, none since T8.5 step 6) is not acted on: a clear
     // never runs alone; the one a worker owes comes with its next task's envelope.
     // B769: the person's stop or remove for this worker, told at its next tool call and prompt (once each).
     stopAsked = taken.stop
+    // B1653 (chat 1's review, 8): a compaction that began while this take was on its way: what it brought waits for its end
+    // (`heldTake`, typed at the first take after it), never typed into the compaction and never lost.
+    if (compacting !== null) {
+      heldTake = { board, taken: mergedTaken(heldTake?.taken ?? null, taken) }
+      return
+    }
+    useTaken($, board, taken)
+  } catch {
+    // no board runs, or it did not answer: it is asked again at the next tick
+  } finally {
+    if (takeNumber === mine) isTaking = false
+  }
+}
+
+/** B1653: two takes' answers as one, in their order: the words of both, the newer envelope. */
+function mergedTaken(older: ReturnType<typeof parseTaken> | null, newer: NonNullable<ReturnType<typeof parseTaken>>): NonNullable<ReturnType<typeof parseTaken>> {
+  if (older === null) return newer
+  return { ...newer, messages: [...older.messages, ...newer.messages], handover: newer.handover ?? older.handover }
+}
+
+/** What a take brought, typed in: its envelope carried out, then its words as the person's own (split out of `takeFromBoard`, B1653). */
+function useTaken($: EngineInterface, board: Board, taken: NonNullable<ReturnType<typeof parseTaken>>): void {
+  try {
     // T8.5: the board's envelope that waited for this worker (late answer, an asleep chat, its set done): carried out now.
     // 0.32.0, point 4: with the last turn's context when it still holds (no new prompt or turn since, the same step), else none as before.
     if (taken.handover !== null) void carryEnvelope($, taken.handover, contextForTake(lastTurn, taken.handover, { prompts: promptCount, turn: turnNumber }) ?? { answer: '', asked: false, ended: null, step: null }).catch(() => null)
@@ -1585,9 +1624,7 @@ async function takeFromBoard($: EngineInterface): Promise<void> {
       )
     }
   } catch {
-    // no board runs, or it did not answer: it is asked again at the next tick
-  } finally {
-    if (takeNumber === mine) isTaking = false
+    // a word that could not be typed is reported by its own submit; the board hands out the rest again
   }
 }
 
@@ -4803,8 +4840,9 @@ export const register: Register = on => {
   // end (idle, with background work or not) reads: a Stop hook's list is no source on a work login.
   on('tool.call', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
-    // B1653 (chat 1's condition 1): a tool call of the chat's own runs after any compaction ended: one whose end was missed ends here.
-    if (compacting !== null) compactEnds($, null)
+    // B1653 (chat 1's condition 1): a tool call of the chat's own (the model's, `engine`) runs after any compaction ended: one whose end
+    // was missed ends here. Never the mod's own calls (its hand jobs run beside a compaction, chat 1's review, 2).
+    if (compacting !== null && next.origin.plugin === 'engine') compactEnds($, null)
     // B1647: a call of the model's that may start background work stands in the record while its hook runs, from before any wait of
     // it (the board's pause answer may take a second): a copy that loads meanwhile never hears it end, and reads its result from the
     // rows. It stands there until its task is noted, so no record holds neither of the two; a call refused below leaves it too.

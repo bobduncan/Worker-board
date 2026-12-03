@@ -74,6 +74,16 @@ function compactingOf(value, now) {
   return Number.isFinite(value.compacting) && value.compacting <= now ? { compacting: value.compacting } : {}
 }
 
+/**
+ * B1653: the time a lane's compaction began, when the board believes it at `now`, or null: from a fresh report (`report.at` within
+ * `unknownAfterMs`, the statuses' age limit) and for COMPACT_MOST_MS at most. The one rule: the status (statusOf) and Pause
+ * all (work/pause.mjs) read it.
+ */
+export function compactingAt(report, now, unknownAfterMs) {
+  const at = report?.at
+  return Number.isFinite(report?.compacting) && Number.isFinite(at) && Number.isFinite(now) && now - at <= unknownAfterMs && now - report.compacting <= COMPACT_MOST_MS ? report.compacting : null
+}
+
 /** B1653: whether a kept report's `compacting` came or went (or moved): the page is then built anew at once, as for a turn's end. */
 export const hasCompactingMoved = (before, after) => (before?.compacting ?? null) !== (after?.compacting ?? null)
 

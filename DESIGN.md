@@ -5697,15 +5697,20 @@ runs /clear (`$.command.run({ command: 'clear' })`, queued for when the chat is 
   what `next(e)` gave, changes nothing in between, and its own bookkeeping never stops or delays the compaction; a
   `precompute` and a helper's own (an `agentId`) never count. From the start (or from the moment the mod queues its own
   /compact) to the end the mod types nothing in: no words of the board, no line of a hand-over and no /clear
-  (`typingHeld` in `board.ts`, the one test shared with a clear on its way); the take is not asked, so the board keeps
-  what it has, and only the report goes out every 5 s, with `compacting` (the time it began; the board reads Compacting,
-  see "One status per chat"). It always ends: when the compaction ends, fails, is refused or is cut off, at the chat's next
-  turn or tool call of its own (a missed end never sticks, chat 1's condition), at a /clear, at a load of the mod or a new process (nothing of it is kept), 10 minutes after it began at the
+  (`typingHeld` in `board.ts`, the one test shared with a clear on its way). The take still goes every 5 s, with `hold`
+  (chat 1's review, 1): the board then hands out nothing (its words and its envelope wait in the outbox) and answers the
+  statuses alone, so the chat's own Workers pane shows its Compacting and never "board not reached"; the report carries
+  `compacting` (the time it began; the board reads Compacting, see "One status per chat"). A take that was already on its
+  way when the compaction began keeps what it brought (`heldTake`) and types it at the first take after the end, before
+  anything new (review, 8). It always ends: when the compaction ends, fails, is refused or is cut off, at the chat's next
+  turn or tool call of its own (the model's, `next.origin.plugin` `engine`: a missed end never sticks, chat 1's condition; the mod's own hand jobs, which run beside a compaction, end nothing, review 2), at a /clear, at a load of the mod or a new process (nothing of it is kept), 10 minutes after it began at the
   latest (`COMPACT_MOST_MS`, above the longest measured, 344 s), and 2 minutes after the mod queued its own /compact when it
   has not begun (`COMPACT_START_MS`). At the end the board is told at once and what waited is taken in, in its order (the
   hand-over first, as at any take). Lines of the person and of other chats are not held: the app keeps them, as before. A
   restart of the chat during a compaction loses only that compaction: the transcript stays as it was, as the summary is
-  written at its end. Of the board's own limits for a word that is not taken, a 6-minute compaction reaches none: each is 10
+  written at its end. A load of the mod during a compaction would end the hold (nothing of it is kept across a load); a
+  load comes only with an install of the mod, and an install runs only after chat 1's check that no board chat is
+  compacting (F104), so this is accepted (chat 1's review, 9). Of the board's own limits for a word that is not taken, a 6-minute compaction reaches none: each is 10
   minutes (the hand-over's net `NET_MS`, rule 8's `undeliveredMinutes`, a steering word's `messageKeepMinutes`, the start's
   `START_UNTAKEN_MS`); only a compaction near its own 10-minute end could reach them, as a clear on its way can.
   Tests: `hooks/chatlist.test.ts` (B1653), `hooks/reload.test.ts` (a load during one).
@@ -6394,10 +6399,15 @@ decides on, **status** is what the pill shows.
   app's `session.compact` to its end); before Paused, Restarting, Stopped and Free, after Waiting for you, Link gone and the
   hand-over's own rows. In a turn (the app's own compaction at its threshold) or beside its background work it stays **Working**,
   why "compacting"; in the person's pause an idle one reads **Paused**, why "compacting", so the row, the pause card and the day
-  bar agree. Quiet, like Restarting, never counted busy. Display only: `state`, `isRunning` and every decision stay as they were
-  (the hand-out, the rules, the wait line, `history.jsonl`'s `state`). The field is trusted only in a fresh report
-  (`unknownAfterSeconds`) and for 10 minutes at most (`COMPACT_MOST_MS`, chatReport.mjs, above the longest measured, 344 s); it is
-  never saved in `data/reports.json`, so after its own restart the board trusts it only from the chat's next report. A change of
+  bar agree. Quiet, like Restarting, never counted busy. `state`, `isRunning` and every decision stay as they were (the hand-out,
+  the rules, the wait line, `history.jsonl`'s `state`), with one exception: Pause all counts a chat that compacts as in flight
+  (work/pause.mjs: background "compacting" on the card, no Safe, so Shut down waits too) until the compaction ends or its cap,
+  as a running compaction is lost by an app restart (chat 1's review, 3). On the page a compacting lane keeps what the status
+  beneath it gives (board.js `statusBeneath`: Stopped while it is idle with its step open, Paused while suspended): its remove
+  warning, its lane window and its "Goes on" time (review, 4). The field is trusted only in a fresh report
+  (`unknownAfterSeconds`) and for 10 minutes at most (`COMPACT_MOST_MS`; the one rule is chatReport.mjs `compactingAt`, above the
+  longest measured, 344 s); it is never saved in `data/reports.json`, so after its own restart the board trusts it only from the
+  chat's next report. A change of
   it alone rebuilds the page at once (server.mjs `keepReport`, `hasCompactingMoved`) and starts nothing. The real case: the Advisor
   compacted from 19:05:09 to 19:10:48 on 2026-11-30 and read Free (`test/compacting.test.mjs`). What failing would look like: a
   chat that compacts reads Free (or Working without "compacting" outside a turn); a Compacting row that stays after the

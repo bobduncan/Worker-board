@@ -4567,6 +4567,12 @@ async function main(args) {
       if (!checked.ok) return checked
       // Redesign Part 1: the take is the mod's 5-second ping, and carries its report (from 0.19.0). Part 2: an idle one hands out.
       keepReport(body, checked, () => noteReport(reports, body, checked, clock(), appOfShown(takeState, checked)))
+      // B1653 (chat 1's review, 1): a chat that compacts takes with `hold` (Workers mod 0.43.0): it types nothing in now, so nothing is
+      // handed out (its words and its envelope wait here) and the answer is the statuses alone, so its own Workers pane stays current.
+      if (body?.hold === true) {
+        const { statuses } = await handedWithStatuses({ hand: async () => null, readState, now: clock() })
+        return { ok: true, result: { messages: [], startedAt, ...(statuses.length === 0 ? {} : { statuses }) } }
+      }
       // The review of Pause 2: while the person pauses no chat takes what would start a turn; only the board's own
       // "resume" to the main chat goes. The rest waits in the outbox, held until the resume (2026-10-19: Resume all, no
       // longer running: while resuming every line goes, so an answer to a chat that has not started reaches it).
