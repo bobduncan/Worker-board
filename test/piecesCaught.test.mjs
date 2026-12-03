@@ -4,7 +4,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
@@ -144,6 +144,13 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
     assert.equal((await play({ start, change: HARMLESS, args: FILE })).state, 'not caught')
     assert.equal((await play({ start, change: HARMLESS, args: named('the valeu is one'), control: FILE })).state, 'no answer')
     assert.notEqual((await play({ start, change: TYPO, args: FILE })).state, 'caught')
+  })
+
+  it("the header's example of a piece for a mutant uses caught(), and says why `!got.ok` is not enough", () => {
+    const header = readFileSync(join(import.meta.dirname, '..', 'tools', 'pieces.mjs'), 'utf8').split("import '../src/gitEnv.mjs'")[0]
+    assert.match(header, /run: \(\) => caught\(tests\(\)\)/)
+    assert.doesNotMatch(header, /ok: !got\.ok \}/)
+    assert.match(header, /never `ok: !got\.ok`/)
   })
 
   it('caught() never makes an answer: a run without one stays without one, and a green run is not caught', () => {
