@@ -97,6 +97,13 @@ const GIT_MS = 120_000
 const GONE_WORDS = '20 minutes'
 /** The states of a step that has left the line for good: its item goes. */
 const CLOSED = ['done', 'dropped']
+/**
+ * The states of a step that left the line by its own file while its item is still in the line file: the line's write after the step's
+ * move failed (a return or a landing whose `withoutItem` write threw: the driver's seeds 77 and 119, a write fault right after the
+ * give-back), or the step was closed. The line's own moves are the only ones from 'in line' (api.mjs LINE_MOVES), so such an item is
+ * nobody's: it goes at the next look, with no History line. A read from before the line ('in progress') keeps its item.
+ */
+const LEFT = ['refined', 'review', ...CLOSED]
 
 /** The code of a git that did not run or was cut off (not started, killed, its time limit): one git itself never answers with. */
 export const NO_ANSWER = -1
@@ -666,15 +673,15 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
   }
   const CANNOT_LOOKS = 4
 
-  /** The first item that may land now (`mayLand`); a closed step's item goes. Null for none. */
+  /** The first item that may land now (`mayLand`); the item of a step that left the line by its own file (`LEFT`) goes. Null for none. */
   const pick = async (line, gos, coverage) => {
     for (const one of line.items) {
-      if (one.state !== 'waiting' || one.held) continue
       const state = await stepState(one.step)
-      if (CLOSED.includes(state)) {
+      if (LEFT.includes(state)) {
         await updateLine(file, kept => withoutItem(kept, one.step))
         continue
       }
+      if (one.state !== 'waiting' || one.held) continue
       const may = await mayLand(one, line, gos, coverage)
       if (may.ok) return one
     }

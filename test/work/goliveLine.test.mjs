@@ -1877,6 +1877,36 @@ const failingWrites = (when, { what = 'EPERM', times = 1 } = {}) => {
   return { fs, failed: () => failed }
 }
 
+test("a give-back whose line write failed leaves nothing behind: the step is refined, its item goes at the next look with no History line (the driver's left-behind, seeds 77 and 119)", async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    const ids = await lined(store, remote, [...heads])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    // b1 is held; b2's merge conflicts: given back (its step refined), and the line's write without its item fails (EIO).
+    assert.equal((await store.person({ action: 'line-hold', id: ids[0], on: 'on' })).ok, true)
+    const { fs, failed } = failingWrites(text => !text.includes(ids[1]), { what: 'EIO' })
+    const calls = []
+    await assert.rejects(runnerOf({ store, data, heads, conflicts: new Set(['b2-lamps']), clock, started, calls, lineFs: fs }).pass(), /EIO/)
+    assert.equal(failed(), 1)
+    assert.equal(valueOf(await item(store.dir, ids[1]), 'State'), 'refined')
+    assert.deepEqual((await readLine(lineFileOf(data))).items.map(one => [one.step, one.state]), [[ids[0], 'waiting'], [ids[1], 'waiting']], 'the item is left behind')
+    const lines = history(await item(store.dir, ids[1])).length
+    // The next look: the item of the refined step goes, nothing merges for it, and no History line is written; the held item stays.
+    const after = []
+    const look = await runnerOf({ store, data, heads, conflicts: new Set(['b2-lamps']), clock, started, calls: after }).pass()
+    assert.equal(look.did, 'none', look.why)
+    assert.deepEqual((await readLine(lineFileOf(data))).items.map(one => one.step), [ids[0]])
+    assert.ok(!after.some(one => one.args[0] === 'merge'), 'nothing merges for a step that left the line')
+    assert.equal(history(await item(store.dir, ids[1])).length, lines, 'no History line')
+    assert.equal(valueOf(await item(store.dir, ids[1]), 'State'), 'refined')
+    assert.deepEqual(started, [])
+  } finally {
+    await done()
+  }
+})
+
 test('one fact, read 2: a landing whose pid write failed, and one the board stopped right after land.ps1 started, are found by the lock\'s -By and never marked gone; another chat\'s lock is not it', async () => {
   for (const how of ['pid write failed', 'board stopped', 'another chat']) {
     const { store, data, remote, done } = await setUp()
