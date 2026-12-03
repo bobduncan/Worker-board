@@ -6402,9 +6402,10 @@ decides on, **status** is what the pill shows.
   bar agree. Quiet, like Restarting, never counted busy. `state`, `isRunning` and every decision stay as they were (the hand-out,
   the rules, the wait line, `history.jsonl`'s `state`), with one exception: Pause all counts a chat that compacts as in flight
   (work/pause.mjs: background "compacting" on the card, no Safe, so Shut down waits too) until the compaction ends or its cap,
-  as a running compaction is lost by an app restart (chat 1's review, 3). On the page a compacting lane keeps what the status
-  beneath it gives (board.js `statusBeneath`: Stopped while it is idle with its step open, Paused while suspended): its remove
-  warning, its lane window and its "Goes on" time (review, 4). The field is trusted only in a fresh report
+  as a running compaction is lost by an app restart (chat 1's review, 3). A compacting lane also carries `statusBeneath`, the status the same
+  rules give without the Compacting one (state.mjs, `statusOf` with `isCompactingShown` false: Stopped while it is idle with its
+  step open, Paused while suspended or waiting for its own re-check, Free...); the page keeps by it the lane's remove warning, its
+  window and its "Goes on" time (board.js `statusBeneath`; review 4 and c). The field is trusted only in a fresh report
   (`unknownAfterSeconds`) and for 10 minutes at most (`COMPACT_MOST_MS`; the one rule is chatReport.mjs `compactingAt`, above the
   longest measured, 344 s); it is never saved in `data/reports.json`, so after its own restart the board trusts it only from the
   chat's next report. A change of

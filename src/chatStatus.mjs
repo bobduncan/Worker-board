@@ -107,12 +107,13 @@ function pausedWhy(held) {
  *   B1612: `pausedBackground`, what the pause's card says of its background work (only 'command' leaves the chat still), or null;
  *   the lazy clear: `clearing`, the stage of the clear still on its way in its envelope in flight (`{ stage, at }`,
  *   work/handover.mjs `clearingOf`), or null;
- * - `now`, `unknownAfterMs`: the board's clock and the report's age limit.
+ * - `now`, `unknownAfterMs`: the board's clock and the report's age limit; `isCompactingShown` false gives the status beneath a
+ *   compaction (B1653: the same rules with the Compacting rule left out).
  * Output `{ status, why, since, reportAt, age }`: `why` a few plain words (or null), `since` when the state began (apart from
  * the age), `reportAt` the report's time, `age` how old the information is (`now - reportAt`; for an Unknown chat that has
  * not reported since its clear, counted from the clear; null where nothing is known).
  */
-export function statusOf({ lane, handover = null, modRun = null, clearedAt = null, isPersonPause = false, isUnsaved = false, pausedBackground = null, clearing = null, now, unknownAfterMs = 30_000 }) {
+export function statusOf({ lane, handover = null, modRun = null, clearedAt = null, isPersonPause = false, isUnsaved = false, pausedBackground = null, clearing = null, now, unknownAfterMs = 30_000, isCompactingShown = true }) {
   const report = lane.report ?? null
   const reportAt = finite(report?.at) ? report.at : null
   const out = (status, why = null, since = null, age = reportAt === null ? null : Math.max(0, now - reportAt)) => ({ status, why, since: finite(since) ? since : null, reportAt, age })
@@ -125,7 +126,8 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
   const partner = (lane.waitsForPartner ?? []).length > 0 || lane.heldBy === 'partner'
   // B1653: the time the chat's compaction began, from a fresh report only and for 10 minutes at most (chatReport.mjs `compactingAt`,
   // the one rule); null when none runs. The status shows it; only Pause all decides on it (work/pause.mjs).
-  const compacting = compactingAt(report, now, unknownAfterMs)
+  // `isCompactingShown` false: the status beneath a compaction (chat 1's review c: the page's remove warning and lane window go by it).
+  const compacting = isCompactingShown ? compactingAt(report, now, unknownAfterMs) : null
 
   // 1. Working: a fresh report says busy (also background work after a reported step, and a wait for the partner). A fresh busy
   // report beats a pause note read from a lagging transcript; only the app's own stop line and the person's pause hold it.

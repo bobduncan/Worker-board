@@ -53,12 +53,13 @@ test('the real case: the Advisor compacting from 19:05:09 to 19:10:48 reads Comp
   for (let now = BEGAN; now < ENDED; now += 5 * SEC) {
     send(reports, 'Advisor', now, { state: 'idle', since: restSince, background: false, run: 1, seq: (seq += 1), compacting: BEGAN })
     const advisor = build(reports, now).advisor
-    assert.deepEqual([advisor.status, advisor.since], [STATUSES.COMPACTING, BEGAN], `at +${(now - BEGAN) / SEC} s`)
+    assert.deepEqual([advisor.status, advisor.since, advisor.statusBeneath], [STATUSES.COMPACTING, BEGAN, STATUSES.FREE], `at +${(now - BEGAN) / SEC} s`)
     // Display only: the decisions read the same state as before.
     assert.deepEqual([advisor.state, advisor.isRunning], ['free', true])
   }
   send(reports, 'Advisor', ENDED, { state: 'idle', since: restSince, background: false, run: 1, seq: (seq += 1) })
   assert.equal(build(reports, ENDED).advisor.status, STATUSES.FREE, 'after: Free')
+  assert.equal(Object.hasOwn(build(reports, ENDED).advisor, 'statusBeneath'), false, 'only a compacting lane carries it')
   // Its since and the rest's time did not move while only the field came and went.
   assert.deepEqual([reports.get('Advisor').since, reports.get('Advisor').restAt], [restSince, day(19, 5, 0)])
 })
@@ -96,6 +97,14 @@ test('the one rule: an idle chat with the field is Compacting, before Paused, Re
   assert.equal(status(lane('interrupted')).status, STATUSES.COMPACTING)
   // A worker on the hand-over that reads FREE.
   assert.equal(status(lane('free'), { handover: handover('free') }).status, STATUSES.COMPACTING)
+})
+
+test('chat 1\'s review c: the status beneath a compaction is the same rules without the Compacting one', () => {
+  const beneath = (input, more = {}) => status(input, { isCompactingShown: false, ...more })
+  assert.equal(beneath(lane('free')).status, STATUSES.FREE)
+  assert.equal(beneath(lane('interrupted')).status, STATUSES.STOPPED)
+  assert.equal(beneath(lane('interrupted', { heldAsk: 'Q7' })).status, STATUSES.PAUSED)
+  assert.equal(beneath(lane('free'), { handover: handover('suspended', 'the weekly limit is full') }).status, STATUSES.PAUSED)
 })
 
 test('Waiting for you, Link gone and the hand-over\'s own statuses still come first', () => {
@@ -190,13 +199,17 @@ vm.runInNewContext(`const MIN = 60000\nconst HOUR = 60 * MIN\n${pageParts}\n${pa
 test('chat 1\'s review, 4: a compacting worker that holds a step keeps its remove warning, its lane window and its "Goes on" time', () => {
   const { removalView, laneWindowChip, timeOf } = pageFns
   const base = { name: 'Worker 2', isRunning: true, status: STATUSES.COMPACTING, why: null, since: BEGAN, reportAt: NOW - 2 * SEC, age: 2 * SEC, task: { text: 'Fix the bridge', step: 2, steps: 4 }, queue: [], held: null }
-  const stopped = { ...base, state: 'interrupted', suspended: null }
+  const stopped = { ...base, state: 'interrupted', suspended: null, statusBeneath: STATUSES.STOPPED }
   assert.match(removalView(stopped, 'Lead', NOW).reasons.join(' '), /stopped in the middle of "Fix the bridge"/)
   assert.equal(laneWindowChip(stopped), 'Stopped')
-  const limited = { ...base, state: 'suspended', suspended: { by: 'note', limit: 'fiveHour', since: NOW - MIN, until: NOW + 30 * MIN, isBack: false } }
+  const limited = { ...base, state: 'suspended', suspended: { by: 'note', limit: 'fiveHour', since: NOW - MIN, until: NOW + 30 * MIN, isBack: false }, statusBeneath: STATUSES.PAUSED }
   assert.match(removalView(limited, 'Lead', NOW).reasons.join(' '), /paused for the limit until/)
   assert.equal(laneWindowChip(limited), 'Paused')
   assert.equal(timeOf(limited, NOW).label, 'Goes on')
+  // Chat 1's review c: one idle with its step open whose own ask waits for its re-check is Paused beneath, never Stopped (the server's word).
+  const reCheck = { ...base, state: 'interrupted', suspended: null, heldAsk: 'Q7', statusBeneath: STATUSES.PAUSED }
+  assert.match(removalView(reCheck, 'Lead', NOW).reasons.join(' '), /re-check of Q7/)
+  assert.doesNotMatch(removalView(reCheck, 'Lead', NOW).reasons.join(' '), /stopped in the middle/)
   // A free one that compacts holds nothing: no warning, no window.
   const free = { ...base, state: 'free', suspended: null, task: null }
   assert.equal(removalView(free, 'Lead', NOW).reasons.length, 0)
@@ -211,4 +224,6 @@ test('chat 1\'s review, 6: the server builds the page anew when only the field c
   assert.match(take, /if \(body\?\.hold === true\) \{\s+const \{ statuses \} = await handedWithStatuses\(\{ hand: async \(\) => null, readState, now: clock\(\) \}\)\s+return \{ ok: true, result: \{ messages: \[\], startedAt, /)
   // The held answer comes before anything is taken from the outbox or handed out.
   assert.ok(take.indexOf('body?.hold === true') < take.indexOf('takeFor('))
+  // Chat 1's review b: the held take's report is kept first (keepReport before the held answer), so its `compacting` reaches the state.
+  assert.ok(take.indexOf('keepReport(body, checked') >= 0 && take.indexOf('keepReport(body, checked') < take.indexOf('body?.hold === true'))
 })

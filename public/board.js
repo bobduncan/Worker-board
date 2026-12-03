@@ -126,13 +126,13 @@ function isHeldRow(lane) {
   return lane !== null && typeof lane === 'object' && Object.hasOwn(lane, 'held') && lane.isMain !== true && lane.isLeftover !== true
 }
 /**
- * B1653 (chat 1's review, 4): the status beneath a compacting lane: Stopped while it is idle with its step open, Paused while it is
- * suspended (the limit, a parked step), else Compacting. The pill says Compacting; the remove warning, the lane window and the
- * "Goes on" time go by this, so a compaction never hides them.
+ * B1653 (chat 1's review, 4 and c): the status beneath a compacting lane, as the server worked it out (`lane.statusBeneath`: the same
+ * rules without the Compacting one, src/state.mjs), else Compacting. The pill says Compacting; the remove warning, the lane window and
+ * the "Goes on" time go by this, so a compaction never hides them.
  */
 function statusBeneath(lane, status) {
   if (status !== 'Compacting') return status
-  return lane.state === 'suspended' ? 'Paused' : lane.state === 'interrupted' ? 'Stopped' : status
+  return typeof lane.statusBeneath === 'string' && Object.hasOwn(STATUS_VIEW, lane.statusBeneath) ? lane.statusBeneath : status
 }
 
 // chatstatus:end

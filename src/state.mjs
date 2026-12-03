@@ -77,7 +77,7 @@ import { clearingOf, decide, envelopesOf, holdingOf, laneWords, onSequence, owed
 import { givenBackFrom } from './work/holderTimers.mjs'
 import { rethinkTopicsOf } from './work/rethinkTopic.mjs'
 import { rethinkFocusOf } from './work/rethinkFocus.mjs'
-import { countsOf, sinceClock, statusOf } from './chatStatus.mjs'
+import { STATUSES, countsOf, sinceClock, statusOf } from './chatStatus.mjs'
 import { factsOf, offMsOf } from './work/handoverBoard.mjs'
 import { stoppedOf } from './stopped.mjs'
 import { agentsOf, backgroundOf, heardTimeOf, laneFromReport, laneWithoutReport, modReports } from './chatReport.mjs'
@@ -2764,7 +2764,11 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // Rule 15: a worker whose step (the one the holder timers go by, handover.mjs `holdingOf`) has an ask of its own held for the person's
     // words waits for its own re-check: quiet, never "Stopped".
     const heldAsk = heldAskOfLane(lane)
-    return statusOf({ lane: heldAsk === null ? lane : { ...lane, heldAsk }, handover, modRun, clearedAt: Number.isFinite(cleared) ? cleared : null, isPersonPause, isUnsaved, pausedBackground, clearing, now, unknownAfterMs })
+    const input = { lane: heldAsk === null ? lane : { ...lane, heldAsk }, handover, modRun, clearedAt: Number.isFinite(cleared) ? cleared : null, isPersonPause, isUnsaved, pausedBackground, clearing, now, unknownAfterMs }
+    const shown = statusOf(input)
+    // B1653 (chat 1's review c): a compacting lane also carries the status beneath it (statusOf without the Compacting rule): the page's
+    // remove warning, lane window and "Goes on" time go by it (board.js `statusBeneath`).
+    return shown.status === STATUSES.COMPACTING ? { ...shown, statusBeneath: statusOf({ ...input, isCompactingShown: false }).status } : shown
   }
   const oldAsks = new Set((reconciled?.flags ?? []).filter(flag => flag.kind === 'old ask').map(flag => `work:${flag.id}`))
   const flagsOf = name => (reconciled?.flags ?? []).filter(flag => flag.chat === name && LANE_FLAGS.includes(flag.kind)).map(({ kind, id, text, button }) => ({ kind, id, text, button }))

@@ -412,8 +412,10 @@ function stand(on: On, w: World): void {
     }
     const refused = e.url.endsWith('/api/bridge/take') ? w.takeAnswers.shift() : undefined
     if (refused !== undefined) return { value: { status: refused.status, ok: refused.status === 200, headers: {}, text: refused.text } }
+    // B1653: a take with `hold` (the chat compacts): the board hands out nothing; its words wait.
+    const isHeldTake = e.url.endsWith('/api/bridge/take') && (JSON.parse(e.init?.body ?? '{}') as { hold?: unknown }).hold === true
 
-    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ messages: w.waiting.splice(0) }) } }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ messages: isHeldTake ? [] : w.waiting.splice(0) }) } }
   })
   on('prompt.submit', async ($$, e) => {
     if (w.refusesTyping) return { drop: 'no prompt is taken now' }
@@ -5765,6 +5767,9 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
     return report.compacting ?? null
   })
   const takes = (w: World): number => w.fetched.filter(one => one.url.endsWith('/api/bridge/take')).length
+  /** The takes sent with `hold` (chat 1's review, 1), each with the time its report says the compaction began. */
+  const heldTakes = (w: World, from = 0): (number | null)[] => w.fetched.filter(one => one.url.endsWith('/api/bridge/take')).slice(from)
+    .map(one => JSON.parse(one.body) as { hold?: unknown; report?: { compacting?: number } }).filter(body => body.hold === true).map(body => body.report?.compacting ?? null)
   const MESSAGES = [{ role: 'user' as const, text: 'the transcript', toolUses: [] }]
   async function joined($: Engine, on: On, now = 1000, beneath: (() => void) | null = null): Promise<{ w: World; clock: ReturnType<typeof mock.clock> }> {
     const clock = mock.clock(on, { now })
@@ -5792,11 +5797,11 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
     const compaction = $.session.compact({ trigger: 'plugin', instructions: 'keep it short', messages: MESSAGES })
     await settle()
     expect(compactings(w)).toEqual([5000])
-    // Every ping meanwhile carries it (5 min 39 s, here a minute).
+    // Every ping meanwhile carries it (5 min 39 s, here a minute): the takes go with hold and the report's compacting.
     await clock.advance(60_000)
     await settle()
-    const pings = w.fetched.filter(one => one.url.endsWith('/api/bridge/report')).length + w.reports.length
-    expect(pings).toBeGreaterThan(1)
+    expect(heldTakes(w).length).toBeGreaterThan(5)
+    expect(heldTakes(w).every(one => one === 5000)).toBe(true)
     expect(compactings(w).every(one => one === 5000)).toBe(true)
     release()
     await compaction
@@ -5824,7 +5829,7 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
     expect(compactings(w).at(-1) ?? null).toBe(null)
   })
 
-  test('nothing is typed in while it compacts (no take); two words that came meanwhile go in afterwards, once and in their order', async ($, on) => {
+  test('nothing is typed in while it compacts (every take goes with hold); two words that came meanwhile go in afterwards, once and in their order', async ($, on) => {
     const { w, clock } = await joined($, on)
     const release = held(w)
     const compaction = $.session.compact({ trigger: 'plugin', messages: MESSAGES })
@@ -5835,10 +5840,10 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
       await clock.advance(5000)
       await settle()
     }
-    expect(takes(w)).toBe(before)
+    // The board still hears the chat at every ping meanwhile: each take goes with hold and the report's compacting, and hands out nothing.
+    expect(takes(w)).toBeGreaterThan(before + 3)
+    expect(heldTakes(w, before)).toEqual(Array.from({ length: takes(w) - before }, () => 1000))
     expect(w.typedIn).toEqual([])
-    // The board still hears the chat at every ping meanwhile.
-    expect(w.reports.length).toBeGreaterThan(1)
     release()
     await compaction
     await settle()
