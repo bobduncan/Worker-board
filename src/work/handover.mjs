@@ -433,7 +433,10 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     return !Number.isFinite(since) || !Number.isFinite(envelope.at) || envelope.at >= since - MIN
   }
   const inFlight = last !== null && typeof last.step === 'string' && isQueuedFor(items, last.step, name, prefix) && isThisGive(last) ? last : null
-  const lost = inFlight === null ? [...items.values()].find(item => kindOf(item) === 'step' && isQueuedFor(items, valueOf(item, 'Id'), name, prefix)) ?? null : null
+  // Lost: no envelope of this give at all. One that has an envelope of its own behind a newer word to the worker is as before
+  // (that word's own rules decide; no new take-back by the clock).
+  const hasOwn = id => envelopes.some(envelope => envelope.step === id && isThisGive(envelope))
+  const lost = inFlight === null ? [...items.values()].find(item => kindOf(item) === 'step' && isQueuedFor(items, valueOf(item, 'Id'), name, prefix) && !hasOwn(valueOf(item, 'Id'))) ?? null : null
   const queuedId = inFlight !== null ? inFlight.step : lost === null ? null : valueOf(lost, 'Id')
   const closeOf = envelope => (envelope?.state === 'waiting' ? envelope.id : null)
 

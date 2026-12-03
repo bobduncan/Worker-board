@@ -73,6 +73,15 @@ test('a give whose envelope was lost (the board ended before it was on file): ha
   assert.equal(after.give?.id ?? after.give, 'B2')
 })
 
+test('a give with an envelope of its own behind a newer word to the worker is no lost give: no take-back by the clock, as before (mutant: any envelope but the newest counts as lost)', () => {
+  const own = envelope({ state: 'taken' })
+  const word = envelope({ id: 'e2', at: at(10, 1), step: null, line: 'back to you' })
+  const now = at(10, 15)
+  const later = decide({ worker: heard(now), items: given(), ready: ready('B2'), envelopes: [own, word], now })
+  assert.notEqual(later.takeBack?.why, LOST_WHY)
+  assert.equal(later.takeBack?.id === 'B1', false)
+})
+
 test('a lost give goes back at once in a pause and with a full limit, like any other', () => {
   for (const [more, why] of [[{ paused: true }, PAUSED_WHY], [{ limitFull: true }, LIMIT_WHY]]) {
     const now = at(10, 2)
