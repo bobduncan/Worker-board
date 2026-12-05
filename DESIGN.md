@@ -11504,6 +11504,31 @@ ended are kept. Its header is the manual (a whole job, what counts, what it does
   maxBuffer end only the first process, TEST_TIMEOUT_MS only fails a test; TEST_STALL_MS ends the whole tree of tools/test.mjs); what a piece itself writes stays; only the bytes of files that pieces change are compared, for the rest git's word counts.
 - **Failing would look like:** a kept result after a change that mattered; a worktree left with a mutant in it and no line about it.
 - **Tests:** `test/pieces.test.mjs`, with real kills at each of the ten points of a piece, two starts at once, and real runs of `node --test`.
+## F134: a test's board ends with the process that asked for it (2026-12-01, chat 4; chat 1's plan and decisions)
+
+A queue run that gives way, hits its cap or is stopped is ended with its process tree (`taskkill /T /F`). A test's own clean-up never
+runs then, and what it started outside its tree stays: a keeper made by WMI, with its board, and what start-board.mjs of the
+landing tests started. One such board stayed up after a give-way on 2026-12-01.
+
+- **The word:** a test that starts a demo board outside its tree says who asked: `--demo --port N --owner <pid>`, the test file's own
+  process. start-board.mjs hands it on as it is; it is on the command line because a WMI process gets no environment of the caller.
+- **Who reads it:** only the keeper of a demo (`keepBoard` in server.mjs, the rule in src/testOwner.mjs). The board itself never gets the word;
+  it ends with its keeper (its channel closes). When the owner has gone the keeper writes one line, stops its board without starting it
+  again and ends with 0.
+- **A real board never ends by it.** Without `--demo` no watch is made, whatever the word says. The keeper ignores the word and says so
+  in one line: refusing the start would leave a real board down for a stray word. A value that is no whole number above 0: one line, no watch.
+- **When it is sure:** signal 0 to the pid every 2 s; only ESRCH at two looks in a row is "gone". Any other answer (it is there, EPERM, an
+  unknown error) means the board stays, and the count starts over. An ended process gives ESRCH also while another program
+  still holds a handle to it (tested on the real PC). Nothing goes by the clock, so a busy or sleeping PC only makes a look late. An owner that had
+  gone before the start ends the board after the same two looks.
+- **Why a pid that is used again is harmless:** the keeper ends only itself and its own board, never the pid it looks at. So another
+  process with the owner's pid can only keep the board up, as before this rule. Reading start times would cost a PowerShell per
+  board again and again, for nothing.
+- **Who has it:** startBoard.test.mjs, cpuStartIdle.test.mjs (both demos) and the landing tests' world (data/owner.json beside its made-up
+  boards, the same rule from a copy of the file). **Not:** cpuStartIdle's copy at Full, a real board by its words (it tests the real CPU job); a run that is
+  ended in the middle of that case can still leave it up. A test's own children need no word: they are in its tree.
+- **Guard:** test/testOwner.test.mjs fails on a demo that a test starts through start-board.mjs or cmd's `start` without its owner.
+
 ## What was missed while the partner's chat was gone (B1669, chat 1's review of B1634, 2026-11-30)
 
 Two things were lost for good when the partner's chat could not take them: archived for a restart, in a long turn, or the person
