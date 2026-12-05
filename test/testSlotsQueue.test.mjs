@@ -169,8 +169,7 @@ test('HEAVY_RUN_SLOTS counts only on a lock of a test\'s own, never on this PC\'
 
 test('B1772: raising RUNS_BESIDE_GATE above 0 needs the settle step of a run that gave way to go by gateWaits first', () => {
   const source = readFileSync(new URL('../tools/one-at-a-time.mjs', import.meta.url), 'utf8')
-  const settleStep = source.split(/?
-/).filter((line) => /if (settles && gatew+(file, slots)) gateSeenAt/.test(line))
+  const settleStep = source.split('\n').filter((line) => /if \(settles && gate\w+\(file, slots\)\) gateSeenAt/.test(line))
   assert.equal(settleStep.length, 1, 'the settle step of takeTurn is found')
   assert.ok(RUNS_BESIDE_GATE === 0 || settleStep[0].includes('gateWaits('), 'a gate with room beside it: settle only while a gate waits for a slot (DESIGN.md, "This run must be alone")')
 })
