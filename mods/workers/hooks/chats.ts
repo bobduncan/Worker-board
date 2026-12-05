@@ -422,13 +422,13 @@ export function boardReading(f: ReadingFacts): BoardReading {
 
 /**
  * 2c: the mark of a chat by the board's status: ● at work (◆ for the main chat), ◐ the person's turn, ◌ moving on without the
- * person (the board is checking, handing or restarting it, or it is held, paused or stopped), ○ at rest or not running (◆ for a
+ * person (the board is checking, handing or restarting it, it compacts (B1653), or it is held, paused or stopped), ○ at rest or not running (◆ for a
  * main chat at rest).
  */
 export function statusMark(status: string, role: ChatRole): { mark: string; isYours: boolean } {
   if (status === 'Waiting for you') return { mark: '◐', isYours: true }
   if (status === 'Working') return { mark: role === 'main' ? '◆' : '●', isYours: false }
-  if (['Checking', 'Handing', 'Offered', 'Held', 'Did not answer', 'Paused', 'Restarting', 'Stopped'].includes(status)) return { mark: '◌', isYours: false }
+  if (['Checking', 'Handing', 'Offered', 'Held', 'Did not answer', 'Paused', 'Restarting', 'Compacting', 'Stopped'].includes(status)) return { mark: '◌', isYours: false }
   if (role === 'main' && (status === 'Free' || status === 'Asleep')) return { mark: '◆', isYours: false }
   return { mark: '○', isYours: false }
 }
@@ -453,6 +453,8 @@ export function statusLabel(entry: BoardStatus, now: number): string {
   const age = entry.reportAt === null ? null : Math.max(0, now - entry.reportAt)
   if (entry.status === 'Unknown') return age !== null ? `Unknown · no report for ${ageSpan(age)}` : 'Unknown · no report yet'
   if (entry.status === 'Asleep') return entry.since !== null ? `Asleep · since ${pad(new Date(entry.since).getHours())}:${pad(new Date(entry.since).getMinutes())}` : 'Asleep'
+  // B1653: a compaction says when it began, as the page does.
+  if (entry.status === 'Compacting' && entry.since !== null) return `Compacting · since ${pad(new Date(entry.since).getHours())}:${pad(new Date(entry.since).getMinutes())}`
   const parts = [entry.status]
   if (entry.why !== null) parts.push(entry.why)
   if (age !== null && age > AGE_SHOWN_MS) parts.push(`${ageSpan(age)} ago`)

@@ -6,11 +6,12 @@
 //     for 2.5 s, then runs now and passes) | board-hang-after-start <pid file> (F14: runs now, starts a child that writes its pid there,
 //     then hangs) | board-hang-after-noisy-start <pid file> (the same, with 64 KB of output right after the runs-now line)
 //     | compare <plan> <file> (a test that also fails on main: see below)
-//     | board-hang-open | board-stall-open | board-pass-own | board-fail-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
-import { spawn } from 'node:child_process'
+//     | board-hang-open | board-hang-late | board-stall-open | board-pass-own | board-fail-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
+import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
-import { getPriority } from 'node:os'
+import { getPriority, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 // F68: `--priority=<word>` (anywhere) makes it write tools/test.mjs's first line, "test run: priority <word>" (- as a space).
 const words = process.argv.slice(2)
@@ -60,6 +61,24 @@ else if (mode === 'board-hang-open' || mode === 'board-stall-open') {
     console.log(`\nstalled: no test output for 15 minutes; files still open: ${to}`)
     process.exitCode = 1
   }
+}
+// F135: a main run with the files `to` open that the script stops at its limit, while node's own runner still writes that the first of them ended. What is
+// open was written down at its last look, by the worktree's own tools/test.mjs (one that can). That last line is written by a program outside
+// the stopped tree, as soon as this one is gone; it then makes the file `GATE_LATE_FILE`. Its folder and its command line name no worktree.
+else if (mode === 'board-hang-late') {
+  const events = process.env.GOLIVE_EVENTS
+  const at = (what, file) => `${JSON.stringify({ at: what, file: join(process.cwd(), file), test: null })}\n`
+  const [first] = to.split(',')
+  writeFileSync(events, to.split(',').map(file => at('start', file)).join(''))
+  writeFileSync(`${events}.quiet`, from)
+  const tool = await import(pathToFileURL(join(process.cwd(), 'tools', 'test.mjs')).href)
+  tool.writeOpen?.(events, readFileSync(events), { stopping: false, everyMs: 30_000 })
+  const late = `const { appendFileSync, writeFileSync } = require('node:fs'); const { E, L, P, D } = process.env; const end = Date.now() + 60000
+    const look = setInterval(() => { let runs = true; try { process.kill(Number(P), 0) } catch { runs = false } if (runs && Date.now() < end) return; clearInterval(look); if (!runs) { appendFileSync(E, L); writeFileSync(D, 'late') } }, 5)`
+  const starts = `require('node:child_process').spawn(process.execPath, ['-e', process.env.CODE], { detached: true, stdio: 'ignore', windowsHide: true }).unref()`
+  spawnSync(process.execPath, ['-e', starts], { cwd: tmpdir(), windowsHide: true, env: { ...process.env, CODE: late, E: events, L: at('end', first), P: String(process.pid), D: process.env.GATE_LATE_FILE } })
+  console.error('one-at-a-time: test runs now (waited 0 s)')
+  setTimeout(() => {}, 120000)
 }
 // A test that also fails on main: one file (`to`) alone. `from` is the plan: `change`, a file that only the change has, and
 // for each of `files` what its run `alone`, on `main` and its `last` try do: the cases that fail (none: it passes; one whose name starts
