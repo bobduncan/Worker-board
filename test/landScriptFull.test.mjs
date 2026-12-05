@@ -3,6 +3,11 @@
 // the gate's refusals and clock, the landing lock, the debugger checks, the board starts and restarts, the junction, the settings, the
 // rollback's corners, the sweep. The one file that not every go-live runs: only one that changes the go-live code (the script, its
 // fixtures, this world, the test tools), and the daily run (src/goliveFiles.mjs).
+// B1773 (2026-12-05), what a test limit bites on (probed, node 24.19): --test-timeout (tools/test.mjs TEST_TIMEOUT_MS, 10 minutes) fails a
+// single case that has no timeout of its own, never a describe or this file's process; each real run here has its own (LONG, 400 s). So
+// this file's 1236 s of 2026-11-30 and 599 s of 2026-12-05 failed nothing. Its time counts because it is most of its go-live's main run,
+// which has a limit of its own (land.ps1 gateMinutes). The target is under 5 minutes for the file and each part of it. The cases share one
+// thread: a synchronous child call in one stops all of them (see test/landWorld.mjs), which held back the runs at once more than the PC did.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -32,14 +37,15 @@ const READER = filesOf(
 // of the queue it starts (landWorld's cleanEnv). Set here, so this file run by itself is the same as in a go-live.
 Object.assign(process.env, { HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: String(process.pid), HEAVY_RUN_PRIORITY: 'BelowNormal', HEAVY_RUN_CORES: '20', HEAVY_RUN_MASK: '0xFFFFF0' })
 
-/** B1595: how many real runs go at once (the clock cases count as one). */
-const CONCURRENCY = 3
+/** B1595, B1773: how many real runs go at once (each lane of clock cases counts as one). */
+const CONCURRENCY = 8
 
 // B1595: the real runs go several at once (each in its own world: its folders, ports and heavy-run lock), CONCURRENCY at a time.
 // The cases that race a clock (the gate clock, the lock beat, a kill mid-gate, a board that drops, a slow push, a real debugger)
-// run one at a time among themselves, as one of those slots (concurrency 1 stated: a nested suite takes its parent's otherwise).
+// run one at a time within their lane, each lane as one of those slots (concurrency 1 stated: a nested suite takes its parent's
+// otherwise). B1773: two lanes, as one lane of them alone took over 5 minutes; they share no folder, port or lock.
 describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
-  describe('the clock cases, one at a time', { concurrency: 1 }, () => {
+  describe('the clock cases, lane one', { concurrency: 1 }, () => {
     test('F14: the gate\'s clock starts once its run holds the one-at-a-time slot: a gate queued for 2.5 s passes under a 1.2 s clock; the run goes first-class', LONG, async t => {
       const world = await makeWorld(t)
       world.branch('feat')
@@ -149,6 +155,9 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       assert.equal(seen.atMove, 'land', 'the lock said "land" by the time main had moved')
     })
 
+  })
+
+  describe('the clock cases, lane two', { concurrency: 1 }, () => {
     test('F39: a land.ps1 killed mid-gate frees the landing lock at once: the next landing breaks it and lands', LONG, async t => {
       const world = await makeWorld(t)
       const head = world.branch('feat-a', { 'a.txt': 'a\n' })

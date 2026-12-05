@@ -10,13 +10,14 @@
 // (src/goliveFiles.mjs).
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 import { endRuns, runTree } from './runTree.mjs'
 
@@ -53,6 +54,11 @@ export const freePort = async () => {
 }
 export const sleep = ms => new Promise(done => setTimeout(done, ms))
 export const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).trim()
+// B1773: the cases of a test file share one thread, and a synchronous child call stops all of them for as long as it runs (3-8 s of
+// each case was git and taskkill, one after the other; that, not the processor, held the real runs back). So what the world does at its
+// start and end does not block: `git` above stays for the cases' own short looks.
+const run = promisify(execFile)
+const gitAway = async (dir, ...args) => (await run('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true })).stdout.trim()
 export const lines = text => text.replace(/\r/g, '').split('\n').filter(line => line !== '')
 
 /**
@@ -103,26 +109,27 @@ export async function makeWorld(t, { live = false } = {}) {
   t.after(async () => {
     endRuns(world.runs)
     const pids = [...world.started.map(child => child.pid), ...[world.main, world.trial].map(dir => Number(existsSync(join(dir, 'data', 'pid.txt')) ? readFileSync(join(dir, 'data', 'pid.txt'), 'utf8') : 0))]
-    for (const pid of pids.filter(Boolean)) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
+    // A process that is gone already makes taskkill fail: nothing to do.
+    await Promise.all(pids.filter(Boolean).map(pid => run('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }).catch(() => {})))
     await sleep(300)
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
   })
   mkdirSync(world.tmp)
   mkdirSync(world.main)
-  git(world.main, 'init', '-q', '-b', 'main')
-  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) git(world.main, 'config', name, value)
+  await gitAway(world.main, 'init', '-q', '-b', 'main')
+  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) await gitAway(world.main, 'config', name, value)
   await cp(join(FIXTURES, 'server.mjs'), join(world.main, 'server.mjs'))
   await cp(join(FIXTURES, 'start-board.mjs'), join(world.main, 'start-board.mjs'))
   await writeFile(join(world.main, '.gitignore'), 'data/\nnode_modules/\n')
   await writeFile(join(world.main, 'README.md'), 'a made-up worker board\n')
-  git(world.main, 'add', '-A')
-  git(world.main, 'commit', '-q', '-m', 'the made-up board')
-  git(root, 'init', '-q', '--bare', '-b', 'main', world.remote)
-  git(world.main, 'remote', 'add', 'origin', world.remote)
-  git(world.main, 'push', '-q', 'origin', 'main')
-  git(root, 'clone', '-q', '-o', 'local', world.main, world.trial)
-  git(world.trial, 'remote', 'add', 'origin', world.remote)
-  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) git(world.trial, 'config', name, value)
+  await gitAway(world.main, 'add', '-A')
+  await gitAway(world.main, 'commit', '-q', '-m', 'the made-up board')
+  await gitAway(root, 'init', '-q', '--bare', '-b', 'main', world.remote)
+  await gitAway(world.main, 'remote', 'add', 'origin', world.remote)
+  await gitAway(world.main, 'push', '-q', 'origin', 'main')
+  await gitAway(root, 'clone', '-q', '-o', 'local', world.main, world.trial)
+  await gitAway(world.trial, 'remote', 'add', 'origin', world.remote)
+  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) await gitAway(world.trial, 'config', name, value)
   mkdirSync(join(world.main, 'node_modules'))
   writeFileSync(join(world.main, 'node_modules', 'marker.txt'), 'the junction must show this and must never be emptied')
   for (const [dir, port] of [[world.main, world.ports[0]], [world.trial, world.ports[1]]]) {
@@ -132,7 +139,7 @@ export async function makeWorld(t, { live = false } = {}) {
     writeFileSync(join(dir, 'data', 'owner.json'), JSON.stringify({ pid: process.pid }))
     await cp(join(ROOT, 'src', 'testOwner.mjs'), join(dir, 'data', 'testOwner.mjs'))
   }
-  world.before = git(world.main, 'rev-parse', 'HEAD')
+  world.before = await gitAway(world.main, 'rev-parse', 'HEAD')
   writeFileSync(world.processesFile, '[]')
   writeFileSync(world.connectionsFile, '[]')
 

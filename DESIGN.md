@@ -9469,8 +9469,9 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   order of the checks, the heartbeat), and `test/landScriptFull.test.mjs`, which only a
   go-live that touches its area runs: the script, its fixtures, the world and every file they import (chat 1's call: a go-live that
   does not touch it runs the core alone; since 2026-11-30 also a daily run, "One check" below). It holds the other refusals, the gates, the lock, the rollback's push that fails, the
-  canary, the sweep, the debugger, a dead board, `-Cold`, a push that times out and faults on purpose; six real runs go at once,
-  the cases that race a clock one at a time among themselves, and two pairs of checks share one real landing each (the stale lock
+  canary, the sweep, the debugger, a dead board, `-Cold`, a push that times out and faults on purpose; eight real runs go at once
+  (B1773: the world's setup and teardown do not block the one thread the cases share, which held the runs back),
+  the cases that race a clock in two lanes, one at a time within a lane, and two pairs of checks share one real landing each (the stale lock
   with P4's quiet gate, the dead board with the gate's environment),
   `test/landingSetup.test.mjs` (the landing rules of a new project, with a temporary home folder only).
 
