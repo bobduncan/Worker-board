@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { parseGoals } from '../../src/goals.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
 import { healthSummary } from '../../src/supervisor/health.mjs'
 import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
@@ -200,9 +201,43 @@ test('review-held (B1021, X148): a blocker whose own chain moves is a wait; a fu
   // A blocker with no open fix and no worker (in review for its check) keeps the case.
   const checking = items(reviewed('B923', 300, 'B953'), fixStep('B953', 'B923', 'refined', 150, { Refined: 'ready' }), reviewed('B1014', 100, null))
   assert.equal(watchWith(checking, [{ id: 'B953', why: 'blocked by B1014 (review)' }], OVER_LONG, new Map([['review-held B953 blocked by B1014 (review)', ago(240)]])).length, 1)
-  // A blocker whose last fix is not refined yet stands still too.
+  // A blocker whose last fix is not refined yet, late by open-fix (100 min old, no refine word), stands still too.
   const unrefined = chainStore('new')
   assert.equal(watchWith(unrefined, BLOCK_HELD, OVER_LONG, seen).length, 1)
+})
+
+test('review-held (B1779, X280): a chain ending in a fix not refined yet moves while open-fix finds that fix not late', () => {
+  const seen = new Map([[BLOCKED_KEY, ago(240)]])
+  const fresh = chainStore('new', { Since: stamp(ago(30)) })
+  assert.deepEqual(watchWith(fresh, BLOCK_HELD, OVER_LONG, seen), [])
+  // 100 min old, a refine word typed 10 min ago: not late yet.
+  const board = buildView({ state: { chats: [LEAD, PAINTER], today: [], limits: OVER_LONG, pause: null, chatPrefix: '', readyList: { ready: [], held: BLOCK_HELD } }, items: chainStore('new'), outbox: [{ about: 'B1020', command: 'refine', at: ago(10), state: 'delivered' }], settings: {}, seen: null, now: NOW })
+  assert.deepEqual(WATCH_RULES.find(one => one.id === 'review-held').check(board, { seen, observed: [] }), [])
+})
+
+// B1779, X280's real case: B400 behind its fix B1533, held "blocked by B1664 (review)"; B1664 behind B1765 behind the new fix
+// B1775, which waits for the partner's refine and, through it, for the person's pick on G41's rebuild (Q986).
+const x280Goals = parseGoals(['# Goals', 'Last id: G41', 'Focus: G41', '', '- [~] G41 Units at a glance', '  Done when: each unit reads', '  Part: Frames · 2 h · steps B1664', '  How agreed: 2026-10-24 08:00', ''].join(String.fromCharCode(10))).nodes
+const x280Store = (ask, closedMinutes = null) => items(
+  reviewed('B400', 400, 'B1533'),
+  fixStep('B1533', 'B400', 'refined', 300, { Refined: 'ready', 'Blocked by': 'B1664' }),
+  reviewed('B1664', 300, 'B1765', { Goal: 'G41' }),
+  reviewed('B1765', 250, 'B1775', { 'Fix of': 'B1664' }),
+  item({ Id: 'B1775', Kind: 'step', Title: 'Fix: the frames', State: 'new', Since: stamp(ago(200)), 'Fix of': 'B1765', Refined: 'open' }, { History: [`- ${stamp(ago(200))} Checker: made by the result check of B1765`] }),
+  item({ Id: 'Q986', Kind: 'ask', Title: 'Rebuild G41: pick a way', State: ask, Of: 'G41' }, { History: closedMinutes === null ? [] : [`- ${stamp(ago(closedMinutes))} person: ${ask}`] }),
+)
+const X280_HELD = [{ id: 'B1533', why: 'blocked by B1664 (review)' }]
+const x280View = (store, seen) => buildView({ state: { chats: [LEAD, PAINTER], today: [], limits: {}, pause: null, chatPrefix: '', readyList: { ready: [], held: X280_HELD }, goals: { nodes: x280Goals } }, items: store, outbox: [], settings: {}, seen, now: NOW })
+const x280Seen = () => new Map([['review-held B1533 blocked by B1664 (review)', ago(240)]])
+
+test('review-held (B1779, X280): while the rebuild ask is open no case and no "!"; answered 3 h ago with no refine, a case', () => {
+  const rule = WATCH_RULES.find(one => one.id === 'review-held')
+  const open = x280View(x280Store('open'), x280Seen())
+  assert.deepEqual(rule.check(open, { seen: x280Seen(), observed: [] }), [])
+  assert.doesNotMatch(healthSummary(open, NOW), /- ! in review/)
+  const closed = x280View(x280Store('answered', 180), x280Seen())
+  assert.deepEqual(rule.check(closed, { seen: x280Seen(), observed: [] }).map(one => one.key), ['review-held B400'])
+  assert.match(healthSummary(closed, NOW), /- ! in review/)
 })
 
 test('review-held (B1021): a hold counts from the end of a full limit; the rule is skipped while one is full', () => {
