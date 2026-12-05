@@ -10758,7 +10758,9 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
   - How: it stops its command's whole tree (taskkill /T /F), and once the command ended gives the slot back, trying again for up to
     10 s while a reader holds the slot file open (core review 1; a slot file that names the waiting run itself is free to it). It says
     "gives way to a gate (its command starts over at its next turn)", writes a record to the run log, and waits again where it came
-    from: the idle room, or the back of the queue, never behind its own ticket of before (core review 3). It takes no slot until no
+    from: the idle room, or the queue, never behind its own ticket of before (core review 3). Its ticket is named by the moment it
+    first came, not its give-way (B1772, 2026-12-05: with go-lives back to back a replay waited 1.5 h behind runs queued after it),
+    so it stands right behind the gates and before the runs that came later. HEAVY_RUN_CAME_AT still wins over that moment. It takes no slot until no
     gate was seen for a minute (HEAVY_RUN_SETTLE_MS; a gate's lock says `first`), so the gaps between a landing's gate and its reruns
     do not stop it again. While it settles its ticket goes after every gate in the line, and after what goes before one (queueOrder,
     by the ticket's `gaveWay`; one reader for the helper and the board's view, `orderEntry`; chat 1's re-check, 2026-11-27: ranked by

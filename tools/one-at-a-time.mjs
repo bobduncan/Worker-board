@@ -70,7 +70,8 @@
 //   looks every quarter poll (1.25 s at the default poll) whether the next ticket in the queue's own order is first-class (a
 //   landing's gate or its rerun) and no slot is free for it. Then it stops its command's whole tree, gives the slot back once the
 //   command ended (its file removed, tried again while a reader holds it), says so, logs it, and waits again where it came from (the
-//   room, or the back of the queue, never behind its own ticket of before), taking no slot until no gate was seen for a minute (the
+//   room, or the queue, under the moment it first came, B1772, or its HEAVY_RUN_CAME_AT: right behind the gates and before the runs
+//   that came after it; never behind its own ticket of before), taking no slot until no gate was seen for a minute (the
 //   gaps of a landing); at its next turn its command starts over. A first-class run, and a run under another (HEAVY_RUN_HELD), never
 //   gives way. From the third time in a row its lines say how often and since when (its ticket and the log say it too), and its next
 //   turn with no gate in the line is its own: a gate that comes then waits. A caller's HEAVY_RUN_MARK ends its "runs now" and
@@ -825,6 +826,8 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
   mkdirSync(queue, { recursive: true })
   // HEAVY_RUN_CAME_AT (ms): the moment its ticket says it came. A test's seam (a run that came long before), and land.ps1's (P4 follow-up,
   // B1579, 2026-11-28): a landing's rerun and mod check keep the place of its gate. Never passed on to the command (see below).
+  // B1772: without it, runOneAtATime gives the moment the run first came, so a run that gave way queues again under that moment and
+  // not under its give-way's: later runs never go before it (2026-12-05: a replay waited 1.5 h behind runs queued after it).
   const came = timing.cameAt ?? Date.now()
   // P4: the words of a run that gave way three times or more in a row, in every waiting line.
   const gaveSaid = gaveWay === null ? '' : gaveWayWords(gaveWay.times, gaveWay.since)
@@ -1278,7 +1281,7 @@ export async function runOneAtATime({
     // P4: one pass per hold; a hold that gave way to a gate waits again where it came from, and its command starts over.
     for (;;) {
       if (env.HEAVY_RUN_HELD !== '1') {
-        const timing = { poll: positive(env.HEAVY_RUN_POLL_MS, POLL_MS), say: positive(env.HEAVY_RUN_SAY_MS, SAY_MS), beat: positive(env.HEAVY_RUN_BEAT_MS, BEAT_MS), settle: positive(env.HEAVY_RUN_SETTLE_MS, GATE_SETTLE_MS), cameAt: positive(env.HEAVY_RUN_CAME_AT, undefined), now, atTicket, atTake, takeWait: positive(env.HEAVY_RUN_TAKE_MS, TAKE_WAIT_MS), linger: positive(env.HEAVY_RUN_LINGER_MS, MOVE_LINGER_MS) }
+        const timing = { poll: positive(env.HEAVY_RUN_POLL_MS, POLL_MS), say: positive(env.HEAVY_RUN_SAY_MS, SAY_MS), beat: positive(env.HEAVY_RUN_BEAT_MS, BEAT_MS), settle: positive(env.HEAVY_RUN_SETTLE_MS, GATE_SETTLE_MS), cameAt: positive(env.HEAVY_RUN_CAME_AT, came), now, atTicket, atTake, takeWait: positive(env.HEAVY_RUN_TAKE_MS, TAKE_WAIT_MS), linger: positive(env.HEAVY_RUN_LINGER_MS, MOVE_LINGER_MS) }
         giveLockBack = await takeTurn({ file: lockPath(env), label, cwd, timing, say, stop, slotsNow: () => slotsOf(env), first: env.HEAVY_RUN_FIRST === '1', idle, holdMaxMs: positive(env.HEAVY_RUN_MAX_MS, HOLD_MAX_MS), gaveWay: mayGiveWay ? gaveWay : null, mark, yields: mayGiveWay })
         if (!giveLockBack || signalled) {
           code = signalExit(signalled)
