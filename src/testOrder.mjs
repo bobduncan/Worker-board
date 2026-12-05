@@ -121,7 +121,8 @@ export function switchOf(text) {
   if (text === null) return { on: false, why: 'config.json could not be read' }
   let config
   try {
-    config = JSON.parse(text)
+    // A leading byte-order mark is no fault, as for the board's own reading of it (src/config.mjs parseConfig).
+    config = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch {
     return { on: false, why: 'config.json is not JSON' }
   }

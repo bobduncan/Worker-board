@@ -128,6 +128,9 @@ test('the main checkout is the folder above git\'s common folder, also from a wo
 test('the switch in the main checkout\'s config.json: on unless "longestFirst" is false; off with why when it cannot be read or is no true or false', () => {
   assert.deepEqual(switchOf('{ "name": "Lava Tactics" }'), { on: true })
   assert.deepEqual(switchOf('{ "longestFirst": true }'), { on: true })
+  // The core review (2026-12-05): a config.json saved with a byte-order mark (PowerShell 5.1, some editors) is read as the board reads it.
+  assert.deepEqual(switchOf('\uFEFF{}'), { on: true })
+  assert.deepEqual(switchOf('\uFEFF{ "longestFirst": false }'), { on: false, why: 'switched off in config.json ("longestFirst": false)' })
   assert.deepEqual(switchOf('{ "longestFirst": false }'), { on: false, why: 'switched off in config.json ("longestFirst": false)' })
   assert.deepEqual(switchOf(null), { on: false, why: 'config.json could not be read' })
   assert.deepEqual(switchOf('{ "longestFirst": '), { on: false, why: 'config.json is not JSON' })
