@@ -95,9 +95,11 @@ function Stop-Tree([int]$ProcId) {
   Stop-Process -Id $ProcId -Force -ErrorAction SilentlyContinue
 }
 
-function Invoke-Native([string]$File, [string[]]$ArgList, [string]$WorkDir = '', [int]$TimeoutSec = 600, [string]$RawArgs = '') {
+function Invoke-Native([string]$File, [string[]]$ArgList, [string]$WorkDir = '', [int]$TimeoutSec = 600, [string]$RawArgs = '', [string]$Events = '') {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $File
+  # B1752: $Events is the file where tools/test.mjs keeps its reporter's lines (GOLIVE_EVENTS), for the guard stage's look at why a file failed.
+  if ($Events -ne '') { $psi.EnvironmentVariables['GOLIVE_EVENTS'] = $Events }
   if ($RawArgs -ne '') { $psi.Arguments = $RawArgs } else { $psi.Arguments = (@($ArgList | ForEach-Object { ConvertTo-Arg $_ })) -join ' ' }
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
@@ -855,32 +857,74 @@ function Stop-GateTree([System.Diagnostics.Process]$Root) {
 # F89 (2026-11-28, chat 1): the repo-wide guard tests first (test/guard-files.json, the one list: tools/test.mjs --guards runs it,
 # roles/worker.md names the command), in the gate's worktree, before the gate queues for the test slot. Four go-lives of that day
 # (the retro tab, B1579, B1586, F74) each lost about an hour of the line on what this set finds in about 10 s. A guard file that
-# fails refuses at once (own-gate). A run that says nothing readable (past $Seconds, a cut) is a note: the gate runs them with the
+# fails refuses at once (own-gate), except one that failed only as a whole with every case green (its process ended badly, B1752): it runs
+# once more alone first, with this command and its file; green passes with a gate-log line, a second failure refuses (src/testEvents.mjs
+# wholeOnly is the one rule, asked through tools/landing.mjs guard-rerun). A run that says nothing readable (past $Seconds, a cut) is a note: the gate runs them with the
 # rest. Chat 1's core review: their output goes to a file of its own next to the gate log, and the gate log gets one pointer line,
 # so the gate's verdict and its priority are read from the full run alone (a guard summary hid a full run that wrote none).
 function Invoke-GuardStage([string]$WorkDir, [string]$GateLog, [string]$Command, [int]$Seconds, [string]$Head) {
   if (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'test\guard-files.json'))) { return }
   $guardLog = "$GateLog.guards.log"
+  $events = "$GateLog.guards.events"
   $from = Get-Date
-  $guards = Invoke-Native 'cmd.exe' @() $WorkDir $Seconds "/s /c `"$Command`""
-  $span = [int]((Get-Date) - $from).TotalSeconds
-  [System.IO.File]::WriteAllText($guardLog, "$($guards.out)`r`n$($guards.err)`r`n")
-  $checked = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $guardLog, '--exit', "$($guards.code)")
-  $failed = @()
-  if ($null -ne $checked.json -and $null -ne $checked.json.PSObject.Properties['files']) { $failed = @($checked.json.files) }
-  if ($null -ne $checked.json -and -not $checked.json.ok -and $failed.Count -gt 0) {
-    [System.IO.File]::AppendAllText($GateLog, "guards: $($failed.Count) file(s) red in $span s: $($failed -join ', ') (their output: $guardLog)`r`n")
-    Refuse "the guard tests failed on $Head in $span s, before the test slot: $($failed -join ', ') (run $Command; their output: $guardLog)" 'own-gate'
+  try {
+    $guards = Invoke-Native 'cmd.exe' @() $WorkDir $Seconds "/s /c `"$Command`"" $events
+    $span = [int]((Get-Date) - $from).TotalSeconds
+    [System.IO.File]::WriteAllText($guardLog, "$($guards.out)`r`n$($guards.err)`r`n")
+    $checked = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $guardLog, '--exit', "$($guards.code)")
+    $failed = @()
+    if ($null -ne $checked.json -and $null -ne $checked.json.PSObject.Properties['files']) { $failed = @($checked.json.files) }
+    $notes = @()
+    if ($null -ne $checked.json -and -not $checked.json.ok -and $failed.Count -gt 0) {
+      # B1752: a guard file that failed only as a whole (its process ended badly, every case green) runs once more alone, right after. Which
+      # files may is decided once, by `landing.mjs guard-rerun` (src/testEvents.mjs wholeOnly); a failing case anywhere refuses at once.
+      $again = @()
+      if (Test-Path -LiteralPath $events) {
+        $kept = Invoke-Landing @('guard-rerun', '--file', $guardLog, '--events', $events, '--exit', "$($guards.code)")
+        if ($null -ne $kept.json -and $null -ne $kept.json.PSObject.Properties['files']) { $again = @($kept.json.files) }
+      }
+      $red = @()
+      foreach ($one in $again) {
+        $file = [string]$one.file
+        $rerun = Invoke-Native 'cmd.exe' @() $WorkDir $Seconds "/s /c `"$Command `"$file`"`""
+        $said = "$($rerun.out)`r`n$($rerun.err)`r`n"
+        [System.IO.File]::AppendAllText($guardLog, "`r`n=== $file again alone (code $($rerun.code)) ===`r`n$said")
+        $own = [System.IO.Path]::GetTempFileName()
+        try {
+          [System.IO.File]::WriteAllText($own, $said)
+          $second = Invoke-Landing @('gate-check', '--kind', 'board', '--file', $own, '--exit', "$($rerun.code)")
+        } finally { Remove-Item -LiteralPath $own -ErrorAction SilentlyContinue }
+        if ($null -ne $second.json -and $second.json.ok) {
+          $notes += "guards: $file failed as a whole in the first run ($($one.why)), ran again alone and passed (their output: $guardLog)"
+        } elseif ($null -ne $second.json -and $null -ne $second.json.PSObject.Properties['files'] -and @($second.json.files).Count -gt 0) {
+          $red += $file
+          $notes += "guards: $file failed as a whole in the first run ($($one.why)), ran again alone and failed again (their output: $guardLog)"
+        } else {
+          $notes += "guards: $file failed as a whole in the first run ($($one.why)), ran again alone and gave no verdict (their output: $guardLog): the gate runs it with the rest"
+        }
+      }
+      if ($again.Count -eq 0 -or $red.Count -gt 0) {
+        if ($again.Count -eq 0) { $red = $failed }
+        foreach ($note in $notes) { [System.IO.File]::AppendAllText($GateLog, "$note`r`n") }
+        [System.IO.File]::AppendAllText($GateLog, "guards: $($red.Count) file(s) red in $span s: $($red -join ', ') (their output: $guardLog)`r`n")
+        Refuse "the guard tests failed on $Head in $span s, before the test slot: $($red -join ', ') (run $Command; their output: $guardLog)" 'own-gate'
+      }
+      foreach ($note in $notes) { [System.IO.File]::AppendAllText($GateLog, "$note`r`n") }
+      if ($notes -match 'gave no verdict') { Say "note: the guard tests gave no verdict for a file that ran again alone: the gate runs it with the rest" }
+      return
+    }
+    if ($null -ne $checked.json -and $checked.json.ok) {
+      [System.IO.File]::AppendAllText($GateLog, "guards: green in $span s (their output: $guardLog)`r`n")
+      return
+    }
+    # F117: the verdict's own reason (a run of 0 tests has a summary, and names no file), then the first line of the command's errors.
+    $why = if ($null -ne $checked.json) { [string]$checked.json.why } else { 'no summary' }
+    if ($guards.err -ne '') { $why = "$why; its errors begin with: $((($guards.err -split "`n")[0]).Trim())" }
+    [System.IO.File]::AppendAllText($GateLog, "guards: no verdict in $span s: $why (their output: $guardLog)`r`n")
+    Say "note: the guard tests gave no verdict in $span s ($why): the gate runs them with the rest"
+  } finally {
+    foreach ($left in $events, "$events.quiet") { Remove-Item -LiteralPath $left -ErrorAction SilentlyContinue }
   }
-  if ($null -ne $checked.json -and $checked.json.ok) {
-    [System.IO.File]::AppendAllText($GateLog, "guards: green in $span s (their output: $guardLog)`r`n")
-    return
-  }
-  # F117: the verdict's own reason (a run of 0 tests has a summary, and names no file), then the first line of the command's errors.
-  $why = if ($null -ne $checked.json) { [string]$checked.json.why } else { 'no summary' }
-  if ($guards.err -ne '') { $why = "$why; its errors begin with: $((($guards.err -split "`n")[0]).Trim())" }
-  [System.IO.File]::AppendAllText($GateLog, "guards: no verdict in $span s: $why (their output: $guardLog)`r`n")
-  Say "note: the guard tests gave no verdict in $span s ($why): the gate runs them with the rest"
 }
 # Chat 1's follow-up (the hand-off gap, 2026-11-28): between the end of the gate's run and its rerun's ticket (0.4-4 s) a waiting
 # run took the free slot about one rerun in ten (13:28:05 a game check; 15:39:07 b1568-after3, 7.5 minutes). -HoldPlace starts,

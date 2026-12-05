@@ -10608,6 +10608,7 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
     node gave the file.
   - **What follows.** After its summary the run says "test files that failed as a whole: N", then each file as node's list would name it, with
     the words above, and it ends with 1. A run that stalled, or that was cut off (no `summary` line of the reporter), says nothing of it.
+    Whether it stalled is what the tool itself knows, never whether there is a summary (F135, below).
     And `gateVerdict` never names files for a run without its summary, whatever its tool wrote (the core review): one file had ended badly,
     then the runner died. With that file named and green alone, the whole run would have counted as passed, though most of its
     files never ran. So such a run is refused, and in the guard stage it is a note. `gatePassed` reads that line only after the last summary, as a test
@@ -10651,9 +10652,31 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   when they cannot be read) and `quietMin` how many whole minutes no test or file had ended (null when unknown); else `stop` is null.
   All of it is time awake. tools/test.mjs writes its reporter's lines where `GOLIVE_EVENTS` says and leaves them there (no test sees
   the variable), and at each look of the stall watchdog (30 s) how long no test or file has ended, to `<that file>.quiet`. That is at most a
-  look or two too short, never too long. After the stop the gate worktree's own `node tools/test.mjs --stopped=<file>` gives both as
-  JSON: `{ open: [{ file, tests }], quietMs }`. When it cannot, no file is named. Tests: test/runStop.test.mjs, test/landingKind.test.mjs
+  look or two too short, never too long. What was open then is written down with it (F135, the next part). After the stop the gate worktree's own
+  `node tools/test.mjs --stopped=<file>` gives both as JSON: `{ open: [{ file, tests }], quietMs, lookMs }`. When it cannot, no file is named. Tests: test/runStop.test.mjs, test/landingKind.test.mjs
   (every refusal of land.ps1) and test/landScriptFull.test.mjs (the real script).
+- **What was open when a run was stopped** (F135, 2026-12-01). Whoever stops a run decides that it was stopped, never its lines. In B422's go-live the stall
+  watchdog's `taskkill` ended a hanging file, and node's runner still wrote its whole summary before it was ended itself. The verdict
+  stayed a stall, as every reader that decides looks at the stop first (`gatePassed`, `gateVerdict`, `runResult`, `notComparable`, `dailyOf`,
+  tools/pieces.mjs), also when the lines are whole. Two things did go by the lines of after the stop:
+  - **Words:** the tool said "test files that failed as a whole". Now never of a run that it stopped itself.
+  - **The kind of the refusal** of a main run, by the files still open. With none of them open, a hang of the change's own file was
+    `could-not-check`; with only the change's file still open, it was `own-gate`, though another file had hung too. (A rerun alone has only its own file.)
+    It was refused either way. It was seen once; 12 real stops on a quieter PC did not show it.
+  - **Now** tools/test.mjs writes down what is open at each look (30 s) and once more right before it stops a run itself, in `<lines>.open`:
+    `{ at, everyMs, stopping, bytes, hash, open }`. It is written as a new file and moved into place in one move, and taken away at the start
+    of a run. `hash` is that of the whole lines so far (`bytes`), so a record counts only for the very lines it was made of, so not for those
+    of another run. One that is missing, cannot be read, is not whole or is of other lines: then the lines count, as before. A fault while
+    writing it is one `note:` line in the log, and the run goes on.
+  - **`--stopped` reads it:** one of the run's own stop (`stopping`) as it is. One of a look (land.ps1's limit stopped the run) with every file
+    that started after it. So no open file is missing, though one that ended since may be named. That can only make the stop `could-not-check`, as
+    `own-gate` needs every open file to be the change's. So a record of one or two looks ago changes nothing.
+  - **Older than three looks** (`lookMs`, by the PC's clock at the moment it is read): the looks had stopped, as the PC slept or the tool was held up. Then how long
+    nothing had ended is not known either (`quietMs` null), so a stop at the limit is never `own-gate`. The run's own stop does not need that time.
+  - **Ask `--stopped` only of a run that was stopped:** the last look of one that ended by itself may say that a file was open. So the
+    daily run's `open` is empty unless it was stopped, and a rerun's only counts after a stall.
+  - **Failing would look like:** a refusal whose open files are others than those of its log's "stalled:" line; or the `note:` line "the open files could
+    not be written down".
 - **Tests of a run inside a run** (test/landWorld.mjs `cleanEnv`). In a go-live and in each rerun the queue gives every test
   HEAVY_RUN_HELD=1, and a queue tool that a test starts then takes no slot and writes no "runs now" line. The test of the mod check's
   slot passed by itself and would have failed in every go-live (the core review found it before the go). So every made-up landing, and
@@ -11154,6 +11177,16 @@ only showed in the full gate's result after the slot's wait and the whole run.
 - land.ps1 runs that command first, in the gate's worktree, before its gate queues for the test slot (`gateGuards`, bounded by
   `guardSeconds`, 180). A guard file that fails refuses at once, naming the files ("the guard tests failed on <head> in N s, before
   the test slot: ..."). A run with no verdict (past its bound, a cut) is a note, and the gate runs them with the rest.
+  **B1752 (2026-12-02):** one exception, a file that failed only as a whole. On 2 December at 09:51, under load, `silentCatches` passed all 8 cases and
+  then failed as a whole (its process ended badly; chat 4 ran it 46 times green). So a guard run that ended by itself with no failing case anywhere,
+  whose every failure is a file that failed as a whole, runs each such file once more alone, right after, outside the test slot, with the stage's own
+  command and the file (`<gateGuards> "<file>"`: `tools/test.mjs --guards <file>` runs that file of the set, and ends with 2 for one not on the
+  list). Which files may is decided once, in `src/testEvents.mjs` `wholeOnly` (from the reporter's lines, as F117 writes them; land.ps1 asks
+  `tools/landing.mjs guard-rerun`, which reads the stage's `<gate log>.guards.events`, removed after). Green on the rerun: the stage passes, and the
+  gate log says it in one line per file (`guards: <file> failed as a whole in the first run (<why>), ran again alone and passed`); the rerun's
+  output stands under its own heading in the guards log, and its verdict is read from that output alone (the first run's `fail 1` stays red).
+  A second whole-file failure, or a failing case in the rerun, refuses as above. A rerun with no verdict is a note (the main run tests that
+  file again). A failing case anywhere in the first run or a first run with no verdict (stalled, cut off) gets no rerun. Chat 1's review widened it: any whole-file failure with no failing case, in a run that ended by itself, gets its one rerun, also when its process ended with code 1 after its summary (the reporter gives that no reason of its own) and a file that could not be loaded (it fails again and refuses).
 - roles/worker.md names the same command for a builder before land.ps1, and no guard file (test/guardFiles.test.mjs checks that
   neither land.ps1 nor the note holds a second copy of the list).
 - Chat 1's core review: the stage is land.ps1's Invoke-GuardStage. The guard run's output goes to a file of its own next to the gate
@@ -11168,8 +11201,8 @@ only showed in the full gate's result after the slot's wait and the whole run.
   **Off on purpose:** compareWithMain (one such test; it also has real PowerShell and node runs with limits of 60 s, so it depends on time, and a
   slow PC could refuse a good change), goliveFiles (two such tests, 9.0 s alone; with it and compareWithMain the set took 17 s, over the 15 s it
   may take) and goalDefinition (one such test, only for the help pictures; 3.8 s). A test of a fixed list of some files is no guard.
-  A guard file that is red refuses the go-live in its first seconds, with no second run alone and no comparison with main, so it must not
-  depend on time. In 302 go-live logs the eight were red three times, each time on such a rule (boundary twice, pickRuleWording once).
+  A guard file that is red refuses the go-live in its first seconds, with no comparison with main (and, since B1752, a second run alone only for a
+  file that failed as a whole with every case green), so it must not depend on time. In 302 go-live logs the eight were red three times, each time on such a rule (boundary twice, pickRuleWording once).
 
 ## Ticket order: a waiting run is never out of sight (2026-11-30, chat 4, chat 1's word and review)
 

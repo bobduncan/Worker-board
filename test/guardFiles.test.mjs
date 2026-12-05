@@ -101,7 +101,7 @@ test('F89: one rule, one place: land.ps1 runs `node tools/test.mjs --guards` bef
   assert.ok(stage > 0 && gate > stage, 'the guard stage comes before the gate queues for the slot')
   const body = functionOf(land, 'Invoke-GuardStage')
   assert.match(body, /Invoke-Native 'cmd\.exe' @\(\) \$WorkDir \$Seconds /, 'outside the queue, bounded, in the gate\'s worktree')
-  assert.match(body, /Refuse "the guard tests failed on .* before the test slot: \$\(\$failed -join ', '\).*" 'own-gate'$/m, 'a failing guard file refuses at once, by name, as own-gate')
+  assert.match(body, /Refuse "the guard tests failed on .* before the test slot: \$\(\$red -join ', '\).*" 'own-gate'$/m, 'a failing guard file refuses by name, as own-gate (B1752: after its one rerun alone, when it failed only as a whole)')
   assert.match(body, /Say "note: the guard tests gave no verdict/, 'a run with no verdict is a note, and the gate goes on')
   // Chat 1's core review: the guard run's output stays out of the gate log (the gate's verdict and priority read the whole log).
   assert.doesNotMatch(body, /Add-FileBytes/)
