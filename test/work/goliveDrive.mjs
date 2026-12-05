@@ -352,6 +352,8 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
     if (body.action === 'line-stopped') { say(`note Main: ${body.why}`); return { ok: true } }
     if (body.action === 'line-said') {
       if (L.itemFor(await line(), body.id) === null) return { ok: false, status: 409, why: `${body.id} is not in the go-live line.` }
+      // Part B's last check (2026-12-05, 2): as the API, the step itself must be in line (a leftover item is nobody's).
+      if (s.state !== 'in line') return { ok: false, status: 409, why: `${body.id} is ${s.state}, not in the go-live line.` }
       say(`said ${body.id}: ${body.why}`)
       if (!faults.on) s.said += 1
       return { ok: true }

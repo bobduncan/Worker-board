@@ -4,7 +4,7 @@
 // as after a report) or returns it (→ refined with a `Returned` field, first in the hand-out, to its builder when free).
 //
 // This module is the plain logic and the line's file: `<data dir>/golive-line.json`, `{ items: [{ step, branch, head, by, at, go,
-// result, held, state: 'waiting' | 'landing', pid?, startedAt?, goneAt?, retryAt?, pushing?, pushed? }], faults, lastFault, stopped }`, in the
+// result, held, state: 'waiting' | 'landing', pid?, startedAt?, goneAt?, outAsked?, retryAt?, pushing?, pushed? }], faults, lastFault, stopped }`, in the
 // line's order. The file is the line's truth: an item leaves it only by a work action or a result the runner read.
 // Chat 1's core review (2026-11-28): only the change's own refusal returns a step (a test file that failed again alone, the mod gate, a
 // merge conflict); a fault of the PC or the checkout keeps the item first and tries again after 2, 5 and 10 minutes, and three faults in
@@ -49,6 +49,19 @@ export const ENDED_WITHOUT_LINE = "the go-live line's landing ended without a li
 /** The History words, so the measures read them back (the brief's "Measure"). */
 export const IN_LINE_WORDS = 'In the go-live line since'
 export const WENT_LIVE_WORDS = 'Went live'
+/**
+ * Part B's last check (2026-12-05, 2): whether the step's History says it left the line after its last entry: its newest move out of
+ * 'in line' comes after its newest move into it. Such a step's item is a leftover (the line's write after the step's move failed) even
+ * when the hand-out has moved the returned step on already (queued, taken, in progress): the state alone cannot tell it from a step
+ * that never left. The History lines as the store writes them ("- <stamp> <who>: <from> → <to> ...").
+ */
+export function leftLineByHistory(history) {
+  const lines = Array.isArray(history) ? history.map(one => String(one)) : []
+  const newest = test => lines.reduce((found, one, at) => (test(one) ? at : found), -1)
+  const into = newest(one => /: (?:[a-z ]+) → in line\b/.test(one))
+  const out = newest(one => /: in line → [a-z ]+/.test(one))
+  return out > into
+}
 const STATES = ['waiting', 'landing']
 
 const text = value => (typeof value === 'string' ? value.trim() : '')
@@ -71,6 +84,8 @@ function itemOf(raw) {
     one.pid = Number.isInteger(raw.pid) ? raw.pid : null
     one.startedAt = Number.isFinite(raw.startedAt) ? raw.startedAt : null
     if (Number.isFinite(raw.goneAt)) one.goneAt = raw.goneAt
+    // Part B's last check (2026-12-05, 1): Main asked the gone landing out (api.mjs lineOut); the runner settles it (goliveRunner.mjs settle).
+    if (raw.outAsked !== null && typeof raw.outAsked === 'object' && text(raw.outAsked.by) !== '') one.outAsked = { by: text(raw.outAsked.by).slice(0, 60), at: Number.isFinite(raw.outAsked.at) ? raw.outAsked.at : null }
   }
   if (typeof raw.given === 'string' && raw.given !== '') one.given = raw.given
   if (typeof raw.merged === 'string' && raw.merged !== '') one.merged = raw.merged
@@ -129,7 +144,7 @@ export function withItem(line, item) {
  * is never in it (Main's hold stands). The line's own merge (a push whose answer was lost) keeps the fault and could-not-check marks:
  * it is the same change.
  */
-export const NEW_HEAD_CLEARS = ['pushed', 'pushing', 'goHead', 'goWhy', 'waitsGo', 'waitsGoSince', 'goBackTold', 'retryAt', 'lastError', 'unchecked', 'uncheckedTold', 'pid', 'startedAt', 'goneAt', 'goneOrigin', 'counted']
+export const NEW_HEAD_CLEARS = ['pushed', 'pushing', 'goHead', 'goWhy', 'waitsGo', 'waitsGoSince', 'goBackTold', 'retryAt', 'lastError', 'unchecked', 'uncheckedTold', 'pid', 'startedAt', 'goneAt', 'goneOrigin', 'counted', 'outAsked']
 /** The change that clears them (`withChange`'s shape): every field undefined, plus `more`. */
 export const clearsForNewHead = (more = {}) => ({ ...Object.fromEntries(NEW_HEAD_CLEARS.map(key => [key, undefined])), ...more })
 /**

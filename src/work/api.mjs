@@ -3153,6 +3153,19 @@ export function lineIsOn(store) {
   const moves = store?.flow?.step?.moves ?? []
   return LINE_MOVES.every(([from, to]) => moves.some(one => one?.from === from && one?.to === to))
 }
+/**
+ * The line's own moves of a step out of 'in line' (landed: review; given back: refined). Part B's last check (2026-12-05, 3): the board's own,
+ * made whatever the person's flow.json says now: the flow's line moves are the SWITCH (`lineIsOn`, read when a step enters the line and by
+ * the runner at every look), and a landing already running when the line is switched off still ends on its step. History as `move` writes it.
+ */
+function moveByLine(item, to, w, why = '') {
+  const from = stateOf(item)
+  const moved = put(copy(item), 'State', to)
+  put(moved, 'Since', stamp(w.now))
+  return appendHistory(moved, 'server', `${from} → ${to}${why}`, w.now)
+}
+/** The states of a step closed while its item was in the line (part B's last check 2026-12-05, 4): its landing is still said on it. */
+const LINE_CLOSED = ['done', 'dropped']
 /** chat 1's go as quoted: its words and its time (HH:MM). */
 const GO_TIME = /\b\d{1,2}:\d{2}\b/
 const INTO_LINE_AT = new RegExp(`: ${IN_LINE_WORDS} (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)`)
@@ -3271,11 +3284,16 @@ async function lineHold(body, w) {
   const done = await save(item, named.found.text, w)
   return done.ok ? changed(item, `${named.id} is ${on ? 'held in the go-live line.' : `no longer held by you in the go-live line.${waits}`}`) : done
 }
-/** The runner's History line on an item of the line (its go's state), which changes no hold: the board alone (`as` server). */
+/**
+ * The runner's History line on an item of the line (its go's state), which changes no hold: the board alone (`as` server). Part B's last
+ * check (2026-12-05, 2): the step itself must be in line: an item alone is a leftover (the line's write after the step's move failed), and
+ * the refusal's words let the runner drop it with nothing said.
+ */
 async function lineSaid(body, w) {
   if (w.role !== 'server') return refuse(403, 'Only the board writes this line.')
   const named = await lineStep(body, w, { notLanding: false })
   if (!named.ok) return named
+  if (stateOf(named.found.item) !== 'in line') return refuse(409, `${named.id} is ${stateOf(named.found.item)}, not in the go-live line.`)
   const why = line(body.why, 300)
   if (why === '') return refuse(400, 'Say what the line says in "why".')
   const item = ordered(said(copy(named.found.item), w, why))
@@ -3312,6 +3330,19 @@ async function lineOut(body, w) {
   const named = await lineStep(body, w, { orLost: true })
   if (!named.ok) return named
   const why = `taken out of the line by ${w.who}`
+  // Part B's last check (2026-12-05, 1, big): a landing the runner found gone is only ASKED out. 'Gone' means no lock by its pid after the
+  // start grace, and land.ps1 takes its lock only after network calls of up to 300 s each (and holds none between its push and its line):
+  // the change may go live, or be live already. The runner settles it at its next look (goliveRunner.mjs settle, `outAsked`): nothing while
+  // its process still runs or a fresh lock carries its -By; then landed if a head of it is on main, else back to its builder as taken out.
+  if (named.kept?.state === 'landing') {
+    const builder = lineBuilderOf(named.found.item) ?? valueOf(named.found.item, 'Owner')
+    const words = `asked out of the go-live line by ${w.who} while its landing was found gone: the line settles it at its next look (landed if its head is on main, else back to ${builder ?? 'its builder'})`
+    const item = ordered(said(copy(named.found.item), w, words))
+    const done = await save(item, named.found.text, w)
+    if (!done.ok) return done
+    await updateLine(w.lineFile, kept => withChange(kept, named.id, { outAsked: { by: w.who, at: w.now } }))
+    return changed(item, `${named.id} lands (its land.ps1 was found gone): asked out. The line settles it at its next look: landed if its head is on main, else back to ${builder ?? 'a free worker'} as taken out.`, { outAsked: { id: named.id, by: w.who } })
+  }
   const moved = move(named.found.item, 'refined', w.role, w, undefined, ` (${why})`)
   if (!moved.ok) return moved
   const builder = lineBuilderOf(named.found.item) ?? valueOf(named.found.item, 'Owner')
@@ -3349,14 +3380,24 @@ async function lineLanded(body, w) {
   const found = await load(body.id, w, { kind: ['step'] })
   if (!found.ok) return found
   const id = valueOf(found.item, 'Id')
-  if (stateOf(found.item) !== 'in line') return refuse(409, `${id} is ${stateOf(found.item)}, not in the go-live line.`)
   const merged = line(body.merged, 60)
   if (merged === '') return refuse(400, `${id}: name the landed commit in "merged".`)
   const landedAt = Number.isFinite(body.at) ? body.at : w.now
   const since = Number.isFinite(body.inLineAt) ? body.inLineAt : inLineSince(found.item)
-  const moved = move(found.item, 'review', 'server', w)
-  if (!moved.ok) return moved
-  const wentLive = appendHistory(moved.item, 'server', wentLiveWords(stamp(landedAt).slice(0, 16), merged, Number.isFinite(since) ? landedAt - since : 0), w.now)
+  const liveWords = wentLiveWords(stamp(landedAt).slice(0, 16), merged, Number.isFinite(since) ? landedAt - since : 0)
+  // Part B's last check (2026-12-05, 4): a step dropped or closed while it landed (the flow allows both from any state): its code is live
+  // on main all the same, so the step says so and Main is told; the runner then drops its item. No move, no done-path.
+  if (LINE_CLOSED.includes(stateOf(found.item))) {
+    const state = stateOf(found.item)
+    const item = ordered(appendHistory(found.item, 'server', `${liveWords}; the step was ${state} while it landed`, w.now))
+    const done = await save(item, found.text, w)
+    if (!done.ok) return done
+    await makeNote(w, 'main', [`${id} was ${state} while it landed: its head ${String(merged).slice(0, 8)} is live on main (${valueOf(found.item, 'Branch') ?? 'its branch'}). Nothing else was done for it.`], id)
+    return changed(item, `${id} was ${state} while it landed: its landing is on the step and Main is told.`, { left: state })
+  }
+  if (stateOf(found.item) !== 'in line') return refuse(409, `${id} is ${stateOf(found.item)}, not in the go-live line.`)
+  const moved = { ok: true, item: moveByLine(found.item, 'review', w) }
+  const wentLive = appendHistory(moved.item, 'server', liveWords, w.now)
   const result = line(body.result, RESULT_CHARS) || lastReport(found.item).result || `${valueOf(found.item, 'Branch') ?? id} went live`
   const whole = Number.isFinite(body.whole) ? body.whole : result.length
   const who = lineBuilderOf(found.item) ?? valueOf(found.item, 'Owner') ?? 'the go-live line'
@@ -3376,8 +3417,7 @@ async function lineReturned(body, w) {
   const why = line(body.why, 200) || 'returned by the go-live line'
   const failing = Array.isArray(body.failing) ? body.failing.map(one => line(one, 160)).filter(one => one !== '').slice(0, 12) : []
   const gateLog = line(body.gateLog, 300) || null
-  const moved = move(found.item, 'refined', 'server', w, undefined, ` (returned by the go-live line: ${why})`)
-  if (!moved.ok) return moved
+  const moved = { ok: true, item: moveByLine(found.item, 'refined', w, ` (returned by the go-live line: ${why})`) }
   const builder = lineBuilderOf(found.item) ?? valueOf(found.item, 'Owner')
   const item = ordered(put(put(put(moved.item, 'Owner', null), 'Waits on', null), 'Returned', returnedField({ why, gateLog, failing })))
   const done = await save(item, found.text, w)

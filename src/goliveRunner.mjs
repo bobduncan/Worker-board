@@ -22,7 +22,7 @@ import { STALE_LOCK_MS, failingFiles, lockPidOf, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
 import { goAt, goBackWords, goFileOf, goFor, goWords, readGosStrict, takenBackAfter, waitsGoWords } from './work/goliveGo.mjs'
-import { LINE_FILES, ROLLBACK_FAILED_WORDS, awakeMsOf, awakeRecordOf, clearsForNewHead, itemFor, landHeadOf, shortWhy, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine as readLineOf, startHold, stoppedWords, updateLine as updateLineOf, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
+import { LINE_FILES, ROLLBACK_FAILED_WORDS, awakeMsOf, awakeRecordOf, clearsForNewHead, itemFor, landHeadOf, leftLineByHistory, shortWhy, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine as readLineOf, startHold, stoppedWords, updateLine as updateLineOf, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
 /** How often the board looks at the line. */
 export const LINE_EVERY_MS = 30_000
@@ -73,6 +73,17 @@ export function lineReads({ pauseFile = null, readItem = async () => null, loops
         const file = await again(() => readItem(id)).catch(absentAs(null))
         loops.succeeded('golive-step')
         return file?.item?.head?.get('State') ?? null
+      } catch (error) {
+        loops.failed('golive-step', error)
+        return null
+      }
+    },
+    /** Part B's last check (2026-12-05, 2): whether the step's own History says it left the line after its last entry (`leftLineByHistory`); null when unreadable. */
+    stepLeftLine: async id => {
+      try {
+        const file = await again(() => readItem(id)).catch(absentAs(null))
+        loops.succeeded('golive-step')
+        return file === null ? null : leftLineByHistory(file?.item?.sections?.get('History') ?? [])
       } catch (error) {
         loops.failed('golive-step', error)
         return null
@@ -387,7 +398,7 @@ export function byHandOf({ status = '', full = '' } = {}) {
  * once every step has an answer again), `lineFs` (the line file's writes).
  */
 export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall, runLand = ({ branch, by, head }) => startLand({ boardDir, branch, by, head }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
-  now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockHolder = () => null, lockPid = () => lockPidOf(lockHolder()), runs = pidRuns, stepState = async () => null, apply,
+  now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockHolder = () => null, lockPid = () => lockPidOf(lockHolder()), runs = pidRuns, stepState = async () => null, stepLeftLine = async () => null, lineOn = async () => true, apply,
   readGos = async () => readGosStrict(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir(), warn = () => {}, lineFs = LINE_FILES }) {
   const file = lineFileOf(dataDir)
   // Chat 1's small check, 2: every read and write of the line goes through one seam (`lineFs`), so a failed one at each point is tested.
@@ -413,8 +424,19 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
     const fromGuards = typeof guards === 'string' ? failingFiles(guards) : []
     return fromGuards.length > 0 ? { failing: fromGuards, gateLog: `${gateLog}.guards.log` } : { failing: [], gateLog }
   }
-  /** The work API's answer means the step is no longer in the line (refused as not in line, or gone): its item may go. */
-  const isLeft = done => done?.ok === true || ((done?.status === 409 || done?.status === 404) && /not in the go-live line|no such item/.test(String(done?.why ?? '')))
+  /** The work API refused the call because the step is no longer in the line (not in line, or gone): its item is nobody's. */
+  const leftWords = done => (done?.status === 409 || done?.status === 404) && /not in the go-live line|no such item/.test(String(done?.why ?? ''))
+  /** The work API's answer means the step is no longer in the line (done, refused as not in line, or gone): its item may go. */
+  const isLeft = done => done?.ok === true || leftWords(done)
+  /**
+   * Part B's last check (2026-12-05, 2): the line's own History line on a step (`line-said`); a step the API says is not in line any more
+   * has a leftover item (the line's write after its move failed), which goes at once with nothing said. The API's answer.
+   */
+  const say = async (item, why) => {
+    const done = await apply({ action: 'line-said', id: item.step, why })
+    if (leftWords(done)) await updateLine(file, kept => withoutItem(kept, item.step)).catch(() => {})
+    return done
+  }
   /** Gives the step back (its own trouble); the faults in a row start again from none. */
   const giveBack = async (item, { why, gateLog = null, failing = [], settles = true }) => {
     const done = await apply({ action: 'line-returned', id: item.step, why, gateLog, failing })
@@ -453,10 +475,16 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
     else if (counts) await apply({ action: 'line-stopped', why, text: `The go-live line rolled ${item.step} back (${result.why}); it went back to its builder. ${line.faults} fault(s) in a row now: the line stops at three.` })
     return { ...back, did: isStopped ? 'stopped' : back.did }
   }
+  /**
+   * The landing is recorded on the step (`line-landed`: in line → review, the report's done-path; a step dropped or closed while it landed
+   * gets its Went live line and Main a note, part B's last check 2026-12-05, 4). A step that left the line otherwise (in review already:
+   * the landing recorded once, whose line write failed) has a leftover item, which goes with nothing said (`left`).
+   */
   const landed = async (item, merged, at) => {
     const done = await apply({ action: 'line-landed', id: item.step, merged, at, result: item.result, whole: item.whole, inLineAt: item.at })
     if (isLeft(done)) await updateLine(file, line => withSettled(withoutItem(line, item.step)))
-    return { did: done?.ok === true ? 'landed' : 'error', step: item.step, ...(done?.ok === true ? {} : { why: done?.why ?? 'line-landed was refused' }) }
+    if (done?.ok === true) return { did: 'landed', step: item.step }
+    return leftWords(done) ? { did: 'left', step: item.step, why: `${done.why}: its item went` } : { did: 'error', step: item.step, why: done?.why ?? 'line-landed was refused' }
   }
 
   const settle = async item => {
@@ -477,6 +505,21 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
       // 'running' clears it; 'gone and marked, the 20 minutes not over' (null) changes nothing, so the 20-minute rule can fire.
       if (Number.isFinite(item.goneAt)) await updateLine(file, line => withChange(line, item.step, { goneAt: undefined }))
       return { did: 'landing', step: item.step }
+    }
+    // Part B's last check (2026-12-05, 1): Main asked the gone landing out (api.mjs lineOut `outAsked`). 'Gone' only means no lock by its pid
+    // after the start grace, and land.ps1 takes its lock only after network calls of up to 300 s each, and lets it go before it writes its
+    // line: so nothing is taken out while its process still runs, or a fresh lock carries its -By. Then: a head on main (its own, or one the
+    // line pushed for it) is landed, never returned; else the step goes back at once, as taken out, without the 20 minutes' wait.
+    if ((result === null || result.kind === 'gone') && item.outAsked !== null && typeof item.outAsked === 'object') {
+      const stillRuns = (Number.isInteger(item.pid) && runs(item.pid)) || lockPidFor(item, lockHolder()) !== null
+      if (stillRuns) {
+        if (result?.kind === 'gone' && !Number.isFinite(item.goneAt)) await updateLine(file, line => withChange(line, item.step, { goneAt: now() }))
+        return { did: 'gone', step: item.step, why: `${item.step}'s land.ps1 still runs (no lock yet): nothing is taken out until it ends` }
+      }
+      const onMain = await landedOnMain(item, { git, boardDir, heads: ownHeadsOf(item) })
+      if (typeof onMain.error === 'string') return { did: 'none', step: item.step, why: `${onMain.error}: ${item.step}, asked out, is settled at the next look` }
+      if (onMain.landed === true) return landed(item, onMain.merged, now())
+      return giveBack(item, { why: `taken out of the line by ${item.outAsked.by ?? 'Main'}` })
     }
     if (result === null) return { did: 'gone', step: item.step, why: `${item.step}'s land.ps1 is gone; a fault after ${GONE_WORDS} without its line` }
     if (result.kind === 'gone') {
@@ -511,21 +554,25 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
    * after CANNOT_LOOKS.
    */
   const afterLanding = async (item, merged, at) => {
+    // Part B's last check (2026-12-05, 2): the step's own state first: one not in line any more (in review from this very landing, whose
+    // line write failed; dropped or closed meanwhile) is recorded the landed() way, never told that it stays in the line.
+    if (await stepState(item.step) !== 'in line') return landed(item, merged, at)
     const origin = await originHeads({ items: [{ ...item, state: 'waiting' }] })
     const cannot = why => {
       cannotLooks += 1
       return cannotLooks >= CANNOT_LOOKS ? { did: 'error', step: item.step, why: `${why}: the landing of ${item.branch} (${String(merged).slice(0, 8)}) is not recorded yet, for several looks in a row` } : { did: 'none', step: item.step, why: `${why}: the landing of ${item.branch} is recorded at the next look` }
     }
     if (typeof origin.error === 'string') return cannot(origin.error)
+    // Part B's last check (2026-12-05, 5): a good origin answer starts the looks without one from none again, whatever is recorded now.
+    cannotLooks = 0
     const head = origin.heads.get(item.branch)
     if (head === undefined || head === String(merged).toLowerCase()) return landed(item, merged, at)
     const onMain = await landedOnMain(item, { git, boardDir, heads: [head] })
     if (typeof onMain.error === 'string') return cannot(onMain.error)
     if (onMain.landed === true) return landed(item, merged, at)
-    cannotLooks = 0
     const why = `${String(merged).slice(0, 8)} went live; origin has ${item.branch} at ${head.slice(0, 8)} now: it stays in the line and ${waitsGoWords(head)}`
-    const said = await apply({ action: 'line-said', id: item.step, why })
-    if (said?.ok !== true) return { did: 'none', step: item.step, why: `${item.step}: ${said?.why ?? 'line-said was refused'}: tried again at the next look` }
+    const said = await say(item, why)
+    if (said?.ok !== true) return { did: leftWords(said) ? 'left' : 'none', step: item.step, why: `${item.step}: ${said?.why ?? 'line-said was refused'}${leftWords(said) ? ': its item went' : ': tried again at the next look'}` }
     await updateLine(file, kept => withSettled(withChange(kept, item.step, clearsForNewHead({ state: 'waiting', head, waitsGo: true, waitsGoSince: now(), goWhy: waitsGoWords(head) }))))
     return { did: 'next', step: item.step, why }
   }
@@ -621,7 +668,7 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
       if (one.goneOrigin === true) await updateLine(file, kept => withChange(kept, one.step, { goneOrigin: undefined }))
       if (head === one.head.toLowerCase()) continue
       const own = ownHeadsOf(one).includes(head)
-      const done = await apply({ action: 'line-said', id: one.step, why: `takes the head origin has for ${one.branch} now: ${head.slice(0, 8)} (was ${one.head.slice(0, 8)}${own ? '; the line\'s own merge, whose answer was lost' : ''}); a go for that head lands it` })
+      const done = await say(one, `takes the head origin has for ${one.branch} now: ${head.slice(0, 8)} (was ${one.head.slice(0, 8)}${own ? '; the line\'s own merge, whose answer was lost' : ''}); a go for that head lands it`)
       if (done?.ok !== true) continue
       // Fault 4: a builder's head clears the one shared list (nothing of the old head decides: its pushed heads, go, wait, fault, could-not-check
       // marks); the line's own merge is the same change: it keeps the fault and could-not-check marks, and clears only the go's fields.
@@ -674,11 +721,15 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
   }
   const CANNOT_LOOKS = 4
 
-  /** The first item that may land now (`mayLand`); the item of a step that left the line by its own file (`LEFT`) goes. Null for none. */
+  /**
+   * The first item that may land now (`mayLand`); the item of a step that left the line by its own file goes: its state says so (`LEFT`), or
+   * its History does (`stepLeftLine`: its newest move out of 'in line' is after its entry, so a returned step the hand-out moved on already,
+   * queued, taken or in progress again, is no exception; part B's last check 2026-12-05, 2). Null for none.
+   */
   const pick = async (line, gos, coverage) => {
     for (const one of line.items) {
       const state = await stepState(one.step)
-      if (LEFT.includes(state)) {
+      if (LEFT.includes(state) || (await stepLeftLine(one.step)) === true) {
         await updateLine(file, kept => withoutItem(kept, one.step))
         continue
       }
@@ -715,13 +766,13 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
       cannots.delete(one.step)
       if (cover.covered) {
         if (one.waitsGo !== true && one.goHead === go.head) continue
-        const done = await apply({ action: 'line-said', id: one.step, why: `${goWords(go, one.head)}: the line lands it` })
+        const done = await say(one, `${goWords(go, one.head)}: the line lands it`)
         if (done?.ok !== true) continue
         await updateLine(file, kept => withChange(kept, one.step, { waitsGo: undefined, waitsGoSince: undefined, goWhy: undefined, goHead: go.head }))
       } else {
         const why = shortWhy(cover.why)
         if (one.waitsGo === true && one.goWhy === why) continue
-        const done = await apply({ action: 'line-said', id: one.step, why })
+        const done = await say(one, why)
         if (done?.ok !== true) continue
         await updateLine(file, kept => withChange(kept, one.step, { waitsGo: true, waitsGoSince: one.waitsGo === true && Number.isFinite(one.waitsGoSince) ? one.waitsGoSince : now(), goWhy: why, goHead: undefined }))
       }
@@ -775,6 +826,10 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
       await sayGoBack(landing, gos)
       return settle(landing)
     }
+    // Part B's last check (2026-12-05, 3): the line's switch (`lineOn`: api.mjs lineIsOn, the person's flow.json holding the line's moves),
+    // read fresh at every look. Off: nothing new starts and nothing is asked of origin; a landing already running is settled above all the
+    // same (its moves are the line's own, api.mjs lineLanded/lineReturned, whatever the flow says).
+    if (!(await lineOn())) return { did: 'none', why: 'the go-live line is off (flow.json holds no go-live line): nothing starts; a landing already running is settled' }
     // Chat 1's read, 3: a gos file that cannot be read now changes nothing shown and starts nothing; for long, the loop shows it.
     if (gos === null) {
       cannotLooks += 1

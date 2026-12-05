@@ -11114,7 +11114,8 @@ left): the step moves in progress → in line (a state in no hold set, no Waits 
 (src/work/goliveLine.mjs, the file is the line's truth). The worker is free at once; its move into the line counts as its report for the
 clear and for a check that fails later (reportLines.mjs `isHandedIn`, read by clearOwed.mjs and handover.mjs; the landing's own
 "in line → review" is the board's, never a report of its worker there). The runner (src/goliveRunner.mjs, the mode-writer board
-only, every 30 s) lands one at a time: never while the line is stopped, Pause all is on, the CPU mode is not full or a landing holds the
+only, every 30 s) lands one at a time: never while the line is off (the person's flow.json without the line's moves: a landing already
+running is still settled), the line is stopped, Pause all is on, the CPU mode is not full or a landing holds the
 lock. It looks at the branch on origin first (`ls-remote`), merges origin/main itself in a temp worktree (the head recorded as `pushing`
 before the push), re-reads the item just before land.ps1 (a hold or take-out during the merge stops the start), starts land.ps1 detached
 and hidden, and reads the result from landings.jsonl by branch and head in the landing's window (a refusal without a head by branch).
