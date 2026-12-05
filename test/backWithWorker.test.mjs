@@ -421,3 +421,45 @@ test('finding 4: a back word the net closed counts as told also when a wake may 
   const again = decide({ worker: asleep, items: mapOf(back15()), envelopes: [netted], now: at(12) })
   assert.notEqual(again.envelope?.kind, 'back')
 })
+
+// ---- Chat 1's decision (2) on the round at 285eb2b1.
+
+test('decision 2, point 1: a go-on line waiting when its worker records a wait and the re-run starts is closed, never typed', () => {
+  const g1 = { id: 'g1', at: at(7), to: 'Worker 2', command: HANDOVER_COMMAND, kind: RESUME_KIND, state: 'waiting', resume: resumeMarker('B15', at(1)), line: GO_ON, step: null }
+  const waitingRerun = back15({ head: `Waits on: chat 1 · its go to land · ${stamp(at(8))}`, more: RERUN })
+  const keep = { messageMs: 10 * MIN, answerMs: 48 * 60 * MIN, pause: null }
+  assert.deepEqual(whyClosed(g1, { all: [g1], items: mapOf(waitingRerun), now: at(9), keep, prefix: '', runs: new Map(), closing: new Set(), lanes: [] })?.state, 'dropped')
+  const turnEnd = decide({ worker: stopped(at(9), { state: 'working', report: { state: 'busy', since: at(8), background: false, at: at(9) } }), items: mapOf(waitingRerun), envelopes: [told(), g1], now: at(9), event: { kind: 'turn-ended', since: at(8) } })
+  assert.deepEqual([turnEnd.state, turnEnd.close, turnEnd.envelope], [STATES.CHECKING, 'g1', null])
+})
+
+test('decision 2, point 2: a go-on line still on its way counts as told: no back word beside it, no new spell', () => {
+  const g1 = { id: 'g1', at: at(6), to: 'Worker 2', command: HANDOVER_COMMAND, kind: RESUME_KIND, state: 'waiting', resume: resumeMarker('B15', at(0)), line: GO_ON, step: null }
+  const back = decideAt(8, { envelopes: [g1] })
+  assert.notEqual(back.envelope?.kind, 'back')
+  assert.notEqual(back.envelope?.kind, RESUME_KIND)
+})
+
+test('decision 2, pins: heldOf holds a step checked again (marked checking); its row is never "back with it"; rule 3 closes a waiting go-on during a wait', () => {
+  const held = heldOf(mapOf(back15({ more: REREAD })), 'Worker 2')
+  assert.deepEqual([held?.id, held?.back?.checking], ['B15', true])
+  const status = statusOf({ lane: { state: 'interrupted', report: { state: 'idle', at: at(4), since: at(1) }, held }, handover: null, now: at(4) })
+  assert.doesNotMatch(status.why ?? '', /is back with it/)
+  const g1 = { id: 'g1', at: at(6), to: 'Worker 2', command: HANDOVER_COMMAND, kind: RESUME_KIND, state: 'waiting', resume: resumeMarker('B15', at(0)), line: GO_ON, step: null }
+  const waiting = mapOf(back15({ head: `Waits on: chat 1 · its go to land · ${stamp(at(7))}` }))
+  const background = stopped(at(8), { state: 'working', report: { state: 'idle', since: at(7), background: true, at: at(8) } })
+  assert.equal(decide({ worker: background, items: waiting, envelopes: [told(), g1], now: at(8) }).close, 'g1')
+})
+
+test('decision 2, pin: finding 4 end to end: the net closes the word, a go-on line follows, then the give-back', () => {
+  const asleep = minutes => stopped(at(minutes), { isRunning: false, asleep: true, asleepSince: at(1) })
+  const wake = { state: 'failed', final: true }
+  const netted = told({ state: 'dropped', deliveredAt: undefined, outcome: null, netAt: at(10) })
+  const first = decide({ worker: asleep(12), items: mapOf(back15()), envelopes: [netted], now: at(12), wake })
+  assert.equal(first.envelope?.kind, RESUME_KIND, 'its go-on line, counted from the told word')
+  const g1 = { id: 'g1', at: at(12), to: 'Worker 2', command: HANDOVER_COMMAND, state: 'waiting', ...first.envelope }
+  const before = decide({ worker: asleep(12 + GIVE_BACK_MINUTES - 1), items: mapOf(back15()), envelopes: [netted, g1], now: at(12 + GIVE_BACK_MINUTES - 1), wake })
+  assert.deepEqual([before.envelope, before.giveBack], [null, null])
+  const over = decide({ worker: asleep(12 + GIVE_BACK_MINUTES + 1), items: mapOf(back15()), envelopes: [netted, g1], now: at(12 + GIVE_BACK_MINUTES + 1), wake })
+  assert.deepEqual(over.giveBack, { step: 'B15', chat: 'Worker 2', askedAt: at(12) })
+})

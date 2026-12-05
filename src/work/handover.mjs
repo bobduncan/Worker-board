@@ -596,7 +596,8 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     }
     const isIn = one => !CLOSED.includes(one.state) || one.outcome?.typed === true || Number.isFinite(one.deliveredAt) || Number.isFinite(one.netAt)
     const told = envelopes.filter(one => one.back === key && isIn(one))
-    const goneOn = resumes.some(one => markerStep(one.resume) === back.id && Number.isFinite(one.at) && one.at >= back.checkAt && (one.state === 'delivered' || one.outcome?.typed === true))
+    // Chat 1's decision (2), point 2: also one still on its way (waiting or taken, not closed untyped): the same news never comes twice.
+    const goneOn = resumes.some(one => markerStep(one.resume) === back.id && Number.isFinite(one.at) && one.at >= back.checkAt && (['delivered', 'waiting', 'taken'].includes(one.state) || one.outcome?.typed === true))
     const cannotTell = worker.state === 'off' || (worker.asleep === true && report?.state === 'busy') || isWakeFailed
     const timedBack = from => timedHold(items.get(back.id), { from, line: backGoOnLine(back.id, failed) }, { takeBack: takenBack })
     if (told.length > 0) return timedBack(Math.max(back.checkAt, Math.min(...told.map(one => one.at).filter(Number.isFinite))))
@@ -607,7 +608,11 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   // 3b. B1657 (chat 1's review, finding 1): a step of its own back with it is being checked again (Check again, a stuck re-run, the board's
   // own faults-gone re-run): CHECKING, nothing new given; once the re-check fails it is back again (rule 3), passed it is done.
   const checking = checkingStepsOf(items, name, prefix)[0] ?? null
-  if (checking !== null) return result(STATES.CHECKING, null, { step: checking.id, takeBack: takenBack })
+  if (checking !== null) {
+    // Chat 1's decision (2), point 1: a "go on" line still waiting while its recorded wait on a chat stands is closed here too.
+    const staleGoOn = waitsOnOf(items.get(checking.id)) === null ? null : resumes.find(one => one.state === 'waiting' && markerStep(one.resume) === checking.id) ?? null
+    return result(STATES.CHECKING, null, { step: checking.id, takeBack: takenBack, ...(staleGoOn === null ? {} : { close: staleGoOn.id }) })
+  }
   // 4. The board's check of its report has not ended: its end (C) decides again.
   const pending = checkPendingOf(items, name, prefix)
   if (pending !== null) return result(STATES.CHECKING, null, { step: pending.id, takeBack: takenBack })
