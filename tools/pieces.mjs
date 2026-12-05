@@ -323,7 +323,7 @@ const isFile = (name, cwd = process.cwd()) => {
   return (existsSync(at) && statSync(at).isFile()) || /^\S+\.[cm]?[jt]sx?$/.test(name)
 }
 /** Whether the ok / not ok line at `n` of tap's list closes cases of its own: the plan line of nested ones (`1..N`, deeper) stands right before it. */
-const tapParent = (lines, n, indent) => (/^(s*)1..d+$/.exec(lines[n - 1] ?? '')?.[1].length ?? -1) > indent.length
+const tapParent = (lines, n, indent) => (/^(\s*)1\.\.\d+$/.exec(lines[n - 1] ?? '')?.[1].length ?? -1) > indent.length
 /** Whether the ok / not ok line at `n` of tap's list closes a suite (its yaml says `type: 'suite'`), not a case. */
 const tapSuite = (lines, n) => {
   for (const line of lines.slice(n + 1, n + 40)) {
