@@ -26,8 +26,8 @@ const FILES = {
   // A case whose name ends like a file's path, one skipped and one todo.
   'test/path.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('reads the value of src/value.mjs', () => { assert.equal(value, 1) })\n`,
   'test/skipped.test.mjs': `${HEAD}test('skipped one', { skip: true }, () => {})\ntest('todo one', { todo: true }, () => {})\n`,
-  // A suite whose only case is skipped, and a failing todo beside a case that throws a plain Error.
-  'test/suite.test.mjs': `${HEAD}import { describe, it } from 'node:test'\ndescribe('a suite', () => { it('only skipped', { skip: true }, () => {}) })\n`,
+  // A suite and a test with subtests whose only cases are skipped, and a failing todo beside a case that throws a plain Error.
+  'test/suite.test.mjs': `${HEAD}import { describe, it } from 'node:test'\ndescribe('a suite', () => { it('only skipped', { skip: true }, () => {}) })\ntest('a parent', async t => { await t.test('only skipped child', { skip: true }, () => {}) })\n`,
   'test/todo.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('todo that asserts', { todo: 'later' }, () => { assert.equal(value, 1) })\ntest('plain case', () => { if (value !== 1) throw new Error('plain') })\ntest('another passing case', () => {})\n`,
   'test/slow.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('waits for the value', { timeout: 300 }, async () => { if (value !== 1) await new Promise(() => {}) })\n`,
 }

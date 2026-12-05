@@ -322,6 +322,8 @@ const isFile = (name, cwd = process.cwd()) => {
   const at = resolve(cwd, name)
   return (existsSync(at) && statSync(at).isFile()) || /^\S+\.[cm]?[jt]sx?$/.test(name)
 }
+/** Whether the ok / not ok line at `n` of tap's list closes cases of its own: the plan line of nested ones (`1..N`, deeper) stands right before it. */
+const tapParent = (lines, n, indent) => (/^(s*)1..d+$/.exec(lines[n - 1] ?? '')?.[1].length ?? -1) > indent.length
 /** Whether the ok / not ok line at `n` of tap's list closes a suite (its yaml says `type: 'suite'`), not a case. */
 const tapSuite = (lines, n) => {
   for (const line of lines.slice(n + 1, n + 40)) {
@@ -332,7 +334,7 @@ const tapSuite = (lines, n) => {
 }
 /**
  * The names of the leaf cases a run lists, as passed or failed, in both reporters (spec's ✔ and ✖ lines, tap's ok and not ok lines). None of these
- * is one: a skipped or todo case (any mark after its duration or name), a suite (spec: a name that a `▶` line opened; tap: `type: 'suite'`),
+ * is one: a skipped or todo case (any mark after its duration or name), a suite or a test with cases of its own (spec: a name that a `▶` line opened; tap: `type: 'suite'`, or nested cases),
  * a test file.
  */
 const casesOf = (output, cwd) => {
@@ -342,7 +344,7 @@ const casesOf = (output, cwd) => {
     const spec = /^(\s*)[✔✖] (.+?) \([\d.]+ms\)(?: # (.*))?$/.exec(line)
     const tap = spec === null ? /^(\s*)(?:not )?ok \d+ - (.+?)(?: # (.*))?$/.exec(line) : null
     const [, indent, name, note = ''] = spec ?? tap ?? []
-    const suite = spec === null ? tap !== null && tapSuite(lines, n) : suites.has(`${indent}\0${name}`)
+    const suite = spec === null ? tap !== null && (tapSuite(lines, n) || tapParent(lines, n, indent)) : suites.has(`${indent}\0${name}`)
     return name === undefined || note !== '' || suite || isFile(name, cwd) ? [] : [name]
   })
 }
