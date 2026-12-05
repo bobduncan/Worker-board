@@ -61,8 +61,8 @@ type World = Left & {
   rows: unknown[] | null
   /** Holds a read of the rows (it answers with them as they stood when it began); how many each read asked for; one of all of them fails. */
   rowsHold: Promise<void> | null
-  /** B1737: every read of the rows answers this long after it began, on the test's clock. */
-  rowsLateMs?: number
+  /** B1737: every read of the rows answers late: after the first move of the test's clock that began after it (5 s at least). */
+  rowsLate?: boolean
   reads: number[]
   wholeFails: boolean
   /** Holds the chat's own call LONG and a Monitor's. */
@@ -187,8 +187,6 @@ const test = ((name: string, ...rest: unknown[]): void => {
 function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock: Clock } {
   let end = (): void => {}
   const ended = new Promise<void>(resolve => { end = resolve })
-  let isEnded = false
-  void ended.then(() => { isEnded = true })
   /** What is held, until the test lets go of it or is over. */
   const held = (hold: Promise<void>): Promise<void> => Promise.race([hold, ended])
   /** The processes whose record this world takes: the one it was given, and each that marks itself here. */
@@ -206,21 +204,28 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
         return hook(...args)
       } : hook)) as unknown as On
   const kit = mock.clock(onto, { now: from.now })
+  /** B1737: the late reads (`rowsLate`) waiting; each answers after the first move of the clock that began after it. */
+  const lateReads: (() => void)[] = []
+  const advance = async (ms: number): Promise<void> => {
+    const waiting = lateReads.splice(0)
+    await kit.advance(ms)
+    for (const answer of waiting) answer()
+  }
   const clock: Clock = {
-    ...kit, now: () => kit.now() + jumped,
+    ...kit, now: () => kit.now() + jumped, advance,
     run: async ms => {
       for (let passed = 0; passed < ms;) {
         const step = Math.min(110_000, ms - passed)
         const ping = Math.min(5_000, step)
         jumped += step - ping
-        await kit.advance(ping)
+        await advance(ping)
         passed += step
       }
       await rest()
     },
     sleepPc: async ms => {
       jumped += ms
-      await kit.advance(5_000)
+      await advance(5_000)
       await rest()
     },
   }
@@ -240,16 +245,8 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     w.reads.push(newest)
     const rows = w.rows === null || (w.wholeFails && newest === 4096) ? null : copyOf(w.rows.slice(-newest))
     if (w.rowsHold !== null) await held(w.rowsHold)
-    if (w.rowsLateMs !== undefined) {
-      const due = clock.now() + w.rowsLateMs
-      await held(new Promise<void>(resolve => {
-        const look = (): void => {
-          if (isEnded || clock.now() >= due) resolve()
-          else (globalThis as unknown as { setTimeout: (done: () => void, ms: number) => void }).setTimeout(look, 2)
-        }
-        look()
-      }))
-    }
+    // A late read: its look waits for it 1 s on the clock, and every move of the clock is 5 s at least (a ping), so it answers after that.
+    if (w.rowsLate === true) await held(new Promise<void>(resolve => { lateReads.push(resolve) }))
     return (rows === null ? { deny: 'no messages here' } : { value: rows }) as never
   })
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
@@ -3540,17 +3537,17 @@ describe('B1737: a popup or a question form still open after a load: no time lim
       await pastTheLimitOpen(w, clock, kind.rows())
       expect([all(w), kept(w)]).toEqual([UNTOUCHED, KEPT])
     })
-    at('every read answers in 3 s from 7 h on, the call still open: asking 8 h later', async (_$, { w, clock }) => {
+    at('every read answers late (after its look stopped waiting) from 7 h on, the call still open: asking 8 h later', async (_$, { w, clock }) => {
       await clock.run(7 * HOUR)
-      w.rowsLateMs = 3_000
+      w.rowsLate = true
       await clock.run(8 * HOUR)
       expect([all(w), kept(w)]).toEqual([UNTOUCHED, KEPT])
       // The read of the last look answers before the test ends, so nothing of the mod runs on after it.
       await pass(clock, 5_000)
     })
-    at('end: nobody hears it, every read answers in 3 s: idle a few looks later, not 6 h later', async (_$, { w, clock }) => {
+    at('end: nobody hears it, every read answers late (after its look stopped waiting): idle a few looks later, not 6 h later', async (_$, { w, clock }) => {
       await clock.run(7 * HOUR)
-      w.rowsLateMs = 3_000
+      w.rowsLate = true
       w.rows = [...kind.rows({ isError: true, text: 'refused' }), { role: 'assistant', text: 'Then I stop here.', toolUses: [] }]
       await clock.run(20 * MIN)
       expect(moves(w)).toEqual(['asking', 'idle'])
