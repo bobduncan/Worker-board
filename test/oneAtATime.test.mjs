@@ -1288,3 +1288,48 @@ test('chat 1\'s review of the settle room: a room ticket whose process is gone (
   assert.equal(result.out.trim(), 'ran', 'the dead ticket held nobody up')
   assert.equal(existsSync(left), false, 'and is gone')
 })
+
+test('B1772, the real case of 2026-12-05: an ordinary run that came after a yield run but before its give-way never takes the slot before it (S, G, S, X, not S, G, X, S)', async () => {
+  const w = settleWorld()
+  const run = start(w.lock, 'yield:p3b-replay', w.yieldRun, { HEAVY_RUN_SETTLE_MS: '1000' })
+  await until(() => startsOf(w.marks).length === 1, 'the yield run’s command running')
+  const check = start(w.lock, 'check', w.note('X'), {})
+  await until(() => /waiting for yield:p3b-replay/.test(check.err), 'the later run waiting, before any gate')
+  const gate = start(w.lock, 'test', w.gateRun, { HEAVY_RUN_FIRST: '1' })
+  await until(() => /test runs now/.test(gate.err) && /gives way to a gate/.test(run.err), 'the give-way, the gate holding the slot')
+  await until(() => existsSync(settleRoomOf(w.lock)) && readdirSync(settleRoomOf(w.lock)).some((name) => name.endsWith('.json')), 'S in the settle room')
+  writeFileSync(w.free, '')
+  const ends = await Promise.all([gate.done, run.done, check.done])
+  assert.deepEqual(ends.map((one) => one.code), [0, 0, 0], ends.map((one) => one.err).join('\n'))
+  assert.deepEqual(w.said(), ['S', 'G', 'S', 'X'], 'the run that gave way keeps its place before the later run')
+})
+
+/** B1772: the yield run's ticket at its first turn and after each of two give-ways, by name. */
+async function namesOverGiveWays(extra = {}) {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const run = start(lock, 'yield:twice', startsOver(marks, 2), { HEAVY_RUN_SETTLE_MS: '2000', ...extra })
+  const names = []
+  for (let turn = 1; turn <= 2; turn += 1) {
+    await until(() => startsOf(marks).length === turn && holding(lock, 'yield:twice'), `turn ${turn}`)
+    if (turn === 1) names.push(JSON.parse(readFileSync(lock, 'utf8')).ticket)
+    const gate = start(lock, 'gate', node('setTimeout(() => {}, 100)'), { HEAVY_RUN_FIRST: '1' })
+    const mine = () => (existsSync(settleRoomOf(lock)) ? readdirSync(settleRoomOf(lock)).find((name) => name.endsWith(`-${String(run.child.pid).padStart(8, '0')}.json`)) : undefined)
+    names.push(await until(mine, `the ticket after give-way ${turn}`))
+    assert.equal((await gate.done).code, 0)
+  }
+  const end = await run.done
+  assert.equal(end.code, 0, end.err)
+  return names
+}
+
+test('B1772: a run that gave way twice queues again with a ticket that names its first moment, not its give-way', async () => {
+  const [first, ...again] = await namesOverGiveWays()
+  assert.deepEqual(again, [first, first], 'the same name: the moment it first came')
+})
+
+test('B1772: HEAVY_RUN_CAME_AT still wins over the first moment, also after a give-way', async () => {
+  const kept = Date.now() - 10 * 60_000
+  const names = await namesOverGiveWays({ HEAVY_RUN_CAME_AT: String(kept) })
+  assert.deepEqual(names.map((name) => Number(name.slice(0, 15))), [kept, kept, kept], 'the ticket names the given moment at every turn')
+})

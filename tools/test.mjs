@@ -18,6 +18,8 @@
 // folder (on a path boundary; never in a folder that is or holds a board's, nor when the list of boards cannot be read).
 // One check (2026-11-30): `GOLIVE_EVENTS=<file>` (land.ps1) keeps the reporter's lines in that file, and how long no test or test
 // file has ended in <file>.quiet; `--stopped=<file>` reads both after a stop (src/runStop.mjs says what they mean).
+// F135 (B422's go-live, 2026-12-01): whoever stops a run decides that it was stopped, never its lines: while a stop ends the test files, node's
+// runner may go on, to its whole summary. So what was open is written down before, in <file>.open (writeOpen), and --stopped goes by that.
 // F95 (2026-11-30): the 15 minutes are time awake (src/awakeClock.mjs): a run that spans a sleep of the PC goes on after it. Two full
 // runs (2026-11-28 23:00Z, 2026-11-30 08:41Z) were ended as stalled seconds after the wake.
 //
@@ -33,7 +35,8 @@
 // the run it times small program starts, and after it says how long the run took (src/pcSpeed.mjs).
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -168,6 +171,18 @@ export function timeLines(times, changed = undefined, slowS = SLOW_NEW_S) {
   return lines
 }
 
+/** F135: the files that a reporter's lines say were taken up, once each. PURE. */
+export function startedFiles(text) {
+  return [...new Set(String(text ?? '').split('\n').flatMap((line) => {
+    try {
+      const one = JSON.parse(line)
+      return one?.at === 'start' && typeof one.file === 'string' && (one.test ?? null) === null ? [one.file] : []
+    } catch {
+      return []
+    }
+  }))]
+}
+
 /**
  * F39: the line a stalled run ends with: what happened and the files still open (paths from `cwd`, with /). A stalled run is a
  * refusal (chat 1's review, blocker 2): node --test holds back the output of the files after the earliest unfinished one, so their
@@ -182,24 +197,66 @@ export function stallLines(open, stallMs, cwd = process.cwd()) {
   ]
 }
 
+const hashOf = bytes => createHash('sha256').update(bytes).digest('hex')
+/** F135: a record of a look that is older than this many looks tells nothing of how long nothing has ended: the looks had stopped. */
+const OLD_LOOKS = 3
 /**
- * One check: what a stopped run left in `eventsFile` (its reporter's lines) and beside it: `{ open, quietMs }`, the files still open
- * with their tests, as paths from `cwd` with /, and how long awake no test or file had ended at its last look (src/runStop.mjs stopKind reads
- * both). Nothing that can be read: no file, and null.
+ * F135: writes down what is open now, by `lines` (the bytes of the reporter's lines so far), beside them in `<eventsFile>.open`: the time (`at`),
+ * how often that is looked at, whether the run itself is about to stop itself (`stopping`), and the hash of the lines it goes by, which makes it
+ * this run's. It replaces the one before in one move. Without a whole line there is nothing to write down. May throw.
  */
-export function stoppedRun(eventsFile, cwd = process.cwd()) {
+export function writeOpen(eventsFile, lines, { stopping, everyMs, at = Date.now() }) {
+  const whole = lines.subarray(0, lines.lastIndexOf('\n') + 1)
+  if (whole.length === 0) return
+  writeFileSync(`${eventsFile}.open.new`, JSON.stringify({ at, everyMs, stopping, bytes: whole.length, hash: hashOf(whole), open: openFiles(whole) }))
+  renameSync(`${eventsFile}.open.new`, `${eventsFile}.open`)
+}
+/** What writeOpen wrote for the run of `lines`, or null: there is none, it cannot be read, it is not whole, or it is another run's. */
+function writtenOpen(eventsFile, lines) {
+  try {
+    const one = JSON.parse(readFileSync(`${eventsFile}.open`, 'utf8'))
+    const files = one.open.every(each => typeof each?.file === 'string' && Array.isArray(each.tests))
+    const whole = files && Number.isFinite(one.at) && Number.isFinite(one.everyMs) && one.everyMs > 0 && typeof one.stopping === 'boolean' && Number.isInteger(one.bytes) && one.bytes > 0
+    return whole && hashOf(lines.subarray(0, one.bytes)) === one.hash ? one : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * One check: what a stopped run left in `eventsFile` (its reporter's lines) and beside it: `{ open, quietMs, lookMs }`, the files still open
+ * with their tests, as paths from `cwd` with /, how long awake no test or file had ended at its last look (src/runStop.mjs stopKind reads
+ * both), and how long ago (by the PC's clock) what was open was written down, null when it was not. Nothing that can be read: no file, and null.
+ * F135: ask it only of a run that was stopped. Its lines may go on after the stop, so it goes by what was written down before (writeOpen):
+ * - by the run itself, right before it stopped itself: exactly that;
+ * - at a look (something else stopped it): that, and every file that started after it. So none that was open is missing, though one that ended
+ *   since may be named. That can only keep a stop from being the change's own fault (that needs every open file to be the change's). So one or
+ *   two looks more change nothing. Older than OLD_LOOKS looks: the looks had stopped (the PC slept, the tool was held up), so how long
+ *   nothing had ended is not known either (null), and a stop at the limit is never the change's own fault.
+ * Without it: by the lines alone.
+ */
+export function stoppedRun(eventsFile, cwd = process.cwd(), now = Date.now()) {
   const read = (file) => {
     try {
-      return readFileSync(file, 'utf8')
+      return readFileSync(file)
     } catch {
       // the run was stopped before its first line or look
-      return ''
+      return Buffer.alloc(0)
     }
   }
-  const quiet = read(`${eventsFile}.quiet`)
+  const lines = read(eventsFile)
+  const written = writtenOpen(eventsFile, lines)
+  const open = written === null ? openFiles(lines) : written.open
+  if (written !== null && !written.stopping) {
+    for (const file of startedFiles(lines.subarray(written.bytes))) if (!open.some(one => one.file === file)) open.push({ file, tests: [] })
+  }
+  const lookMs = written === null ? null : now - written.at
+  const known = written === null || written.stopping || (lookMs >= 0 && lookMs <= OLD_LOOKS * written.everyMs)
+  const quiet = read(`${eventsFile}.quiet`).toString()
   return {
-    open: openFiles(read(eventsFile)).map(one => ({ file: relative(cwd, resolve(cwd, one.file)).replace(/\\/g, '/'), tests: one.tests })),
-    quietMs: /^\d+$/.test(quiet) ? Number(quiet) : null,
+    open: open.map(one => ({ file: relative(cwd, resolve(cwd, one.file)).replace(/\\/g, '/'), tests: one.tests })),
+    quietMs: known && /^\d+$/.test(quiet) ? Number(quiet) : null,
+    lookMs,
   }
 }
 
@@ -313,6 +370,18 @@ export function runTests({
   const began = Date.now()
   const folder = eventsFile === null ? mkdtempSync(join(os.tmpdir(), 'test-run-')) : null
   const events = eventsFile ?? join(folder, 'open-files.jsonl')
+  // F135: once in this run's output, also when it happens at every look. It never stops the run.
+  let told = false
+  const keep = (work) => {
+    try {
+      work()
+    } catch (error) {
+      if (!told) out.write(`\nnote: the open files could not be written down (${error.code ?? error.message}): a stop of this run may go by its lines\n`)
+      told = true
+    }
+  }
+  // What an earlier run of the same name left.
+  if (eventsFile !== null) keep(() => ['.open', '.open.new'].forEach(end => rmSync(`${eventsFile}${end}`, { force: true })))
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
@@ -346,26 +415,29 @@ export function runTests({
     const quiet = quietTime()
     const linesSoFar = () => {
       try {
-        return readFileSync(events, 'utf8')
+        return readFileSync(events)
       } catch {
         // nothing reported yet
-        return ''
+        return Buffer.alloc(0)
       }
     }
     const watch = setInterval(() => {
       const at = awake.read()
+      stalled = at - lastOutput >= stallMs
+      if (eventsFile === null && !stalled) return
+      const lines = linesSoFar()
       if (eventsFile !== null) {
         try {
-          writeFileSync(`${eventsFile}.quiet`, String(quiet(endings(linesSoFar()), at)))
+          writeFileSync(`${eventsFile}.quiet`, String(quiet(endings(lines), at)))
         } catch {
           // the file is held: the next look writes it
         }
       }
-      if (at - lastOutput < stallMs) return
-      stalled = true
+      // F135: at each look, and right before this stops the run. From then on its lines may be of the stop.
+      if (eventsFile !== null) keep(() => writeOpen(eventsFile, lines, { stopping: stalled, everyMs: watchMs }))
+      if (!stalled) return
       clearInterval(watch)
-      const text = linesSoFar()
-      out.write(`\n${stallLines(openFiles(text), stallMs, cwd).join('\n')}\n`)
+      out.write(`\n${stallLines(openFiles(lines), stallMs, cwd).join('\n')}\n`)
       stopTree(child)
       stopInside(cwd, began, spawnSync, boardFolders(env))
     }, watchMs)
@@ -377,9 +449,10 @@ export function runTests({
       awake.read()
       if (awake.slept() > 0) out.write(`\nthe PC slept ${Math.max(1, Math.round(awake.slept() / 60000))} min during this run: the stall watchdog left that out\n`)
       // F117: node calls a file green when its process ended with 0 before its tests did, or when it sent no test at all, and hides a file's
-      // own failure after a failed case. Only of a run that ended by itself: one that stalled or was cut off names no file (the core review).
+      // own failure after a failed case. Only of a run that ended by itself: one that stalled or was cut off names no file (the core review). Not
+      // by its summary alone: node's runner may still write one after this stopped the run (F135).
       const said = linesSoFar()
-      const failed = readRun(said).ended ? ownFailures(said) : []
+      const failed = !stalled && readRun(said).ended ? ownFailures(said) : []
       if (failed.length > 0) out.write(`\n${wholeLines(failed, cwd).join('\n')}\n`)
       // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
       try {
@@ -431,8 +504,17 @@ if (direct) {
       process.stderr.write(`tools/test.mjs: no ${GUARD_LIST} here\n`)
       process.exit(2)
     }
-    process.stdout.write(`guard set: ${listed.length} files of ${GUARD_LIST}: ${listed.join(', ')}\n`)
-    runTests({ files: listed, priority }).then((code) => process.exit(code))
+    // B1752: `--guards <file>...` runs only those files of the set (land.ps1's rerun alone of a guard file that failed as a whole): one that is
+    // not on the list ends the run with 2, so a rerun can never run what the list does not hold.
+    const asked = files.length === 1 && files[0] === 'test/**/*.test.mjs' ? [] : files.map((one) => one.replace(/\\/g, '/').replace(/^\.\//, ''))
+    const off = asked.filter((one) => !listed.includes(one))
+    if (off.length > 0) {
+      process.stderr.write(`tools/test.mjs: not on ${GUARD_LIST}: ${off.join(', ')}\n`)
+      process.exit(2)
+    }
+    const run = asked.length > 0 ? asked : listed
+    process.stdout.write(`guard set: ${run.length} files of ${GUARD_LIST}: ${run.join(', ')}\n`)
+    runTests({ files: run, priority, eventsFile }).then((code) => process.exit(code))
   } else if (gate) {
     const git = (args) => {
       const run = spawnSync('git', args, { cwd: process.cwd(), encoding: 'utf8', windowsHide: true })

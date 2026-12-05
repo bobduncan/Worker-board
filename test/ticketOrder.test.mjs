@@ -679,3 +679,13 @@ test('both old copies wait for a run that has both tickets, longer if need be, a
     assert.ok(existsSync(beside), `${commit} left the new ticket alone`)
   }
 })
+
+test('B1772: the board\'s view ranks a settling run with the queue: one that first came before a queued ordinary run shows ahead of it (X at t1 in the queue, S at t0 in the settle room, no gate ticket)', () => {
+  const lock = newLock()
+  const t0 = Date.now() - 60_000
+  const t1 = t0 + 30_000
+  put(`${lock}.queue`, ticketName(t1, 2), ticketText(t1, { pid: 2, label: 'X' }))
+  put(settleRoomOf(lock), ticketName(t0, 1), ticketText(t0, { pid: 1, label: 'S', gaveWay: 1 }))
+  const view = readTestQueue({ tool, env: { HEAVY_RUN_LOCK: lock }, runs: () => true })
+  assert.deepEqual(view.map(one => [one.label, one.ahead, one.settles === true]), [['S', 0, true], ['X', 1, false]], 'the run that settles goes first, and keeps its settles mark')
+})

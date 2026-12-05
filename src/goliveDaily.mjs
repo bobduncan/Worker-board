@@ -76,7 +76,8 @@ export function ownDaily({ day, output, excused = [] }) {
  * hook of a group. `cases` are then those it names, and `hooks` the hooks that failed, in words. PURE.
  */
 export function dailyOf({ day, output, verdict, events = '', open = [], log = null }) {
-  const daily = { day, file: LAND_TEST, own: false, result: 'none', why: verdict.why, cases: [], open, log }
+  // F135: what is said to be open is of a stop alone.
+  const daily = { day, file: LAND_TEST, own: false, result: 'none', why: verdict.why, cases: [], open: verdict.stop === undefined ? [] : open, log }
   if (verdict.ok) return { ...daily, result: 'green', why: null, open: [] }
   const failed = [...String(output).matchAll(/^(?:ℹ|#) fail (\d+)\s*$/gm)].some(one => Number(one[1]) > 0)
   const whole = verdict.cause === 'tests' ? ownFailures(events).map(one => WHOLE_WHY[one.why] ?? one.why) : []
