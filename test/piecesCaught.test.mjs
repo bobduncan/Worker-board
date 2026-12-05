@@ -23,6 +23,9 @@ const FILES = {
   'test/list.test.mjs': `${HEAD}import { names } from '../src/value.mjs'\nfor (const name of names) test(\`case \${name}\`, () => { assert.ok(name) })\n`,
   // A case that fails without an assertion (a plain Error), and one that runs into its own limit.
   'test/plain.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('throws a plain error', () => { if (value !== 1) throw new Error('plain') })\n`,
+  // A case whose name ends like a file's path, one skipped and one todo.
+  'test/path.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('reads the value of src/value.mjs', () => { assert.equal(value, 1) })\n`,
+  'test/skipped.test.mjs': `${HEAD}test('skipped one', { skip: true }, () => {})\ntest('todo one', { todo: true }, () => {})\n`,
   'test/slow.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('waits for the value', { timeout: 300 }, async () => { if (value !== 1) await new Promise(() => {}) })\n`,
 }
 const NAMED = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'core.autocrlf=false']
@@ -64,7 +67,7 @@ async function play({ start, change, args, control = args, limits, plain = false
   const repo = join(root, `repo-${jobs}`)
   const cloned = await program('git', ['clone', '-q', MADE, repo], { env: CLEAN })
   assert.equal(cloned.status, 0, cloned.stderr)
-  const run = async words => answerOf(await program(process.execPath, START[start](words), { cwd: repo, env: { ...CLEAN, NO_COLOR: '1', TEST_STALL_MS: '60000' } }), { limits })
+  const run = async words => answerOf(await program(process.execPath, START[start](words), { cwd: repo, env: { ...CLEAN, NO_COLOR: '1', TEST_STALL_MS: '60000' } }), { limits, cwd: repo })
   const job = await runPieces({
     folder: repo, results, script: import.meta.filename, say: () => {},
     control: () => run(control),
@@ -119,7 +122,7 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
     for (const start of ['tools/test.mjs', 'node --test', 'node --test, tap']) {
       const got = await play({ start, change: CAUGHT, args: ['test/plain.test.mjs'] })
       // In tap the board's own rule gives no answer for this failure: still no proof.
-      if (start === 'node --test, tap') assert.notEqual(got.state, 'caught', start)
+      if (start === 'node --test, tap') assert.equal(got.state, 'no answer', start) // the only failing case is the last one listed: src/landing.mjs gives no answer
       else {
         assert.equal(got.state, 'not caught', start)
         assert.match(got.piece.text, /no case failed by an assertion/, start)
@@ -153,6 +156,32 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
     assert.match(header, /never `ok: !got\.ok`/)
   })
 
+  it("a case whose name ends like a file's path is a case, green and caught", async () => {
+    const file = ['test/path.test.mjs']
+    for (const start of Object.keys(START)) {
+      const hit = await play({ start, change: CAUGHT, args: file })
+      if (start === 'node --test, tap') assert.notEqual(hit.state, 'caught')
+      else assert.match(hit.piece.text, /failed assertion in "reads the value of src\/value\.mjs"/, start)
+      assert.equal((await play({ start, change: HARMLESS, args: file })).state, 'not caught', start)
+    }
+  })
+
+  it('a skipped case and a todo case are no case: a run with only those has no answer, in every reporter', async () => {
+    for (const start of Object.keys(START)) assert.equal((await play({ start, change: HARMLESS, args: ['test/skipped.test.mjs'], control: FILE })).state, 'no answer', start)
+  })
+
+  it('with tools/test.mjs a file whose cases are all gone is named in the words, with its reason', async () => {
+    const got = await play({ start: 'tools/test.mjs', change: EMPTY, args: ['test/list.test.mjs'] })
+    assert.equal(got.state, 'not caught')
+    assert.match(got.piece.text, /a test file failed whole: .*list\.test\.mjs \(.+\)/)
+  })
+
+  it('caught() refuses a promise, and what is no whole answer stays a whole no-answer', async () => {
+    assert.throws(() => caught(Promise.resolve({ answer: true, ok: false, text: 'x', limit: false })), /caught\(await tests\(\)\)/)
+    for (const odd of [undefined, null, {}, { answer: true }, { answer: true, ok: false }, 'text']) assert.deepEqual(caught(odd), { answer: false, ok: false, text: 'it gave no answer', limit: false })
+    assert.equal(caught(await Promise.resolve({ answer: true, ok: false, text: 'x', limit: false, by: '"a": it broke' })).ok, true)
+  })
+
   it('caught() never makes an answer: a run without one stays without one, and a green run is not caught', () => {
     const none = { answer: false, ok: false, text: 'it was stopped', limit: false }
     assert.deepEqual(caught(none), none)
@@ -167,12 +196,23 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
     const spec = lines => `${lines}\nℹ tests 1\nℹ pass 1\nℹ fail 0\n`
     assert.equal(run(spec('✔ test/value.test.mjs (50.5ms)')).answer, false)
     assert.equal(run(spec('✔ test/value.test.mjs (50.5ms)')).text, 'no case ran')
-    assert.equal(run(spec('✔ C:\\a b\\test\\value.test.mjs (50.5ms)')).answer, false)
+    // A path with a space in it is known as a file by being one, in the folder the tests ran in.
+    const spaced = join(root, 'a b', 'value.test.mjs')
+    mkdirSync(join(root, 'a b'), { recursive: true })
+    writeFileSync(spaced, '')
+    assert.equal(answerOf({ status: 0, signal: null, stdout: spec('✔ a b/value.test.mjs (50.5ms)'), stderr: '' }, { cwd: root }).answer, false)
+    assert.equal(answerOf({ status: 0, signal: null, stdout: spec('✔ a b/value.test.mjs (50.5ms)'), stderr: '' }).answer, true, 'not a file where the run did not happen')
     assert.equal(run(spec('✔ some.file.mjs (5ms)')).answer, false)
     assert.equal(run(spec('✔ the value is one (0.5ms)')).ok, true)
     assert.equal(run(spec('✔ parses a.mjs files (0.5ms)')).ok, true)
+    // A case whose name only ends like a file's path is a case; a skipped or todo case is none, in both reporters.
+    assert.equal(run(spec('✔ reads the value of src/stepStatus.mjs (0.5ms)')).ok, true)
+    assert.equal(run(spec('✔ todo one (0.5ms) # TODO')).answer, false)
+    assert.equal(run(spec('﹣ skipped one (0ms) # SKIP')).answer, false)
     const tap = lines => `TAP version 13\n${lines}\n1..1\n# tests 1\n# pass 1\n# fail 0\n`
     assert.equal(run(tap('# Subtest: a.test.mjs\nok 1 - a.test.mjs')).answer, false)
     assert.equal(run(tap('# Subtest: one\nok 1 - one')).ok, true)
+    assert.equal(run(tap('# Subtest: one\nok 1 - one # SKIP')).answer, false)
+    assert.equal(run(tap('# Subtest: one\nok 1 - one # TODO later')).answer, false)
   })
 })
