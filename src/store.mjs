@@ -14,7 +14,8 @@ import { isLimitStopWord, waitsLong } from './say.mjs'
 import { isStoppedWhy } from './stopped.mjs'
 import { AGAIN_AFTER_MS, TRIES, passesBySelf } from './work/passing.mjs'
 import { heldMs } from './work/pause.mjs'
-import { appendLines, writeAtomic, writeUnflushed } from './write.mjs'
+import { foldOutbox, isWord, linesById, writerOf, wordOf } from './outboxFold.mjs'
+import { again, appendLines, writeUnflushed } from './write.mjs'
 import { isSetRefused } from './work/effort.mjs'
 import { unaskedWaitOf } from './work/unaskedWord.mjs'
 
@@ -25,22 +26,8 @@ import { unaskedWaitOf } from './work/unaskedWord.mjs'
  */
 const isRefusedSet = message => (message?.command === 'worker-effort' && isSetRefused(message)) || message?.probe === true
 
-/** outbox.jsonl is a log: a line with an id seen before changes that message (delivered, later on). */
-export function foldOutbox(text) {
-  const byId = new Map()
-  for (const raw of text.split('\n')) {
-    if (raw.trim() === '') continue
-    let line
-    try {
-      line = JSON.parse(raw)
-    } catch {
-      continue
-    }
-    if (line === null || typeof line !== 'object' || typeof line.id !== 'string') continue
-    byId.set(line.id, { ...byId.get(line.id), ...line })
-  }
-  return [...byId.values()].filter(message => typeof message.text === 'string' && Number.isFinite(message.at))
-}
+/** outbox.jsonl is a log: a line with an id seen before changes that message (delivered, later on). B1717: the one fold, src/outboxFold.mjs. */
+export { foldOutbox }
 
 const isAnswer = message => (message.ask ?? null) !== null
 const COMMAND_KNOWN_MS = 2 * 60 * 60_000
@@ -150,7 +137,100 @@ const CLOCK = {
   },
 }
 
-function storeOver(lines, messages, alive, write, clock = CLOCK) {
+/**
+ * B1717: at most this many lines whose write failed and that were not undone (a close, a give-back, a note) are kept for a reload:
+ * the memory has them, the file does not. Each is one change of one word (a failing look changes no word twice: the word has
+ * changed in memory already), so a day of failing writes keeps about a day of changes; past this the oldest go, as a fresh start
+ * would lose them.
+ */
+export const FAILED_LINES_KEPT = 1000
+
+/** B1717: a line as it is written: the change, and `w`, who wrote it and when (src/outboxFold.mjs). */
+const stampedAs = (line, w) => ({ ...line, w })
+/** The fields of a word in one order, to tell whether a reload changed it. */
+const textOfWord = word => JSON.stringify(Object.entries(word).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+
+/**
+ * B1717: the history's lines of a text, each `w` taken off (a line counts once: the same `w` and text twice is one line), and the
+ * `w` of every line read.
+ */
+export function historyOf(text) {
+  const seen = new Set()
+  const twice = new Set()
+  const found = []
+  for (const line of parseHistory(text)) {
+    if (typeof line.w !== 'string') {
+      found.push(line)
+      continue
+    }
+    const { w, ...rest } = line
+    const key = `${w}\n${JSON.stringify(rest)}`
+    if (twice.has(key)) continue
+    twice.add(key)
+    seen.add(w)
+    found.push(rest)
+  }
+  return { lines: found, seen }
+}
+
+/**
+ * B1717: one process's own lines of one file that a read of it may not have: being written, written while a reload reads, or
+ * failed and not undone (`failed`, FAILED_LINES_KEPT). `put(lines, write, { isUndone, at })` stamps each line with this process's
+ * `w` and writes them; `isUndone`: when the write fails, its caller undoes the change, so its lines go too. A written line goes
+ * once no reload reads the file (`reads`), as a read that began before it landed may not have it.
+ */
+function ownLines(me, next) {
+  const lines = new Map()
+  let reads = 0
+  let failed = 0
+  const dropFailed = () => {
+    for (const [w, one] of lines) {
+      if (failed <= FAILED_LINES_KEPT) return
+      if (!one.failed) continue
+      lines.delete(w)
+      failed -= 1
+    }
+  }
+  return {
+    lines,
+    /** Stamps `changed`, keeps each with `extra(line)` (the line as given), writes them with `write`. */
+    async put(changed, write, { isUndone = false, extra = () => ({}) } = {}) {
+      const stamped = changed.map(line => stampedAs(line, `${me}-${next()}`))
+      stamped.forEach((line, at) => lines.set(line.w, { line, isDone: false, failed: false, ...extra(changed[at]) }))
+      try {
+        await write(stamped)
+      } catch (error) {
+        for (const { w } of stamped) {
+          const one = lines.get(w)
+          if (one === undefined) continue
+          if (isUndone) lines.delete(w)
+          else {
+            one.failed = true
+            failed += 1
+          }
+        }
+        dropFailed()
+        throw error
+      }
+      for (const { w } of stamped) {
+        if (reads === 0) lines.delete(w)
+        else if (lines.has(w)) lines.get(w).isDone = true
+      }
+    },
+    /** Around a reload's read of the file: what was written meanwhile stays known until no read runs. */
+    async reading(run) {
+      reads += 1
+      try {
+        return await run()
+      } finally {
+        reads -= 1
+        if (reads === 0) for (const [w, one] of lines) if (one.isDone) lines.delete(w)
+      }
+    },
+  }
+}
+
+function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbox: new Map() }) {
   let aliveAt = alive
   /**
    * B1668: the words in the outbox that are not on file yet, by id: being written, or kept to be written again. Nobody
@@ -162,6 +242,83 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
   /** B1668: the ids of the kept ones: written by `writeKept` until they are on file. */
   const kept = new Set()
   const isWritten = message => !unwritten.has(message.id)
+  /** B1717: this process, in the `w` of each line it writes (src/outboxFold.mjs), and the number of its last line. */
+  const me = randomBytes(4).toString('hex')
+  let number = 0
+  /** B1717: by a word's id, how many lines of other processes (and lines that name no writer) this process has read of it. */
+  const othersKnown = new Map([...first.outbox].map(([id, found]) => [id, found.filter(line => writerOf(line) !== me).length]))
+  /** B1717: the outbox lines of this process a read may not have; each keeps `after`, how many lines of others it knew of its word. */
+  const ownOutbox = ownLines(me, () => ++number)
+  /** B1717: the history lines of this process a read may not have; each keeps the line of the memory it is (`kept`). */
+  const ownHistory = ownLines(me, () => ++number)
+  /** B1717: each file's reads counted at their start, and the newest whose text is in the memory: an older one never replaces it. */
+  const turns = { outbox: 0, history: 0 }
+  const applied = { outbox: 0, history: 0 }
+  /** B1717: every write of the outbox goes through here, so each line says who wrote it. */
+  const puts = (changed, isUndone = false) => ownOutbox.put(changed, write.outbox, { isUndone, extra: line => ({ after: othersKnown.get(line.id) ?? 0 }) })
+  /** B1717: a word as the outbox holds it now (a reload may have put a new object in its place), or the one given. */
+  const nowOf = one => messages.find(message => message.id === one.id) ?? one
+  /**
+   * B1717: a reload's text of the outbox, with what this process knows that the text has not: its own lines that are not in it
+   * (being written, written meanwhile, failed and not undone), each after the lines of others it knew when it made the change, so
+   * the lines of others that are new here still count after it; the lines of one process keep their own order (outboxFold.mjs).
+   * A word that neither has (a kept word with no line yet) stays as it is. A word that did not change keeps its object.
+   */
+  const mergeOutbox = text => {
+    const { byId, seen } = linesById(text)
+    const mine = new Map()
+    for (const one of ownOutbox.lines.values()) {
+      if (seen.has(one.line.w)) continue
+      if (mine.has(one.line.id)) mine.get(one.line.id).push(one)
+      else mine.set(one.line.id, [one])
+    }
+    const here = new Map(messages.map(message => [message.id, message]))
+    const next = []
+    for (const id of new Set([...byId.keys(), ...mine.keys()])) {
+      const found = byId.get(id) ?? []
+      const waiting = [...(mine.get(id) ?? [])]
+      const all = []
+      let others = 0
+      for (const line of found) {
+        if (writerOf(line) !== me) {
+          while (waiting.length > 0 && waiting[0].after <= others) all.push(waiting.shift().line)
+          others += 1
+        }
+        all.push(line)
+      }
+      all.push(...waiting.map(one => one.line))
+      othersKnown.set(id, others)
+      const word = wordOf(all)
+      if (!isWord(word)) continue
+      const old = here.get(id)
+      here.delete(id)
+      const one = old !== undefined && textOfWord(old) === textOfWord(word) ? old : word
+      if (unwritten.has(id)) unwritten.set(id, one)
+      for (const [copy, of] of standsFor) if (of.id === id) standsFor.set(copy, one)
+      next.push(one)
+    }
+    messages.splice(0, messages.length, ...next, ...here.values())
+  }
+  /** B1717: a reload's text of the history, with this process's own lines that are not in it, last (they are the newest). */
+  const mergeHistory = text => {
+    const { lines: found, seen } = historyOf(text)
+    const own = [...ownHistory.lines.values()].filter(one => !seen.has(one.line.w)).map(one => one.kept)
+    lines.splice(0, lines.length, ...found, ...own)
+  }
+  /** B1717: one read of `file` (`read` gives its text, or null when it could not be read): applied unless a newer one is. */
+  const rereadOf = (file, own, merge) => async read => {
+    const turn = ++turns[file]
+    return own.reading(async () => {
+      const text = await read()
+      if (text === null) return false
+      if (turn > applied[file]) {
+        applied[file] = turn
+        merge(text)
+      }
+      return true
+    })
+  }
+  const rereads = { history: rereadOf('history', ownHistory, mergeHistory), outbox: rereadOf('outbox', ownOutbox, mergeOutbox) }
   const hold = words => {
     messages.push(...words)
     for (const word of words) unwritten.set(word.id, word)
@@ -181,7 +338,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
   const add = async (words, first = []) => {
     hold(words)
     try {
-      await write.outbox([...first, ...words])
+      await puts([...first, ...words], true)
     } catch (error) {
       for (const word of words) {
         const at = messages.findIndex(one => one.id === word.id)
@@ -205,7 +362,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
     try {
       await add(pairs.map(([, copy]) => copy), pairs.map(([word, copy]) => ({ id: word.id, retriedAs: copy.id })))
     } catch (error) {
-      for (const [word] of pairs) delete word.retriedAs
+      // B1717: the word as it is now (a reload may have put a new object in its place), and only while it still names that copy.
+      for (const [word, copy] of pairs) if (nowOf(word).retriedAs === copy.id) delete nowOf(word).retriedAs
       throw error
     }
   }
@@ -222,7 +380,6 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
   const endedLate = turn => {
     open.delete(turn)
     for (const [id, { word, of }] of turn.held) {
-      const nowOf = one => messages.find(message => message.id === one.id) ?? one
       if (!unwritten.has(id)) {
         unwritten.set(id, nowOf(word))
         if (of !== undefined) standsFor.set(id, nowOf(of))
@@ -261,7 +418,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
           over()
         }),
       ]
-      write.outbox(ids.flatMap(linesOf)).then(() => {
+      puts(ids.flatMap(linesOf), true).then(() => {
         if (isLate()) return endedLate(turn)
         const written = ids.filter(id => kept.has(id) && !turn.again.has(id) && textOf(id) === before.get(id))
         for (const id of written) letGo(id)
@@ -291,7 +448,19 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
     async record(added) {
       if (added.length === 0) return
       lines.push(...added)
-      await write.history(added)
+      // B1717: each line says who wrote it, so a reload neither loses one being written nor counts it twice.
+      await ownHistory.put(added, write.history, { extra: line => ({ kept: line }) })
+    },
+    /**
+     * B1717: a reload's reads, each `() => text` (null when the file could not be read, '' when it is not there): the files' texts
+     * with what this process knows that they do not have yet. A failed read changes nothing; an older read never replaces a newer
+     * one. The names of the files that could not be read.
+     */
+    async reread({ history, outbox }) {
+      const failed = []
+      if (!await rereads.history(history)) failed.push('history.jsonl')
+      if (!await rereads.outbox(outbox)) failed.push('outbox.jsonl')
+      return failed
     },
     async alive(at) {
       aliveAt = at
@@ -344,10 +513,6 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
      * and a carry word the courier asks for (server.mjs `wakesDue`).
      */
     isWritten,
-    /** B1668: whether this process knows more of a word than the file: it is not on file, or a word not on file stands for it. */
-    isAhead: message => !isWritten(message) || [...standsFor.values()].some(one => one.id === message.id),
-    /** B1668: whether a kept write that runs or hangs holds a word: its line in the file may be that write's, older than here. */
-    isInKeptWrite: message => [running, ...open].some(turn => turn?.held.has(message.id) === true),
     /**
      * Hands out what waits for one chat, for the mod to type there. Every message is marked taken at once, before
      * anything is awaited, so two takes never hand out the same one; and it is written down before it is handed
@@ -363,9 +528,11 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
       const wasHeld = new Set(taken.filter(message => Number.isFinite(message.linkHeldAt)).map(message => message.id))
       for (const message of taken) Object.assign(message, { state: 'taken', takenAt: now }, hadHand.has(message.id) ? { takenBy: null } : {}, wasHeld.has(message.id) ? { linkHeldAt: null } : {})
       try {
-        if (taken.length > 0) await write.outbox(taken.map(message => ({ id: message.id, state: 'taken', takenAt: now, ...(hadHand.has(message.id) ? { takenBy: null } : {}), ...(wasHeld.has(message.id) ? { linkHeldAt: null } : {}) })))
+        if (taken.length > 0) await puts(taken.map(message => ({ id: message.id, state: 'taken', takenAt: now, ...(hadHand.has(message.id) ? { takenBy: null } : {}), ...(wasHeld.has(message.id) ? { linkHeldAt: null } : {}) })), true)
       } catch (error) {
-        for (const message of taken) {
+        // B1717: undone on the word as it is now (a reload may have put a new object in its place), and only while it is still this take.
+        for (const message of taken.map(nowOf)) {
+          if (message.state !== 'taken' || message.takenAt !== now) continue
           message.state = 'waiting'
           delete message.takenAt
         }
@@ -391,9 +558,11 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
       // B880: `handTakenAt` marks the take as a hand's (src/hands.mjs `isHandTaken`).
       for (const message of taken) Object.assign(message, { state: 'taken', takenAt: now, takenBy: by, handTakenAt: now })
       try {
-        if (taken.length > 0) await write.outbox(taken.map(message => ({ id: message.id, state: 'taken', takenAt: now, takenBy: by, handTakenAt: now })))
+        if (taken.length > 0) await puts(taken.map(message => ({ id: message.id, state: 'taken', takenAt: now, takenBy: by, handTakenAt: now })), true)
       } catch (error) {
-        for (const message of taken) {
+        // B1717: as `take`: the word as it is now, and only while it is still this hand's take.
+        for (const message of taken.map(nowOf)) {
+          if (message.state !== 'taken' || message.takenAt !== now || message.takenBy !== by) continue
           message.state = 'waiting'
           delete message.takenAt
           delete message.takenBy
@@ -412,7 +581,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
         if (from !== null) message.backFrom = from
         message.doubtAt = Number.isFinite(now) && doubt.includes(message.id) ? now : null
       }
-      if (again.length > 0) await write.outbox(again.map(message => ({ id: message.id, state: 'waiting', takenBy: null, doubtAt: message.doubtAt, ...(from === null ? {} : { backFrom: from }) })))
+      if (again.length > 0) await puts(again.map(message => ({ id: message.id, state: 'waiting', takenBy: null, doubtAt: message.doubtAt, ...(from === null ? {} : { backFrom: from }) })))
       return again.length
     },
     /**
@@ -427,7 +596,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
         message.handChat = chat
         named.push({ id, handChat: chat })
       }
-      if (named.length > 0) await write.outbox(named)
+      if (named.length > 0) await puts(named)
       return named.length
     },
     /**
@@ -437,8 +606,10 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
      */
     async deliveredLate(ids, by, now) {
       const late = messages.filter(message => ids.includes(message.id) && message.state === 'waiting' && message.backFrom === by)
-      for (const message of late) Object.assign(message, { state: 'delivered', deliveredAt: now })
-      if (late.length > 0) await write.outbox(late.map(message => ({ id: message.id, state: 'delivered', deliveredAt: now, why: `${by}'s hand sent it after it had given it back` })))
+      // B1717: the memory holds what the file does (its `why` too), so a reload changes nothing of it.
+      const why = `${by}'s hand sent it after it had given it back`
+      for (const message of late) Object.assign(message, { state: 'delivered', deliveredAt: now, why })
+      if (late.length > 0) await puts(late.map(message => ({ id: message.id, state: 'delivered', deliveredAt: now, why })))
       return late.length
     },
     /**
@@ -450,7 +621,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
       const message = messages.find(one => one.id === id)
       if (message === undefined || !(message.state === 'waiting' || (message.state === 'failed' && message.retriedAs === undefined))) return false
       Object.assign(message, { state, why, closedAt: now, ...extra })
-      await write.outbox([{ id, state, why, closedAt: now, ...extra }])
+      await puts([{ id, state, why, closedAt: now, ...extra }])
       return true
     },
     /**
@@ -465,7 +636,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
       const message = messages.find(one => one.id === id)
       if (message === undefined || message.state !== 'waiting' || !isWritten(message) || Number.isFinite(message.toldAt)) return false
       message.toldAt = now
-      await write.outbox([{ id, toldAt: now }])
+      await puts([{ id, toldAt: now }])
       return true
     },
     async deliverUnconfirmed(list) {
@@ -476,7 +647,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
         Object.assign(message, { state: 'delivered', deliveredAt, why })
         closed.push({ id, state: 'delivered', deliveredAt, why })
       }
-      if (closed.length > 0) await write.outbox(closed)
+      if (closed.length > 0) await puts(closed)
       return closed.length
     },
     /**
@@ -492,7 +663,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
         Object.assign(message, { state, why, closedAt: now })
         closed.push({ id, state, why, closedAt: now })
       }
-      if (closed.length > 0) await write.outbox(closed)
+      if (closed.length > 0) await puts(closed)
       return closed.length
     },
     /**
@@ -526,7 +697,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
       if (before.length === 0) return false
       Object.assign(message, fields)
       try {
-        await write.outbox([{ id, ...fields }])
+        await puts([{ id, ...fields }], true)
       } catch (error) {
         // Only what this call set, and only while it still says so: an answer of the chat's that came meanwhile stays.
         for (const [key, value] of before) {
@@ -546,7 +717,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
       const { pickedUpAt, ...rest } = fields
       const kept = Number.isFinite(message.pickedUpAt) || pickedUpAt === undefined ? rest : fields
       Object.assign(message, kept)
-      await write.outbox([{ id, ...kept }])
+      await puts([{ id, ...kept }])
       return true
     },
     /**
@@ -583,7 +754,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
       if (changed.length > 0) {
         const before = new Map(copies.map(copy => [copy.id, textOf(copy.id)]))
         try {
-          await write.outbox([...changed.map(({ id, state, deliveredAt, failedAt, tries, why: reason, final, failedSession, retriedAs }) => ({ id, state,
+          await puts([...changed.map(({ id, state, deliveredAt, failedAt, tries, why: reason, final, failedSession, retriedAs }) => ({ id, state,
             ...(deliveredAt === undefined ? {} : { deliveredAt }), ...(failedAt === undefined ? {} : { failedAt, tries }),
             ...(reason === undefined ? {} : { why: reason }), ...(final === undefined ? {} : { final }),
             ...(failedSession === undefined ? {} : { failedSession }), ...(state === 'stopped' ? { retriedAs } : {}) })), ...copies])
@@ -647,27 +818,41 @@ async function read(file) {
 }
 
 /**
+ * B1717: a file's text for a reload: '' when it is not there, null when it can't be read (held by another program, a shortage of
+ * open files: tried again first, write.mjs `again`). Only ENOENT is empty, so a failed read never empties the memory.
+ */
+export async function readNow(file, readText = path => readFile(path, 'utf8')) {
+  try {
+    return await again(() => readText(file))
+  } catch (error) {
+    return error?.code === 'ENOENT' ? '' : null
+  }
+}
+
+/**
  * The store over the files in `dir`. It marks the time the board was off as a gap. `start` (signals change 5): how this
  * board was started, `hand` or `keeper`, for the gap line. B1668: a test gives its own `append` (of the outbox),
- * `reading` (around a reload's read of the outbox) and `time`.
+ * `reading` (around a reload's read of the outbox) and `time`. B1717: and `appendHistory`, `readingHistory` (around a reload's read
+ * of the history) and `readText` (a reload's read of a file).
  */
-export async function fileStore(dir, now, { start = null, append = appendLines, reading = run => run(), time = CLOCK } = {}) {
+export async function fileStore(dir, now, { start = null, append = appendLines, reading = run => run(), time = CLOCK, appendHistory = appendLines, readingHistory = run => run(), readText = undefined } = {}) {
   await mkdir(dir, { recursive: true })
   const files = { history: join(dir, 'history.jsonl'), outbox: join(dir, 'outbox.jsonl'), alive: join(dir, 'alive.json'), stop: join(dir, 'stop.json') }
-  const lines = parseHistory(await read(files.history))
+  const { lines } = historyOf(await read(files.history))
   let aliveAt = null
   try {
     aliveAt = JSON.parse(await read(files.alive)).at
   } catch {
     // Never ran before, or the file is broken: the last line of the history stands in.
   }
-  const store = storeOver(lines, foldOutbox(await read(files.outbox)), Number.isFinite(aliveAt) ? aliveAt : null, {
+  const firstOutbox = await read(files.outbox)
+  const store = storeOver(lines, foldOutbox(firstOutbox), Number.isFinite(aliveAt) ? aliveAt : null, {
     // B406: a record starts on a line of its own, also after a line torn by a power cut; alive.json is never torn.
-    history: added => appendLines(files.history, jsonLines(added)),
+    history: added => appendHistory(files.history, jsonLines(added)),
     // B934: the board's heartbeat: no flush.
     alive: at => writeUnflushed(files.alive, JSON.stringify({ at })),
     outbox: changed => append(files.outbox, jsonLines(changed)),
-  }, time)
+  }, time, { outbox: linesById(firstOutbox).byId })
   // Signals change 1: why the board ended last (data/stop.json), taken once: the file is removed at this start.
   const gap = startGap(lines, aliveAt, now, takeStop(files.stop), start)
   if (gap !== null) await store.record([gap])
@@ -679,26 +864,22 @@ export async function fileStore(dir, now, { start = null, append = appendLines, 
      * B488: reads the files again into the memory the store holds, in place. Of two board processes on one folder only
      * one writes (the one that runs the loops): the other reads what it wrote, and the one that takes over starts
      * from it, so it neither hands out a word twice nor writes an old state over a newer one.
+     * B1717: one rule, for every kind of change: a reload never puts back an older state of a word or line than this process
+     * knows (the store's `reread`: its own lines that a read has not are added; an older read never replaces a newer one; a
+     * failed read changes nothing). It throws when a file could not be read, after taking over the other, so its loop shows it.
      */
     async reload() {
-      lines.splice(0, lines.length, ...parseHistory(await read(files.history)))
-      // B1668: what this process knows more of than the file stays as it is here (a word being written or kept, the word such a one
-      // stands for), as it was before this read or is after it, and so does a word said meanwhile. And one that a kept write held
-      // before the read, when it is no longer waiting here but the file says so: that line can be the write's, from before.
-      // Not every word of such a write: after one that never ends, this process would never see what the one with the loops wrote.
-      const onFile = new Set(store.outbox().filter(message => !store.isAhead(message)).map(message => message.id))
-      const inWrite = new Set(store.outbox().filter(store.isInKeptWrite).map(message => message.id))
-      const found = foldOutbox(await reading(() => read(files.outbox)))
-      const waits = new Set(found.filter(message => message.state === 'waiting').map(message => message.id))
-      const isOlder = message => inWrite.has(message.id) && message.state !== 'waiting' && waits.has(message.id)
-      const own = store.outbox().filter(message => !onFile.has(message.id) || store.isAhead(message) || isOlder(message))
-      store.outbox().splice(0, store.outbox().length, ...found.filter(message => !own.some(one => one.id === message.id)), ...own)
+      const failed = await store.reread({
+        history: () => readingHistory(() => readNow(files.history, readText)),
+        outbox: () => reading(() => readNow(files.outbox, readText)),
+      })
       // B529: and when it last ran, so the first look of the one that takes over sees no gap the other did not have
       try {
         store.aliveRead(JSON.parse(await read(files.alive)).at)
       } catch {
         // none written yet, or broken: the time read before stands
       }
+      if (failed.length > 0) throw new Error(`could not be read, so what was known stays: ${failed.join(', ')}`)
     },
   }
 }
