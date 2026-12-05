@@ -209,7 +209,9 @@ async function carryOut(findings, ports, noted, own) {
       const sent = own.on(await own.off(wakeBy(ports, { chat: fix.chat, id: fix.id, text: fix.text, key: `${one.key} hand` })))
       const text = `${one.text}: ${sent.why === null ? `its work went to ${fix.chat}` : `${fix.chat} could not be told (${sent.why})`}`
       row(one, 'For Main', text)
-      tell(one, `${text}; start it`, sent.why === null ? one.key : `${one.key} hand unsent`)
+      // B1705: a hand goes again at each look after its word did: a later failure is no news once it was told as done (the finding's own key).
+      const isTold = noted.has(one.key) || keys.includes(one.key)
+      tell(one, `${text}; start it`, sent.why === null || isTold ? one.key : `${one.key} hand unsent`)
     } else {
       row(one, 'For Main', one.text)
       tell(one, fix.text ?? one.text)
@@ -328,7 +330,7 @@ export function withRun(spans, now, status) {
  * The board's runner of the list: one run at a time, in turn (a click while a run goes waits for it, then runs). `ports`:
  * `state()` the board's state (state.mjs), `items()` the store's items, `outbox()` the board's messages, `refused()` the
  * names a chat was refused under lately, `apply(body)` the work API as the board, `wake({ chat, id, text, key })` a
- * line sent once per key (the message, or null), `noted` `{ load(), save(keys) }` the keys the main chat was told of,
+ * line sent once per key (the message, or null; it throws when the word could not be written, B1705), `noted` `{ load(), save(keys) }` the keys the main chat was told of,
  * `now()`; B598: `bases()` (check.mjs `basesNow`) and `recheck(id, why)` (the board's check run again); worktree clean-up: `leftovers({ items, now })` what worktrees.mjs `findLeftovers` finds, and `clean(one)`
  * its `cleanLeftover` (both left out: no such check); leaked browsers: `processes()` the PC's processes with their threads (cpu.mjs) and `closeBrowser(one)` browsers.mjs `closeLeaked` (both left out: no such check). `run({ asked, subject })` answers `{ at, asked, subject, rows, fine,
  * newAt, findings }` (`subject` the chat "Check now" in its menu named, or null; `newAt` when a repair finding last came

@@ -4355,7 +4355,8 @@ stuck that day was found by the person. They are now one list in the board, each
 - **The main chat is told once**: what the list cannot fix (For Main) and what it sends (Sent) go in one note per run,
   `The board's sync check at HH:MM: what it could not fix itself`, a line each, only for findings it was not told
   before; the keys stand in `<project>/.claude/sync.json` (`noted`, the newest 500; B482). A note that could not be filed is tried at the
-  next run. B1705: a finding's key is used up only once its word or its note is on file. A wake or a hand that failed is told under a
+  next run. B1705: a finding's key is used up only once its word or its note is on file. A wake or a hand that failed (not a `quiet` wake:
+  old-hold's, whose next look sends the word) is told under a
   key of its own (`<key> unsent`, `<key> hand unsent`: both can fail for one finding), with the reason, so the finding's later note
   ("woken before, still stuck", "did not go on ... start it", a hand's word once written) still reaches the main chat, once.
 - **Asked again, then the person (T9.4)**: the person, 2026-10-26: "yes, build the follow-up for refines and incidents (ask again

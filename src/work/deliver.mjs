@@ -126,7 +126,8 @@ export function sendWord({ dir, key, words, outbox, state, now, maxChars, newId,
       const keys = [...held.keys]
       for (const one of pending.keys()) if (!keys.includes(one)) keys.push(one)
       return { ...held, keys, sent: { ...held.sent, ...Object.fromEntries(pending) } }
-    })
+    // B1705: the word is on file, so a record that can't be read is no failed send either: the key stays held.
+    }).catch(() => ({ ok: false }))
     if (done.ok) pending.clear()
     return { message, failed: null }
   })

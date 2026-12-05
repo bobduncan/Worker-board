@@ -965,7 +965,8 @@ export const CHECKS = REPAIR_RULES.map(rule => ({ key: rule.id, words: rule.says
 /**
  * What is stuck now: `[{ check, key, text, fix, ... }]`, in the order of `CHECKS`, from every repair rule but the
  * worktrees' (the loop looks at those). `key` names the finding (one note to the main chat per key, ever; the board's
- * wake for it carries it as `syncKey`); `text` says what stands; `fix` what to do: `{ do: 'unblock', id, on }`,
+ * wake for it carries it as `syncKey`; B1705: a failed wake or hand is told under `<key> unsent` / `<key> hand unsent`, and the
+ * finding's own key is used up only once its word or note is on file); `text` says what stands; `fix` what to do: `{ do: 'unblock', id, on }`,
  * `{ do: 'unpin', id }`, `{ do: 'give-back', id, chat, why }` (signals change 3: a gone owner's step back on the list), `{ do: 'recheck', id, why }` (B598: the board's check run again; P2: with `again: true` its failure is written as "check run again by the board: failed"), `{ do: 'qa', id }`, `{ do: 'qa-drop', id, why }` and `{ do: 'qa-end', id }` (T9.1.1: the board makes a step's Quality Assurance task, drops one whose step left review or is not due, or ends one whose check was filed), `{ do: 'person', id, text }` (T9.4: a note to the
  * person about `id`, its lines in `text`), `{ do: 'wake', chat, id, text }` (a line typed to the chat), `{ do: 'woken', at }` (woken
  * a moment ago: it waits for that), `{ do: 'send', text }` (a note to the main chat is the fix), `{ do: 'hand', chat, id,

@@ -3,7 +3,8 @@
 // wake code (run from server.mjs's source); made-up chats and steps; a look every 3 minutes; no test waits in real time.
 
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
+import * as files from 'node:fs/promises'
 import { mkdir, mkdtemp, rename, rm, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,22 +14,10 @@ import { workWords } from '../src/say.mjs'
 import { fileStore, memoryStore } from '../src/store.mjs'
 import { applySync, syncRunner } from '../src/supervisor/loop.mjs'
 import { REPAIR_RULES } from '../src/supervisor/rules/repair.mjs'
-import { deliverWork, deliveryKey, pullFor, sendOnce, sendWord } from '../src/work/deliver.mjs'
+import { serverWake } from './serverWake.mjs'
+import { deliverWork, pullFor, sendOnce, sendWord } from '../src/work/deliver.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { readDeliveredFile, writeDelivered, writeStore } from '../src/work/store.mjs'
-
-const SERVER = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8')
-const AsyncFunction = (async () => {}).constructor
-
-/** server.mjs's own `wake` port, from its source. */
-function serverWake(box) {
-  const from = SERVER.indexOf('        wake: async ({ chat, id, text, key }) => {')
-  const to = SERVER.indexOf('        // B1693 (chat 1\'s review): old-hold\'s failed words closed', from)
-  assert.ok(from >= 0 && to > from, 'server.mjs holds the sync check\'s wake')
-  const code = SERVER.slice(from, to).replace(/^\s*wake: /, '').replace(/,\s*$/, '')
-  const names = ['sendWord', 'sendOnce', 'workWords', 'randomBytes', 'workDir', 'store', 'readState', 'clock', 'config', 'keep']
-  return new Function(...names, `return (${code})`)(...names.map(name => box[name]))
-}
 
 const MIN = 60_000
 const START = new Date(2026, 10, 30, 10, 0).getTime()
@@ -54,12 +43,16 @@ const WORLDS = {
 
 
 
+const refused = () => Promise.reject(Object.assign(new Error('locked'), { code: 'EACCES' }))
+/** delivered.json can't be written (the outbox can). */
+const locked = { ...files, open: (file, ...rest) => (String(file).includes('delivered.json') ? refused() : files.open(file, ...rest)) }
+
 /**
- * `looks` looks of the sync runner. `blocked`: looks at which data/outbox.jsonl can't be written (a folder in its place); `throws`: looks at
+ * `looks` looks of the sync runner. `lock`: looks at which delivered.json can't be written. `blocked`: looks at which data/outbox.jsonl can't be written (a folder in its place); `throws`: looks at
  * which the state can't be built for the wake; `noNote`: looks at which the note to Main can't be filed; `restarts`; `endsAt`: the chat has
  * gone on from this look; `before`: words in the outbox already.
  */
-async function play({ world, blocked = [], throws = [], noNote = [], restarts = [], endsAt = null, looks = 15, before = [], keys = [] }) {
+async function play({ world, lock = [], blocked = [], throws = [], noNote = [], restarts = [], endsAt = null, looks = 15, before = [], keys = [] }) {
   const w = WORLDS[world]
   const root = await mkdtemp(join(tmpdir(), 'sync-wake-'))
   const data = join(root, 'data')
@@ -79,7 +72,7 @@ async function play({ world, blocked = [], throws = [], noNote = [], restarts = 
   const start = async () => {
     store = await fileStore(data, clock)
     const wake = serverWake({
-      sendWord, sendOnce, workWords, randomBytes: () => ({ toString: () => `w${(n += 1)}` }), workDir: dir, store,
+      sendWord: given => sendWord(lock.includes(look) ? { ...given, fs: locked } : given), sendOnce, workWords, randomBytes: () => ({ toString: () => `w${(n += 1)}` }), workDir: dir, store,
       readState: async () => {
         if (throws.includes(look)) throw new Error('the state could not be built')
         return state()
@@ -122,6 +115,12 @@ async function play({ world, blocked = [], throws = [], noNote = [], restarts = 
   const words = store.outbox().filter(one => one.kind === 'sync').map(one => `${one.to} ${(one.at - START) / (3 * MIN) + 1}`)
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   return { words, notes, rows }
+}
+
+WORLDS.helperTwo = {
+  ...WORLDS.helper,
+  items: () => new Map([['B9', step('B9', 'review')], ['B10', step('B10', 'review')]]),
+  before: () => [...WORLDS.helper.before(), { id: 'c2', command: 'result-check', about: 'B10', to: 'Partner', at: START - 12 * MIN, state: 'delivered' }],
 }
 
 const all = Array.from({ length: 15 }, (_, i) => i + 1)
@@ -199,9 +198,40 @@ test('the helper\'s wake and the hand both fail: two notes, then the hand\'s wor
   assert.deepEqual(short(out.notes), [[1, 'unsent'], [6, 'hand unsent'], [7, 'handed'], [15, 'handed']])
 })
 
+test('a hand told as done, then a failure at the next look: no "could not be told" note', async () => {
+  const out = await play({ world: 'helperTwo', throws: [6], looks: 8 })
+  assert.deepEqual(short(out.notes), [[5, 'handed']])
+})
+
+test('a word on file while delivered.json can\'t be written (B406): one word, woke, no unsent note, the alarm once; also over a restart', async () => {
+  for (const restarts of [[], [2]]) {
+    const out = await play({ world: 'limit', lock: [1], restarts })
+    assert.deepEqual(out.words, ['Painter 1'])
+    assert.deepEqual(out.rows.filter(([look]) => look === 1).map(([, status]) => status), ['Woke'])
+    assert.deepEqual(short(out.notes), [[5, 'late']])
+  }
+})
+
+test('a record that can\'t be read after the word went is no failed send (the key is held)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'send-read-'))
+  const dir = join(root, 'work')
+  await writeStore(dir, { items: new Map(), activities: [] }, undefined, { now: START })
+  const memory = memoryStore()
+  let sent = false
+  const outbox = { ...memory, say: async message => { await memory.say(message); sent = true } }
+  const fs = { ...files, readFile: (file, ...rest) => (sent && String(file).includes('delivered.json') ? refused() : files.readFile(file, ...rest)) }
+  const give = { dir, key: 'sync k', words: workWords('Painter', 'B5', 'go'), outbox, now: START, newId: () => 'm1', keep: KEEP, fs }
+  const got = await sendWord(give)
+  assert.equal(got.failed, null)
+  assert.equal(got.message.id, 'm1')
+  sent = false
+  assert.deepEqual(await sendWord(give), { message: null, failed: null })
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+})
+
 const LIMIT_KEY = `limit-back Painter ${START - 90 * MIN}`
 
-test('a word that really went before is "woken before"; a word on file whose key is not stays one word (B406)', async () => {
+test('a word that really went before is "woken before"; a key on file with no word: woken before', async () => {
   const wake = serverWake({
     sendWord: async () => ({ message: null, failed: null }), workWords, randomBytes: () => '', workDir: '', store: null,
     readState: async () => ({}), clock: () => START, config: {}, keep: KEEP,
@@ -209,7 +239,7 @@ test('a word that really went before is "woken before"; a word on file whose key
   const done = await applySync([{ check: 'limit-back', key: 'k', text: 'Painter: back', fix: { do: 'wake', chat: 'Painter', id: 'B5', text: 'go' } }], { wake }, new Set())
   assert.equal(done.rows[0].text, 'Painter: back: woken before, still stuck')
   assert.deepEqual(done.keys, ['k'])
-  // The word went (its key spent), but is not in the rule's outbox: still one word, told as before.
+  // The key is spent but no word is in the rule's outbox: no word goes, told as before.
   const out = await play({ world: 'limit', keys: [`sync ${LIMIT_KEY}`], looks: 2 })
   assert.deepEqual(out.words, [])
   assert.deepEqual(short(out.notes), [[1, 'before']])
