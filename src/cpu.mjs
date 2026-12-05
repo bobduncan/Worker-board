@@ -54,7 +54,7 @@ export function parseLevel(value) {
 }
 
 /**
- * What data/cpu.json keeps, all from one read (tried again while Windows holds the file): `{ level, at, who, away }`. The level, else
+ * What data/cpu.json keeps, all from one read (tried again while Windows holds the file): `{ level, at, who, away, ended }`. The level, else
  * `fallback` (config.json's `cpuLimit`); F44: when it was set (ms) and S4: by whom (the board page, a chat, a script), or null; the Away
  * switch (`{ since, who, until, weekStopAt }`), or null: off. Only a file that is not there, or broken, keeps nothing. Any other error is
  * thrown (the core review: a file held for a moment at a board start read as "Away off" and ended the keepers).
@@ -77,6 +77,7 @@ export async function readKept(file, fallback = 'full', read = path => readFile(
     at: Number.isFinite(kept?.at) && kept.at > 0 ? kept.at : null,
     who: typeof kept?.who === 'string' && kept.who !== '' ? kept.who : null,
     away: awayOf(kept?.away),
+    ended: endedOf(kept?.ended),
   }
 }
 
@@ -94,10 +95,39 @@ export function awayOf(value) {
   return { since: number(value.since), who: typeof value.who === 'string' && value.who !== '' ? value.who : null, until: number(value.until), weekStopAt: number(value.weekStopAt) }
 }
 
-/** Keeps the level in data/cpu.json, so it survives a restart; S4: with who set it, when known; `away` (the Away switch) only when on. */
-export async function saveLevel(file, level, now, who = null, away = null) {
+/**
+ * Away part 6 ("I'm back"): how the last Away ended. 'off' a click (also the person's Shut down, by 'Shut down'), 'low' a switch to Low,
+ * 'until' its own end passed (also while the board was down), 'dropped' a kept one the board could not let stand at its start.
+ */
+export const ENDED_HOWS = ['off', 'low', 'until', 'dropped']
+
+/**
+ * The end of the last Away as it is kept: `{ since, who, until, at, how, by }` (`since`, `who`, `until` as that Away had them; `at` when it
+ * ended; `by` who ended it, when known), or null. One without a time or a known `how` is broken: null, as a broken `away` is.
+ */
+export function endedOf(value) {
+  if (value === null || typeof value !== 'object' || !Number.isFinite(value.at) || !ENDED_HOWS.includes(value.how)) return null
+  const number = one => (Number.isFinite(one) ? one : null)
+  const text = one => (typeof one === 'string' && one !== '' ? one : null)
+  return { since: number(value.since), who: text(value.who), until: number(value.until), at: value.at, how: value.how, by: text(value.by) }
+}
+
+/**
+ * Away part 6: the record of an Away that ends now (`at` = `now`), or at its own end when that has passed already: then it ended by its
+ * time, also when the board was down at that moment or noticed it late (`how` 'until', nobody's click).
+ */
+export function endOfAway(away, how, by, now) {
+  const passed = away.until !== null && away.until <= now
+  return { since: away.since, who: away.who, until: away.until, at: passed ? away.until : now, how: passed ? 'until' : how, by: passed ? null : by ?? null }
+}
+
+/**
+ * Keeps the level in data/cpu.json, so it survives a restart; S4: with who set it, when known; `away` (the Away switch) only when on;
+ * Away part 6: `ended`, how the last Away ended, kept until another one ends.
+ */
+export async function saveLevel(file, level, now, who = null, away = null, ended = null) {
   await mkdir(dirname(file), { recursive: true })
-  await writeAtomic(file, `${JSON.stringify({ level, at: now, ...(who ? { who } : {}), ...(away ? { away } : {}) })}\n`)
+  await writeAtomic(file, `${JSON.stringify({ level, at: now, ...(who ? { who } : {}), ...(away ? { away } : {}), ...(ended ? { ended } : {}) })}\n`)
 }
 
 /** Away may be switched on for at most this long ahead (ms). */
@@ -738,7 +768,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   // pass, which gives the board its own Normal priority back (F24), waits on nothing; the board's writer records its own failures.
   // Only a click's answer waits for what `onLevel` gives back (the mode file's write), and never for long (`clicked`).
   const heard = () => {
-    const done = onLevel({ level, since, who, away })
+    const done = onLevel({ level, since, who, away, ended })
     return { written: Promise.resolve(done).catch(() => {}) }
   }
   let restore = 0
@@ -751,6 +781,14 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   let who = null
   // The Away switch: null is off; kept in cpu.json beside the level, read once with it.
   let away = null
+  // Away part 6: how the last Away ended (`endedOf`), kept beside it. A later Away leaves it as it is until that one ends itself.
+  let ended = null
+  /** Away part 6: the one way Away goes off. It records how, when Away was on; the caller tells and saves it (`changed`). */
+  const endAway = (how, by = null) => {
+    if (away === null) return
+    ended = endOfAway(away, how, by, now())
+    away = null
+  }
   let loose = new Set()
   // F87: the processes seen under a chat in earlier listings (`pid@created`), kept while they live.
   let seen = new Set()
@@ -796,7 +834,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   const persist = () => {
     saving = saving.catch(() => {}).then(async () => {
       try {
-        await save(file, level, since ?? now(), who, away)
+        await save(file, level, since ?? now(), who, away, ended)
         unsaved = false
       } catch (error) {
         unsaved = true
@@ -840,9 +878,11 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       since = found.at
       who = found.who
       away = found.away
+      ended = found.ended
       // A kept Away that cannot stand is dropped: with Low, past its until, or an until further than 7 days (+ a minute of rounding).
+      // Part 6: one past its until ended by it, at that time (`endOfAway`), also when that was while the board was down.
       const kept = away
-      if (away !== null && (!awayHere || level === 'low' || (away.until !== null && (away.until <= now() || away.until > now() + AWAY_MAX_MS + 60_000)))) away = null
+      if (away !== null && (!awayHere || level === 'low' || (away.until !== null && (away.until <= now() || away.until > now() + AWAY_MAX_MS + 60_000)))) endAway('dropped')
       if (away !== null && away.weekStopAt !== null && !(away.weekStopAt >= 50 && away.weekStopAt <= 100)) away = { ...away, weekStopAt: null }
       if (level === 'low') lowSince = since ?? now()
       if (JSON.stringify(away) !== JSON.stringify(kept)) await changed()
@@ -879,7 +919,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     const current = level
     // Away with an until ends by itself at that time.
     if (away !== null && away.until !== null && now() >= away.until) {
-      away = null
+      endAway('until')
       await changed()
     }
     if (available && !isFirst && current === 'full' && !isFreed) isFreed = await freeOwn()
@@ -1002,7 +1042,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       since = now()
       who = typeof by === 'string' && by !== '' ? by : null
       // Low ends Away; Full keeps it as it is.
-      if (next === 'low') away = null
+      if (next === 'low') endAway('low', who)
       if (next === 'low' && before !== 'low') lowSince = since
       if (next === 'full' && before !== 'full') {
         restore = RESTORE_PASSES
@@ -1028,7 +1068,7 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
         }
         away = { since: now(), who: name, until: parsed.until, weekStopAt: parsed.weekStopAt }
       } else {
-        away = null
+        endAway('off', name)
       }
       return clicked()
     },

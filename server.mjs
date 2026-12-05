@@ -49,6 +49,7 @@ import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
 import { endAwayAtShutdown, keepers, leftoverFile } from './src/away.mjs'
+import { awayBackKeeper } from './src/awayBack.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, namesPartner, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
@@ -355,6 +356,8 @@ export const POST_ROUTES = Object.freeze({
   // The Retrospective tab's button: one word to the main chat into the outbox, and data/retro-run.json.
   '/api/retro-run': { kind: 'json', guard: 'lock' },
   '/api/cpu': { kind: 'json', guard: 'free', why: 'the CPU level kept in this board folder\'s own data, not the project\'s' },
+  // Away part 6: the person's Seen on the summary of the last Away (src/awayBack.mjs).
+  '/api/away-back/seen': { kind: 'json', guard: 'free', why: 'the summary of the last Away, kept in this board folder\'s own data beside cpu.json, not the project\'s' },
   // B767: the setup check's Allow: the missing tool rules into the project's own settings, on the person's click.
   '/api/code-jobs': { kind: 'json', guard: 'lock' },
   // T5.2 A6b: a home file's amber line, Write again or Copy this PC's into the template, on the person's click.
@@ -413,6 +416,7 @@ export function createBoard({
   demoFeedback = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   bridgeWork = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   cpu = async () => ({ ok: false, status: 404, why: 'Not here.' }),
+  awayBack = async () => null, awayBackSeen = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   retro = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   retroPage = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   retroRun = async () => ({ ok: false, status: 404, why: 'Not here.' }),
@@ -582,6 +586,10 @@ export function createBoard({
         const done = await cpu({ ...parsed, who: levelWho(req.headers, parsed) })
         return done.ok ? json(res, done.result) : refuse(res, done.status, done.why)
       }
+      if (pathname === '/api/away-back/seen') {
+        const done = await awayBackSeen(parsed)
+        return done.ok ? json(res, done.result) : refuse(res, done.status, done.why)
+      }
       if (pathname === '/api/home-file') {
         const done = await homeFile(parsed)
         return done.ok ? json(res, done.result) : refuse(res, done.status, done.why)
@@ -689,6 +697,11 @@ export function createBoard({
       if (!mayUse) return refuse(res, 403, 'Only the board\'s own page may read.')
       const done = await recap(searchParams.get('day') ?? '')
       return done.ok ? json(res, done.result) : refuse(res, done.status, done.why)
+    }
+    // Away part 6: the summary of the last Away (data/away-back.json), or null.
+    if (pathname === '/api/away-back') {
+      if (!mayUse) return refuse(res, 403, 'Only the board\'s own page may read.')
+      return json(res, await awayBack())
     }
     // B319: whose board this is, for another board starting on this PC (src/ports.mjs, boardProject).
     if (pathname === '/api/board') return json(res, { board: 'worker-board', project })
@@ -3069,6 +3082,24 @@ async function main(args) {
   let lag = null
   // The Away switch's keepers (the person's keeper pair): the mode-writer board only; they start through the hidden PowerShell helper.
   const awayKeepers = heavyMode === null ? null : keepers({ dir: keepAwakeDirOf(config, HERE), run: script => powershell(script, '', 30_000), leftover: leftoverFile(join(HERE, 'data', 'away-keepers.json')) })
+  // Away part 6 ("I'm back"): the summary of the last Away, data/away-back.json, on the mode-writer board only (src/awayBack.mjs). Its
+  // records are read when an Away ends: the store and what needs the person (the state), the go-lives and the chats' history.
+  const awayBack = heavyMode === null ? null : awayBackKeeper({
+    file: join(HERE, 'data', 'away-back.json'), now: clock, log: line => console.log(line),
+    records: async () => {
+      const textOf = async name => {
+        try {
+          return await readFile(join(HERE, 'data', name), 'utf8')
+        } catch (error) {
+          if (error?.code !== 'ENOENT') console.log(`Away's summary: data/${name} could not be read (${error?.code ?? error?.message}).`)
+          return null
+        }
+      }
+      const stored = await work()
+      const state = await readState()
+      return { items: stored?.ok === true ? stored.items : null, forYou: Array.isArray(state?.forYou) ? state.forYou : null, prefix: state?.chatPrefix ?? '', landings: await textOf('landings.jsonl'), history: await textOf('history.jsonl') }
+    },
+  })
   const cpu = isDemo || historyFrom !== undefined || config.project === '' ? null : cpuLimiter({
     file: join(HERE, 'data', 'cpu.json'),
     fallback: isShowOnly ? 'full' : config.cpuLimit,
@@ -3082,6 +3113,8 @@ async function main(args) {
     onLevel: state => {
       const written = heavyMode?.level(state)
       awayKeepers?.sync(state.away, null)
+      // Away part 6: an end of Away makes its summary, in the background (src/awayBack.mjs); the switch never waits for it.
+      void awayBack?.hear(state.ended)
       return written
     },
     note: () => coreMapNote,
@@ -4122,6 +4155,9 @@ async function main(args) {
       return setupAction(setupFile, body, { config, checks: providerChecks, now: clock() })
     }),
     ...retroActions(),
+    // Away part 6: the summary of the last Away, and the person's Seen (null and 409 on a board that keeps none).
+    awayBack: async () => (awayBack === null ? null : awayBack.view()),
+    awayBackSeen: async () => (awayBack === null ? { ok: false, status: 409, why: 'Only the PC\'s first board keeps the summary of an Away.' } : awayBack.seen()),
     cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, or it shows the history of another board.' } : body?.away !== undefined && body?.level !== undefined ? { ok: false, status: 400, why: 'Send level or away, not both.' } : body?.away !== undefined ? cpu.away({ on: body.away, until: body.until, weekStopAt: body.weekStopAt }, body?.who ?? null) : cpu.set(body?.level, body?.who ?? null)),
     // T5.2 A6b: the person's click on a home file's line; the board never writes these by itself.
     homeFile: async body => {

@@ -498,7 +498,8 @@ test('the server: the writer asks for the number at each write, both settings ar
   assert.deepEqual([...TEST_SLOTS_KEYS], ['testSlots', 'testSlotsAway'])
   assert.match(server, /if \(TEST_SLOTS_KEYS\.includes\(checked\.key\) && heavyMode === null\) return/)
   assert.match(server, /else await settingNow\(config, checked\.key, checked\.value, \(\) => heavyMode\.beat\(\)\)/)
-  assert.match(server, /const written = heavyMode\?\.level\(state\)\s+awayKeepers\?\.sync\(state\.away, null\)\s+return written/)
+  // Away part 6: the summary's keeper hears the end too, in the background (void: nothing waits for it), before the writer's answer.
+  assert.match(server, /const written = heavyMode\?\.level\(state\)\s+awayKeepers\?\.sync\(state\.away, null\)\s+(?:\/\/[^\n]*\n\s+)?void awayBack\?\.hear\(state\.ended\)\s+return written/)
   const asked = []
   const cpu = cpuLimiter({ file: 'none', platform: 'linux', testSlots: () => 3, testSlotsWhy: counts => { asked.push(counts); return { by: 'away', until: null } } })
   assert.deepEqual([cpu.view().testSlots, cpu.view().testSlotsWhy, asked], [3, { by: 'away', until: null }, [3, 3]], 'one look for both')
