@@ -3573,6 +3573,8 @@ function leaveTaken(): void {
   isTurnByCall = false
   quietLooks = 0
   isTurnDoubted = false
+  // B1737: a late answer of a read from before is no word on what comes now.
+  rowsRead = null
   openForms -= takenForms
   takenForms = 0
 }
@@ -3581,16 +3583,40 @@ function leaveTaken(): void {
  * One look: whether a turn may still run. A call made since the last prompt has no result (a long call, a question, a popup), the
  * rows cannot be read, or a subagent runs. B1737: the rows come first, and an open call in them has no time limit (a popup may stay
  * open overnight); TAKEN_MOST_MS counts only for what the rows can't show, from the last look that found an open call, or from the
- * load (`isPastLimit`). A read that has not answered within KEPT_READ_MS counts as one that failed: never read, it would hold for good.
+ * load (`isPastLimit`). A read that has not answered within KEPT_READ_MS counts as one that failed (never read, it would hold for good),
+ * but its answer still counts at the next look when it comes later (`lookRows`).
  */
 async function mayRun($: EngineInterface, now: number): Promise<boolean> {
-  const rows = await withinTime($, seenRows($, CALL_ROWS), KEPT_READ_MS)
+  const rows = await lookRows($)
   if (rows !== null && isCallOpen(rows)) {
     seenOpenAt = now
     return true
   }
   if (isPastLimit(now)) return false
   return rows === null || (await busyWhy($)) !== null
+}
+
+/**
+ * B1737 (chat 1's review, 1): the read of the rows for a look, one at a time. It is waited for KEPT_READ_MS at most; one that answers
+ * later still counts, as in `readGapInTime`: the next look uses its answer when a new read is not there in time, and starts none while
+ * one has not answered yet. So a read that is only slow (a long conversation, a starved PC) still lets a turn whose end no copy heard
+ * be given up, a look later; only one that never answers falls back to TAKEN_MOST_MS.
+ */
+let rowsRead: { read: Promise<SeenRow[] | null>; answer?: SeenRow[] | null } | null = null
+async function lookRows($: EngineInterface): Promise<SeenRow[] | null> {
+  const late = rowsRead?.answer
+  if (rowsRead === null || late !== undefined) {
+    const one: NonNullable<typeof rowsRead> = { read: seenRows($, CALL_ROWS).catch(() => null) }
+    void one.read.then(rows => { one.answer = rows })
+    rowsRead = one
+  }
+  const one = rowsRead
+  const rows = await withinTime($, one.read, KEPT_READ_MS)
+  if (rows !== null || one.answer !== undefined) {
+    if (rowsRead === one) rowsRead = null
+    return rows ?? one.answer ?? null
+  }
+  return late ?? null
 }
 
 /**

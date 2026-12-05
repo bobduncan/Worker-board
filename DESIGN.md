@@ -5577,14 +5577,15 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   would run right after that turn, and its conversation would be lost. A hand-over's clear is refused as "a turn may still
   run: the mod was loaded anew" and stays owed, and its line goes without it ("The lazy clear"). So a chat handed a step in
   the first 10 minutes after a load gets it without its clear.
-- **Nothing taken over stays for ever:** a task leaves at its end's note (also one that came between the copies, read from the
+- **Nothing taken over stays for ever, but a call the chat's own rows still show open (B1737, below):** a task leaves at its end's note (also one that came between the copies, read from the
   conversation once), its Monitor's deadline, or 6 hours after the first load. A turn or question with no call that began or
   ended for 15 minutes is looked at every 3 minutes (`takenQuiet`) and given up after two looks in a row that find no call open
   since the last prompt (each call is a row of its own, also of those made side by side) and no subagent; the next turn's
   start ends it too, and so does a /clear (B1737: the chat says idle then; a question's ask stays until the next turn's end).
   **An open call in the rows has no time limit (B1737):** a popup or a question form may stay open overnight, and a chat
   that said idle after 6 hours got the board's go-on line, lost its step and was handed another. The rows are read first,
-  waited for 1 second at most (a read that never answers counts as one that failed); 6 hours count only for what the rows
+  waited for 1 second at most, one read at a time: one that answers later counts at the next look (a slow read still lets a
+  turn whose end nobody heard be given up), and only one that never answers counts as failed; 6 hours count only for what the rows
   can't show (rows that can't be read, a subagent in the engine's list), from the last look that found an open call, or from
   the load. Past them one quiet look is enough; after an open call has ended it takes two. These times do not count while
   the PC sleeps: a ping over 2 minutes late moves them on by that long (`stayAwake`); a Monitor's own deadline stays. A copy never writes over a newer one's record.
