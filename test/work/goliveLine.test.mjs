@@ -2687,7 +2687,7 @@ test('short check 2026-12-05, 1: an asked-out landing is settled on every result
   }
 })
 
-test('short check 2026-12-05, 1: the 20-minute answer with a reused pid settles the ask (the pid alone is no proof); origin failing defers it to the next look, the item still landing', async () => {
+test('short check 2026-12-05, 1: the 20-minute answer with a reused pid settles the ask (the pid alone is no proof); origin failing defers it to the next look, counted, the item still landing', async () => {
   const { store, data, remote, done } = await setUp()
   try {
     const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
@@ -2705,9 +2705,14 @@ test('short check 2026-12-05, 1: the 20-minute answer with a reused pid settles 
     clock.now += GONE_MS
     // The 20-minute answer: no line, the pid runs but holds no lock past the grace: not a landing any more. Origin failing: deferred.
     fails.add('fetch -q origin')
-    const deferred = await runner.pass()
-    assert.equal(deferred.did, 'none', deferred.why)
-    assert.match(deferred.why, /asked out, is settled at the next look/)
+    for (let look = 1; look <= 3; look += 1) {
+      const deferred = await runner.pass()
+      assert.equal(deferred.did, 'none', `look ${look}: ${deferred.why}`)
+      assert.match(deferred.why, /asked out, is settled at the next look/)
+    }
+    // Round 3: the looks without an answer are counted here too: the loop error at the fourth, no silent stall.
+    const fourth = await runner.pass()
+    assert.equal(fourth.did, 'error', fourth.why)
     assert.equal(itemFor(await readLine(lineFileOf(data)), id)?.state, 'landing', 'still landing, the ask kept')
     assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line')
     fails.delete('fetch -q origin')
@@ -2801,9 +2806,12 @@ test("short check 2026-12-05, 3: a fetch of main that keeps failing after a buil
     assert.equal(fourth.did, 'error', fourth.why)
     assert.match(fourth.why, /not recorded yet, for several looks in a row/)
     assert.equal(itemFor(await readLine(lineFileOf(data)), id)?.state, 'landing')
-    // main back: recorded ('next'), and the count starts again.
+    // main back: recorded ('next'), and the count starts again (round 3's pin): one failed look after is no loop error.
     fails.delete('fetch -q origin')
     assert.equal((await runner.pass()).did, 'next')
+    fails.add('ls-remote origin refs/heads/main')
+    const after = await runner.pass()
+    assert.equal(after.did, 'none', after.why)
   } finally {
     await done()
   }
@@ -2910,4 +2918,75 @@ test("short check 2026-12-05, 4: the pins: pick's History check alone drops a le
       await done()
     }
   }
+})
+
+// ---- Round 3 (chat 1, 2026-12-05 20:12): the ask's failed origin read counts; record() on the state path; two pins ----
+
+test("round 3 2026-12-05, 1: an asked-out landing whose origin read keeps failing (after a pc-fault line) is no silent stall: 'none' three times, the loop error at look 4, settled when main is back", async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const fails = new Set()
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [], runs: () => true, lockHolder: () => null, fails })
+    assert.equal((await runner.pass()).did, 'started')
+    const kept = (await readLine(lineFileOf(data))).items[0]
+    clock.now += START_GRACE_MS + 30_000
+    assert.equal((await runner.pass()).did, 'gone')
+    assert.equal((await store.keeper({ action: 'line-out', id })).ok, true)
+    await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(kept), branch: 'b1-lamps', head: hex(1), result: 'refused', kind: 'pc-fault', why: 'the main checkout is not clean: x' })
+    fails.add('fetch -q origin')
+    for (let look = 1; look <= 3; look += 1) {
+      const pass = await runner.pass()
+      assert.equal(pass.did, 'none', `look ${look}: ${pass.why}`)
+      assert.match(pass.why, /asked out, is settled at the next look/)
+    }
+    const fourth = await runner.pass()
+    assert.equal(fourth.did, 'error', fourth.why)
+    assert.match(fourth.why, /several looks in a row/)
+    assert.equal(itemFor(await readLine(lineFileOf(data)), id)?.state, 'landing', 'the item waits for the answer, the ask kept')
+    fails.delete('fetch -q origin')
+    assert.equal((await runner.pass()).did, 'returned')
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'refined')
+  } finally {
+    await done()
+  }
+})
+
+test('round 3 2026-12-05, 2: three looks without an origin answer after a landing, then the step dropped, then one failed look: the record on the state path started the count again, no loop error', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const ids = await lined(store, remote, [['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const fails = new Set()
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [], fails })
+    assert.equal((await runner.pass()).did, 'started')
+    const kept = (await readLine(lineFileOf(data))).items[0]
+    await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(kept), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(7) })
+    heads.delete('b1-lamps')
+    fails.add('ls-remote origin refs/heads/main')
+    for (let look = 1; look <= 3; look += 1) assert.equal((await runner.pass()).did, 'none', `look ${look}`)
+    // Main drops the step meanwhile: the state path records the landing without asking origin, and the count starts again.
+    assert.equal((await store.keeper({ action: 'drop', id: ids[0], why: 'no longer wanted' })).ok, true)
+    const recorded = await runner.pass()
+    assert.equal(recorded.did, 'landed', recorded.why)
+    assert.ok(history(await item(store.dir, ids[0])).some(one => /Went live/.test(one) && /dropped while it landed/.test(one)))
+    // One failed look after, for the item that waits: no loop error.
+    const one = await runner.pass()
+    assert.equal(one.did, 'none', one.why)
+    assert.match(one.why, /tried again at the next look/)
+  } finally {
+    await done()
+  }
+})
+
+test("round 3 2026-12-05, 4: server.mjs wires the runner's lineOn to lineSwitchOf(workDir), the work store's own flow read fresh, and to nothing else", async () => {
+  const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'server.mjs'), 'utf8')
+  const wired = source.match(/^\s*lineOn: (.+),\s*$/m)
+  assert.ok(wired !== null, 'the runner gets a lineOn')
+  assert.equal(wired[1], 'lineSwitchOf(workDir)')
+  assert.ok(!/lineIsOn\(store\)/.test(source), "never main()'s history store, which has no flow")
+  assert.match(source, /import \{[^}]*\blineSwitchOf\b[^}]*\} from '\.\/src\/work\/api\.mjs'/)
 })

@@ -496,10 +496,19 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
    * judges a landing without a lock past the grace) and the ask is settled, as the plain 20-minute rule would have ended the landing.
    */
   const stillRuns = (item, { pidCounts = true } = {}) => (pidCounts && Number.isInteger(item.pid) && runs(item.pid)) || lockPidFor(item, lockHolder()) !== null
-  /** The ask settled: a head of the item on main is recorded as landed; else the step goes back as taken out. Origin unreadable: at the next look. */
+  /**
+   * The ask settled: a head of the item on main is recorded as landed; else the step goes back as taken out. Origin unreadable: at the next
+   * look, counted through `cannotLooks` like every other look without an answer (chat 1's round 3: a fetch of main that keeps failing
+   * would otherwise leave the asked item 'landing' for good with no loop error).
+   */
   const settleAsk = async item => {
     const onMain = await landedOnMain(item, { git, boardDir, heads: ownHeadsOf(item) })
-    if (typeof onMain.error === 'string') return { did: 'none', step: item.step, why: `${onMain.error}: ${item.step}, asked out, is settled at the next look` }
+    if (typeof onMain.error === 'string') {
+      cannotLooks += 1
+      const why = `${onMain.error}: ${item.step}, asked out, is settled at the next look`
+      return cannotLooks >= CANNOT_LOOKS ? { did: 'error', step: item.step, why: `${why} (no answer for several looks in a row)` } : { did: 'none', step: item.step, why }
+    }
+    cannotLooks = 0
     if (onMain.landed === true) return landed(item, onMain.merged, now())
     return giveBack(item, { why: `taken out of the line by ${item.outAsked?.by ?? 'Main'}` })
   }
@@ -575,18 +584,18 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
     // Part B's last check (2026-12-05, 2): the step's own state first: one not in line any more (in review from this very landing, whose
     // line write failed; dropped or closed meanwhile) is recorded the landed() way, never told that it stays in the line. A state that could
     // not be read (null) decides nothing: origin is read first, as before (the short check, 4).
+    // Part B's last check (2026-12-05, 5, and its short check): the looks without an answer start from none again only on a path that
+    // RECORDS something (the state path, landed, or the next head), never before a landedOnMain that may still fail: a fetch of main that
+    // keeps failing after a builder's push still comes to the loop error after CANNOT_LOOKS looks, instead of a silent stall.
+    const record = () => { cannotLooks = 0 }
     const state = await stepState(item.step)
-    if (state !== null && state !== 'in line') return landed(item, merged, at)
+    if (state !== null && state !== 'in line') { record(); return landed(item, merged, at) }
     const origin = await originHeads({ items: [{ ...item, state: 'waiting' }] })
     const cannot = why => {
       cannotLooks += 1
       return cannotLooks >= CANNOT_LOOKS ? { did: 'error', step: item.step, why: `${why}: the landing of ${item.branch} (${String(merged).slice(0, 8)}) is not recorded yet, for several looks in a row` } : { did: 'none', step: item.step, why: `${why}: the landing of ${item.branch} is recorded at the next look` }
     }
     if (typeof origin.error === 'string') return cannot(origin.error)
-    // Part B's last check (2026-12-05, 5, and its short check): the looks without an answer start from none again only on a path that
-    // RECORDS something (landed, or the next head), never before a landedOnMain that may still fail: a fetch of main that keeps failing
-    // after a builder's push still comes to the loop error after CANNOT_LOOKS looks, instead of a silent stall.
-    const record = () => { cannotLooks = 0 }
     const head = origin.heads.get(item.branch)
     if (head === undefined || head === String(merged).toLowerCase()) { record(); return landed(item, merged, at) }
     const onMain = await landedOnMain(item, { git, boardDir, heads: [head] })
