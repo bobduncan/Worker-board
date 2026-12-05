@@ -527,3 +527,12 @@ test('the cap: a busy spell of 3 min after the second line starts the 15 minutes
   assert.equal(decideAt(30, { envelopes: lines, worker: { ...cut, state: 'interrupted', isRunning: true } }).giveBack?.step, 'B12')
   assert.equal(decideAt(30, { envelopes: lines, worker: { ...cut, state: 'off', isRunning: false } }).giveBack?.step, 'B12')
 })
+
+test('B1657 pin: a recorded wait holds the timers whatever the lane reads (Stopped after a report blip): no "go on" line, no give-back; without it both come', () => {
+  const waits = mapOf(held({ 'Waits on': `chat 1 · its go to land · ${stamp(at(2))}` }))
+  for (const minutes of [20, 60]) {
+    const decision = decideAt(minutes, { items: waits })
+    assert.deepEqual([decision.envelope, decision.giveBack], [null, null], JSON.stringify(decision))
+  }
+  assert.notEqual(decideAt(20).envelope, null, 'without the wait the "go on" line goes')
+})
