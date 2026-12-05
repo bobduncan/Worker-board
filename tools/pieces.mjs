@@ -1,14 +1,16 @@
 // F131 (2026-12-01): a long `yield:` job that keeps its results. A go-live stops such a run, and its command starts over; with this its
 // script starts over too, but the pieces that had ended are kept. A job is its own small script:
-//   import { answerOf, runPieces } from '<board>/tools/pieces.mjs'
+//   import { answerOf, caught, runPieces } from '<board>/tools/pieces.mjs'
 //   // No output for 2 minutes (longer than its slowest test file takes): tools/test.mjs ends its whole process tree, and that is no answer.
 //   const env = { ...process.env, TEST_STALL_MS: '120000' }
-//   const tests = () => answerOf(spawnSync(process.execPath, ['tools/test.mjs', 'test/a.test.mjs'], { cwd: folder, env, encoding: 'utf8', windowsHide: true, maxBuffer: Infinity }))
+//   const tests = () => answerOf(spawnSync(process.execPath, ['tools/test.mjs', 'test/a.test.mjs'], { cwd: folder, env, encoding: 'utf8', windowsHide: true, maxBuffer: Infinity }), { cwd: folder })
 //   const { code } = await runPieces({ folder, results, script: import.meta.filename, control: tests,
-//     pieces: [{ name: 'no check', changes: [{ file: 'src/a.mjs', from: 'if (a)', to: 'if (true)' }], run: () => { const got = tests(); return { ...got, ok: !got.ok } } }] })
+//     pieces: [{ name: 'no check', changes: [{ file: 'src/a.mjs', from: 'if (a)', to: 'if (true)' }], run: () => caught(tests()) }] })
 //   process.exitCode = code
 // folder: the worktree (its top); results: a folder outside it, on the same drive, of this job alone; script: its file, or a list with each
-// other file it reads. A piece's run (and the control) gives `{ answer, ok, text, limit }`: whether it has an answer at all, whether that is
+// other file it reads. A piece that must make a test fail (a mutant) uses caught(), never `ok: !got.ok`: that counts a test file that cannot load
+// (a typing error) as a catch, and names no case. caught() is right only when a case failed by an assertion (or by its own named time limit) and
+// its words name that case (with an async tests(): `caught(await tests())`, a promise is refused); answerOf gives no answer for a green run in which no case ran (a --test-name-pattern that no case has; give it `{ cwd: folder }` so that the file is known by its path). In tap, a catch by the last case reads as no answer (src/landing.mjs, safe). Known limit: a case whose name has no space and ends like a file's path (`a.mjs`) is read as a file. A piece's run (and the control) gives `{ answer, ok, text, limit }`: whether it has an answer at all, whether that is
 // right, its words, and whether a test's own time limit gave it (answerOf says when; never that of a subtest of a test()). Anything else, also an
 // error, is no answer.
 // - A result is saved only with an answer, whole (a new file, moved into place), and counts only for exactly the same commit, script texts,
@@ -306,6 +308,104 @@ export async function runPieces({ folder: given, results: saves, script, control
  */
 const limitOf = block => /^test at .+\n✖ (.+) \([\d.]+ms\)\n {2}'test timed out after \d+ms'(?:\n\n|\n?$)/.exec(block)?.[1]
 
+/** A path as one spelling, to compare what node prints (backslashes on Windows, doubled in tap's yaml) with another. */
+const spelled = path => path.replace(/\\+/g, '/').replace(/^\.\//, '')
+const samePlace = (one, other) => [spelled(one), spelled(other)].some((a, n, both) => a === both[1 - n] || a.endsWith(`/${both[1 - n]}`))
+/** The file a failure's own text names: node's `test at <file>:L:C` (spec) or the `location: '<file>:L:C'` of tap's yaml. */
+const placeOf = block => /^test at (.+?):\d+:\d+$/m.exec(block)?.[1] ?? /^\s*location: '(.+?):\d+:\d+'/m.exec(block)?.[1]
+/**
+ * Whether a listed name is a test file's path, not a case: with a name that no case has (--test-name-pattern), node lists the file itself as one
+ * passed test. Known by its path, never by the shape of a name (a case may say "... src/a.mjs"): a file in the folder the tests ran in (`cwd`, the
+ * process's own when the job gives none), or, without a space, anything that looks like one.
+ */
+const isFile = (name, cwd = process.cwd()) => {
+  const at = resolve(cwd, name)
+  return (existsSync(at) && statSync(at).isFile()) || /^\S+\.[cm]?[jt]sx?$/.test(name)
+}
+/** Whether the ok / not ok line at `n` of tap's list closes cases of its own: the plan line of nested ones (`1..N`, deeper) stands right before it. */
+const tapParent = (lines, n, indent) => (/^(\s*)1\.\.\d+$/.exec(lines[n - 1] ?? '')?.[1].length ?? -1) > indent.length
+/** Whether the ok / not ok line at `n` of tap's list closes a suite (its yaml says `type: 'suite'`), not a case. */
+const tapSuite = (lines, n) => {
+  for (const line of lines.slice(n + 1, n + 40)) {
+    if (/^\s*type: 'suite'/.test(line)) return true
+    if (/^\s*(?:\.\.\.|(?:not )?ok \d+ )/.test(line) || /^\s*# Subtest/.test(line)) return false
+  }
+  return false
+}
+/**
+ * The names of the leaf cases a run lists, as passed or failed, in both reporters (spec's ✔ and ✖ lines, tap's ok and not ok lines). None of these
+ * is one: a skipped or todo case (any mark after its duration or name), a suite or a test with cases of its own (spec: a name that a `▶` line opened; tap: `type: 'suite'`, or nested cases),
+ * a test file.
+ */
+const casesOf = (output, cwd) => {
+  const lines = output.split(/\r?\n/)
+  const suites = new Set(lines.flatMap(line => /^(\s*)▶ (.+)$/.exec(line)?.slice(1).join('\0') ?? []))
+  return lines.flatMap((line, n) => {
+    const spec = /^(\s*)[✔✖] (.+?) \([\d.]+ms\)(?: # (.*))?$/.exec(line)
+    const tap = spec === null ? /^(\s*)(?:not )?ok \d+ - (.+?)(?: # (.*))?$/.exec(line) : null
+    const [, indent, name, note = ''] = spec ?? tap ?? []
+    const suite = spec === null ? tap !== null && (tapSuite(lines, n) || tapParent(lines, n, indent)) : suites.has(`${indent}\0${name}`)
+    return name === undefined || note !== '' || suite || isFile(name, cwd) ? [] : [name]
+  })
+}
+/** One failure's case: its name and the first line of its error (spec: the line after the name; tap: the line of `error:`). */
+const failureOfCase = (block) => {
+  const lines = block.split('\n')
+  const at = lines.findIndex(line => /^[✖⚠] /.test(line))
+  // A todo case that fails shows as ⚠ (spec) or with a mark after its name (tap): it is no failure of the run, and no catch.
+  if (at >= 0) return { name: /^[✖⚠] (.+?)(?: \([\d.]+ms\))?(?: # .*)?$/.exec(lines[at])?.[1], error: lines[at + 1]?.trim() ?? '', todo: lines[at].startsWith('⚠') || /\) # /.test(lines[at]) }
+  const name = /^\s*not ok \d+ - (.+?)(?: # .*)?$/.exec(lines[0])?.[1]
+  const todo = / # /.test(lines[0].replace(/^\s*not ok \d+ - /, ''))
+  const from = lines.findIndex(line => /^\s*error:/.test(line))
+  const error = from < 0 ? '' : [lines[from].replace(/^\s*error:\s*(?:[|>][-+]?)?/, ''), ...lines.slice(from + 1)].map(line => line.trim()).find(line => line !== '') ?? ''
+  return { name, error: error.replace(/^'(.*)'$/, '$1'), todo }
+}
+/** Whether a failure is a test file's own (it cannot load, or throws outside a case): its name is the very file its own text names. */
+const failedWhole = (block, name) => name !== undefined && placeOf(block) !== undefined && samePlace(name, placeOf(block))
+/** The first case that failed by an assertion: `"<name>": <the error's first line>`; undefined when none did (a file that cannot load has none). */
+const assertedBy = (output) => {
+  for (const block of failuresOf(output)) {
+    const { name, error, todo } = failureOfCase(block)
+    if (/code: 'ERR_ASSERTION'/.test(block) && name !== undefined && !todo && !failedWhole(block, name)) return `"${name}": ${error}`
+  }
+  return undefined
+}
+/** The test files a run lists as failed whole, each with its reason, for the words of a run that was not caught: from node's own list, and from the lines tools/test.mjs adds after its summary. */
+const filesFailed = (output) => {
+  const files = new Map()
+  for (const block of failuresOf(output)) {
+    const { name, error } = failureOfCase(block)
+    if (failedWhole(block, name)) files.set(spelled(name), `${name} (${error})`)
+  }
+  const lines = output.split(/\r?\n/)
+  for (let n = lines.findIndex(line => /^test files that failed as a whole: \d+/.test(line)) + 1; n > 0 && n < lines.length; n += 1) {
+    const name = /^✖ (.+)$/.exec(lines[n])?.[1]
+    if (name !== undefined && /^test at /.test(lines[n - 1])) files.set(spelled(name), `${name} (${lines[n + 1]?.trim() ?? ''})`)
+  }
+  return [...files.values()]
+}
+/** What caught() needs of a failed run, only what there is: the first case that failed by an assertion, and the test files that failed whole. */
+const extra = (output) => {
+  const [by, files] = [assertedBy(output), filesFailed(output)]
+  return { ...(by === undefined ? {} : { by }), ...(files.length === 0 ? {} : { files }) }
+}
+
+/**
+ * For a piece that must make a test fail (a mutant, or new tests on the old code): right only when a case failed by an assertion
+ * (`code: 'ERR_ASSERTION'`), or ran into its own named time limit (`limit`). Its words name that case. A test file that cannot load (a typing
+ * error in the change) fails too, but then no test caught anything; a run without an answer stays without one. `!got.ok` is not enough.
+ * With an async `tests()` write `caught(await tests())`: a promise is refused (it would count every mutant that is not caught as caught).
+ */
+export function caught(got) {
+  if (typeof got?.then === 'function') throw new Error('caught() needs the answer, not a promise: write caught(await tests())')
+  if (got?.answer !== true || typeof got.ok !== 'boolean' || typeof got.text !== 'string') return got?.answer === false && typeof got.text === 'string' ? got : { answer: false, ok: false, text: 'it gave no answer', limit: false }
+  if (got.limit) return { ...got, ok: true }
+  if (got.ok) return { ...got, ok: false, text: `${got.text}: no test failed` }
+  if (got.by !== undefined) return { ...got, ok: true, text: `caught by a failed assertion in ${got.by}` }
+  const files = got.files?.length > 0 ? `a test file failed whole: ${got.files.join(', ')}` : 'no case failed by an assertion'
+  return { ...got, ok: false, text: `not caught: ${files} (${got.text})` }
+}
+
 /**
  * What a run of tests (spawnSync's result, as text) answers: `{ answer, ok, text, limit }`. gatePassed (src/landing.mjs) is the one rule: an answer
  * is a run that passed, or one whose own tests failed; all it calls the PC's is none, and neither is a run that was stopped. `limits`, for
@@ -315,16 +415,18 @@ const limitOf = block => /^test at .+\n✖ (.+) \([\d.]+ms\)\n {2}'test timed ou
  * F132: `unsure` (each failure has words of a time limit) is no answer here, though for a go-live it is the tests' failure. KEEP THE TWO APART:
  * a go-live must never let a real failure through, so what nobody can tell counts against it, and it has the reporter's lines. A job has only text,
  * and must never keep a wrong result: a slow PC's failure that counts as an answer would say that a mutant was caught.
+ * `cwd`: the folder the tests ran in, so that a test file node lists as a case (a name no case has) is known by its path.
  */
-export function answerOf({ status, signal, error, stdout, stderr }, { limits = [] } = {}) {
+export function answerOf({ status, signal, error, stdout, stderr }, { limits = [], cwd } = {}) {
   const none = text => ({ answer: false, ok: false, text, limit: false })
   if (error) return none(`it was stopped or not read whole: ${error.message}`)
   if (signal || !Number.isInteger(status)) return none(`it was stopped (${signal ?? 'no exit code'})`)
   const output = stripAnsi(`${stdout}\n${stderr}`)
   const verdict = gatePassed(output, 'board', status)
   if (verdict.unsure) return none(`${verdict.why}, but each failure has words of a time limit, so text cannot tell whether it is a slow PC`)
-  if (verdict.ok || verdict.cause === 'tests') return { answer: true, ok: verdict.ok, text: verdict.why ?? 'green', limit: false }
+  if (verdict.ok && casesOf(output, cwd).length === 0) return none('no case ran')
+  if (verdict.ok || verdict.cause === 'tests') return { answer: true, ok: verdict.ok, text: verdict.why ?? 'green', limit: false, ...extra(output) }
   const failed = failuresOf(output).map(limitOf)
-  const caught = verdict.code === 1 && verdict.stop === undefined && /^ℹ tests [1-9]\d*\s*$/m.test(output) && failed.length > 0 && failed.every(name => limits.includes(name))
-  return caught ? { answer: true, ok: false, text: `caught by a time limit: ${failed.join(', ')}`, limit: true } : none(verdict.why)
+  const byLimit = verdict.code === 1 && verdict.stop === undefined && /^ℹ tests [1-9]\d*\s*$/m.test(output) && failed.length > 0 && failed.every(name => limits.includes(name))
+  return byLimit ? { answer: true, ok: false, text: `caught by a time limit: ${failed.join(', ')}`, limit: true } : none(verdict.why)
 }
