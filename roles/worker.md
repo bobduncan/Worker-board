@@ -140,7 +140,10 @@ step therefore says what it touches ("Touches: ...").
   and the check passes; `work next` says so. The step stands in review meanwhile, waiting for you ("waits for <you> to
   report again: its report check failed at HH:MM", B740); at the end of your next turn without that report the board
   types you one line, once per failed check ("B<n>'s report check failed at HH:MM (...): fix what it names and report it
-  again"): do what it says. An EMPTY folder no repository lists the board removes itself
+  again"): do what it says. B1657: such a step is yours as a held one is: your row reads "Stopped · B<n> is back with it since
+  HH:MM" while you are idle on it, the board asks you once to go on (with what the check found) after a few minutes and gives the
+  step to another worker if you still do not; when you must wait for a chat (chat 1's go), record it with `work block` as for a
+  step in progress (it never puts the step down: you get no new step until you report it again or unblock). An EMPTY folder no repository lists the board removes itself
   (rmdir, a few tries over some seconds; B717), so it never fails the check; one a program still holds is a warning
   (T8): the check passes, and its line names each program that stands in it (name, process id, what started it, its
   command; B844): stop it (TaskStop for your own background command or monitor); the board keeps trying and its leftover
@@ -196,7 +199,7 @@ step therefore says what it touches ("Touches: ...").
 - Record every wait on a chat (P1 of the one wait system, 2026-11-09): while you wait for another chat's answer (chat 1's go
   to land, a review), write `work block id=B<n> on="chat 1" why="its go to land"` — never only in a checkpoint. The
   board then shows you as waiting on purpose, sends no "go on" line and gives the step to nobody for 90 minutes of its running
-  time; past that the board first asks a side chat ("chat 1" to "chat 4") itself with one word, and the user sees it as late only
+  time (B1657: also on a step the board's check sent back to you); past that the board first asks a side chat ("chat 1" to "chat 4") itself with one word, and the user sees it as late only
   when that chat has not answered in 30 minutes (B1307); a wait on a board chat is late for the user at once. On a side chat a block with a new `why` is a new wait with a fresh clock. The step still stays yours. Once the answer came: `work unblock B<n>`, then
   go on (a checkpoint while the wait stands reminds you; your report, a take and a give-back clear it). `on` is a chat of the
   board or a side chat ("chat 1"); a wait on the user is a blocking ask, a wait on a fix is `on=B<n>`. A wait for the landing
