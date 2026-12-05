@@ -12,7 +12,7 @@ import { heldWordsOf, pendingInstructionsOf } from '../src/carry/guards.mjs'
 import { lastByChat } from '../src/history.mjs'
 import { foldOutbox } from '../src/outboxFold.mjs'
 import { mergedOutbox } from '../src/stability.mjs'
-import { FAILED_LINES_KEPT, fileStore } from '../src/store.mjs'
+import { FAILED_LINES_KEPT, fileStore, historyOf } from '../src/store.mjs'
 import { isStoppedWhy } from '../src/stopped.mjs'
 import { loopGate, loopOwner } from '../src/supervisor/loop.mjs'
 import { appendLines } from '../src/write.mjs'
@@ -301,6 +301,13 @@ test('old lines without `w` keep the file\'s order between new ones; an older bo
   assert.equal(one.state, 'taken')
   assert.equal(one.note, 2)
   assert.equal(Object.hasOwn(one, 'w'), false, '`w` is the line\'s, never the word\'s')
+  // A line without `w` after a stamped one keeps its place: it counts after it.
+  assert.equal(foldOutbox([{ id: 'c', at: 1, text: 'z', state: 'waiting' }, { id: 'c', state: 'taken', w: 'p-1' }, { id: 'c', state: 'waiting' }].map(line => JSON.stringify(line)).join('\n'))[0].state, 'waiting')
+  // The same line twice (a write tried again after it landed) counts once: another's newer line stays the last.
+  assert.equal(foldOutbox([{ id: 'd', at: 1, text: 'z', state: 'waiting' }, { id: 'd', state: 'taken', w: 'p-1' }, { id: 'd', state: 'waiting', w: 'q-1' }, { id: 'd', state: 'taken', w: 'p-1' }].map(line => JSON.stringify(line)).join('\n'))[0].state, 'waiting')
+  // And a history line: the same `w` and text twice is one line; another text with that `w` (an older board's copy) counts.
+  const history = [{ at: 1, chat: 'A', state: 'free', w: 'p-1' }, { at: 1, chat: 'A', state: 'free', w: 'p-1' }, { at: 2, chat: 'A', state: 'working', w: 'p-1' }]
+  assert.deepEqual(historyOf(history.map(line => JSON.stringify(line)).join('\n')).lines.map(line => line.at), [1, 2])
   // Without `w` at all: the file's order, as before B1717.
   assert.equal(foldOutbox([{ id: 'b', at: 1, text: 'y', state: 'waiting' }, { id: 'b', state: 'taken' }, { id: 'b', state: 'waiting' }].map(line => JSON.stringify(line)).join('\n'))[0].state, 'waiting')
 })
@@ -351,6 +358,26 @@ test("another process's newer line is taken over for every other word, and for a
   await noting
   await A.reload()
   assert.equal(A.outbox().find(one => one.id === 'a').state, 'taken', 'the same word: by the next reload')
+})
+
+test("a change this process made before another's newer line of its word counts before it, also while its write hangs or after it failed", async t => {
+  for (const how of ['hangs', 'fails']) {
+    const dir = await folder(t)
+    const B = await fileStore(dir, 900)
+    await B.say(word('a'))
+    const { store: A, io } = await stepped(dir)
+    if (how === 'hangs') io.write = gate()
+    else io.fail = true
+    const holding = A.update('a', { state: 'held' }).catch(() => {})
+    await turns()
+    io.fail = false
+    await B.close('a', 'dropped', 'no longer needed', 2000)
+    await A.reload()
+    assert.equal(A.outbox()[0].state, 'dropped', `${how}: the other's newer close wins`)
+    io.write?.open()
+    io.write = null
+    await holding
+  }
 })
 
 test('two reloads at once: the one that read first and ends last never puts back what the other read (outbox and history)', async t => {

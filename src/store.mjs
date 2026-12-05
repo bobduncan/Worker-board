@@ -178,7 +178,7 @@ export function historyOf(text) {
 
 /**
  * B1717: one process's own lines of one file that a read of it may not have: being written, written while a reload reads, or
- * failed and not undone (`failed`, FAILED_LINES_KEPT). `put(lines, write, { isUndone, at })` stamps each line with this process's
+ * failed and not undone (`failed`, FAILED_LINES_KEPT). `put(lines, write, { isUndone, extra })` stamps each line with this process's
  * `w` and writes them; `isUndone`: when the write fails, its caller undoes the change, so its lines go too. A written line goes
  * once no reload reads the file (`reads`), as a read that began before it landed may not have it.
  */
