@@ -195,6 +195,7 @@ const plainLabel = (label) => String(label ?? '').replace(/^(?:(?:yield|idle):)+
  * place). 0: refused go-lives are the person's first question, and load from other runs is suspected, not proven; so a gate is as
  * quiet as with one slot. Raise it only once the measurement shows that gates can take the load (then also look at gateWaits,
  * which counts the hand-off holder's ticket as a waiting gate).
+ * B1772: and first make a run that gave way settle only while a gate waits for a slot (gateWaits, not gateInLine, in takeTurn).
  */
 export const RUNS_BESIDE_GATE = 0
 /** Labels (plainLabel) of runs that measure: their numbers prove nothing beside another run. (The big suite, slow tier, draw and trial jobs are none.) */
