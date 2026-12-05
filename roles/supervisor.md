@@ -107,7 +107,8 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
 - A worker on the hand-over sequence (T8.5: the board's setting "sequence" and its Workers mod 0.27.0 or newer; its lane
   says where its hand-over stands): its lane is "free" only when its hand-over says so (ready-while-free), "held: <why>"
   when its clear, set or restart did not run (the rule handover-held names one held over 10 minutes of running time),
-  and "did not answer its hand-over" when the net fired (the rule handover-unanswered, once per hand-over). Since step 6
+  and "did not answer its hand-over" when the net fired (the rule handover-unanswered, once per hand-over, once its step is back:
+  B1703). Since step 6
   the old rules not-cleared and not-taking are gone, and so is the report part of review-stuck. A worker not on the
   sequence (an older Workers mod) is handed nothing: its lane says it waits for a restart; the setting "timers" hands
   out nothing at all and the board's top line says so.
