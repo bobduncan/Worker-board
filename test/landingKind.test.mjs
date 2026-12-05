@@ -84,7 +84,9 @@ test('third check 1: land.ps1 reruns the failing files alone while each that fai
   assert.match(SCRIPT.slice(to, to + 260), /if \(\$againAlone\.Count -gt 0\) \{ Refuse "the gate failed on \$\{failedOn\}: \$why; \$\(\$againAlone -join '; '\) \(see \$\(\$script:gateLog\)\)" \$\(if \(\$ownAlone\) \{ 'own-gate' \} else \{ 'pc-fault' \}\) \}/)
 })
 
-test('third check 2: a run whose every failure is a timeout or a cancellation is the PC\'s (real shapes of the gate logs)', () => {
+// F132: by its text alone no failed test is the PC's (a test may throw node's very words); every failure with words of a time limit is only `unsure`, for
+// tools/pieces.mjs. A go-live takes the cause of a run from its reporter's lines (src/compareWithMain.mjs runResult; test/testRun.test.mjs).
+test('third check 2, since F132: a run whose every failure has words of a timeout or a cancellation is still the tests\' failure by its text, and only unsure (real shapes of the gate logs)', () => {
   const run = failures => ['ℹ tests 9', 'ℹ pass 7', `ℹ fail ${failures.length}`, 'ℹ cancelled 0', '', '✖ failing tests:', '', ...failures.flatMap(one => [...one, ''])].join('\n')
   // From 20261127-162014-b1535-work-call-stalls.log: an abort by time.
   const aborted = ['test at test\\restartKeepsToken.test.mjs:91:3', '✖ a board its keeper starts anew keeps the page\'s token: the open page is answered 200 all the way, and has nothing to reload (12864.1358ms)', '  [TimeoutError: The operation was aborted due to timeout]']
@@ -95,18 +97,15 @@ test('third check 2: a run whose every failure is a timeout or a cancellation is
   const cancelled = ['test at test\\x.test.mjs:1:1', '✖ a sub (1ms)', "  failureType: 'cancelledByParent'", "  code: 'ERR_TEST_FAILURE'"]
   // From the same b1535 log: a real assertion of the change.
   const real = ['test at test\\startBoard.test.mjs:321:1', '✖ F10, re-check item 2: a keeper that loses the port race ... (21798.996ms)', '  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /^The worker board runs already/']
-  assert.equal(gatePassed(run([aborted]), 'board').cause, 'pc')
-  assert.equal(gatePassed(run([timedOut]), 'board').cause, 'pc')
-  assert.equal(gatePassed(run([push]), 'board').cause, 'pc')
-  assert.equal(gatePassed(run([cancelled]), 'board').cause, 'pc')
-  assert.equal(gatePassed(run([aborted, timedOut, cancelled]), 'board').cause, 'pc')
-  assert.equal(gatePassed(run([aborted, real]), 'board').cause, 'tests', 'one real failure beside the timeouts is the change\'s')
-  assert.equal(gatePassed(run([real]), 'board').cause, 'tests')
+  const said = failures => [gatePassed(run(failures), 'board')].map(one => [one.cause, one.unsure === true])[0]
+  for (const failures of [[aborted], [timedOut], [push], [cancelled], [aborted, timedOut, cancelled]]) assert.deepEqual(said(failures), ['tests', true], failures[0][0])
+  assert.deepEqual(said([aborted, real]), ['tests', false], 'one without such words beside them')
+  assert.deepEqual(said([real]), ['tests', false])
   assert.equal(gatePassed('ℹ tests 2\nℹ pass 1\nℹ fail 1\n', 'board').cause, 'tests', 'no failing list: the summary counts')
   assert.deepEqual(failuresOf(run([aborted, real])).map(one => one.split('\n')[0]), ['test at test\\restartKeepsToken.test.mjs:91:3', 'test at test\\startBoard.test.mjs:321:1'])
   // The tap reporter's shape.
   const tap = ['not ok 1 - a slow one', '  ---', "  failureType: 'testTimeoutFailure'", "  error: 'test timed out after 100ms'", '  ...', '# fail 1'].join('\n')
-  assert.equal(gatePassed(tap, 'board').cause, 'pc')
+  assert.deepEqual([gatePassed(tap, 'board')].map(one => [one.cause, one.unsure]), [['tests', true]])
 })
 
 test('a landing line\'s kind comes from its result and stage alone, never its words', () => {

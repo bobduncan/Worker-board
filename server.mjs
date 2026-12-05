@@ -104,7 +104,7 @@ import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
 import { guardWaiting, keepTripped, lookAtWaiting } from './src/guardWaiting.mjs'
-import { productPlanFile, readMove } from './src/sources.mjs'
+import { keptRows, productPlanFile, readMove, recapRowsNow } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
@@ -141,6 +141,7 @@ import { startDailySteps } from './src/goliveDailySteps.mjs'
 import { gitCall, goliveRunner, LINE_EVERY_MS, lineApply, lineReads, modeLevel } from './src/goliveRunner.mjs'
 import { lineFileOf } from './src/work/goliveLine.mjs'
 import { patientReportCheck } from './src/work/check.mjs'
+import { ownerRule } from './src/testOwner.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
 import { listedWhere, parseList, readAccountFolders } from './src/appChats.mjs'
@@ -2007,6 +2008,12 @@ async function main(args) {
     const found = kept ? { state: readState.last() ?? await readState(), why: 'kept' } : await keptStateFor(chat, action, of, forYou)
     trace?.set({ stateWhy: found.why })
     const state = found.state
+    // B1749 (X93): `next` answers from the kept state also after a write (keptState.mjs KEPT_SAFE_ACTIONS); the one store-derived fact
+    // its answer must show fresh, the recap rows' verdicts (its row words), it reads now itself, by the state build's own rule
+    // (sources.mjs `recapRowsNow`); a recap that read gives no rows for keeps the kept state's rows (sources.mjs `keptRows`).
+    const recapRows = action === 'next' && found.why === 'kept'
+      ? keptRows(await recapRowsNow(config), state.recapRows)
+      : state.recapRows ?? null
     const lanes = (state.chats ?? []).filter(lane => !lane.isLeftover)
     const roles = new Map(lanes.map(lane => [lane.name, lane.isMain ? 'main' : 'worker']))
     if (state.advisor) roles.set(state.advisor.name, 'advisor')
@@ -2105,7 +2112,7 @@ async function main(args) {
       // B878: the steps the goals' recaps show, so a step whose part waits for the person's verdict says so in work next and list.
       recaps: state.recapWaits ?? null,
       // The person's "Yes, clear them" (2026-11-04): every row of the recaps and its standing verdict (src/recaps.mjs `recapVerdictsOf`), for the asks the recap has answered.
-      recapRows: state.recapRows ?? null,
+      recapRows,
       // Signals change 6 (B915 4b.4): the first words of the keys the code rules file: a sweep's finding under one is refused.
       ruleKeys: SUPERVISOR_RULE_KEYS,
       // B775: the facts the obsolete check hands the Advisor for each open item: its step, the commits naming it since, its chat.
@@ -2401,6 +2408,8 @@ async function main(args) {
   // B142: the version this board runs (the commit its folder was on when it started), and whether the folder holds
   // a newer one. A board its keeper runs can be started anew from its page; it ends when its keeper is gone.
   const canRestart = typeof process.send === 'function'
+  // A second way out: on Windows the keeper's board is not detached, so libuv's kill-on-close job already ends it with its
+  // keeper. This line is needed only for a detached board or off Windows (test-boards-end: no test tells the two apart).
   if (canRestart) process.on('disconnect', () => process.exit(0))
   const running = (await gitRunner()(['-C', HERE, 'rev-parse', '--short', 'HEAD']))?.trim() || null
   const versionNow = cached(() => readVersion(gitRunner(), HERE, running), VERSION_MS)
@@ -5744,7 +5753,9 @@ function keepBoard(args) {
   // and gives it to its child as its output; its own lines go there too. Without the flag the output is the keeper's own (the old
   // detached spawn gave it the log).
   const isOwnLog = args.includes('--log')
-  const passed = args.filter(arg => arg !== '--log')
+  // F134: `--owner <pid>` on a test's demo board: only this keeper reads it (src/testOwner.mjs); the board never gets the word.
+  const owner = ownerRule({ args: args.filter(arg => arg !== '--log'), say: line => say(line) })
+  const passed = owner.rest
   const logFile = join(HERE, 'data', 'board.log')
   const openLog = () => {
     try {
@@ -5777,6 +5788,10 @@ function keepBoard(args) {
     },
     done: code => process.exit(code),
     say,
+  })
+  owner.start(() => {
+    keeper.stop()
+    process.exit(0)
   })
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {

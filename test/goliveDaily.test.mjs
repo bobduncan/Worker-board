@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -122,6 +123,40 @@ test('the daily run by itself: green; red with its failed cases, also when they 
   assert.equal(run(summary(0), { exit: 5 }).result, 'none', 'it counted no failed test, but its command failed')
 })
 
+// F132: node's summary counts no failed hook of a group, so the run's own lines say it. Mutants: no verdict as before, which hook or its case left out, a hook
+// that timed out is no red, red for what node only timed out or cancelled, for lines that are not whole, in a stopped run, or without a failure.
+test('F132: a hook that failed makes the daily run red, though the log counts no failed test, and its line says which hook', () => {
+  const line = one => JSON.stringify({ run: 'r', ...one })
+  const FILE = 'C:\\gate\\test\\landScriptFull.test.mjs'
+  const fail = (name, over = {}) => line({ at: 'fail', file: FILE, case: [name], ...over })
+  const end = line({ at: 'summary', tests: 9 })
+  const run = (lines, output = summary(0), exit = 1) => dailyOf({ day: DAY, output, log: 'C:\\logs\\x.log.daily', verdict: gateVerdict(output, 'board', exit), events: lines.join('\n'), open: [LAND_TEST] })
+  const base = { day: DAY, file: LAND_TEST, own: false, open: [], log: 'C:\\logs\\x.log.daily', result: 'red' }
+  for (const unsure of [undefined, true]) {
+    const before = run([fail('never ran', { late: true }), fail('group', { hook: 'before', unsure }), end])
+    assert.deepEqual(before, { ...base, cases: [['never ran'], ['group']], why: "the log counts no failed test, but the before hook of 'group' failed", hooks: ["the before hook of 'group'"] })
+  }
+  const two = run([fail('one', { hook: 'after' }), fail('two', { hook: 'afterEach' }), end], summary(1))
+  assert.deepEqual([two.result, two.why, two.hooks], ['red', "the summary says fail 1; the after hook of 'one' and the afterEach hook of 'two' failed", ["the after hook of 'one'", "the afterEach hook of 'two'"]])
+  const other = run([fail('not a hook'), end])
+  assert.deepEqual([other.result, other.why, other.hooks], ['red', "the log counts no failed test, but 'not a hook' failed", undefined])
+  assert.equal(run([fail('one', { hook: 'after' }), end], summary(0), 7).result, 'red', 'with any code')
+  for (const [what, lines, output, exit] of [
+    ['only what node timed out or cancelled', [fail('a', { late: true }), end]], ['no failure', [end]], ['no lines', []], ['cut off', [fail('group', { hook: 'before' })]],
+    ['lines of another run', [fail('group', { hook: 'before', run: 'other' }), end]], ['a line cut off', [fail('group', { hook: 'before' }), fail('x').slice(0, 20), end]],
+    ['a stopped run', [fail('group', { hook: 'before' }), end], `${summary(0)}\nstalled: no test output for 15 minutes; files still open: none named\n`],
+    ['no summary in its log', [fail('group', { hook: 'before' }), end], ''],
+  ]) assert.deepEqual([run(lines, output, exit)].map(one => [one.result, one.hooks]), [['none', undefined]], what)
+  assert.equal(run([fail('group', { hook: 'before' }), end], summary(0), 0).result, 'green', 'its code is 0: the go-live goes by that')
+  // The step of it says it too.
+  const [owed] = dailyOwed(`${JSON.stringify({ at: '2026-11-30T12:00:00.000Z', head: 'abcdef0123', branch: 'b', result: 'landed', daily: { ...run([fail('group', { hook: 'before' }), end]), day: '2026-11-30' } })}\n`, Date.parse('2026-11-30T13:00:00.000Z'))
+  assert.deepEqual(owed.step().text.slice(1, 4), ['Failed cases:', "- 'group'", "A hook failed: the before hook of 'group'."])
+  for (const wrong of ['before', null, [7, null]]) {
+    const [one] = dailyOwed(`${JSON.stringify({ at: '2026-11-30T12:00:00.000Z', head: 'abcdef0123', branch: 'b', result: 'landed', daily: { ...base, day: '2026-11-30', cases: [], why: 'x', hooks: wrong } })}\n`, Date.parse('2026-11-30T13:00:00.000Z'))
+    assert.equal(one.step().text.some(text => text.startsWith('A hook failed')), false, JSON.stringify(wrong))
+  }
+})
+
 // Mutants: an own red owed, a green or a try owed, two tries or four owed, a day with a verdict owed, an old one owed, the cases, the
 // open files or its own log left out of the step, a line end in a name kept, a long name not cut, an own result that did not land
 // counts, or one that landed does not.
@@ -168,19 +203,60 @@ test('what is owed a step: a red the change is not to blame for, with its cases,
 
 const PERSON_BACKLOG = '# Backlog\n\n## Board work #focus\n- [ ] B1 A step of the board\n'
 
+/**
+ * B1758: the store flushes each file it writes to disk (src/write.mjs writeNew; test/write.test.mjs tests that flush). In these tests the flush
+ * was what grew with load: 84 flushes over their nine stores (12, 33 and 39 per test), 9.7 ms each alone and up to 1.5 s each with a
+ * second run on two cores (measured 2026-12-02); in a queue job beside another run the file took 107 s, not 3 s, and two tests ran out
+ * of their 30 s. These tests ask which
+ * steps a pass files, not whether a file reached the disk: so their stores get a file system that skips the flush and counts it.
+ * The proof's queue job (logs/b1758-proof.log, the file twice at once on two cores, 5 rounds): the slowest of the three went from
+ * 976 ms at most to 371 ms at most, and a flushing neighbour no longer slows them.
+ */
+const flushes = { skipped: 0, real: 0 }
+const noFlush = {
+  readFile, writeFile, rename, rm, mkdir, readdir, stat,
+  open: async (...args) => {
+    const handle = await open(...args)
+    return new Proxy(handle, { get: (target, key) => key === 'sync' ? async () => { flushes.skipped += 1 } : (typeof target[key] === 'function' ? target[key].bind(target) : target[key]) })
+  },
+}
+
+/**
+ * inFolder for a test with real stores: afterwards no flush reached the disk, and the stores did write (the flushes they skipped).
+ * Failing would look like "flushes that reached the disk" above 0: a store written or changed without noFlush again.
+ */
+async function inStoreFolder(work) {
+  const probe = await open(fileURLToPath(import.meta.url))
+  const FileHandle = Object.getPrototypeOf(probe)
+  await probe.close()
+  const sync = FileHandle.sync
+  FileHandle.sync = function (...args) {
+    flushes.real += 1
+    return sync.apply(this, args)
+  }
+  Object.assign(flushes, { skipped: 0, real: 0 })
+  try {
+    await inFolder(work)
+  } finally {
+    FileHandle.sync = sync
+  }
+  assert.equal(flushes.real, 0, 'flushes that reached the disk')
+  assert.ok(flushes.skipped > 0, 'the stores wrote nothing')
+}
+
 /** The board's pass over the real work API and a store of its own: `{ pass, steps, set }`. */
 async function realStore(dir) {
   const work = join(dir, 'work')
-  await writeStore(work, migrateBacklog(PERSON_BACKLOG, { now: local(1) }), undefined, { now: local(1) })
+  await writeStore(work, migrateBacklog(PERSON_BACKLOG, { now: local(1) }), noFlush, { now: local(1) })
   const landings = join(dir, 'landings.jsonl')
   const said = []
-  const ctx = { dir: work, now: local(2), prefix: '', roleOf: () => null, freeChats: new Set(), as: 'person' }
-  const steps = async () => [...(await readStore(work)).items.entries()].filter(([, one]) => /^(?:Daily check|Also fails on main): /.test(one.head.get('Title') ?? ''))
+  const ctx = { dir: work, fs: noFlush, now: local(2), prefix: '', roleOf: () => null, freeChats: new Set(), as: 'person' }
+  const steps = async () => [...(await readStore(work, noFlush)).items.entries()].filter(([, one]) => /^(?:Daily check|Also fails on main): /.test(one.head.get('Title') ?? ''))
   return {
-    said, steps, text: async id => [...(await readStore(work)).items.get(id).sections.values()].flat().join('\n'),
+    said, steps, text: async id => [...(await readStore(work, noFlush)).items.get(id).sections.values()].flat().join('\n'),
     pass: (...lines) => {
       if (lines.length > 0) writeFileSync(landings, text(...lines))
-      return dailyStepsPass({ landings, filed: join(dir, 'filed.json'), now: local(2), say: words => said.push(words), read: () => readStore(work), make: call => workApi(call, ctx) })
+      return dailyStepsPass({ landings, filed: join(dir, 'filed.json'), now: local(2), say: words => said.push(words), read: () => readStore(work, noFlush), make: call => workApi(call, ctx) })
     },
     filed: () => readJson(join(dir, 'filed.json')),
   }
@@ -188,7 +264,7 @@ async function realStore(dir) {
 
 // Mutants: a missing landings file throws, no step, two steps, a second step beside an open red one of the same case, case B covered by case A's step, one case of two
 // enough, the cases not in the text, the open step's title not found again.
-test('the real work API and store: a red files one step and no second; the same case beside its open step files none; another case, or one case more, files its own', { timeout: 30_000 }, () => inFolder(async (dir) => {
+test('the real work API and store: a red files one step and no second; the same case beside its open step files none; another case, or one case more, files its own', { timeout: 30_000 }, () => inStoreFolder(async (dir) => {
   const store = await realStore(dir)
   assert.deepEqual(await store.pass(), [], 'no go-live yet, so no landings file')
   const red = (day, ...cases) => line(day, 'red', { cases })
@@ -215,7 +291,7 @@ test('the real work API and store: a red files one step and no second; the same 
 
 // Mutants: a step that gave no verdict covers a red with a case or without one, a red one does not cover a day without one, one in review covers a red, a red
 // without a named case files beside an open red one, several days' results in one pass get one step.
-test('a red is never said by a step that gave no verdict, nor by one in review; a red step says a day without a verdict; a pass that finds several days files each case', { timeout: 30_000 }, () => inFolder(async (dir) => {
+test('a red is never said by a step that gave no verdict, nor by one in review; a red step says a day without a verdict; a pass that finds several days files each case', { timeout: 30_000 }, () => inStoreFolder(async (dir) => {
   const at = name => {
     const folder = join(dir, name)
     mkdirSync(folder)
@@ -281,7 +357,7 @@ test('what a test that also fails on main owes: a step for each such file of a g
 
 // Mutants: not filed, filed twice, covered by the step of another case, one without a verdict or one in review, not by the other kind's step; only one
 // of the two kinds filed in a pass; another word of who filed it.
-test('the real work API and store: an excused file gets one step and no second, also after another go-live with the same red; another case gets its own; a daily step of the same file and case says it, and the other way round, but never one without a verdict', { timeout: 30_000 }, () => inFolder(async (dir) => {
+test('the real work API and store: an excused file gets one step and no second, also after another go-live with the same red; another case gets its own; a daily step of the same file and case says it, and the other way round, but never one without a verdict', { timeout: 30_000 }, () => inStoreFolder(async (dir) => {
   const at = name => {
     const folder = join(dir, name)
     mkdirSync(folder)
