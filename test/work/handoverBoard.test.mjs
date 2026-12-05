@@ -350,7 +350,7 @@ test('the lazy clear, the real case of 2026-11-02 21:25 on the board: a free wor
     const ended = await one.decide(lane, NOW, { kind: 'turn-ended', since: NOW - 20 * MIN })
     assert.deepEqual([ended.decision.state, ended.envelope], [STATES.FREE, null])
     const passed = await handoverPass({ state: await one.state([lane]), dir: one.dir, outbox: one.outbox, apply: one.apply(NOW + MIN), config: CONFIG, now: NOW + MIN, newId: one.newId })
-    assert.deepEqual(passed, { decided: [{ chat: 'Digger', state: STATES.FREE }], wrote: 0 })
+    assert.deepEqual(passed, { decided: [{ chat: 'Digger', state: STATES.FREE }], wrote: 0, failed: [] })
     assert.deepEqual(one.outbox.outbox(), [])
     // B13 becomes ready: the next pass gives it with the owed clear in one envelope.
     const now = (await readStore(one.dir)).items
