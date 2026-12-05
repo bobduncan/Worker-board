@@ -4770,7 +4770,7 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   "blocked by B<n>, ..." when every blocker waits for the person alone, `waitsForPerson`: their answer, verdict in a recap or Accept, also at
   the end of the blocker's chain of fixes with no link at work; one blocker that waits for a check or a worker keeps it a case; once their wait
   ends the hold counts from then, as nothing was watched meanwhile; B1021, X148: nor is a block by steps that all move, `holdMoves`: each
-  with a worker, or behind a chain at work or ending in a refined fix that moves, or a refined step the ready list lists or holds for the person's open ask or a why that moves (B1615, X274: a fix blocked on purpose by a ready step waiting for a free worker); B1693, X274 again (B1583 behind its fix B1614,
+  with a worker, or behind a chain at work or ending in a refined fix that moves, or a chain ending in a fix not refined yet while open-fix finds that fix not late (B1779, X280: judged by `reviewLateOf`, so open-fix's minutes, refine words and rebuild hold count; once late it stands still), or a refined step the ready list lists or holds for the person's open ask or a why that moves (B1615, X274: a fix blocked on purpose by a ready step waiting for a free worker); B1693, X274 again (B1583 behind its fix B1614,
   blocked by B1607, which the partner held in words for the person's word): nor is a hold in words, "waits for: <words>" (work block, not
   the rethink) with its "held:" line, on the fix itself or on any blocker down the chain (a new blocker by its own "Waits for"), in every
   goal and for any time (`waitsOnPurpose`, the one rule for a held refined step): the Supervisor can neither lift nor confirm it, so the
