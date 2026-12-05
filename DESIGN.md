@@ -10461,6 +10461,34 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
 - **Every go-live runs every test file** (land.ps1's gate is `npm test -- --gate`; tools/test.mjs, src/goliveFiles.mjs). Its first lines
   say how many files run, such as "go-live check: 683 of 684 test files". node --test sorts the files by name, whatever order they are given
   in (Node 24.19; the core review found that a list of the long ones first did nothing, and it went). An order needs `run({ files })`.
+- **The longest files first** (F129, 2026-12-05; chat 1: "B decided: faster in both pairs"). Only `--gate`'s main run: the guards, the
+  reruns alone, the daily run and every other run keep `node --test`. Measured on one commit with all 739 files (.claude/overview/chat2/scripts/
+  f129-results): 393 s against 505 s in one pair, 344 s against 374 s in the other, with no lag cost; how much it saves per go-live is read
+  from the go-live times once it is live.
+  - **The order** (src/testOrder.mjs `orderHere`, `gateOrder`): the times are the newest landed go-live's, as its gate log's longest "test
+    files by time" list has them (the main run's; the guards, reruns and daily run list fewer). They are read where the main checkout keeps
+    its data: the folder above `git rev-parse --path-format=absolute --git-common-dir`, so the same from any worktree. Files without a time
+    (new ones) go first in today's order, then the most seconds first; equal times keep today's order. A refused go-live, a log that is gone
+    or one without a list is passed over; a torn list or a file listed twice in the newest log gives today's order (never an older log's).
+  - **Never a reason to fail a run.** Whatever cannot be read, and an order that is not the very same files each once, gives today's order
+    with `node --test`; the log's line says which, e.g. "go-live check: the longest files first, by the times of <log> (2 files without one go
+    first)" or "go-live check: today's order (<why>)".
+  - **Gone files:** a file of those times that is no test file any more (deleted or renamed) is skipped and named: "go-live check: 2 files of
+    those times are gone, skipped: ...". A file this run only leaves out (landScriptFull) is still there, so it is not named.
+  - **The switch** (chat 1, 2026-12-05): `"longestFirst": false` in the main checkout's config.json takes the next go-live back to
+    today's order, with no change of code. Without the key it is on, so nobody edits the live config.json. A config.json that cannot be
+    read, or a value that is no true or false, gives today's order, and the line says why.
+  - **The runner** (tools/orderedRun.mjs): runTests starts it in place of `node --test` with the very same words (`ordered`), so the rest
+    of the run stays runTests' own: its priority, the stall watchdog, the open files, the whole-file lines, the file times and the exit code.
+    It does what node's command line does with its files: `run({ files, concurrency, timeout })`, each reporter behind the stream as
+    `compose(stream, reporter).pipe(destination)`, and code 1 unless every summary is a success. A word it does not know, no reporter or no
+    file ends it with 1 before any test starts: a run of none is never green. It has no handler of Ctrl+C (only `--test` has one; our stops
+    end the whole tree by force).
+  - **A listed file that never started is red:** node only mentions the files it starts, so the reporter gets the run's list
+    (`listedReporter`) and names a listed file it never saw `none`, like one that sent no test. Without a list (node --test) nothing changes.
+  - Tests: test/testOrder.test.mjs, test/orderedRun.test.mjs (both ways side by side on the same made-up files: the same tests, cases,
+    whole-file failures, verdict and code; the order; no files; a missing file; a stall stopped with its processes) and
+    test/goliveFiles.test.mjs (the real `--gate`, without and with the main checkout's times).
 - **The one exception is test/landScriptFull.test.mjs** (`LAND_TEST`), which only tests the go-live code. It runs when the branch
   changed that file or one of `LAND_GLOBS`, read as `git diff --name-only --no-renames refs/heads/main...HEAD` (or origin/main; a
   renamed file names its old path too). When git cannot tell, it runs. A test checks that the globs cover every repository file it
