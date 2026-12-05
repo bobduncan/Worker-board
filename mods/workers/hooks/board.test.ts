@@ -768,7 +768,7 @@ describe('0.38.0 (B421): the work tool forwards every field but its own, and the
 })
 
 describe('B1653: which tool call ends a compaction whose end was missed', () => {
-  test('only the chat's own model (the engine's call); never a helper's, never a mod's own (its hand jobs run beside a compaction)', () => {
+  test("only the chat's own model (the engine's call); never a helper's, never a mod's own (its hand jobs run beside a compaction)", () => {
     expect(endsCompaction('engine')).toBe(true)
     expect(endsCompaction('engine', 'a1')).toBe(false)
     expect(endsCompaction('workers')).toBe(false)
