@@ -20,7 +20,7 @@ import { goliveRunner, LAND_SPAWN_OPTIONS, landedOnMain, lineApply, lineBy, line
 import { leftOutWhy, stepStatusOf } from '../../src/stepStatus.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
 import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
-import { lineIsOn } from '../../src/work/api.mjs'
+import { lineIsOn, lineSwitchOf } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { goAt, goFileOf, goFor, readGos, withGo, withWithdrawn, writeGos } from '../../src/work/goliveGo.mjs'
 import { LOCK_FILES, lockGos, recordGo } from '../../tools/go.mjs'
@@ -2645,5 +2645,269 @@ test('last check 2026-12-05, 5: three looks without an origin answer after a lan
     assert.match(one.why, /tried again at the next look/)
   } finally {
     await done()
+  }
+})
+
+// ---- The short check of the round (chat 1, 2026-12-05 19:45): three new faults and the small gaps ----
+
+test('short check 2026-12-05, 1: an asked-out landing is settled on every result (slot-busy, own-merge, pc-fault, could-not-check): returned, or landed when its head is on main, never waiting', async () => {
+  const kinds = [['slot-busy', 'Worker 2 lands b2-x since 10:42: land after it'], ['own-merge', 'main moved during the gate: merge and land again'], ['pc-fault', 'the main checkout is not clean: x'], ['could-not-check', 'the run reached its 20-minute limit']]
+  for (const [kind, why] of kinds) {
+    for (const onMain of [false, true]) {
+      const { store, data, remote, done } = await setUp()
+      try {
+        const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+        const heads = new Map([['b1-lamps', hex(1)]])
+        const clock = { now: NOW + 10 * 60_000 }
+        const mainHolds = new Set()
+        const runner = runnerOf({ store, data, heads, clock, started: [], calls: [], runs: () => true, lockHolder: () => null, mainHolds })
+        assert.equal((await runner.pass()).did, 'started')
+        const kept = (await readLine(lineFileOf(data))).items[0]
+        clock.now += START_GRACE_MS + 30_000
+        assert.equal((await runner.pass()).did, 'gone', `${kind}: gone first`)
+        assert.equal((await store.keeper({ action: 'line-out', id })).ok, true)
+        // land.ps1 then writes its line (it ran on, without the lock the look saw): the ask is settled on it, whatever it says.
+        if (onMain) mainHolds.add(hex(1))
+        await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(kept), branch: 'b1-lamps', head: hex(1), result: 'refused', kind, why, ...(kind === 'could-not-check' ? { open: ['test/x.test.mjs'], gateLog: 'C:/b/data/landings/u.log' } : {}) })
+        const look = await runner.pass()
+        const step = await item(store.dir, id)
+        if (onMain) {
+          assert.equal(look.did, 'landed', `${kind} on main: ${look.why}`)
+          assert.equal(valueOf(step, 'State'), 'review', kind)
+        } else {
+          assert.equal(look.did, 'returned', `${kind}: ${look.why}`)
+          assert.equal(valueOf(step, 'State'), 'refined', kind)
+          assert.equal(valueOf(step, 'Returned'), 'taken out of the line by Keeper · no gate log · failing: none named', kind)
+        }
+        assert.deepEqual((await readLine(lineFileOf(data))).items, [], `${kind}: nothing waits with the ask lost`)
+      } finally {
+        await done()
+      }
+    }
+  }
+})
+
+test('short check 2026-12-05, 1: the 20-minute answer with a reused pid settles the ask (the pid alone is no proof); origin failing defers it to the next look, the item still landing', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const fails = new Set()
+    // The pid "runs" throughout (another program got the number after a restart); no lock ever carries the item's -By.
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [], runs: () => true, lockHolder: () => null, fails })
+    assert.equal((await runner.pass()).did, 'started')
+    clock.now += START_GRACE_MS + 30_000
+    assert.equal((await runner.pass()).did, 'gone')
+    assert.equal((await store.keeper({ action: 'line-out', id })).ok, true)
+    // Within the 20 minutes the running pid without a lock keeps the item (land.ps1 may still be in its sweep).
+    assert.match((await runner.pass()).why, /still runs/)
+    clock.now += GONE_MS
+    // The 20-minute answer: no line, the pid runs but holds no lock past the grace: not a landing any more. Origin failing: deferred.
+    fails.add('fetch -q origin')
+    const deferred = await runner.pass()
+    assert.equal(deferred.did, 'none', deferred.why)
+    assert.match(deferred.why, /asked out, is settled at the next look/)
+    assert.equal(itemFor(await readLine(lineFileOf(data)), id)?.state, 'landing', 'still landing, the ask kept')
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'in line')
+    fails.delete('fetch -q origin')
+    const look = await runner.pass()
+    assert.equal(look.did, 'returned', look.why)
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'refined')
+    assert.deepEqual((await readLine(lineFileOf(data))).items, [])
+  } finally {
+    await done()
+  }
+})
+
+test("short check 2026-12-05, 1: a landed line after the ask, with a fix pushed meanwhile, records M as landed and keeps nothing in the line (no 'next')", async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [], runs: () => true, lockHolder: () => null })
+    assert.equal((await runner.pass()).did, 'started')
+    const kept = (await readLine(lineFileOf(data))).items[0]
+    clock.now += START_GRACE_MS + 30_000
+    assert.equal((await runner.pass()).did, 'gone')
+    assert.equal((await store.keeper({ action: 'line-out', id })).ok, true)
+    await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(kept), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(7) })
+    heads.set('b1-lamps', hex(3))
+    const look = await runner.pass()
+    assert.equal(look.did, 'landed', look.why)
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'review')
+    assert.ok(history(await item(store.dir, id)).some(one => /Went live/.test(one) && one.includes(hex(7).slice(0, 8))))
+    assert.deepEqual((await readLine(lineFileOf(data))).items, [])
+  } finally {
+    await done()
+  }
+})
+
+test("short check 2026-12-05, 2: the server's line switch reads the WORK store's own flow.json fresh: on with the line's moves, off without one or with no file; off during the merge starts nothing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'golive-switch-'))
+  try {
+    const on = lineSwitchOf(dir)
+    assert.equal(await on(), false, 'no flow.json: off')
+    await writeFile(join(dir, 'flow.json'), JSON.stringify(DEFAULT_FLOW))
+    assert.equal(await on(), true, 'the whole line: on')
+    await writeFile(join(dir, 'flow.json'), JSON.stringify({ step: { ...DEFAULT_FLOW.step, moves: DEFAULT_FLOW.step.moves.filter(one => !(one.from === 'in line' && one.to === 'refined')) } }))
+    assert.equal(await on(), false, 'one move missing: off, read fresh')
+    await writeFile(join(dir, 'flow.json'), '{ "step": { broken')
+    assert.equal(await on(), false, 'a broken file: off')
+    // The seam is the read itself: a store with the flow answers on; main()'s history store (no flow) would answer off.
+    assert.equal(await lineSwitchOf(dir, async () => ({ flow: DEFAULT_FLOW, flowFile: true, problems: [] }))(), true)
+    assert.equal(await lineSwitchOf(dir, async () => ({ items: new Map() }))(), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const started = []
+    let on = true
+    const look = await runnerOf({ store, data, heads, clock, started, calls: [], lineOn: async () => on, onMerge: async () => { on = false } }).pass()
+    assert.equal(look.did, 'none', look.why)
+    assert.match(look.why, /go-live line is off \(switched off during the merge/)
+    assert.deepEqual(started, [])
+    const kept = itemFor(await readLine(lineFileOf(data)), id)
+    assert.deepEqual([kept.state, kept.pid], ['waiting', undefined])
+  } finally {
+    await done()
+  }
+})
+
+test("short check 2026-12-05, 3: a fetch of main that keeps failing after a builder's push (the landing recorded, origin at C) comes to the loop error after four looks, no silent stall", async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const fails = new Set()
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [], fails })
+    assert.equal((await runner.pass()).did, 'started')
+    const kept = (await readLine(lineFileOf(data))).items[0]
+    await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(kept), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(7) })
+    heads.set('b1-lamps', hex(3))
+    fails.add('fetch -q origin')
+    for (let look = 1; look <= 3; look += 1) {
+      const pass = await runner.pass()
+      assert.equal(pass.did, 'none', `look ${look}: ${pass.why}`)
+      assert.match(pass.why, /recorded at the next look/)
+    }
+    const fourth = await runner.pass()
+    assert.equal(fourth.did, 'error', fourth.why)
+    assert.match(fourth.why, /not recorded yet, for several looks in a row/)
+    assert.equal(itemFor(await readLine(lineFileOf(data)), id)?.state, 'landing')
+    // main back: recorded ('next'), and the count starts again.
+    fails.delete('fetch -q origin')
+    assert.equal((await runner.pass()).did, 'next')
+  } finally {
+    await done()
+  }
+})
+
+test('short check 2026-12-05, 4: the Went live line of a dropped or closed step is written once per landed head: a failed line write repeats nothing, and a step closed after its landing is never told it closed while landing', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    assert.equal((await runnerOf({ store, data, heads, clock, started: [], calls: [] }).pass()).did, 'started')
+    const kept = (await readLine(lineFileOf(data))).items[0]
+    assert.equal((await store.keeper({ action: 'drop', id, why: 'no longer wanted' })).ok, true)
+    await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(kept), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(7) })
+    heads.delete('b1-lamps')
+    // The line's write without the item fails: the record on the step and the note to Main are made; the next look repeats neither.
+    const { fs } = failingWrites(text => !text.includes(id), { what: 'EIO' })
+    await assert.rejects(runnerOf({ store, data, heads, clock, started: [], calls: [], lineFs: fs }).pass(), /EIO/)
+    const lines = () => item(store.dir, id).then(step => history(step).filter(one => /Went live/.test(one)).length)
+    assert.equal(await lines(), 1)
+    assert.equal((await notesTo(store, 'main')).filter(one => one.includes(id)).length, 1)
+    const again = await runnerOf({ store, data, heads, clock, started: [], calls: [] }).pass()
+    assert.equal(again.did, 'landed', again.why)
+    assert.equal(await lines(), 1, 'said once')
+    assert.equal((await notesTo(store, 'main')).filter(one => one.includes(id)).length, 1, 'told once')
+    assert.deepEqual((await readLine(lineFileOf(data))).items, [])
+  } finally {
+    await done()
+  }
+  // A step landed in review (its line write failed) that the person closes as done before the next look: nothing false is said.
+  const second = await setUp()
+  try {
+    const { store, data, remote } = second
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    assert.equal((await runnerOf({ store, data, heads, clock, started: [], calls: [] }).pass()).did, 'started')
+    const kept = (await readLine(lineFileOf(data))).items[0]
+    await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(kept), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(7) })
+    heads.delete('b1-lamps')
+    const { fs } = failingWrites(text => !text.includes(id), { what: 'EIO' })
+    await assert.rejects(runnerOf({ store, data, heads, clock, started: [], calls: [], lineFs: fs }).pass(), /EIO/)
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'review')
+    const closed = await store.person({ action: 'tick', id, line: 'Closed by you on the worker board.' })
+    assert.equal(closed.ok, true, closed.why)
+    const look = await runnerOf({ store, data, heads, clock, started: [], calls: [] }).pass()
+    assert.equal(look.did, 'landed', look.why)
+    const step = await item(store.dir, id)
+    assert.equal(history(step).filter(one => /Went live/.test(one)).length, 1)
+    assert.ok(!history(step).some(one => /while it landed/.test(one)), history(step).join('\n'))
+    // The landing's own report note stands (the done-path); no note says it closed while it landed.
+    assert.deepEqual((await notesTo(store, 'main')).filter(one => one.includes(id) && /while it landed/.test(one)), [])
+    assert.deepEqual((await readLine(lineFileOf(data))).items, [])
+  } finally {
+    await second.done()
+  }
+})
+
+test("short check 2026-12-05, 4: the pins: pick's History check alone drops a leftover whose step is in progress again at the same head; afterLanding's state check alone decides (a stubbed 'review' lands M; a null read goes on as before)", async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const heads = new Map([['b1-lamps', hex(1)], ['b2-lamps', hex(2)]])
+    const ids = await lined(store, remote, [...heads])
+    const clock = { now: NOW + 10 * 60_000 }
+    assert.equal((await store.person({ action: 'line-hold', id: ids[0], on: 'on' })).ok, true)
+    const { fs } = failingWrites(text => !text.includes(ids[1]), { what: 'EIO' })
+    await assert.rejects(runnerOf({ store, data, heads, conflicts: new Set(['b2-lamps']), clock, started: [], calls: [], lineFs: fs }).pass(), /EIO/)
+    assert.equal((await queueFor(store.dir, ids[1], 'Lamplighter', { now: clock.now })).ok, true)
+    assert.equal((await store.lamplighter({ action: 'take', minutes: 30, id: ids[1], branch: 'b2-lamps' })).ok, true)
+    assert.equal(valueOf(await item(store.dir, ids[1]), 'State'), 'in progress')
+    const lines = history(await item(store.dir, ids[1])).length
+    // The head on origin is the item's: nothing is said about it before pick, so pick's own check must drop the leftover.
+    const calls = []
+    const look = await runnerOf({ store, data, heads, clock, started: [], calls }).pass()
+    assert.equal(look.did, 'none', look.why)
+    assert.deepEqual((await readLine(lineFileOf(data))).items.map(one => one.step), [ids[0]])
+    assert.equal(history(await item(store.dir, ids[1])).length, lines)
+    assert.ok(!calls.some(one => one.args[0] === 'merge'))
+  } finally {
+    await done()
+  }
+  for (const read of ['review', null]) {
+    const { store, data, remote, done } = await setUp()
+    try {
+      const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+      const heads = new Map([['b1-lamps', hex(1)]])
+      const clock = { now: NOW + 10 * 60_000 }
+      assert.equal((await runnerOf({ store, data, heads, clock, started: [], calls: [] }).pass()).did, 'started')
+      const kept = (await readLine(lineFileOf(data))).items[0]
+      await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(kept), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(7) })
+      heads.set('b1-lamps', hex(3))
+      // The step's own file says 'in line' throughout; only the stubbed read differs.
+      const look = await runnerOf({ store, data, heads, clock, started: [], calls: [], stepState: async () => read }).pass()
+      if (read === 'review') {
+        assert.equal(look.did, 'landed', `read 'review': ${look.why}`)
+        assert.equal(valueOf(await item(store.dir, id), 'State'), 'review')
+        assert.deepEqual((await readLine(lineFileOf(data))).items, [])
+      } else {
+        assert.equal(look.did, 'next', `read null: ${look.why}`)
+        assert.deepEqual([itemFor(await readLine(lineFileOf(data)), id)?.state, itemFor(await readLine(lineFileOf(data)), id)?.head], ['waiting', hex(3)])
+      }
+    } finally {
+      await done()
+    }
   }
 })

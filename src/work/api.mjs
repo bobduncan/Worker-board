@@ -55,7 +55,7 @@ import { HELD, afterPause, checkpointLine, isHolding, pauseAnswer, pauseFacts, s
 import { LANDING_ASK_WHY, landingAskOf } from './landingAsk.mjs'
 import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
 import { LANDED_KIND, landedByOwner, landedHistoryLine, landedWaitOf, landedWord } from './landedWait.mjs'
-import { IN_LINE_WORDS, inLineWords, itemFor, lineBuilderOf, stoppedWords, withGoOn, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withChange, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
+import { IN_LINE_WORDS, WENT_LIVE_WORDS, inLineWords, itemFor, lineBuilderOf, stoppedWords, withGoOn, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withChange, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
 import { goFor, goWords, readGos, waitsGoWords } from './goliveGo.mjs'
 import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, waitReminder, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
 import { isAskedSide } from './sideWord.mjs'
@@ -3166,6 +3166,12 @@ function moveByLine(item, to, w, why = '') {
 }
 /** The states of a step closed while its item was in the line (part B's last check 2026-12-05, 4): its landing is still said on it. */
 const LINE_CLOSED = ['done', 'dropped']
+/**
+ * The line's switch as the board's runner reads it at every look and right before land.ps1 (goliveRunner.mjs `lineOn`): the person's own
+ * flow.json in the work store, read fresh (`readStore`), never a kept store or main()'s history store, which has no flow (the short check of
+ * 2026-12-05, 3). `read` is the tests' seam.
+ */
+export const lineSwitchOf = (workDir, read = readStore) => async () => lineIsOn(await read(workDir))
 /** chat 1's go as quoted: its words and its time (HH:MM). */
 const GO_TIME = /\b\d{1,2}:\d{2}\b/
 const INTO_LINE_AT = new RegExp(`: ${IN_LINE_WORDS} (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)`)
@@ -3389,6 +3395,10 @@ async function lineLanded(body, w) {
   // on main all the same, so the step says so and Main is told; the runner then drops its item. No move, no done-path.
   if (LINE_CLOSED.includes(stateOf(found.item))) {
     const state = stateOf(found.item)
+    // Once per landed head (the short check, 4): a leftover item (the line's write after this very record failed) says nothing twice, and a
+    // step landed in review and closed by the person after is never told it was closed while it landed.
+    const saidAlready = (found.item.sections.get('History') ?? []).some(one => String(one).includes(WENT_LIVE_WORDS) && String(one).includes(` as ${String(merged).slice(0, 8)}`))
+    if (saidAlready) return { ok: true, result: { id, text: `${id}: its landing as ${String(merged).slice(0, 8)} is on the step already.`, changed: false, left: state } }
     const item = ordered(appendHistory(found.item, 'server', `${liveWords}; the step was ${state} while it landed`, w.now))
     const done = await save(item, found.text, w)
     if (!done.ok) return done

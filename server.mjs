@@ -124,7 +124,7 @@ import { buildFrom } from './src/stateBuild.mjs'
 import { minuteKeeper, stabilityKeeper } from './src/stability.mjs'
 import { handedWithStatuses } from './src/chatStatus.mjs'
 import { withRefineQueue } from './src/work/advisorWork.mjs'
-import { WAKES_AFTER, isReadAction, keepPersonAction, lineIsOn, workApi } from './src/work/api.mjs'
+import { WAKES_AFTER, isReadAction, keepPersonAction, lineSwitchOf, workApi } from './src/work/api.mjs'
 import { effortOf, setsRefusedOf } from './src/work/effort.mjs'
 import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, checkpointOf, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
@@ -3167,9 +3167,10 @@ async function main(args) {
       // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
       stepState: reads.stepState,
       // Part B's last check (2026-12-05, 2 and 3): the step's own History (a leftover item of a step the hand-out moved on), and the line's
-      // switch, the person's flow.json as the store holds it now, read at every look: off, nothing new starts.
+      // switch, the person's flow.json in the WORK store, read fresh at every look and before land.ps1 (never main()'s history store, which
+      // has no flow: the short check, 3): off, nothing new starts.
       stepLeftLine: reads.stepLeftLine,
-      lineOn: async () => lineIsOn(store),
+      lineOn: lineSwitchOf(workDir),
       apply: lineApply({
         workAction,
         reset: () => {

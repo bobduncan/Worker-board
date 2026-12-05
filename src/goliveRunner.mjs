@@ -487,6 +487,23 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
     return leftWords(done) ? { did: 'left', step: item.step, why: `${done.why}: its item went` } : { did: 'error', step: item.step, why: done?.why ?? 'line-landed was refused' }
   }
 
+  /** Main asked this landing item out (api.mjs lineOut; part B's last check 2026-12-05, 1). */
+  const asked = item => item.outAsked !== null && typeof item.outAsked === 'object'
+  /**
+   * Whether the item's land.ps1 may still run, for an ask without a line: a fresh lock carrying its -By always; its pid running too, but ONLY
+   * within the 20 minutes of the gone mark (`pidCounts`): a slow branch sweep holds no lock for minutes and then lands (the finding's form
+   * a), while a pid another program got after a restart runs for ever: at the 20-minute answer the pid alone is no proof (as landingResult
+   * judges a landing without a lock past the grace) and the ask is settled, as the plain 20-minute rule would have ended the landing.
+   */
+  const stillRuns = (item, { pidCounts = true } = {}) => (pidCounts && Number.isInteger(item.pid) && runs(item.pid)) || lockPidFor(item, lockHolder()) !== null
+  /** The ask settled: a head of the item on main is recorded as landed; else the step goes back as taken out. Origin unreadable: at the next look. */
+  const settleAsk = async item => {
+    const onMain = await landedOnMain(item, { git, boardDir, heads: ownHeadsOf(item) })
+    if (typeof onMain.error === 'string') return { did: 'none', step: item.step, why: `${onMain.error}: ${item.step}, asked out, is settled at the next look` }
+    if (onMain.landed === true) return landed(item, onMain.merged, now())
+    return giveBack(item, { why: `taken out of the line by ${item.outAsked?.by ?? 'Main'}` })
+  }
+
   const settle = async item => {
     const result = landingResult(item, await readLandings(), { now: now(), runs, lockPid: lockPid(), awakeMs: awake.awakeMs })
     // Chat 1's small check, 2, and its read of the one-fact head, 2: a landing without its pid (the pid's write failed, or the board stopped
@@ -506,20 +523,21 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
       if (Number.isFinite(item.goneAt)) await updateLine(file, line => withChange(line, item.step, { goneAt: undefined }))
       return { did: 'landing', step: item.step }
     }
-    // Part B's last check (2026-12-05, 1): Main asked the gone landing out (api.mjs lineOut `outAsked`). 'Gone' only means no lock by its pid
-    // after the start grace, and land.ps1 takes its lock only after network calls of up to 300 s each, and lets it go before it writes its
-    // line: so nothing is taken out while its process still runs, or a fresh lock carries its -By. Then: a head on main (its own, or one the
-    // line pushed for it) is landed, never returned; else the step goes back at once, as taken out, without the 20 minutes' wait.
-    if ((result === null || result.kind === 'gone') && item.outAsked !== null && typeof item.outAsked === 'object') {
-      const stillRuns = (Number.isInteger(item.pid) && runs(item.pid)) || lockPidFor(item, lockHolder()) !== null
-      if (stillRuns) {
+    // Part B's last check (2026-12-05, 1, and its short check): Main asked the gone landing out (api.mjs lineOut `outAsked`). The ask is
+    // settled on EVERY result but landed and returned (those end the item anyway): a slot-busy, own-merge, pc-fault or could-not-check
+    // line, no line at all, and the 20-minute answer, so the item never goes back to 'waiting' with the ask lost (itemOf keeps it on a
+    // landing item alone) and relands on the old go. Without a line, nothing is taken out while land.ps1 may still run, judged as
+    // landingResult judges it: its pid runs AND holds the lock (or is within the start grace), or a fresh lock carries its -By; 'gone'
+    // alone means no lock by its pid after the grace, and land.ps1 takes its lock only after network calls of up to 300 s each. Then: a
+    // head on main (its own, or one the line pushed for it) is landed, never returned; else the step goes back at once as taken out.
+    if (asked(item) && result?.kind !== 'landed' && result?.kind !== 'returned' && result?.rollback !== true) {
+      const noLine = result === null || result.kind === 'gone' || result.line === null
+      const twentyMinutes = result?.kind === 'fault' && result.line === null
+      if (noLine && stillRuns(item, { pidCounts: !twentyMinutes })) {
         if (result?.kind === 'gone' && !Number.isFinite(item.goneAt)) await updateLine(file, line => withChange(line, item.step, { goneAt: now() }))
         return { did: 'gone', step: item.step, why: `${item.step}'s land.ps1 still runs (no lock yet): nothing is taken out until it ends` }
       }
-      const onMain = await landedOnMain(item, { git, boardDir, heads: ownHeadsOf(item) })
-      if (typeof onMain.error === 'string') return { did: 'none', step: item.step, why: `${onMain.error}: ${item.step}, asked out, is settled at the next look` }
-      if (onMain.landed === true) return landed(item, onMain.merged, now())
-      return giveBack(item, { why: `taken out of the line by ${item.outAsked.by ?? 'Main'}` })
+      return settleAsk(item)
     }
     if (result === null) return { did: 'gone', step: item.step, why: `${item.step}'s land.ps1 is gone; a fault after ${GONE_WORDS} without its line` }
     if (result.kind === 'gone') {
@@ -555,21 +573,29 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
    */
   const afterLanding = async (item, merged, at) => {
     // Part B's last check (2026-12-05, 2): the step's own state first: one not in line any more (in review from this very landing, whose
-    // line write failed; dropped or closed meanwhile) is recorded the landed() way, never told that it stays in the line.
-    if (await stepState(item.step) !== 'in line') return landed(item, merged, at)
+    // line write failed; dropped or closed meanwhile) is recorded the landed() way, never told that it stays in the line. A state that could
+    // not be read (null) decides nothing: origin is read first, as before (the short check, 4).
+    const state = await stepState(item.step)
+    if (state !== null && state !== 'in line') return landed(item, merged, at)
     const origin = await originHeads({ items: [{ ...item, state: 'waiting' }] })
     const cannot = why => {
       cannotLooks += 1
       return cannotLooks >= CANNOT_LOOKS ? { did: 'error', step: item.step, why: `${why}: the landing of ${item.branch} (${String(merged).slice(0, 8)}) is not recorded yet, for several looks in a row` } : { did: 'none', step: item.step, why: `${why}: the landing of ${item.branch} is recorded at the next look` }
     }
     if (typeof origin.error === 'string') return cannot(origin.error)
-    // Part B's last check (2026-12-05, 5): a good origin answer starts the looks without one from none again, whatever is recorded now.
-    cannotLooks = 0
+    // Part B's last check (2026-12-05, 5, and its short check): the looks without an answer start from none again only on a path that
+    // RECORDS something (landed, or the next head), never before a landedOnMain that may still fail: a fetch of main that keeps failing
+    // after a builder's push still comes to the loop error after CANNOT_LOOKS looks, instead of a silent stall.
+    const record = () => { cannotLooks = 0 }
     const head = origin.heads.get(item.branch)
-    if (head === undefined || head === String(merged).toLowerCase()) return landed(item, merged, at)
+    if (head === undefined || head === String(merged).toLowerCase()) { record(); return landed(item, merged, at) }
     const onMain = await landedOnMain(item, { git, boardDir, heads: [head] })
     if (typeof onMain.error === 'string') return cannot(onMain.error)
+    record()
     if (onMain.landed === true) return landed(item, merged, at)
+    // The short check, 1: Main asked this landing out, so nothing of it stays in the line: what went live (`merged`) is recorded as landed,
+    // and the builder's newer head is theirs, out of the line.
+    if (asked(item)) return landed(item, merged, at)
     const why = `${String(merged).slice(0, 8)} went live; origin has ${item.branch} at ${head.slice(0, 8)} now: it stays in the line and ${waitsGoWords(head)}`
     const said = await say(item, why)
     if (said?.ok !== true) return { did: leftWords(said) ? 'left' : 'none', step: item.step, why: `${item.step}: ${said?.why ?? 'line-said was refused'}${leftWords(said) ? ': its item went' : ': tried again at the next look'}` }
@@ -808,6 +834,8 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
     if (standing === null || standing.head !== go.head || standing.at !== go.at) return { ok: false, why: standing === null ? `${goBackWords({ ...go, withdrawn: { by: 'chat 1', at: now() } })}: ${waitsGoWords(head)}` : `chat 1's go changed to ${standing.head.slice(0, 8)} meanwhile: ${waitsGoWords(head)}`, hold: true }
     const hold = startHold({ stopped: line.stopped, paused: await paused(), level: await level(), lockBusy: lockBusy() })
     if (hold !== null) return { ok: false, why: `${hold} (after the merge: ${step} waits with its merged head ${String(head).slice(0, 8)})` }
+    // The short check of 2026-12-05 (3): the line's switch read again, right before land.ps1: switched off during the merge, nothing starts.
+    if (!(await lineOn())) return { ok: false, why: `the go-live line is off (switched off during the merge: ${step} waits with its merged head ${String(head).slice(0, 8)})` }
     return { ok: true, item }
   }
   let branches = new Map()
