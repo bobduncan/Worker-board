@@ -462,6 +462,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
       if (!await rereads.outbox(outbox)) failed.push('outbox.jsonl')
       return failed
     },
+    /** B1717: how many of its own lines this process keeps for a reload, per file (the bound, FAILED_LINES_KEPT). */
+    pendingLines: () => ({ outbox: ownOutbox.lines.size, history: ownHistory.lines.size }),
     async alive(at) {
       aliveAt = at
       await write.alive(at)
