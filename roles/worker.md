@@ -139,7 +139,7 @@ step therefore says what it touches ("Touches: ...").
   in your turn to fix it, no clear is owed for it and the board gives you no new step until you report that step again
   and the check passes; `work next` says so. The step stands in review meanwhile, waiting for you ("waits for <you> to
   report again: its report check failed at HH:MM", B740); at the end of your next turn without that report the board
-  types you one line, once per failed check ("B<n>'s report check failed at HH:MM (...): fix what it names and report it
+  types you one line, once per failed check (also for a second failure within the same minute; none while the check runs again) ("B<n>'s report check failed at HH:MM (...): fix what it names and report it
   again"): do what it says. B1657: such a step is yours as a held one is: your row reads "Stopped · B<n> is back with it since
   HH:MM" while you are idle on it, the board asks you once to go on (with what the check found) after a few minutes and gives the
   step to another worker if you still do not; when you must wait for a chat (chat 1's go), record it with `work block` as for a
