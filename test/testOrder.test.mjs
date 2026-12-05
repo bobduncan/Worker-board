@@ -117,7 +117,7 @@ test('the main checkout is the folder above git\'s common folder, also from a wo
     asked.push(args.join(' '))
     return answer
   }
-  assert.equal(mainCheckout(git('C:/Web/lava-tactics-project/worker-board/.git\n')), 'C:/Web/lava-tactics-project/worker-board')
+  assert.equal(mainCheckout(git('C:/Projects/board/.git\n')), 'C:/Projects/board')
   assert.deepEqual(asked, ['rev-parse --path-format=absolute --git-common-dir'])
   assert.equal(mainCheckout(git(null)), null)
   assert.equal(mainCheckout(git('\n')), null)
