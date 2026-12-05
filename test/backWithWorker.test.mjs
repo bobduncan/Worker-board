@@ -410,3 +410,14 @@ test('finding 10: the real case from the report handler: report, failed check, t
   const text = healthSummary(buildView({ state, items: new Map([['B15', stored]]), now: NOW }), NOW)
   assert.match(text, /Worker 2[^\n]*on B15 "Hang the gate" \(review, back with it since/)
 })
+
+test('a report again after the failed check, before its check line: not back (the report ends it)', () => {
+  assert.equal(handedBackOf(mapOf(back15({ more: [`- ${stamp(at(5))} Worker 2: reported again`] })), 'Worker 2'), null)
+})
+
+test('finding 4: a back word the net closed counts as told also when a wake may still come: no second word, its timers run from it', () => {
+  const asleep = stopped(at(12), { isRunning: false, asleep: true, asleepSince: at(1) })
+  const netted = told({ state: 'dropped', deliveredAt: undefined, outcome: null, netAt: at(10) })
+  const again = decide({ worker: asleep, items: mapOf(back15()), envelopes: [netted], now: at(12) })
+  assert.notEqual(again.envelope?.kind, 'back')
+})
