@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -205,19 +206,60 @@ test('what is owed a step: a red the change is not to blame for, with its cases,
 
 const PERSON_BACKLOG = '# Backlog\n\n## Board work #focus\n- [ ] B1 A step of the board\n'
 
+/**
+ * B1758: the store flushes each file it writes to disk (src/write.mjs writeNew; test/write.test.mjs tests that flush). In these tests the flush
+ * was what grew with load: 84 flushes over their nine stores (12, 33 and 39 per test), 9.7 ms each alone and up to 1.5 s each with a
+ * second run on two cores (measured 2026-12-02); in a queue job beside another run the file took 107 s, not 3 s, and two tests ran out
+ * of their 30 s. These tests ask which
+ * steps a pass files, not whether a file reached the disk: so their stores get a file system that skips the flush and counts it.
+ * The proof's queue job (logs/b1758-proof.log, the file twice at once on two cores, 5 rounds): the slowest of the three went from
+ * 976 ms at most to 371 ms at most, and a flushing neighbour no longer slows them.
+ */
+const flushes = { skipped: 0, real: 0 }
+const noFlush = {
+  readFile, writeFile, rename, rm, mkdir, readdir, stat,
+  open: async (...args) => {
+    const handle = await open(...args)
+    return new Proxy(handle, { get: (target, key) => key === 'sync' ? async () => { flushes.skipped += 1 } : (typeof target[key] === 'function' ? target[key].bind(target) : target[key]) })
+  },
+}
+
+/**
+ * inFolder for a test with real stores: afterwards no flush reached the disk, and the stores did write (the flushes they skipped).
+ * Failing would look like "flushes that reached the disk" above 0: a store written or changed without noFlush again.
+ */
+async function inStoreFolder(work) {
+  const probe = await open(fileURLToPath(import.meta.url))
+  const FileHandle = Object.getPrototypeOf(probe)
+  await probe.close()
+  const sync = FileHandle.sync
+  FileHandle.sync = function (...args) {
+    flushes.real += 1
+    return sync.apply(this, args)
+  }
+  Object.assign(flushes, { skipped: 0, real: 0 })
+  try {
+    await inFolder(work)
+  } finally {
+    FileHandle.sync = sync
+  }
+  assert.equal(flushes.real, 0, 'flushes that reached the disk')
+  assert.ok(flushes.skipped > 0, 'the stores wrote nothing')
+}
+
 /** The board's pass over the real work API and a store of its own: `{ pass, steps, set }`. */
 async function realStore(dir) {
   const work = join(dir, 'work')
-  await writeStore(work, migrateBacklog(PERSON_BACKLOG, { now: local(1) }), undefined, { now: local(1) })
+  await writeStore(work, migrateBacklog(PERSON_BACKLOG, { now: local(1) }), noFlush, { now: local(1) })
   const landings = join(dir, 'landings.jsonl')
   const said = []
-  const ctx = { dir: work, now: local(2), prefix: '', roleOf: () => null, freeChats: new Set(), as: 'person' }
-  const steps = async () => [...(await readStore(work)).items.entries()].filter(([, one]) => /^(?:Daily check|Also fails on main): /.test(one.head.get('Title') ?? ''))
+  const ctx = { dir: work, fs: noFlush, now: local(2), prefix: '', roleOf: () => null, freeChats: new Set(), as: 'person' }
+  const steps = async () => [...(await readStore(work, noFlush)).items.entries()].filter(([, one]) => /^(?:Daily check|Also fails on main): /.test(one.head.get('Title') ?? ''))
   return {
-    said, steps, text: async id => [...(await readStore(work)).items.get(id).sections.values()].flat().join('\n'),
+    said, steps, text: async id => [...(await readStore(work, noFlush)).items.get(id).sections.values()].flat().join('\n'),
     pass: (...lines) => {
       if (lines.length > 0) writeFileSync(landings, text(...lines))
-      return dailyStepsPass({ landings, filed: join(dir, 'filed.json'), now: local(2), say: words => said.push(words), read: () => readStore(work), make: call => workApi(call, ctx) })
+      return dailyStepsPass({ landings, filed: join(dir, 'filed.json'), now: local(2), say: words => said.push(words), read: () => readStore(work, noFlush), make: call => workApi(call, ctx) })
     },
     filed: () => readJson(join(dir, 'filed.json')),
   }
@@ -225,7 +267,7 @@ async function realStore(dir) {
 
 // Mutants: a missing landings file throws, no step, two steps, a second step beside an open red one of the same case, case B covered by case A's step, one case of two
 // enough, the cases not in the text, the open step's title not found again.
-test('the real work API and store: a red files one step and no second; the same case beside its open step files none; another case, or one case more, files its own', { timeout: 30_000 }, () => inFolder(async (dir) => {
+test('the real work API and store: a red files one step and no second; the same case beside its open step files none; another case, or one case more, files its own', { timeout: 30_000 }, () => inStoreFolder(async (dir) => {
   const store = await realStore(dir)
   assert.deepEqual(await store.pass(), [], 'no go-live yet, so no landings file')
   const red = (day, ...cases) => line(day, 'red', { cases })
@@ -252,7 +294,7 @@ test('the real work API and store: a red files one step and no second; the same 
 
 // Mutants: a step that gave no verdict covers a red with a case or without one, a red one does not cover a day without one, one in review covers a red, a red
 // without a named case files beside an open red one, several days' results in one pass get one step.
-test('a red is never said by a step that gave no verdict, nor by one in review; a red step says a day without a verdict; a pass that finds several days files each case', { timeout: 30_000 }, () => inFolder(async (dir) => {
+test('a red is never said by a step that gave no verdict, nor by one in review; a red step says a day without a verdict; a pass that finds several days files each case', { timeout: 30_000 }, () => inStoreFolder(async (dir) => {
   const at = name => {
     const folder = join(dir, name)
     mkdirSync(folder)
@@ -318,7 +360,7 @@ test('what a test that also fails on main owes: a step for each such file of a g
 
 // Mutants: not filed, filed twice, covered by the step of another case, one without a verdict or one in review, not by the other kind's step; only one
 // of the two kinds filed in a pass; another word of who filed it.
-test('the real work API and store: an excused file gets one step and no second, also after another go-live with the same red; another case gets its own; a daily step of the same file and case says it, and the other way round, but never one without a verdict', { timeout: 30_000 }, () => inFolder(async (dir) => {
+test('the real work API and store: an excused file gets one step and no second, also after another go-live with the same red; another case gets its own; a daily step of the same file and case says it, and the other way round, but never one without a verdict', { timeout: 30_000 }, () => inStoreFolder(async (dir) => {
   const at = name => {
     const folder = join(dir, name)
     mkdirSync(folder)
