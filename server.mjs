@@ -143,7 +143,7 @@ import { lineFileOf } from './src/work/goliveLine.mjs'
 import { patientReportCheck } from './src/work/check.mjs'
 import { ownerRule } from './src/testOwner.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
-import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
+import { deliverWork, mayWake, pullFor, sendOnce, sendWord } from './src/work/deliver.mjs'
 import { listedWhere, parseList, readAccountFolders } from './src/appChats.mjs'
 import { SIDE_CHATS_FILE, SIDE_WORD, sideChatsOf, sideFullMarkOf, sideKeepOf, sideKeptFor, sideKeptOf, sideKeyOf, sideSessionOf, sideWordFor, sideWordOf } from './src/work/sideWord.mjs'
 import { accountWatch } from './src/appAccount.mjs'
@@ -5663,10 +5663,15 @@ async function main(args) {
           }
           return done
         },
-        wake: async ({ chat, id, text, key }) => sendOnce({
-          dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
-          now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
-        }),
+        // B1705: a word that could not be written is a wake that failed (the loop tells it and tries again), never "woken before".
+        wake: async ({ chat, id, text, key }) => {
+          const { message, failed } = await sendWord({
+            dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
+            now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
+          })
+          if (failed !== null) throw new Error(`its word could not be written: ${failed}`)
+          return message
+        },
         // B1693 (chat 1's review): old-hold's failed words closed as dropped before its note to Main; false when one could not be (taken or
         // sent again meanwhile): the rule decides anew at its next look.
         closeWords: async (ids, why) => {

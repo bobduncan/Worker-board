@@ -344,7 +344,7 @@ test('the review: a fix whose file changed meanwhile, or a wake that throws, is 
   const done = await applySync(findings, ports, new Set())
   assert.deepEqual(done.rows.map(one => one.status), ['For Main', 'For Main', 'Woke'])
   assert.match(done.rows[1].text, /not woken \(EBUSY: delivered\.json\)/)
-  assert.deepEqual(done.keys, ['not-taken B5 Painter'])
+  assert.deepEqual(done.keys, ['not-taken B5 Painter unsent'])
 })
 
 test('the review: the runner keeps since when it misses an owner, and a later run that finds nothing clears what it found by itself', async () => {

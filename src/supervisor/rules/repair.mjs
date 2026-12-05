@@ -133,6 +133,7 @@ function factsOf(view) {
       // F9's review: a chat whose Workers mod was unloaded takes no wake (src/modGone.mjs): the other way at once (round 3: a side
       // chat too). A wake with no other way (`late` null) is then no fix at all: the rule files nothing for it.
       if (wake?.do === 'wake' && isModGone(wake.chat)) return late
+      // B1705: a word that could not be written is not in the outbox, so the wake is given again at the next look.
       const at = outbox.findLast(message => message.syncKey === key)?.at ?? null
       if (at === null) return wake
       return now - at < AGAIN_MS ? { do: 'woken', at } : late

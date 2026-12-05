@@ -2248,7 +2248,8 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
 - **The review's findings**: a line's key is the step, its owner and when it was queued for that owner (`Since`), so a
   step queued anew goes anew. `sendOnce` checks and records under one lock per store (the pull and the refresh never
   send twice), puts the line into the outbox first and spends the key only then (B1668: a line that could not be written leaves neither
-  the line nor the key, so the next refresh sends the only one); a line that expired or failed untaken
+  the line nor the key, so the next refresh sends the only one; `sendWord`, B1705, says whether it went before or could not be
+  written, `sendOnce` answers null for both); a line that expired or failed untaken
   goes once more (`delivered.json` keeps per key the message, its start word and how often it went again). No line,
   pull answer or check line goes to a chat that is not on the board, busy or held by the limit (`mayWake`: its lane
   free, read anew for a pull). A waiting line whose step is no longer that chat's (another owner, done, dropped; a
@@ -4346,13 +4347,17 @@ stuck that day was found by the person. They are now one list in the board, each
   parts and the loop's delays then to `data/sync-runs.jsonl`.
 - **How it fixes**: unblock and requeue through the work API as the board (`server` may now do both; the History line
   ends "(the board's sync check: <why>)"); a wake is a `work` line of kind `sync` sent once per finding
-  (`sendOnce`, key `sync <finding>`), which carries `syncKey`, so the next run knows it was woken. The board withdraws it as
+  (`sendWord`, `sendOnce` saying why none went, key `sync <finding>`), which carries `syncKey`, so the next run knows it was woken.
+  B1705: a word that could not be written is a wake that failed ("its word could not be written: <error>"), never "woken before":
+  no key is spent and the next run tries again. The board withdraws it as
   stale: once what it is about closed, or after 30 minutes untaken (`SYNC_LINE_MS`); only the word `unasked` has no 30
   minutes (B1669, "What was missed while the partner's chat was gone", below); a chat not running makes the board ask the main chat to start it, as for any line.
 - **The main chat is told once**: what the list cannot fix (For Main) and what it sends (Sent) go in one note per run,
   `The board's sync check at HH:MM: what it could not fix itself`, a line each, only for findings it was not told
   before; the keys stand in `<project>/.claude/sync.json` (`noted`, the newest 500; B482). A note that could not be filed is tried at the
-  next run.
+  next run. B1705: a finding's key is used up only once its word or its note is on file. A wake or a hand that failed is told under a
+  key of its own (`<key> unsent`, `<key> hand unsent`: both can fail for one finding), with the reason, so the finding's later note
+  ("woken before, still stuck", "did not go on ... start it", a hand's word once written) still reaches the main chat, once.
 - **Asked again, then the person (T9.4)**: the person, 2026-10-26: "yes, build the follow-up for refines and incidents (ask again
   every 30 min, after 3 tries to me)". Work the Advisor took and then stopped on (cut off, a crash, a clear, forgot) came
   back for questions routed to it (the reconciler), but a plain refine and an
