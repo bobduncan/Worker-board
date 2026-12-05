@@ -70,8 +70,9 @@
 //   looks every quarter poll (1.25 s at the default poll) whether the next ticket in the queue's own order is first-class (a
 //   landing's gate or its rerun) and no slot is free for it. Then it stops its command's whole tree, gives the slot back once the
 //   command ended (its file removed, tried again while a reader holds it), says so, logs it, and waits again where it came from (the
-//   room, or the queue, under the moment it first came, B1772, or its HEAVY_RUN_CAME_AT: right behind the gates and before the runs
-//   that came after it; never behind its own ticket of before), taking no slot until no gate was seen for a minute (the
+//   room, or the queue, under the moment it first came, B1772, or its HEAVY_RUN_CAME_AT: right behind the latest waiting gate, before
+//   later runs that rank after that gate; runs that waited 30+ minutes before a gate came still go first, F39; never behind its own
+//   ticket of before), taking no slot until no gate was seen for a minute (the
 //   gaps of a landing); at its next turn its command starts over. A first-class run, and a run under another (HEAVY_RUN_HELD), never
 //   gives way. From the third time in a row its lines say how often and since when (its ticket and the log say it too), and its next
 //   turn with no gate in the line is its own: a gate that comes then waits. A caller's HEAVY_RUN_MARK ends its "runs now" and
@@ -828,8 +829,11 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
   // HEAVY_RUN_CAME_AT (ms): the moment its ticket says it came. A test's seam (a run that came long before), and land.ps1's (P4 follow-up,
   // B1579, 2026-11-28): a landing's rerun and mod check keep the place of its gate. Never passed on to the command (see below).
   // B1772: without it, runOneAtATime gives the moment the run first came, so a run that gave way queues again under that moment and
-  // not under its give-way's: later runs never go before it (2026-12-05: a replay waited 1.5 h behind runs queued after it).
+  // not under its give-way's (2026-12-05: a replay waited 1.5 h behind runs queued after it). It then stands right behind the latest
+  // waiting gate, before later runs that rank after that gate; runs that waited 30+ minutes before a gate came still go first (F39).
   const came = timing.cameAt ?? Date.now()
+  // B1772: when this turn began, for the words "waited": a run's earlier run time is never called waiting. A first turn's is its came.
+  const turnBegan = gaveWay?.times > 0 ? Date.now() : came
   // P4: the words of a run that gave way three times or more in a row, in every waiting line.
   const gaveSaid = gaveWay === null ? '' : gaveWayWords(gaveWay.times, gaveWay.since)
   // P4, core review 3: a run that gave way and queues again never waits behind its own ticket of before (Windows may refuse a removal).
@@ -973,7 +977,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
         }
         text = decided
         // F14: the moment the work begins, for a log of the run (land.ps1 starts the gate's clock here). P4: the caller's mark last.
-        say(`one-at-a-time: ${label} runs now (waited ${Math.round((Date.now() - came) / 1000)} s)${mark}`)
+        say(`one-at-a-time: ${label} runs now (waited ${Math.round((Date.now() - turnBegan) / 1000)} s)${mark}`)
         // F39: the beat, while the command runs: only into the lock that is still ours. S3, chat 1's review: after a sleep of the PC
         // (a gap between beats well over the beat) `since` moves on by the time slept, so it says the time awake to every waiter, old
         // copies too (they judge the hold by `since` alone).

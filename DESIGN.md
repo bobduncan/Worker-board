@@ -10760,7 +10760,10 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
     "gives way to a gate (its command starts over at its next turn)", writes a record to the run log, and waits again where it came
     from: the idle room, or the queue, never behind its own ticket of before (core review 3). Its ticket is named by the moment it
     first came, not its give-way (B1772, 2026-12-05: with go-lives back to back a replay waited 1.5 h behind runs queued after it),
-    so it stands right behind the gates and before the runs that came later. HEAVY_RUN_CAME_AT still wins over that moment. It takes no slot until no
+    so it stands right behind the latest waiting gate, before later runs that rank after that gate; runs that waited 30+ minutes before
+    a gate came still go first (F39). HEAVY_RUN_CAME_AT still wins over that moment. "runs now (waited N s)" counts from the turn's own
+    start. The settle step still looks for any gate in the line (`gateInLine`): until it settles only while a gate waits, with one slot a
+    run queued behind a settling run may wait through up to 60 s of empty slot in each gap between gates. It takes no slot until no
     gate was seen for a minute (HEAVY_RUN_SETTLE_MS; a gate's lock says `first`), so the gaps between a landing's gate and its reruns
     do not stop it again. While it settles its ticket goes after every gate in the line, and after what goes before one (queueOrder,
     by the ticket's `gaveWay`; one reader for the helper and the board's view, `orderEntry`; chat 1's re-check, 2026-11-27: ranked by
