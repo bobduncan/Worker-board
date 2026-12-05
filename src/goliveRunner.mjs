@@ -219,7 +219,8 @@ export const lockPidFor = (item, holder, { staleMs = STALE_LOCK_MS } = {}) => (h
 
 /**
  * Chat 1's third look (C): whether origin/main already holds one of `heads` and kept it (part B's last check, fault 3: the item's current
- * head alone by default; its pushed heads too only for a branch gone from origin, or for the landing that just ran): `{ landed: true, merged }` (merged: the head,
+ * head alone by default, also for a branch gone from origin (a merge the line pushed for it holds it); its pushed heads too for the
+ * landing that just ran, whose line was lost): `{ landed: true, merged }` (merged: the head,
  * a commit of main since land.ps1 only fast-forwards), `{ landed: false }`, or `{ error }` (git did not answer). Kept means no landing
  * revert of this branch followed it on main: land.ps1 is the one way a board change goes live and the one that reverts a landing, always
  * with the subject "Revert the landing of <branch> (...)" (tools/land.ps1 Invoke-Rollback), so its subject after the head says it. Fetches

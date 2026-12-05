@@ -107,6 +107,8 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
   const landedHeads = []
   const lsR = b => run('x', ['ls-remote', 'origin', `refs/heads/${b}`], a)
   const headOf = cwd => run('x', ['rev-parse', 'HEAD'], cwd).then(one => one.out)
+  /** Whether the author's clone holds the commit. */
+  const has = async hash => (await run('x', ['cat-file', '-e', `${hash}^{commit}`], a)).code === 0
   /** The builder's folder as it stands: its HEAD (the branch line of status) and its changes, in one call; the runner must never change them. */
   const folderState = async () => (await run('x', ['status', '--porcelain=2', '--branch'], folder)).out.split('\n').filter(one => one.startsWith('# branch.oid') || !one.startsWith('#')).join(' | ')
   /** The board's local branches, in one call. */
@@ -121,7 +123,9 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
       if (!s) return
       await run('x', ['fetch', '-q', '--prune', 'origin'], a)
       const h = await oHead(s.branch)
-      const base = force && h ? 'origin/main' : h ?? s.lastHead ?? 'origin/main'
+      // The builder's last head may live only in its folder (the board's store, `wpush`) or in a branch a landing removed: the author's
+      // clone starts from it only when it has it, else from main (the landed state), as a builder does after a landing (seed 29, 2026-12-03).
+      const base = force && h ? 'origin/main' : h ?? (s.lastHead && await has(s.lastHead) ? s.lastHead : 'origin/main')
       await must('builder', ['checkout', '-q', '-f', '--detach', base], a)
       const f = conf ? 'conf.txt' : `${s.branch}-${++n}.txt`
       await writeFile(join(a, f), `${s.branch} ${n++} ${seed}\n`)
@@ -373,8 +377,11 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
         // (An event in the middle of this look may have brought the branch back after the runner read origin: no fault of the runner's.)
         if (o !== null && !eventInLook) bad('returned-wrongly', `${body.id} returned as gone, but origin has it`)
         if (paused || L.itemFor(await line(), body.id)?.held) bad('returned-wrongly', `${body.id} returned as gone while paused or held`)
+        // Third look C: the head IN THE LINE went live: given back wrongly. A landed head the item moved on from (fault 3: a fix pushed while
+        // it landed keeps the step in the line with the fix as its head) is told in History and decides nothing for the fix (seed 167).
         const lh = landedHeads.filter(one => one.branch === s.branch).at(-1)
-        if (lh && lh.head === s.startedHead) bad('returned-wrongly', `${body.id} returned as gone although ${lh.head.slice(0, 7)} is on main`)
+        const headNow = L.itemFor(await line(), body.id)?.head ?? s.startedHead
+        if (lh && lh.head === headNow) bad('returned-wrongly', `${body.id} returned as gone although ${lh.head.slice(0, 7)} is on main`)
       } else if (/conflicts in|leaves none of its own/.test(body.why) && o) {
         const t = await run('x', ['merge-tree', '--write-tree', 'refs/remotes/origin/main', o], board)
         if (/conflicts in/.test(body.why) && t.code === 0) bad('returned-wrongly', `${body.id} returned for a conflict that is none`)
