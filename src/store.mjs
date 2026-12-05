@@ -17,7 +17,7 @@ import { isLimitStopWord, waitsLong } from './say.mjs'
 import { isStoppedWhy } from './stopped.mjs'
 import { AGAIN_AFTER_MS, TRIES, passesBySelf } from './work/passing.mjs'
 import { heldMs } from './work/pause.mjs'
-import { foldOutbox, isWord, linesById, writerOf, wordOf } from './outboxFold.mjs'
+import { foldOutbox, isWord, linesById, numberOf, orderedLines, writerOf } from './outboxFold.mjs'
 import { again, appendLines, writeUnflushed } from './write.mjs'
 import { isSetRefused } from './work/effort.mjs'
 import { unaskedWaitOf } from './work/unaskedWord.mjs'
@@ -246,7 +246,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
   const kept = new Set()
   const isWritten = message => !unwritten.has(message.id)
   /** B1717: this process, in the `w` of each line it writes (src/outboxFold.mjs), and the number of its last line. */
-  const me = randomBytes(4).toString('hex')
+  // 8 bytes, as a word's id: two processes with one name would have their lines sorted as one writer's (the review of B1717, 6).
+  const me = randomBytes(8).toString('hex')
   let number = 0
   /** B1717: by a word's id, how many lines of other processes (and lines that name no writer) this process has read of it. */
   const othersKnown = new Map([...first.outbox].map(([id, found]) => [id, found.filter(line => writerOf(line) !== me).length]))
@@ -278,20 +279,20 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
     const here = new Map(messages.map(message => [message.id, message]))
     const next = []
     for (const id of new Set([...byId.keys(), ...mine.keys()])) {
-      const found = byId.get(id) ?? []
-      const waiting = [...(mine.get(id) ?? [])]
-      const all = []
-      let others = 0
-      for (const line of found) {
-        if (writerOf(line) !== me) {
-          while (waiting.length > 0 && waiting[0].after <= others) all.push(waiting.shift().line)
-          others += 1
-        }
-        all.push(line)
+      // The file's lines in the fold's order (each process's own lines in their own order), then this process's lines the text has
+      // not, in their order: each before the line of others it did not know when it made the change (`after`), and before every own
+      // line made later. The review of B1717, 2: placed after the fold's order, so no sort moves it past a line of others it never knew.
+      const all = orderedLines(byId.get(id) ?? [])
+      const others = all.filter(line => writerOf(line) !== me).length
+      for (const { line, after } of (mine.get(id) ?? []).sort((a, b) => numberOf(a.line) - numberOf(b.line))) {
+        let seen = 0
+        let at = all.findIndex(one => writerOf(one) !== me && (seen += 1) > after)
+        if (at < 0) at = all.length
+        const later = all.findIndex(one => writerOf(one) === me && numberOf(one) > numberOf(line))
+        all.splice(later >= 0 && later < at ? later : at, 0, line)
       }
-      all.push(...waiting.map(one => one.line))
       othersKnown.set(id, others)
-      const word = wordOf(all)
+      const { w, ...word } = Object.assign({}, ...all)
       if (!isWord(word)) continue
       const old = here.get(id)
       here.delete(id)
@@ -302,7 +303,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
     }
     messages.splice(0, messages.length, ...next, ...here.values())
   }
-  /** B1717: a reload's text of the history, with this process's own lines that are not in it, last (they are the newest). */
+  /** B1717: a reload's text of the history, with this process's own lines that are not in it, last: they are being written, so they are the newest. */
   const mergeHistory = text => {
     const { lines: found, seen } = historyOf(text)
     const own = [...ownHistory.lines.values()].filter(one => !seen.has(one.line.w)).map(one => one.kept)
@@ -451,8 +452,11 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
     async record(added) {
       if (added.length === 0) return
       lines.push(...added)
-      // B1717: each line says who wrote it, so a reload neither loses one being written nor counts it twice.
-      await ownHistory.put(added, write.history, { extra: line => ({ kept: line }) })
+      // B1717: each line says who wrote it, so a reload neither loses one being written nor counts it twice. One whose write failed
+      // leaves the own lines (`isUndone`; the memory keeps it until a reload): put last at a reload, it would stand after newer
+      // lines, and lastByChat, today and gapsOf would read an older state (the review of B1717, 1). A reload then reads the
+      // history as a restart does, with only the lines still being written added.
+      await ownHistory.put(added, write.history, { isUndone: true, extra: line => ({ kept: line }) })
     },
     /**
      * B1717: a reload's reads, each `() => text` (null when the file could not be read, '' when it is not there): the files' texts
@@ -704,11 +708,13 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
       try {
         await puts([{ id, ...fields }], true)
       } catch (error) {
-        // Only what this call set, and only while it still says so: an answer of the chat's that came meanwhile stays.
+        // Only what this call set, and only while it still says so: an answer of the chat's that came meanwhile stays. B1717: on the
+        // word as it is now (a reload may have put a new object in its place).
+        const current = nowOf({ id })
         for (const [key, value] of before) {
-          if (message[key] !== fields[key]) continue
-          if (value === undefined) delete message[key]
-          else message[key] = value
+          if (current[key] !== fields[key]) continue
+          if (value === undefined) delete current[key]
+          else current[key] = value
         }
         throw error
       }

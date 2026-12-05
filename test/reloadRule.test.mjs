@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { heldWordsOf, pendingInstructionsOf } from '../src/carry/guards.mjs'
-import { lastByChat } from '../src/history.mjs'
+import { gapsOf, lastByChat, today } from '../src/history.mjs'
 import { foldOutbox } from '../src/outboxFold.mjs'
 import { mergedOutbox } from '../src/stability.mjs'
 import { FAILED_LINES_KEPT, fileStore, historyOf } from '../src/store.mjs'
@@ -52,6 +52,7 @@ async function stepped(dir, start = 1000) {
     },
     appendHistory: async (file, text) => {
       if (io.history !== null) await io.history.wait
+      if (io.historyFails) throw new Error('not written')
       await appendLines(file, text)
     },
     reading: async run => {
@@ -709,6 +710,65 @@ test('the history: a line whose write is under way through a whole reload stays,
   await recording
   await store.reload()
   assert.deepEqual(store.lines().filter(one => one.chat === 'A').map(one => one.at), [1001, 1002])
+})
+
+test('the review of B1717, 1: a history line whose write failed never stands after newer ones at a reload: lastByChat, today and gapsOf read as a fresh read of the file', async t => {
+  for (const failed of [{ at: 10_000, chat: 'Worker 1', state: 'working' }, { at: 10_000, gap: true }]) {
+    const dir = await folder(t)
+    const { store, io } = await stepped(dir)
+    await store.record([{ at: 5_000, chat: 'Worker 1', state: 'free' }])
+    io.historyFails = true
+    await assert.rejects(store.record([failed]))
+    io.historyFails = false
+    await store.record([{ at: 20_000, chat: 'Worker 1', state: 'free' }])
+    await store.reload()
+    const fresh = historyOf(await readFile(join(dir, 'history.jsonl'), 'utf8')).lines
+    const kind = failed.gap === true ? 'a gap line' : 'a chat line'
+    assert.deepEqual([...lastByChat(store.lines())], [...lastByChat(fresh)], `${kind}: lastByChat`)
+    assert.deepEqual(today(store.lines(), { from: 0, to: 30_000, names: ['Worker 1'] }), today(fresh, { from: 0, to: 30_000, names: ['Worker 1'] }), `${kind}: today`)
+    assert.deepEqual(gapsOf(store.lines(), 30_000), gapsOf(fresh, 30_000), `${kind}: gapsOf`)
+    assert.equal(store.lines().some(line => line.at === 10_000), false, `${kind}: as a restart reads it`)
+  }
+})
+
+test("the review of B1717, 2: a failed own line is never sorted past a line of others it did not know: the memory folds as the file does (taken)", async t => {
+  const dir = await folder(t)
+  const O = await fileStore(dir, 900)
+  await O.say(word('x'))
+  // A reads x as O said it; then O's take lands, then A's note on x, and A's close fails (not undone).
+  const { store: A, io } = await stepped(dir)
+  await O.take('A', 1500, KEEP)
+  assert.equal(await A.tell('x', 1600), true)
+  io.fail = true
+  await assert.rejects(A.close('x', 'dropped', 'no longer needed', 1700))
+  io.fail = false
+  await A.reload()
+  assert.equal(foldOutbox(await readFile(join(dir, 'outbox.jsonl'), 'utf8'))[0].state, 'taken', 'the file')
+  assert.equal(A.outbox()[0].state, 'taken', 'the memory')
+  assert.equal(A.outbox()[0].toldAt, 1600, 'its own note counts')
+})
+
+test('the review of B1717, 3: a failed endHandover is undone on the word as it is now, after a reload put a new object in its place', async t => {
+  const dir = await folder(t)
+  const { store: A, io } = await stepped(dir)
+  await A.say(word('e', { command: 'handover' }))
+  const B = await fileStore(dir, 1500)
+  await B.update('e', { waitNote: 1 })
+  io.write = gate()
+  const ending = A.endHandover('e', { why: 'did not answer its hand-over' }, 2000)
+  await turns()
+  await A.reload()
+  assert.equal(A.outbox()[0].waitNote, 1, 'the reload put a new object in its place')
+  assert.equal(A.outbox()[0].state, 'dropped', 'its own line counts while it is written')
+  io.fail = true
+  io.write.open()
+  io.write = null
+  await assert.rejects(ending)
+  io.fail = false
+  assert.equal(A.outbox()[0].state, 'waiting', 'undone on the word in memory')
+  assert.equal(A.outbox()[0].why, undefined)
+  await A.reload()
+  assert.equal(A.outbox()[0].state, 'waiting', 'as the file says')
 })
 
 test('own lines go once written and no reload reads; while one reads they stay; failed ones are kept, at most FAILED_LINES_KEPT', async t => {
