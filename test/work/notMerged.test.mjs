@@ -121,6 +121,7 @@ test('the lane shows "not merged yet: back with Digger" (no Check again) and the
   // B1657: the step back with Digger is what it holds: an idle Digger is Stopped on it (interrupted), never free or unknown.
   assert.equal(digger(state).state, 'interrupted')
   assert.equal(digger(state).held?.id, 'B799')
+  assert.deepEqual([digger(state).status, digger(state).why], ['Stopped', `B799 is back with it since ${stamp(ago(39)).slice(-5)}`])
   assert.deepEqual(digger(state).flags.map(({ kind, id, text, button }) => [kind, id, text, button]), [['not merged', 'B799', 'B799: not merged yet: back with Digger', null]])
   // The pass says nothing; the hand-over sends the words at the turn end, once per failed check.
   assert.equal(state.reconciled.says, undefined)
