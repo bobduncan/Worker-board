@@ -731,7 +731,7 @@ test('the review of B1717, 1: a history line whose write failed never stands aft
   }
 })
 
-test("the review of B1717, 2: a failed own line is never sorted past a line of others it did not know: the memory folds as the file does (taken)", async t => {
+test("the review of B1717, 2: a failed own close after this process's own landed note keeps its own newest state (closed); a restart reads the file (taken)", async t => {
   const dir = await folder(t)
   const O = await fileStore(dir, 900)
   await O.say(word('x'))
@@ -743,9 +743,75 @@ test("the review of B1717, 2: a failed own line is never sorted past a line of o
   await assert.rejects(A.close('x', 'dropped', 'no longer needed', 1700))
   io.fail = false
   await A.reload()
-  assert.equal(foldOutbox(await readFile(join(dir, 'outbox.jsonl'), 'utf8'))[0].state, 'taken', 'the file')
-  assert.equal(A.outbox()[0].state, 'taken', 'the memory')
+  assert.equal(A.outbox()[0].state, 'dropped', 'the memory: never older than its own close')
   assert.equal(A.outbox()[0].toldAt, 1600, 'its own note counts')
+  assert.equal((await fileStore(dir, 3000)).outbox()[0].state, 'taken', 'a restart reads the file')
+})
+
+/** O said x and A read it; O wrote a line of its own on x that A does not know; then `landed` and `held` are A's own changes. */
+async function ownPair(t, landed, held, { fails = false } = {}) {
+  const dir = await folder(t)
+  const O = await fileStore(dir, 900)
+  await O.say(word('x'))
+  const { store: A, io } = await stepped(dir)
+  await O.update('x', { otherNote: 1 })
+  await landed(A)
+  if (fails) io.fail = true
+  else io.write = gate()
+  const holding = held(A).then(() => true, () => false)
+  await turns()
+  io.fail = false
+  await A.reload()
+  return { dir, A, io, holding }
+}
+
+test("the review of B1717, R1: an own line still being written never loses to the same process's earlier line of the same field; once it lands the memory is the file's fold", async t => {
+  const pairs = {
+    'two notes': [A => A.update('x', { waitNote: 1 }), A => A.update('x', { waitNote: 2 }), word => word.waitNote, 2],
+    "the courier's taken, then delivered": [A => A.update('x', { state: 'taken', takenBy: 'courier' }), A => A.update('x', { state: 'delivered' }), word => word.state, 'delivered'],
+  }
+  for (const [name, [landed, held, field, newest]] of Object.entries(pairs)) {
+    const { dir, A, io, holding } = await ownPair(t, landed, held)
+    assert.equal(field(A.outbox()[0]), newest, `${name}: while it is written`)
+    io.write.open()
+    io.write = null
+    assert.equal(await holding, true)
+    assert.equal(field(foldOutbox(await readFile(join(dir, 'outbox.jsonl'), 'utf8'))[0]), newest, `${name}: the file`)
+    await A.reload()
+    assert.equal(field(A.outbox()[0]), newest, `${name}: after it landed`)
+  }
+})
+
+test("the review of B1717, R2: a landed take, then a failed give-back or settle: a reload keeps this process's newest state", async t => {
+  const cases = {
+    "a hand's take, then a failed back()": [A => A.takeHands('H', 1500, KEEP, () => true), A => A.back(['x'], 'H'), 'waiting'],
+    'a take, then a failed settle': [A => A.take('A', 1500, KEEP), A => A.settle('A', { failed: ['x'], why: { x: 'busy' } }, 1600, ID), 'failed'],
+  }
+  for (const [name, [landed, held, state]] of Object.entries(cases)) {
+    const { A, holding } = await ownPair(t, landed, held, { fails: true })
+    assert.equal(await holding, false, `${name}: its write failed`)
+    assert.equal(A.outbox()[0].state, state, name)
+  }
+})
+
+test("the review of B1717, R3: a failed endHandover undoes nothing once another board's drop of that envelope stands in its place", async t => {
+  const dir = await folder(t)
+  const { store: A, io } = await stepped(dir)
+  await A.say(word('e', { command: 'handover' }))
+  const B = await fileStore(dir, 1500)
+  io.write = gate()
+  const ending = A.endHandover('e', { why: 'did not answer its hand-over' }, 2000)
+  await turns()
+  assert.equal(await B.endHandover('e', { why: 'did not answer its hand-over' }, 2500), true)
+  await A.reload()
+  io.fail = true
+  io.write.open()
+  io.write = null
+  await assert.rejects(ending)
+  io.fail = false
+  assert.deepEqual([A.outbox()[0].state, A.outbox()[0].closedAt], ['dropped', 2500], 'the other board\'s drop stays')
+  await A.reload()
+  assert.deepEqual([A.outbox()[0].state, A.outbox()[0].closedAt], ['dropped', 2500], 'a reload changes nothing')
 })
 
 test('the review of B1717, 3: a failed endHandover is undone on the word as it is now, after a reload put a new object in its place', async t => {

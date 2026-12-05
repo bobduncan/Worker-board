@@ -2953,18 +2953,26 @@ missing (113 of 300) or stood twice (55). Only the order in the file has a real 
    id, so two processes never share a name, the review's point 6). The number counts up in the order the
    process made its changes in memory (a line is stamped as it is written, before anything is awaited). A word is its lines
    in the file's order, but the lines of one process keep their own order on the places they have, so two writes that land
-   the other way round still fold to the newer state, in memory, in a reload and after a restart. The same line (the same
+   the other way round still fold to the newer state, in the file and after a restart; a reload places the lines it has not
+   yet as point 2 says. The same line (the same
    `w` and text) counts once. A line without `w` (every line before B1717, and an older board's during an update) keeps the
    file's order, and an older board reads the new lines as before (`w` is one more field; the fold takes it off the word).
 2. **A reload adds this process's own lines that the text has not** (the store's `reread`): being written when the read
-   began, written meanwhile, or failed and not undone (a close, a give-back, a note). They are placed after the fold's own
-   order of the file's lines, in their own order: each before the first line of others this process did not know of its word
-   when it made the change, and before every own line made later, so others' newer lines still count after it and no sort
-   moves it past one it never knew (the review's point 2). Lines of others are
+   began, written meanwhile, or failed and not undone (a close, a give-back, a note). This is the one place of the rule:
+   the file's lines are put in the fold's order first; then each own line the text has not, in its own order, goes before
+   the first line of others this process did not know of its word when it made the change (`after`), and before every own
+   line made later. **In a clash the own order wins**: it never goes before an own line made earlier. So a line still being
+   written sits where it will land (once it lands the memory is the file's fold), and a failed one never shows an older own
+   state than this process had before the reload. `after` only places a line among others' lines it never knew. Accepted:
+   a failed own close after this process's own note that landed behind another's take keeps the close in memory, while
+   the file and a restart read the take (as for any failed close or update); nothing is typed twice or lost. No second
+   sort follows. Lines of others are
    taken over; a word neither has (a kept word with no line yet) stays. A word that did not change keeps its object. So
    isAhead, isInKeptWrite and the "older" rule of B1668's reload are gone. A failed take or hand's take is undone by the
    word's id, on the word as it is now, and only while it is still that take; so are a failed copy's `retriedAs` and a
-   failed `endHandover` (the review's point 3); the kept writes and `standsFor` follow the new objects.
+   failed `endHandover` (the review's point 3), undone as one group and only while the word still has this call's time
+   (`closedAt`, or `netAt` for a mark alone: an equal value is no proof, as another board drops an envelope with the same
+   why); the kept writes and `standsFor` follow the new objects.
 3. **An older read never replaces a newer one**, for each file: reads are counted as they start, and only one newer than
    the last applied is applied.
 4. **A failed read changes nothing.** Only a file that is not there reads as empty (ENOENT); any other error is tried again
@@ -2981,9 +2989,9 @@ missing (113 of 300) or stood twice (55). Only the order in the file has a real 
    records (`mergedOutbox`) fold the outbox by it. The held words missed a waiting word that a hand gave back, or one with
    a toldAt line, as those lines name no chat.
 7. **What bounds the own lines.** A written line goes once no reload reads; one written while a read runs goes when the
-   last read ends. An outbox line that failed and was not undone stays, at most `FAILED_LINES_KEPT` (1000); a failed history
-   line goes at once (point 5): a failing look changes no
-   word twice, so that is a day of changes; past it the oldest go, as a restart would lose them. A write or read that
+   last read ends. An outbox line that failed and was not undone stays, at most `FAILED_LINES_KEPT` (1000): a failing look
+   changes no word twice, so that is a day of changes; past it the oldest go, as a restart would lose them. A failed history
+   line goes at once (point 5). A write or read that
    never ends keeps its lines, bounded by node's four file threads (a hung write holds one). `pendingLines()` counts them.
 8. **When a reload runs**: when a process gains the loops, and at each look of one that does not run them. One failed write
    or read of the loop lock makes even the only board reload once (the gate answers no once, then gains). That stays: the

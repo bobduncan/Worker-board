@@ -179,7 +179,8 @@ export function historyOf(text) {
 /**
  * B1717: one process's own lines of one file that a read of it may not have: being written, written while a reload reads, or
  * failed and not undone (`failed`, FAILED_LINES_KEPT). `put(lines, write, { isUndone, extra })` stamps each line with this process's
- * `w` and writes them; `isUndone`: when the write fails, its caller undoes the change, so its lines go too. A written line goes
+ * `w` and writes them; `isUndone`: a line whose write failed is not kept for a reload (its caller undid the change, or, for the
+ * history, a reload reads the file as a restart does). A written line goes
  * once no reload reads the file (`reads`), as a read that began before it landed may not have it.
  */
 function ownLines(me, next) {
@@ -263,10 +264,9 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
   /** B1717: a word as the outbox holds it now (a reload may have put a new object in its place), or the one given. */
   const nowOf = one => messages.find(message => message.id === one.id) ?? one
   /**
-   * B1717: a reload's text of the outbox, with what this process knows that the text has not: its own lines that are not in it
-   * (being written, written meanwhile, failed and not undone), each after the lines of others it knew when it made the change, so
-   * the lines of others that are new here still count after it; the lines of one process keep their own order (outboxFold.mjs).
-   * A word that neither has (a kept word with no line yet) stays as it is. A word that did not change keeps its object.
+   * B1717: a reload's text of the outbox, with this process's own lines that are not in it (being written, written meanwhile,
+   * failed and not undone), placed as DESIGN.md's "A reload never puts back an older state", point 2, says. A word that neither has
+   * (a kept word with no line yet) stays as it is. A word that did not change keeps its object.
    */
   const mergeOutbox = text => {
     const { byId, seen } = linesById(text)
@@ -279,9 +279,7 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
     const here = new Map(messages.map(message => [message.id, message]))
     const next = []
     for (const id of new Set([...byId.keys(), ...mine.keys()])) {
-      // The file's lines in the fold's order (each process's own lines in their own order), then this process's lines the text has
-      // not, in their order: each before the line of others it did not know when it made the change (`after`), and before every own
-      // line made later. The review of B1717, 2: placed after the fold's order, so no sort moves it past a line of others it never knew.
+      // Where an own line the text has not goes: DESIGN.md, "A reload never puts back an older state", point 2.
       const all = orderedLines(byId.get(id) ?? [])
       const others = all.filter(line => writerOf(line) !== me).length
       for (const { line, after } of (mine.get(id) ?? []).sort((a, b) => numberOf(a.line) - numberOf(b.line))) {
@@ -289,7 +287,10 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
         let at = all.findIndex(one => writerOf(one) !== me && (seen += 1) > after)
         if (at < 0) at = all.length
         const later = all.findIndex(one => writerOf(one) === me && numberOf(one) > numberOf(line))
-        all.splice(later >= 0 && later < at ? later : at, 0, line)
+        if (later >= 0 && later < at) at = later
+        // In a clash the own order wins: never before an own line made earlier.
+        const earlier = all.findLastIndex(one => writerOf(one) === me && numberOf(one) < numberOf(line))
+        all.splice(Math.max(at, earlier + 1), 0, line)
       }
       othersKnown.set(id, others)
       const { w, ...word } = Object.assign({}, ...all)
@@ -709,9 +710,11 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
         await puts([{ id, ...fields }], true)
       } catch (error) {
         // Only what this call set, and only while it still says so: an answer of the chat's that came meanwhile stays. B1717: on the
-        // word as it is now (a reload may have put a new object in its place).
+        // word as it is now (a reload may have put a new object in its place), and only while it is still this call's (its time,
+        // as a take's takenAt): an equal value is no proof, as another board drops an envelope with the same why (the review, R3).
         const current = nowOf({ id })
-        for (const [key, value] of before) {
+        const isThisCall = 'state' in fields ? current.closedAt === now : current.netAt === now
+        for (const [key, value] of isThisCall ? before : []) {
           if (current[key] !== fields[key]) continue
           if (value === undefined) delete current[key]
           else current[key] = value
