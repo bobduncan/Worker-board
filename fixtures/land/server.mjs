@@ -1,4 +1,4 @@
-// A made-up worker board for test/landScript.test.mjs: it answers what tools/land.ps1 asks of a board and nothing else. It
+// A made-up worker board for the landing tests (test/landScript*.test.mjs, test/landWorld.mjs): it answers what tools/land.ps1 asks of a board and nothing else. It
 // lives in the made-up checkout as `server.mjs` (the script finds a board's processes by that name), reports the commit its
 // folder is on, and "restarts" on POST /api/restart without leaving its process: after 250 ms its `since` is new and its
 // commit is the folder's head again. `--stale-once` makes the first restart come back with the OLD commit, as a board does
@@ -8,7 +8,7 @@
 //     (without --port: the number in data/port.txt, as start-board.mjs gives it; --no-keeper: a board started without its keeper
 //     says version.canRestart false and refuses /api/restart; --repo: the folder whose commit it reports, this folder's by default)
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,6 +27,13 @@ const dropAt = process.argv.indexOf('--drop-after-move')
 const DROP_MS = dropAt >= 0 ? Number(process.argv[dropAt + 1]) * 1000 : 0
 let dropUntil = 0
 let dropped = false
+
+// F134: start-board.mjs starts this outside the test's tree, so a run that was ended (it gave way) left it up. With data/owner.json (the
+// number of the test file's process) it ends once that process has gone, by the board's own rule (src/testOwner.mjs, copied beside it).
+if (existsSync(join(HERE, 'data', 'owner.json'))) {
+  const { watchOwner } = await import('./data/testOwner.mjs')
+  watchOwner({ pid: JSON.parse(readFileSync(join(HERE, 'data', 'owner.json'), 'utf8')).pid, gone: () => process.exit(0) })
+}
 
 const server = createServer((req, res) => {
   if (DROP_MS > 0 && !dropped && head() !== state.commit) {

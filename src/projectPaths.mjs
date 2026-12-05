@@ -6,6 +6,7 @@
 // (test/projectPaths.test.mjs proves it). P3 moves the store and the pictures through `dataOf`, `picturesOf` and `resolveStored`.
 // PURE: no file is read here.
 
+import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { projectFile, workFolder } from './config.mjs'
@@ -66,6 +67,13 @@ export function chatFile(config, ...rest) {
 }
 
 /**
+ * Where the Away switch's keepers (src/away.mjs) live, in the person's home, not the project: config `keepAwakeDir`, else
+ * ~/.claude/keep-awake. Always a whole path: one that is not is read from the board's folder (`here`), since what starts the keepers
+ * (WMI) works from another folder than the board, which looks whether they are there.
+ */
+export const keepAwakeDirOf = (config, here) => (typeof config?.keepAwakeDir === 'string' && config.keepAwakeDir.trim() !== '' ? resolve(here, config.keepAwakeDir.trim()) : join(homedir(), '.claude', 'keep-awake'))
+
+/**
  * T5.2 A1 (chat 1's review, finding 10): the generated backlog view, a runtime file: `<data>/local/backlog.md` once the data moves,
  * today `<project>/.claude/backlog.md` (config.mjs `projectFile`); a `backlog` setting with a whole path is itself. Every reader and
  * writer of the view takes this, never `resolveStored` (which would put it into the game checkout).
@@ -74,6 +82,13 @@ export const backlogViewOf = config => projectFile(config, 'backlog')
 
 /** The folder of the chats' cards (`<chat home>/.claude/chats`), or '' without a home. */
 export const chatsFolderOf = config => chatFile(config, 'chats')
+
+/** The weekly retrospective's prompt (the app's scheduled task, 2026-11-27): the Retrospective tab's button hands its path to the main chat. */
+/** The weekly retrospective's pages (`YYYY-MM-DD.md`, written by its scheduled task): with the project's other plans. */
+export const retroFolderOf = config => resolveStored(config, '.claude/plans/retro')
+export const retroSkillOf = (home = homedir()) => join(home, '.claude', 'scheduled-tasks', 'lava-weekly-retrospective', 'SKILL.md')
+/** A stored routine's prompt (the app's scheduled task `id`; both logins' routines share the folder, B1586). */
+export const scheduledTaskOf = (home, id) => join(home, '.claude', 'scheduled-tasks', id, 'SKILL.md')
 
 /** The folder name the chats' routines are named after (the chat home's), or ''. */
 export const routineFolderOf = config => (chatHomeOf(config) === '' ? '' : basename(resolve(chatHomeOf(config))))

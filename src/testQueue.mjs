@@ -35,7 +35,7 @@ export function readTestQueue({ tool, env = process.env, now = Date.now(), runs 
 }
 
 function collectTestQueue({ tool, env, now, runs, read, list }) {
-  const { BEAT_STALE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, lockPath, queueOrder, slotCountOf, slotPath, slotsOf, whyStale } = tool
+  const { BEAT_STALE_MS, TICKET_MAX_AGE_MS, lineFolders, lockPath, orderEntry, queueOrder, settleRoomOf, slotCountOf, slotPath, slotsOf, ticketsIn, whyStale } = tool
   const file = lockPath(env)
   const found = []
   const running = []
@@ -51,34 +51,45 @@ function collectTestQueue({ tool, env, now, runs, read, list }) {
     const beat = Date.parse(info.beat)
     return runs(info.pid) && (Number.isFinite(beat) ? now - beat <= BEAT_STALE_MS : now - Date.parse(info.startedAt) <= TICKET_MAX_AGE_MS)
   }
-  const ticketsOf = folder => {
-    try {
-      return list(folder).filter(name => name.endsWith('.json')).sort()
-        .map(name => ({ name, info: readRun(path.join(folder, name), read) }))
-        .filter(one => one.info !== null && live(one.info))
-    } catch {
-      return []
-    }
-  }
-  const tickets = ticketsOf(`${file}.queue`)
-  const order = queueOrder(tickets.map(one => ({ name: one.name, first: one.info.first === true, fair: one.info.order === ORDER_MARK })))
+  // Ticket order (2026-11-30): the tool's own reader (each ticket once), so a run that moves between the queue and the settle room is
+  // never missing here and never twice. One that cannot be read now has nothing to show and is left out.
+  const ticketsOf = folders => ticketsIn(folders, { read, list }).filter(one => one.copies.some(copy => copy.info !== null && live(copy.info)))
+    .map(one => ({ ...one, info: one.copies.find(copy => copy.info !== null && live(copy.info)).info }))
+  const line = ticketsOf(lineFolders(file))
+  // A ticket in both is on its way: it counts in the queue.
+  const settlesOnly = one => one.copies.every(copy => path.dirname(copy.file) === path.normalize(settleRoomOf(file)))
+  const tickets = line.filter(one => !settlesOnly(one))
+  // Chat 1's deadlock of 2026-11-28: a run that gave way and settles waits in the tool's settle room, never in the queue. One whose
+  // run holds a slot or has a ticket in the queue is counted there.
+  const settling = line.filter(settlesOnly).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
+  // P4: each ticket as the helper itself reads it (its orderEntry: a settling run goes after every gate), so the view shows the order
+  // runs go in. B1772: the settle room's tickets are ranked with the queue's, as the helper's own line counts them: a run that gave
+  // way keeps its first moment, so it may well go before runs that wait in the queue.
+  const ranked = [...tickets, ...settling]
+  const order = queueOrder(ranked.map(one => orderEntry(one.name, one.info)))
   // In the order they go (F39's queueOrder), not the order of the file names.
-  for (const { name, info } of order.map(one => tickets.find(ticket => ticket.name === one.name))) {
+  for (const [index, entry] of order.entries()) {
+    const one = ranked.find(ticket => ticket.name === entry.name)
+    const { info } = one
     // A run that already holds a slot has left the queue (its ticket goes when it takes its turn): not counted twice.
-    if (running.some(one => one.pid === info.pid)) continue
-    found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', since: Date.parse(info.startedAt), ahead: running.length + order.findIndex(one => one.name === name) })
+    if (running.some(run => run.pid === info.pid)) continue
+    // P4, core review 4: a run that gave way to a gate waits since it first came, and says how often it gave way.
+    found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', ...(settling.includes(one) ? { settles: true } : {}), since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + index, ...gaveWayOf(info) })
   }
   // S3: the runs that wait for an idle PC (the tool's idle room), after every ticket, oldest first: `idle` marks them, and `since` is
   // when they came, so the board can say "waiting for an idle PC since 14:02". One that holds a slot or stands in the queue for its
   // one look is counted there.
   if (typeof tool.idleRoomOf === 'function') {
-    const idle = ticketsOf(tool.idleRoomOf(file)).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
+    const idle = ticketsOf([tool.idleRoomOf(file)]).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
     idle.forEach(({ info }, index) => {
-      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', idle: true, since: Date.parse(info.startedAt), ahead: running.length + order.length + index })
+      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', idle: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + index, ...gaveWayOf(info) })
     })
   }
   return found
 }
+
+/** P4: how often a waiting run gave way to a gate in a row (its ticket's `gaveWay`), as `{ gaveWay }`, or nothing. */
+const gaveWayOf = info => (Number.isInteger(info?.gaveWay) && info.gaveWay > 0 ? { gaveWay: info.gaveWay } : {})
 
 /** F56: the folder of a landing's gate, as tools/land.ps1 names it in the temp folder: `land-gate-` and 8 hex characters. */
 export const LAND_GATE = /^land-gate-[0-9a-f]{8}$/
@@ -87,13 +98,14 @@ export const LAND_GATE = /^land-gate-[0-9a-f]{8}$/
  * F56: a run whose folder is a landing gate's (no step's folder matches it) is read as the landing lock's `branch` (`landing`, as
  * src/landing.mjs `lockHolder` gives it): its `cwd` becomes the branch, so `isFolderOf` finds the step id in it (b1442-sandbox is
  * B1442's), and `gate` keeps the folder. Without a lock, or a lock whose branch is not known, the run is as it was; a branch without a
- * step id stays unmatched. Any other run is as it was. PURE.
+ * step id stays unmatched. Its mod check runs in that folder's mods\workers and is read the same way. Any other run is as it was. PURE.
  */
 export function asLandingRun(run, landing) {
-  if (!LAND_GATE.test(baseOf(run?.cwd))) return run
+  const gate = String(run?.cwd ?? '').replace(/[\\/]mods[\\/]workers[\\/]?$/i, '')
+  if (!LAND_GATE.test(baseOf(gate))) return run
   const branch = typeof landing?.branch === 'string' ? landing.branch.trim() : ''
   if (branch === '' || branch === 'unknown') return run
-  return { ...run, cwd: branch, gate: run.cwd }
+  return { ...run, cwd: branch, gate }
 }
 
 /** A folder's key for the memory of when it was last seen in the queue: its path, lower case, with "/" (Windows paths match whatever their case or slash). */
@@ -109,4 +121,26 @@ const baseOf = cwd => folderKey(cwd).split('/').at(-1) ?? ''
 export function isFolderOf(cwd, ids) {
   const base = baseOf(cwd)
   return ids.some(id => namesStep(base, id))
+}
+
+/** B1593 (X268): the seen memory's key of a run's label, beside its folder's: `label:` and the label, lower case. */
+const LABEL_KEY = 'label:'
+const labelKey = label => `${LABEL_KEY}${String(label ?? '').trim().toLowerCase()}`
+
+/**
+ * B1593 (X268: Worker 8's runs for B1582 were started from the project folder, labelled b1582-mutant2): whether a run of the queue
+ * is a step's, by its folder (`isFolderOf`) OR its label (`namesStep`: b1582-mutant2 is B1582's, b15820 is not). PURE.
+ */
+export function isRunOf(run, ids) {
+  const label = String(run?.label ?? '').trim()
+  return isFolderOf(run?.cwd, ids) || (label !== '' && ids.some(id => namesStep(label, id)))
+}
+
+/** B1593: the seen memory's keys of a run: its folder's (`folderKey`) and, with a label, its label's. */
+export const seenKeysOf = run => [folderKey(run?.cwd), ...(String(run?.label ?? '').trim() === '' ? [] : [labelKey(run.label)])]
+
+/** B1593: whether a key of the seen memory (a folder's, or a label's) is a step's, as `isRunOf` reads a run. PURE. */
+export function isSeenKeyOf(key, ids) {
+  const text = String(key ?? '')
+  return text.startsWith(LABEL_KEY) ? ids.some(id => namesStep(text.slice(LABEL_KEY.length), id)) : isFolderOf(text, ids)
 }

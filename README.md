@@ -92,11 +92,10 @@ and the briefings for the main chat and the workers.
    ```
    → the tests end with `fail 0`. They run at low priority (below normal) on half the PC's cores (`tools/test.mjs`), so
    games and programs get the CPU first. One heavy run at a time happens on the PC, across every chat, worktree and
-   landing (2026-11-11; `HEAVY_RUN_SLOTS=2` allows two), first come first served: `npm test` waits its turn while
-   another run holds it (`tools/one-at-a-time.mjs`). A landing's gate is the light check (`npm test -- --gate`): it leaves the
-   slowest test files (`test/slow-files.json`) out unless the change touches their area, and the big suite
-   (`tools/big-suite.mjs`) runs every file when the PC is idle, at least every 4 hours and each night; `node
-   tools/big-suite.mjs --status` says how it stands. `npm run demo -- --port 4311` shows the page with made-up data, if you
+   landing (2026-11-11), or as many as the PC's first board sets (`testSlots`, below), first come first served: `npm test` waits its turn while
+   another run holds it (`tools/one-at-a-time.mjs`). A landing's gate (`npm test -- --gate`) runs every test
+   file but `test/landScriptFull.test.mjs`, which only tests the go-live code: that one runs when that code changes
+   (`src/goliveFiles.mjs`). `npm run demo -- --port 4311` shows the page with made-up data, if you
    want to look first (Ctrl+C ends it).
 3. **The Workers mod (optional).** The board carries it, in `mods\workers` (B251). In the board's folder:
    ```
@@ -247,12 +246,13 @@ and the briefings for the main chat and the workers.
   ...").
 - The head shows the plan's limits; a worker that paused for the limit shows as "Paused" until it goes on.
 - Every chat in the Workers list has ONE status, the same in every view (Working, Waiting for you, Checking, Handing, Offered,
-  Held, Did not answer, Paused, Restarting, Stopped, Free, Asleep, Not running, Unknown, Link gone), with how old its information is
+  Held, Did not answer, Paused, Restarting, Compacting, Stopped, Free, Asleep, Not running, Unknown, Link gone), with how old its information is
   when over 10 seconds ("Working · 25 s ago"); Free means the board would give it work now (DESIGN.md, "One status per chat").
+  Compacting (since HH:MM) is a chat that compacts its conversation between turns: nothing is typed into it meanwhile.
 - Before you quit the app: "Pause all" on the board (each chat writes its checkpoint and stops; the board says when
   it is safe), and "Resume all" after it is open again (open the main chat when the board says so).
 - **Shut down** (2026-11-21), to close the app and the board for good: "Shut down" in the board's header pauses every chat
-  first (as Pause all), then stops the board once each chat ended its turn (5 minutes at the latest; "Shut down now" does
+  first (as Pause all), then stops the board once each chat ended its turn and its background work (5 minutes at the latest; "Shut down now" does
   not wait). The board stays down: while its stop sign is there, no chat's Workers mod, chat-open hook or watcher starts it
   again. `npm run stop` (or `node start-board.mjs --stop`, /stop-app) stops it at once, and holds the same way. Start it
   again with the board's desktop icon or `npm run resume` (`node start-board.mjs --resume`); the chats are still paused
@@ -285,6 +285,11 @@ and the briefings for the main chat and the workers.
   it remembers the choice in `data\cpu.json`. Never the Claude app itself, your own Edge or a game. Under
   Full the board gives itself normal priority and all cores back at its start. The last two cores count all of the
   PC's cores, not the ones the board may use. A level saved before (Strong) reads as Low, Off and Gentle as Full.
+  Away, beside them (on the PC's first board only): full power, and the PC is kept awake by the keeper scripts in
+  `keepAwakeDir`, until you click Away again or until the time in the box beside it (at most 7 days ahead; empty is no
+  end; half filled in, the click is refused). Low ends Away. A restart of the board keeps it; "Shut down" ends it. While
+  the board cannot see its keepers running, it says that the PC may sleep. Away can have its own
+  "Test runs at once while Away"; not set, it uses the normal number.
 - "✕ Remove" on a worker's lane asks the main chat to close that worker; a worker that is not free gets a warning
   first, which says what would stop.
 - The evidence picture (B357), the one picture a check shows you: `node tools/evidence.mjs --step B314 --title "..."
@@ -305,7 +310,8 @@ and the briefings for the main chat and the workers.
 `config.json` names in `data` (beside the carry tool's `settings` folder there), tracked with the project. Only with `data`
 set: the board never looks in a `.workerboard` folder by itself. When the file is there, the board reads the project's keys from it and only this PC's keys from `config.json`:
 `project`, `gameRepo`, `appSessions`, `transcripts`, `usageHistory`, `port`, `gamePort`, `codex`, `soundLibrary`,
-`chatHome`, `data`, `pc`, `label`, `sync` and `picturesHome`. A project key still in `config.json` is ignored then, and
+`chatHome`, `data`, `pc`, `label`, `sync`, `picturesHome`, `appAccount`, `browsersRule`, `heavyModeWriter`,
+`testSlots`, `testSlotsAway` and `keepAwakeDir`. A project key still in `config.json` is ignored then, and
 the board names it. The ⚙ panel and the Providers tab write a project key into `board-settings.json`. `examples\board-settings.json`
 shows one. With no `data` or no `board-settings.json` everything stays in `config.json`, as below.
 
@@ -315,7 +321,8 @@ words with `{folder}`, `{port}`, `{idle}`, `{grace}`, `{cache}`, `{node}` and `{
 `ready <port>` once the game is served and ends by itself when nobody looks; `examples\config.json` has the one for
 a Vite game, `run-game.mjs`; none unless set), `appSessions` (the app's list of chats), `appAccount` (B1273: the Claude
 account the board's chats live in, the id of its folder there; found by the main chat and recorded unless set), `transcripts`,
-`port` (4310 unless set), `refreshSeconds`, `advisor` (the name of the advisor chat, "Advisor" unless set),
+`port` (4310 unless set), `refreshSeconds`, `advisor` (the name of the advisor chat, the partner, "Advisor" unless set; `""` names none: then no chat is the partner, and a
+step closes by the board's own check, with no result check; a named one that is missing from the app's list for a while changes nothing there),
 `pictureRoots` (the folders of `<project>` whose pictures the board shows, `["pictures"]` unless set; the first is
 the project's own picture folder, where the board keeps the pictures pasted into Talk to Main, under `talk`) and the times
 in `src/config.mjs`. `unfiledAskHours` (`2` unless set, a number above 0, B301): the warning "<chat> wrote questions in
@@ -334,8 +341,10 @@ board switches the partner to high effort and asks it for a fundamental evaluati
 it brings you 2 or 3 other ways to pick (with `approveRebuilds` on, it goes ahead with its advised way and gives you a
 recap); the Focus page shows the count, the evaluation, and a rebuild that waits for you.
 It is also the board's ⚙ panel (B361): "Approve rebuilds by itself" (Off,
-On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10). A click there writes the
-setting into config.json, every other setting kept, and the board runs on it at once.
+On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10). "Test runs at once" (`testSlots`, 1 unless set, 1 to 3) is
+in the panel of the PC's first board only, and the CPU line says how many go at once now. Low is always 1, and a go-live check or a
+measurement runs alone. "Test runs at once while Away" (`testSlotsAway`, 1 to 3) is the number while Away is on, until its end time;
+"Same as normal", or not set, is the normal number. The CPU line and the panel say which one counts and why. A click there writes the setting into config.json, every other setting kept, and the board runs on it at once.
 `autopilot` (false unless set; the ⚙ panel's "Autopilot", Off and On, 2026-10-31): the work runs until a goal is ready.
 You are asked when a goal starts, when it is ready, and for what no chat can do; everything else is decided for you, with
 Undo. While it is on the board routes every open ask once (src/work/autopilot.mjs): a detail question to the partner, the
@@ -357,6 +366,8 @@ back (what waits for a recap stands in Needs your attention again); Undo on any 
 required: without it the board shows no work and says on top what to run.
 `cpuLimit` (`"full"` unless set; `"low"`; the older `"off"`, `"gentle"`, `"strong"` read as full, full, low): the level of "CPU for Claude" until one is clicked on the
 board; a copy beside your board starts at Full whatever it says.
+`keepAwakeDir` (`""` unless set: `~/.claude/keep-awake`): the folder with `stay-awake-guard.ps1` and `stay-awake.ps1`, which Away uses; a
+path that is not whole is read from the board's folder.
 `kinds` (none unless set): the project's kinds of work, each `{ "kind": "<name>", "done": "<its definition of done>",
 "reference": "<its folder of reference pictures>" }`, paths inside `<project>` written with `/`; `examples\config.json`
 shows one. A refined step whose title or text names a kind carries its standard (`Standard: <kind> · <reference
@@ -457,7 +468,8 @@ check and a card that names another step, and a file of the store the board cann
 
 `<project>\.claude\chats\list.json`: `prefix` and `main` (the main chat's title is the two together), `boards` (the
 launch entries the mod keeps running) and `compactAbove` (a chat larger than this many tokens is compacted: a worker
-after it reports, the main chat and the partners while they rest; 250000 unless set, 0 for never). An empty `boards`
+after it reports, the main chat, the partners and the Product owner while they rest; 250000 unless set, 0 for never; a
+summary of a chat at rest is told to stay within 2,500 words and keep only what the chat can't look up, B1652). An empty `boards`
 list switches the automatic start off. `helper` names the partner's helper (B424): a chat shown under the Advisor and
 never given a queue, whose refines and result checks the work tool takes as the partner's. `afterStep` says what
 becomes of a worker after its reported step: `"compact"` (unless set: above `compactAbove`, and not while more of the
@@ -473,7 +485,7 @@ starts with an empty history (re-reading long histories was most of the chats' u
 no token cost: `<project>\.claude\chat-logs\<chat>\<YYYY-MM-DD HHmm> <step>.txt`, each message with its time and
 speaker and every tool call and result in full, with an exact copy of the transcript beside it (`.jsonl`); a log not
 finished when the board stops is finished at its next start (`data\chat-logs.json`). A moment the board itself stalls
-(its event loop held, or a work call answered after over 2 s) is written to `data\stalls.json` with what the board ran
+(its event loop held, or a work call answered after over 2 s) is written to `data\stalls.json` with the part that held the loop and what the board ran
 then (B934), and the supervisor's rule board-slow cites it; harm is the bar (B1011): a call answered after 2 to 10 s stays in that
 log and opens no finding, board-slow sounds only for calls answered after the chat gave up (10 s) or stuck over a minute (a popup ask about the board's own tools that no late answer stands for). A sleep of the PC (a stall of the loop over 10 min, across a clock jump or a start of the board; a work call that waited long while the loop kept ticking is a hang, not a sleep; a call spanning a logged sleep is that sleep) is kept in the log as a sleep, in plain words, and is never a slow board. The chat's card moves to its new
 session id and the board follows it, so its lane, steps, asks and instructions stay the same chat's; the lane says
@@ -543,8 +555,8 @@ Enter, and the main chat names itself, joins the list and starts the Advisor and
 
 `data\` in its folder, which git ignores: the history, what you sent (`outbox.jsonl`), the start-up check's last result (`check.json`), when the board last ran, the three daily
 stability numbers (`stability.jsonl`, with `actions.jsonl` and `ready-minutes.jsonl` beside it; shown as a row on the Overview, see
-"Stability numbers" in `DESIGN.md`),
-the Design tab's ideas and the level of "CPU for Claude" (`cpu.json`). Outside it: `<project>\.claude\board.json` while it runs (where the mod finds it), the
+"Stability numbers" in `DESIGN.md`), the goals whose guard waits for the partner's chat (`guard-waiting.json`),
+the Design tab's ideas and the level of "CPU for Claude" and Away (`cpu.json`). Outside it: `<project>\.claude\board.json` while it runs (where the mod finds it), the
 pictures Codex makes in the Design tab's ideas folder (`ideas` in the project's picture folder), the evidence pictures of `tools/evidence.mjs` (under the step in the picture folder), and the work store
 (`work`, `.claude\work` unless set), on the chats' `work` calls and your clicks, with `backlog.md` written from it as a
 view (see "The work store" above).

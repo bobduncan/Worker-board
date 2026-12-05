@@ -42,7 +42,7 @@ const of = (found, check) => found.filter(one => one.check === check)
 const checkedPass = { History: [`- ${stamp(ago(30))} server: check passed: merged`] }
 
 test('the list names every check once, with its words', () => {
-  assert.deepEqual(CHECKS.map(one => one.key), ['blocked', 'owner-gone', 'refine-drop', 'limit-back', 'old-name', 'helper', 'closed-worker', 'partner-ask', 'unchecked', 'refine-again', 'incident-again', 'held-elsewhere', 'base-equal', 'merged-now', 'faults-gone', 'none-ready', 'worktrees', 'browsers'])
+  assert.deepEqual(CHECKS.map(one => one.key), ['blocked', 'owner-gone', 'refine-drop', 'limit-back', 'old-name', 'helper', 'closed-worker', 'partner-ask', 'unchecked', 'refine-again', 'incident-again', 'held-elsewhere', 'base-equal', 'merged-now', 'faults-gone', 'none-ready', 'old-hold', 'nobody-may-check', 'worktrees', 'browsers'])
   // Signals change 6 (B915, Addendum 4): the repair fix-dropped is retired; the watch rule dropped-fix files the case once.
   assert.ok(RETIRED_RULES.some(one => one.id === 'fix-dropped'))
   assert.ok(CHECKS.every(one => typeof one.words === 'string' && one.words.length > 0))
@@ -183,10 +183,11 @@ test('unchecked (B449, T9.1.1): a step in review that waits for its result check
   assert.deepEqual(made.map(one => one.fix), [{ do: 'qa', id: 'B7' }])
   // At once, not after 30 minutes: counted from nothing (the maker is idempotent).
   assert.equal(of(findStuck(world({ items: items(reviewed(2, {}, { History: [`- ${stamp(ago(1))} server: check passed: merged`] })) })), 'unchecked').length, 1)
-  // Not for a step that needs no check, one whose board check did not pass, or a board with no partner.
+  // Not for a step that needs no check, one whose board check did not pass, or a board whose settings name no partner (B1634: a named one whose chat is missing changes nothing).
   assert.equal(of(findStuck(world({ items: items(step('B7', 'review', { Since: stamp(ago(40)) }, { History: history })) })), 'unchecked').length, 0)
   assert.equal(of(findStuck(world({ items: items(reviewed(40, {}, { History: [`- ${stamp(ago(40))} server: check failed: not merged`] })) })), 'unchecked').length, 0)
-  assert.equal(of(findStuck(world({ partner: null })), 'unchecked').length, 0)
+  assert.equal(of(findStuck(world({ partner: null, hasPartner: false })), 'unchecked').length, 0)
+  assert.equal(of(findStuck(world({ partner: null })), 'unchecked').length, 1)
   // No word of the old days (a line to the partner, still waiting or sent lately) holds it back or counts as the wake.
   const line = more => ({ id: 'c1', command: 'result-check', about: 'B7', to: 'Partner', at: ago(40), state: 'taken', ...more })
   assert.equal(of(findStuck(world({ outbox: [line({ state: 'waiting' })] })), 'unchecked').length, 1)

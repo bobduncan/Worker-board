@@ -5,13 +5,13 @@
 // USERPROFILE in the temp folder; nothing reaches a real remote, the live store or the real Drive.
 
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { after, describe } from 'node:test'
 import { mkdtemp, mkdir, readFile, writeFile, rm, stat, readdir, utimes, copyFile, access } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, dirname, basename } from 'node:path'
 
-import { blobOf, gitRunner, line, lines } from '../src/carry/git.mjs'
+import { LOCAL_MS, blobOf, gitRunner, line, lines } from '../src/carry/git.mjs'
 import { save, DATA_BRANCH, PRACTICE_BRANCH } from '../src/carry/save.mjs'
 import { load } from '../src/carry/load.mjs'
 import { recordFileFor, readRecord, writeRecord } from '../src/carry/record.mjs'
@@ -23,7 +23,13 @@ import { cp } from 'node:fs/promises'
 const fs = { readFile, writeFile, mkdir, rm, stat, readdir, utimes, copyFile, access }
 const slashes = path => String(path).replace(/\\/g, '/')
 const KEY = 'k'.repeat(64)
-const LONG = { timeout: 240_000 }
+// B1575: the two-PC case took 54-224 s in landings and often hit 240 s under load (refused on the cap, not on a fault): room to 480 s.
+const LONG = { timeout: 480_000 }
+// F88 (2026-11-28): under a go-live's load a `git remote add` and a `git push` took over the code's own 20 s (LOCAL_MS) and failed the
+// case on its bound, not on a fault. The runner the test hands the carry code (and uses itself) gives every call LOAD_ROOM times the
+// bound the code asks for: a call that hangs still fails.
+const LOAD_ROOM = 3
+const roomy = (run, room = LOAD_ROOM) => (cwd, args, options = {}) => run(cwd, args, { ...options, timeoutMs: (options.timeoutMs ?? LOCAL_MS) * room })
 
 /** One PC: a home for git's global config, the clones and folders; `autocrlf` for its global config. */
 async function pc(root, name, { autocrlf = false } = {}) {
@@ -33,7 +39,7 @@ async function pc(root, name, { autocrlf = false } = {}) {
   await writeFile(join(home, 'ignore'), '**/.claude/settings.local.json\n')
   await writeFile(join(home, 'gitconfig'), `[user]\n\tname = Tester ${name}\n\temail = ${name}@example.test\n[core]\n\tautocrlf = ${autocrlf}\n\texcludesFile = ${slashes(join(home, 'ignore'))}\n[init]\n\tdefaultBranch = main\n`)
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), HOME: home, USERPROFILE: home }
-  const git = gitRunner({ env })
+  const git = roomy(gitRunner({ env }))
   const ok = async (cwd, args) => { const done = await git(cwd, args); assert.equal(done.code, 0, `git ${args.join(' ')} in ${cwd}: ${done.err}`); return done }
   const project = join(root, name, 'project')
   const gameRepo = join(project, 'game')
@@ -216,230 +222,269 @@ function sideOf(side, { remote, dataDir, picturesFolder, keepSetFile = null, sta
   return { roots, deps, options, logs, journal }
 }
 
-test('two PCs: save on A (the data branch, the step branch, the pictures, the record), load on B (same blobs, times, pause carried), change on B, save on B, load on A; the guards and backups along the way', LONG, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'carry-two-pc-'))
-  t.after(() => rm(root, { recursive: true, force: true }).catch(() => {}))
-  const a = await pc(root, 'A')
-  const b = await pc(root, 'B', { autocrlf: true })
-  const remote = await makeRemote(root, a.git)
-  const { wt, keepSet } = await fillA(a, remote)
-  const drive = join(root, 'drive', 'board-pictures')
-  await mkdir(drive, { recursive: true })
-  const state = { now: 1794830000000 }
-  const dataA = join(a.gameRepo, '.workerboard')
-  const A = () => sideOf(a, { remote, dataDir: dataA, picturesFolder: drive, keepSetFile: keepSet, state })
+describe('two PCs: save on A (the data branch, the step branch, the pictures, the record), load on B (same blobs, times, pause carried), change on B, save on B, load on A; the guards and backups along the way', () => {
+  // F88 (2026-11-28): one case of 27 saves and loads took 54-480 s in go-lives and sat at its cap under load (479.7 s of 480 s in
+  // P4's): its steps, in order, on one world, each with its own bound. A step after a failed one is skipped, naming it.
+  let root, a, b, remote, wt, keepSet, drive, state, dataA, A, dataB, stateB, B
+  let broken = null
+  after(() => (root ? rm(root, { recursive: true, force: true }).catch(() => {}) : undefined))
+  const step = (name, body) => test(name, LONG, async t => {
+    if (broken) { t.skip(`an earlier step failed: ${broken}`); return }
+    try { await body() } catch (error) { broken = name; throw error }
+  })
 
-  // A dry run writes and pushes nothing, and makes no data folder (the plan's Tuesday dry run comes before the first practice save).
-  let s = A()
-  let done = await save(s.roots, { ...s.options, dryRun: true }, s.deps)
-  assert.equal(done.ok, true, JSON.stringify(done.refusals))
-  assert.equal(existsSync(dataA), false, 'a dry run makes no data folder')
-  assert.ok(s.logs.some(one => /^Warning: the data folder does not exist yet: what left the set is not counted in this dry run$/.test(one)), s.logs.join('\n'))
-  assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b1149'])), '', 'a dry run pushes no branch')
-  assert.ok(s.logs.some(one => /^Would push b1149 \(game\): 2 commit\(s\) not on origin\/main, not on origin, step B1149$/.test(one)), s.logs.join('\n'))
+  step('the world: two PCs, the game origin, A\'s step branch b1149 in its worktree, the store, the board repo, memory, pictures, the Drive folder', async () => {
+    root = await mkdtemp(join(tmpdir(), 'carry-two-pc-'))
+    a = await pc(root, 'A')
+    b = await pc(root, 'B', { autocrlf: true })
+    remote = await makeRemote(root, a.git)
+    ;({ wt, keepSet } = await fillA(a, remote))
+    drive = join(root, 'drive', 'board-pictures')
+    await mkdir(drive, { recursive: true })
+    state = { now: 1794830000000 }
+    dataA = join(a.gameRepo, '.workerboard')
+    A = () => sideOf(a, { remote, dataDir: dataA, picturesFolder: drive, keepSetFile: keepSet, state })
+  })
 
-  // The board answers: refused, naming the way out, and the lists are still printed; a dry run goes on with a warning (the switch's
-  // steps 3-4 run with the app up). A dirty step worktree: refused, naming the chat; --anyway lets it through.
-  state.boards = [{ port: 4399, project: a.project }]
-  s = A()
-  done = await save(s.roots, s.options, s.deps)
-  assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['board-runs']])
-  assert.ok(s.logs.some(one => /^Held word for Worker 4 \(B40\)/.test(one)) && s.logs.some(one => /^Board step B40 /.test(one)), `the lists print on a refusal too:\n${s.logs.join('\n')}`)
-  s = A()
-  done = await save(s.roots, { ...s.options, dryRun: true }, s.deps)
-  assert.equal(done.ok, true, JSON.stringify(done.refusals))
-  assert.ok(s.logs.some(one => /^Warning: a board of this project answers on port 4399: .* \(a dry run goes on\)$/.test(one)) && s.logs.some(one => /^Would push b1149 /.test(one)), s.logs.join('\n'))
-  state.boards = []
-  await writeFile(join(a.project, '.claude', 'work', 'B1149.md'), (await readFile(join(a.project, '.claude', 'work', 'B1149.md'), 'utf8')).replace('State: ready\nOwner: -', 'State: in progress\nOwner: Worker 2'))
-  await writeFile(join(wt, 'knight.txt'), 'uncommitted\n')
-  s = A()
-  done = await save(s.roots, s.options, s.deps)
-  assert.deepEqual([done.ok, done.refusals.map(one => one.code), done.refusals[0]?.who], [false, ['dirty-step'], 'Worker 2'])
-  s = A()
-  done = await save(s.roots, { ...s.options, anyway: ['B1149'], dryRun: true }, s.deps)
-  assert.equal(done.ok, true, JSON.stringify(done.refusals))
-  await a.ok(wt, ['checkout', '--', 'knight.txt'])
-  await writeFile(join(a.project, '.claude', 'work', 'B1149.md'), (await readFile(join(a.project, '.claude', 'work', 'B1149.md'), 'utf8')).replace('State: in progress\nOwner: Worker 2', 'State: ready\nOwner: -'))
+  step('a dry run on A writes and pushes nothing, and makes no data folder', async () => {
+    let s, done
+    // A dry run writes and pushes nothing, and makes no data folder (the plan's Tuesday dry run comes before the first practice save).
+    s = A()
+    done = await save(s.roots, { ...s.options, dryRun: true }, s.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.equal(existsSync(dataA), false, 'a dry run makes no data folder')
+    assert.ok(s.logs.some(one => /^Warning: the data folder does not exist yet: what left the set is not counted in this dry run$/.test(one)), s.logs.join('\n'))
+    assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b1149'])), '', 'a dry run pushes no branch')
+    assert.ok(s.logs.some(one => /^Would push b1149 \(game\): 2 commit\(s\) not on origin\/main, not on origin, step B1149$/.test(one)), s.logs.join('\n'))
+  })
 
-  // A planted bridge key refuses, and the value is never printed.
-  await writeFile(join(a.project, '.claude', 'goals', 'leak.json'), JSON.stringify({ key: KEY }))
-  s = A()
-  done = await save(s.roots, s.options, s.deps)
-  assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['secret']])
-  assert.equal(s.logs.join('\n').includes(KEY), false)
-  await rm(join(a.project, '.claude', 'goals', 'leak.json'))
+  step('A\'s guards: a board that answers (a dry run goes on), a dirty step worktree (--anyway lets it through), a planted bridge key (never printed)', async () => {
+    let s, done
+    // The board answers: refused, naming the way out, and the lists are still printed; a dry run goes on with a warning (the switch's
+    // steps 3-4 run with the app up). A dirty step worktree: refused, naming the chat; --anyway lets it through.
+    state.boards = [{ port: 4399, project: a.project }]
+    s = A()
+    done = await save(s.roots, s.options, s.deps)
+    assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['board-runs']])
+    assert.ok(s.logs.some(one => /^Held word for Worker 4 \(B40\)/.test(one)) && s.logs.some(one => /^Board step B40 /.test(one)), `the lists print on a refusal too:\n${s.logs.join('\n')}`)
+    s = A()
+    done = await save(s.roots, { ...s.options, dryRun: true }, s.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.ok(s.logs.some(one => /^Warning: a board of this project answers on port 4399: .* \(a dry run goes on\)$/.test(one)) && s.logs.some(one => /^Would push b1149 /.test(one)), s.logs.join('\n'))
+    state.boards = []
+    await writeFile(join(a.project, '.claude', 'work', 'B1149.md'), (await readFile(join(a.project, '.claude', 'work', 'B1149.md'), 'utf8')).replace('State: ready\nOwner: -', 'State: in progress\nOwner: Worker 2'))
+    await writeFile(join(wt, 'knight.txt'), 'uncommitted\n')
+    s = A()
+    done = await save(s.roots, s.options, s.deps)
+    assert.deepEqual([done.ok, done.refusals.map(one => one.code), done.refusals[0]?.who], [false, ['dirty-step'], 'Worker 2'])
+    s = A()
+    done = await save(s.roots, { ...s.options, anyway: ['B1149'], dryRun: true }, s.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    await a.ok(wt, ['checkout', '--', 'knight.txt'])
+    await writeFile(join(a.project, '.claude', 'work', 'B1149.md'), (await readFile(join(a.project, '.claude', 'work', 'B1149.md'), 'utf8')).replace('State: in progress\nOwner: Worker 2', 'State: ready\nOwner: -'))
 
-  // The real save on A.
-  s = A()
-  done = await save(s.roots, s.options, s.deps)
-  assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
-  assert.ok(done.commit, 'the data branch has a commit')
-  assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, DATA_BRANCH])).length > 0, true, 'the data branch is on the remote')
-  assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b1149'])).slice(0, 40), line(await a.git(wt, ['rev-parse', 'HEAD'])), 'the given-back step\'s branch is pushed at its commit')
-  assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b20'])), '', 'the review step\'s merged branch has nothing to push')
-  assert.equal(line(await a.git(a.gameRepo, ['log', '-1', '--format=%s', DATA_BRANCH]).catch(() => ({ out: '' }))), '', 'no data branch in the game checkout itself')
-  const savedA = JSON.parse(await readFile(join(dataA, 'saved.json'), 'utf8'))
-  assert.deepEqual([savedA.kind, savedA.branch, savedA.boardSteps.map(one => one.id), savedA.branchesPushed.map(one => one.branch), savedA.heldWords], ['final', DATA_BRANCH, ['B40'], ['b1149', 'fixb'], 1])
-  assert.equal(line(await a.git(a.boardDir, ['ls-remote', '--heads', 'origin', 'fixb'])).slice(0, 40), line(await a.git(a.boardDir, ['rev-parse', 'fixb'])), 'the board step\'s branch went to the board origin')
-  assert.equal(line(await a.git(dataA, ['log', '-1', '--format=%s'])), 'Board data: save', 'the fixed message, no id in it')
-  assert.deepEqual(JSON.parse(await readFile(join(dataA, 'held-words.json'), 'utf8')).map(one => [one.chat, one.step]), [['Worker 4', 'B40']])
-  assert.equal(await readFile(join(dataA, '.gitattributes'), 'utf8'), '* -text\n')
-  const times = JSON.parse(await readFile(join(dataA, 'times.json'), 'utf8')).files
-  assert.ok(times.some(one => one.path === 'home/.claude/goals/focus.json' && one.mtimeMs === 1700000000000) && times.some(one => one.path === 'game/docs/game-plan.md'), JSON.stringify(times))
-  assert.deepEqual(JSON.parse(await readFile(join(dataA, 'pictures.json'), 'utf8')), [{ path: 'pictures/knight.png', size: 7, mtimeMs: 1700000001234 }])
-  assert.equal((await stat(join(drive, 'pictures', 'knight.png'))).mtimeMs, 1700000001234, 'the Drive copy has a whole-millisecond time')
-  assert.ok(s.logs.some(one => /B20 is in review/.test(one)), 'a review step warns')
-  assert.ok(s.logs.some(one => /^Warning: B30 \(Worker 5\) has no checkpoint since the pause began/.test(one)) && !s.logs.some(one => /push.*B30|B30.*push/.test(one)), 'a held step with Branch none warns about its checkpoint and is pushed nowhere')
-  assert.ok(s.logs.some(one => /^Held word for Worker 4 \(B40\), retype it there: look at Q5/.test(one)))
-  assert.ok(s.logs.some(one => /^Board step B40 \(in progress, fixb\): Priority: fix; it cannot land on the other PC$/.test(one)))
-  const recordA = await readRecord(s.deps.recordFile, fs)
-  assert.deepEqual([recordA.last.kind, recordA.last.command, recordA.last.branch, recordA.picturesHome, recordA.keepSet], ['final', 'save', DATA_BRANCH, drive, keepSet])
-  assert.equal(existsSync(join(a.project, '.claude', 'work', 'B20.md')), true, 'nothing outside the data folder was deleted')
-  assert.ok(s.journal.every(path => path.startsWith(dataA) || path.startsWith(drive) || path === s.deps.recordFile), `the journal names only the data folder, the Drive and the record: ${s.journal.filter(path => !(path.startsWith(dataA) || path.startsWith(drive) || path === s.deps.recordFile)).join(', ')}`)
+    // A planted bridge key refuses, and the value is never printed.
+    await writeFile(join(a.project, '.claude', 'goals', 'leak.json'), JSON.stringify({ key: KEY }))
+    s = A()
+    done = await save(s.roots, s.options, s.deps)
+    assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['secret']])
+    assert.equal(s.logs.join('\n').includes(KEY), false)
+    await rm(join(a.project, '.claude', 'goals', 'leak.json'))
+  })
 
-  // Origin's step branch moved on (another PC pushed): the next save refuses the push.
-  const other = join(root, 'other')
-  await a.ok(root, ['clone', '-q', '--branch', 'b1149', remote, other])
-  await writeFile(join(other, 'knight.txt'), 'sheet 3 from elsewhere\n')
-  await a.ok(other, ['commit', '-q', '-am', 'elsewhere'])
-  await a.ok(other, ['push', '-q', 'origin', 'b1149'])
-  await a.ok(a.gameRepo, ['fetch', '-q', 'origin'])
-  await writeFile(join(wt, 'knight.txt'), 'sheet 3 here\n')
-  await a.ok(wt, ['commit', '-q', '-am', 'B1149 here'])
-  s = A()
-  done = await save(s.roots, s.options, s.deps)
-  assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['not-ff']])
-  await a.ok(wt, ['reset', '-q', '--hard', 'origin/b1149'])
+  step('the real save on A: the data branch, the step branches, the pictures, the record; nothing outside the data folder touched', async () => {
+    let s, done
+    // The real save on A.
+    s = A()
+    done = await save(s.roots, s.options, s.deps)
+    assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
+    assert.ok(done.commit, 'the data branch has a commit')
+    assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, DATA_BRANCH])).length > 0, true, 'the data branch is on the remote')
+    assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b1149'])).slice(0, 40), line(await a.git(wt, ['rev-parse', 'HEAD'])), 'the given-back step\'s branch is pushed at its commit')
+    assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b20'])), '', 'the review step\'s merged branch has nothing to push')
+    assert.equal(line(await a.git(a.gameRepo, ['log', '-1', '--format=%s', DATA_BRANCH]).catch(() => ({ out: '' }))), '', 'no data branch in the game checkout itself')
+    const savedA = JSON.parse(await readFile(join(dataA, 'saved.json'), 'utf8'))
+    assert.deepEqual([savedA.kind, savedA.branch, savedA.boardSteps.map(one => one.id), savedA.branchesPushed.map(one => one.branch), savedA.heldWords], ['final', DATA_BRANCH, ['B40'], ['b1149', 'fixb'], 1])
+    assert.equal(line(await a.git(a.boardDir, ['ls-remote', '--heads', 'origin', 'fixb'])).slice(0, 40), line(await a.git(a.boardDir, ['rev-parse', 'fixb'])), 'the board step\'s branch went to the board origin')
+    assert.equal(line(await a.git(dataA, ['log', '-1', '--format=%s'])), 'Board data: save', 'the fixed message, no id in it')
+    assert.deepEqual(JSON.parse(await readFile(join(dataA, 'held-words.json'), 'utf8')).map(one => [one.chat, one.step]), [['Worker 4', 'B40']])
+    assert.equal(await readFile(join(dataA, '.gitattributes'), 'utf8'), '* -text\n')
+    const times = JSON.parse(await readFile(join(dataA, 'times.json'), 'utf8')).files
+    assert.ok(times.some(one => one.path === 'home/.claude/goals/focus.json' && one.mtimeMs === 1700000000000) && times.some(one => one.path === 'game/docs/game-plan.md'), JSON.stringify(times))
+    assert.deepEqual(JSON.parse(await readFile(join(dataA, 'pictures.json'), 'utf8')), [{ path: 'pictures/knight.png', size: 7, mtimeMs: 1700000001234 }])
+    assert.equal((await stat(join(drive, 'pictures', 'knight.png'))).mtimeMs, 1700000001234, 'the Drive copy has a whole-millisecond time')
+    assert.ok(s.logs.some(one => /B20 is in review/.test(one)), 'a review step warns')
+    assert.ok(s.logs.some(one => /^Warning: B30 \(Worker 5\) has no checkpoint since the pause began/.test(one)) && !s.logs.some(one => /push.*B30|B30.*push/.test(one)), 'a held step with Branch none warns about its checkpoint and is pushed nowhere')
+    assert.ok(s.logs.some(one => /^Held word for Worker 4 \(B40\), retype it there: look at Q5/.test(one)))
+    assert.ok(s.logs.some(one => /^Board step B40 \(in progress, fixb\): Priority: fix; it cannot land on the other PC$/.test(one)))
+    const recordA = await readRecord(s.deps.recordFile, fs)
+    assert.deepEqual([recordA.last.kind, recordA.last.command, recordA.last.branch, recordA.picturesHome, recordA.keepSet], ['final', 'save', DATA_BRANCH, drive, keepSet])
+    assert.equal(existsSync(join(a.project, '.claude', 'work', 'B20.md')), true, 'nothing outside the data folder was deleted')
+    assert.ok(s.journal.every(path => path.startsWith(dataA) || path.startsWith(drive) || path === s.deps.recordFile), `the journal names only the data folder, the Drive and the record: ${s.journal.filter(path => !(path.startsWith(dataA) || path.startsWith(drive) || path === s.deps.recordFile)).join(', ')}`)
+  })
 
-  // Side B: a fresh game clone (autocrlf on), an empty project, a board repo with only a config: the load.
-  await b.ok(b.project, ['clone', '-q', remote, b.gameRepo])
-  await mkdir(join(b.boardDir, 'data'), { recursive: true })
-  for (const args of [['init', '-q', '-b', 'main'], ['config', 'user.name', 't'], ['config', 'user.email', 't@t']]) await b.ok(b.boardDir, args)
-  await writeFile(join(b.boardDir, '.gitignore'), 'data/\nconfig.json\nnode_modules/\n')
-  await writeFile(join(b.boardDir, 'config.json'), JSON.stringify({ project: b.project, gameRepo: b.gameRepo, port: 4398 }))
-  await b.ok(b.boardDir, ['add', '-A'])
-  await b.ok(b.boardDir, ['commit', '-q', '-m', 'board B'])
-  await writeFile(b.userSettingsFile, JSON.stringify({ permissions: { allow: ['Bash(git status)'] } }))
-  const dataB = join(b.gameRepo, '.workerboard')
-  const stateB = { now: 1794831000000 }
-  const B = () => sideOf(b, { remote, dataDir: dataB, picturesFolder: drive, state: stateB })
-  // The target's board answers: refused.
-  stateB.boards = [{ port: 4398, project: b.project }]
-  let l = B()
-  done = await load(l.roots, l.options, l.deps)
-  assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['board-runs']])
-  stateB.boards = []
-  l = B()
-  done = await load(l.roots, { ...l.options, userSettings: true }, l.deps)
-  assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${l.logs.join('\n')}`)
-  for (const rel of ['.claude/work/B1149.md', '.claude/work/pause.json', '.claude/goals/focus.json']) {
-    assert.equal(blobOf(await readFile(join(b.project, ...rel.split('/')))), blobOf(await readFile(join(a.project, ...rel.split('/')))), `${rel} travelled byte for byte (no CRLF: the data clone says * -text)`)
-  }
-  assert.equal(JSON.parse(await readFile(join(b.project, '.claude', 'work', 'pause.json'), 'utf8')).state, 'pausing', 'pause.json travels as pausing')
-  assert.equal(await readFile(join(b.memoryDir, 'notes.md'), 'utf8'), '# notes\nkeep this\n')
-  assert.equal(await readFile(join(b.boardDir, 'data', 'finished.json'), 'utf8'), '{"B1":1}\n')
-  assert.equal((await stat(join(b.project, '.claude', 'goals', 'focus.json'))).mtimeMs, 1700000000000, 'the time is restored where the blob matches')
-  assert.equal((await stat(join(b.project, 'pictures', 'knight.png'))).mtimeMs, 1700000001234, 'the picture came back from the Drive with its time')
-  assert.equal(JSON.parse(await readFile(join(b.boardDir, 'config.json'), 'utf8')).carried, true, 'config.json written from the carried settings')
-  assert.deepEqual(JSON.parse(await readFile(b.userSettingsFile, 'utf8')).permissions.allow, ['Bash(git status)', 'Bash(npm test)'])
-  assert.ok(l.logs.some(one => /^Loaded \d\d:\d\d: \d+ items \(\d+ written, 0 backed up\), focus G95, 1 pictures/.test(one)), l.logs.join('\n'))
-  assert.ok(l.logs.some(one => /^Board step B40 \(in progress\): Priority: fix; still held for the board PC$/.test(one)) && l.logs.some(one => /^Held word for Worker 4 \(B40\), retype it: look at Q5/.test(one)) && l.logs.some(one => /^This PC lacks: Codex/.test(one)))
-  assert.deepEqual([done.replaced, done.stamp], [[], null], 'nothing was replaced: no backup of files (the user settings alone were backed up before their merge)')
-  assert.equal((await readdir(join(b.boardDir, 'data', 'carry-backup'))).length, 1, 'one stamp folder: the user settings\' backup')
+  step('origin\'s step branch moved on (another PC pushed): the next save refuses the push', async () => {
+    let s, done
+    // Origin's step branch moved on (another PC pushed): the next save refuses the push.
+    const other = join(root, 'other')
+    await a.ok(root, ['clone', '-q', '--branch', 'b1149', remote, other])
+    await writeFile(join(other, 'knight.txt'), 'sheet 3 from elsewhere\n')
+    await a.ok(other, ['commit', '-q', '-am', 'elsewhere'])
+    await a.ok(other, ['push', '-q', 'origin', 'b1149'])
+    await a.ok(a.gameRepo, ['fetch', '-q', 'origin'])
+    await writeFile(join(wt, 'knight.txt'), 'sheet 3 here\n')
+    await a.ok(wt, ['commit', '-q', '-am', 'B1149 here'])
+    s = A()
+    done = await save(s.roots, s.options, s.deps)
+    assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['not-ff']])
+    await a.ok(wt, ['reset', '-q', '--hard', 'origin/b1149'])
+  })
 
-  // B changes a file and saves (its pause travelled as pausing, so the save goes); A loads it.
-  await writeFile(join(b.project, '.claude', 'goals', 'focus.json'), JSON.stringify({ focus: 'G96' }))
-  await writeFile(join(b.boardDir, 'data', 'outbox.jsonl'), '')
-  stateB.now = 1794832000000
-  l = B()
-  done = await save(l.roots, l.options, l.deps)
-  assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${l.logs.join('\n')}`)
-  assert.deepEqual(done.written, ['home/.claude/goals/focus.json'], 'only the changed file is written anew')
-  // A with no record (never loaded, as far as the tool knows) must not save over B's newer data.
-  state.now = 1794833000000
-  s = A()
-  const recordFileA = s.deps.recordFile
-  const recordTextA = await readFile(recordFileA, 'utf8')
-  await rm(recordFileA)
-  done = await save(s.roots, s.options, s.deps)
-  assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['load-first']])
-  assert.match(done.refusals[0].text, /never loaded/)
-  await writeFile(recordFileA, recordTextA)
-  s = A()
-  done = await save(s.roots, s.options, s.deps)
-  assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['load-first']], 'with its record: origin is past this PC\'s last sync')
-  s = A()
-  done = await load(s.roots, s.options, s.deps)
-  assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
-  assert.equal(JSON.parse(await readFile(join(a.project, '.claude', 'goals', 'focus.json'), 'utf8')).focus, 'G96')
-  assert.deepEqual(done.replaced, ['home/.claude/goals/focus.json'])
-  assert.ok(done.stamp !== null && existsSync(join(a.boardDir, 'data', 'carry-backup', done.stamp, 'home', '.claude', 'goals', 'focus.json')), 'the replaced file is backed up outside the game repo')
-  assert.equal(existsSync(join(a.gameRepo, 'carry-backup')), false)
+  step('B loads: refused while its board answers, then byte for byte, the times, the pause, the pictures, the settings', async () => {
+    let done, l
+    // Side B: a fresh game clone (autocrlf on), an empty project, a board repo with only a config: the load.
+    await b.ok(b.project, ['clone', '-q', remote, b.gameRepo])
+    await mkdir(join(b.boardDir, 'data'), { recursive: true })
+    for (const args of [['init', '-q', '-b', 'main'], ['config', 'user.name', 't'], ['config', 'user.email', 't@t']]) await b.ok(b.boardDir, args)
+    await writeFile(join(b.boardDir, '.gitignore'), 'data/\nconfig.json\nnode_modules/\n')
+    await writeFile(join(b.boardDir, 'config.json'), JSON.stringify({ project: b.project, gameRepo: b.gameRepo, port: 4398 }))
+    await b.ok(b.boardDir, ['add', '-A'])
+    await b.ok(b.boardDir, ['commit', '-q', '-m', 'board B'])
+    await writeFile(b.userSettingsFile, JSON.stringify({ permissions: { allow: ['Bash(git status)'] } }))
+    dataB = join(b.gameRepo, '.workerboard')
+    stateB = { now: 1794831000000 }
+    B = () => sideOf(b, { remote, dataDir: dataB, picturesFolder: drive, state: stateB })
+    // The target's board answers: refused.
+    stateB.boards = [{ port: 4398, project: b.project }]
+    l = B()
+    done = await load(l.roots, l.options, l.deps)
+    assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['board-runs']])
+    stateB.boards = []
+    l = B()
+    done = await load(l.roots, { ...l.options, userSettings: true }, l.deps)
+    assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${l.logs.join('\n')}`)
+    for (const rel of ['.claude/work/B1149.md', '.claude/work/pause.json', '.claude/goals/focus.json']) {
+      assert.equal(blobOf(await readFile(join(b.project, ...rel.split('/')))), blobOf(await readFile(join(a.project, ...rel.split('/')))), `${rel} travelled byte for byte (no CRLF: the data clone says * -text)`)
+    }
+    assert.equal(JSON.parse(await readFile(join(b.project, '.claude', 'work', 'pause.json'), 'utf8')).state, 'pausing', 'pause.json travels as pausing')
+    assert.equal(await readFile(join(b.memoryDir, 'notes.md'), 'utf8'), '# notes\nkeep this\n')
+    assert.equal(await readFile(join(b.boardDir, 'data', 'finished.json'), 'utf8'), '{"B1":1}\n')
+    assert.equal((await stat(join(b.project, '.claude', 'goals', 'focus.json'))).mtimeMs, 1700000000000, 'the time is restored where the blob matches')
+    assert.equal((await stat(join(b.project, 'pictures', 'knight.png'))).mtimeMs, 1700000001234, 'the picture came back from the Drive with its time')
+    assert.equal(JSON.parse(await readFile(join(b.boardDir, 'config.json'), 'utf8')).carried, true, 'config.json written from the carried settings')
+    assert.deepEqual(JSON.parse(await readFile(b.userSettingsFile, 'utf8')).permissions.allow, ['Bash(git status)', 'Bash(npm test)'])
+    assert.ok(l.logs.some(one => /^Loaded \d\d:\d\d: \d+ items \(\d+ written, 0 backed up\), focus G95, 1 pictures/.test(one)), l.logs.join('\n'))
+    assert.ok(l.logs.some(one => /^Board step B40 \(in progress\): Priority: fix; still held for the board PC$/.test(one)) && l.logs.some(one => /^Held word for Worker 4 \(B40\), retype it: look at Q5/.test(one)) && l.logs.some(one => /^This PC lacks: Codex/.test(one)))
+    assert.deepEqual([done.replaced, done.stamp], [[], null], 'nothing was replaced: no backup of files (the user settings alone were backed up before their merge)')
+    assert.equal((await readdir(join(b.boardDir, 'data', 'carry-backup'))).length, 1, 'one stamp folder: the user settings\' backup')
+  })
 
-  // A changes locally without saving: the next load refuses; --park backs up and goes on; --undo puts it back.
-  await writeFile(join(a.project, '.claude', 'goals', 'focus.json'), JSON.stringify({ focus: 'G97-local' }))
-  s = A()
-  done = await load(s.roots, s.options, s.deps)
-  assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['changed-here']])
-  s = A()
-  done = await load(s.roots, { ...s.options, park: true }, s.deps)
-  assert.equal(done.ok, true)
-  assert.equal(JSON.parse(await readFile(join(a.project, '.claude', 'goals', 'focus.json'), 'utf8')).focus, 'G96')
-  const parkStamp = done.stamp
-  state.boards = [{ port: 4399, project: a.project }]
-  s = A()
-  assert.deepEqual((await load(s.roots, { ...s.options, undo: parkStamp }, s.deps)).refusals.map(one => one.code), ['board-runs'], '--undo passes the same guards')
-  state.boards = []
-  s = A()
-  done = await load(s.roots, { ...s.options, undo: parkStamp }, s.deps)
-  assert.deepEqual([done.ok, done.restored], [true, 2], 'the parked file and the board\'s config.json (backed up with every load) are put back')
-  assert.equal(JSON.parse(await readFile(join(a.project, '.claude', 'goals', 'focus.json'), 'utf8')).focus, 'G97-local')
-  await writeFile(join(a.project, '.claude', 'goals', 'focus.json'), JSON.stringify({ focus: 'G96' }))
+  step('B changes a file and saves; A with no record or past its last sync refuses to save, then loads B\'s change with a backup', async () => {
+    let s, done, l
+    // B changes a file and saves (its pause travelled as pausing, so the save goes); A loads it.
+    await writeFile(join(b.project, '.claude', 'goals', 'focus.json'), JSON.stringify({ focus: 'G96' }))
+    await writeFile(join(b.boardDir, 'data', 'outbox.jsonl'), '')
+    stateB.now = 1794832000000
+    l = B()
+    done = await save(l.roots, l.options, l.deps)
+    assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${l.logs.join('\n')}`)
+    assert.deepEqual(done.written, ['home/.claude/goals/focus.json'], 'only the changed file is written anew')
+    // A with no record (never loaded, as far as the tool knows) must not save over B's newer data.
+    state.now = 1794833000000
+    s = A()
+    const recordFileA = s.deps.recordFile
+    const recordTextA = await readFile(recordFileA, 'utf8')
+    await rm(recordFileA)
+    done = await save(s.roots, s.options, s.deps)
+    assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['load-first']])
+    assert.match(done.refusals[0].text, /never loaded/)
+    await writeFile(recordFileA, recordTextA)
+    s = A()
+    done = await save(s.roots, s.options, s.deps)
+    assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['load-first']], 'with its record: origin is past this PC\'s last sync')
+    s = A()
+    done = await load(s.roots, s.options, s.deps)
+    assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
+    assert.equal(JSON.parse(await readFile(join(a.project, '.claude', 'goals', 'focus.json'), 'utf8')).focus, 'G96')
+    assert.deepEqual(done.replaced, ['home/.claude/goals/focus.json'])
+    assert.ok(done.stamp !== null && existsSync(join(a.boardDir, 'data', 'carry-backup', done.stamp, 'home', '.claude', 'goals', 'focus.json')), 'the replaced file is backed up outside the game repo')
+    assert.equal(existsSync(join(a.gameRepo, 'carry-backup')), false)
+  })
 
-  // A practice save pushes no step branch and goes to the practice branch; a final save after a practice LOAD is refused.
-  await writeFile(join(wt, 'knight.txt'), 'sheet 4\n')
-  await a.ok(wt, ['commit', '-q', '-am', 'B1149 sheet 4'])
-  const practiceData = join(root, 'A', 'practice-data')
-  s = sideOf(a, { remote, dataDir: practiceData, picturesFolder: drive, keepSetFile: keepSet, state })
-  done = await save(s.roots, { ...s.options, practice: true }, s.deps)
-  assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
-  assert.deepEqual(done.branchesPushed, [], 'a practice save pushes no step branch')
-  assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b1149'])).slice(0, 40), line(await a.git(a.gameRepo, ['rev-parse', 'origin/b1149'])), 'origin\'s b1149 did not move')
-  assert.equal(line(await a.git(practiceData, ['rev-parse', '--abbrev-ref', 'HEAD'])), PRACTICE_BRANCH)
-  const practiceB = join(root, 'B', 'practice-data')
-  l = sideOf(b, { remote, dataDir: practiceB, picturesFolder: drive, state: stateB })
-  done = await load(l.roots, { ...l.options, practice: true }, l.deps)
-  assert.equal(done.ok, true, JSON.stringify(done.refusals))
-  assert.equal(JSON.parse(await readFile(join(b.project, '.claude', 'work', 'pause.json'), 'utf8')).by, 'carry load --practice', 'a practice load starts paused')
-  l = sideOf(b, { remote, dataDir: practiceB, picturesFolder: drive, state: stateB })
-  done = await save(l.roots, l.options, l.deps)
-  assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['practice-loaded']], 'B\'s own final sync stands (the record keeps one per branch): only the practice load refuses')
-  // The plan's order in the ONE default folder: a final dry run (no folder), a practice save (the practice orphan), a final save
-  // (the final orphan), a practice save again (the local practice branch, switched to, not made again), a final load.
-  const dataC = join(root, 'C-data')
-  s = sideOf(a, { remote, dataDir: dataC, picturesFolder: drive, keepSetFile: keepSet, state })
-  assert.equal((await save(s.roots, { ...s.options, dryRun: true }, s.deps)).ok, true)
-  assert.equal(existsSync(dataC), false)
-  s = sideOf(a, { remote, dataDir: dataC, picturesFolder: drive, keepSetFile: keepSet, state })
-  done = await save(s.roots, { ...s.options, practice: true }, s.deps)
-  assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
-  s = sideOf(a, { remote, dataDir: dataC, picturesFolder: drive, keepSetFile: keepSet, state })
-  done = await save(s.roots, s.options, s.deps)
-  assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
-  assert.equal(line(await a.git(dataC, ['rev-parse', '--abbrev-ref', 'HEAD'])), DATA_BRANCH)
-  s = sideOf(a, { remote, dataDir: dataC, picturesFolder: drive, keepSetFile: keepSet, state })
-  done = await save(s.roots, { ...s.options, practice: true }, s.deps)
-  assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
-  assert.equal(line(await a.git(dataC, ['rev-parse', '--abbrev-ref', 'HEAD'])), PRACTICE_BRANCH)
-  // A fresh landing lock refuses both.
-  state.lockAgeMs = 60_000
-  s = A()
-  assert.deepEqual((await save(s.roots, s.options, s.deps)).refusals.map(one => one.code), ['landing'])
-  assert.deepEqual((await load(s.roots, s.options, s.deps)).refusals.map(one => one.code), ['landing'])
-  state.lockAgeMs = null
-  // The data folder stays out of the game checkout's view only once part A's ignore line is there: here, status names it.
-  assert.ok(lines(await a.git(a.gameRepo, ['status', '--porcelain'])).some(one => /\.workerboard/.test(one)), 'without part A the game checkout sees the folder (part A ignores it)')
-  assert.ok(relative(a.gameRepo, dataA).startsWith('.workerboard'))
+  step('A changes locally without saving: the load refuses, --park backs up and goes on, --undo puts it back (through the same guards)', async () => {
+    let s, done
+    // A changes locally without saving: the next load refuses; --park backs up and goes on; --undo puts it back.
+    await writeFile(join(a.project, '.claude', 'goals', 'focus.json'), JSON.stringify({ focus: 'G97-local' }))
+    s = A()
+    done = await load(s.roots, s.options, s.deps)
+    assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['changed-here']])
+    s = A()
+    done = await load(s.roots, { ...s.options, park: true }, s.deps)
+    assert.equal(done.ok, true)
+    assert.equal(JSON.parse(await readFile(join(a.project, '.claude', 'goals', 'focus.json'), 'utf8')).focus, 'G96')
+    const parkStamp = done.stamp
+    state.boards = [{ port: 4399, project: a.project }]
+    s = A()
+    assert.deepEqual((await load(s.roots, { ...s.options, undo: parkStamp }, s.deps)).refusals.map(one => one.code), ['board-runs'], '--undo passes the same guards')
+    state.boards = []
+    s = A()
+    done = await load(s.roots, { ...s.options, undo: parkStamp }, s.deps)
+    assert.deepEqual([done.ok, done.restored], [true, 2], 'the parked file and the board\'s config.json (backed up with every load) are put back')
+    assert.equal(JSON.parse(await readFile(join(a.project, '.claude', 'goals', 'focus.json'), 'utf8')).focus, 'G97-local')
+    await writeFile(join(a.project, '.claude', 'goals', 'focus.json'), JSON.stringify({ focus: 'G96' }))
+  })
+
+  step('a practice save and load, and the plan\'s order in the one default folder', async () => {
+    let s, done, l
+    // A practice save pushes no step branch and goes to the practice branch; a final save after a practice LOAD is refused.
+    await writeFile(join(wt, 'knight.txt'), 'sheet 4\n')
+    await a.ok(wt, ['commit', '-q', '-am', 'B1149 sheet 4'])
+    const practiceData = join(root, 'A', 'practice-data')
+    s = sideOf(a, { remote, dataDir: practiceData, picturesFolder: drive, keepSetFile: keepSet, state })
+    done = await save(s.roots, { ...s.options, practice: true }, s.deps)
+    assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
+    assert.deepEqual(done.branchesPushed, [], 'a practice save pushes no step branch')
+    assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b1149'])).slice(0, 40), line(await a.git(a.gameRepo, ['rev-parse', 'origin/b1149'])), 'origin\'s b1149 did not move')
+    assert.equal(line(await a.git(practiceData, ['rev-parse', '--abbrev-ref', 'HEAD'])), PRACTICE_BRANCH)
+    const practiceB = join(root, 'B', 'practice-data')
+    l = sideOf(b, { remote, dataDir: practiceB, picturesFolder: drive, state: stateB })
+    done = await load(l.roots, { ...l.options, practice: true }, l.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.equal(JSON.parse(await readFile(join(b.project, '.claude', 'work', 'pause.json'), 'utf8')).by, 'carry load --practice', 'a practice load starts paused')
+    l = sideOf(b, { remote, dataDir: practiceB, picturesFolder: drive, state: stateB })
+    done = await save(l.roots, l.options, l.deps)
+    assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['practice-loaded']], 'B\'s own final sync stands (the record keeps one per branch): only the practice load refuses')
+    // The plan's order in the ONE default folder: a final dry run (no folder), a practice save (the practice orphan), a final save
+    // (the final orphan), a practice save again (the local practice branch, switched to, not made again), a final load.
+    const dataC = join(root, 'C-data')
+    s = sideOf(a, { remote, dataDir: dataC, picturesFolder: drive, keepSetFile: keepSet, state })
+    assert.equal((await save(s.roots, { ...s.options, dryRun: true }, s.deps)).ok, true)
+    assert.equal(existsSync(dataC), false)
+    s = sideOf(a, { remote, dataDir: dataC, picturesFolder: drive, keepSetFile: keepSet, state })
+    done = await save(s.roots, { ...s.options, practice: true }, s.deps)
+    assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
+    s = sideOf(a, { remote, dataDir: dataC, picturesFolder: drive, keepSetFile: keepSet, state })
+    done = await save(s.roots, s.options, s.deps)
+    assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
+    assert.equal(line(await a.git(dataC, ['rev-parse', '--abbrev-ref', 'HEAD'])), DATA_BRANCH)
+    s = sideOf(a, { remote, dataDir: dataC, picturesFolder: drive, keepSetFile: keepSet, state })
+    done = await save(s.roots, { ...s.options, practice: true }, s.deps)
+    assert.equal(done.ok, true, `${JSON.stringify(done.refusals)}\n${s.logs.join('\n')}`)
+    assert.equal(line(await a.git(dataC, ['rev-parse', '--abbrev-ref', 'HEAD'])), PRACTICE_BRANCH)
+  })
+
+  step('a fresh landing lock refuses both; without part A the game checkout sees the data folder', async () => {
+    let s
+    // A fresh landing lock refuses both.
+    state.lockAgeMs = 60_000
+    s = A()
+    assert.deepEqual((await save(s.roots, s.options, s.deps)).refusals.map(one => one.code), ['landing'])
+    assert.deepEqual((await load(s.roots, s.options, s.deps)).refusals.map(one => one.code), ['landing'])
+    state.lockAgeMs = null
+    // The data folder stays out of the game checkout's view only once part A's ignore line is there: here, status names it.
+    assert.ok(lines(await a.git(a.gameRepo, ['status', '--porcelain'])).some(one => /\.workerboard/.test(one)), 'without part A the game checkout sees the folder (part A ignores it)')
+    assert.ok(relative(a.gameRepo, dataA).startsWith('.workerboard'))
+  })
 })
 
 test('the real case (chat 2\'s fixture, B2\'s set and B3\'s pictures for real): B1149\'s local-only branch is pushed, the review step only warns, Branch: none is skipped, the board step is listed, pause.json travels as pausing, the held word is kept, the key never travels', LONG, async t => {
@@ -665,4 +710,13 @@ test('T5.2 A8, the switched-on layout for real (chat 1\'s review 1-4): a data ho
   await c.ok(rootsC3.dataDir, ['checkout', '-q', '--orphan', PRACTICE_BRANCH])
   const dryMixed = await save({ ...rootsC3, config: rootsC3.configGiven }, { log: () => {}, dryRun: true, now: 1794836000000 }, { ...depsOf(c), recordFile: rootsC3.recordFile })
   assert.deepEqual([dryMixed.ok, dryMixed.refusals.map(one => one.code)], [false, ['layout']], 'the dry run looks at the branch\'s tree')
+})
+
+test('F88: the test\'s git runner gives every call LOAD_ROOM times the bound the code asks for (or the default), and passes the rest on', async () => {
+  const asked = []
+  const run = roomy(async (cwd, args, options) => { asked.push([cwd, args, options]); return { code: 0, out: '', err: '' } })
+  await run('here', ['status'])
+  await run('there', ['push', '-q', 'origin', 'main'], { timeoutMs: 61_000, input: 'paths' })
+  assert.deepEqual(asked, [['here', ['status'], { timeoutMs: LOCAL_MS * LOAD_ROOM }], ['there', ['push', '-q', 'origin', 'main'], { timeoutMs: 61_000 * LOAD_ROOM, input: 'paths' }]])
+  assert.equal(LOAD_ROOM, 3)
 })

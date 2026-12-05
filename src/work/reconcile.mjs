@@ -5,7 +5,8 @@
 
 import { GIVE_BACK_GUARD, GIVE_GUARD, flowHandsOut, mayMove, statesOf } from './flow.mjs'
 import { blockersOpen, overlapsIn, waitWords } from './guards.mjs'
-import { HAND_OUT_DEFAULTS, idleWorkers, oldQueued, readyList, strandedGives, workerStart } from './handOut.mjs'
+import { idleWorkers, nobodyMay, oldQueued, readyList, strandedGives, workerStart } from './handOut.mjs'
+import { followUpMsOf } from './readyNow.mjs'
 import { NET_MS } from './handover.mjs'
 import { handedBackOf } from '../clearOwed.mjs'
 import { earlierOfCard, shortAnswer } from './autopilot.mjs'
@@ -272,6 +273,9 @@ export function reconcile({ store, flow = store.flow, lanes = [], now, times, pr
       // move of a step whose worker rests reads the lanes, above.
       // Signals change 3: the give-back is the hand-over's and the owner-gone repair's (the work API's give-back path), never a refresh's.
       if (move.to === 'queued' || move.from === 'queued' || move.when === REST_GUARD || move.when === GIVE_BACK_GUARD) continue
+      // P3 (chat 1's review of B1629, 2026-11-30): a step in the go-live line is moved by the line's runner alone (line-landed, line-returned,
+      // line-out), never by a refresh: "in line → review" without a landing would leave a step in review that nobody checks.
+      if (move.from === 'in line') continue
       // This move's own guard (mayMove holds when any of the server's moves to that state does: the review of the
       // incident fixes, where the queue of a fix was named under B303's move, without a worker).
       if (!mayMove({ ...flow, [kind]: { ...flow[kind], moves: [move] } }, item, move.to, 'server', { store: { items }, freeChats: new Set(), now, overlaps, hasPartner, prefix }).ok) continue
@@ -311,7 +315,8 @@ export function reconcile({ store, flow = store.flow, lanes = [], now, times, pr
   // Redesign Part 2 (2026-10-25): the hand-out. One ready list, in the board's order; the give itself is the hand-over's one
   // decision at a worker's turn end (T8.5, handover.mjs), which hands each worker the list's first task it may take. Here
   // only one more worker is asked of the main chat, when ready tasks wait and no worker is free for them.
-  const followUpMs = Math.max(0, Number.isFinite(settings.followUpMinutes) ? settings.followUpMinutes : HAND_OUT_DEFAULTS.followUpMinutes) * MIN
+  // B1598: the one rule of the follow-up time (readyNow.mjs), shared with the hand-over decided from the kept state.
+  const followUpMs = followUpMsOf(settings.followUpMinutes)
   const ready = readyList(items, { now, focus, focusGoals, backup, backupGoals, followUpMs, standardHold, routingHeld, prefix, beyondFocus: settings.handOutBeyondFocus === true })
   // B1273: and while the Claude app is on another account (pause.mjs `awayOver`: an `isHolding` state of its own).
   const handOutHeld = isHolding(store.pause) || store.pause?.state === 'resuming' || limitsFull === true
@@ -342,5 +347,6 @@ export function reconcile({ store, flow = store.flow, lanes = [], now, times, pr
   const start = asked === null ? null : asked.spawn > 0 ? { spawn: asked.spawn } : Array.isArray(asked.passedOver) ? null : asked
   // B1304: a new worker asked for in their place (`replaces`), or held as the last launch started nothing (`held`): the notice says which.
   const replacement = passedOver.length === 0 ? null : asked.replaces === true ? { asked: true } : Number.isFinite(asked.held?.at) ? { heldAt: asked.held.at } : null
-  return { moves, deliveries, flags, notes, partnerAsks, escalations, restFree, handedBack: [...handedBack], ready, start, retired, stranded, handOutHeld, startsByWake: wakeable !== null, passedOver, replacement }
+  const nobody = !handsOut || !isHandoverOn ? [] : nobodyMay({ ready: ready.ready, lanes: live, maxWorkers: settings.maxWorkers, items, sent, now, prefix, wakeable })
+  return { moves, deliveries, flags, notes, partnerAsks, escalations, restFree, handedBack: [...handedBack], ready, nobody, start, retired, stranded, handOutHeld, startsByWake: wakeable !== null, passedOver, replacement }
 }

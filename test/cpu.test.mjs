@@ -17,7 +17,7 @@ import vm from 'node:vm'
 import { createBoard } from '../server.mjs'
 import { configProblem, parseConfig } from '../src/config.mjs'
 import {
-  affinityMask, boardChanges, changesFor, chosenProcesses, cpuLimiter, LIST_SCRIPT, logicalCores, lowCores, parseLevel, parseListing, readLevel, RESTORE_PASSES, saveLevel, sessionOf, sessionsOfCards,
+  affinityMask, boardChanges, changesFor, chosenProcesses, cpuLimiter, LIST_SCRIPT, logicalCores, lowCores, parseLevel, parseListing, readKept, RESTORE_PASSES, saveLevel, sessionOf, sessionsOfCards,
 } from '../src/cpu.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -72,18 +72,18 @@ test('the level is kept in the data folder and read back; without it the setting
   const dir = await mkdtemp(join(tmpdir(), 'cpu-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const file = join(dir, 'data', 'cpu.json')
-  assert.equal(await readLevel(file), 'full')
-  assert.equal(await readLevel(file, 'low'), 'low')
-  assert.equal(await readLevel(file, 'nonsense'), 'full')
+  assert.equal((await readKept(file)).level, 'full')
+  assert.equal((await readKept(file, 'low')).level, 'low')
+  assert.equal((await readKept(file, 'nonsense')).level, 'full')
   await saveLevel(file, 'low', 1234)
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { level: 'low', at: 1234 })
-  assert.equal(await readLevel(file, 'full'), 'low')
+  assert.equal((await readKept(file, 'full')).level, 'low')
   await writeFile(file, '{ "level": "strong" }')
-  assert.equal(await readLevel(file, 'full'), 'low')
+  assert.equal((await readKept(file, 'full')).level, 'low')
   await writeFile(file, '{ "level": "gentle" }')
-  assert.equal(await readLevel(file, 'low'), 'full')
+  assert.equal((await readKept(file, 'low')).level, 'full')
   await writeFile(file, '{ broken')
-  assert.equal(await readLevel(file, 'low'), 'low')
+  assert.equal((await readKept(file, 'low')).level, 'low')
 })
 
 test('config.json may give the default level (the old names read on), and a wrong one stops the board with one line', () => {
@@ -192,15 +192,18 @@ test('a process listing in PowerShell\'s JSON, also a single one', () => {
 
 test('B735: the listing script asks for the command lines of the chats, node, codex and Edge, and is plain PowerShell (no JavaScript placeholder left in it)', () => {
   // The first real run found every command line empty: the placeholder of a template sat in a plain string.
-  assert.ok(LIST_SCRIPT.includes("('claude.exe','node.exe','codex.exe','msedge.exe') -contains $_.Name.ToLower()"))
+  assert.ok(LIST_SCRIPT.includes("('claude.exe','node.exe','codex.exe','msedge.exe','powershell.exe') -contains $_.Name.ToLower()"))
   assert.ok(!LIST_SCRIPT.includes('${'))
 })
 
 test('B735: the PowerShell helper gets BelowNormal from the board at once, so a board at Idle is never starved by its own helper', () => {
   // The first real switch back to Full took minutes: the helper inherited Idle and a busy PC never ran it.
+  // B1603: PowerShell starts through the board's one child runner, which sets the asked priority right after the start.
   const source = readFileSyncForTest(join(HERE, '..', 'src', 'cpu.mjs'), 'utf8')
-  const spawnAt = source.indexOf("spawn('powershell.exe'")
-  const lowerAt = source.indexOf('setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL)')
+  assert.match(source, /runHere\)\('powershell\.exe', \[[^\]]*\], \{ input, timeoutMs, maxBuffer: POWERSHELL_MAX_BUFFER, priority: osConstants\.priority\.PRIORITY_BELOW_NORMAL \}\)/)
+  const runner = readFileSyncForTest(join(HERE, '..', 'src', 'spawnThread.mjs'), 'utf8')
+  const spawnAt = runner.indexOf('child = tools.spawn(job.file, job.args')
+  const lowerAt = runner.indexOf('tools.setPriority(child.pid, job.priority)')
   assert.ok(spawnAt > 0 && lowerAt > spawnAt)
 })
 

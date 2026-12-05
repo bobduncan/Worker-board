@@ -146,7 +146,7 @@ function refineStopLineOf(id, rounds, { step, held }) {
 
 export function stepStatusOf(step, ctx = {}) {
   if (step === null || step === undefined || (valueOf(step, 'Kind') ?? 'step') !== 'step') return null
-  const { items = new Map(), held = null, ready = null, outbox = [], now = null, workerOf = () => null, openChecks = new Set(), recaps = null, prefix = '', byAbout = null, asksOf = null, assets = [] } = ctx
+  const { items = new Map(), held = null, ready = null, outbox = [], now = null, workerOf = () => null, openChecks = new Set(), recaps = null, prefix = '', byAbout = null, asksOf = null, assets = [], golive = null } = ctx
   const id = valueOf(step, 'Id')
   const state = valueOf(step, 'State')
   const link = typeof id === 'string' ? `#details=${id}` : null
@@ -196,6 +196,14 @@ export function stepStatusOf(step, ctx = {}) {
       const who = workerOf(id) ?? owner
       return status('working', 'Working', `${who ?? 'a worker'} is on it`, 'working', { ...base, who })
     }
+    // P3: a reviewed board branch waits in the go-live line; its worker is free (src/work/goliveLine.mjs).
+    case 'in line': {
+      const kept = Array.isArray(golive?.items) ? golive.items : []
+      const place = kept.findIndex(one => one.step === id) + 1
+      const one = kept[place - 1]
+      const words = place === 0 ? 'in the go-live line' : one.state === 'landing' ? `in the go-live line, place ${place}: landing now` : `in the go-live line, place ${place}${one.held ? ' (held)' : ''}`
+      return status('line', 'In line', words, 'review', { ...base, who: owner })
+    }
     case 'queued': return status('given', 'Queued', owner === null ? 'given to a worker' : `given to ${owner}`, 'queued', { ...base, who: owner })
     case 'refined': {
       // The hand-out's own answer, never a guess: held with its why, or on its list.
@@ -227,13 +235,14 @@ export function stepStatusOf(step, ctx = {}) {
         const ids = asks.map(ask => valueOf(ask, 'Id'))
         return withLine(status('partner', 'Waits for your partner', `waits for your partner: ${ids.join(', ')}`, 'partner', { ...base, why: ids.join(', '), toAdvisor: false, held: false, where: 'partner' }))
       }
-      const where = refineStateOf({ refined: refinedOfItem(items, step) })
+      const refined = refinedOfItem(items, step)
+      const where = refineStateOf({ refined })
       if (where === 'answers') return refine('its refine waits for your answers', 'answers')
       const about = wordsAbout(id, { outbox, byAbout, asks: [] })
       // B312: the board's own rounds reached their cap without a new answer since: the refine gate stopped on it.
       const last = about.at(-1)
       const lastSent = last === undefined || !Number.isFinite(last.at) || !Number.isFinite(now) ? '' : ` (last sent ${sinceClock(last.at, now)})`
-      const stop = refineStop({ id, item: { history: step.sections?.get('History') ?? [] } }, about.filter(one => one.command === 'refine'))
+      const stop = refineStop({ id, refined, item: { history: step.sections?.get('History') ?? [] } }, about.filter(one => one.command === 'refine'))
       if (stop !== null) {
         const rounds = `${stop.rounds} round${stop.rounds === 1 ? '' : 's'}`
         return refine(`its refine stopped after ${rounds}: no word in flight${lastSent}`, 'stopped', { lastSent: last?.at ?? null, stop: refineStopLineOf(id, rounds, { step, held }) })
@@ -339,7 +348,8 @@ export const plainStatusOf = state => ({ kind: state ?? 'unknown', label: state 
 export const FREE_SIGNAL_MINUTES = 10
 const UNSTARTED = ['new', 'refined']
 /** The states of a blocker that someone has (given, at work, in review): a step it blocks is that one's, not the signal's. */
-const BLOCKER_AT_WORK = ['queued', 'taken', 'in progress', 'waiting on you', 'review']
+// P3: a step in the go-live line holds its files until it is live (handOut.mjs COUNTS_FOR_TOUCHES): someone has it.
+const BLOCKER_AT_WORK = ['queued', 'taken', 'in progress', 'waiting on you', 'in line', 'review']
 
 /** The goal and the goals under it in the goal map's nodes (`children`). B1295: the review-held rule reads it too (watch.mjs). */
 export function focusGoalsOf(focus, nodes) {
@@ -349,8 +359,8 @@ export function focusGoalsOf(focus, nodes) {
   return new Set(found)
 }
 
-/** The time the board was off (`gaps`, `[{ from, to }]`) between `from` and `now`, in ms. */
-const offBetween = (gaps, from, now) => (gaps ?? []).reduce((sum, gap) => sum + Math.max(0, Math.min(gap.to, now) - Math.max(gap.from, from)), 0)
+/** The time the board was off (`gaps`, `[{ from, to }]`) between `from` and `now`, in ms. B1693: the repair old-hold counts by it too. */
+export const offBetween = (gaps, from, now) => (gaps ?? []).reduce((sum, gap) => sum + Math.max(0, Math.min(gap.to, now) - Math.max(gap.from, from)), 0)
 
 /** The blockers a hand-out hold names ("blocked by B9000 (in progress), B9001 (review)"), by id. */
 const blockersOf = why => [...new Set(String(why ?? '').match(/\bB\d+\b/g) ?? [])].sort()
@@ -375,7 +385,8 @@ export function causeClassOf(one) {
 
 /**
  * Why a cause is left out of the signal (someone already has it), or null: a word to the Advisor in flight or held, a refine
- * that waits for the person's answers or for the partner's, a refine the gate stopped on or has in its line (`skip`), a rebuild
+ * that waits for the person's answers or for the partner's, a refine the gate stopped on or has in its line (`skip`), a step the
+ * Advisor has (B1691, `skip`: its round was only just written, or its refine word is open, also on the ready list), a rebuild
  * hold (`skip`), a step held by a blocker that someone has.
  */
 export function leftOutWhy(one, { items, skip }) {

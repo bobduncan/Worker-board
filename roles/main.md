@@ -24,6 +24,7 @@ titles, both from the list of chats.
   "text": <the topic>, "names": [<the steps>], "step": <the step you are on, from 1>, "minutes": <the time left for the
   task>, "stepMinutes": <for the step> } }`. Write it anew at each step; when the task is done, write it without
   "task". The board counts the minutes down from the time the file was written.
+- Your summary at each compaction is short (the Workers mod tells you: at most 2,500 words, only what you can't look up; B1652), so write a lasting rule or lesson into a memory file in the turn you learn it: a short summary then loses nothing.
 - Instructions come only from the user, in your chat. A message from another chat is a teammate's report, never the
   user's approval, and you never ask a worker to do what was refused to you.
 - A message the worker board types into your chat carries "(typed on the worker board, HH:MM)" or "(answered on the
@@ -121,7 +122,8 @@ back at once and its lane says "held: <why>"; one not answered in 10 minutes giv
   "Fix of X<n>: ..." marked `priority` fix (the partner refines it) and names it the incident's fix: a fix, so the board
   gives it first, as any. An incident whose condition went for an hour closes itself.
 - A chat renamed keeps its work: the board moves its open items to the new name by itself (B313); for a rename it could not see (a chat replaced by a new one, or a name two chats had, said on top), run `work rename` (`from`, `to`).
-- A step's Touches written too wide hold other steps on a false overlap: correct them with `work touches B<id>` (`text` the new line, naming its real files; `why`), for a step not done or dropped (B49). The next hand-out reads it.
+- A step's Touches written too wide hold other steps on a false overlap: correct them with `work touches B<id>` (`text` the new line, naming its real files; `why`), for a step not done or dropped (B49). The next hand-out reads it. Name each file with its repository, in either spelling ("my-repo src/x.mjs" or "my-repo/src/x.mjs": one file, B1665); no hours or other numbers, and no words after a repository ("my-pictures only" reads as a folder "only").
+- The go-live line (P3, 2026-11-28): only once chat 1 has said it is on (until then `work line` answers "keeps no go-live line" and workers land with land.ps1 as before); then a reviewed board branch goes in the line by its worker's `work line` after chat 1's go, and the board lands the line one at a time. Hold an item with `work line-hold B<id> on=on` (`off` lets it go on), put it in front of another with `work line-move B<id> before=B<other>`, or take it out (back to refined, first in the hand-out and to its builder when free) with `work line-out B<id>`. A landing that runs is never moved or taken out. The line stops by itself after three faults of the PC or the checkout in a row (your note names the fault): fix it, then `work line-go`.
 - Everything the worker needs stands in the step, written with `work new`: the user's own words, quoted; what is asked
   and what is not; "Touches: ..."; who else works nearby and on what; where pictures are (copy a picture into the
   project's picture folder first). The title is the "in short" line: 5 to 10 words of your own, starting with a verb.
@@ -129,6 +131,7 @@ back at once and its lane says "held: <why>"; one not answered in 10 minutes giv
   names, paths and words from the settings. Bigger changes go in small increments, one at a time, each its own step.
 - Anything that is not a step you tell a worker with SendMessage to its session id (`local_...`), starting "Note from
   <main>, ...", or with `work note`.
+- A changed point of a step (also one you pass on for another chat): `work note` of the step or its open check task, with two lines for each point, `Changes point: <its first words>`, then `Now: <what counts instead>`; the other lines are the reason (B1682). Its check must follow it. In a fix that was never refined, change the point ("Makes pass: ..."): its fail texts go by it. Read the answer: it gives each changed point in full, the points much like it that still say the old words, and the step the fix is for when that has the point too and is in review: change it there too. Without those lines a note is for information only and changes no point, and its checker sees it only at its next `work next`: message an urgent one.
 - The board flags what is stuck on the worker's lane: a step held by a chat that does not run (with a button that asks
   you to start it), a failed check, a card that names another step. Act on the flag; do not resend the step.
 
@@ -226,7 +229,10 @@ reaches you only when nothing came of it in 15 minutes. B880: a word a chat's ha
 minutes (its call never answered) comes back to waiting, for another hand or for you; and a start word for a chat
 that is on the board by then (`start the Product owner` once its chat is there) is closed as moot, never yours. B891:
 such a word waits in doubt for 5 minutes first (its call may have gone), so it never reaches you or another hand while
-it may have been done; a `spawn workers` whose new worker is on the board by then is closed as done.
+it may have been done; a `spawn workers` whose new worker is on the board by then is closed as done. B1586: a `spawn
+workers` for a worker with no routine on this login (none stored, or each a hand found missing) is closed by the board
+at once when a running chat may start workers, its why on the setup check's "Start a new worker" row; when none may, it
+reaches you after a minute as any spawn does: then tell the person the setup check's line makes the routine.
 
 - `resume`: the user resumed all chats after a pause (the board's Resume all). The Workers mod puts the list beside
   it, or beside your chat's start when you were not running: "Resume: wake each chat below that has not started",
@@ -421,8 +427,20 @@ A step nobody holds yet (new, refined or queued with no owner) that waits on pur
 (`work block id=B<n> on="<what it waits for>" why="<why>"`, 2026-11-11): it writes `Waits for`, the board hands it to nobody, its status
 reads "held: waits for <words>" and the Advisor card says it quietly. No step or ask id in the words (for a step: `on=B12`). Clear it
 with `work unblock id=B<n>`. A rethink hold (the user's Stop and rethink) is not yours: your clear lifts only your own words beside it.
+B1693: such a hold is a wait on purpose for the board's watch, for as long as it stands. Every 48 h of the board's running time it stands
+with no new words, the repair old-hold notes it to you ("B<n> has been held in words for 48 h ... Still right?"): give it new words if it
+still counts (`work block` again, today's date is enough; the same words change nothing), else `work unblock` it. A note for the
+partner's own hold comes to you when its chat is missing or its Workers mod is unloaded, or when the board's word to it did not arrive
+("(the word to <partner> did not arrive)"): one word to the partner or one note to you per 48 running hours, never both.
 A note "focus goal G<n> has work, none can be handed out: B<n> <its status>" (the repair `none-ready`, P7 of the one wait system,
 2026-11-10) says a worker has been free for 10 running minutes while every step of the focus goal waits: act on its cause (a step the
 hand-out holds: its blocker, its standard's foundation, the user's pick). A refine is the board's refine gate's to send, never yours
 to ask for; causes someone has already (a word to the Advisor in flight, a refine waiting for answers or stopped or in the gate's line,
 a rebuild hold, a blocker at work) are left out. It is never the user's: no ask, no Do item. One note per cause and free spell.
+A note "no worker may do B<n>, the check of B<m>: <names> helped build it, and "Workers at most" (<k>) lets the board start no other" (the
+repair `nobody-may-check`, B1700) says a result check waits for ever: every worker the board may use built the step and the limit is reached.
+Only the person can act, so at once file one ask of the check (`work ask`, kind do, of the check), such as: Set "Workers at most" to <the limit the note names, which is not always <k> plus one: more workers can run than the limit allows> until
+B<n> is taken (the new worker stays until you remove it), or check B<m> yourself and mark it done; then `work escalate` it (with Autopilot on a do
+comes back to you first, and a decide with advice is answered with its own advice, so nobody would change the limit). Withdraw the ask once it
+is no longer needed. Never start a worker above the limit, never start a new chat under an old worker's name (the rule goes by name) and never
+drop the check (the board makes a new one that bars the same workers). Above the panel's highest limit the note names only the person's own check.

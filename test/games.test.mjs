@@ -8,7 +8,8 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { cacheIsStale, checkGame, createGames, gameLauncher, idleWatch } from '../src/games.mjs'
+import { cacheIsStale, checkGame, createGames, folderPlace, gameLauncher, idleWatch } from '../src/games.mjs'
+import { buildFrom } from '../src/stateBuild.mjs'
 
 const RUNNER = join(dirname(fileURLToPath(import.meta.url)), '..', 'run-game.mjs')
 // B197: the board's folder, and the start command examples/config.json gives for a Vite game: the tests run it.
@@ -252,4 +253,18 @@ test('B943: a cache older than the packages is rebuilt; a newer one is kept; non
   assert.equal(await cacheIsStale(folder, cache), false, 'a newer cache is kept')
   await rm(lock)
   assert.equal(await cacheIsStale(folder, cache), false, 'no lock file')
+})
+
+// B1579, chat 1's core review: the game's start was the last caller of the loop's own git read of the folders (18 git starts on the
+// loop at a Play click a minute after the last). A folder's place, for the port it keeps, now comes from the state's list of the
+// folders, made where the state is built.
+test('B1579: a folder\'s place for its port comes from the state\'s list of the folders, in git\'s order, with no git read', async () => {
+  const raw = { folders: [{ path: 'C:/Game', branch: 'main' }, { path: 'C:/Game-b7', branch: 'b7' }, { path: 'C:/Game-b9', branch: 'b9' }] }
+  const state = await buildFrom(raw, {}, { build: () => ({ chats: [] }) })
+  assert.deepEqual(state.folderPaths, ['C:/Game', 'C:/Game-b7', 'C:/Game-b9'])
+  assert.equal(folderPlace(state, 'C:/Game-b9'), 2)
+  // The same folder however its path is written (pathKey), and -1 for one git does not list.
+  assert.equal(folderPlace(state, 'c:\\game-b7\\'), 1)
+  assert.equal(folderPlace(state, 'C:/elsewhere'), -1)
+  assert.equal(folderPlace({}, 'C:/Game'), -1)
 })

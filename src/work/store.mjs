@@ -18,7 +18,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
-import { absentAs, again, besideOf, moveInPlace, removeFile, writeNew } from '../write.mjs'
+import { UNMARKED } from '../rebuildMarks.mjs'
+import { absentAs, again, moveInPlace, removeFile, writeBeside } from '../write.mjs'
 import { storeProblems } from './adapter.mjs'
 import { DEFAULT_FLOW, parseFlow } from './flow.mjs'
 import { parseItem, serializeItem, validateHead, valueOf } from './item.mjs'
@@ -27,6 +28,7 @@ import { heldLine } from './names.mjs'
 import { stamp } from './migrate.mjs'
 import { PAUSE_FILE, parsePause } from './pause.mjs'
 import { PARTNER_FILE, parsePartnerAnswers } from './partnerAnswers.mjs'
+import { writerName } from './reportLines.mjs'
 import { CLEARED_FILE, parseAutopilotCleared } from './autopilotCleared.mjs'
 import { OBSOLETE_FILE, parseObsolete } from './obsolete.mjs'
 
@@ -48,10 +50,11 @@ async function putInPlace(file, text, fs, expected) {
   const before = await readOr(fs, file, null)
   if (expected !== undefined && before !== expected) return { ok: false, why: `${file.split(/[\\/]/).at(-1)} changed in the meantime` }
   if (before === text) return { ok: true, changed: false }
-  // B406: flushed beside, and put in place tried again while Windows holds the file.
-  const beside = besideOf(file)
+  // B406: flushed beside, and put in place tried again while Windows holds the file. B1707: the file beside under a new name
+  // for each try (writeBeside), as a failed open has made its file already.
+  let beside = null
   try {
-    await writeNew(beside, text, fs)
+    beside = await writeBeside(file, text, fs)
     if (await readOr(fs, file, null) !== before) {
       await fs.rm(beside, { force: true })
       return { ok: false, why: `${file.split(/[\\/]/).at(-1)} changed in the meantime` }
@@ -60,7 +63,7 @@ async function putInPlace(file, text, fs, expected) {
     forget(fs, file)
     return { ok: true, changed: true }
   } catch (error) {
-    await fs.rm(beside, { force: true }).catch(() => {})
+    if (beside !== null) await fs.rm(beside, { force: true }).catch(() => {})
     return { ok: false, why: `${file.split(/[\\/]/).at(-1)} could not be written: ${error.code ?? error.message}` }
   }
 }
@@ -96,6 +99,17 @@ const sharedOf = (fs, dir) => {
   const key = resolve(dir)
   if (!byDir.has(key)) byDir.set(key, { listing: null, writes: 0 })
   return byDir.get(key)
+}
+
+/**
+ * B1579 (X93): a write another thread of the board made in `dir` (the state thread reads the store in a thread of its own, where the
+ * loop's writes drop nothing): the shared listing and its stats go, so the next whole read lists and states the folder anew, and a
+ * read that ran meanwhile shares nothing. The parsed copies stay: each is taken again only while its file's stats are the same.
+ */
+export function forgetListing(dir, fs = files) {
+  const one = sharedOf(fs, dir)
+  one.listing = null
+  one.writes += 1
 }
 
 /** B741: the board's own write of an item file: its parsed copy goes, so the next read reads the file anew. */
@@ -154,16 +168,18 @@ function parsedFile(name, text) {
 
 /**
  * B741: the item files of `dir` in id order, each `{ name, item, id, problem }`: a file kept from an earlier read while
- * its stats are the same, else read and parsed anew; a file that is gone leaves the kept ones.
+ * its stats are the same, else read and parsed anew; a file that is gone leaves the kept ones. B1638: `mark` times the listing's
+ * order and the parses (src/rebuildMarks.mjs `pieces`: one block per stretch of them, never one per file).
  */
-async function itemFiles(dir, names, fs, { fromCall = false, given = null, took = () => {} } = {}) {
-  const listed = names.filter(one => ITEM_FILE.test(one)).sort(byId.compare)
+async function itemFiles(dir, names, fs, { fromCall = false, given = null, took = () => {}, mark = UNMARKED } = {}) {
+  const listed = mark.sync('storeList', () => names.filter(one => ITEM_FILE.test(one)).sort(byId.compare))
+  const parse = mark.pieces('storeParse')
   const key = resolve(dir)
   const readOne = async name => {
     const text = await readOr(fs, join(dir, name), null)
     if (text === null) return null
     parsed.set(key, (parsed.get(key) ?? 0) + 1)
-    return parsedFile(name, text)
+    return parse(() => parsedFile(name, text))
   }
   if (typeof fs.stat !== 'function') return (await inBatches(listed, readOne)).filter(Boolean)
   const known = keptOf(fs, dir)
@@ -207,8 +223,10 @@ async function inBatches(values, work) {
  * is still listed as it is, and named in `problems` (`{ file, line }`) by file and line; so is a flow.json or
  * activities.json the board cannot read (the default flow stands then). B301: a folder that is not there is `exists:
  * false`; one that cannot be read (not a folder, no access) throws, so the board says so instead of showing nothing.
+ * B1638: `mark` (src/rebuildMarks.mjs `job`) times the read's synchronous work for the job it is made for (the Supervisor's sync): the
+ * listing, the parses and the items' copy; none of its awaits.
  */
-export async function readStore(dir, fs = files) {
+export async function readStore(dir, fs = files, { mark = UNMARKED } = {}) {
   const problems = []
   const call = callOf(fs, dir)
   let names = namesOf(call)
@@ -235,11 +253,14 @@ export async function readStore(dir, fs = files) {
     if (one !== null && one.writes === writesBefore) one.listing = { at: now, names, marks }
   }
   const items = new Map()
-  for (const { name, item, id, problem } of await itemFiles(dir, names, fs, { fromCall, given: reuse?.marks ?? null, took })) {
-    if (problem !== null) problems.push({ file: name, line: `${name}: ${problem}` })
-    if (items.has(id)) problems.push({ file: name, line: `${name}: the id ${id} stands twice` })
-    else items.set(id, copyItem(item))
-  }
+  const found = await itemFiles(dir, names, fs, { fromCall, given: reuse?.marks ?? null, took, mark })
+  mark.sync('storeCopy', () => {
+    for (const { name, item, id, problem } of found) {
+      if (problem !== null) problems.push({ file: name, line: `${name}: ${problem}` })
+      if (items.has(id)) problems.push({ file: name, line: `${name}: the id ${id} stands twice` })
+      else items.set(id, copyItem(item))
+    }
+  })
   let listed = { preamble: [], activities: [] }
   const activitiesText = await readOr(fs, join(dir, 'activities.json'), null)
   // B301: without activities.json no step stands under an activity, and the board would show none.
@@ -350,7 +371,7 @@ async function claimId(dir, letter, fs) {
 /** The item with one more History line: `- <date time> <who>: <what>`. */
 export function appendHistory(item, who, what, now) {
   const sections = new Map(item.sections)
-  sections.set('History', [...(sections.get('History') ?? []), `- ${stamp(now)} ${who}: ${what}`])
+  sections.set('History', [...(sections.get('History') ?? []), `- ${stamp(now)} ${writerName(who)}: ${what}`])
   return { ...item, head: new Map(item.head), sections }
 }
 

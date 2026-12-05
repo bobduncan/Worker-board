@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { copyFile, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
-import { writeAtomic } from '../write.mjs'
+import { absentAs, again, writeAtomic } from '../write.mjs'
 import { backlogText } from './adapter.mjs'
 import { GENERATED, stamp } from './migrate.mjs'
 
@@ -35,9 +35,17 @@ export function backlogView({ dir, items, activities, preamble = [] }) {
  */
 export async function writeView(store, file, fs = files, { now = Date.now() } = {}) {
   const text = backlogView(store)
-  const before = await fs.readFile(file, 'utf8').catch(() => null)
   const record = join(store.dir, VIEW_FILE)
-  const last = await fs.readFile(record, 'utf8').then(JSON.parse, () => ({}))
+  // B1707 (chat 1's review): only a file that is not there reads as none (a record that does not parse as today); any other error
+  // stops the write, so a hand edit is never written over without its copy.
+  let before
+  let last
+  try {
+    before = await again(() => fs.readFile(file, 'utf8')).catch(absentAs(null))
+    last = await again(() => fs.readFile(record, 'utf8')).then(JSON.parse, absentAs({})).catch(error => { if (error instanceof SyntaxError) return {}; throw error })
+  } catch (error) {
+    return { ok: false, why: `The view could not be read (${error.code ?? error.message}): it is written at the next look.` }
+  }
   if (before === text) return { ok: true, changed: false, kept: null }
   let kept = null
   try {

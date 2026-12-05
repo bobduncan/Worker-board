@@ -5,12 +5,13 @@
 // `work block id=<step> on="chat 1" why="its go to land"`, cleared with `work unblock` (the holder, the main chat or the
 // person), by a report, a take and a give-back. Its lane is parked (state.mjs: `suspended { by: 'parked', kind: 'chat' }`), so
 // no "go on" line and no give-back for `waitOnMinutes` (90) of the board's running time; past it one Late on the person's list,
-// and still no give-back. Separate from `Waits for` (B306: rethink holds, main/person-only) and from `Blocked by` (steps).
+// and still no give-back. The Supervisor's stale-checkpoint rule spares it too (B1601, checkpointLate in supervisor/rules/watch.mjs):
+// no case while it stands, at most 3 x checkpointMinutes after the last checkpoint; once it ends (cleared, or past its limit) the
+// quiet time counts from then. A field without its time is no wait (waitsOnOf: null) and spares nothing. Separate from `Waits for` (B306: rethink holds, main/person-only) and from `Blocked by` (steps).
 // B1307 (F40): a late wait on a side chat ("chat 1".."chat 4") first gets one word to that chat by a hand's send; the person's Late
 // comes only 30 min of running time after it went, or at once with the why when it could not go (work/sideWord.mjs, state.mjs).
 
-import { isHeld } from './askHold.mjs'
-import { isKeptLook } from './keptLook.mjs'
+import { holdsBack } from './stepAsks.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { stamp } from './migrate.mjs'
 
@@ -110,7 +111,7 @@ export function keptRecapWaitOf(step, asks) {
   // B1240 (F31; chat 1, 2026-11-16): a kept look holds no worker (keptLook.mjs), so it never parks a lane either: a step at work whose
   // only open asks are kept looks reads working. An ask of a step at work is no longer routed to the recap (autopilot.mjs `recapOr`), and
   // one routed there before is routed anew at the next pass (api.mjs `autopilot`), so this park lasts until that pass at most.
-  const open = (asks ?? []).filter(ask => valueOf(ask, 'Kind') === 'ask' && valueOf(ask, 'State') === 'open' && !isHeld(ask) && !isKeptLook(ask))
+  const open = (asks ?? []).filter(ask => valueOf(ask, 'Kind') === 'ask' && holdsBack(ask))
   if (open.length === 0 || !open.every(ask => valueOf(ask, 'Route') === 'recap')) return null
   const goal = [valueOf(step, 'Goal'), ...open.map(ask => valueOf(ask, 'Goal'))].find(one => /^G\d+$/.test(one ?? '')) ?? null
   const ids = open.map(ask => valueOf(ask, 'Id'))

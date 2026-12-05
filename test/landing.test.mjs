@@ -1,13 +1,14 @@
 // The go-live script (tools/land.ps1, 2026-11-04): the parts that are plain logic live in src/landing.mjs and are tested
 // here: whether a gate run passed, the one-landing-at-a-time lock, whether a debugger holds a board, and the landings line.
-// The script itself runs in test/landScript.test.mjs, with temporary repositories and fake boards only.
+// The script itself runs in test/landScript.test.mjs and test/landScriptFull.test.mjs (B1595), with temporary repositories and fake boards only.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test, { after } from 'node:test'
 
-import { RESULTS, STALE_LOCK_MS, landingRestarts, asciiJson, boardProcesses, failingFiles, gatePassed, gateVerdict, hhmm, inspectorDecision, landingLine, lockHolder, refreshLock, releaseLock, stripAnsi, takeLock } from '../src/landing.mjs'
+import { asciiJson, boardProcesses, checkOf, failingFiles, failureKind, gatePassed, gateVerdict, goLiveNow, hhmm, inspectorDecision, landingLine, landingRestarts, lockHolder, refreshLock, releaseLock, RESULTS, STALE_LOCK_MS, stripAnsi, takeLock } from '../src/landing.mjs'
 
 const scratch = mkdtempSync(join(tmpdir(), 'landing-test-'))
 after(() => rmSync(scratch, { recursive: true, force: true }))
@@ -51,6 +52,84 @@ test('a summary line a nested run printed (indented) does not count; a second re
   assert.equal(gatePassed(`    ℹ fail 0\n${BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 3')}`, 'board').ok, false)
   assert.equal(gatePassed('    ℹ fail 0\nℹ tests 1', 'board').ok, false, 'only an indented one: no summary')
   assert.equal(gatePassed(`${BOARD_PASS}\n${BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1')}`, 'board').ok, false)
+})
+
+// The core review, big point 2. Mutants: a run without a summary names the files it lists, or one with a summary names none.
+test('F117: a run without a summary never names a file to run again, whatever it lists, so its refusal stands; one with a summary does', () => {
+  const lists = [
+    'test files that failed as a whole: 1\ntest at test\\a.test.mjs:1:1\n✖ test\\a.test.mjs\n  why\n',
+    '✖ failing tests:\n\ntest at test\\a.test.mjs:3:1\n✖ a case (1ms)\n  AssertionError: no\n',
+  ]
+  for (const list of lists) {
+    for (const exit of [0, 1, null]) {
+      assert.deepEqual(gateVerdict(`✔ one (1ms)\n\n${list}`, 'board', exit), { ok: false, why: 'no summary line in the output (a line "fail N" is missing)', cause: 'pc' }, list)
+    }
+    assert.deepEqual(gateVerdict(`${BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1')}\n\n${list}`, 'board', 1).files, ['test\\a.test.mjs'], list)
+  }
+})
+
+// F117 (found by chat 4 by reading: only "fail N" was read). Mutants: not looked at, only in the first or the last summary, a count that only
+// begins or ends with 0, an indented one or one in a name, not in tap, the cause (the PC's also when the command ended with 0, the tests'
+// with another code), looked at before the failures.
+test('F117: a run that says it ran 0 tests is never green: the failure of the tests when its command ended with 0, of the PC when not; it names no file', () => {
+  const none = BOARD_PASS.replace('ℹ tests 2', 'ℹ tests 0').replace('ℹ pass 2', 'ℹ pass 0')
+  for (const output of [none, none.replace(/\n/g, '\r\n'), none.replace(/ℹ/g, '#'), `${none}\n${BOARD_PASS}`, `${BOARD_PASS}\n${none}`]) {
+    for (const exit of [0, undefined]) assert.deepEqual(gateVerdict(output, 'board', exit), { ok: false, why: 'the summary says tests 0', cause: 'tests' }, output)
+  }
+  assert.deepEqual(gatePassed(none, 'board', 1), { ok: false, why: 'the command ended with code 1', cause: 'pc', code: 1 })
+  assert.equal(gatePassed(none.replace('ℹ fail 0', 'ℹ fail 1'), 'board', 0).why, 'the summary says fail 1')
+  for (const words of ['    ℹ tests 0', '✔ ℹ tests 0 (0.1ms)', 'ℹ tests 10', 'ℹ tests 0 of 5', 'tests 0']) assert.equal(gatePassed(`${words}\n${BOARD_PASS}`, 'board', 0).ok, true, words)
+})
+
+// F132. Mutants: each of the two types left out, another type or the words make a failure late, the words not read, or only as they are written.
+test("F132: a failure is late only by node's own type for that case; one with words of a time limit is unsure, whatever its type; everything else is real", () => {
+  for (const failureType of ['testTimeoutFailure', 'cancelledByParent']) {
+    for (const text of ['', 'AssertionError: no', "'test timed out after 100ms'"]) assert.equal(failureKind({ failureType, text }), 'late', `${failureType} ${text}`)
+  }
+  for (const failureType of ['testCodeFailure', 'hookFailed', 'testAborted', 'uncaughtException', undefined, null, '', ['testTimeoutFailure'], 'TestTimeoutFailure']) {
+    for (const words of ['TimeoutError: aborted', 'the page timed out', 'It TIMED OUT', 'cancelledByParent', 'testTimeoutFailure', 'x\n  ℹ cancelled 0', "'test timed out after 100ms'"]) {
+      assert.equal(failureKind({ failureType, text: words }), 'unsure', `${failureType} ${words}`)
+    }
+    for (const text of ['', undefined, 'AssertionError: 1 !== 2', 'timeout', 'cancel', 'untimed outing']) assert.equal(failureKind({ failureType, text }), 'real', `${failureType} ${text}`)
+  }
+})
+
+// F132: the log's text can never tell a timeout of node's own from a test that throws the same words, so it never makes a failure the PC's. `unsure` says when
+// every failure it lists has such words; only pieces.mjs reads it. Mutants: the words or node's own sentence make it the PC's, unsure by one failure,
+// without any, or for the mod.
+test("F132: by its text alone a failed test is always the tests' failure, also with node's own sentence; unsure says that every failure it lists has words of a time limit", () => {
+  const run = (...blocks) => `${BOARD_PASS.replace('ℹ fail 0', `ℹ fail ${blocks.length}`)}\n\n✖ failing tests:\n${blocks.map((block, n) => `\ntest at test\\a.test.mjs:${n + 1}:1\n✖ case ${n} (1ms)\n  ${block}\n`).join('')}`
+  const F117 = 'AssertionError [ERR_ASSERTION]: ✔ one (0.4ms)\n  ℹ tests 0\n  ℹ fail 0\n  ℹ cancelled 0\n  + actual - expected'
+  const REAL = 'AssertionError [ERR_ASSERTION]: 1 !== 2'
+  for (const words of [F117, "'test timed out after 1000ms'", "'test did not finish before its parent and was cancelled'", '[TimeoutError: The operation was aborted due to timeout]', 'Error: timed out waiting for the run']) {
+    assert.deepEqual(gatePassed(run(words), 'board', 1), { ok: false, why: 'the summary says fail 1', cause: 'tests', unsure: true }, words)
+    assert.deepEqual(gatePassed(run(words, REAL), 'board', 1), { ok: false, why: 'the summary says fail 2', cause: 'tests' }, words)
+    assert.equal(gateVerdict(run(words), 'board', 1).cause, 'tests', words)
+  }
+  assert.deepEqual(gatePassed(BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1'), 'board', 1), { ok: false, why: 'the summary says fail 1', cause: 'tests' }, 'no failure listed')
+  assert.deepEqual(gatePassed(run(F117).replace('ℹ fail 1', ' 1 fail'), 'mod', 1), { ok: false, why: 'the summary says fail 1', cause: 'tests' })
+  // The text has no failure at all: the code is all it says (runResult looks at the events), and a stop stays a stop.
+  assert.deepEqual(gatePassed(BOARD_PASS, 'board', 7), { ok: false, why: 'the command ended with code 7', cause: 'pc', code: 7 })
+  assert.equal(gatePassed(`${run(F117)}\nstalled: no test output for 15 minutes; files still open: none named\n`, 'board', 1).stop, 'stall')
+})
+
+// F117. Mutants: the line not read, read before the last summary (a test's own words), a count of 0 fails, a load failure beside it is the PC's, read in
+// a mod run, it hides a stop or a stall.
+test('F117: test files that failed as a whole, as tools/test.mjs says them after the summary, are a failure of the tests; the same words before the summary, or with 0, say nothing', () => {
+  const whole = n => `${n === 0 ? '' : '\n'}test files that failed as a whole: ${n}\ntest at test\\a.test.mjs:1:1\n✖ test\\a.test.mjs\n  why\n`
+  assert.deepEqual(gatePassed(`${BOARD_PASS}\n${whole(1)}`, 'board', 1), { ok: false, why: '1 test file(s) failed as a whole', cause: 'tests' })
+  assert.deepEqual(gatePassed(`${BOARD_PASS}\n${whole(2)}`.replace(/\n/g, '\r\n'), 'board', 1).why, '2 test file(s) failed as a whole')
+  assert.deepEqual(gateVerdict(`${BOARD_PASS}\n${whole(1)}`, 'board', 1).files, ['test\\a.test.mjs'])
+  assert.equal(gatePassed(`${whole(1)}\n${BOARD_PASS}`, 'board', 0).ok, true, 'a test that prints the words')
+  assert.equal(gatePassed(`${BOARD_PASS}\n${whole(0)}`, 'board', 0).ok, true)
+  // Beside a case that may only have timed out (text cannot tell): the file is the tests' all the same.
+  const late = `${BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1')}\n\n✖ failing tests:\n\ntest at test\\b.test.mjs:3:1\n✖ slow (9ms)\n  test timed out after 9ms\n`
+  assert.deepEqual(gatePassed(late, 'board', 1), { ok: false, why: 'the summary says fail 1', cause: 'tests', unsure: true })
+  assert.deepEqual(gatePassed(`${late}${whole(1)}`, 'board', 1), { ok: false, why: 'the summary says fail 1; 1 test file(s) failed as a whole', cause: 'tests' })
+  for (const [words, stop] of [['stalled: no test output for 15 minutes; files still open: none named', 'stall'], ['the gate ran longer than 20 minutes after it got its slot and was stopped', 'limit']]) {
+    assert.equal(gatePassed(`${BOARD_PASS}\n${whole(1)}\n${words}\n`, 'board', 1).stop, stop)
+  }
+  assert.equal(gatePassed(` 2 pass\n 0 fail\n${whole(1)}`, 'mod', 0).ok, true)
 })
 
 test('a summary that says fail 0 does not pass when the command itself ended with an error code', () => {
@@ -224,8 +303,12 @@ test('the landings line has the fields in a fixed order, one line of plain ASCII
   })
   assert.ok(!line.includes('\n'))
   const read = JSON.parse(line)
-  assert.deepEqual(Object.keys(read), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'why', 'boards', 'cold', 'gateLog', 'branches'])
+  // P3: `kind`, the machine-readable result beside `result` (landingKind), never parsed from `why`.
+  assert.deepEqual(Object.keys(read), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'kind', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check', 'stop', 'daily', 'excused', 'lastTry', 'failing'])
+  assert.deepEqual([read.excused, read.lastTry, read.failing], [[], [], null], 'none, and nothing was run again')
+  assert.deepEqual([read.check, read.stop, read.daily], [null, null, null], 'none given (a refusal before the tests, a run that was not stopped, no daily run)')
   assert.equal(read.result, 'landed')
+  assert.equal(read.kind, 'landed')
   // 2026-11-09: the branches, empty when the run gave none; as given otherwise.
   assert.deepEqual(read.branches, { swept: [], kept: [], landed: null })
   const withBranches = JSON.parse(landingLine({ at: 'A', by: 'b', branch: 'c', head: 'h', before: 'b', after: 'a', result: 'landed', branches: { swept: ['old'], kept: ['ahead (not fully merged into main)'], landed: { remote: 'removed', local: 'kept: checked out in x' } } }))
@@ -288,7 +371,7 @@ test('a gate verdict names the failing files and nothing more when it passed', (
   const failed = gateVerdict(['✖ failing tests:', 'test at test/a.test.mjs:1:1', 'ℹ fail 1'].join('\n'), 'board', 1)
   assert.deepEqual([failed.ok, failed.files], [false, ['test/a.test.mjs']])
   assert.deepEqual(gateVerdict(BOARD_PASS, 'board', 0), { ok: true, why: null })
-  assert.deepEqual(Object.keys(gateVerdict('no summary at all', 'board', 0)), ['ok', 'why'], 'no files to name without a failing list')
+  assert.deepEqual(Object.keys(gateVerdict('no summary at all', 'board', 0)), ['ok', 'why', 'cause'], 'no files to name without a failing list')
 })
 
 test('the lock\'s heartbeat: a refresh gives the lock a new time, so a live landing never looks stale; only its holder may refresh', () => {
@@ -356,6 +439,28 @@ test('F39 review 7: the lock says its phase: "gate" when taken, "land" once refr
   const old = lockFile()
   writeFileSync(old, JSON.stringify({ by: 'chat 1', branch: 'x', at: new Date(NOW - MIN).toISOString(), pid: process.pid }))
   assert.equal(lockHolder(old, NOW).phase, 'land')
+})
+
+// B1612 (chat 1): a go-live that a PC restart would cut off halfway holds the pause's Safe, in its check as in its landing.
+test('B1612: goLiveNow names a go-live that runs, in its check and in its landing; a stale lock, or one whose process ended, is none', () => {
+  const file = lockFile()
+  const dir = dirname(file)
+  assert.equal(goLiveNow(dir, NOW), null, 'no lock')
+  const took = takeLock(file, { by: 'chat 1', branch: 'b1612-pause', pid: process.pid, now: NOW - MIN })
+  assert.deepEqual(goLiveNow(dir, NOW), { branch: 'b1612-pause', phase: 'gate' })
+  refreshLock(file, took.token, NOW, 'land')
+  assert.deepEqual(goLiveNow(dir, NOW), { branch: 'b1612-pause', phase: 'land' })
+  assert.equal(goLiveNow(dir, NOW + STALE_LOCK_MS), null, 'no beat for its stale time')
+  // A lock left by a process that really ended, its beat still fresh.
+  const ended = lockFile()
+  const gone = spawnSync(process.execPath, ['-e', '0'], { windowsHide: true }).pid
+  takeLock(ended, { by: 'chat 1', branch: 'b1612-pause', pid: gone, now: NOW - MIN })
+  assert.equal(goLiveNow(dirname(ended), NOW), null)
+  // A lock that cannot be read is a go-live of no known branch until it is stale.
+  const torn = lockFile()
+  writeFileSync(torn, '{ "by"')
+  utimesSync(torn, NOW / 1000, NOW / 1000)
+  assert.deepEqual(goLiveNow(dirname(torn), NOW), { branch: null, phase: 'land' })
 })
 
 test('F39, the re-check: a run the one-at-a-time helper stopped at its cap is refused like a stall, with no file to rerun', () => {

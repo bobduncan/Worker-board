@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { readJsonForWait } from './readForWait.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -128,8 +129,7 @@ test('a restart of the board keeps each chat\'s last state: free stays free, wor
   }, 'the lead free and the worker working')
   const file = join(board, 'data', 'reports.json')
   await until(async () => {
-    const text = await readFile(file, 'utf8').catch(() => '{}')
-    const saved = JSON.parse(text).reports ?? {}
+    const saved = (await readJsonForWait(file))?.reports ?? {}
     return saved.Lead?.state === 'idle' && saved.Digger?.state === 'busy'
   }, 'the reports in data/reports.json')
   assert.deepEqual((await readdir(join(board, 'data'))).filter(name => name.includes('reports')), ['reports.json'], 'nothing is left beside the file')
@@ -151,7 +151,7 @@ test('a restart of the board keeps each chat\'s last state: free stays free, wor
   await until(async () => lanesOf(await stateOf(second.token)).Digger === 'free', 'the worker read from its new report')
   assert.equal(lanesOf(await stateOf(second.token)).Lead, 'free')
   // Its own write: the new report is in the file within a second or two.
-  await until(async () => JSON.parse(await readFile(file, 'utf8')).reports?.Digger?.state === 'idle', 'the new report in data/reports.json')
+  await until(async () => (await readJsonForWait(file))?.reports?.Digger?.state === 'idle', 'the new report in data/reports.json')
 
   // A torn file (a power cut in the middle of a write) is set aside and the board starts without it.
   await stop(second.child)

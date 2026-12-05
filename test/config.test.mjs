@@ -1,3 +1,4 @@
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'
@@ -39,6 +40,8 @@ test('parseConfig reads the advisor\'s name and the folders whose pictures may b
   const config = parseConfig(JSON.stringify({ advisor: ' Coach ', pictureRoots: ['art-inbox', 'shots', '..', 'a/b', 'C:\\x', 5] }), env)
   assert.equal(config.advisor, 'Coach')
   assert.deepEqual(config.pictureRoots, ['art-inbox', 'shots'])
+  // B1634: an empty name is kept, it names no partner; only one left out (or no text) is "Advisor".
+  assert.deepEqual(['{"advisor":""}', '{"advisor":"  "}', '{"advisor":5}'].map(text => parseConfig(text, env).advisor), ['', '', 'Advisor'])
   assert.deepEqual([parseConfig('{}', env).advisor, parseConfig('{}', env).pictureRoots], ['Advisor', ['pictures']])
 })
 

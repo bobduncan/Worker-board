@@ -55,6 +55,8 @@ const STATUS_VIEW = {
   'Did not answer': { key: 'noanswer', tone: 'attention' },
   'Paused': { key: 'paused', tone: 'quiet' },
   'Restarting': { key: 'restarting', tone: 'quiet' },
+  // B1653: the chat compacts its conversation between turns (quiet, like Restarting).
+  'Compacting': { key: 'compacting', tone: 'quiet' },
   'Stopped': { key: 'stopped', tone: 'quiet' },
   'Free': { key: 'free', tone: 'quiet' },
   'Asleep': { key: 'asleep', tone: 'quiet' },
@@ -101,6 +103,8 @@ function statusLabel(found, now = Date.now()) {
   if (found === null) return ''
   if (found.status === 'Unknown') return found.age !== null ? `Unknown · no report for ${ageSpan(found.age)}` : found.isReported ? 'Unknown · no report yet' : 'Unknown'
   if (found.status === 'Asleep' && found.since !== null) return `Asleep · since ${sinceClock(found.since, now)}`
+  // B1653: a compaction says when it began, as Asleep does.
+  if (found.status === 'Compacting' && found.since !== null) return `Compacting · since ${sinceClock(found.since, now)}`
   if (found.age !== null && found.age > AGE_SHOWN_MS) return `${found.status} · ${ageSpan(found.age)} ago`
   return found.status
 }
@@ -121,6 +125,16 @@ function stepStatusFor(state, id) {
 function isHeldRow(lane) {
   return lane !== null && typeof lane === 'object' && Object.hasOwn(lane, 'held') && lane.isMain !== true && lane.isLeftover !== true
 }
+/**
+ * B1653 (chat 1's review, 4 and c): the status beneath a compacting lane, as the server worked it out (`lane.statusBeneath`: the same
+ * rules without the Compacting one, src/state.mjs), else Compacting. The pill says Compacting; the remove warning, the lane window and
+ * the "Goes on" time go by this, so a compaction never hides them.
+ */
+function statusBeneath(lane, status) {
+  if (status !== 'Compacting') return status
+  return typeof lane.statusBeneath === 'string' && Object.hasOwn(STATUS_VIEW, lane.statusBeneath) ? lane.statusBeneath : status
+}
+
 // chatstatus:end
 
 // waitline:start
@@ -706,13 +720,34 @@ function drawModNote(state) {
 
 // cpu:start
 /**
+ * Test-slots: how many test runs the queue lets go at once now, in words ('' without the number). Away part 3: and why, when Away is on
+ * (`cpu.testSlotsWhy`): its own number, or the normal one because it has none. The panel's line also has Away's end and Low (`isWhole`);
+ * the CPU line says both already.
+ */
+function testSlotsWords(cpu, isWhole = false) {
+  if (!Number.isInteger(cpu?.testSlots)) return ''
+  const why = cpu.testSlotsWhy ?? null
+  const until = isWhole && Number.isFinite(why?.until) ? `, until ${endText(why.until)}` : ''
+  const because = why === null ? '' : why.by === 'away' ? ` (Away${until})` : why.by === 'normal' ? ' (the normal number)' : isWhole ? ' (Low)' : ''
+  return `${cpu.testSlots === 1 ? 'one test run at a time' : `up to ${cpu.testSlots} test runs at once`}${because}`
+}
+/** Away's end: "19:00", with its day before it when that is not today. */
+function endText(ms) {
+  const at = new Date(ms)
+  const two = n => String(n).padStart(2, '0')
+  const day = at.toDateString() === new Date().toDateString() ? '' : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][at.getDay()]} ${at.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} `
+  return `${day}${two(at.getHours())}:${two(at.getMinutes())}`
+}
+/**
  * B311, B735: the head's control "CPU for Claude" (`cpu` from the state: `available`, `level`, `count`, `fault`, `cores`,
  * `lowCores`): which level is lit, the line beside it, its tip, and the note on top when the board could not read
  * the processes. Null: no control (the demo).
  */
 function cpuView(cpu, pending = null) {
   if (cpu === null || cpu === undefined) return null
-  const level = pending ?? cpu.level
+  // The Away switch is no level: a click on it is pending as 'away' and shows the opposite of what is on.
+  const level = pending === null || pending === 'away' ? cpu.level : pending
+  const awayOn = pending === 'away' ? !(cpu.away ?? null) : (cpu.away ?? null) !== null
   if (cpu.available !== true) return { level: null, disabled: true, label: 'CPU for Claude: not available here', count: '', title: 'The board sets the CPU for Claude on Windows only.', note: null }
   const processes = n => `${n} process${n === 1 ? '' : 'es'}`
   // S4 (F69's open part): who set the level and when, once the board knows it.
@@ -720,10 +755,43 @@ function cpuView(cpu, pending = null) {
   const today = at !== null && at.toDateString() === new Date().toDateString()
   const day = at === null || today ? '' : `${at.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} `
   const set = pending === null && at !== null && typeof cpu.who === 'string' && cpu.who !== '' ? ` · set ${day}${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')} by ${cpu.who}` : ''
-  const count = pending !== null ? '' : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${set}`
+  // Away: full power and the PC kept awake, until the chosen time or until Away is switched off.
+  const until = cpu.away?.until
+  // While the keepers' note is up nobody knows that the PC stays awake, so the line does not say it.
+  const isNoted = typeof cpu.awayNote === 'string' && cpu.awayNote !== ''
+  const awayLine = `Away: full power${isNoted ? '' : ', the PC stays awake'} ${Number.isFinite(until) ? `until ${endText(until)}` : 'until you switch Away off'}`
+  // A chat's keeper pair after the person switched Away off: plain information in this quiet line, never the problem banner.
+  const info = !awayOn && typeof cpu.awayInfo === 'string' && cpu.awayInfo !== '' ? ` · ${cpu.awayInfo}` : ''
+  const slots = testSlotsWords(cpu) === '' ? '' : ` · ${testSlotsWords(cpu)}`
+  const count = pending !== null ? '' : (awayOn && level === 'full' ? `${awayLine}${slots}` : `${level === 'low' ? `${processes(cpu.count)} on ${cpu.lowCores} cores, lowest priority: tests and builds run slower` : 'full power'}${slots}${set}${info}`)
   const map = typeof cpu.coreMap === 'string' && cpu.coreMap !== '' ? ` ${cpu.coreMap}` : ''
   const title = `${level === 'full' ? 'Claude runs at full power.' : `Applies to everything the project started, the board included: ${processes(cpu.count)} now.`}${map}`
-  return { level, disabled: pending !== null, label: 'CPU for Claude', count, title, note: typeof cpu.fault === 'string' ? cpu.fault : null }
+  return { level, away: awayOn, awayNote: typeof cpu.awayNote === 'string' && cpu.awayNote !== '' ? cpu.awayNote : null, awayAvailable: cpu.awayAvailable === true, until: Number.isFinite(until) ? until : null, disabled: pending !== null, label: 'CPU for Claude', count, title, note: [typeof cpu.fault === 'string' ? cpu.fault : '', cpu.unsaved === true ? 'The CPU choice is on, but not saved yet: the board tries again at each refresh. Until then, a board start brings the old choice back.' : ''].filter(Boolean).join(' ') || null }
+}
+/**
+ * What the until box holds on a redraw (every poll): what the person is typing while the box has focus or was edited since the last
+ * draw; else, while Away is on, the time it runs until, or nothing when it has no end; else what is in it. While Away is off, a past
+ * time is never emptied silently.
+ */
+function awayUntilValue(away, until, current, now, { focused = false, edited = false } = {}) {
+  if (focused || edited) return current
+  const two = n => String(n).padStart(2, '0')
+  if (away === true) {
+    if (!Number.isFinite(until)) return ''
+    const at = new Date(until)
+    return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`
+  }
+  return current
+}
+
+/**
+ * The one-line refusal beside the until box when its time has passed (or is now), or when it is half filled in (`incomplete`: the
+ * browser then gives '' as for an empty box, and Away went on with no end); else null. An empty box is no until.
+ */
+function awayUntilRefusal(text, now, incomplete = false) {
+  if (incomplete) return 'Fill in the date and the time, or empty the box.'
+  if (text === '' || new Date(text).getTime() > now) return null
+  return 'That time has passed: pick a later one or empty the box.'
 }
 // cpu:end
 
@@ -828,7 +896,8 @@ function drawCpu(state) {
   box.hidden = shown === null
   const note = $('cpu-note')
   const problem = problems.get('cpu') ?? null
-  const noteText = problem ?? shown?.note ?? null
+  // The keepers' note (a start or an end that failed) shows whatever the Away state is.
+  const noteText = [problem ?? shown?.note ?? null, shown?.awayNote ?? null].filter(one => one !== null).join(' ') || null
   note.hidden = noteText === null
   if (noteText !== null) note.textContent = noteText
   drawSettings(state, shown)
@@ -837,11 +906,22 @@ function drawCpu(state) {
   $('cpu-count').textContent = shown.count
   box.title = shown.title
   for (const button of box.querySelectorAll('[data-cpu]')) {
-    const isOn = button.dataset.cpu === shown.level
+    const isOn = button.dataset.cpu === 'away' ? shown.away === true : button.dataset.cpu === shown.level
     button.classList.toggle('is-on', isOn)
     button.setAttribute('aria-pressed', String(isOn))
     button.disabled = shown.disabled
-    button.hidden = state.cpu.available !== true
+    button.hidden = state.cpu.available !== true || (button.dataset.cpu === 'away' && shown.awayAvailable !== true)
+  }
+  // The optional until time beside Away: shows the one that is on, and is read at the click on Away.
+  const untilBox = $('cpu-away-until')
+  if (untilBox !== null) {
+    untilBox.hidden = state.cpu.available !== true || shown.awayAvailable !== true
+    untilBox.disabled = shown.disabled || shown.away === true
+    // Written only when it differs: a half-typed datetime-local reads '' and writing it again wipes the typed fields (chat 1).
+    // What is really on, not a click on its way: the time just chosen stays in the box when that click fails.
+    const next = awayUntilValue((state.cpu.away ?? null) !== null, shown.until, untilBox.value, Date.now(), { focused: document.activeElement === untilBox, edited: untilEdited })
+    if (untilBox.value !== next) untilBox.value = next
+    untilEdited = false
   }
 }
 
@@ -891,7 +971,8 @@ $('settings').addEventListener('toggle', () => { if (!$('settings').open) setAut
 let settingPending = null
 
 /** B-max: the ends of "Workers at most" (the board's own range is MAX_WORKERS_RANGE in src/boardSettings.mjs). */
-const WORKERS_AT_MOST = [1, 10]
+/** The panel's steppers: the setting, its group's id (the number's is `<id>-value`) and the ends of its range. */
+const STEPPERS = [['maxWorkers', 'max-workers', [1, 10]], ['testSlots', 'test-slots', [1, 3]], ['testSlotsAway', 'test-slots-away', [1, 3]]]
 
 /**
  * B361: "Approve rebuilds by itself" and (B-max) "Workers at most" in the settings panel, lit as the board runs them.
@@ -904,24 +985,33 @@ function drawBoardSettings(state) {
   $('settings-note').hidden = problem === null
   if (problem !== null) $('settings-note').textContent = problem
   const autopilot = shown === null || typeof shown.autopilot !== 'boolean' ? null : settingPending !== null && settingPending.key === 'autopilot' ? settingPending.value : shown.autopilot
-  for (const id of ['autopilot', 'approve-rebuilds', 'beyond-focus', 'max-workers']) {
+  for (const id of ['autopilot', 'approve-rebuilds', 'beyond-focus', ...STEPPERS.map(one => one[1])]) {
     const group = $(id)
-    group.hidden = shown === null || (id === 'max-workers' && !Number.isInteger(shown.maxWorkers)) || (id === 'autopilot' && autopilot === null)
+    group.hidden = shown === null || STEPPERS.some(([key, group]) => group === id && !Number.isInteger(shown[key])) || (id === 'autopilot' && autopilot === null)
       || (id === 'beyond-focus' && typeof shown.handOutBeyondFocus !== 'boolean')
       || (id === 'approve-rebuilds' && autopilot === true)
     group.title = shown === null || shown.canSet ? '' : shown.whyNot ?? ''
   }
   if (autopilot !== null) $('autopilot-words').textContent = autopilotWords(autopilot)
   if (shown === null) return
+  // Away part 3: Away's own number is null until it is set: its row shows the normal number then, and a step starts from that.
+  const pendingOr = key => (settingPending !== null && settingPending.key === key ? settingPending.value : shown[key])
+  const isOwn = Number.isInteger(pendingOr('testSlotsAway'))
+  $('test-slots-away').hidden = !Number.isInteger(shown.testSlots) || shown.testSlotsAway === undefined
+  $('test-slots-away-value').classList.toggle('is-same', !isOwn)
+  const slotsNow = testSlotsWords(state.cpu ?? null, true)
+  $('test-slots-now').textContent = slotsNow === '' ? '' : `Now: ${slotsNow}.`
   // B-max: the number, and the two buttons that send it one lower or one higher (the answer's number, kept in range);
   // the button at an end of the range is off, as is each of them while a change is on its way.
-  const workers = settingPending !== null && settingPending.key === 'maxWorkers' ? settingPending.value : shown.maxWorkers
-  if (Number.isInteger(workers)) $('max-workers-value').textContent = String(workers)
-  for (const button of $('settings').querySelectorAll('[data-setting="maxWorkers"]')) {
-    const step = Number(button.dataset.step)
-    button.dataset.value = String(Math.min(WORKERS_AT_MOST[1], Math.max(WORKERS_AT_MOST[0], workers + step)))
-    const atEnd = step > 0 ? workers >= WORKERS_AT_MOST[1] : workers <= WORKERS_AT_MOST[0]
-    button.disabled = shown.canSet !== true || sending.has('setting') || atEnd
+  for (const [key, id, [least, most]] of STEPPERS) {
+    const number = pendingOr(key) ?? (key === 'testSlotsAway' ? pendingOr('testSlots') : undefined)
+    if (Number.isInteger(number)) $(`${id}-value`).textContent = String(number)
+    for (const button of $('settings').querySelectorAll(`[data-setting="${key}"][data-step]`)) {
+      const step = Number(button.dataset.step)
+      button.dataset.value = String(Math.min(most, Math.max(least, number + step)))
+      const atEnd = step > 0 ? number >= most : number <= least
+      button.disabled = shown.canSet !== true || sending.has('setting') || atEnd
+    }
   }
   for (const button of $('settings').querySelectorAll('[data-setting]:not([data-step])')) {
     const key = button.dataset.setting
@@ -1049,7 +1139,7 @@ $('settings').addEventListener('click', async event => {
   if (button === null || button.disabled || board === null || sending.has('setting') || board.boardSettings?.canSet !== true) return
   const key = button.dataset.setting
   // B-max: "Workers at most" sends a number (the stepper's `data-value`), the others a word or a flag.
-  const value = key === 'approveRebuilds' || key === 'autopilot' || key === 'handOutBeyondFocus' ? button.dataset.value === 'true' : key === 'maxWorkers' ? Number(button.dataset.value) : button.dataset.value
+  const value = key === 'approveRebuilds' || key === 'autopilot' || key === 'handOutBeyondFocus' ? button.dataset.value === 'true' : STEPPERS.some(one => one[0] === key) ? (button.dataset.value === 'null' ? null : Number(button.dataset.value)) : button.dataset.value
   if (board.boardSettings[key] === value) return
   settingPending = { key, value }
   sending.add('setting')
@@ -1089,20 +1179,44 @@ $('settings').addEventListener('keydown', event => {
 
 /** The level being sent, lit at once. */
 let cpuPending = null
+/** The until box was typed in since the last draw: the next draw leaves its text alone. */
+let untilEdited = false
+$('cpu-away-until')?.addEventListener('input', () => {
+  untilEdited = true
+  const refusal = $('cpu-away-refusal')
+  if (refusal !== null) refusal.hidden = true
+})
 
 $('cpu').addEventListener('click', async event => {
   const button = event.target.closest('[data-cpu]')
-  if (button === null || board === null || sending.has('cpu') || board.cpu?.level === button.dataset.cpu) return
+  const isAway = button !== null && button.dataset.cpu === 'away'
+  if (button === null || board === null || sending.has('cpu') || (!isAway && board.cpu?.level === button.dataset.cpu)) return
+  // Away on with a time that has passed: say so beside the box and send nothing.
+  const refusal = isAway && (board.cpu?.away ?? null) === null ? awayUntilRefusal($('cpu-away-until')?.value ?? '', Date.now(), $('cpu-away-until')?.validity?.badInput === true) : null
+  const refusalBox = $('cpu-away-refusal')
+  if (refusalBox !== null) {
+    refusalBox.hidden = refusal === null
+    refusalBox.textContent = refusal ?? ''
+  }
+  if (refusal !== null) return
   cpuPending = button.dataset.cpu
+  // Away sends the opposite of what is on, with the optional until time (a local time from the box).
+  const on = (board.cpu?.away ?? null) !== null
+  const untilText = $('cpu-away-until')?.value ?? ''
+  const until = untilText === '' ? null : new Date(untilText).getTime()
+  const body = isAway ? { away: !on, ...(!on && Number.isFinite(until) ? { until } : {}) } : { level: cpuPending }
   sending.add('cpu')
   problems.delete('cpu')
   drawCpu(board)
   try {
-    const answer = await fetch('/api/cpu', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': TOKEN }, body: JSON.stringify({ level: cpuPending }) })
+    const answer = await fetch('/api/cpu', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': TOKEN }, body: JSON.stringify(body) })
     if (!answer.ok) throw new Error((await answer.text()).trim() || `refused (${answer.status})`)
     board.cpu = await answer.json()
   } catch (error) {
-    problems.set('cpu', `CPU for Claude not changed: ${error instanceof Error ? error.message : 'the board did not answer'}`)
+    const words = error instanceof Error ? error.message : 'the board did not answer'
+    // Switched but not saved: the board's own state says so, until it is saved.
+    if (words.startsWith('Switched, ')) void read()
+    else problems.set('cpu', `CPU for Claude not changed: ${words}`)
   } finally {
     sending.delete('cpu')
     cpuPending = null
@@ -1883,6 +1997,22 @@ function drawStoreNote(state) {
   if (shown !== null) note.textContent = shown.text
 }
 
+// golive:start
+/** P3 (chat 1's third look, D): the note on top while the go-live line is stopped (amber: it needs Main), or null. */
+function lineStoppedNote(line) {
+  const why = typeof line?.stopped?.why === 'string' && line.stopped.why !== '' ? line.stopped.why : null
+  return why === null ? null : `Go-live line stopped: ${why} — Main: line-go`
+}
+// golive:end
+
+/** P3: the note on top while the go-live line is stopped (see `lineStoppedNote`). */
+function drawLineNote(state) {
+  const text = lineStoppedNote(state.goliveLine ?? null)
+  const note = $('line-note')
+  note.hidden = text === null
+  if (text !== null) note.textContent = text
+}
+
 /** B404: the note on top when a background loop of the board keeps failing ("Delivery failing since 23:10 (...)"). */
 function drawLoopsNote(state) {
   const line = typeof state.loops?.line === 'string' && state.loops.line !== '' ? state.loops.line : null
@@ -2374,28 +2504,38 @@ function pausedLanes(chats, pause) {
 
 /**
  * Pause truth item 1 (2026-11-05, the person's real pause: the cards said Paused, the day bars drew the same chats as
- * orange "Stopped"): the day bars read the chats `pausedLanes` made suspended by the pause, the one decision, never a second
- * copy of its rule. The part of such a chat's `interrupted` spans from the pause's start on is drawn `suspended` (the
- * quiet purple of a pause); what came before the pause stays as it was. Plain data in, a copy out.
+ * orange "Stopped"): in the person's pause a day bar shows what the row and the card said. B1646 (2026-11-30): the board kept it with
+ * each part: a part with the mark (`paused`, history.mjs: the chat's status was Paused then, by `statusOf`, the one reading) is drawn
+ * `suspended` (the quiet purple of a pause) whatever its state, the chat's status now or the pause on record, so it stays so in a later
+ * turn, over a reload or a restart, after the resume and in a later pause. A part without it keeps the rule before: in the pause's
+ * window, `free` and `interrupted` of a chat whose status now is Paused (of every chat once the pause is over) are drawn `suspended`,
+ * `working` stays working; that covers older lines, the time up to the board's first look after the press, and an unexpected stop.
+ * Such a part follows the chat's status now, so it can change during the pause (Stopped, Paused once the chat is, Stopped again in a
+ * later turn). `suspended` parts that follow on each other with one task, marked or not, are one bar. Plain data in, a copy out.
  */
 function pausedToday(today, chats, pause) {
   if (!Array.isArray(today) || !Array.isArray(chats)) return today
   const window = pauseWindowOf(pause)
-  if (window === null) return today
   // While the pause stands, the lanes whose card says Paused (laneStatus: free and interrupted ones under the person's pause);
   // in a pause that is over, every lane: the person's pause held them all, and history kept them as free or interrupted.
-  const isOver = pause.state !== 'pausing'
-  const names = new Set(chats.filter(lane => isOver || laneStatus(lane)?.key === 'paused').map(lane => lane.name))
-  const draw = piece => ['interrupted', 'free'].includes(piece.state)
+  const isOver = pause?.state !== 'pausing'
+  const names = new Set(window === null ? [] : chats.filter(lane => isOver || laneStatus(lane)?.key === 'paused').map(lane => lane.name))
+  const isDrawn = (chat, piece) => names.has(chat) && ['interrupted', 'free'].includes(piece.state) && piece.to > window.from && piece.from < window.to
   return today.map(lane => {
-    if (!names.has(lane.chat)) return lane
     const spans = []
+    let drawn = null
+    const drawPaused = piece => {
+      if (drawn !== null && drawn === spans.at(-1) && drawn.to === piece.from && drawn.task === piece.task) { drawn.to = piece.to; return }
+      drawn = { ...piece, state: 'suspended' }
+      spans.push(drawn)
+    }
     for (const piece of lane.spans) {
-      if (!draw(piece) || piece.to <= window.from || piece.from >= window.to) { spans.push(piece); continue }
+      if (piece.paused === true || piece.state === 'suspended') { drawPaused(piece); continue }
+      if (!isDrawn(lane.chat, piece)) { spans.push(piece); continue }
       const from = Math.max(piece.from, window.from)
       const to = Math.min(piece.to, window.to)
       if (piece.from < from) spans.push({ ...piece, to: from })
-      spans.push({ ...piece, from, to, state: 'suspended' })
+      drawPaused({ ...piece, from, to })
       if (to < piece.to) spans.push({ ...piece, from: to })
     }
     return { ...lane, spans }
@@ -2572,8 +2712,18 @@ function drawStability(state) {
 // A restart of the app
 
 // pause:start
-/** B364: the ring's states, in the order the names beside it are listed, with what is said after a group's names. */
-const PAUSE_STATES = [['working', ''], ['asking', ' (waiting for you)'], ['typing', ''], ['still', ''], ['off', ' (not running)']]
+/**
+ * B364: the ring's states, in the order the names beside it are listed, each with what its chats run in the background
+ * (`background`, null for nothing; B1612) and what is said after the group's names (after one name, and after more). A helper, or work that may be one, holds
+ * Safe; a command alone does not.
+ */
+const PAUSE_STATES = [
+  ['working', null, ''], ['asking', null, ' (waiting for you)'], ['typing', null, ''],
+  ['background', 'agent', ' (background helper runs)', ' (background helpers run)'], ['background', 'unknown', ' (background work)'],
+  // B1653: a chat that compacts holds Safe until its compaction ends (work/pause.mjs).
+  ['background', 'compacting', ' (compacting)'],
+  ['still', null, ''], ['still', 'command', ' (background command runs)', ' (background commands run)'], ['off', null, ' (not running)'],
+]
 
 /**
  * B364 (the user's pick B of 2026-10-19): while pausing, the panel is one ring with a slice per chat (`pause.chats`,
@@ -2592,13 +2742,19 @@ function pauseRing(pause) {
   const running = chats.filter(chat => chat.state !== 'off')
   const still = running.filter(chat => chat.state === 'still').length
   const groups = PAUSE_STATES
-    .map(([state, after]) => ({ state, names: chats.filter(chat => chat.state === state).map(chat => chat.name), after }))
+    .map(([state, background, one, more = one]) => ({ state, names: chats.filter(chat => chat.state === state && (chat.background ?? null) === background).map(chat => chat.name), one, more }))
     .filter(group => group.names.length > 0)
-    .map(({ state, names, after }) => ({ state, text: `${names.join(', ')}${after}` }))
+    .map(({ state, names, one, more }) => ({ state, text: `${names.join(', ')}${names.length === 1 ? one : more}` }))
+  const commands = chats.filter(chat => chat.background === 'command').map(chat => chat.name)
+  // B1612: a go-live that runs holds Safe too. It is no chat, so it has no slice.
+  const goLive = pause.goLive ?? null
+  if (goLive !== null) groups.unshift({ state: 'background', text: goLive.branch === null ? 'A go-live runs' : `A go-live of ${goLive.branch} runs` })
   const notes = [
     `Paused since ${clock(pause.since)}.`,
     // B386: which chat a line is being typed into is a detail, not said on the panel.
     ...chats.filter(chat => chat.state === 'typing').map(chat => `A line is being typed into ${chat.name}.`),
+    // B1612: a background command holds nothing, but its end starts a turn (then the card says Pausing… again), and an app restart ends it.
+    ...(commands.length === 0 ? [] : [commands.length === 1 ? `A background command still runs (${commands[0]}): its end starts a turn; an app restart ends it.` : `Background commands still run (${commands.join(', ')}): the end of each starts a turn; an app restart ends them.`]),
     // B442: lines the pause holds back wait for the resume; they keep nothing from being safe.
     ...((pause.held ?? []).length === 0 ? [] : [`${pause.held.length === 1 ? '1 line waits' : `${pause.held.length} lines wait`} for the resume (${pause.held.map(one => `${one.chat}${one.step === null ? '' : `: ${one.step}`}`).join(', ')}).`]),
     // Pause truth item 7 and review 4, 8: a step in review has no chat to resume; what it waits on is said only where the board knows it.
@@ -2865,7 +3021,8 @@ function timeOf(lane, now) {
   // T13 part 3: a chat whose process ended while its turn ran (or it held a task) resumes by itself: the board sends it
   // its resume word. No alarm: nothing is wrong yet. Idle with its task open, or cut off: Stopped, quiet.
   if (found.status === 'Stopped') return { ...plain(found.why ?? 'Stopped', 'muted', 'Stopped'), small: lane.asleep === true ? [asleepWords(lane, now)] : [] }
-  if (found.status === 'Paused') {
+  // B1653: a compacting lane suspended for the limit keeps its "Goes on" time (`statusBeneath`).
+  if (found.status === 'Paused' || (statusBeneath(lane, found.status) === 'Paused' && Number.isFinite(lane.suspended?.until))) {
     // B113: held by the limit. The figure is when it goes on; once that has passed it needs a hand.
     const held = lane.suspended ?? null
     if (held === null) return { ...plain('Paused'), small: found.why === null ? [] : [found.why] }
@@ -4572,7 +4729,7 @@ function removalView(lane, main, now) {
   const what = task === null ? null
     : `"${task.text}"${Number.isInteger(task.step) && Number.isInteger(task.steps) ? `, step ${task.step} of ${task.steps}` : ''}`
   const reasons = []
-  const status = laneStatus(lane)?.status ?? null
+  const status = statusBeneath(lane, laneStatus(lane)?.status ?? null)
   if (status === 'Working') {
     reasons.push(what === null
       ? 'It is working. What it does stops at a safe point.'
@@ -4830,7 +4987,10 @@ $('workers-panel').addEventListener('click', event => {
 // B151: a click on a working worker's lane (also paused, stopped, or between two turns) opens its task as it was
 // given. The queue, the unfolded details, its step line and its remove control keep their own clicks.
 $('lanes').addEventListener('click', event => {
-  const card = event.target.closest('.lane.is-working, .lane.is-paused, .lane.is-stopped')
+  const found = event.target.closest('.lane.is-working, .lane.is-paused, .lane.is-stopped, .lane.is-compacting')
+  // B1653: a compacting lane opens its window only where the status beneath it has one (laneWindowChip).
+  const compacting = found !== null && found.classList.contains('is-compacting') ? (board?.chats ?? []).find(one => one.name === found.dataset.lane) : null
+  const card = compacting === undefined || (compacting !== null && laneWindowChip(compacting) === undefined) ? null : found
   if (card === null || board === null || event.target.closest('.queue, .more, .step-line, .remove-button, .remove-warning, .lane-menu, .lane-flag') !== null) return
   openDetails({ lane: card.dataset.lane, task: true })
 })
@@ -7572,6 +7732,8 @@ function itemPartsOf(item, hasFlow, { lanes = [], efforts = [] } = {}) {
     (item.effort ?? null) !== null ? { key: 'effort', title: (item.model ?? null) === null ? 'Effort' : 'Model and effort', lines: [], isFolded: false, effort: item.effort, model: item.model ?? null, run: effortRunLine(item, lanes), kept: effortKeptLine(item.effort.level, efforts) } : null,
     hasFlow ? { key: 'flow', title: 'Flow', lines: [], isFolded: false } : null,
     item.what.length > 0 ? { key: 'what', title: 'What we build', lines: item.what, isFolded: false } : null,
+    // B1629: while a new refine round is open, the points the step is built and checked by, under their own label.
+    (item.kept ?? null) !== null ? { key: 'kept', title: item.kept.title, lines: item.kept.lines, isFolded: false, note: item.kept.note } : null,
     // B356: the result check by a helper that did not build it: the ticks, the score and the evidence picture.
     (item.checked ?? null) !== null ? { key: 'checked', title: 'Checked by a helper', lines: checkedLines(item.checked), isFolded: false, checked: item.checked } : null,
     (item.fixOf ?? null) !== null ? { key: 'fixof', title: 'A fix of', lines: [item.fixOf], isFolded: false } : null,
@@ -8102,9 +8264,11 @@ const sentToast = sent => `${sent.length === 1 ? 'Answer' : `${sent.length} answ
 
 /**
  * B402: whether the calm window that shows the ask `calmAt` closes on this refresh: the ask was answered elsewhere
- * (another tab, its chat, the partner) or is gone. A window opened on an answered ask (no `calmAt`) stays.
+ * (another tab, its chat, the partner). One that is gone has no subject, and `drawDetails` closes its window. A window opened
+ * on an answered ask (no `calmAt`) stays. 2026-11-30 (Q961: its link to B1607 only closed the popup): `need` is what the window
+ * is about now, and a link in the ask may have opened a step (no need): that is not this ask.
  */
-const isAnsweredElsewhere = (calmAt, need) => calmAt !== undefined && (need === undefined || need === null || (need.id === calmAt && !isCalm(need)))
+const isAnsweredElsewhere = (calmAt, need) => calmAt !== undefined && need?.id === calmAt && !isCalm(need)
 // calm:end
 
 // question:start
@@ -8712,7 +8876,7 @@ const NOT_COMPACTED = [
   [/not reported yet/, 'not compacted: its task is not reported yet', false],
   [/more of the same work/, 'not compacted: more of the same work follows', false],
   [/compacting with \/compact once/, 'compaction on its way', false],
-  // Mod 0.9.0 could not compact in the app's chats; a chat gets the newer one only when the app starts anew.
+  // Mod 0.9.0 could not compact in the app's chats; a chat gets the newer one when it loads it by itself or the app starts anew.
   [/headless|\$\.session\.compact/, 'not compacted: needs a restart of the app for the new Workers mod', true],
   [/size is not known/, 'not compacted: its size could not be read', true],
   [/could not be read/, 'not compacted: its card could not be read', true],
@@ -8795,8 +8959,10 @@ function clearedNote(line) {
  * limit or a note holds (or one that keeps a task); Not running for a lane whose card was left working. Any other status has none.
  */
 function laneWindowChip(lane) {
-  const found = laneStatus(lane)
-  if (found === null) return undefined
+  const shown = laneStatus(lane)
+  if (shown === null) return undefined
+  // B1653: a compacting lane by the status beneath it (`statusBeneath`).
+  const found = { ...shown, status: statusBeneath(lane, shown.status) }
   if (found.status === 'Working' || found.status === 'Stopped') return found.status
   if (found.status === 'Paused' && (lane.state === 'suspended' || (isHeldRow(lane) ? (lane.held ?? null) !== null : (lane.task ?? null) !== null))) return found.status
   if (found.status === 'Not running' && lane.state === 'off') return found.status
@@ -10518,6 +10684,8 @@ function drawStepWindow(box, { state, subject, lane, step, item, head, notes, sc
   const folds = []
   const what = parts.find(part => part.key === 'what')
   if (what !== undefined) folds.push(calmFold('what', `What we build (${what.lines.length})`, [buildList(what.lines)], keep.has('what')))
+  const kept = parts.find(part => part.key === 'kept')
+  if (kept !== undefined) folds.push(calmFold('kept', `${kept.title} (${kept.lines.length})`, [el('p', 'muted', keptNote(kept)), buildList(kept.lines)], keep.has('kept')))
   const effort = parts.find(part => part.key === 'effort')
   if (effort !== undefined) folds.push(calmFold('effort', 'Model and effort', [unheaded(itemPart(effort, strip))], keep.has('effort')))
   if (strip !== null) folds.push(calmFold('flow', 'Flow', [unheaded(flowPart(strip))], keep.has('flow')))
@@ -10646,6 +10814,9 @@ function taskCheckPart(title, checked) {
   return section(title, [el('p', 'checked-head', `${checked.passed} of ${checked.total} points pass${checked.score === null || checked.score === undefined ? '' : ` · score ${checked.score}`}`), list, ...(evidence.path === null ? [el('p', 'muted', `Evidence: ${evidence.note || 'none'}`)] : [pictureRow(evidence.path, 'The evidence: the result beside its reference')])])
 }
 
+/** B1629: the line over the points kept from the last round: which round is open, and what goes by them. */
+const keptNote = kept => `${kept.note[0].toUpperCase()}${kept.note.slice(1)}.`
+
 /** B701: the Checks tab: the latest check as short pass and fail lines, its evidence, the agreed points folded. */
 function taskChecks(item, strip) {
   const parts = []
@@ -10657,6 +10828,10 @@ function taskChecks(item, strip) {
   if (item.what.length > 0) {
     const fold = el('details', 'item-fold')
     fold.append(el('summary', '', `Agreed points (${item.what.length})`), buildList(item.what))
+    parts.push(fold)
+  } else if ((item.kept ?? null) !== null) {
+    const fold = el('details', 'item-fold')
+    fold.append(el('summary', '', `${item.kept.title} (${item.kept.lines.length})`), el('p', 'muted', keptNote(item.kept)), buildList(item.kept.lines))
     parts.push(fold)
   }
   for (const [title, lines] of [['Requirements', item.requirements], ['Touches', item.touches]]) {
@@ -10934,6 +11109,7 @@ function itemPart(part, strip) {
   if (part.key === 'yourwords') return section(part.title, yourWordsNodes(part.id, part.points))
   // B293: what we build as the refine shows it, "Not in it" greyed.
   if (part.key === 'what') return section('What we build', [buildList(part.lines)])
+  if (part.key === 'kept') return section(part.title, [el('p', 'muted', keptNote(part)), buildList(part.lines)])
   // B356: the ticks of the result check, each point green, red or amber, and the evidence picture under them.
   if (part.key === 'checked') {
     const [head, ...points] = part.lines
@@ -12238,6 +12414,8 @@ function goalRecheckLine(node) {
   const attempts = (node.rechecks ?? []).filter(one => one.verdict === 'failed').length
   if (last.verdict === 'passed') return `re-checked: ${last.summary}`
   if (last.verdict === 'waits for you') return `re-check waits for you: ${last.gap ?? last.summary}`
+  // B422: a verdict the board can't read is shown as unknown, never as failed.
+  if (last.verdict === 'unknown') return `re-check outcome unknown${last.summary ? `: ${last.summary}` : ''}`
   return `re-check failed (attempt ${attempts}): ${last.gap ?? last.summary}`
 }
 
@@ -12351,6 +12529,7 @@ function tabOfAddress(hash) {
   if (hash === '#bugs') return 'bugs'
   if (hash === '#vision') return 'vision'
   if (hash === '#spending') return 'spending'
+  if (hash === '#retro') return 'retro'
   if (hash === '#settings') return 'settings'
   return null
 }
@@ -16312,6 +16491,8 @@ function focusRecheckView(focus) {
   if (last === null || last.verdict === 'passed') return null
   // B533: with the button to the partner's questions under Needs your attention.
   if (last.verdict === 'waits for you') return { tone: 'waits', title: 'The re-check waits for you', text: `${last.summary}; for you to judge: ${last.gap ?? 'see the questions from your partner'}.`, needs: { label: 'Open your partner\'s questions', ask: null } }
+  // B422: a verdict the board can't read (an edit by hand) is unknown: no gap, no attempt.
+  if (last.verdict === 'unknown') return { tone: 'unknown', title: 'The re-check\'s outcome is unknown', text: `${last.summary || 'Its line names no outcome the board knows'}; it counts as no attempt.` }
   return { tone: 'failed', title: `The re-check found a gap (attempt ${focus.attempts ?? 1})`, text: `${last.summary}; the gap: ${last.gap ?? 'named under the goal'}. Your partner makes the steps that close it.` }
 }
 
@@ -21873,6 +22054,8 @@ const UNDER_WAY_STATES = {
   taken: ['Taken', 'queued'],
   queued: ['Given', 'queued'],
   review: ['In review', 'review'],
+  // P3: a reviewed board branch waiting in the go-live line: its own row, "In the go-live line, place N" (its status), its builder free.
+  'in line': ['In the go-live line', 'review'],
 }
 const FINISHED_STATES = ['done', 'dropped', 'answered']
 /** What a task not refined yet waits for, by where its refine stands (its `refineState`). */
@@ -21945,9 +22128,9 @@ function backlogBlocks(list, readyList, { showDone = false } = {}) {
       const tone = status === null ? under[1] : status.tone === 'working' ? 'progress' : status.tone
       // 2026-10-26 (the person: "it says worker 4 is doing something"): a step in review is not its builder at work. Its worker
       // column says who built it, and its state whom it waits for: the Advisor's check (where that stands), or what it says in its title.
-      const isReview = state === 'review'
+      const isReview = state === 'review' || state === 'in line'
       rows.progress.push({
-        ...base, who: isReview && owner !== '' ? `built by ${owner}` : owner, state: isReview ? checkStandWords(step.reviewStand) ?? said : said, tone,
+        ...base, who: isReview && owner !== '' ? `built by ${owner}` : owner, state: state === 'review' ? checkStandWords(step.reviewStand) ?? said : said, tone,
         order: Object.values(UNDER_WAY_STATES).indexOf(under),
       })
       continue
@@ -22142,6 +22325,11 @@ async function editStepClick(button) {
 }
 
 // refine:start
+/** P3: whether a step stands in the go-live line (its store state, or its one status). */
+function isInLine(step) {
+  return step?.item?.state === 'in line' || step?.state === 'in line' || step?.stepStatus?.kind === 'line'
+}
+
 /**
  * B233: what the Refine part of a step's window shows, worked out without the page. The person, 2026-10-14: "the goal
  * is to let AI clarify what the orginal problem is that we try to solve, if any, or what the goal is. Ask any
@@ -22150,7 +22338,8 @@ async function editStepClick(button) {
  * name, or null when the board has none. Null for a step that cannot be refined (no id, or finished).
  */
 function refineView(step, advisor) {
-  if (typeof step.id !== 'string' || step.status === 'done') return null
+  // P3: a step in the go-live line is built and reviewed: its window is a plain one (its description, never the refine view).
+  if (typeof step.id !== 'string' || step.status === 'done' || isInLine(step)) return null
   const refined = step.refined ?? null
   const ask = step.refineAsk?.isOpen === true ? step.refineAsk : null
   const meta = refined === null ? '' : [`round ${refined.round}`, refined.by === null ? null : `by ${refined.by}`, refined.at].filter(Boolean).join(' · ')
@@ -23860,6 +24049,9 @@ function show(tab) {
   $('view-bugs').hidden = tab !== 'bugs'
   $('view-vision').hidden = tab !== 'vision'
   if ($('view-spending')) $('view-spending').hidden = tab !== 'spending'
+  // The Retrospective tab (public/retro.js): it reads its pages when it is shown, and while it stays open.
+  if ($('view-retro')) $('view-retro').hidden = tab !== 'retro'
+  if (tab === 'retro') window.BoardRetro?.open(TOKEN)
   $('view-settings').hidden = tab !== 'settings'
   // The address says which tab is open, so a reload stays on it. A link to a step's details is left as it is.
   // B149: so is a worker's link to a picture or to the game, until it is followed.
@@ -23899,6 +24091,7 @@ function draw(state) {
   drawSettingsIgnoredNote(state)
   drawHomeFilesNote(state)
   drawLoopsNote(state)
+  drawLineNote(state)
   drawCpu(state)
   drawMainGame(state)
   drawLimits(state)

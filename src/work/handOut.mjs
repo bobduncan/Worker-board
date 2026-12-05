@@ -8,8 +8,10 @@
 import { heardTimeOf } from '../chatReport.mjs'
 import { chatEffort, effortOf, familyOf, modelOf } from './effort.mjs'
 import { UNDER_WAY, overlapIn, readyHold } from './guards.mjs'
+import { putDownOf } from './holderTimers.mjs'
 import { isFix, sinceMs, valueOf } from './item.mjs'
 import { barredFrom, isQaTask, notDueWhy } from './qaTask.mjs'
+import { isReturned, lineBuilderOf } from './goliveLine.mjs'
 
 /**
  * The settings' defaults (config.mjs): minutes a follow-up is kept for its worker (0: a preference only, the review of
@@ -118,7 +120,8 @@ function staleQaWhy(item, items, now) {
  * (rank -1, T9.1.1: the person, 2026-10-27, "checks go before new steps"), then a fix (rank 0), then a
  * task of the focus goal (1), then a task of the backup focus (1.5: `backup` and the goals under it, `backupGoals`; the person,
  * 2026-11-24, "i prefer to pick up fix items from the backlog before focusing on the backup focus"), then the rest (2): the tasks the person added to the queue (`added`, its stamp) in the
- * order they were added, then the others by id; ranks -1, 0, 1 and 1.5 each by id. With the worker it is kept for (`keptFor`: its
+ * order they were added, then the others by id; ranks -1, -0.5 (F74: nearly finished work, a step put down while it waited or a fix round of
+ * a built step, NEARLY_RANK), 0, 1 and 1.5 each by id. With the worker it is kept for (`keptFor`: its
  * pin, else, with `followUpMs` above 0, the worker it is a follow-up of, until `keptUntil`), its pin (`pinned`), and
  * (`followUpMs` 0, the default: a preference only) the worker it goes to when that one is idle at the give (`prefers`).
  * A task of rank 2 neither pinned nor added is held for the person's choice (`choice: true`, CHOICE_WHY) unless
@@ -154,7 +157,7 @@ export function readyList(items, { now, focus = null, focusGoals = [], backup = 
     const overlap = overlapIn(items, item, COUNTS_FOR_TOUCHES)
     if (overlap !== null) {
       // F5 review 12: the words say where that step stands: given, waiting on the person, or under way.
-      held.push({ id, why: `waits: same files as ${overlap.id}, ${overlap.state === 'queued' ? 'given' : overlap.state === 'waiting on you' ? 'which waits for you' : 'under way'}`, overlap: overlap.id })
+      held.push({ id, why: `waits: same files as ${overlap.id}, ${overlap.state === 'queued' ? 'given' : overlap.state === 'waiting on you' ? 'which waits for you' : overlap.state === 'put down' ? 'put down (nearly finished: it comes first)' : overlap.state === 'in line' ? 'in the go-live line' : 'under way'}`, overlap: overlap.id })
       continue
     }
     const pinned = valueOf(item, 'Pinned') === null ? null : bare(valueOf(item, 'Pinned'), prefix)
@@ -162,7 +165,11 @@ export function readyList(items, { now, focus = null, focusGoals = [], backup = 
     const isQa = isQaTask(item)
     const follow = pinned === null && !isQa ? followUpOf(item, items, { now, followUpMs: isKept ? followUpMs : Infinity, prefix }) : null
     const chain = fixChain(item, items)
-    const rank = isQa ? -1 : isFix(item) ? 0 : chain.some(one => inFocus.has(valueOf(one, 'Goal'))) ? 1 : chain.some(one => inBackup.has(valueOf(one, 'Goal'))) ? BACKUP_RANK : 2
+    // P3 (the go-live line, 2026-11-28): a step the line gave back is nearly finished work: first of all (finishing beats starting),
+    // to its builder when that one is free (a preference, never a wait), else to the next free worker.
+    const returned = !isQa && isReturned(item)
+    const lineBuilder = returned ? lineBuilderOf(item) : null
+    const base = isQa ? -1 : isFix(item) ? 0 : chain.some(one => inFocus.has(valueOf(one, 'Goal'))) ? 1 : chain.some(one => inBackup.has(valueOf(one, 'Goal'))) ? BACKUP_RANK : 2
     const added = addedStamp(item)
     // B691: a fix goes out as its root does: the person's pick (added or pinned) of any step down its chain is its own.
     // A dropped root has nothing left to make pass: its pick does not carry the fix.
@@ -170,19 +177,46 @@ export function readyList(items, { now, focus = null, focusGoals = [], backup = 
     // 2026-10-25, the controller in the person's place (principle 8): a task that is no fix, not of the focus goal and
     // not pinned waits for the person's pick, unless the settings' `handOutBeyondFocus` is true. The whole backlog is
     // not the board's to start. The Backlog tab's blocks: the person picks it with "Add to queue" (`Queued by`).
-    if (rank === 2 && pinned === null && !picked && !beyondFocus) {
+    if (base === 2 && !returned && pinned === null && !picked && !beyondFocus) {
       held.push({ id, why: CHOICE_WHY, choice: true })
       continue
     }
-    ready.push({ id, rank, keptFor: pinned ?? (isKept ? follow?.worker ?? null : null), keptUntil: isKept ? follow?.until ?? null : null, pinned, prefers: isKept ? null : follow?.worker ?? null, ...(added === null ? {} : { added }), ...(isQa ? { notBy: barredFrom(item, items) } : {}) })
+    // F74 (the person, 2026-11-26: "give priority to work that's almost completed"; 2026-11-27: "Yes, simplify"): after the pick rule, nearly
+    // finished work goes before the board's repairs: a step put down while it waited (holderTimers.mjs `putDownOf`), or a fix round of a built
+    // step (`isNearlyFinished`). A put-down step prefers its builder when that one is idle at the give, else the first idle worker: never kept.
+    const putDown = putDownOf(item)
+    const rank = returned ? RETURNED_RANK : base >= 0 && (putDown !== null || isNearlyFinished(item, items)) ? NEARLY_RANK : base
+    const builder = lineBuilder !== null ? bare(lineBuilder, prefix) : putDown === null || putDown.builder === '' ? null : bare(putDown.builder, prefix)
+    ready.push({ id, rank, keptFor: pinned ?? (isKept && putDown === null ? follow?.worker ?? null : null), keptUntil: isKept && putDown === null ? follow?.until ?? null : null, pinned, prefers: builder ?? (isKept ? null : follow?.worker ?? null), ...(added === null ? {} : { added }), ...(isQa ? { notBy: barredFrom(item, items) } : {}) })
   }
   // Within rank 2 the person's additions come first, in the order they were added (one without a readable stamp last of them).
   const addedOrder = one => (one.rank !== 2 || one.added === undefined ? Infinity : Number.isFinite(addedAt(items.get(one.id))) ? addedAt(items.get(one.id)) : Number.MAX_SAFE_INTEGER)
   return { ready: ready.sort((a, b) => a.rank - b.rank || addedOrder(a) - addedOrder(b) || byId(a.id, b.id)), held }
 }
 
+/** P3: the rank of a step the go-live line returned: first of all, before a QA task (-1), the nearly finished band (-0.5) and a fix (0). */
+export const RETURNED_RANK = -2
+/** F74: the band of nearly finished work: after the checks of finished work (-1), before the board's repairs (0). */
+export const NEARLY_RANK = -0.5
+/**
+ * F74: a fix ROUND of a built step is nearly finished work: `Fix of` a root in review or done whose History says the result check failed and made
+ * this fix (api.mjs `checked`), or that the person sent it back for this next try (`acceptAnswer`). A next try of a step never built, or of a
+ * dropped root, is new work and ranks as its chain does (chat 1's review of 2026-11-27).
+ */
+export const isNearlyFinished = (item, items) => {
+  const rootId = String(valueOf(item, 'Fix of') ?? '').match(/\bB\d+\b/)?.[0] ?? null
+  const root = rootId === null ? undefined : items.get(rootId)
+  if (root === undefined || !['review', 'done'].includes(stateOf(root))) return false
+  const id = idOf(item)
+  const made = new RegExp(`result check failed:.*\\bfix ${id}\\b`, 'i')
+  // The person's Send back writes its words on the FIX (api.mjs `acceptAnswer`: "made by your Send back in Q<n>"), the check's on the root.
+  return (root.sections?.get('History') ?? []).some(line => made.test(String(line))) || (item.sections?.get('History') ?? []).some(line => /\bmade by .*\bSend back\b/i.test(String(line)))
+}
+
 /** The History line of the board's give (api.mjs `give`). */
-const GIVE_LINE = / → queued \(given by the board to /
+export const GIVE_LINE = / → queued \(given by the board to /
+/** B1703: how many times the board gave this step (its give lines): a number unique per give, which ties an envelope to its give. */
+export const giveCountOf = item => (item === undefined || item === null ? 0 : historyOf(item).filter(line => GIVE_LINE.test(line)).length)
 const QUEUED_LINE = / → queued(?:\s|$)/
 
 /**
@@ -215,7 +249,8 @@ export function oldQueued(items) {
 /** The states in which a step holds its worker for the hand-out: given (queued) or under way. */
 const HOLDS_WORKER = ['queued', 'taken', 'in progress']
 /** A step given (queued) or under way: its Touches count against a task to give. */
-const COUNTS_FOR_TOUCHES = ['queued', ...UNDER_WAY]
+// P3: a step in the go-live line still holds its files until it is live: a second step on them would come back with a merge conflict.
+const COUNTS_FOR_TOUCHES = ['queued', ...UNDER_WAY, 'in line']
 const holdsOf = (items, name, prefix) => [...items.values()].some(item => kindOf(item) === 'step' && HOLDS_WORKER.includes(stateOf(item))
   && plain(valueOf(item, 'Owner'), prefix) === plain(name, prefix))
 const isWorkerLane = lane => lane.isMain !== true && lane.isLeftover !== true
@@ -225,7 +260,8 @@ const ENVELOPE_COMMAND = 'handover'
 
 /**
  * Fix 0.31.0: whether an outbox message is a hand-over envelope with a task that is still in flight: waiting or taken, no
- * outcome, and the net not fired for it (handover.mjs `decide` takes the task of one the net fired for back itself).
+ * outcome, and the net not fired for it (handover.mjs `decide` takes the task of one the net fired for back itself, again at each
+ * pass while it is still queued: B1703).
  */
 export const isEnvelopeInFlight = message => message?.command === ENVELOPE_COMMAND && typeof message.step === 'string' && ['waiting', 'taken'].includes(message.state)
   && (message.outcome ?? null) === null && message.netAt === undefined
@@ -292,7 +328,7 @@ export function idleWorkers(lanes, { items, prefix = '', restFree = [], stuck = 
  * the step it checks and of its fix chain as the store has them now: `barredFrom`) to a chat that built the step, whatever the
  * list's prefix and the letters of the name.
  */
-const isBarred = (one, worker, prefix = '', items = null) => {
+export const isBarred = (one, worker, prefix = '', items = null) => {
   const task = items?.get(one.id)
   const names = [...(one.notBy ?? []), ...(task !== undefined && isQaTask(task) ? barredFrom(task, items) : [])]
   return names.some(name => plain(name, prefix) === plain(worker.name, prefix))
@@ -374,8 +410,8 @@ function startsPending({ workers, sent = [], now, prefix = '' }) {
 }
 
 /**
- * Whether the board asks for one more worker now: `{ start: name }` (a worker of the list whose chat is off, the one off
- * longest first), `{ spawn: 1 }` (a new one; B1304: in place of workers it cannot wake only when the wake record's last launch did not fail), or null. `maxWorkers` left out is 5 (B-max); null when it is given as no
+ * Whether the board asks for one more worker now: `{ start: name }` (a worker of the list whose chat is off: first one that may
+ * take the first waiting task that counts, then the one off longest), `{ spawn: 1 }` (a new one; B1304: in place of workers it cannot wake only when the wake record's last launch did not fail), or null. `maxWorkers` left out is 5 (B-max); null when it is given as no
  * number (the board starts none),
  * while held (the person pauses, a limit is full), while an idle worker is left after this pass's gives, or when the
  * workers not off are `maxWorkers` already. Only tasks a new worker could take count: ready, kept for nobody (a pinned
@@ -395,6 +431,46 @@ export function workerStart({ ready = [], gives = [], idle = [], lanes = [], max
 
 const withWake = start => (start !== null && typeof start.start === 'string' ? { ...start, byWake: true } : start)
 
+/** The workers' places, the one reading of them: who is off, how many are on their way, how many places are taken, whether `maxWorkers` is reached. */
+function placesOf({ lanes, maxWorkers, sent, now, prefix, unwakeable, waking }) {
+  const workers = lanes.filter(isWorkerLane)
+  // T13 part 3: an asleep worker is no closed one: it counts toward `maxWorkers`, and its task's line or its resume word wakes it.
+  const isOff = lane => (lane.state === 'off' || lane.isRunning === false) && lane.asleep !== true
+  // B1279: an off worker the wake procedure is waking is on its way, as a start word not yet answered.
+  const pending = startsPending({ workers, sent, now, prefix }) + workers.filter(lane => isOff(lane) && waking.has(lane.name)).length
+  // The person, 2026-10-25: "ensure the board can't make more than the allowed limit": the workers on their way count
+  // toward `maxWorkers` too, so a start word sent before the last one reported never makes one too many. A worker on
+  // its way may already show as a lane with no report yet: those and the pending starts are the same chats, counted once.
+  // B1304 (chat 1's review 3): an off worker the board cannot wake now still holds its place under `maxWorkers`: it may run again (the app's
+  // return, the person opening it as the notice says), and a replacement beside it would then make one too many.
+  // Counted apart (chat 1's re-check 1): one with no report of its own is never "the same chat" as a new worker on its way.
+  const taken = (others = workers) => {
+    const held = others.filter(lane => isOff(lane) && unwakeable.has(lane.name)).length
+    const running = others.filter(lane => !isOff(lane))
+    const reporting = running.filter(lane => lane.report != null).length
+    return held + reporting + Math.max(running.length - reporting, pending)
+  }
+  return { workers, isOff, pending, taken, isFull: others => taken(others) >= maxWorkers }
+}
+
+/**
+ * The ONE rule for a check that no worker may do: `[{ id, checks, workers, limit, needed }]`, each ready check (a QA task, pinned to nobody) that
+ * bars every worker the board may use (`isBarred`), while it may start no other: `maxWorkers` is reached and nobody is on the way. A
+ * worker counts when it isn't off (busy, asleep or stuck: it may get the check later), or is off and can't be woken (the notice "could
+ * not wake ...; open its chat" names it already). One that's off and has no place to start in doesn't count. `needed`: the limit at
+ * which the board would start one more worker. (B1619: a worker that takes nothing new, a "last step" worker, must not count here, if it ever exists.)
+ */
+export function nobodyMay({ ready = [], lanes = [], maxWorkers = HAND_OUT_DEFAULTS.maxWorkers, items = new Map(), sent = [], now = Date.now(), prefix = '', wakeable = null }) {
+  if (!Number.isFinite(maxWorkers)) return []
+  const unwakeable = wakeable?.unwakeable ?? new Set()
+  const { workers, isOff, pending, taken, isFull } = placesOf({ lanes, maxWorkers, sent, now, prefix, unwakeable, waking: wakeable?.waking ?? new Set() })
+  if (pending > 0 || !isFull()) return []
+  const usable = workers.filter(lane => !isOff(lane) || unwakeable.has(lane.name))
+  if (usable.length === 0) return []
+  return ready.filter(one => one.keptFor === null && items.has(one.id) && isQaTask(items.get(one.id)) && usable.every(lane => isBarred(one, lane, prefix, items)))
+    .map(one => ({ id: one.id, checks: valueOf(items.get(one.id), 'Checks'), workers: usable.map(lane => bare(lane.name, prefix)), limit: maxWorkers, needed: taken() + 1 }))
+}
+
 function startFor({ ready, gives, idle, lanes, maxWorkers, items, sent, now, prefix, refused, offAfterMs, unwakeable, waking, lastLaunch = null }) {
   const handed = new Set(gives.map(one => one.id))
   const scratch = new Map(items)
@@ -404,24 +480,8 @@ function startFor({ ready, gives, idle, lanes, maxWorkers, items, sent, now, pre
   }
   // The recheck: a task the work API refused lately waits for that refusal, not for a worker: it counts for none.
   const refusedIds = new Set(refused.map(one => one.id))
-  const workers = lanes.filter(isWorkerLane)
-  // T13 part 3: an asleep worker is no closed one: it counts toward `maxWorkers`, and its task's line or its resume word wakes it.
-  const isOff = lane => (lane.state === 'off' || lane.isRunning === false) && lane.asleep !== true
-  // B1279: an off worker the wake procedure is waking is on its way, as a start word not yet answered.
-  const pending = startsPending({ workers, sent, now, prefix }) + workers.filter(lane => isOff(lane) && waking.has(lane.name)).length
+  const { workers, isOff, pending, isFull } = placesOf({ lanes, maxWorkers, sent, now, prefix, unwakeable, waking })
   const mayStart = lane => !unwakeable.has(lane.name) && !waking.has(lane.name)
-  // The person, 2026-10-25: "ensure the board can't make more than the allowed limit": the workers on their way count
-  // toward `maxWorkers` too, so a start word sent before the last one reported never makes one too many. A worker on
-  // its way may already show as a lane with no report yet: those and the pending starts are the same chats, counted once.
-  // B1304 (chat 1's review 3): an off worker the board cannot wake now still holds its place under `maxWorkers`: it may run again (the app's
-  // return, the person opening it as the notice says), and a replacement beside it would then make one too many.
-  // Counted apart (chat 1's re-check 1): one with no report of its own is never "the same chat" as a new worker on its way.
-  const isFull = (others = workers) => {
-    const held = others.filter(lane => isOff(lane) && unwakeable.has(lane.name)).length
-    const running = others.filter(lane => !isOff(lane))
-    const reporting = running.filter(lane => lane.report != null).length
-    return held + reporting + Math.max(running.length - reporting, pending) >= maxWorkers
-  }
   const pinnedTo = pinnedStart({ ready, handed, refusedIds, workers: workers.filter(mayStart), scratch, items, sent, now, prefix, offAfterMs, isOff })
   if (pinnedTo !== null) return isFull(workers.filter(lane => lane !== pinnedTo.lane)) ? null : { start: pinnedTo.lane.name, pinned: pinnedTo.id }
   const given = new Set(gives.map(one => one.chat))
@@ -430,11 +490,13 @@ function startFor({ ready, gives, idle, lanes, maxWorkers, items, sent, now, pre
   const waiting = ready.filter(one => one.keptFor === null && !handed.has(one.id) && !refusedIds.has(one.id))
   if (idle.some(lane => !given.has(lane.name) && (waiting.length === 0 || waiting.some(one => !isBarred(one, lane, prefix, items))))) return null
   let givable = 0
+  let first = null
   for (const one of ready) {
     if (one.keptFor !== null || handed.has(one.id) || refusedIds.has(one.id)) continue
     const item = items.get(one.id)
     if (item !== undefined && overlapIn(scratch, item, COUNTS_FOR_TOUCHES) !== null) continue
     givable += 1
+    first ??= one
     if (item !== undefined) scratch.set(one.id, { ...item, head: new Map(item.head).set('State', 'queued') })
   }
   if (givable <= 0) return null
@@ -448,7 +510,8 @@ function startFor({ ready, gives, idle, lanes, maxWorkers, items, sent, now, pre
   const isReplacing = sent.some(word => isStartOpen(word, now) && isSpawnWord(word) && spawnsLeft(word, reportedNow) > 0)
   const none = passedOver.length === 0 ? null : isReplacing ? { passedOver, replaces: true } : { passedOver }
   if (givable - pending <= 0 || isFull()) return none
-  const off = offs.filter(mayStart).sort((a, b) => (a.offSince ?? 0) - (b.offSince ?? 0) || byId(a.name, b.name))[0]
+  // A worker that may take the first task that waits, before one that's barred from it.
+  const off = offs.filter(mayStart).sort((a, b) => isBarred(first, a, prefix, items) - isBarred(first, b, prefix, items) || (a.offSince ?? 0) - (b.offSince ?? 0) || byId(a.name, b.name))[0]
   if (off !== undefined) return { start: off.name }
   if (passedOver.length === 0) return { spawn: 1 }
   // B1304 (B1279's point 2, chat 1's review 1): a new worker in place of the ones it cannot wake only when the last launch did start a

@@ -8,6 +8,7 @@
   <title>Worker board</title>
   <link rel="stylesheet" href="/board.css">
   <script src="/spending.js" defer></script>
+  <script src="/retro.js" defer></script>
   <script src="/board.js" defer></script>
 </head>
 <body>
@@ -21,6 +22,7 @@
   <p class="app-note is-problem" id="settings-ignored-note" role="status" hidden></p>
   <p class="app-note is-problem" id="cpu-note" role="status" hidden></p>
   <p class="app-note is-problem" id="loops-note" role="status" hidden></p>
+  <p class="app-note is-problem" id="line-note" role="status" hidden></p>
   <p class="app-note is-problem" id="settings-note" role="status" hidden></p>
   <nav class="tabs" aria-label="Views">
     <div class="tab-list">
@@ -29,6 +31,7 @@
       <button class="tab" type="button" data-tab="coordinate">Backlog</button>
       <button class="tab" type="button" data-group="new">New</button>
       <button class="tab" type="button" data-tab="spending">Spending</button>
+      <button class="tab" type="button" data-tab="retro">Retrospective</button>
     </div>
     <span class="grow"></span>
     <button class="waits-button" id="waits-for-you" type="button" title="Open Needs your attention on the Overview" hidden></button>
@@ -41,6 +44,9 @@
           <span class="cpu-label" id="cpu-label">CPU for Claude</span>
           <button class="cpu-level" type="button" data-cpu="full" title="Claude runs at full power: normal priority, all cores">Full</button>
           <button class="cpu-level" type="button" data-cpu="low" title="Everything the project started runs at the lowest priority, on two cores: never slows a game or other programs">Low</button>
+          <button class="cpu-level" type="button" data-cpu="away" title="Away: full power, and the PC stays awake until the time you pick (or until you switch Away off)">Away</button>
+          <input type="datetime-local" id="cpu-away-until" class="cpu-until" aria-label="Away until (optional)" title="Away until (optional): empty keeps the PC awake until you switch Away off">
+          <span class="cpu-count" id="cpu-away-refusal" role="status" hidden></span>
           <span class="cpu-count" id="cpu-count"></span>
         </div>
         <div class="cpu board-setting autopilot-setting" id="autopilot" role="group" aria-label="Autopilot" hidden>
@@ -86,6 +92,22 @@
           <button class="cpu-level cpu-step" type="button" data-setting="maxWorkers" data-step="1" title="One worker more at most" aria-label="One worker more">+</button>
           <span class="cpu-count">The board starts a new worker when tasks wait and none is free, up to this. Workers already running stay.</span>
         </div>
+        <div class="cpu board-setting" id="test-slots" role="group" aria-label="Test runs at once" hidden>
+          <span class="cpu-label">Test runs at once</span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlots" data-step="-1" title="One test run fewer at once" aria-label="One test run fewer at once">−</button>
+          <span class="cpu-number" id="test-slots-value" role="status"></span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlots" data-step="1" title="One test run more at once" aria-label="One test run more at once">+</button>
+          <span class="cpu-count" id="test-slots-now"></span>
+          <span class="cpu-count">In Full. Go-live checks and measurements run alone, and Low is always 1. Runs already going finish first. More than 1 hasn't been measured on this PC yet: tests may fail more often.</span>
+        </div>
+        <div class="cpu board-setting" id="test-slots-away" role="group" aria-label="Test runs at once while Away" hidden>
+          <span class="cpu-label">Test runs at once while Away</span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlotsAway" data-step="-1" title="One test run fewer while Away" aria-label="One test run fewer while Away">−</button>
+          <span class="cpu-number" id="test-slots-away-value" role="status"></span>
+          <button class="cpu-level cpu-step" type="button" data-setting="testSlotsAway" data-step="1" title="One test run more while Away" aria-label="One test run more while Away">+</button>
+          <button class="cpu-level" type="button" data-setting="testSlotsAway" data-value="null" title="Away has no number of its own: the normal number counts">Same as normal</button>
+          <span class="cpu-count">While Away is on, until its end time. Then the normal number is back. Runs already going finish first.</span>
+        </div>
         <section class="code-jobs" id="code-jobs" aria-labelledby="code-jobs-title" hidden>
           <span class="cpu-label" id="code-jobs-title">What the board does by itself on this PC</span>
           <ul class="code-job-list" id="code-job-list"></ul>
@@ -122,6 +144,7 @@
   </div>
 
   <div class="view spending-view" id="view-spending" hidden><main id="spending-content" aria-live="polite"></main></div>
+  <div class="view retro-view" id="view-retro" hidden><main id="retro-content" aria-live="polite"></main></div>
   <div class="view" id="view-overview" data-mode="simple">
     <main class="overview">
       <header class="head">

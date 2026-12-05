@@ -4,11 +4,11 @@
 
 import { valueOf } from './item.mjs'
 import { isHeld } from './askHold.mjs'
-import { isKeptLook } from './keptLook.mjs'
 import { REST_GUARD, workingOnOther } from './parked.mjs'
-import { fixesThrough, gitCheckPassed, needsResultCheck, resultCheckOf } from './resultCheck.mjs'
-import { refineAsksOf } from './stepAsks.mjs'
+import { fixesThrough, gitCheckPassed, owesResultCheck, resultCheckOf } from './resultCheck.mjs'
+import { holdsBack, refineAsksOf } from './stepAsks.mjs'
 import { rethinkWords } from './rethink.mjs'
+import { putDownOf } from './holderTimers.mjs'
 
 const idsIn = value => (value ?? '').match(/\b[A-Z]\d+\b/g) ?? []
 const asksOf = (item, ctx) => [...(ctx.store?.items?.values() ?? [])]
@@ -17,7 +17,8 @@ const isOpen = ask => valueOf(ask, 'State') === 'open'
 // A look the partner handed over that Autopilot keeps for the goal's recap holds no worker (2026-11-02): it parks no step and its step goes on.
 // Rule 15: nor does an ask held for the person's words (Route asker): it asks nobody until its chat re-asks, withdraws or releases it.
 const isHeldBlocking = ask => isHeld(ask) && valueOf(ask, 'Blocking') === 'yes'
-const isHolding = ask => isOpen(ask) && !isKeptLook(ask) && !isHeld(ask)
+// B1666: the one rule (stepAsks.mjs `holdsBack`).
+const isHolding = holdsBack
 /** B305: what a step's `Blocked by` names no longer holds it: a step done or dropped, an ask answered or withdrawn. */
 export const CLEARED = ['done', 'dropped', 'answered', 'withdrawn']
 /** B306: the steps and asks a step's `Waits for` names (B<n>, Q<n>); its other words are only what they wait for. */
@@ -26,7 +27,9 @@ export const waitIds = item => (valueOf(item, 'Waits for') ?? '').match(/\b[BQ]\
 export const waitWords = item => (waitIds(item).length === 0 ? valueOf(item, 'Waits for') : rethinkWords(item))
 /**
  * The ids the step's `Blocked by` and (B306) `Waits for` name that still hold it (one the store does not hold counts
- * as open).
+ * as open). B1571: on purpose not `openBlockersOf` (item.mjs): this is the hand-out gate, which also reads asks (Q<n>,
+ * answered or withdrawn) and errs on holding: a step blocked by an id it cannot find is not handed out until someone
+ * clears it. The watch rules and the summary read an unknown id as gone, since nothing they say depends on it.
  */
 export const blockersOpen = (item, ctx) => [...new Set([...idsIn(valueOf(item, 'Blocked by')), ...waitIds(item)])].filter(id => {
   const other = ctx.store?.items?.get(id)
@@ -39,6 +42,7 @@ const isFree = (item, ctx) => blockersOpen(item, ctx).length === 0 && waitWords(
  * Redesign Part 2 (2026-10-25): why a refined step is not ready for a worker, in one line, or null when it is: its refine
  * is not ready, an id it is blocked by or waits for is open, words it waits for are not cleared, an ask under it with
  * Blocking yes is open, or (B309) an ask under it counts as a refine question still (open, or answered and not folded in).
+ * B1666: an open ask held for the person's words or kept for the recap holds neither (stepAsks.mjs `holdsBack`, `holdsRefined`).
  */
 export function readyHold(item, ctx) {
   if (valueOf(item, 'Refined') !== 'ready') return 'its refine is not ready'
@@ -46,7 +50,7 @@ export function readyHold(item, ctx) {
   const open = blockersOpen(item, ctx)
   if (open.length > 0) return `blocked by ${open.map(id => `${id} (${items.has(id) ? valueOf(items.get(id), 'State') : 'not in the store'})`).join(', ')}`
   if (waitWords(item) !== null) return `waits for: ${waitWords(item)}`
-  const blocking = asksOf(item, ctx).filter(ask => isOpen(ask) && valueOf(ask, 'Blocking') === 'yes').map(ask => valueOf(ask, 'Id'))
+  const blocking = asksOf(item, ctx).filter(ask => holdsBack(ask) && valueOf(ask, 'Blocking') === 'yes').map(ask => valueOf(ask, 'Id'))
   if (blocking.length > 0) return `waits for the answer to ${blocking.join(', ')}`
   const asks = refineAsksOf(items, item)
   if (asks.length === 0) return null
@@ -88,17 +92,19 @@ export const GUARDS = {
     const owner = valueOf(item, 'Owner')
     return isFree(item, ctx) && owner !== null && (ctx.freeChats?.has(owner) ?? false)
   },
-  'an ask with Blocking yes is open': (item, ctx) => asksOf(item, ctx).some(ask => isOpen(ask) && !isHeld(ask) && valueOf(ask, 'Blocking') === 'yes'),
+  'an ask with Blocking yes is open': (item, ctx) => asksOf(item, ctx).some(ask => holdsBack(ask) && valueOf(ask, 'Blocking') === 'yes'),
   // B567: an ask under it is open; how long its worker has rested on it is the reconciler's to see (the lanes).
   [REST_GUARD]: (item, ctx) => asksOf(item, ctx).some(isHolding),
   // B567: and its worker is not on another step now: it stays parked until that one is reported.
   // Rule 15: a blocking ask held for the person's words keeps the step where it is: its chat re-checks the ask, and the step goes on or waits with it.
   'its asks are answered': (item, ctx) => !asksOf(item, ctx).some(isHolding) && !asksOf(item, ctx).some(isHeldBlocking) && workingOnOther(ctx.store?.items ?? new Map(), item, ctx.prefix ?? '') === null,
+  // B1629: whether a step owes the result check was fixed at its report (`owesResultCheck`), never read from its text now.
   // B356: "the check" is the board's own, and for a step with agreed points or a Standard line also the result check
-  // by a helper that did not build it (resultCheck.mjs), on a board with a partner to make it. T9.1.1: a Quality Assurance task
+  // by a helper that did not build it (resultCheck.mjs), on a board whose settings name a partner
+  // (`hasPartner`, B1634: config.mjs `namesPartner`, whether or not its chat is in the list now). T9.1.1: a Quality Assurance task
   // (its head `Checks`) has no board check and no result check of its own: its worker's `work checked` ends it.
   'the check passed and no ask of kind look is open': (item, ctx) => (valueOf(item, 'Checks') !== null || (gitCheckPassed(item)
-    && (!needsResultCheck(item) || ctx.hasPartner === false || resultCheckOf(item) === 'passed' || fixesThrough(item, ctx.store?.items))))
+    && (!owesResultCheck(item, ctx.store?.items) || ctx.hasPartner === false || resultCheckOf(item) === 'passed' || fixesThrough(item, ctx.store?.items))))
     && !asksOf(item, ctx).some(ask => isOpen(ask) && valueOf(ask, 'Asks') === 'look'),
 }
 
@@ -110,7 +116,9 @@ const TEST_FOLDERS = new Set(['test', 'tests'])
 /** B378: a word that names a repository before its paths ("worker-board src"): a folder name with a hyphen, no dot. */
 const isRepoWord = word => /^[a-z0-9][\w]*(?:-[\w]+)+$/i.test(word)
 /** B378: a word that is a path: one with a slash, or a file with its extension; a lone word only when it is all there is. */
-const isPathWord = (word, isAlone) => word.includes('/') || /\.[a-z0-9]{1,8}$/i.test(word) || (isAlone && /^[\w.-]+$/.test(word))
+/** B1665: a number ("About 2.5 h") is no path, though it looks like a file with its extension. */
+const isNumber = word => /^\d+(?:[.,]\d+)*$/.test(word)
+const isPathWord = (word, isAlone) => !isNumber(word) && (word.includes('/') || /\.[a-z0-9]{1,8}$/i.test(word) || (isAlone && /^[\w.-]+$/.test(word)))
 /** B378: a path as one writes it, made comparable: forward slashes, no "./", no line number, no closing stop or slash. */
 const pathOf = word => word.replace(/\\/g, '/').replace(/^\.\//, '').replace(/[.,:;]+$/, '').replace(/:\d+(?::\d+)?$/, '').replace(/\/+$/, '')
 
@@ -140,9 +148,30 @@ export function touchesOf(item) {
   })
 }
 
-/** B378: two paths overlap when they are one, or one is a folder that holds the other, in the same repository. */
-const covers = (a, b) => (a.repo === null || b.repo === null || a.repo === b.repo)
-  && (a.path === b.path || b.path.startsWith(`${a.path}/`) || a.path.startsWith(`${b.path}/`))
+/**
+ * B1665: the readings of a path, as two spellings name one file: "worker-board src/x.mjs" and "worker-board/src/x.mjs".
+ * The first is as touchesOf reads it, so no overlap found before is lost (also when a hyphened folder is no repository).
+ * The second: with no repository named, a first part that looks like one (isRepoWord) is the repository ("worker-board/src"
+ * → worker-board, "src"; "worker-board" alone → the whole repository, path ""); with one named, its name again at the
+ * path's start goes ("worker-board worker-board/src" → worker-board, "src"). A bare test folder gives no second reading.
+ */
+const readingsOf = touch => {
+  const second = (() => {
+    if (touch.repo !== null) return touch.path.startsWith(`${touch.repo}/`) ? { repo: touch.repo, path: touch.path.slice(touch.repo.length + 1) } : null
+    const [first, ...rest] = touch.path.split('/')
+    return isRepoWord(first) ? { repo: first, path: rest.join('/') } : null
+  })()
+  return second === null || TEST_FOLDERS.has(second.path) ? [touch] : [touch, second]
+}
+/** B378: two readings overlap when they are one path, or one is a folder that holds the other, in the same repository (null matches any).
+ * B1665: a whole repository (path "") holds every path of it, but never one whose repository is not named. */
+const coversReading = (a, b) => {
+  if (a.path === '' || b.path === '') return a.repo !== null && a.repo === b.repo
+  return (a.repo === null || b.repo === null || a.repo === b.repo)
+    && (a.path === b.path || b.path.startsWith(`${a.path}/`) || a.path.startsWith(`${b.path}/`))
+}
+/** B1665: two touches overlap when a reading of one covers a reading of the other. */
+const covers = (a, b) => readingsOf(a).some(one => readingsOf(b).some(other => coversReading(one, other)))
 const named = touch => (touch.repo === null ? touch.path : `${touch.repo} ${touch.path}`)
 
 /** The states in which a step's Touches count against another's: its worker works in them. */
@@ -155,14 +184,29 @@ export const UNDER_WAY = ['taken', 'in progress', 'waiting on you']
 export function overlapIn(items, item, states = UNDER_WAY) {
   const mine = touchesOf(item)
   if (mine.length === 0) return null
+  // F74 (chat 1's re-check 2): between two READY put-down steps only the older put-down (its stamp, then the lower id) holds the other, never both
+  // ways, or neither would be handed out and nothing would say so.
+  const ownPutDown = valueOf(item, 'State') === 'refined' ? putDownOf(item) : null
+  const ownReady = ownPutDown !== null && blockersOpen(item, { store: { items } }).length === 0
   for (const other of items.values()) {
-    if (other === item || valueOf(other, 'Id') === valueOf(item, 'Id') || !states.includes(valueOf(other, 'State'))) continue
+    // F74: a step the board put down (refined, its builder named) holds its files again once its blocker is done (it is ready, nearly finished):
+    // new work on them waits for it, not the other way round. While it is still blocked it holds nothing (chat 1's re-check: two put-down
+    // steps never hold each other).
+    const isPutDown = valueOf(other, 'State') === 'refined' && putDownOf(other) !== null && blockersOpen(other, { store: { items } }).length === 0
+    if (other === item || valueOf(other, 'Id') === valueOf(item, 'Id') || (!states.includes(valueOf(other, 'State')) && !isPutDown)) continue
+    if (isPutDown && ownReady && isNewerPutDown(putDownOf(other), other, ownPutDown, item)) continue
     for (const theirs of touchesOf(other)) {
       const own = mine.find(one => covers(one, theirs))
-      if (own !== undefined) return { id: valueOf(other, 'Id'), state: valueOf(other, 'State'), mine: named(own), theirs: named(theirs) }
+      if (own !== undefined) return { id: valueOf(other, 'Id'), state: isPutDown ? 'put down' : valueOf(other, 'State'), mine: named(own), theirs: named(theirs) }
     }
   }
   return null
+}
+
+/** Whether the put-down `theirs` (of `other`) is the newer of two: a later stamp, or the same stamp and the higher id; a stamp not known counts oldest. */
+const isNewerPutDown = (theirs, other, own, item) => {
+  const at = value => (Number.isFinite(value?.at) ? value.at : -Infinity)
+  return at(theirs) > at(own) || (at(theirs) === at(own) && String(valueOf(other, 'Id')).localeCompare(String(valueOf(item, 'Id')), 'en', { numeric: true }) > 0)
 }
 
 /**

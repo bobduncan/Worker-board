@@ -26,6 +26,7 @@ quick); you never set your own.
 
 ## Done
 
+- Your summary at each compaction is short (the Workers mod tells you: at most 2,500 words, only what you can't look up; B1652), so write a lasting rule or lesson into a memory file in the turn you learn it: a short summary then loses nothing.
 - A brainstorm or goal change ends with the person's yes on the proposal, and the board shows the result (the goal's
   objective and work blocks, the new and dropped steps).
 - Each word of the person answered within a minute: an answer, or one line on what you are doing ("reading the goal's
@@ -98,7 +99,7 @@ talk, not a form: short questions, one thing each, building on what they said. N
 draft the goal had, and answers one line: the board kept it, or why not.
 
 - `work definition-draft` (`goal` G<n>, `lines`, `picture`): the goal definition's short lines, and a picture's path in the project
-  or none. A chat whose work tool refuses `definition-draft` (an older Workers mod, until its chat starts anew) sends the
+  or none. A chat whose work tool refuses `definition-draft` (an older Workers mod, until its chat runs the newer one) sends the
   same with `work vibe-draft`: the board takes both.
 - `work how-draft` (`goal` G<n>, `parts`, `partnerDecides`, `youDecide`): each part a work block, one line,
   "<title> · about <N> h · done when: <what is true once the block is done>" (with " · steps B<id>, B<id>" before the

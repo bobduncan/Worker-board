@@ -4,7 +4,7 @@
 import { lstat, readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 
-import { boardChats, parseAppChat, parseList, readAppChats } from './appChats.mjs'
+import { boardChats, parseList, readAppChatList } from './appChats.mjs'
 import { readAsks } from './asks.mjs'
 import { allWords, forYou, queue } from './backlog.mjs'
 import { projectFile } from './config.mjs'
@@ -14,7 +14,7 @@ import { listPictures, mentionedPaths } from './pictures.mjs'
 import { movedTo, ownCard, ownCardKey } from './planLines.mjs'
 import { conversationStart, readDeep, readTail } from './transcript.mjs'
 import { storeBacklog } from './work/read.mjs'
-import { readRecaps } from './recaps.mjs'
+import { readRecaps, recapVerdictsOf } from './recaps.mjs'
 import { readGoalRecap } from './recapCard.mjs'
 
 /** A transcript's name comes from a file another program wrote; only a plain id may become part of a path. */
@@ -184,6 +184,40 @@ export function productPlanFile(config) {
 }
 
 /**
+ * The recaps as the board reads them, one rule for the state build and a work call's fresh read (B1749): `{ goalRecap, recaps }`.
+ * 2026-11-01: the focus goal's recap file (its Demo line, else the newest demo.json of the goal): ONE file counts, never two. B878: the
+ * goals' recaps whose parts name the steps they show (src/recaps.mjs), with the person's rounds of feedback; of the focus goal only its
+ * one file. A file it cannot read is left out (the build's way): no recap file, no recap.
+ */
+export async function readShownRecaps(config, goalsText) {
+  const goalRecap = await readGoalRecap(config, goalsText).catch(() => null)
+  const recaps = (await readRecaps(config, goalsText).catch(() => [])).filter(one => goalRecap === null || one.goal !== goalRecap.goal || one.path === goalRecap.path)
+  return { goalRecap, recaps }
+}
+
+/**
+ * B1749 (X93): the recap rows' standing verdicts read now (src/recaps.mjs `recapVerdictsOf` of `readShownRecaps`, the state build's own
+ * rule: state.mjs `recapRows`), from the goal map as it is on disk, for a `work next` answered from the kept state: a verdict the person
+ * just gave reaches its row words at once, without a whole rebuild inside the call. It never rejects: a file it cannot read is left out,
+ * as the build does (`keptRows` below keeps the kept state's rows of such a recap).
+ */
+export async function recapRowsNow(config) {
+  const goalsText = await readText(projectFile(config, 'goals'))
+  return recapVerdictsOf((await readShownRecaps(config, goalsText)).recaps)
+}
+
+/**
+ * B1749 (chat 1's review): the rows read now (`fresh`, `recapRowsNow`), and the kept state's rows (`kept`) of every recap the fresh read
+ * has none of, by its path: a recap file Windows holds for a moment (a Send or a goal-map write renaming over it) or a goal map it could not
+ * read then drops no verdict the kept state has; a recap just removed shows until the kept state is read again (60 s at most). PURE.
+ */
+export function keptRows(fresh, kept) {
+  const now = Array.isArray(fresh) ? fresh : []
+  const seen = new Set(now.map(row => row.path))
+  return [...now, ...(Array.isArray(kept) ? kept : []).filter(row => !seen.has(row.path))]
+}
+
+/**
  * `readFolders()` answers the working folders (see folders.mjs). B296, B301: `readWork()` answers the work store (see
  * work/read.mjs, `storeKeeper`); undefined where the board has none. The backlog file is not read: it is the store's view.
  */
@@ -203,10 +237,11 @@ export async function readSources(config, readFolders, now = Date.now(), readBra
   const appFiles = new Set()
   // H1: and the chat files in the account folders it does not read, by app id (the person's other Claude account).
   const appElsewhere = new Map()
-  const [listText, appChatTexts, adviceText, folders, askTexts, goalsText, work, threadTexts, productPlanText] = await Promise.all([
+  const [listText, appChats, adviceText, folders, askTexts, goalsText, work, threadTexts, productPlanText] = await Promise.all([
     readText(join(claude, 'chats', 'list.json')),
     // B986: and the app id of every chat file read, for a lane's own chat (ownChat.mjs).
-    readAppChats(config.appSessions, appFiles, appElsewhere, { account: account?.board ?? null }),
+    // B1535: parsed, and kept by each file's stamp (appChats.mjs `readAppChatList`): the build takes these, not the files' texts.
+    readAppChatList(config.appSessions, appFiles, appElsewhere, { account: account?.board ?? null }),
     plan === null ? null : readText(plan),
     readFolders().catch(() => null),
     readAsks(join(claude, 'asks')),
@@ -219,7 +254,7 @@ export async function readSources(config, readFolders, now = Date.now(), readBra
   ])
 
   const found = boardChats(
-    appChatTexts.map(parseAppChat).filter(chat => chat !== null),
+    appChats,
     { project: chatHomeOf(config), ...parseList(listText ?? '') },
   ).filter(chat => !chat.isLeftover && SAFE_ID.test(chat.cliSessionId))
   // Clear after each step: a chat the Workers mod cleared goes on under a new session id, which its old card names
@@ -265,13 +300,10 @@ export async function readSources(config, readFolders, now = Date.now(), readBra
     }
   }))
 
-  // 2026-11-01: the focus goal's recap file (its Demo line, else the newest demo.json of the goal): ONE file counts, never two.
-  const goalRecap = await readGoalRecap(config, goalsText).catch(() => null)
-  // B878: the goals' recaps whose parts name the steps they show (src/recaps.mjs), with the person's rounds of feedback; of the focus goal only its one file.
-  const recaps = (await readRecaps(config, goalsText).catch(() => [])).filter(one => goalRecap === null || one.goal !== goalRecap.goal || one.path === goalRecap.path)
+  const { goalRecap, recaps } = await readShownRecaps(config, goalsText)
 
   return {
-    account, listText, appChatTexts, appFiles: [...appFiles], appElsewhere: Object.fromEntries(appElsewhere), moved, planLineTexts, planLineAt, tails, conversationAt: conversationAts, adviceText, folders, askTexts, goalsText, threadTexts, productPlanText,
+    account, listText, appChats, appFiles: [...appFiles], appElsewhere: Object.fromEntries(appElsewhere), moved, planLineTexts, planLineAt, tails, conversationAt: conversationAts, adviceText, folders, askTexts, goalsText, threadTexts, productPlanText,
     pictureLists: await pictureLists(config, work, now),
     recaps,
     // 2026-11-01: the focus goal's recap file and the picture of each of its rows, for the recap card on the Focus page (src/recapCard.mjs).

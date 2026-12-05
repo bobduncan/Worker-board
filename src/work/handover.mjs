@@ -10,10 +10,11 @@
 // outbox (its envelopes and their outcomes) and its lane (its report, its mod, the pause and the limits). The board side
 // (src/work/handoverBoard.mjs) gathers the facts, carries out what `decide` answers and writes the envelope.
 
-import { modAtLeast, handedBackOf } from '../clearOwed.mjs'
-import { match } from './handOut.mjs'
-import { GIVEN_BACK, GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, holderTimers, markerStep } from './holderTimers.mjs'
+import { clearOwed, clearedStageOf, modAtLeast, handedBackOf } from '../clearOwed.mjs'
+import { giveCountOf, match } from './handOut.mjs'
+import { GIVEN_BACK, GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, holderTimers, isPutDownLine, markerStep } from './holderTimers.mjs'
 import { sinceMs, valueOf } from './item.mjs'
+import { boardCheckOf, isHandedIn } from './reportLines.mjs'
 import { reportCheckFailedOf } from './resultCheck.mjs'
 import { holdEndOf } from './pause.mjs'
 import { chatEffort, familyOf, isSetRefused } from './effort.mjs'
@@ -44,6 +45,11 @@ export const STATES = Object.freeze({
 
 /** The History words of the take-backs (spec part 3: "the take-back with a new why"). */
 export const NOT_TAKEN_WHY = 'did not take it in its turn'
+export const LOST_WHY = 'its hand-over was lost'
+/** B1703: an envelope's states once closed without an answer (a close whose take-back failed leaves it so while its step is queued). */
+/** B1703: the tie of an envelope to its give (`giveNo`, `givenSince`), carried by an envelope that goes again for the same give. */
+export const tieOf = envelope => ({ ...(Number.isFinite(envelope?.giveNo) ? { giveNo: envelope.giveNo } : {}), ...(typeof envelope?.givenSince === 'string' ? { givenSince: envelope.givenSince } : {}) })
+const CLOSED = ['dropped', 'expired']
 export const UNANSWERED_WHY = 'did not answer its hand-over'
 /**
  * The lazy clear (D8) and Fix 0.31.0 part 4: the whys the board's start sweep (handoverBoard.mjs `closeClearOnly`) closes a lone
@@ -62,9 +68,6 @@ const WAKING = ['waiting-sender', 'on-its-way', 'sent', 'launched']
 
 /** The states in which a step is its worker's work now. */
 const HOLDS = ['taken', 'in progress', 'waiting on you']
-/** A History line that reports a step: its move to review, or a report again (as clearOwed.mjs reads it). */
-const REPORTED = / → review\b|: reported again\b/
-const CHECKED = /\bserver: check (?:passed|failed)\b/
 const LINE_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):/
 
 const kindOf = item => valueOf(item, 'Kind') ?? 'step'
@@ -229,7 +232,7 @@ export const holdsForGive = (items, name, prefix = '') => [...items.values()].so
 /** The step the worker holds now (taken, in progress or waiting on you), or undefined. */
 export const holdingOf = (items, name, prefix) => [...items.values()].find(item => kindOf(item) === 'step' && HOLDS.includes(stateOf(item)) && isMine(item, name, prefix))
 
-const isQueuedFor = (items, id, name, prefix) => {
+export const isQueuedFor = (items, id, name, prefix) => {
   const item = items.get(id)
   return item !== undefined && stateOf(item) === 'queued' && isMine(item, name, prefix)
 }
@@ -261,7 +264,8 @@ export function notOfferedAgain(items, name, prefix = '') {
   for (const item of items.values()) {
     if (kindOf(item) !== 'step') continue
     for (const line of historyOf(item)) {
-      const hit = back.exec(line) ?? GIVEN_BACK.exec(line)
+      // F74: a put-down bars nobody: its builder is the one we want back on it (holderTimers.mjs `isPutDownLine`).
+      const hit = back.exec(line) ?? (isPutDownLine(line) ? null : GIVEN_BACK.exec(line))
       if (hit !== null && plain(hit[2], prefix) === plain(name, prefix) && sinceMs(hit[1]) >= since) ids.add(valueOf(item, 'Id'))
     }
   }
@@ -269,8 +273,10 @@ export function notOfferedAgain(items, name, prefix = '') {
 }
 
 /**
- * The worker's newest report whose board check has not ended: the step it moved to review (or reported again) last, still
- * in review, with no "server: check passed/failed" line after that report. `{ id }` or null.
+ * The worker's newest report whose board check has not ended: the step it handed in last (reportLines.mjs `isHandedIn`: its move to
+ * review or into the go-live line, or a report again), still in review, with no check line of the board's own after that report
+ * (`boardCheckOf`). `{ id }` or null. B1642: free words are neither. A checkpoint with "→ review" would show "Checking" for a check
+ * that had failed; one that quotes "server: check failed" would end a running check, and the worker could get its next task early.
  */
 export function checkPendingOf(items, name, prefix = '') {
   let newest = null
@@ -278,7 +284,7 @@ export function checkPendingOf(items, name, prefix = '') {
     if (kindOf(item) !== 'step') continue
     const lines = historyOf(item)
     lines.forEach((line, index) => {
-      if (!REPORTED.test(line)) return
+      if (!isHandedIn(line)) return
       const found = LINE_WHO.exec(line)
       if (found === null || plain(found[2], prefix) !== plain(name, prefix)) return
       const at = sinceMs(found[1])
@@ -287,7 +293,7 @@ export function checkPendingOf(items, name, prefix = '') {
   }
   if (newest === null || stateOf(newest.item) !== 'review') return null
   const after = historyOf(newest.item).slice(newest.index + 1)
-  return after.some(line => CHECKED.test(line)) ? null : { id: valueOf(newest.item, 'Id') }
+  return after.some(line => boardCheckOf(line) !== null) ? null : { id: valueOf(newest.item, 'Id') }
 }
 
 /** The board's "back to you" words for a report whose check failed (as the reconciler words them, reconcile.mjs). */
@@ -422,7 +428,27 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   const envelopes = all.filter(one => one?.kind !== RESUME_KIND)
   const resumes = all.filter(one => one?.kind === RESUME_KIND)
   const last = envelopes.at(-1) ?? null
-  const inFlight = last !== null && typeof last.step === 'string' && last.netAt === undefined && isQueuedFor(items, last.step, name, prefix) ? last : null
+  // The safety net goes by the step: a step given to this worker is in flight for as long as it's queued for it, also when the net
+  // fired already (its take-back failed) or it has no envelope at all (the board ended before one was on file).
+  // An envelope belongs to the give whose number it carries (`giveNo`: how many give lines the step's History had right after that
+  // give, unique per give: chat 1's review of B1703, findings 1, 3 and 5, and its check of the fixes), by equality: an envelope of an
+  // older give of the same step never counts for a new give, also not one in the same minute, and a slow pass never makes a give's
+  // own envelope older. Without `giveNo` (its store could not be read), the give's Since (`givenSince`, the work API's answer, to the
+  // minute); only an envelope written before B1703 has neither and is judged by its time, with a minute's slack for the rounding.
+  const isThisGive = envelope => {
+    const item = items.get(envelope.step)
+    if (Number.isFinite(envelope.giveNo)) return envelope.giveNo === giveCountOf(item)
+    const since = valueOf(item, 'Since')
+    if (typeof envelope.givenSince === 'string') return envelope.givenSince === since
+    const sinceAt = sinceMs(since)
+    return !Number.isFinite(sinceAt) || !Number.isFinite(envelope.at) || envelope.at >= sinceAt - MIN
+  }
+  // The newest envelope of this give, also behind a newer word to the worker: the net goes by the step, so a step with an envelope
+  // of its own never stays queued for the worker past its net.
+  const inFlight = envelopes.findLast(envelope => typeof envelope.step === 'string' && isQueuedFor(items, envelope.step, name, prefix) && isThisGive(envelope)) ?? null
+  // Lost: a step queued for the worker with no envelope of this give at all.
+  const lost = inFlight === null ? [...items.values()].find(item => kindOf(item) === 'step' && isQueuedFor(items, valueOf(item, 'Id'), name, prefix)) ?? null : null
+  const queuedId = inFlight !== null ? inFlight.step : lost === null ? null : valueOf(lost, 'Id')
   const closeOf = envelope => (envelope?.state === 'waiting' ? envelope.id : null)
 
   // 1. The pause and the limits come first: nothing starts a turn; the clear waits for the resume (open question 3).
@@ -433,7 +459,7 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     const held = holdingOf(items, name, prefix)
     const staleGoOn = held === undefined ? null : resumes.find(one => one.state === 'waiting' && markerStep(one.resume) === valueOf(held, 'Id')) ?? null
     const closing = inFlight !== null ? closeOf(inFlight) : staleGoOn === null ? null : staleGoOn.id
-    return result(STATES.SUSPENDED, why, inFlight === null ? (closing === null ? {} : { close: closing }) : { takeBack: { id: inFlight.step, why }, close: closing, step: inFlight.step })
+    return result(STATES.SUSPENDED, why, queuedId === null ? (closing === null ? {} : { close: closing }) : { takeBack: { id: queuedId, why }, close: inFlight === null ? null : closing, step: queuedId })
   }
   // 2. Its own step: the take ended the hand-over.
   const holding = holdingOf(items, name, prefix)
@@ -464,12 +490,26 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   // The one task in flight (the spec's events table: T, D and the net).
   const report = worker.report ?? null
   let takenBack = null
+  if (lost !== null) {
+    return runningMs(sinceMs(valueOf(lost, 'Since'))) < NET_MS ? result(STATES.HANDING, null, { step: queuedId })
+      : result(STATES.UNKNOWN, `${LOST_WHY} (${queuedId})`, { step: queuedId, takeBack: { id: queuedId, why: LOST_WHY } })
+  }
+  // The task in flight decides alone (every path below returns), except a turn end that did not take it (NOT_TAKEN, `takenBack`):
+  // that one goes on to the rules after, and each of them carries the take-back (rules 3-5 too, chat 1's check of B1703 (b)). The
+  // step-less word's net, mark and close, HELD on the newest envelope and the hold after a net need `takenBack` null: they wait
+  // until the task is back.
   if (inFlight !== null) {
     const id = inFlight.step
+    if (Number.isFinite(inFlight.netAt)) return result(STATES.UNKNOWN, `${UNANSWERED_WHY} (${id})`, { step: id, takeBack: { id, why: UNANSWERED_WHY }, close: closeOf(inFlight) })
+    // Chat 1's review, finding 2: closed with no answer and no net (a pause, limit or wake close, or a turn end's, whose take-back
+    // failed): the take-back again at once with its own why; no net, no mark, no alarm (the worker never got its line).
+    if (CLOSED.includes(inFlight.state) && (inFlight.outcome ?? null) === null) {
+      return result(STATES.HANDING, null, { step: id, takeBack: { id, why: typeof inFlight.why === 'string' && inFlight.why !== '' ? inFlight.why : LOST_WHY } })
+    }
     const isCarried = inFlight.state !== 'waiting'
     // B1160: its set word was refused by the app: the same task again at once, without its set (no take-back, no bounce).
     if (isSetRefused(inFlight)) {
-      return result(STATES.HANDING, null, { step: id, envelope: { kind: 'task', step: id, clear: inFlight.clear ?? null, restart: false, set: null, asked: inFlight.set ?? inFlight.asked ?? null, line: inFlight.line ?? lineFor(id), back: null } })
+      return result(STATES.HANDING, null, { step: id, envelope: { kind: 'task', step: id, clear: inFlight.clear ?? null, restart: false, set: null, asked: inFlight.set ?? inFlight.asked ?? null, line: inFlight.line ?? lineFor(id), back: null, ...tieOf(inFlight) } })
     }
     if (failedOf(inFlight)) {
       const why = failedWhy(inFlight)
@@ -528,19 +568,19 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     const failed = reportCheckFailedOf(items.get(back.id))
     const key = `${back.id} ${failed?.stamp || back.at}`
     const isTold = envelopes.some(one => one.back === key)
-    if (isTold || !mayHand) return result(STATES.WORKING, null, { step: back.id })
-    return result(STATES.WORKING, null, { step: back.id, envelope: { kind: 'back', step: null, clear: null, restart: false, set: null, line: backWords(back.id, failed), back: key } })
+    if (isTold || !mayHand) return result(STATES.WORKING, null, { step: back.id, takeBack: takenBack })
+    return result(STATES.WORKING, null, { step: back.id, takeBack: takenBack, envelope: { kind: 'back', step: null, clear: null, restart: false, set: null, line: backWords(back.id, failed), back: key } })
   }
   // 4. The board's check of its report has not ended: its end (C) decides again.
   const pending = checkPendingOf(items, name, prefix)
-  if (pending !== null) return result(STATES.CHECKING, null, { step: pending.id })
+  if (pending !== null) return result(STATES.CHECKING, null, { step: pending.id, takeBack: takenBack })
 
   // 5. An older mod than the installed one: one restart, which stands in for the clear; its line follows on the new mod (M).
   if (typeof installed === 'string' && typeof worker.mod === 'string' && !modAtLeast(worker.mod, installed)) {
     const asked = envelopes.findLast(one => one.restart === true && one.version === installed)
-    if (asked !== undefined) return runningMs(asked.at) >= RESTART_NET_MS ? result(STATES.UNKNOWN, RESTART_LATE_WHY) : result(STATES.RESTARTING, null)
-    if (!mayHand) return wait()
-    return result(STATES.RESTARTING, null, { envelope: { kind: 'restart', step: null, clear: null, restart: true, set: null, line: null, back: null, version: installed } })
+    if (asked !== undefined) return runningMs(asked.at) >= RESTART_NET_MS ? result(STATES.UNKNOWN, RESTART_LATE_WHY, { takeBack: takenBack }) : result(STATES.RESTARTING, null, { takeBack: takenBack })
+    if (!mayHand) return { ...wait(), takeBack: takenBack }
+    return result(STATES.RESTARTING, null, { takeBack: takenBack, envelope: { kind: 'restart', step: null, clear: null, restart: true, set: null, line: null, back: null, version: installed } })
   }
   // HELD: its last envelope failed; released by a turn end after it, or by its report (B: idle, nothing in the background)
   // when the background work or the set was what failed. Told once per report (the lane shows it; nothing is sent).
@@ -707,6 +747,21 @@ export function clearOutcomesOf(envelopes) {
 export function lastClearWhyOf(envelopes) {
   const last = clearOutcomesOf(envelopes).at(-1) ?? null
   return last === null || last.isCleared ? null : last.clearWhy
+}
+
+/**
+ * B1598 (X93): the clear a worker owes as the lane shows it (`lane.clearOwed`), in one place for the state's build (state.mjs) and the
+ * hand-over decided from the kept state (keptDecide.mjs): src/clearOwed.mjs `clearOwed` with its envelopes' newest `cleared` stage, whether
+ * its Workers mod (`mod`, the version its last call said) can run it (`canClear`), and the clearWhy of its newest hand-over whose clear
+ * did not run (`lastWhy`). `sent` the outbox; null when nothing is owed, for the main chat and a leftover.
+ */
+export function owedOf({ lane, items, sent, prefix = '', afterStep = null, conversationAt = null, mod = null }) {
+  if (lane === null || lane === undefined || lane.isLeftover === true || lane.isMain === true) return null
+  const envelopes = envelopesOf(sent, lane.name, prefix)
+  const owed = clearOwed({ lane, items, prefix, afterStep, conversationAt, clearedStage: clearedStageOf(envelopes) })
+  if (owed === null) return null
+  const lastWhy = lastClearWhyOf(envelopes)
+  return { ...owed, canClear: modAtLeast(mod ?? null), ...(lastWhy === null ? {} : { lastWhy }) }
 }
 
 /** The stages of a clear still on its way: the clear has neither run nor been refused. */

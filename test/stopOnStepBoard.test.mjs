@@ -11,7 +11,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import test from 'node:test'
+import test, { describe } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
@@ -79,9 +79,10 @@ const reported = (who, ago, check = null) => [
 
 /**
  * A board over a made-up project, `week` and `fiveHour` percent used. `steps` is what the store holds for each worker (null: no
- * step): `{ id, state, history }`. Workers 2, 3 and 5 run a turn (busy), Worker 4 ended its turn (idle, free).
+ * step): `{ id, state, history }`. Workers 2, 3 and 5 run a turn (busy), Worker 4 ended its turn (idle, free). `fast` (B1555): the
+ * reconciler every 5 s and the look every second; B1577: false runs the board at its own timings (30 s, a minute), the file's one real-time case.
  */
-async function boardAt(t, { week = 10, fiveHour = 10, steps }) {
+async function boardAt(t, { week = 10, fiveHour = 10, steps, fast = true }) {
   const dir = await mkdtemp(join(tmpdir(), 'board-onstep-'))
   const started = []
   t.after(async () => {
@@ -120,8 +121,8 @@ async function boardAt(t, { week = 10, fiveHour = 10, steps }) {
   const usage = join(app, 'usage.json')
   await put(usage, JSON.stringify({ version: 2, samples: [{ t: NOW - MIN, org: 'org-1', u: { fh: fiveHour, sd: week } }] }))
   const port = await freePort()
-  await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'onstep', project, port, gamePort: 7330, gameRepo: '', appSessions: app, transcripts, usageHistory: usage }))
-  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc') })
+  await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'onstep', project, port, gamePort: 7330, gameRepo: '', appSessions: app, transcripts, usageHistory: usage, ...(fast ? { refreshSeconds: 5 } : {}) }))
+  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), ...(fast ? { WORKER_BOARD_TICK_MS: '1000' } : {}) })
   const outbox = async () => JSON.parse(await readFile(join(board, 'data', 'outbox.jsonl'), 'utf8').then(text => `[${text.trim().split('\n').filter(Boolean).join(',')}]`, () => '[]'))
   const base = `http://127.0.0.1:${port}`
   // What each chat's mod reports of its turn: Worker 4 ended its turn (idle), the others run one (Worker 2's runs on after its report).
@@ -152,26 +153,29 @@ const EVENING = {
   'Worker 4': null,
 }
 
-test('the week at 98: Workers 3 and 5, still on their steps, are told once; Worker 2, which just reported B742, and Worker 4, which holds none, hear nothing', { timeout: 300_000 }, async t => {
-  const { outbox } = await boardAt(t, { week: 98, steps: EVENING })
-  assert.deepEqual(await stopWords(outbox, 'week-stop', 2), ['Worker 3', 'Worker 5'])
-  assert.deepEqual((await outbox()).filter(one => one.command === 'five-hour-stop'), [])
-})
+// B1555 (faster slow tests): each case starts a board of its own on a port of its own, so they run side by side.
+describe('the stop word to the workers still on their steps', { concurrency: 4 }, () => {
+  test('the week at 98: Workers 3 and 5, still on their steps, are told; Worker 2, which just reported B742, and Worker 4, which holds none, hear nothing at the board\'s look (B1577: the file\'s real-time case, the board at its own timings: one look within its wait; "told once" is the fast cases\' below)',{ timeout: 300_000 }, async t => {
+    const { outbox } = await boardAt(t, { week: 98, steps: EVENING, fast: false })
+    assert.deepEqual(await stopWords(outbox, 'week-stop', 2), ['Worker 3', 'Worker 5'])
+    assert.deepEqual((await outbox()).filter(one => one.command === 'five-hour-stop'), [])
+  })
 
-test('the 5-hour limit at 98 with its reset unread: the same rule, one word to each of Workers 3 and 5 and none to Worker 2', { timeout: 300_000 }, async t => {
-  const { outbox } = await boardAt(t, { fiveHour: 98, steps: EVENING })
-  assert.deepEqual(await stopWords(outbox, 'five-hour-stop', 2), ['Worker 3', 'Worker 5'])
-  assert.deepEqual((await outbox()).filter(one => one.command === 'week-stop'), [])
-})
+  test('the 5-hour limit at 98 with its reset unread: the same rule, one word to each of Workers 3 and 5 and none to Worker 2', { timeout: 300_000 }, async t => {
+    const { outbox } = await boardAt(t, { fiveHour: 98, steps: EVENING })
+    assert.deepEqual(await stopWords(outbox, 'five-hour-stop', 2), ['Worker 3', 'Worker 5'])
+    assert.deepEqual((await outbox()).filter(one => one.command === 'week-stop'), [])
+  })
 
-test('a step dropped since its report: its worker holds nothing and hears nothing; the workers still on their steps are told', { timeout: 300_000 }, async t => {
-  const steps = { ...EVENING, 'Worker 2': { id: 'B742', state: 'dropped', history: [...reported('Worker 2', 15_000, 'passed'), `- ${stamp(NOW - 10_000)} Main: review → dropped`] } }
-  const { outbox } = await boardAt(t, { week: 98, steps })
-  assert.deepEqual(await stopWords(outbox, 'week-stop', 2), ['Worker 3', 'Worker 5'])
-})
+  test('a step dropped since its report: its worker holds nothing and hears nothing; the workers still on their steps are told', { timeout: 300_000 }, async t => {
+    const steps = { ...EVENING, 'Worker 2': { id: 'B742', state: 'dropped', history: [...reported('Worker 2', 15_000, 'passed'), `- ${stamp(NOW - 10_000)} Main: review → dropped`] } }
+    const { outbox } = await boardAt(t, { week: 98, steps })
+    assert.deepEqual(await stopWords(outbox, 'week-stop', 2), ['Worker 3', 'Worker 5'])
+  })
 
-test('a report the board\'s check handed back: the worker stays on its step to fix it, so it is told with the others', { timeout: 300_000 }, async t => {
-  const steps = { ...EVENING, 'Worker 2': { id: 'B742', state: 'review', history: reported('Worker 2', 15_000, 'failed: the change touches tests but the result names no mutant') } }
-  const { outbox } = await boardAt(t, { week: 98, steps })
-  assert.deepEqual(await stopWords(outbox, 'week-stop', 3), ['Worker 2', 'Worker 3', 'Worker 5'])
+  test('a report the board\'s check handed back: the worker stays on its step to fix it, so it is told with the others', { timeout: 300_000 }, async t => {
+    const steps = { ...EVENING, 'Worker 2': { id: 'B742', state: 'review', history: reported('Worker 2', 15_000, 'failed: the change touches tests but the result names no mutant') } }
+    const { outbox } = await boardAt(t, { week: 98, steps })
+    assert.deepEqual(await stopWords(outbox, 'week-stop', 3), ['Worker 2', 'Worker 3', 'Worker 5'])
+  })
 })

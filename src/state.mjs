@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import { boardChats, parseAppChat, parseList } from './appChats.mjs'
 import { parseAsk } from './asks.mjs'
-import { ASK_MS, GRACE_MS, IDLE_HOLD_MS } from './config.mjs'
+import { ASK_MS, GRACE_MS, IDLE_HOLD_MS, namesPartner } from './config.mjs'
 import { backlogViewOf, chatFile, chatHomeOf, resolveStored } from './projectPaths.mjs'
 import { allWords, closedForYou, minutesOf, sizeMinutes, forYou, noteSections, overview, queue, refineStateOf, withoutNotes } from './backlog.mjs'
 import { pathKey } from './games.mjs'
@@ -18,7 +18,7 @@ import { askFacts, brainstormNeeds, brainstormsState } from './brainstorm.mjs'
 import { DEMO_WORDS, demoGaveUp } from './focus.mjs'
 import { DRAFTED_FOR_GO, NO_ROUND, focusStage, goWaitsForLines, goalAskList, goalAskNeeds, goalCounts, parseGoals, unlinkedSteps } from './goals.mjs'
 import { stepMadeFrom } from './goalSteps.mjs'
-import { asWeekPause, limitStop, limitsOf, newestPerWindow, parseUsageHistory, pauseLifted, pauseNote, storePause, usageReadings } from './limits.mjs'
+import { asWeekPause, limitStop, limitsOf, newestPerWindow, parseUsageHistory, pauseLifted, toldPause, usageReadings } from './limits.mjs'
 import { mentionedPaths } from './pictures.mjs'
 import { milestoneFromGoals } from './milestone.mjs'
 import { keptFor, ownChatOf, unjoinedOf } from './ownChat.mjs'
@@ -28,11 +28,10 @@ import { parsePlanLine } from './planLines.mjs'
 import { splitPicture } from './talkPicture.mjs'
 import { isClockLine } from './rounds.mjs'
 import { taskTimesOf } from './taskTimes.mjs'
-import { isFix, sinceMs, valueOf } from './work/item.mjs'
+import { isFix, openBlockersOf, sinceMs, valueOf } from './work/item.mjs'
 import { planOf } from './work/stepPlan.mjs'
 import { heldOf, lastReportedOf, pickHeld, sizeOf } from './work/held.mjs'
 import { planStarting, planState, withPlanWork } from './plan.mjs'
-import { standardHold } from './work/standardHold.mjs'
 import { askIdsIn, askKey, askPartsOf, sameAsk } from './work/askWords.mjs'
 import { forYouRepeat } from './work/askRepeat.mjs'
 import { isHeld } from './work/askHold.mjs'
@@ -49,7 +48,7 @@ import { holdsRefine } from './work/refineWait.mjs'
 import { newestRefines, refineAsk, removalAsk } from './work/askOpen.mjs'
 export { refineAsk } from './work/askOpen.mjs'
 import { recapsOf } from './work/recap.mjs'
-import { afterPause, checkpointOf, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
+import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
 import { AWAY_LINE } from './appAccount.mjs'
 import { lateWaitOf, recapSuspension, waitSuspension, waitsOnOf } from './work/waitsOn.mjs'
 import { isAskedSide, isLimitFull, sideClosesOf, sideFullMarkOf, sideKeepOf, sideKeptOf, sideKeyOf, sideStateOf, sideWordOf } from './work/sideWord.mjs'
@@ -60,11 +59,10 @@ import { supervisorEffortWord, supervisorRun, supervisorSetting } from './work/s
 import { isJudging } from './work/judgeWord.mjs'
 import { OWNER_LABEL, OWNER_SETTING, talkPartnerOf } from './talkPartner.mjs'
 import { enforcementReadiness } from './work/routing/capabilities.mjs'
-import { routingHolds } from './work/routing/assignments.mjs'
-import { firstLook, refineQueue, refineStop } from './refineGate.mjs'
+import { readyArgsOf } from './work/readyNow.mjs'
+import { firstLook, refineQueue, refineStop, withAdvisor } from './refineGate.mjs'
 import { contextOfStep, flowOfStep, itemOfStep, itemsOf, reviewWaitOfStep, storeBacklog } from './work/read.mjs'
 import { withLinks } from './work/links.mjs'
-import { clearOwed, clearedStageOf, modAtLeast } from './clearOwed.mjs'
 import { cannotWakeWhy, newestSpells, noticeOf, nobodyRunsSpell, nothingWaitsFor, owedChatsOf, pathsOf, spellOf, failedAtOf, ranSince, statusOf as wakeStatusOf, wakeNeeds, wakeOf, wakeWords, wakeableOf } from './wake.mjs'
 import { ACCEPT_VIA, chainWaitOf, checkedOf, fixesOf, fixOutcomeOf, recapPartOf, reviewWaitOf } from './work/resultCheck.mjs'
 import { recapVerdictsOf, recapWaitsOf } from './recaps.mjs'
@@ -75,14 +73,14 @@ import { guardOf, rebuildHoldsOf } from './goalGuard.mjs'
 import { standardOf } from './work/standard.mjs'
 import { rolloutPlan } from './work/modRollout.mjs'
 import { chatsByRole } from './oldMods.mjs'
-import { clearingOf, decide, envelopesOf, holdingOf, lastClearWhyOf, laneWords, onSequence } from './work/handover.mjs'
+import { clearingOf, decide, envelopesOf, holdingOf, laneWords, onSequence, owedOf } from './work/handover.mjs'
 import { givenBackFrom } from './work/holderTimers.mjs'
 import { rethinkTopicsOf } from './work/rethinkTopic.mjs'
 import { rethinkFocusOf } from './work/rethinkFocus.mjs'
-import { countsOf, sinceClock, statusOf } from './chatStatus.mjs'
+import { STATUSES, countsOf, sinceClock, statusOf } from './chatStatus.mjs'
 import { factsOf, offMsOf } from './work/handoverBoard.mjs'
 import { stoppedOf } from './stopped.mjs'
-import { backgroundOf, heardTimeOf, laneFromReport, laneWithoutReport, modReports } from './chatReport.mjs'
+import { agentsOf, backgroundOf, heardTimeOf, laneFromReport, laneWithoutReport, modReports } from './chatReport.mjs'
 import { MOD_GONE_WHY, modGoneOf, modUnloadedAt } from './modGone.mjs'
 /** F9's review: a board-call popup counts for the asking spell it was filed in; filed this long before the spell began it is an old one. */
 const BOARD_CALL_SLACK_MS = 2 * 60_000
@@ -750,10 +748,10 @@ function card(chat, raw, { now, aliveAt = null, config, last, lines, main, prefi
   const mains = [main.mainTitle, main.mainSession].filter(Boolean)
   const canPause = stop === null && entries !== null && !chat.isMain && turn === 'ended'
   // B310: or it filed that line as a work note to the main chat; the newer of the two forms decides.
-  const sent = canPause ? pauseNote(entries, mains) : null
-  const filed = canPause ? storePause(notes.get(chat.name.toLowerCase()), scan ?? entries, mains) : null
+  // B1598: one reader of both forms (limits.mjs `toldPause`), which the hand-over decided from the kept state asks too.
+  const toldNow = canPause ? toldPause({ entries, scan, notes: notes.get(chat.name.toLowerCase()), mains }) : null
   // B995 (X140): a pause written after the board's week-stop word to this chat is the week's pause, to the word's reset.
-  const word = asWeekPause([sent, filed].filter(Boolean).reduce((a, b) => (a === null || b.at > a.at ? b : a), null), weekWordsOf(chat.name))
+  const word = asWeekPause(toldNow, weekWordsOf(chat.name))
   // B312: a pause whose limit a newer reading shows back (`pauseOver`, settled once the limits are known) is over.
   const told = word === null || word.isPaused === false ? null : word
   const note = told !== null && pauseOver({ limit: told.limit ?? 'fiveHour', since: told.at, percent: told.percent ?? null }) ? null : told
@@ -906,9 +904,13 @@ function card(chat, raw, { now, aliveAt = null, config, last, lines, main, prefi
     // The wait line (T22): also the word its turn ran on (`word`, null for a turn that was no word's), that turn's own start (`turn`) and
     // the board's receipt of its last turn start (`busyAt`), each only where the report has it (chatReport.mjs `parseReport`).
     report: reported?.entry == null ? null : { state: reported.entry.state, since: reported.entry.since, background: reported.entry.background, at: reported.entry.at, mod: reported.entry.mod ?? null,
+      // B1612: whether a helper is among its background work, where its mod says so (the pause reads it).
+      ...agentsOf(reported.entry),
       // Start-up check, MUST 1: the session's start (the mod's run id), to tell that the chat ran after a failed wake (wake.mjs `ranSince`).
       ...(Number.isFinite(reported.entry.run) ? { run: reported.entry.run } : {}),
       ...(reported.entry.word === undefined ? {} : { word: reported.entry.word }), ...(Number.isFinite(reported.entry.turn) ? { turn: reported.entry.turn } : {}), ...(Number.isFinite(reported.entry.busyAt) ? { busyAt: reported.entry.busyAt } : {}),
+      // B1653: the time its compaction began, while its mod says one runs (chatStatus.mjs reads it for Compacting; display only).
+      ...(Number.isFinite(reported.entry.compacting) ? { compacting: reported.entry.compacting } : {}),
       // F26: the work spell (bridge.mjs `spellOf`) and the chat's rest, for the timers' reading of a holder's busy spell.
       ...(Number.isFinite(reported.entry.workFrom) ? { workFrom: reported.entry.workFrom } : {}), ...(Number.isFinite(reported.entry.longEndAt) ? { longEndAt: reported.entry.longEndAt } : {}), ...(Number.isFinite(reported.entry.restAt) ? { restAt: reported.entry.restAt } : {}),
       ...(Number.isFinite(reported.entry.heardAt) ? { heardAt: reported.entry.heardAt } : {}) },
@@ -1846,10 +1848,6 @@ export function doneBulletsOf(node, steps) {
 /** Whether an option is the one advised: its text, or its letter ("B" of "B thick"). */
 const isAdvisedOption = (option, advice) => advice !== null && (option === advice || option.toLowerCase().startsWith(`${advice.toLowerCase()} `))
 
-/** B547: a clear owed, with whether the chat's Workers mod (its version, or null) can run a clear the board names. */
-const withMod = (owed, version) => (owed === null ? null : { ...owed, canClear: modAtLeast(version ?? null) })
-/** The lazy clear (Task 4, D6): an owed clear with its last why (the newest hand-over's clearWhy), when there is one. */
-const withLastWhy = (owed, lastWhy) => (owed === null || lastWhy === null ? owed : { ...owed, lastWhy })
 
 /**
  * Focus 3 (spec 2026-10-18, sections 3 to 5, the run): what the partner (the chat `partner` names, the setting
@@ -1937,9 +1935,9 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   const prefix = list.prefix ?? ''
   // Clear after each step: a chat the Workers mod cleared is read under the session its card moved it to (sources.mjs).
   const moved = new Map((Array.isArray(raw.moved) ? raw.moved : []).filter(pair => Array.isArray(pair) && pair.length === 2 && pair.every(id => typeof id === 'string')))
-  const apps = (Array.isArray(raw.appChatTexts) ? raw.appChatTexts : [])
-    .map(text => parseAppChat(textOr(text, '')))
-    .filter(chat => chat !== null)
+  // B1535: the board's read gives the chats parsed (`appChats`, kept by each file's stamp); a raw with the files' texts is parsed here.
+  const apps = (Array.isArray(raw.appChats) ? raw.appChats.filter(chat => chat !== null && typeof chat === 'object' && typeof chat.title === 'string' && typeof chat.cliSessionId === 'string')
+    : (Array.isArray(raw.appChatTexts) ? raw.appChatTexts : []).map(text => parseAppChat(textOr(text, ''))).filter(chat => chat !== null))
     // G2: and the id the app's file holds (`rawCliSessionId`): what a launch resumes, whatever the card chain says.
     .map(chat => (moved.has(chat.cliSessionId) ? { ...chat, cliSessionId: moved.get(chat.cliSessionId), rawCliSessionId: chat.cliSessionId } : chat))
   const movedBack = new Map([...moved].map(([from, to]) => [to, from]))
@@ -1967,7 +1965,9 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     main: { mainTitle: list.main === null ? null : `${prefix}${list.main}`, mainSession: main?.appSessionId ?? null },
   }
   // The advisor is talked with on its own tab. Every other chat is a lane, however many there are.
-  const isAdvisor = chat => !chat.isLeftover && !chat.isMain && chat.name === config.advisor
+  // B1634: settings that name none have no such chat, not even one titled with the prefix alone (its name is empty too).
+  const hasPartner = namesPartner(config)
+  const isAdvisor = chat => hasPartner && !chat.isLeftover && !chat.isMain && chat.name === config.advisor
   const advisorChat = found.find(isAdvisor)
   // B424: the partner's helper (the list's "helper"), shown under the Advisor: no lane, no queue, no worker.
   const isHelper = chat => !chat.isLeftover && !chat.isMain && !isAdvisor(chat) && typeof list.helper === 'string' && chat.name.toLowerCase() === list.helper.toLowerCase()
@@ -2019,8 +2019,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     const id = item.head.get('Id')
     const branch = item.head.get('Branch')
     // The person, 2026-10-25: a step parked on purpose waits for the open steps it is blocked by.
-    const blockedBy = (String(item.head.get('Blocked by') ?? '').match(/\bB\d+\b/g) ?? [])
-      .filter(one => !['done', 'dropped'].includes(raw.work.items.get(one)?.head.get('State') ?? 'done'))
+    const blockedBy = openBlockersOf(item, raw.work.items)
     // B363: a step taken with branch none has its work outside git: no branch to show or play.
     // P1: the holder's recorded wait on a chat (`Waits on`), or null.
     // B1307: a wait on a side chat the board asked (its word went): "asked chat 1 at 12:19" on the lane, plain.
@@ -2055,7 +2054,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     && String(one.head.get('Owner') ?? '').replace(prefix, '').trim().toLowerCase() === name.toLowerCase() && sinceMs(one.head.get('Since')) >= busyAt)
   // B736 (X73, X87): while the board itself hears no chat (hearing.mjs) though chats write their conversations, a lane
   // is read as it was when the board last heard any chat, for up to DEAF_KEEP_MS: a stall or a restart of the board is
-  // no chat's fault. A chat silent on its own before then stays as silent as it was.
+  // no chat's fault. A chat silent on its own before then stays as silent as it was. B1617: this keep is WALL time on
+  // purpose (a sleep inside the stretch counts, so after a sleep the lanes read as now); board-deaf counts running time.
   const ranSince = at => Object.values(raw.tails ?? {}).some(tail => Number.isFinite(tail?.modifiedAt) && tail.modifiedAt > at)
   const deaf = !(reports instanceof Map) ? [] : deafSpans(hearing, { now, appStartedAt: raw.appStartedAt ?? null, ranSince })
   const deafNow = deaf.find(span => span.to === now && Number.isFinite(hearing?.open?.from) && span.from === hearing.open.from) ?? null
@@ -2565,7 +2565,10 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // B547 (X48, X49, X61-X64): with when its conversation began, which counts as a clear its card may have lost.
     // The lazy clear (D1): with the newest `cleared` stage its Workers mod posted on its envelopes, the card as the fallback.
     // Task 4 (D6): with the clearWhy of its newest hand-over whose clear did not run (`lastWhy`), for the page's quiet mark.
-    clearOwed: lane.isLeftover || lane.isMain || !workOk ? null : withLastWhy(withMod(clearOwed({ lane, items: raw.work.items, prefix, afterStep: list.afterStep ?? null, conversationAt: raw.conversationAt?.[lane.session] ?? null, clearedStage: clearedStageOf(envelopesOf(sent, lane.name, prefix)) }), mods?.[lane.name]), lastClearWhyOf(envelopesOf(sent, lane.name, prefix))),
+    // B1598: in one place with the hand-over decided from the kept state (handover.mjs `owedOf`), which reads it anew from a fresh store,
+    // outbox and the lane's `conversationAt` (when its conversation began, its transcript's start; null where unread).
+    clearOwed: !workOk ? null : owedOf({ lane, items: raw.work.items, sent, prefix, afterStep: list.afterStep ?? null, conversationAt: raw.conversationAt?.[lane.session] ?? null, mod: mods?.[lane.name] ?? null }),
+    conversationAt: lane.isLeftover ? null : raw.conversationAt?.[lane.session] ?? null,
     // B577: its session was stopped and words wait for it (`{ since, words }`): the app drops them until it gets input.
     stopped: stoppedOf(sent, lane),
   }))
@@ -2658,20 +2661,21 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // The review of Pause 2: a line handed to a chat and not typed yet starts a turn: no Safe while one is on its way.
     ...pauseFacts({
       assets: assetRecords,
-      pause: pauseRecord, items: raw.work.items, lanes: [...chats.filter(lane => !lane.isLeftover), ...[advisorCard, helperLane, ownerLane].filter(one => one !== null)], prefix, now,
+      // B1639: the Supervisor's chat holds a pause as the Advisor's does (a turn, its question form, a helper), but only while
+      // pausing: the resume and what runs after it wait for the chats that hold steps, and it is woken by nobody's resume.
+      pause: pauseRecord, items: raw.work.items, lanes: [...chats.filter(lane => !lane.isLeftover), ...[advisorCard, helperLane, ownerLane, pauseRecord.state === 'pausing' ? supervisorLane : null].filter(one => one !== null)], prefix, now,
       // The person, 2026-10-28 ("adisor seems finished, why is that one still showing as running?"): a word the chat took
       // starts a turn, but once the chat says its turn ended after the take, that turn is over: no typing any more.
       pending: sent.filter(message => message.state === 'taken' && now - (message.takenAt ?? message.at) < TAKEN_SHOWN_MS && !endedSince(message)),
       held: sent.filter(message => message.isHeld === true),
+      goLive: raw.goLive ?? null, unknownAfterMs,
     }),
     // `hasActed`: the main chat ran a turn since the pause's last change, or runs one now (the review of Pause 2: once its
     // process runs while resuming and it has not, the board types "resume" into it).
     main: main === undefined ? null : {
       name: main.name, title: context.main.mainTitle ?? main.name, session: main.appSessionId ?? null, isRunning: runningOf(main.name),
-      hasActed: (() => {
-        const lane = chats.find(one => one.isMain)
-        return lane !== undefined && ((lane.state === 'working' && (lane.between ?? null) === null) || (Number.isFinite(lane.turnAt) && Number.isFinite(pauseRecord.since) && lane.turnAt >= pauseRecord.since))
-      })(),
+      // B1611: pause.mjs `hasActedSince`: not by a busy report kept from before the board's start.
+      hasActed: hasActedSince(chats.find(one => one.isMain), pauseRecord.since),
     },
     typedAt: main === undefined || !Number.isFinite(pauseRecord.since) ? null
       : sent.findLast(message => message.to === main.name && message.command === 'resume' && Number.isFinite(message.at) && message.at >= pauseRecord.since)?.at ?? null,
@@ -2680,7 +2684,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // lines (work/deliver.mjs), the page shows its flags. Null while the store cannot be read.
   // B301: when each step of the store went done, for the finished list and the board's own notes (finished.mjs).
   const doneAtOf = doneTimes(raw.work, prefix)
-  // B356, the review: a board without a partner chat makes no result check, here too.
+  // B356, the review: a board whose settings name no partner makes no result check, here too (B1634: `hasPartner`, by the settings,
+  // never by whether its chat is in the list now; `partner` below is that chat's card, null while it is missing).
   // Partner answers (2026-10-19): the partner's card, for the asks routed to it (woken while free, handed on after 30 min).
   // F9's review: with whether its Workers mod was unloaded (no partner ask is typed to it then).
   const partner = advisorChat === undefined || advisorCard === null ? null : { name: advisorChat.name, state: advisorCard.state, isRunning: runningOf(advisorChat.name), idle: advisorCard.idle ?? null, modGone: advisorCard.modGone ?? null }
@@ -2689,14 +2694,15 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // Redesign Part 2 (2026-10-25): the board hands out all work: the ready list in the focus goal's order, the settings,
   // what went into the outbox (for the starts on their way), the steps the routing holds and whether a limit is full.
   // T8.5 step 6: the give itself is the hand-over's (work/handover.mjs); `handover` other than "sequence" hands out nothing.
-  const routingHeld = workOk ? routingHolds(itemsOf(raw.work), config.routing) : new Set()
+  // B1598: what the ready list takes beside the store (readyNow.mjs), kept in the state (`readyInputs`) so the hand-over decided from the
+  // kept state makes the list anew from a fresh store the same way; the routing's holds are read from the items (`readyArgsOf`).
+  const readyInputs = { focus: goalMap?.focus ?? null, focusGoals: goalsUnder(goalMap, goalMap?.focus ?? null), backup: goalMap?.backup ?? null, backupGoals: goalsUnder(goalMap, goalMap?.backup ?? null), standards: plan?.standards ?? [], followUpMinutes: config.followUpMinutes, beyondFocus: config.handOutBeyondFocus === true }
+  const readyArgs = readyArgsOf(readyInputs, workOk ? itemsOf(raw.work) : [], config.routing)
   // Autopilot (2026-10-31): the partner's answers count as on while it is (the Focus page's switch reads "covered by Autopilot").
   const reconciled = !workOk ? null : reconcile({
-    store: config.autopilot === true ? { ...raw.work, partnerAnswers: { on: true } } : raw.work, flow: raw.work.flow, lanes: chats, now, times: { graceMs: GRACE_MS, askMs: ASK_MS, idleMs: IDLE_HOLD_MS }, prefix, hasPartner: advisorChat !== undefined, partner,
-    standardHold: item => standardHold(item, plan?.standards ?? []),
-    focus: goalMap?.focus ?? null, focusGoals: goalsUnder(goalMap, goalMap?.focus ?? null), routingHeld, sent,
-    // The backup focus (2026-11-24): its steps go out after the focus's.
-    backup: goalMap?.backup ?? null, backupGoals: goalsUnder(goalMap, goalMap?.backup ?? null),
+    store: config.autopilot === true ? { ...raw.work, partnerAnswers: { on: true } } : raw.work, flow: raw.work.flow, lanes: chats, now, times: { graceMs: GRACE_MS, askMs: ASK_MS, idleMs: IDLE_HOLD_MS }, prefix, hasPartner, partner,
+    // The backup focus (2026-11-24): its steps go out after the focus's (readyArgs: the focus, the backup, the standards, the routing).
+    ...readyArgs, sent,
     settings: { maxWorkers: config.maxWorkers, followUpMinutes: config.followUpMinutes, handOutBeyondFocus: config.handOutBeyondFocus === true, offAfterMinutes: config.offAfterMinutes, handover: config.handover ?? 'sequence' },
     limitsFull: ['fiveHour', 'week'].some(limit => limits[limit]?.level === 'full'),
     // B1279 (X205): with the wake record, the hand-out starts a worker through the one wake procedure, and only one it can wake.
@@ -2751,12 +2757,18 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // The moved card keeps `cleared.at` after a clear (register.tsx): a new conversation that has not reported reads Restarting.
     const cleared = lane.compaction?.lastCleared?.at ?? (lane.compaction?.kind === 'cleared' ? lane.compaction.at : null)
     const isUnsaved = isPersonPause && (pause.unsaved ?? []).some(one => one?.chat === lane.name && ((lane.task?.stepId ?? null) === null || one.id === lane.task.stepId))
+    // B1612: what the pause's card says of its background work (pause.mjs `backgroundKindOf`), or null.
+    const pausedBackground = (isPersonPause ? pause.chats ?? [] : []).find(one => one.name === lane.name)?.background ?? null
     // The lazy clear (R3, D6): the clear stage of its envelope in flight, for the Handing pill's why.
     const clearing = handover?.state === 'handing' ? clearingOf(envelopesOf(sent, lane.name, prefix)) : null
     // Rule 15: a worker whose step (the one the holder timers go by, handover.mjs `holdingOf`) has an ask of its own held for the person's
     // words waits for its own re-check: quiet, never "Stopped".
     const heldAsk = heldAskOfLane(lane)
-    return statusOf({ lane: heldAsk === null ? lane : { ...lane, heldAsk }, handover, modRun, clearedAt: Number.isFinite(cleared) ? cleared : null, isPersonPause, isUnsaved, clearing, now, unknownAfterMs })
+    const input = { lane: heldAsk === null ? lane : { ...lane, heldAsk }, handover, modRun, clearedAt: Number.isFinite(cleared) ? cleared : null, isPersonPause, isUnsaved, pausedBackground, clearing, now, unknownAfterMs }
+    const shown = statusOf(input)
+    // B1653 (chat 1's review c): a compacting lane also carries the status beneath it (statusOf without the Compacting rule): the page's
+    // remove warning, lane window and "Goes on" time go by it (board.js `statusBeneath`).
+    return shown.status === STATUSES.COMPACTING ? { ...shown, statusBeneath: statusOf({ ...input, isCompactingShown: false }).status } : shown
   }
   const oldAsks = new Set((reconciled?.flags ?? []).filter(flag => flag.kind === 'old ask').map(flag => `work:${flag.id}`))
   const flagsOf = name => (reconciled?.flags ?? []).filter(flag => flag.chat === name && LANE_FLAGS.includes(flag.kind)).map(({ kind, id, text, button }) => ({ kind, id, text, button }))
@@ -2771,7 +2783,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // T20.1: a part a step of which (or a fix in its chains) is under way is being reworked: it waits for no verdict (`rework`).
   // P7 (one status per step): every step's one status, from the hand-out's ready list (its `ready` and its `held` with their whys),
   // the review's and the Advisor's own functions and the outbox (src/stepStatus.mjs). Every view reads it; the page works out none.
-  const statusCtx = { items: itemsById, held: reconciled?.ready?.held ?? null, ready: reconciled?.ready?.ready ?? null, outbox: stepWords, now, workerOf: workerOfStep, openChecks: checksOpen, prefix, assets: assetRecords }
+  const statusCtx = { items: itemsById, held: reconciled?.ready?.held ?? null, ready: reconciled?.ready?.ready ?? null, outbox: stepWords, now, workerOf: workerOfStep, openChecks: checksOpen, prefix, assets: assetRecords, golive: raw.goliveLine ?? null }
   const recapWaits = recapWaitsOf(raw.recaps, (recap, part) => reworkOf(part.steps, itemsById, { openChecks: checksOpen, workerOf: workerOfStep, now, statusOf: item => stepStatusOf(item, statusCtx) }))
   const stepStatus = workOk ? stepStatusesOf(itemsById, { ...statusCtx, recaps: recapWaits }) : {}
   const statusOfItem = item => stepStatus[item.head.get('Id')] ?? stepStatusOf(item, { ...statusCtx, recaps: recapWaits })
@@ -2906,6 +2918,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // Signals change 7: when the board saw each worker's own plan words change, for the server to hand back at the next read.
     planSeen: Object.fromEntries(planKept),
     recapWaits,
+    // P3: the go-live line as the board read it (data/golive-line.json; null on a board that runs none), for the rule line-lost.
+    goliveLine: raw.goliveLine ?? null,
     // The asset wait (2026-11-11): the requests as read, trimmed to what the waits need (work/assetWait.mjs), for the hand-over's facts.
     assets: assetRecords.filter(one => ['waiting', 'running'].includes(one.state) || (Number.isFinite(one.times?.ended) && now - one.times.ended < HOUR))
       .map(one => ({ id: one.id, who: one.who ?? null, of: one.of ?? null, provider: one.provider ?? null, mode: one.mode ?? 'auto', state: one.state ?? null, why: one.why ?? '', limit: one.limit ?? null, text: typeof one.text === 'string' ? one.text.slice(0, 200) : '', times: { asked: one.times?.asked ?? null, started: one.times?.started ?? null, ended: one.times?.ended ?? null } })),
@@ -2943,7 +2957,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     reconciled: reconciled === null ? null : { moves: reconciled.moves, deliveries: reconciled.deliveries, efforts: efforts.words, notes: reconciled.notes ?? [], partnerAsks: reconciled.partnerAsks ?? [], escalations: reconciled.escalations ?? [], restarts: rollout?.words ?? [], restFree: reconciled.restFree ?? [], handedBack: reconciled.handedBack ?? [], start: reconciled.start ?? null, retired: reconciled.retired ?? [], stranded: reconciled.stranded ?? [], handOutHeld: reconciled.handOutHeld === true,
       // B1279 (X205): the outbox sweep closes a waiting start word of the hand-out once the wake procedure starts workers; the notice
       // keeps "could not wake ...; open its chat" for a worker the hand-out passed over while ready work waits.
-      startsByWake: reconciled.startsByWake === true, passedOver: reconciled.passedOver ?? [], replacement: reconciled.replacement ?? null },
+      startsByWake: reconciled.startsByWake === true, passedOver: reconciled.passedOver ?? [], replacement: reconciled.replacement ?? null, nobody: reconciled.nobody ?? [] },
     // B570: what each chat on an older Workers mod waits for, by name (the partner, its helper, the supervisor too).
     modRuns: Object.fromEntries(rollout?.runs ?? []),
     // Partner answers (2026-10-19): whether the partner answers detail questions first (the Focus page's switch); null
@@ -2954,6 +2968,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // Redesign Part 2: the ready list for a worker, in the board's order (fix, focus goal, the rest, each by id), each
     // with its title and whom it is kept for (pinned, or a follow-up), and what holds the refined ones that wait; null
     // without a store.
+    // B1598: what the ready list was made of beside the store (readyNow.mjs), for the hand-over decided from the kept state; null without a store.
+    readyInputs: reconciled === null ? null : readyInputs,
     readyList: reconciled === null ? null : {
       ready: reconciled.ready.ready.map(one => ({ ...one, title: titleOf(one.id) ?? one.id })),
       held: reconciled.ready.held.map(one => ({ ...one, title: titleOf(one.id) ?? one.id })),
@@ -3111,6 +3127,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
       }
     })(),
     // Signals change 2: each side chat carries its one status too (`statusFor`), from its card, its running and its mod rollout.
+    // B1634: whether the settings name a partner; `advisor` is its chat's card, null also while the chat is missing.
+    hasPartner,
     advisor: advisor === null ? null : { ...advisor, ...sideUnjoined(advisor), ownReport: spellReportOf(advisorCard, keptOf({ isLeftover: false, name: advisor.name })), offSince: advisorCard.offSince ?? null, ...statusFor({ ...advisorCard, isRunning: runningOf(advisor.name) }, { modRun: rollout?.runs.get(advisor.name) ?? null }), isRunning: runningOf(advisor.name), waiting: leaveOut(advisorWork.waiting, advisorOn), next: advisorNext, on: advisorOn },
     // B424: the partner's helper, on its own card under the Advisor's: how it stands, its task and its time.
     advisorHelper: helperLane === null ? null : {
@@ -3285,11 +3303,14 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // (the same words the Supervisor's rule none-ready sends Main and the partner; never the person's).
   // The review: causes someone has are left out (`skip`): a fix a rebuild ask holds (the refine gate skips it, goalGuard.mjs) and a
   // step in the refine gate's line (src/refineGate.mjs `refineQueue`, from its kept first look: it asks the Advisor in turn).
+  // B1691: also a step that the Advisor has (`withAdvisor`): its round was only just written (the gate keeps it out of its line for
+  // 5 minutes), or its refine word is open.
   const skip = new Map()
   if (workOk) {
     for (const [id, hold] of Object.entries(built.rebuildHolds ?? {})) if ((hold?.ask ?? null) !== null) skip.set(id, `the person's pick on ${hold.ask} holds it (rebuild)`)
     const look = firstLook(refineKept, built)
     for (const one of look === null ? [] : refineQueue(built, stepWords, look, now)) if (!skip.has(one.step.id)) skip.set(one.step.id, `in the refine gate's line (${one.why})`)
+    for (const { id, why } of look === null ? [] : withAdvisor(built, look, now)) if (!skip.has(id)) skip.set(id, why)
   }
   built.noWork = !workOk ? null : noneReadyOf({
     items: itemsById, focus: goalMap?.focus ?? null, goals: goalMap?.nodes ?? [], ready: reconciled?.ready?.ready ?? null, held: reconciled?.ready?.held ?? null,
@@ -3374,6 +3395,8 @@ function withWakes(built, { wakes, sent, pauseRecord, items, prefix, now, assets
     wakeBoardSince: nobody?.since ?? null,
     // F59 review 4, re-check a: and whether no hand at all answers now (no board-wide launch goes while no hand runs and the courier calls).
     wakeNoHands: noHands,
+    // P2.1: when the courier last called (the record's courierAt), for the rule wake-nothing-runs.
+    wakeCourierAt: Number.isFinite(wakes.courierAt) ? wakes.courierAt : null,
   }
 }
 
@@ -3432,20 +3455,48 @@ function askedSteps(state) {
 /** The light backlog made of a backlog, kept by the backlog it was made of and the asked steps (a state is built every 2 s, sent at each page's refresh). */
 const lightKept = new WeakMap()
 
+/** The light backlog of `backlog` for the asked steps `asked` (their rows go whole). */
+const lightOf = (backlog, asked) => backlog.map(activity => (!Array.isArray(activity?.steps) ? activity
+  : { ...activity, steps: activity.steps.map(step => (isLightRow(step) && !asked.has(step.key) ? lightRow(step) : step)) }))
+
+/**
+ * Review lens 1: whether a made light backlog was made of `backlog` (its activities and their steps the same in number, each open row
+ * the very row of the backlog), so a state whose backlog was replaced never takes another's light rows.
+ */
+const madeOf = (light, backlog) => Array.isArray(light) && light.length === backlog.length && light.every((activity, at) => {
+  const full = backlog[at]
+  if (!Array.isArray(activity?.steps) || !Array.isArray(full?.steps)) return activity === full
+  return activity.steps.length === full.steps.length && activity.steps.every((row, index) => row === full.steps[index] || row?.light === true)
+})
+
+/**
+ * B1579 (X93): the light backlog of a state as `lightState` makes it, `{ sign, backlog }` (`sign` the asked steps it was made for),
+ * made where the state is built (src/stateBuild.mjs, in the state thread), so /api/state hashes no finished step on the loop. Its
+ * open steps are the very rows of `state.backlog`, so the state's copy back carries them once. null for a state without a backlog.
+ */
+export function lightBacklogOf(state) {
+  if (state === null || typeof state !== 'object' || !Array.isArray(state.backlog)) return null
+  const asked = askedSteps(state)
+  return { sign: [...asked].sort().join(' '), backlog: lightOf(state.backlog, asked) }
+}
+
 /**
  * The state as `/api/state` sends it: each finished step of `backlog` a light row (`lightRow`), but the ones an ask
- * names; the rest of the state as it is. A state without a backlog is given back as it is.
+ * names; the rest of the state as it is. A state without a backlog is given back as it is. B1579: the light backlog the build
+ * made (`lightBacklog`, `lightBacklogOf`) is taken when it was made for the same asked steps; else (the fallback's state, an ask
+ * the page's state adds) it is made here, as before. `lightBacklog` itself never goes to the page.
  */
 export function lightState(state) {
-  if (state === null || typeof state !== 'object' || !Array.isArray(state.backlog)) return state
-  const asked = askedSteps(state)
+  if (state === null || typeof state !== 'object') return state
+  const { lightBacklog: made = null, ...rest } = state
+  if (!Array.isArray(rest.backlog)) return made === null ? state : rest
+  const asked = askedSteps(rest)
   const sign = [...asked].sort().join(' ')
-  const kept = lightKept.get(state.backlog)
-  if (kept !== undefined && kept.sign === sign) return { ...state, backlog: kept.backlog }
-  const backlog = state.backlog.map(activity => (!Array.isArray(activity?.steps) ? activity
-    : { ...activity, steps: activity.steps.map(step => (isLightRow(step) && !asked.has(step.key) ? lightRow(step) : step)) }))
-  lightKept.set(state.backlog, { sign, backlog })
-  return { ...state, backlog }
+  const kept = lightKept.get(rest.backlog)
+  if (kept !== undefined && kept.sign === sign) return { ...rest, backlog: kept.backlog }
+  const backlog = made !== null && made.sign === sign && madeOf(made.backlog, rest.backlog) ? made.backlog : lightOf(rest.backlog, asked)
+  lightKept.set(rest.backlog, { sign, backlog })
+  return { ...rest, backlog }
 }
 
 /**

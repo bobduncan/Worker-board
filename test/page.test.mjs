@@ -17,7 +17,7 @@ test('the page\'s script has no way to turn text into HTML or code', async () =>
 
 test('the page loads only its own script and style sheet, and has no inline code', async () => {
   const page = await readFile(join(PUBLIC, 'index.html'), 'utf8')
-  assert.deepEqual([...page.matchAll(/<script\b[^>]*>/g)].map(tag => tag[0]), ['<script src="/spending.js" defer>', '<script src="/board.js" defer>'])
+  assert.deepEqual([...page.matchAll(/<script\b[^>]*>/g)].map(tag => tag[0]), ['<script src="/spending.js" defer>', '<script src="/retro.js" defer>', '<script src="/board.js" defer>'])
   assert.deepEqual([...page.matchAll(/<link\b[^>]*>/g)].map(tag => tag[0]), ['<link rel="stylesheet" href="/board.css">'])
   assert.ok(!/<style\b|\sstyle=|\son[a-z]+=/i.test(page))
   assert.ok(!/https?:\/\//.test(page))

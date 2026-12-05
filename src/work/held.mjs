@@ -9,6 +9,7 @@ import { sizeMinutes, withoutNotes } from '../backlog.mjs'
 import { handedBackOf } from '../clearOwed.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { checkpointOf } from './pause.mjs'
+import { isMoveToReview } from './reportLines.mjs'
 import { estimateAtOf, planOf } from './stepPlan.mjs'
 
 /** The states in which a step is its worker's work now, in the order one of them is picked over another (R1). */
@@ -19,8 +20,6 @@ const LINE_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):\s*(.*
 const TAKE_WORDS = /(?:→ taken\b|^taken → in progress\b|^claimed\b)/
 /** The server's move to taken for a chat: "queued → taken (for Worker 1)". */
 const TAKEN_FOR = /→ taken \(for ([^)]+)\)/
-/** A report: the move to review. */
-const REPORT_WORDS = /→ review\b/
 /** eta-remaining (review A): the work API's History line that it asked the holder a fresh estimate, for the estimate given then. */
 export const ASKED_ESTIMATE = /\basked a fresh estimate \(estimated (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\)/
 /** Addendum 7: a checkpoint's next action is clipped to this many characters (B855's ran to ~300). */
@@ -33,7 +32,7 @@ const plain = (name, prefix = '') => {
 const isMine = (item, name, prefix) => plain(valueOf(item, 'Owner'), prefix) === plain(name, prefix)
 const isStep = item => (valueOf(item, 'Kind') ?? 'step') === 'step'
 const linesOf = item => (item?.sections?.get('History') ?? []).map(line => LINE_WHO.exec(line)).filter(found => found !== null)
-  .map(([, at, who, words]) => ({ at: sinceMs(at), who, words })).filter(line => Number.isFinite(line.at))
+  .map(([line, at, who, words]) => ({ line, at: sinceMs(at), who, words })).filter(line => Number.isFinite(line.at))
 
 /** The newest History line of the step written by `name`, as a time (ms), or -Infinity: its holder's last activity on it. */
 function activityOf(item, name, prefix) {
@@ -124,15 +123,16 @@ export function askedForOf(item) {
 }
 
 /**
- * B148 (Addendum 9): the step `chatName` reported last: the newest History line written by it that moves a step to review,
- * `{ id, title, at }`, or null. A free worker's "Last task" is this, never its card's leftover text.
+ * B148 (Addendum 9): the step `chatName` reported last: the newest History line written by it that moves a step to review
+ * (reportLines.mjs `isMoveToReview`), `{ id, title, at }`, or null. A free worker's "Last task" is this, never its card's leftover
+ * text. Were free words to count (B1642), a checkpoint on a step it never reported could stand there as its last task.
  */
 export function lastReportedOf(items, chatName, prefix = '') {
   let newest = null
   for (const item of items instanceof Map ? items.values() : []) {
     if (!isStep(item)) continue
     for (const line of linesOf(item)) {
-      if (plain(line.who, prefix) !== plain(chatName, prefix) || !REPORT_WORDS.test(line.words)) continue
+      if (plain(line.who, prefix) !== plain(chatName, prefix) || !isMoveToReview(line.line)) continue
       if (newest === null || line.at >= newest.at) newest = { id: valueOf(item, 'Id'), title: withoutNotes(valueOf(item, 'Title') ?? ''), at: line.at }
     }
   }

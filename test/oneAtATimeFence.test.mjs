@@ -26,7 +26,9 @@ function lockWith(mode) {
 /** A mode file as the person's board writes it (S4): its owner is this test's process, its beat now. */
 const modeNow = (extra = {}) => ({ level: 'full', masks: { person: '0x00000F', work: '0xFFFFF0', low: '0xC00000' }, threads: { work: 20, low: 2 }, since: 1, who: 'the board page', pid: process.pid, port: 4310, project: 'D:\\boards\\x', beat: Date.now(), ...extra })
 const plainEnv = extra => {
-  const { HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_PRIORITY: _priority, ...plain } = process.env
+  // Hotfix (2026-11-27): no fence of the run around this test either (a gate inside the live fence gives its tests HEAVY_RUN_MASK,
+  // HEAVY_RUN_CORES and HEAVY_RUN_PRIORITY; "without a mode file" then saw the gate's own mask).
+  const { HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, ...plain } = process.env
   return { ...plain, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '200', HEAVY_RUN_SLOTS: '1', ...extra }
 }
 const PRIORITY_RANK = { Idle: 0, BelowNormal: 1, Normal: 2, AboveNormal: 3, High: 4, RealTime: 5 }
@@ -136,7 +138,9 @@ const PROBE = [
   "const { spawn, execFileSync } = require('node:child_process')",
   "const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore', windowsHide: true })",
   'const root = Number(process.env.HEAVY_RUN_PID)',
-  "const ps = '$all = Get-CimInstance Win32_Process; $ids = @(' + root + '); do { $n = $ids.Count; $ids = @(@($ids) + @($all | Where-Object { $ids -contains $_.ParentProcessId } | ForEach-Object { [int]$_.ProcessId }) | Select-Object -Unique) } while ($ids.Count -gt $n); foreach ($id in $ids) { try { $p = Get-Process -Id $id -ErrorAction Stop; [Console]::Out.WriteLine([string]$id + \" \" + $p.ProcessName + \" \" + $p.ProcessorAffinity.ToInt64() + \" \" + $p.PriorityClass) } catch {} }'",
+  // F88 (2026-11-28): a child is only one made after its parent. Windows gives a dead process's pid out again, and a python3 whose
+  // long-gone parent had the pid of a process of this tree was counted as the run's (a go-live refused on "python3 35052 is on ffffff").
+  "const ps = '$all = Get-CimInstance Win32_Process; $born = @{}; foreach ($p in $all) { $born[[int]$p.ProcessId] = $p.CreationDate }; $ids = @(' + root + '); do { $n = $ids.Count; $ids = @(@($ids) + @($all | Where-Object { ($ids -contains $_.ParentProcessId) -and $born.ContainsKey([int]$_.ParentProcessId) -and $_.CreationDate -ge $born[[int]$_.ParentProcessId] } | ForEach-Object { [int]$_.ProcessId }) | Select-Object -Unique) } while ($ids.Count -gt $n); foreach ($id in $ids) { try { $p = Get-Process -Id $id -ErrorAction Stop; [Console]::Out.WriteLine([string]$id + \" \" + $p.ProcessName + \" \" + $p.ProcessorAffinity.ToInt64() + \" \" + $p.PriorityClass) } catch {} }'",
   "const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true })",
   'sleeper.kill()',
   "process.stdout.write('MASK ' + process.env.HEAVY_RUN_MASK + ' CORES ' + process.env.HEAVY_RUN_CORES + '\\nTREE\\n' + out)",

@@ -7,7 +7,7 @@ import { access, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'n
 
 import { editThread, parseThread, setThreadState } from './brainstorm.mjs'
 import { NO_ROUND, doneWhenText, focusStage, goWaitsForLines, hasDemo, hasDoneWhen, nextGoalId, parseGoals, partOf } from './goals.mjs'
-import { askingOf, evaluateWords, evaluationPartOf, evaluationsDue, goalAttempts, guardStep, partnerModeFor } from './goalGuard.mjs'
+import { askingOf, evaluateWords, evaluationPartOf, evaluationsDue, goalAttempts, guardStep, needsEvaluation, partnerModeFor } from './goalGuard.mjs'
 import { addGoal, addGoalLine, addGoalNote, agreeHow, agreeVibe, changeGoalsFile, raiseLastLine, reopenHow, rewrite, setBackup, setFocus, setGoalLine, setGoalState, setHow, setVibe } from './goalsWrite.mjs'
 import { focusWords } from './say.mjs'
 import { isTalkWord } from './talkPartner.mjs'
@@ -151,6 +151,8 @@ async function move(body, ctx) {
   if (!FOCUS_MOVES.includes(command) && !FOCUS_DRAFTS.includes(command)) return refuse(400, 'Not a move the board knows.')
   if (ctx.canWrite !== true) return refuse(403, 'This board only shows: work on the focus on the board that delivers.')
   const isMove = FOCUS_MOVES.includes(command)
+  // B1634: a tick comes here only when the settings name a partner (server.mjs), so here its chat is only missing from the list.
+  if (command === 'goal-done' && (ctx.partner ?? null) === null) return refuse(409, 'Not marked done: your partner re-checks a goal first, and its chat is not in the app\'s list now. Mark it done again once the chat is back.')
   if (isMove && (ctx.partner ?? null) === null) return refuse(409, 'No partner chat is on the board: the setting advisor names none.')
   const goalsAt = { file: ctx.goalsFile, historyDir: ctx.historyDir, now: ctx.now, fs: ctx.fs }
   const text = await readMap(ctx.fs, ctx.goalsFile)
@@ -161,7 +163,7 @@ async function move(body, ctx) {
   if (command === 'done-when') return askDoneWhen(parseGoals(text).byId.get(body.id), ctx)
   // B677: the person's button "Ask your partner again" for the goal demo.
   if (command === 'goal-demo') return askDemo(parseGoals(text), body.id, ctx, goalsAt)
-  // B358: the person's tick on the Goals part, routed here by the board while a partner is on it.
+  // B358: the person's tick on the Goals part, routed here by the board when its settings name a partner (B1634).
   if (command === 'goal-done') return goalDone(parseGoals(text).byId.get(body.id), ctx, goalsAt, body.overturn === true)
   const node = parseGoals(text).byId.get(body.id)
   if (FOCUS_DRAFTS.includes(command)) return draft(body, node, ctx, goalsAt, parseGoals(text).focus, parseGoals(text).backup)
@@ -528,7 +530,9 @@ async function overturnTick(node, ctx, goalsAt) {
     if (now === undefined) return { ok: false, why: 'gone' }
     late = now.state === 'done'
     if (late) return { ok: false, why: 'late' }
-    why = isRecheckOpen(now) ? 'before its re-check came' : now.rechecks.at(-1)?.verdict === 'failed' ? 'after the re-check failed' : 'without its re-check'
+    // B422: a re-check whose verdict the board can't read is neither failed nor missing.
+    const last = now.rechecks.at(-1)?.verdict
+    why = isRecheckOpen(now) ? 'before its re-check came' : last === 'failed' ? 'after the re-check failed' : last === 'unknown' ? 'after a re-check whose outcome is unknown' : 'without its re-check'
     // 2026-10-24: a ticked goal ends the guard's trip: its evaluation, and the board's ask before one (withdrawn).
     withdraw = askingOf(now)
     const state = setGoalState(text, node.id, 'done')
@@ -657,6 +661,15 @@ export async function guardsAsking(ctx) {
   const text = await readMap(ctx.fs ?? files, ctx.goalsFile)
   if (text === null) return []
   return parseGoals(text).nodes.filter(node => node.state !== 'done' && (node.fableAsked ?? null) !== null && (node.evaluationAsked ?? null) === null).map(node => node.id)
+}
+
+/**
+ * B1669: whether goal `id` trips the guard now (goalGuard.mjs `needsEvaluation`, the guard's own rule), by the goal map and the
+ * store (`ctx.items()`) as they are. A map or a store it cannot read goes to the caller (B467).
+ */
+export async function guardTrips(id, ctx) {
+  const text = await readMap(ctx.fs ?? files, ctx.goalsFile)
+  return text !== null && needsEvaluation(parseGoals(text).byId.get(id), await ctx.items())
 }
 
 /**

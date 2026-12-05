@@ -1,0 +1,19 @@
+{
+  "note": "F89 (2026-11-28): the repo-wide guard tests. They read the whole repository, or a whole folder of it, for a rule (such as no project names, paths through src/projectPaths.mjs, no silent catches, no visible window, who imports the supervisor), so a change elsewhere can turn one red, and run in about 10 s (F133, 2026-12-01: eight more). A file goes on it only when it is fast and nothing in it depends on time: a red one refuses a go-live at once (B1752: only a file that failed as a whole with every case green runs once more alone first). land.ps1 runs them first, in the gate's worktree, before it queues for the test slot, and refuses at once when one fails; a builder runs them with `node tools/test.mjs --guards` before land.ps1 (roles/worker.md). This file is the one list.",
+  "files": [
+    "test/anyProject.test.mjs",
+    "test/pathGuard.test.mjs",
+    "test/silentCatches.test.mjs",
+    "test/page.test.mjs",
+    "test/milestone.test.mjs",
+    "test/gitEnvGuard.test.mjs",
+    "test/supervisor/boundary.test.mjs",
+    "test/copyModeGone.test.mjs",
+    "test/pickRuleWording.test.mjs",
+    "test/config.test.mjs",
+    "test/windowsHide.test.mjs",
+    "test/stepStatus.test.mjs",
+    "test/partnerJob.test.mjs",
+    "test/work/failedWorkLine.test.mjs"
+  ]
+}

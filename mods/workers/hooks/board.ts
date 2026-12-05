@@ -18,8 +18,19 @@ export const REPORT_PATH = '/api/bridge/report'
  * Redesign Part 1: this chat's turn state: a turn runs (`busy`), it ended (`idle`, with `background` while background
  * work it started still runs), or a question to the person is open (`asking`); `since` when it became so. The review
  * of chat-reports: `ended` once, when its session ends (not a /clear): the board shows it not running at once.
+ * B1648: `agents` stands beside background work alone: true while a helper (a subagent or a workflow, which still changes files) is
+ * among it, false when only commands and monitors run, left out when that is not known. While the person pauses, the board waits
+ * for a helper and for what may be one, never for a command alone. What failing would look like: "safe to restart" while a helper
+ * works, or a pause that waits for hours for a chat that has only a command.
  */
-export type TurnReport = { state: 'busy' | 'idle' | 'asking' | 'ended'; since: number; background: boolean }
+export type TurnReport = { state: 'busy' | 'idle' | 'asking' | 'ended'; since: number; background: boolean; agents?: boolean }
+/** B1648: what still runs after the turn, as a report says it. */
+export type Running = Pick<TurnReport, 'background' | 'agents'>
+/** B1648: the report of a state: what still runs counts for idle only, and `agents` beside background work only. */
+export function reportOf(state: TurnReport['state'], since: number, running: Running): TurnReport {
+  const background = state === 'idle' && running.background
+  return { state, since, background, ...(background && running.agents !== undefined ? { agents: running.agents } : {}) }
+}
 
 /**
  * 8c (0.30.0; .claude/plans/2026-11-02-wait-line-turn-code-check.md, the lead's decision): the board's wait line guessed a
@@ -220,8 +231,54 @@ export function wordsCleared(words: TurnWords): TurnWords {
 }
 
 /** 8c: the report the board is told (take and report route alike): the state as it stands, its order, the word and the turn. */
-export function reportBody(report: TurnReport, words: TurnWords, run: number, seq: number): TurnReport & { run: number; seq: number; word: string | null; turn: number | null } {
-  return { ...report, run, seq, word: words.word, turn: words.turn }
+export function reportBody(report: TurnReport, words: TurnWords, run: number, seq: number, compacting: Compacting | null = null): TurnReport & { run: number; seq: number; word: string | null; turn: number | null; compacting?: number } {
+  // B1653: beside the state (idle or busy as before), the time a compaction of the chat began, while one runs (`reportedCompacting`).
+  const began = reportedCompacting(compacting)
+  return { ...report, run, seq, word: words.word, turn: words.turn, ...(began === null ? {} : { compacting: began }) }
+}
+
+/**
+ * B1653 (F103 part 2): a compaction of this chat's own conversation that holds what the mod types in. `at` when it began (its
+ * `session.compact` event, `started` true) or when the mod queued its own /compact (`started` false: no event yet).
+ */
+export type Compacting = { at: number; started: boolean }
+/** B1653: a compaction ends after this at the latest (above the longest measured, 344 s on 2026-11-30); the board reads the same. */
+export const COMPACT_MOST_MS = 10 * 60_000
+/** B1653: the mod's own /compact that has not begun this long after it was queued holds nothing more. */
+export const COMPACT_START_MS = 2 * 60_000
+
+/** B1653: which compactions count: never a `precompute` (it changes nothing yet), never a helper's own (an `agentId`). PURE. */
+export function isOwnCompaction(e: { trigger: string; agentId?: string }): boolean {
+  return e.trigger !== 'precompute' && e.agentId === undefined
+}
+
+/**
+ * B1653 (chat 1's condition 1 and review 2): whether a tool call ends a compaction whose end was missed: only a call of the chat's own
+ * model (`origin` the hook's `next.origin.plugin`, 'engine'), never one of a helper (`agentId`) or of a mod (the board's hand jobs
+ * run beside a compaction). PURE.
+ */
+export function endsCompaction(origin: string, agentId?: string): boolean {
+  return origin === 'engine' && agentId === undefined
+}
+
+/** B1653: the compaction that still holds at `now`, or null once it is past its limit (2 min unbegun, 10 min begun). PURE. */
+export function compactingNow(compacting: Compacting | null, now: number): Compacting | null {
+  if (compacting === null) return null
+  return now - compacting.at > (compacting.started ? COMPACT_MOST_MS : COMPACT_START_MS) ? null : compacting
+}
+
+/** B1653: the time the board is told, only for a compaction that has begun (a queued /compact is no compaction yet). PURE. */
+export function reportedCompacting(compacting: Compacting | null): number | null {
+  return compacting !== null && compacting.started ? compacting.at : null
+}
+
+/**
+ * B1653: the one test of whether the mod types anything into this chat now (words, a hand-over's line, a /clear): never while a
+ * clear is on its way (`isClearing`) or a compaction holds (`compacting`, as `compactingNow` leaves it). The reason, or null. PURE.
+ */
+export function typingHeld(f: { isClearing: boolean; compacting: Compacting | null }): 'a clear is on its way' | 'it compacts' | null {
+  if (f.isClearing) return 'a clear is on its way'
+  return f.compacting !== null ? 'it compacts' : null
 }
 /**
  * 2026-10-28 (the person: "'which chat you' are by session id even seems more robust"): where the mod asks the board, with
@@ -237,7 +294,7 @@ export const REQUEST_HEADER = 'X-Work-Request'
  * chat that runs an older Workers mod than the one installed. The same as `version` in .claude-plugin/plugin.json.
  */
 export const MOD_HEADER = 'X-Workers-Mod'
-export const MOD_VERSION = '0.37.0'
+export const MOD_VERSION = '0.43.0'
 /** The longest text typed for the board: its own limit for an answer, with room for the request's name around it. */
 export const MOST_CHARS = 3000
 
@@ -264,6 +321,19 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 /** A background task's id as the app writes it: letters, digits, "-" and "_". */
 export const TASK_ID = /^[\w-]{3,80}$/
+/**
+ * B1648: whether the background work this tool starts is a helper, which still changes files. A workflow is one: the engine's list
+ * of the chat's agents leaves its agents out, so it counts by its own id.
+ */
+export function startsHelper(tool: string): boolean {
+  return tool === 'Workflow'
+}
+/** Whether a call of this tool can start background work that is counted by its id (a subagent is asked of the engine). */
+export function mayStartBackground(tool: string): boolean {
+  return tool === 'Bash' || tool === 'PowerShell' || tool === 'Monitor' || startsHelper(tool)
+}
+/** A workflow's start in the words of its answer. */
+const WORKFLOW_ID = /Workflow launched in background\. Task ID: ([\w-]{3,80})/
 /** A background start in the words of a tool's answer: "Command running in background with ID: b4zduzypn", or a task id. */
 const STARTED_ID = /(?:running in background with ID|[Tt]ask ID|task_id|backgroundTaskId|taskId)["':\s]+([\w-]{3,80})/
 
@@ -273,7 +343,8 @@ const STARTED_ID = /(?:running in background with ID|[Tt]ask ID|task_id|backgrou
  * PowerShell call that runs on in the background with `backgroundTaskId` in its result (also one it moved there itself: a
  * timeout, Ctrl+B, a message queued for the model), and a Monitor with `taskId`; the mod read only the words "running in
  * background with ID", which the structured result does not carry, so the report said no background while the gate ran.
- * The words still count for a call run in the background (a build that answers in words only).
+ * The words still count for a call run in the background (a build that answers in words only). B1648: a Workflow answers
+ * with `taskId`; one whose script has an `error` started nothing, so no note of its end would ever come.
  */
 /** The longest a Monitor runs: the app caps its deadline at 30 minutes. */
 export const MONITOR_MOST_MS = 1_800_000
@@ -290,12 +361,27 @@ export function monitorEndsAt(out: unknown, startedAt: number): number | null {
 }
 
 export function backgroundStartOf(tool: string, input: { run_in_background?: unknown }, out: unknown): string | null {
-  if (tool !== 'Bash' && tool !== 'PowerShell' && tool !== 'Monitor') return null
+  if (!mayStartBackground(tool)) return null
   const result = isRecord(out) && isRecord(out.result) ? out.result : null
-  const id = tool === 'Monitor' ? result?.taskId : result?.backgroundTaskId
+  if (startsHelper(tool) && typeof result?.error === 'string' && result.error !== '') return null
+  const id = tool === 'Monitor' || startsHelper(tool) ? result?.taskId : result?.backgroundTaskId
   if (typeof id === 'string' && TASK_ID.test(id)) return id
+  if (startsHelper(tool)) return WORKFLOW_ID.exec(JSON.stringify(out ?? ''))?.[1] ?? null
   if (tool !== 'Monitor' && input.run_in_background !== true) return null
   return STARTED_ID.exec(JSON.stringify(out ?? ''))?.[1] ?? null
+}
+
+/**
+ * B1648: the id of the task that a TaskStop call shows to be over, or null. The call stopped it, or the app says itself that it is
+ * over: it is not running (completed, failed or killed), or the app knows no such task. A call that was refused (this mod's own word
+ * in a pause too), failed in another way or has no answer yet ended nothing.
+ */
+export function stoppedTask(input: { task_id?: unknown; shell_id?: unknown }, out: unknown): string | null {
+  const id = String(input.task_id ?? input.shell_id ?? '')
+  if (!TASK_ID.test(id) || !isRecord(out) || out.deny !== undefined) return null
+  if (out.isError !== true) return out.result === undefined && out.text === undefined ? null : id
+  const isOver = new RegExp(`^(?:<tool_use_error>)?(?:Error: )?(?:No task found with ID: ${id}(?![\\w-])|Task ${id} is not running \\(status: (?:completed|failed|killed)\\))`)
+  return isOver.test(String(out.text ?? out.result)) ? id : null
 }
 
 /**
@@ -604,7 +690,7 @@ export function typedWhy(reason: unknown, fallback: string): string {
  * 0.29.0, part C of the asset providers: every chat asks the board for an asset (`asset`: "kind" visual, music or sound
  * effect, "text", "pictures", "of", "follows" an earlier A<n>; a library pick with "id" and "picked").
  */
-export const WORK_ACTIONS = ['next', 'take', 'step', 'ask', 'withdraw', 'answered-in-chat', 'note', 'report', 'block', 'unblock', 'new', 'close', 'drop', 'refine', 'refined', 'checked', 'definition-draft', 'vibe-draft', 'how-draft', 'list', 'touches', 'rename', 'partner-answer', 'escalate', 'health', 'incident', 'incident-fix', 'obsolete', 'words', 'asset']
+export const WORK_ACTIONS = ['next', 'take', 'step', 'ask', 'withdraw', 'answered-in-chat', 'note', 'report', 'block', 'unblock', 'new', 'close', 'drop', 'refine', 'refined', 'checked', 'definition-draft', 'vibe-draft', 'how-draft', 'list', 'touches', 'rename', 'partner-answer', 'escalate', 'health', 'incident', 'incident-fix', 'obsolete', 'words', 'asset', 'line', 'line-hold', 'line-move', 'line-out', 'line-go']
 
 /** B297: the fields a call of the work tool may carry to the board; anything else stays here. */
 export const WORK_FIELDS = ['action', 'id', 'branch', 'step', 'steps', 'names', 'name', 'minutes', 'stepMinutes', 'of', 'kind', 'blocking', 'text', 'options',
@@ -633,7 +719,40 @@ export const WORK_FIELDS = ['action', 'id', 'branch', 'step', 'steps', 'names', 
   // The supervisor: the step that fixes an incident, on incident-fix.
   'fix',
   // 0.29.0: an asset request's earlier iteration (A<n>) and a library pick (a path in the library folder).
-  'follows', 'picked']
+  'follows', 'picked',
+  // 0.39.0, P3 (the go-live line): the head a worker pushed and chat 1's go on `line`; the item to put another in front of on `line-move`.
+  'head', 'go', 'before']
+
+/** B421: what the mod sets on a call itself, never the chat (the board's MOD_FIELDS, src/work/actions.mjs), and the two keys the engine adds to a tool's input (the tool's name and the call's id). */
+export const WORK_DENY = ['chat', 'session', 'request', 'mod', 'via', 'tool', 'tool_use_id']
+
+/**
+ * B421 (chat 1's review): why a call of the model's work tool is not made, or null. The tool offers WORK_ACTIONS only (Claude Code does
+ * not hold a model to the schema's enum): the mod's own calls (turn-ended, instruction, save-log) are never the model's to make. PURE.
+ */
+export function workCallRefusal(action: unknown): string | null {
+  if (action === 'save-log') return "save-log is the Workers mod's own call: nothing was done."
+  if (typeof action !== 'string' || !WORK_ACTIONS.includes(action)) return `"${typeof action === 'string' ? action.slice(0, 40) : ''}" is no action of the work tool (it offers ${WORK_ACTIONS.join(', ')}): nothing was done.`
+  return null
+}
+
+/**
+ * B421: the fields of the model's work-tool call that go to the board: every one it gave but the few the mod sets itself, so a field
+ * this mod does not know yet reaches the board, which refuses it by name instead of the mod dropping it unseen. PURE.
+ */
+export function workFieldsOf(input: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(input).filter(([key, value]) => value !== undefined && !WORK_DENY.includes(key)))
+}
+
+/** B421: whether a take of the board's list is due: none runs, or the last one began TAKE_MS ago or longer. PURE. */
+export function takeDue(isTaking: boolean, takingSince: number, now: number, takeMs: number): boolean {
+  return !isTaking || now - takingSince >= takeMs
+}
+
+/** B421: the board's verdict on its chats as one string: the pane is drawn again only when it changes (a status, its why or tone, the held step). PURE. */
+export function statusVerdict(statuses: ReadonlyArray<{ name: string; status: string; why: string; tone: string; held?: unknown }>): string {
+  return JSON.stringify(statuses.map(one => [one.name, one.status, one.why, one.tone, one.held ?? null]))
+}
 
 /** What every chat in the list is told about the board, in the same words at every request. */
 export const BOARD_NOTE = ' The person also answers on their worker board, a page on this machine. What they answer or '

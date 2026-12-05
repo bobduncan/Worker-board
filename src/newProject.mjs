@@ -6,6 +6,7 @@
 // desktop and in the Start menu that starts the board and opens its page, and the board started. Windows only; a new
 // project has no game until one is added by hand.
 
+import './gitEnv.mjs' // first (F125)
 import { spawn } from 'node:child_process'
 import { cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -14,6 +15,7 @@ import { DEFAULTS } from './config.mjs'
 import { gitRunner } from './folders.mjs'
 import { boardsFile, launchEntry, registerHome, resolvePort, unregisterHome, withEntry } from './ports.mjs'
 import { writeAtomic } from './write.mjs'
+import { inUtf8, withoutMark } from './psText.mjs'
 
 /** The folder of the board's own copy inside a new project: its launch entry is named after it. */
 export const BOARD_FOLDER = 'worker-board'
@@ -128,24 +130,26 @@ export function shortcutEnv({ name, target, args, cwd, icon }) {
   }
 }
 
-/** Runs a program to its end: `{ code, out }`; never throws. */
-function runOnce(program, args, options = {}) {
+/** Runs a program to its end: `{ code, out }`, its output read as UTF-8 (B1712: a character may be cut between two chunks); never throws. */
+export function runOnce(program, args, options = {}) {
   return new Promise(done => {
     const child = spawn(program, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...options })
     let out = ''
-    child.stdout.on('data', chunk => { out += chunk })
-    child.stderr.on('data', chunk => { out += chunk })
+    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
+    child.stderr.setEncoding('utf8').on('data', chunk => { out += chunk })
     child.once('error', error => done({ code: -1, out: error.message }))
     child.once('exit', code => done({ code: code ?? 1, out }))
   })
 }
 
 /** Makes the icons with Windows' own PowerShell: `{ kept }`, the icons of that name that were there already. */
-export async function makeShortcuts(shortcut) {
-  const answer = await runOnce('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', shortcutScript()],
+export async function makeShortcuts(shortcut, { run = runOnce } = {}) {
+  // B1712: behind the UTF-8 rule (psText.mjs): the icons' paths and the error text may hold the person's name.
+  const answer = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', inUtf8(shortcutScript())],
     { env: { ...process.env, ...shortcutEnv(shortcut) } })
-  if (answer.code !== 0) throw new Error(answer.out.trim().split('\n').at(-1) || 'PowerShell could not make the icons.')
-  return { kept: answer.out.split(/\r?\n/).filter(line => line.startsWith('KEPT:')).map(line => line.slice(5).trim()) }
+  const out = withoutMark(answer.out)
+  if (answer.code !== 0) throw new Error(out.trim().split('\n').at(-1) || 'PowerShell could not make the icons.')
+  return { kept: out.split(/\r?\n/).filter(line => line.startsWith('KEPT:')).map(line => line.slice(5).trim()) }
 }
 
 /** What a run makes at the top of the project's folder: all that a run that failed takes away again. */

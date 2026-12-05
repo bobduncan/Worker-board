@@ -47,8 +47,8 @@ function text(head, sections = {}) {
   return `${lines.join('\n')}\n`
 }
 const GO_ONS = [`- ${stamp(at(11, 24))} server: the board asked Worker 4 to go on (stopped since 11:19)`, `- ${stamp(at(11, 30))} server: the board asked Worker 4 to go on (stopped since 11:25)`]
-const b1081 = ({ waits = null, history = [], owner = 'Worker 4', state = 'in progress', branch = BRANCH } = {}) => text(
-  { Id: 'B1081', Kind: 'step', Title: 'Fix: the board makes a check task for a step whose fix is still open', Priority: 'fix', State: state, Owner: owner, Activity: 'Garden', Goal: 'G15', ...(waits === null ? {} : { 'Waits on': waits }), Since: stamp(at(10, 58)), Branch: branch, Checkpoint: `8522bc6c · gate green, branch pushed; wait for its go · ${stamp(WAIT_AT)}`, 'Taken for': '30 min', Refined: 'ready' },
+const b1081 = ({ waits = null, history = [], owner = 'Worker 4', state = 'in progress', branch = BRANCH, commit = '8522bc6c' } = {}) => text(
+  { Id: 'B1081', Kind: 'step', Title: 'Fix: the board makes a check task for a step whose fix is still open', Priority: 'fix', State: state, Owner: owner, Activity: 'Garden', Goal: 'G15', ...(waits === null ? {} : { 'Waits on': waits }), Since: stamp(at(10, 58)), Branch: branch, Checkpoint: `${commit} · gate green, branch pushed; wait for its go · ${stamp(WAIT_AT)}`, 'Taken for': '30 min', Refined: 'ready' },
   { History: [`- ${stamp(at(10, 58))} Worker 4: queued → taken`, `- ${stamp(at(10, 58))} Worker 4: taken → in progress`, `- ${stamp(WAIT_AT)} Worker 4: checkpoint 8522bc6c · gate green, branch pushed; wait for its go`, ...history] })
 
 /** The app's id of a chat: `local_` and a uuid (the fourth one for Worker 4). */
@@ -177,6 +177,27 @@ test('blocker 2: the periodic pass gives nothing back while a landing runs for t
   utimesSync(log, new Date(at(11, 45)), new Date(at(11, 45)))
   await rm(join(data, 'landings.jsonl'))
   assert.deepEqual((await run({ landingNow: () => runningLanding({ dir: data, now }) })).state, 'in progress')
+  // B1662: no usable lock, and a newer guard log beside it (its own, or a finished go-live's): the step whose branch goes live is not given
+  // back. Once its landings line names its gate log, the give-back works as before.
+  const own = `${log}.guards.log`
+  await writeFile(own, 'guard output\n')
+  utimesSync(own, new Date(at(11, 45, 30)), new Date(at(11, 45, 30)))
+  const otherLog = join(data, 'landings', '20261109-110000-b1629-owed-check-stays.log')
+  await writeFile(otherLog, 'gate\n')
+  await writeFile(`${otherLog}.guards.log`, 'guard output\n')
+  utimesSync(otherLog, new Date(at(11, 40)), new Date(at(11, 40)))
+  utimesSync(`${otherLog}.guards.log`, new Date(at(11, 45, 50)), new Date(at(11, 45, 50)))
+  const otherLine = `${JSON.stringify({ at: new Date(at(11, 41)).toISOString(), by: 'Worker 5', branch: 'b1629-owed-check-stays', result: 'landed', gateLog: otherLog })}\n`
+  await writeFile(join(data, 'landings.jsonl'), otherLine)
+  assert.equal(runningLanding({ dir: data, now }), BRANCH, 'the newest guard log hides nothing')
+  assert.equal((await run({ landingNow: () => runningLanding({ dir: data, now }) })).state, 'in progress', 'beside newer guard logs the step keeps its worker')
+  await writeFile(join(data, 'landings.jsonl'), `${otherLine}${JSON.stringify({ at: new Date(at(11, 45, 55)).toISOString(), by: 'Worker 4', branch: BRANCH, result: 'landed', gateLog: log })}\n`)
+  assert.equal(runningLanding({ dir: data, now }), null, 'both go-lives ended: none runs, guard logs or not')
+  assert.equal((await run({ landingNow: () => runningLanding({ dir: data, now }) })).state, 'refined', 'after its landings line the give-back as today')
+  await rm(join(data, 'landings.jsonl'))
+  await rm(own)
+  await rm(otherLog)
+  await rm(`${otherLog}.guards.log`)
   // The landed line for the branch (11:40) is progress: no give-back at 11:46; fifteen minutes after it, yes.
   const landed = [{ branch: BRANCH, at: at(11, 40), result: 'landed' }]
   assert.equal((await run({ landingsOf: () => landed })).state, 'in progress')
@@ -236,7 +257,7 @@ test('should-fix 5: no Late while the person pauses; a pause\'s time is no waiti
   // The answer to the record names the board's setting.
   const dir = await mkdtemp(join(tmpdir(), 'waits-min-'))
   t.after(() => cleanUp(dir))
-  await writeFile(join(dir, 'B1081.md'), b1081())
+  await writeFile(join(dir, 'B1081.md'), b1081({ commit: 'none' })) // F74: held, not put down
   await writeFile(join(dir, 'activities.json'), `${JSON.stringify({ preamble: [], activities: [{ name: 'Garden', steps: ['B1081'] }] }, null, 1)}\n`)
   const made = await workApi({ action: 'block', chat: 'Worker 4', id: 'B1081', on: 'chat 1', why: 'its go to land' }, { dir, now: WAIT_AT, prefix: '', roleOf, chats: NAMES, waitOnMinutes: 45 })
   assert.match(made.result.text, /no give-back for 45 min of its running time/)
@@ -245,7 +266,7 @@ test('should-fix 5: no Late while the person pauses; a pause\'s time is no waiti
 test('minor 6 and 7: unblock on=<who> must name the standing who (any case, with or without the prefix), b1080 is a step id, and the same who with the prefix keeps the since', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'waits-on-'))
   t.after(() => cleanUp(dir))
-  await writeFile(join(dir, 'B1081.md'), b1081())
+  await writeFile(join(dir, 'B1081.md'), b1081({ commit: 'none' })) // F74: held, not put down
   await writeFile(join(dir, 'B1080.md'), text({ Id: 'B1080', Kind: 'step', Title: 'Drop me', State: 'refined', Activity: 'Garden', Since: stamp(at(10, 0)) }))
   await writeFile(join(dir, 'activities.json'), `${JSON.stringify({ preamble: [], activities: [{ name: 'Garden', steps: ['B1080', 'B1081'] }] }, null, 1)}\n`)
   const ctx = (now, as) => ({ dir, now, prefix: PREFIX, roleOf, chats: NAMES.map(name => `${PREFIX}${name}`), ...(as === undefined ? {} : { as }) })

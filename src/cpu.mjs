@@ -14,11 +14,12 @@
 // process needs it. Elsewhere the control says "not available here" and nothing runs.
 
 import { readFile, mkdir } from 'node:fs/promises'
-import { spawn } from 'node:child_process'
+import { runHere } from './spawnThread.mjs'
+import { inUtf8, parsePsJson } from './psText.mjs'
 import { constants as osConstants, cpus, setPriority } from 'node:os'
 import { dirname } from 'node:path'
 
-import { writeAtomic } from './write.mjs'
+import { again, writeAtomic } from './write.mjs'
 
 export const LEVELS = ['full', 'low']
 
@@ -32,6 +33,17 @@ export const LOW_CORES = 2
 /** The passes that give everything back after Low: a process born while Low was on inherits it, and a slow first pass misses some (2026-10-27). */
 export const RESTORE_PASSES = 3
 
+/**
+ * S8 of the PC plan (the person, 2026-11-25: "if i dont game, e.g. watch videos, i dont want my pc to lag. using full power"): how
+ * often Full fences what the chats started. A child born between two passes runs on every core until the next one, so for up to
+ * this long; a tighter loop would cost a process listing (one PowerShell) each time, which is itself load on the person's cores.
+ * The heavy runs, the real load, are fenced at once when they start (tools/one-at-a-time.mjs, S5).
+ */
+export const FULL_FENCE_MS = 30_000
+
+/** S8: what `applied` holds for a process the Full pass put on the work cores. */
+const FENCED = 'fenced'
+
 /** A level from a setting or a click ("Full", " low "), or null when it is none. Levels from before B735 read on: "strong" is Low, "off" and "gentle" are Full. */
 export function parseLevel(value) {
   if (typeof value !== 'string') return null
@@ -41,41 +53,79 @@ export function parseLevel(value) {
   return LEVELS.includes(level) ? level : null
 }
 
-/** The level saved in data/cpu.json, else `fallback` (config.json's `cpuLimit`, "off" unless set). */
-export async function readLevel(file, fallback = 'full') {
+/**
+ * What data/cpu.json keeps, all from one read (tried again while Windows holds the file): `{ level, at, who, away }`. The level, else
+ * `fallback` (config.json's `cpuLimit`); F44: when it was set (ms) and S4: by whom (the board page, a chat, a script), or null; the Away
+ * switch (`{ since, who, until, weekStopAt }`), or null: off. Only a file that is not there, or broken, keeps nothing. Any other error is
+ * thrown (the core review: a file held for a moment at a board start read as "Away off" and ended the keepers).
+ */
+export async function readKept(file, fallback = 'full', read = path => readFile(path, 'utf8')) {
+  let text = ''
   try {
-    const level = parseLevel(JSON.parse(await readFile(file, 'utf8')).level)
-    if (level !== null) return level
+    text = await again(() => read(file))
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  let kept = null
+  try {
+    kept = JSON.parse(text)
   } catch {
     // Not there, or broken: the default stands.
   }
-  return parseLevel(fallback) ?? 'full'
-}
-
-/** F44: when the level saved in data/cpu.json was set (ms), or null. */
-export async function readLevelAt(file) {
-  try {
-    const at = JSON.parse(await readFile(file, 'utf8')).at
-    return Number.isFinite(at) && at > 0 ? at : null
-  } catch {
-    return null
+  return {
+    level: parseLevel(kept?.level) ?? parseLevel(fallback) ?? 'full',
+    at: Number.isFinite(kept?.at) && kept.at > 0 ? kept.at : null,
+    who: typeof kept?.who === 'string' && kept.who !== '' ? kept.who : null,
+    away: awayOf(kept?.away),
   }
 }
 
-/** S4: who set the level saved in data/cpu.json (the board page, a chat, a script), or null. */
-export async function readLevelWho(file) {
-  try {
-    const who = JSON.parse(await readFile(file, 'utf8')).who
-    return typeof who === 'string' && who !== '' ? who : null
-  } catch {
-    return null
-  }
+/** Away part 3: how long a click's answer waits for the mode file's write at most (ms). */
+export const ANSWER_WAIT_MS = 2000
+const atMost = (done, ms) => new Promise(resolve => {
+  const timer = setTimeout(resolve, ms)
+  void done.then(() => { clearTimeout(timer); resolve() })
+})
+
+/** An `away` object as it is kept: `{ since, who, until, weekStopAt }` (null for what is not set), or null. */
+export function awayOf(value) {
+  if (value === null || typeof value !== 'object') return null
+  const number = one => (Number.isFinite(one) ? one : null)
+  return { since: number(value.since), who: typeof value.who === 'string' && value.who !== '' ? value.who : null, until: number(value.until), weekStopAt: number(value.weekStopAt) }
 }
 
-/** Keeps the level in data/cpu.json, so it survives a restart; S4: with who set it, when known. */
-export async function saveLevel(file, level, now, who = null) {
+/** Keeps the level in data/cpu.json, so it survives a restart; S4: with who set it, when known; `away` (the Away switch) only when on. */
+export async function saveLevel(file, level, now, who = null, away = null) {
   await mkdir(dirname(file), { recursive: true })
-  await writeAtomic(file, `${JSON.stringify({ level, at: now, ...(who ? { who } : {}) })}\n`)
+  await writeAtomic(file, `${JSON.stringify({ level, at: now, ...(who ? { who } : {}), ...(away ? { away } : {}) })}\n`)
+}
+
+/** Away may be switched on for at most this long ahead (ms). */
+export const AWAY_MAX_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * A call for the Away switch: `{ on, until?, weekStopAt? }` (until: ms or a date text; weekStopAt: 50-100). Answers `{ ok, on, until,
+ * weekStopAt }` or `{ ok: false, status: 400, why }` with a one-line why.
+ */
+export function parseAway({ on, until = null, weekStopAt = null } = {}, now) {
+  const refuse = why => ({ ok: false, status: 400, why })
+  if (typeof on !== 'boolean') return refuse('Away is true or false.')
+  if (!on) return { ok: true, on: false }
+  let end = null
+  if (until !== null && until !== undefined && until !== '') {
+    end = typeof until === 'number' ? until : Date.parse(until)
+    if (!Number.isFinite(end)) return refuse('The until time is not a time.')
+    if (end <= now) return refuse('The until time has passed: pick a time ahead.')
+    if (end > now + AWAY_MAX_MS) return refuse('The until time is more than 7 days ahead.')
+    // Up to the next whole minute (the guard reads minutes).
+    end = Math.ceil(end / 60_000) * 60_000
+  }
+  let stop = null
+  if (weekStopAt !== null && weekStopAt !== undefined && weekStopAt !== '') {
+    if (!(typeof weekStopAt === 'number' && weekStopAt >= 50 && weekStopAt <= 100)) return refuse('The week stop is a number from 50 to 100.')
+    stop = weekStopAt
+  }
+  return { ok: true, on: true, until: end, weekStopAt: stop }
 }
 
 /**
@@ -118,6 +168,14 @@ const SESSION = /^[\w-]{8,80}$/
 /** The session ids the card files name (`<session>.json` in `.claude/chats`), from the folder's file names. */
 export function sessionsOfCards(names) {
   return names.filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)).filter(name => SESSION.test(name) && name !== 'list')
+}
+
+/**
+ * F87 (chat 1's review, 2026-11-28): the sessions whose transcript sits in the project's transcripts folder (`<session>.jsonl`). So
+ * a chat of this project with no card (the side chats, a chat started by hand) is a root of what the limiter limits and fences too.
+ */
+export function sessionsOfTranscripts(names) {
+  return names.filter(name => name.endsWith('.jsonl')).map(name => name.slice(0, -6)).filter(name => SESSION.test(name))
 }
 
 /**
@@ -194,14 +252,63 @@ export function sessionOf(commandLine) {
  * `claude -p --resume <id>` a tool started answers once and ends, so it is limited with the tree that started it.
  */
 export function isChatProcess(one) {
+  if (one?.isChat === true) return true
   if (String(one.name).toLowerCase() !== 'claude.exe' || sessionOf(one.commandLine) === null) return false
   return !commandArgs(one.commandLine).slice(1).some(arg => !arg.quoted && (arg.text === '-p' || arg.text === '--print'))
+}
+
+/**
+ * F87 (chat 1's second review, 2026-11-28): a chat the app started since its last restart runs its CLI with no --resume and no
+ * --session-id: a `claude.exe` that speaks stream-json (the desktop app's own processes never do) and is no one-off (`-p`).
+ */
+export function isSessionlessCli(one) {
+  if (String(one?.name).toLowerCase() !== 'claude.exe' || typeof one.commandLine !== 'string' || sessionOf(one.commandLine) !== null) return false
+  const args = commandArgs(one.commandLine).slice(1).filter(arg => !arg.quoted).map(arg => arg.text)
+  return args.includes('--input-format') && args.includes('--output-format') && !args.includes('-p') && !args.includes('--print')
+}
+
+/** How long after a CLI starts its chat's transcript may be born, for the CLI to count as that project's chat (live: 16 to 19 s). */
+export const TRANSCRIPT_BIRTH_MS = 60_000
+
+/**
+ * F87: the session-less CLIs that are this project's chats: a transcript of the project's folder was born (`births`, ms) within
+ * TRANSCRIPT_BIRTH_MS after the CLI started (its `created`, FILETIME). Their process numbers.
+ */
+export function sessionlessChats(list, births = []) {
+  const born = births.filter(Number.isFinite).sort((a, b) => a - b)
+  if (born.length === 0) return new Set()
+  const startOf = one => (Number.isFinite(one.created) ? one.created / 10_000 - 11_644_473_600_000 : NaN)
+  // Chat 1's third check: one birth marks one CLI at most (the one started last before it), so a window that holds another
+  // project's new chat as well never marks both.
+  const clis = list.filter(isSessionlessCli).map(one => ({ one, start: startOf(one) })).filter(cli => Number.isFinite(cli.start)).sort((a, b) => b.start - a.start)
+  const marked = new Set()
+  for (const at of born) {
+    const cli = clis.find(one => !marked.has(one.one.pid) && at >= one.start - 1000 && at <= one.start + TRANSCRIPT_BIRTH_MS)
+    if (cli) marked.add(cli.one.pid)
+  }
+  return marked
+}
+
+/**
+ * Chat 1's third check: whether a transcript's first line is a fresh start, a birth a new CLI explains. A /clear continuation
+ * (`derived-from`) or a launch that names the chat first (`custom-title`) is born under a CLI that runs already.
+ */
+export function isFreshStart(firstLine) {
+  let one
+  try { one = JSON.parse(String(firstLine ?? '')) } catch { return true }
+  return !['custom-title', 'derived-from'].includes(one?.type)
 }
 
 /**
  * A process the project's tools start on their own, outside any chat: codex, a vite server, a headless or remote-driven
  * browser (the person's own Edge has neither flag).
  */
+/** A project tool that is this project's: a codex or vite names the project's folder; a driven browser is one by its flags. */
+export function isOurTool(one, project = '') {
+  if (!isProjectTool(one)) return false
+  return project === '' || String(one.name).toLowerCase() === 'msedge.exe' || inProject(one.commandLine, project)
+}
+
 export function isProjectTool(one) {
   const name = String(one.name).toLowerCase()
   const line = typeof one.commandLine === 'string' ? one.commandLine : ''
@@ -218,7 +325,7 @@ export function isProjectTool(one) {
  * it started after its parent, so a process number Windows gave out again leads nowhere. Parents come before their
  * children in the answer. The desktop app's command line names no session, and it is no child of a chat.
  */
-export function chosenProcesses(list, sessions, { boardPids = [] } = {}) {
+export function chosenProcesses(list, sessions, { boardPids = [], chatPids = new Set(), project = '' } = {}) {
   const board = new Set(boardPids.filter(Number.isInteger))
   const wanted = new Set(sessions)
   const children = new Map()
@@ -226,7 +333,9 @@ export function chosenProcesses(list, sessions, { boardPids = [] } = {}) {
     if (!children.has(one.parent)) children.set(one.parent, [])
     children.get(one.parent).push(one)
   }
-  const isRoot = one => (String(one.name).toLowerCase() === 'claude.exe' && wanted.has(sessionOf(one.commandLine))) || board.has(one.pid) || isProjectTool(one)
+  // F87: a session-less chat CLI of this project (`chatPids`) is a root and a chat, as one with a session.
+  // Chat 1's third check: a codex or vite is a root only when it names the project (the person's own Codex app runs codex.exe too).
+  const isRoot = one => (String(one.name).toLowerCase() === 'claude.exe' && wanted.has(sessionOf(one.commandLine))) || chatPids.has(one.pid) || board.has(one.pid) || isOurTool(one, project)
   const chosen = []
   const seen = new Set()
   const queue = list.filter(isRoot).map(one => ({ one, parentKey: null }))
@@ -235,7 +344,7 @@ export function chosenProcesses(list, sessions, { boardPids = [] } = {}) {
     if (seen.has(one.pid)) continue
     seen.add(one.pid)
     const key = keyOf(one)
-    chosen.push({ ...one, key, parentKey })
+    chosen.push({ ...one, key, parentKey, ...(chatPids.has(one.pid) ? { isChat: true } : {}) })
     for (const child of children.get(one.pid) ?? []) {
       if (child.pid === one.pid) continue
       if (Number.isFinite(child.created) && Number.isFinite(one.created) && child.created < one.created) continue
@@ -263,6 +372,120 @@ export function changesFor(chosen, level, applied, cores, { all = false } = {}) 
     if (!isDone) changes.push({ pid: one.pid, key: one.key, priority, affinity, eco: level === 'low' })
   }
   return { changes }
+}
+
+/** S8: a heavy run's launcher (tools/one-at-a-time.mjs): it fences itself and its tree (S5), and a gate's tests pin and check their own. */
+export function isHeavyRun(one) {
+  return String(one.name).toLowerCase() === 'node.exe' && /one-at-a-time\.mjs/i.test(String(one.commandLine ?? ''))
+}
+
+/**
+ * The heavy runs in a listing, as Low's end gives them back (2026-11-30): a Map of pid to 'run' (a launcher that stands under no other)
+ * or 'under' (all a launcher started, however deep). By the parents in the whole listing, so also a run whose chat is gone; a
+ * parent younger than its child is another process that got its number.
+ */
+export function heavyTrees(list) {
+  const byPid = new Map(list.map(one => [one.pid, one]))
+  const parentOf = one => {
+    const parent = byPid.get(one.parent)
+    return parent !== undefined && !(parent.created > one.created) ? parent : undefined
+  }
+  const trees = new Map()
+  for (const one of list) {
+    const passed = new Set([one.pid])
+    let above = parentOf(one)
+    while (above !== undefined && !passed.has(above.pid) && !isHeavyRun(above)) {
+      passed.add(above.pid)
+      above = parentOf(above)
+    }
+    if (above !== undefined && isHeavyRun(above) && !passed.has(above.pid)) trees.set(one.pid, 'under')
+    else if (isHeavyRun(one)) trees.set(one.pid, 'run')
+  }
+  return trees
+}
+
+/**
+ * What the end of Low sets for a process of a heavy run (`kind`, of heavyTrees): its run's own Full fence (S5), the work cores
+ * (`heavyMask`), and below normal for all a launcher started. The launcher itself stays at Normal, as its fence leaves it. Only for what
+ * is still at Low's Idle: what a later run, or a gate's test, set itself in Full is left alone (S8), so the answer may be null.
+ */
+export function heavyRestore(one, kind, heavyMask) {
+  if (one.priority !== null && one.priority > BASE_PRIORITY.Idle) return null
+  return { priority: kind === 'run' ? 'Normal' : 'BelowNormal', affinity: heavyMask }
+}
+
+/**
+ * S8 (chat 1, 2026-11-27): a board starting (start-board.mjs, or server.mjs with its keeper): never fenced with what started it. A
+ * board a chat starts may begin at Idle on Low's cores (F24) and raises itself only once its code has loaded; it must keep every core.
+ */
+export function isBoardStart(one) {
+  return String(one.name).toLowerCase() === 'node.exe' && /(?:^|[\\/\s"'])(?:start-board|server)\.mjs(?:["'\s]|$)/i.test(String(one.commandLine ?? ''))
+}
+
+/**
+ * S8: the cores Full puts the chats' helpers on: the work cores without Low's (chat 1, 2026-11-27). So a board started at Idle on
+ * Low's cores (F24) never waits behind fenced helpers there until it raises itself. Masks as BigInts; the answer as `affinityMask`'s
+ * decimal string, or null when there is nothing left.
+ */
+export function helperMask(work, low) {
+  const mask = BigInt.asUintN(64, work) & ~BigInt.asUintN(64, low)
+  return mask === 0n ? null : BigInt.asIntN(64, mask).toString()
+}
+
+/** S8: whether a command line names a folder inside the project (its checkouts and worktrees live in it), slashes and case aside. */
+export function inProject(commandLine, project) {
+  if (typeof project !== 'string' || project === '' || typeof commandLine !== 'string') return false
+  const plain = text => text.replaceAll('\\', '/').toLowerCase()
+  const folder = plain(project).replace(/\/+$/, '')
+  const line = plain(commandLine)
+  // The folder itself, or a path in it: what follows is a slash, a quote, a space or the end (D:/game is not D:/gameplay).
+  for (let at = line.indexOf(folder); at >= 0; at = line.indexOf(folder, at + 1)) if (/^(?:$|[/"'\s])/.test(line.slice(at + folder.length))) return true
+  return false
+}
+
+/**
+ * S8: the keys of the chosen processes Full may fence (`chosen` parents first, as chosenProcesses answers). Left out with all they
+ * started (chat 1's review): what the board itself started (its own listing and setting PowerShells: done in a moment, and a PID given
+ * out again must never be the target), a heavy run's tree (S5 fences it already; a gate's tests pin and check their own processes), a
+ * board starting (isBoardStart: it keeps every core, F24), and
+ * a project tool found PC-wide whose command line names no folder of the project (a vite, codex or debugged Edge of another program).
+ * A chat's own claude.exe is never fenced (F44); what it started is. Not fenced either, said here so nobody takes it for a miss: a
+ * Chrome-for-testing or a tsc or vitest whose chat is gone, outside any tree the listing reaches (the heavy runs that matter are fenced
+ * at their start, S5).
+ */
+export function fenceableKeys(chosen, { own = new Set(), project = '' } = {}) {
+  const blocked = new Set()
+  const fenceable = new Set()
+  for (const one of chosen) {
+    const isBlocked = (one.parentKey !== null && blocked.has(one.parentKey)) || own.has(one.parent) || isHeavyRun(one) || isBoardStart(one)
+      || (one.parentKey === null && isProjectTool(one) && !inProject(one.commandLine, project))
+    if (isBlocked) blocked.add(one.key)
+    else if (!isChatProcess(one)) fenceable.add(one.key)
+  }
+  return fenceable
+}
+
+/**
+ * S8: what Full sets. In a restore pass after Low (`isRestore`) every chosen process gets Normal and efficiency mode off, so a helper
+ * Low left at Idle is given back BEFORE it is fenced (chat 1's review: Full keeps a priority as it is, so an Idle helper fenced first
+ * would stay Idle); the cores of the `fenceable` ones are the work cores (`fenceMask`) at once, the others all cores. Between restores
+ * only the cores of what is fenceable and not fenced yet: `priority: null` leaves the priority as it is. Each change names the
+ * process's start (`created`), so a PID Windows gave out again in between is passed over (SET_SCRIPT).
+ * 2026-11-30: a restore gave a heavy run that was going when Low ended Normal on all cores, the person's too, until it ended. Now each
+ * process of one (`heavy`, as heavyTrees answers) gets its run's own Full fence (heavyRestore). Without its cores (`heavyMask` null: no
+ * core map, or a board that is not the mode writer) there is no fence: as before.
+ */
+export function fullChanges(chosen, applied, cores, { fenceMask = null, isRestore = false, fenceable = new Set(), heavy = new Map(), heavyMask = null } = {}) {
+  const allCores = affinityMask(cores, 'full')
+  const onWork = one => fenceMask !== null && fenceable.has(one.key)
+  const change = (one, priority, affinity) => ({ pid: one.pid, key: one.key, priority, affinity, eco: false, ...(one.createdText ? { created: one.createdText } : {}) })
+  const restored = one => {
+    if (heavyMask === null || !heavy.has(one.pid)) return change(one, 'Normal', onWork(one) ? fenceMask : allCores)
+    const back = heavyRestore(one, heavy.get(one.pid), heavyMask)
+    return back === null ? null : change(one, back.priority, back.affinity)
+  }
+  if (isRestore) return { changes: chosen.map(restored).filter(one => one !== null) }
+  return { changes: chosen.filter(one => onWork(one) && applied.get(one.key) !== FENCED).map(one => change(one, null, fenceMask)) }
 }
 
 /** F44: a chat's own priority under Low: above all Idle work, below a game; Windows hands it to what the chat starts. */
@@ -329,6 +552,62 @@ function withMarkedChildren(list, marked, roots = []) {
   return list.filter(one => found.has(one.pid) && marked.has(one.pid))
 }
 
+/**
+ * F87 (chat 1, 2026-11-28): the keys of the chosen processes that descend from a chat's own claude.exe (the chat itself left out). The
+ * limiter remembers them across its listings, so what a chat started stays the chat's after the shell between them ended.
+ */
+export function chatDescendants(chosen) {
+  const byKey = new Map(chosen.map(one => [one.key, one]))
+  const underChat = new Map()
+  const isUnder = one => {
+    if (underChat.has(one.key)) return underChat.get(one.key)
+    const parent = one.parentKey === null ? undefined : byKey.get(one.parentKey)
+    const answer = parent !== undefined && (isChatProcess(parent) || isUnder(parent))
+    underChat.set(one.key, answer)
+    return answer
+  }
+  return new Set(chosen.filter(one => !isChatProcess(one) && isUnder(one)).map(one => one.key))
+}
+
+/**
+ * F87 (chat 1, 2026-11-28; the person's lag at 17:15 on 2026-11-27: a `find /` a chat's shell started, left behind when the shell
+ * ended, at Normal on every core): the processes outside every tree that are still the project's. Each one is either a process the
+ * limiter saw under a chat before (`seen`: `pid@created` keys from earlier listings, so a number Windows gave out again is another
+ * process), or a node.exe whose parent is gone and whose command line names the project or one of its worktrees (`inProject`). What
+ * they started comes with them. Never a chat's own process, the board's own (`own`) or what is in a tree already (`inTree`). A Git-Bash
+ * tool the person started themselves was never under a chat and names no project folder: it is left alone. A board (isBoardStart)
+ * whose starter is gone is never adopted by its command line: a board keeps every core (F24).
+ */
+/**
+ * F87 (chat 1's second review): what may be adopted at all: a tool's program (STRANDED_NAMES, as F44's guard), a Git-Bash or
+ * Unix tool (`find /` was the 11-27 culprit), or a project tool. A browser or a game a chat opened for the person is theirs: never.
+ */
+const SHELL_TOOL_NAMES = new Set(['find.exe', 'grep.exe', 'rg.exe', 'sed.exe', 'awk.exe', 'gawk.exe', 'xargs.exe', 'sort.exe', 'head.exe', 'tail.exe', 'cat.exe', 'wc.exe', 'ls.exe', 'du.exe', 'tar.exe', 'gzip.exe', 'curl.exe', 'timeout.exe', 'sleep.exe', 'tee.exe', 'cut.exe', 'tr.exe', 'uniq.exe', 'diff.exe', 'cp.exe', 'mv.exe', 'rm.exe', 'mkdir.exe', 'npm.exe', 'npx.exe', 'tsc.exe', 'esbuild.exe', 'magick.exe', 'ffprobe.exe', 'codex.exe'])
+// Chat 1's third check: a keeper (keep-awake.ps1, stay-awake*.ps1) a chat's hook started is never adopted.
+const isKeeper = one => /keep-awake\.ps1|stay-awake[^\\/"']*\.ps1/i.test(String(one?.commandLine ?? ''))
+export const isAdoptable = (one, project = '') => !isKeeper(one) && (STRANDED_NAMES.has(String(one?.name).toLowerCase()) || SHELL_TOOL_NAMES.has(String(one?.name).toLowerCase()) || isOurTool(one, project))
+
+export function adoptedOf(list, { seen = new Set(), inTree = new Set(), own = new Set(), project = '' } = {}) {
+  const byPid = new Map(list.map(one => [one.pid, one]))
+  const parentOf = one => {
+    const parent = byPid.get(one.parent)
+    if (parent === undefined || parent.pid === one.pid) return null
+    return Number.isFinite(parent.created) && Number.isFinite(one.created) && parent.created > one.created ? null : parent
+  }
+  const free = one => !inTree.has(one.pid) && !own.has(one.pid) && !isChatProcess(one) && !isSessionlessCli(one) && isAdoptable(one, project)
+  const isRoot = one => free(one) && (seen.has(keyOf(one)) || (String(one.name).toLowerCase() === 'node.exe' && parentOf(one) === null && !isBoardStart(one) && inProject(one.commandLine, project)))
+  const found = new Set(list.filter(isRoot).map(one => one.pid))
+  for (let grew = true; grew;) {
+    grew = false
+    for (const one of list) {
+      if (found.has(one.pid) || !free(one) || !found.has(parentOf(one)?.pid)) continue
+      found.add(one.pid)
+      grew = true
+    }
+  }
+  return list.filter(one => found.has(one.pid))
+}
+
 /** F44: a time in ms as Windows dates a process (FILETIME: 100 ns since 1601), as the listing's `created`. */
 export const fileTimeOf = ms => (ms + 11_644_473_600_000) * 10_000
 
@@ -346,7 +625,7 @@ export function orphansOf(list, found, { since = null, skip = [] } = {}) {
 }
 
 // The PowerShell calls. Both lower their own priority first: the board's look must not be what makes the game lag.
-const COMMAND_LINES = "('claude.exe','node.exe','codex.exe','msedge.exe') -contains $_.Name.ToLower()"
+const COMMAND_LINES = "('claude.exe','node.exe','codex.exe','msedge.exe','powershell.exe') -contains $_.Name.ToLower()"
 export const LIST_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
   "try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}",
@@ -364,7 +643,7 @@ export const SET_SCRIPT = [
   `try { ${ECO_TYPE} } catch {}`,
   '$changes = [Console]::In.ReadToEnd() | ConvertFrom-Json',
   '$done = @()',
-  "foreach ($c in @($changes)) { try { $p = Get-Process -Id ([int]$c.pid) -ErrorAction Stop; $p.PriorityClass = [string]$c.priority; $p.ProcessorAffinity = [IntPtr][long]$c.affinity; $done += [int]$c.pid; try { [void]$eco::SetProcessInformation($p.Handle, 4, [uint32[]]@(1, 1, [uint32]$(if ($c.eco) { 1 } else { 0 })), 12) } catch {} } catch {} }",
+  "foreach ($c in @($changes)) { try { $p = Get-Process -Id ([int]$c.pid) -ErrorAction Stop; if ($c.created -and [math]::Abs([long]$p.StartTime.ToFileTimeUtc() - [long]$c.created) -gt 10000) { continue }; if ($c.priority) { $p.PriorityClass = [string]$c.priority }; $p.ProcessorAffinity = [IntPtr][long]$c.affinity; $done += [int]$c.pid; try { [void]$eco::SetProcessInformation($p.Handle, 4, [uint32[]]@(1, 1, [uint32]$(if ($c.eco) { 1 } else { 0 })), 12) } catch {} } catch {} }",
   'ConvertTo-Json -Compress @($done)',
 ].join('; ')
 // F44: reads the cores of the processes named on its input; it sets nothing.
@@ -376,38 +655,30 @@ export const MASK_SCRIPT = [
   'ConvertTo-Json -Compress @($out)',
 ].join('; ')
 
-/** Runs a PowerShell script, with `input` on its standard input; answers its output. */
-export function powershell(script, input = '', timeoutMs = 20_000) {
-  return new Promise((resolve, reject) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true })
-    // A board at Low runs at Idle and its child starts at Idle too, starved on a busy PC before the script lowers itself:
-    // the board gives the child BelowNormal at once, from outside (2026-10-27: a switch back to Full took minutes).
-    try {
-      setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL)
-    } catch {
-      // Already gone, or not allowed: the script lowers itself as before.
-    }
-    let out = ''
-    let err = ''
-    const timer = setTimeout(() => child.kill(), timeoutMs)
-    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
-    child.stderr.setEncoding('utf8').on('data', chunk => { err += chunk })
-    child.on('error', error => {
-      clearTimeout(timer)
-      reject(error)
+/**
+ * Runs a PowerShell script, with `input` on its standard input; answers its output. B1603: through the board's one child runner
+ * (src/spawnThread.mjs `runChild`, windowsHide): `run` the children's thread's `run` (sync: its start never holds the board's loop), or by
+ * default `runHere`, in this process, as before. A board at Low runs at Idle and its child starts at Idle too, starved on a busy PC
+ * before the script lowers itself: the child gets BelowNormal at once, from outside (2026-10-27: a switch back to Full took minutes).
+ * B1712: the script runs behind psText.mjs's UTF-8 rule, and the runner reads UTF-8 (spawnThread.mjs setEncoding), so no character of a
+ * command line breaks a listing.
+ */
+export function powershell(script, input = '', timeoutMs = 20_000, run = runHere) {
+  // Lens 2: null (no thread given, `windowsProcesses.list()`) is the default runner too, never a call of null.
+  return (typeof run === 'function' ? run : runHere)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', inUtf8(script)], { input, timeoutMs, maxBuffer: POWERSHELL_MAX_BUFFER, priority: osConstants.priority.PRIORITY_BELOW_NORMAL })
+    .then(done => {
+      if (done.error === null && done.code === 0) return done.stdout
+      if (done.error === 'timeout') throw new Error(`PowerShell did not answer in ${Math.round(timeoutMs / 1000)} s`)
+      throw new Error(done.error ?? (done.stderr.trim().split('\n')[0] || `PowerShell ended with ${done.code}`))
     })
-    child.on('close', code => {
-      clearTimeout(timer)
-      if (code === 0) resolve(out)
-      else reject(new Error(err.trim().split('\n')[0] || `PowerShell ended with ${code}`))
-    })
-    child.stdin.end(input)
-  })
 }
+/** B1603: a PowerShell answer is never cut (before the one runner it had no limit); a listing of every process is a few MB at most. */
+const POWERSHELL_MAX_BUFFER = 256 * 1024 * 1024
 
-/** A listing's JSON as processes; one process comes back as an object, not a list. */
+/** A listing's JSON as processes; one process comes back as an object, not a list. B1712: a byte-order mark is allowed; a text that is not
+ * JSON throws with what went wrong and where, never with a piece of the text (a command line may hold a key). */
 export function parseListing(text) {
-  const parsed = JSON.parse(text.trim() === '' ? '[]' : text)
+  const parsed = parsePsJson(text, { empty: [], what: 'the process listing' })
   const list = Array.isArray(parsed) ? parsed : [parsed]
   return list.filter(one => one !== null && Number.isInteger(one.pid)).map(one => ({
     pid: one.pid,
@@ -426,19 +697,25 @@ export function parseListing(text) {
 
 /** F44: the mask script's JSON as a Map of pid to mask; one process comes back as an object, none as nothing. */
 export function parseMasks(text) {
-  const parsed = JSON.parse(text.trim() === '' ? '[]' : text)
+  const parsed = parsePsJson(text, { empty: [], what: 'the core masks' })
   const list = Array.isArray(parsed) ? parsed : [parsed]
   return new Map(list.filter(one => Number.isInteger(one?.pid) && typeof one.mask === 'string').map(one => [one.pid, one.mask]))
 }
 
+/** The set script's answer: the pids it set (one comes back as a number, none as nothing; a byte-order mark allowed). */
+export function parseSetAnswer(text) {
+  const done = parsePsJson(text, { empty: [], what: 'the set answer' })
+  return (Array.isArray(done) ? done : [done]).filter(Number.isInteger)
+}
+
 /** The one function that talks to Windows; tests give their own. */
 export const windowsProcesses = {
-  list: async () => parseListing(await powershell(LIST_SCRIPT)),
+  /** B1603: `run`, the children's thread (src/spawnThread.mjs), for a listing that must not hold the loop (the Supervisor's sync). */
+  list: async (run = runHere) => parseListing(await powershell(LIST_SCRIPT, '', 20_000, run)),
   masks: async pids => parseMasks(await powershell(MASK_SCRIPT, JSON.stringify(pids))),
   set: async changes => {
     const out = await powershell(SET_SCRIPT, JSON.stringify(changes.map(({ pid, priority, affinity, eco }) => ({ pid, priority, affinity, eco: eco === true }))))
-    const done = JSON.parse(out.trim() === '' ? '[]' : out)
-    return (Array.isArray(done) ? done : [done]).filter(Number.isInteger)
+    return parseSetAnswer(out)
   },
 }
 
@@ -452,12 +729,18 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayInfo = () => null, awayHere = false, listFor = () => false, fence = () => null, heavyFence = () => null, testSlots = () => null, testSlotsWhy = () => null, answerWaitMs = ANSWER_WAIT_MS, project = '', onList = () => {}, seenFile = null, births = async () => [], read = path => readFile(path, 'utf8'), save = saveLevel }) {
   const available = platform === 'win32'
   let level = null
+  // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
+  let fencedAt = -Infinity
   // S4: the level, since when and by whom, to the board (which writes the heavy-run queue's mode file). Never awaited: the first
   // pass, which gives the board its own Normal priority back (F24), waits on nothing; the board's writer records its own failures.
-  const heard = () => { onLevel({ level, since, who }) }
+  // Only a click's answer waits for what `onLevel` gives back (the mode file's write), and never for long (`clicked`).
+  const heard = () => {
+    const done = onLevel({ level, since, who, away })
+    return { written: Promise.resolve(done).catch(() => {}) }
+  }
   let restore = 0
   let applied = new Map()
   // F44: since when Low is on (ms), kept through Full's passes, and the processes outside any tree the board limited or gave back
@@ -466,7 +749,31 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   // S4: when the level was set and by whom (the panel shows it: F69's open part). `onLevel` hears every level, at start and on a change.
   let since = null
   let who = null
+  // The Away switch: null is off; kept in cpu.json beside the level, read once with it.
+  let away = null
   let loose = new Set()
+  // F87: the processes seen under a chat in earlier listings (`pid@created`), kept while they live.
+  let seen = new Set()
+  // F87 (chat 1's review): `seen` is kept in `seenFile` (a JSON list of pid@created keys), so a restart of the board (a go-live) does
+  // not forget what a chat left behind. Read once, written when it changed; a file that cannot be read is no memory.
+  let seenRead = seenFile === null
+  let seenSaved = ''
+  const readSeen = async () => {
+    if (seenRead) return
+    seenRead = true
+    try {
+      const keys = JSON.parse(await readFile(seenFile, 'utf8'))
+      if (Array.isArray(keys)) seen = new Set(keys.filter(key => typeof key === 'string'))
+      seenSaved = JSON.stringify([...seen].sort())
+    } catch {}
+  }
+  const saveSeen = async () => {
+    if (seenFile === null) return
+    const text = JSON.stringify([...seen].sort())
+    if (text === seenSaved) return
+    seenSaved = text
+    try { await writeAtomic(seenFile, text) } catch {}
+  }
   let count = 0
   let fault = null
   let running = null
@@ -482,38 +789,118 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     log(line)
   }
 
+  // Every write of cpu.json (a level, the Away switch, its expiry) goes down one chain, each writing the state as it is when its turn comes.
+  let saving = Promise.resolve()
+  // A write that failed: what is kept differs from what is on. Every pass tries it again, and the page says so until it took.
+  let unsaved = false
+  const persist = () => {
+    saving = saving.catch(() => {}).then(async () => {
+      try {
+        await save(file, level, since ?? now(), who, away)
+        unsaved = false
+      } catch (error) {
+        unsaved = true
+        throw error
+      }
+    })
+    return saving
+  }
+  /**
+   * The one rule for every change of the level or Away, also its expiry and a kept one that is dropped (the core review): it is told
+   * whether or not it could be saved. A failed save ended the click before anyone was told, so the keepers went on and a board start
+   * brought Away back; now a later pass saves it (`unsaved`). Told first, then saved (Away part 3's review): a save that hung kept
+   * Away's number of test runs, and a click on Low from the queue, for as long as it lasted. A board that ends in between comes back
+   * with the old choice, as after a save that failed.
+   */
+  const changed = async () => {
+    const told = heard()
+    await persist().catch(() => {})
+    return told
+  }
+  /**
+   * A click's change: told, applied, and the click hears it when it still could not be saved. Only that gives it an error: a pass that
+   * fails is the next pass's work, and the board's own passes report it. The page said "not changed" for a choice that was on.
+   * Away part 3: its answer waits for this click's own write of the mode file, so it has the number that counts now and why. That
+   * write never fails the click, and holds it up for `answerWaitMs` at most (then the number has no why: `testSlotsWhy`).
+   */
+  const clicked = async () => {
+    const told = await changed()
+    await apply().catch(() => {})
+    await atMost(told.written, answerWaitMs)
+    return unsaved ? { ok: false, status: 500, why: 'Switched, but not saved yet: the board tries again at each refresh.' } : { ok: true, result: view() }
+  }
+
   const load = async () => {
     if (level === null) {
-      level = await readLevel(file, fallback)
-      since = await readLevelAt(file)
-      who = await readLevelWho(file)
+      // It throws while Windows holds the file: nothing is set or told then, and the next pass reads it again.
+      const found = await readKept(file, fallback, read)
+      // Another call read it meanwhile, and a click may have changed it since.
+      if (level !== null) return level
+      level = found.level
+      since = found.at
+      who = found.who
+      away = found.away
+      // A kept Away that cannot stand is dropped: with Low, past its until, or an until further than 7 days (+ a minute of rounding).
+      const kept = away
+      if (away !== null && (!awayHere || level === 'low' || (away.until !== null && (away.until <= now() || away.until > now() + AWAY_MAX_MS + 60_000)))) away = null
+      if (away !== null && away.weekStopAt !== null && !(away.weekStopAt >= 50 && away.weekStopAt <= 100)) away = { ...away, weekStopAt: null }
       if (level === 'low') lowSince = since ?? now()
-      heard()
+      if (JSON.stringify(away) !== JSON.stringify(kept)) await changed()
+      else heard()
     }
     return level
   }
 
+  /** B440: the board's own processes at Normal on all cores; true only when Windows took every one (else tried again next pass). Never fails. */
+  const freeOwn = async () => {
+    const own = boardChanges(spare, cores)
+    let done = []
+    try {
+      if (own.length > 0) done = await processes.set(own)
+    } catch {
+      // Not taken: tried again next pass.
+    }
+    const isDone = own.every(one => Array.isArray(done) && done.includes(one.pid))
+    if (own.length > 0) tell(`CPU for Claude: the board's own processes ${isDone ? 'are at Normal on all cores' : 'could not be set to Normal yet; tried again next pass'}.`)
+    return isDone
+  }
+
   async function once() {
-    const current = await load()
-    if (available && current === 'full' && !isFreed) {
-      // B440: done only when Windows took every one of them; a slow or failed call is tried again on the next pass.
-      const own = boardChanges(spare, cores)
-      const done = own.length === 0 ? [] : await processes.set(own).catch(() => [])
-      isFreed = own.every(one => Array.isArray(done) && done.includes(one.pid))
-      if (own.length > 0) tell(`CPU for Claude: the board's own processes ${isFreed ? 'are at Normal on all cores' : 'could not be set to Normal yet; tried again next pass'}.`)
+    // F24: the first pass begins with the board's own Normal, before it reads cpu.json, which Windows may hold. Both levels want it. The
+    // read does not wait for it either (a PowerShell of up to 20 s): until it is read the page says Full and there is no mode file.
+    const isFirst = available && level === null
+    const freeing = isFirst && !isFreed ? freeOwn() : null
+    try {
+      await load()
+    } finally {
+      if (freeing !== null) isRestored = isFreed = await freeing
     }
-    if (available && current === 'low' && !isRestored) {
-      const own = boardChanges(spare, cores)
-      const done = own.length === 0 ? [] : await processes.set(own).catch(() => [])
-      isRestored = own.every(one => Array.isArray(done) && done.includes(one.pid))
-      if (own.length > 0) tell(`CPU for Claude: the board's own processes ${isRestored ? 'are at Normal on all cores' : 'could not be set to Normal yet; tried again next pass'}.`)
+    // As it is now: a click may have changed it in that wait.
+    const current = level
+    // Away with an until ends by itself at that time.
+    if (away !== null && away.until !== null && now() >= away.until) {
+      away = null
+      await changed()
     }
-    if (!available || (current === 'full' && restore === 0)) {
+    if (available && !isFirst && current === 'full' && !isFreed) isFreed = await freeOwn()
+    if (available && !isFirst && current === 'low' && !isRestored) isRestored = await freeOwn()
+    // What could not be saved is tried again, after the board's own priority and before the listing.
+    if (unsaved) await persist().catch(() => {})
+    // S8: Full does nothing between its passes, and nothing at all on a PC without a core map (or a board that is not the mode
+    // writer): then only the restore passes after Low run, as before S8.
+    const fenceMask = current === 'full' ? fence() : null
+    // Away lists the processes too (every 30 s) so the keepers hear it, with no fence when there is no core map.
+    const isFencePass = (fenceMask !== null || (current === 'full' && (away !== null || listFor()))) && now() - fencedAt >= FULL_FENCE_MS
+    if (!available || (current === 'full' && restore === 0 && !isFencePass)) {
       count = 0
       fault = null
       return
     }
+    // S8, chat 1's review: the pass counts from its start, so a slow or failing listing waits its 30 s too (no back-to-back WMI).
+    if (isFencePass) fencedAt = now()
     let list
+    // The time the snapshot is taken, before the call: the keepers must not read a snapshot older than what they just did as news.
+    const takenAt = now()
     try {
       list = await processes.list()
     } catch (error) {
@@ -523,29 +910,48 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     fault = null
     // The board's own processes are roots of what is chosen (their children are limited), never limited themselves.
     const own = new Set(spare.filter(Number.isInteger))
-    const found = chosenProcesses(list, await sessions(), { boardPids: spare }).filter(one => !own.has(one.pid))
+    // F87: the session-less chat CLIs, by their transcript's birth; a failing read is none this pass.
+    const chatPids = sessionlessChats(list, await Promise.resolve().then(births).catch(() => []))
+    const found = chosenProcesses(list, await sessions(), { boardPids: spare, chatPids, project }).filter(one => !own.has(one.pid))
     // F44: under Low a chat's own process is kept at BelowNormal on all cores; what it starts is limited. Full's `found` gives it Normal back.
     const chats = current === 'low' ? found.filter(isChatProcess) : []
     // F44: outside any tree: what a chat started whose starter is gone, and what the board limited or gave back before.
     const inTree = new Set(found.map(one => one.pid))
     const orphans = orphansOf(list, found, { since: Number.isFinite(lowSince) ? fileTimeOf(lowSince) : null, skip: [...own] })
     const remembered = list.filter(one => loose.has(keyOf(one)) && !inTree.has(one.pid) && !own.has(one.pid))
-    const outside = [...new Map([...remembered, ...orphans].map(one => [one.pid, { ...one, key: keyOf(one), parentKey: null }])).values()]
-    const chosen = current === 'low' ? [...found.filter(one => !isChatProcess(one)), ...outside] : found
-    const { changes } = changesFor(chosen, current, applied, cores, { all: current === 'full' })
+    // F87: what a chat started whose shell is gone, and project node runs with no parent: limited in Low, fenced in Full.
+    const living = new Set(list.map(keyOf))
+    await readSeen()
+    seen = new Set([...seen, ...chatDescendants(found)].filter(key => living.has(key)))
+    await saveSeen()
+    const adoptedList = adoptedOf(list, { seen, inTree, own, project })
+    const adoptedKeys = new Map(adoptedList.map(one => [one.pid, keyOf(one)]))
+    const adopted = adoptedList.map(one => ({ ...one, key: keyOf(one), parentKey: adoptedKeys.get(one.parent) ?? null }))
+    const outside = [...new Map([...remembered, ...orphans, ...adopted].map(one => [one.pid, { ...one, key: keyOf(one), parentKey: one.parentKey ?? null }])).values()]
+    const chosen = current === 'low' ? [...found.filter(one => !isChatProcess(one)), ...outside] : [...found, ...adopted]
+    // The lag recorder reads every listing the limiter makes (no listing of its own).
+    try { onList({ list, found, adopted, level: current, away, takenAt, at: now() }) } catch {}
+    const fenceable = current === 'full' && fenceMask !== null ? fenceableKeys(chosen, { own, project }) : new Set()
+    // The end of Low: the cores of a heavy run's own fence, and which processes are one's.
+    const heavyMask = current === 'full' && restore > 0 ? heavyFence() : null
+    const heavy = heavyMask === null ? new Map() : heavyTrees(list)
+    const { changes } = current === 'full' ? fullChanges(chosen, applied, cores, { fenceMask, isRestore: restore > 0, fenceable, heavy, heavyMask }) : changesFor(chosen, current, applied, cores)
     const slowed = list.filter(one => own.has(one.pid) && one.priority !== BASE_PRIORITY.Normal).map(one => one.pid)
     if (current === 'low' && slowed.length > 0) changes.push(...boardChanges(slowed, cores))
     const kept = chatChanges(chats, applied, cores)
     // F44: back at Full, what Low left behind with its parent gone: what the board knows, and at Idle only with Low's cores read.
     let stranded = []
-    if (current === 'full') {
+    // S8, chat 1's review: only in a restore pass, as before S8; a fence pass leaves orphans and their priority alone.
+    if (current === 'full' && restore > 0) {
       const given = new Map(outside.map(one => [one.pid, one]))
       const candidates = strandedCandidates(list, found).filter(one => !given.has(one.pid))
       if (candidates.length > 0 && typeof processes.masks === 'function') {
         const masks = await processes.masks(candidates.map(one => one.pid)).catch(() => new Map())
         for (const one of strandedProcesses(list, masks, cores, { chosen: found, roots: [...given.keys()] })) if (!given.has(one.pid)) given.set(one.pid, one)
       }
-      stranded = [...given.values()].map(one => ({ pid: one.pid, key: keyOf(one), priority: 'Normal', affinity: affinityMask(cores, 'full'), eco: false }))
+      // F87: what Full adopted is in `chosen`: its restore (with the fence) is in `changes`, never overwritten with all cores here.
+      const inChosen = new Set(chosen.map(one => one.pid))
+      stranded = fullChanges([...given.values()].filter(one => !inChosen.has(one.pid)).map(one => ({ ...one, key: keyOf(one) })), applied, cores, { isRestore: true, heavy, heavyMask }).changes
     }
     // The chats first: a pass cut short must not leave them starved.
     const sets = [...kept, ...changes, ...stranded]
@@ -557,28 +963,31 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
         // Each process is tried once per level; the next level, or a new process, tries again. A chat's own process is tried each pass.
       }
     }
-    if (stranded.length > 0) tell(`CPU for Claude: ${stranded.length} process${stranded.length === 1 ? '' : 'es'} Low left behind ${stranded.length === 1 ? 'is' : 'are'} back at Normal on all cores.`)
+    if (stranded.length > 0) tell(`CPU for Claude: ${stranded.length} process${stranded.length === 1 ? '' : 'es'} Low left behind ${stranded.length === 1 ? 'is' : 'are'} given back.`)
     const alive = new Set(list.map(keyOf))
     loose = new Set([...loose, ...(current === 'low' ? outside.map(one => one.key) : stranded.map(one => one.key))].filter(key => alive.has(key)))
-    const living = new Set([...chosen, ...chats].map(one => one.key))
-    applied = new Map([...applied].filter(([key]) => living.has(key)))
+    const inUse = new Set([...chosen, ...chats].map(one => one.key))
+    applied = new Map([...applied].filter(([key]) => inUse.has(key)))
     for (const change of changes) applied.set(change.key, current)
     for (const change of kept) if (Array.isArray(done) && done.includes(change.pid)) applied.set(change.key, CHAT_KEPT)
     count = current === 'full' ? 0 : chosen.length
     if (current === 'full') {
-      restore -= 1
-      applied = new Map()
+      restore = Math.max(0, restore - 1)
+      // S8: Full remembers only what it fenced and Windows took, so the next pass sets only new processes; Low's marks go.
+      applied = new Map([...applied].filter(([key, value]) => value === FENCED && inUse.has(key)))
+      for (const change of changes) if (fenceMask !== null && change.affinity === fenceMask && Array.isArray(done) && done.includes(change.pid)) applied.set(change.key, FENCED)
     }
   }
 
-  /** One pass at a time; a call while one runs waits for it and then runs anew. */
+  /** One pass at a time; a call while one runs waits for it and then runs anew, also when that one failed (its own caller hears it). */
   async function apply() {
-    while (running !== null) await running
+    while (running !== null) await running.catch(() => {})
     running = once().finally(() => { running = null })
     return running
   }
 
-  const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note() })
+  const slotsView = () => { const counts = testSlots(); return { testSlots: counts, testSlotsWhy: testSlotsWhy(counts, { level, away }) } }
+  const view = () => ({ available, level: level ?? 'full', count, fault, cores, lowCores: lowCores(cores), since, who, coreMap: note(), away, awayNote: awayNote(), awayInfo: awayInfo(), awayAvailable: available && awayHere, unsaved, ...slotsView() })
 
   return {
     available,
@@ -592,19 +1001,42 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       level = next
       since = now()
       who = typeof by === 'string' && by !== '' ? by : null
+      // Low ends Away; Full keeps it as it is.
+      if (next === 'low') away = null
       if (next === 'low' && before !== 'low') lowSince = since
       if (next === 'full' && before !== 'full') {
         restore = RESTORE_PASSES
         isFreed = false
       }
-      await saveLevel(file, next, since, who)
-      heard()
-      await apply()
-      return { ok: true, result: view() }
+      return clicked()
+    },
+    /** The Away switch: on implies Full (a switch from Low restores as `set('full')` does); off keeps the level. */
+    async away(call, by = null) {
+      const parsed = parseAway(call, now())
+      if (!parsed.ok) return parsed
+      if (!available) return { ok: false, status: 409, why: 'Not available here: the board sets the CPU on Windows only.' }
+      if (parsed.on && !awayHere) return { ok: false, status: 409, why: "Away runs on the PC's first board: switch it there." }
+      const before = await load()
+      const name = typeof by === 'string' && by !== '' ? by : null
+      if (parsed.on) {
+        if (before !== 'full') {
+          level = 'full'
+          since = now()
+          who = name
+          restore = RESTORE_PASSES
+          isFreed = false
+        }
+        away = { since: now(), who: name, until: parsed.until, weekStopAt: parsed.weekStopAt }
+      } else {
+        away = null
+      }
+      return clicked()
     },
     async ready() {
       await load()
     },
+    /** Whether cpu.json has been read: until then the level and Away of `view()` only stand in for what is kept. */
+    isRead: () => level !== null,
   }
 }
 

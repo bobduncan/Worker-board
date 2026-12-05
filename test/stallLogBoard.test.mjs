@@ -2,6 +2,10 @@
 // through the server's own pass, a copy of the board whose every state rebuild holds its event loop 2.6 s
 // (WORKER_BOARD_READ_BLOCK_MS) writes each such stall to data/stalls.json naming the rebuild, shows it in its state, and
 // the rule board-slow cites it. A copy of the board on a made-up project in a temporary folder only.
+// B1638: the server's own wiring of the holders and the sync runs: the stall is saved with its answer (that hold is in no timed part:
+// null), and a run of the Supervisor's sync leaves its line in data/sync-runs.jsonl with its parts timed and the delays in it: the
+// incident the run files (board-slow, of the two late calls) resets the state, so what follows the rules in the same run reads it
+// anew and the copy's hold of 2.6 s falls in the run. The board starts at all only with its store keeper handed in (syncPorts.mjs).
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -16,7 +20,7 @@ import { answer, typed } from '../fixtures/lines.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
-import { writeStore } from '../src/work/store.mjs'
+import { readStore, writeStore } from '../src/work/store.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -93,6 +97,9 @@ test('a state rebuild that holds the loop 2.6 s is a stall in data/stalls.json n
     await put(join(app, 'a', 'b', `local_${id}.json`), JSON.stringify({ title: `Garden - ${name}`, sessionId: `local_${id}`, cliSessionId: id, cwd: project, isArchived: false, createdAt: name.length, lastActivityAt: NOW - MIN }))
     await put(join(transcripts, `${id}.jsonl`), `${[typed(NOW - 9 * MIN, 'Go on.'), answer(NOW - 8 * MIN, 'On it.')].join('\n')}\n`)
   }
+  // B1677: the project's sync.json is there, so a run parses it: its JSON is timed as sync's part syncRead only through the server's
+  // kept() handing its parse on to readKept (without the file a run has nothing to parse, and the part is missing either way).
+  await put(join(project, '.claude', 'sync.json'), '{"noted":[],"seen":{}}')
   await writeStore(join(project, '.claude', 'work'), migrateBacklog('## Garden\n- [ ] B730 Something else (about 1 h)\n', { now: NOW }), undefined, { now: NOW })
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'stalls', project, port, gamePort: 7370, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
@@ -119,6 +126,8 @@ test('a state rebuild that holds the loop 2.6 s is a stall in data/stalls.json n
   }, 'a stall of the loop naming the state rebuild in data/stalls.json')
   const stall = logged.find(one => one.kind === 'loop' && one.jobs.includes('state rebuild'))
   assert.ok(stall.ms > 2000 && stall.ms < 60_000, JSON.stringify(stall))
+  // B1638: saved with its answer: the copy's hold lies in no part that the marks time.
+  assert.equal(stall.held, null, JSON.stringify(stall))
 
   // Two work calls answered after their mods gave up: board-slow opens, and cites the stall from the board's own state.
   await work('Digger', { action: 'next' }, `digger-id-${Date.now() - 15_000}-1`)
@@ -133,4 +142,25 @@ test('a state rebuild that holds the loop 2.6 s is a stall in data/stalls.json n
   const found = rule.check(buildView({ state, items: new Map(), now: Date.now() }), { seen: new Map(), observed: [] })
   assert.deepEqual(found.map(one => one.key), ['board-slow board'])
   assert.match(found[0].evidence, /stalls: .*s the loop blocked \([^)]*jobs: [^)]*state rebuild/)
+  assert.equal(state.stalls.find(one => one.at === stall.at)?.held, null)
+
+  // B1638: "Check now" runs the sync; its line has its parts (the store's read as the board's keeper makes it, the rules, the files).
+  const checked = await fetch(`${base}/api/say`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': token, Origin: base }, body: JSON.stringify({ to: 'Lead', command: 'sync', chat: 'board' }),
+  })
+  assert.equal(checked.status, 200, await checked.text())
+  const lines = () => readFile(join(board, 'data', 'sync-runs.jsonl'), 'utf8').then(text => text.trimEnd().split('\n').map(line => JSON.parse(line)), () => [])
+  let runs = []
+  await until(async () => (runs = await lines()).length > 0, 'a sync run\'s line in data/sync-runs.jsonl')
+  const [line] = runs
+  assert.ok(line.from >= NOW && line.to >= line.from, JSON.stringify(line))
+  // syncRead: the timed parse of sync.json (B1677). memoryRead is left out on purpose: loop.mjs times memoryOf under that name too,
+  // so it stands in the line even when the file's own parse is not timed, and proves nothing here.
+  for (const part of ['syncRead', 'memoryBefore', 'view', 'seen', 'apply', 'watch rule board-slow', 'watch rule stale-checkpoint', 'memory', 'memoryCopy', 'memoryWrite']) {
+    assert.ok(Number.isFinite(line.parts[part]), `${part} is timed: ${JSON.stringify(line.parts)}`)
+  }
+  // The run filed its incident, so the state was read anew in it: that hold is in its line, in no timed part, with the rebuild named.
+  const store = await readStore(join(project, '.claude', 'work'))
+  assert.ok([...store.items.values()].some(one => one.head.get('Kind') === 'incident' && one.head.get('Key') === 'board-slow board'), 'board-slow is filed')
+  assert.ok(line.delays.some(one => one.ms > 1000 && one.at > line.from && one.held === null && one.jobs.includes('state rebuild')), JSON.stringify(line))
 })

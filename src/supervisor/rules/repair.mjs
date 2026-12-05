@@ -33,12 +33,16 @@ import { PARTNER_AGAIN_MS, isPartnerAskWord, isRoutedToPartner, partnerAskWords 
 import { afterPause, isHolding } from '../../work/pause.mjs'
 import { refineWaitOf } from '../../work/refineWait.mjs'
 import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
-import { UNCHECKED_MS, gitCheckPassed, needsResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
+import { isReportOrAsked, writerName } from '../../work/reportLines.mjs'
+import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
+import { hasEnded, nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
 import { leakedWords } from '../browsers.mjs'
-import { advisorStillWaitText, advisorWaitText } from '../../stepStatus.mjs'
+import { advisorStillWaitText, advisorWaitText, offBetween } from '../../stepStatus.mjs'
+import { wordsHoldOf } from '../../work/wordsHold.mjs'
+import { MAX_WORKERS_RANGE } from '../../boardSettings.mjs'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -94,11 +98,11 @@ const answerOf = ask => (ask.sections?.get('Answer') ?? []).join(' ').trim()
 
 /**
  * B482: a step in review that no longer holds what waits on it: the board's check passed, and so did its result check
- * when it needs one (a pending, missing or failed one holds it, as a fix may follow).
+ * when it owes one (B1629: `owesResultCheck`; a pending, missing or failed one holds it, as a fix may follow).
  */
 // (A failed result check holds it until the step is checked again, also when its fix is done: the fix's own report
 // asks the check anew.)
-const isMergedAndChecked = item => stateOf(item) === 'review' && gitCheckPassed(item) && (!needsResultCheck(item) || resultCheckOf(item) === 'passed')
+const isMergedAndChecked = (item, items) => stateOf(item) === 'review' && gitCheckPassed(item) && (!owesResultCheck(item, items) || resultCheckOf(item) === 'passed')
 
 /** A finding of a repair rule: today's `{ check, key, text, fix }`, with the rule, its subject and its evidence. */
 const finding = (check, key, subject, text, fix) => ({ rule: check, check, key, subject, text, evidence: text, fix })
@@ -157,7 +161,7 @@ function blocked(view) {
         found.push(finding('blocked', `blocked ${id} ${on}`, id, text, { do: 'main', text: `${text}: unblock it or make ${on}` }))
       } else if (CLOSED.includes(stateOf(other))) {
         found.push(finding('blocked', `blocked ${id} ${on}`, id, `${id} waited on ${on}, which is ${stateOf(other)}`, { do: 'unblock', id, on }))
-      } else if (isMergedAndChecked(other)) {
+      } else if (isMergedAndChecked(other, items)) {
         found.push(finding('blocked', `blocked ${id} ${on}`, id, `${id} waited on ${on}, which is in review`, { do: 'unblock', id, on }))
       }
     }
@@ -171,7 +175,7 @@ function blocked(view) {
     // A `Waits for` is the main chat's or the person's to clear: the board says so.
     for (const on of waits.filter(one => /^B\d+$/.test(one))) {
       const other = items.get(on)
-      if (other !== undefined && !isMergedAndChecked(other)) continue
+      if (other !== undefined && !isMergedAndChecked(other, items)) continue
       const what = other === undefined ? 'which the store does not hold' : 'in review'
       const text = `${id} waits for ${on} (${what}) in its Waits for words`
       found.push(finding('blocked', `blocked ${id} ${on}`, id, text, { do: 'main', text: `${text}: clear it (work unblock ${id})` }))
@@ -345,8 +349,8 @@ function helperIdle(view, { seen = new Map(), observed = [] } = {}) {
   return found
 }
 
-/** The states in which a ready task's Touches hold it back from the hand-out: given or under way (work/handOut.mjs `match`). */
-const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you']
+/** The states in which a ready task's Touches hold it back from the hand-out: given, under way, or in the go-live line (work/handOut.mjs `match`). */
+const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 'in line']
 /** B1279: the states of a lane's wake (src/wake.mjs `statusOf`) in which it is on its way. */
 const WAKING = ['on-its-way', 'sent', 'launched']
 /** B728: a closed worker the board asked the main chat to start this long ago, still closed, with a ready task waiting. */
@@ -424,22 +428,24 @@ function partnerAsk(view) {
  * fix was done or its ask point answered, or its checker never filed the ask point it owed, UNCHECKED_MS after its check) and has
  * no open Quality Assurance task: the board makes one at once. B1103 (X163): at most once after a check that waited with no ask
  * filed or named: when the check of a task made for that waits so again (kind 'unasked'), no task is made; the step reads "its
- * checker filed no ask point" and the partner gets one word (once per wait, the outbox keeps its key) to file the ask or name the
- * open one that carries it; B1118: likewise when a task made for an answered ask point leaves it for the person again (the work API's `qa-task`, no word to the partner, no 30 minutes of
- * waiting: the maker is idempotent, so the check path and this rule in one minute make one). A board with no partner chat has no
- * step that waits for a check, and makes none. Clearing needs no partner: an open QA task whose step is no longer in review (done,
- * dropped, gone) is dropped, with why, so no worker checks a closed step; so is one nobody took (refined or given) whose step
+ * checker filed no ask point" and the partner gets one word to file the ask or name the open one that carries it. B1669: one word
+ * that arrives per wait (the same step and start); until then a dropped word counted as sent. One that ended without arriving goes
+ * again under a new key, three in all, and waits as long as its wait lasts (work/unaskedWord.mjs says it, for the delivery too); B1118: likewise when a task made for an answered ask point leaves it for the person again (the work API's `qa-task`, no word to the partner, no 30 minutes of
+ * waiting: the maker is idempotent, so the check path and this rule in one minute make one). A board whose settings name no partner
+ * (`hasPartner` false) has no step that waits for a check, and makes none. B1634: while a named partner's chat is missing from the
+ * list (`partner` null) a task is made all the same; only the word to it is not made until it is back. Clearing needs no partner: an
+ * open QA task whose step is no longer in review (done, dropped, gone) is dropped, with why, so no worker checks a closed step; so is one nobody took (refined or given) whose step
  * waits for something else than a check (the person's answer, an open fix); and one a worker holds (taken or in progress) whose
  * step has a result check line newer than the take, the check filed but the task not closed (the board's close failed): ended
  * (`qa-end`, done as the worker's own filing ends it). While the person pauses it makes and ends and drops nothing.
  */
 function unchecked(view) {
-  const { partner = null, now } = view
+  const { partner = null, hasPartner = true, now } = view
   const { all, steps, isHeld, wakeOr } = factsOf(view)
   const found = []
   if (isHeld) return found
   const byId = new Map(all.map(one => [idOf(one), one]))
-  if (partner !== null) {
+  if (hasPartner) {
     for (const item of steps.filter(one => stateOf(one) === 'review' && !isQaTask(one))) {
       const id = idOf(item)
       // B565 (X19): also a step whose check failed and whose fix is done: it waits for its check again.
@@ -447,10 +453,13 @@ function unchecked(view) {
       // B1103 (X163): a check task made because its checker filed no ask point, whose check again waited with none filed or named:
       // no third task. The partner gets one word per wait to file the ask or name the open one that carries it.
       if (wait?.kind === 'unasked') {
-        const key = `unasked ${id} ${stamp(wait.since)}`
+        // B1634: not made while the partner's chat is missing, so it goes, once, when the chat is back.
+        if (partner === null) continue
+        // B1669: none while one of this wait waits, or once one arrived; one that ended without arriving goes again, three in all.
+        const next = nextUnasked(unaskedKey(id, stamp(wait.since)), view.outbox ?? [], partner.name)
         // F9's review, round 3: through wakeOr: no word to a partner whose Workers mod was unloaded.
-        const fix = (view.outbox ?? []).some(message => message.syncKey === key) ? null : wakeOr(key, { do: 'wake', chat: partner.name, id, text: unaskedWords(id, wait) }, null)
-        if (fix !== null) found.push(finding('unchecked', key, id, `${id} ${wait.text} twice: no new QA task; ${partner.name} is asked to file or name it`, fix))
+        const fix = next === null ? null : wakeOr(next.key, { do: 'wake', chat: partner.name, id, text: unaskedWords(id, wait) }, null)
+        if (fix !== null) found.push(finding('unchecked', next.key, id, `${id} ${wait.text} twice: no new QA task; ${partner.name} is asked to file or name it`, fix))
         continue
       }
       if (wait?.kind !== 'check' || openQaTaskOf(byId, id) !== null) continue
@@ -481,12 +490,12 @@ function unchecked(view) {
 }
 
 /**
- * B1103: the one word to the partner for a step whose checks twice waited for the person with no ask filed or named (resultCheck.mjs
+ * B1103: the word to the partner for a step whose checks twice waited for the person with no ask filed or named (resultCheck.mjs
  * `reviewWaitOf` kind 'unasked'): file the ask under the step, or name the open ask that already asks it; never ask the person twice.
  */
 const unaskedWords = (id, wait) => wait.answered === true ? answeredWords(id, wait) : `${id}'s result check waits for the person on ${wait.points === 1 ? '1 ask point' : `${wait.points} ask points`}, but its checkers filed no ask and named none, twice: the board makes no more Quality Assurance tasks for it. When an open ask (of ${id} or its goal) already asks the person, name it: work note of ${id} "its ask points are carried by Q<n>". Otherwise file the ask: work ask of ${id}, kind look, with its check's evidence. Never ask the person twice.`
 /**
- * B1118: the one word to the partner for a step whose check again, made because its ask point was answered, left an ask point for
+ * B1118: the word to the partner for a step whose check again, made because its ask point was answered, left an ask point for
  * the person naming an ask answered by its line (resultCheck.mjs `reviewWaitOf` kind 'unasked' with `answered`): the answer stands;
  * never ask the person again.
  */
@@ -729,8 +738,6 @@ function mergedNow(view) {
 const LOCAL_FAULT = /^the branch (\S+) is still there$/
 const REMOTE_FAULT = /^the branch (\S+) is still on (\S+) of (\S+)$/
 const TREE_FAULT = /^the worktree (.+?) is still (?:on \S+|there):/
-/** P2: the History lines that end a failed check's case: a report, a person's "Check again" (the check after them is theirs). */
-const REPORTED_LINE = / → review\b|: reported again\b|: check asked again\b/
 /** P2: the board's own re-run by this rule (api.mjs `recheckBase` with `again`), and the minutes after a board start in which it looks at nothing. */
 const AGAIN_RUN = /\bserver: check run again by the board\b/
 export const FAULTS_GONE_START_MS = 5 * MIN
@@ -742,7 +749,9 @@ const slashedPath = path => String(path).replace(/\\/g, '/').replace(/\/+$/, '')
  * every repository), a worktree left (no repository lists it), a branch left on origin with commits of its own (gone from
  * origin, or now on origin's base). The view's `branches` (check.mjs `faultsNow`). Once per failed check (its key names the
  * check's minute; the re-run's own line ends the case). Not while the step's check runs (`live.checking`, or its last line is
- * "check pending"), nor after a report that came after the failed check; not in the first minutes after a board start nor while a
+ * "check pending"), nor after a report or a person's "Check again" that came after the failed check (reportLines.mjs
+ * `isReportOrAsked`: the check after them is theirs; were free words to count, B1642, a checkpoint after the failed check would keep
+ * the step unchecked until its worker reports again); not in the first minutes after a board start nor while a
  * landing runs (`skips`: the landing's sweep and the person's pushes are under way). A git that did not answer, a fault it
  * cannot test (a folder, a base off its remote, work not merged) or one still standing: nothing. A check that fails again is
  * written as "check run again by the board: failed: ..." (api.mjs `check`): the report-check-twice rule and the hand-over's
@@ -761,7 +770,7 @@ function faultsGone(view) {
     const last = checks.at(-1)
     if (last === undefined || last.hit[2] !== 'failed') continue
     const after = history.slice(last.index + 1)
-    if (after.some(line => REPORTED_LINE.test(line) || AGAIN_RUN.test(line))) continue
+    if (after.some(line => isReportOrAsked(line) || AGAIN_RUN.test(line))) continue
     const faults = String(last.hit[3] ?? '').split('; ').map(one => one.trim().replace(/^back:\s*/, '')).filter(one => one !== '' && !one.startsWith('work in '))
     if (faults.length === 0) continue
     const said = []
@@ -839,6 +848,77 @@ function noneReady(view) {
   return fix === null ? notes : [...notes, finding('none-ready', partnerKey, first.id, `${signal.text} ${free}`, fix)]
 }
 
+/** B1693: every this much of the board's running time a hold in words stands with no new words, its setter is asked once. */
+export const OLD_HOLD_MS = 48 * HOUR
+
+/**
+ * B1693 (X274: review-held reads a hold in words as a wait on purpose anywhere in a chain, with no time limit, so the board itself
+ * follows up an old one): a step held in words (wordsHold.mjs `wordsHoldOf`, with its "held:" line) for every OLD_HOLD_MS of the board's
+ * running time since its NEWEST "held:" line: whoever set it is asked once whether it still counts. Only the board's off time is left
+ * out (`view.gaps`, stepStatus.mjs `offBetween`), never a pause that ended (spanOf would start it again). The person's own hold:
+ * nothing (it is theirs). The key is the step, the line's time and which 48 h it is; new words write a new line and start it again.
+ * Nothing while the person pauses or a limit is full (as none-ready).
+ * Chat 1's review (2026-12-01): ONE decision per key, whoever is asked, with no second try and no new kind of word (`oldHoldFix`):
+ * Main's note filed (the loop's own `noted`, its ctx, kept in sync.json over restarts) or a word with the key that waits or arrived
+ * (taken, delivered, or its copy stands for it: unaskedWord.mjs `hasEnded`): nothing more, whatever happens to the partner's chat
+ * after. Every word with the key ended without arriving (dropped after 30 min, expired, failed): one note to Main instead, the failed
+ * ones closed first (the outbox sends a failed word again once its chat is replaced, store.mjs `revive`). No word yet: the partner's
+ * own hold, its chat there with its Workers mod loaded, one word (`quiet`: a write that failed is no note, the next look sends it);
+ * anything else one note to Main. The outbox keeps every word (data/outbox.jsonl is never trimmed) and `noted` the newest 500 keys.
+ */
+function oldHold(view, { noted = new Set() } = {}) {
+  const { now, gaps = [], prefix = '', outbox = [] } = view
+  const { steps, isHeld, isFull, isModGone } = factsOf(view)
+  if (isHeld || isFull) return []
+  const found = []
+  for (const item of steps) {
+    const hold = wordsHoldOf(item)
+    if (hold === null || !Number.isFinite(hold.since) || hold.by === null || plain(hold.by) === 'person') continue
+    const times = Math.floor((now - hold.since - offBetween(gaps, hold.since, now)) / OLD_HOLD_MS)
+    if (times < 1) continue
+    const id = idOf(item)
+    const key = `old-hold ${id} ${stamp(hold.since)} ${times}`
+    const text = `${id} has been held in words for ${times * OLD_HOLD_MS / HOUR} h of the board's running time (${hold.by}, since ${stamp(hold.since)}): ${hold.words}. Still right? work block ${id} on="<new words>" (today's date is enough); if not, work unblock ${id}`
+    const fix = oldHoldFix({ key, id, text, by: hold.by, partner: view.partner?.name ?? null, prefix, outbox, noted, isModGone })
+    if (fix !== null) found.push(finding('old-hold', key, id, text, fix))
+  }
+  return found
+}
+
+/** B1693, chat 1's review: the one decision for an old-hold key (`oldHold`): the fix, or null for nothing more. */
+function oldHoldFix({ key, id, text, by, partner, prefix, outbox, noted, isModGone }) {
+  if (noted.has(key)) return null
+  const words = outbox.filter(message => message.syncKey === key)
+  if (words.some(message => !hasEnded(message))) return null
+  if (words.length > 0) {
+    const close = words.filter(message => message.state === 'failed' && message.retriedAs === undefined).map(message => message.id)
+    return { do: 'send', text: `${text} (the word to ${words[0].to} did not arrive)`, close }
+  }
+  // B1682: History writes a name with ": " cleaned ("Maps: 2" as "Maps 2", reportLines.mjs `writerName`), so the partner's name is
+  // compared both as listed and as History writes it.
+  const isPartners = partner !== null && [plain(partner, prefix), plain(writerName(partner), prefix)].includes(plain(by, prefix)) && !isModGone(partner)
+  return isPartners ? { do: 'wake', chat: partner, id, text, quiet: true } : { do: 'send', text }
+}
+
+/**
+ * A check that no worker may do (the hand-out's own `nobodyMay`, never worked out here), for NOBODY_MS: the main chat is told once per
+ * check and limit. Nothing while the person pauses or a limit is full (the time then starts again; the key stays, so it's never told twice).
+ */
+export const NOBODY_MS = 10 * MIN
+function nobodyMayCheck(view, { seen = new Map(), observed = [] } = {}) {
+  const { isHeld, isFull } = factsOf(view)
+  if (isHeld || isFull) return []
+  return (view.nobody ?? []).flatMap(one => {
+    const watch = `nobody ${one.id}`
+    if (!observed.includes(watch)) observed.push(watch)
+    if (view.now - (seen.get(watch) ?? view.now) < NOBODY_MS) return []
+    const text = `no worker may do ${one.id}, the check of ${one.checks}: ${one.workers.join(', ')} helped build it, and "Workers at most" (${one.limit}) lets the board start no other`
+    // Above the panel's highest limit the person can't raise it: only their own check of the step is left.
+    const way = one.needed > MAX_WORKERS_RANGE[1] ? `Ask the person (kind do, of ${one.id}) to check ${one.checks} themselves and mark it done (the panel's highest limit, ${MAX_WORKERS_RANGE[1]}, is not enough)` : `Ask the person (kind do, of ${one.id}) to set "Workers at most" to ${one.needed}, or to check ${one.checks} and mark it done`
+    return [finding('nobody-may-check', `nobody-may-check ${one.id} ${one.limit}`, one.id, text, { do: 'send', text: `${text}. ${way}` })]
+  })
+}
+
 export const REPAIR_RULES = [
   { id: 'blocked', kind: 'repair', says: 'a step blocked by one done, dropped or in review, or by one the store does not hold', check: blocked, countsBy: 'key' },
   { id: 'owner-gone', kind: 'repair', says: 'a step held by, or pinned to, a chat no longer in the list', check: ownerGone },
@@ -856,6 +936,8 @@ export const REPAIR_RULES = [
   { id: 'merged-now', kind: 'repair', says: 'a step in review whose check failed only on work not merged, its branch now merged or gone', check: mergedNow },
   { id: 'faults-gone', kind: 'repair', says: 'a step in review whose check failed only on a branch or worktree left, now gone, or a branch on origin now merged', check: faultsGone, skips: faultsGoneSkips },
   { id: 'none-ready', kind: 'repair', says: 'the focus goal has work, none can be handed out, and a worker is free for 10 running minutes: told to the main chat once per cause and to the partner once per free spell', check: noneReady, countsBy: 'key' },
+  { id: 'old-hold', kind: 'repair', says: 'a step held in words for every 48 h of the board\'s running time with no new words: whoever set it is asked once: one word to the partner (its own hold) or one note to the main chat per 48 h, and a word that did not arrive becomes a note to the main chat (the person\'s own hold nothing)', check: oldHold, countsBy: 'key' },
+  { id: 'nobody-may-check', kind: 'repair', says: 'a check that every worker the board may use is barred from, while it may start no other: told to the main chat once', check: nobodyMayCheck, countsBy: 'key' },
   { id: 'worktrees', kind: 'repair', says: 'a leftover worktree, or an empty folder one left in the project folder', check: worktrees },
   { id: 'browsers', kind: 'repair', says: 'a headless test browser in the temp folder whose starter is gone, over 30 min old or over 2 cores for 5 min', check: browsers, skips: browsersSkips },
 ]
@@ -888,14 +970,15 @@ export const CHECKS = REPAIR_RULES.map(rule => ({ key: rule.id, words: rule.says
  * a moment ago: it waits for that), `{ do: 'send', text }` (a note to the main chat is the fix), `{ do: 'hand', chat, id,
  * text }` (the helper's work to the partner, and the main chat told), or `{ do: 'main', text }` (the board cannot fix
  * it: the main chat is told).
- * The input: `items` (the store), `lanes` (the board's chats, state.mjs), `partner` and `helper` (their cards, or null),
+ * The input: `items` (the store), `lanes` (the board's chats, state.mjs), `partner` and `helper` (their cards, or null), `hasPartner` (B1634: whether
+ * the settings name a partner, its chat in the list or not; true when left out),
  * `outbox` (the board's messages), `limits` (state.mjs), `pause` (the store's), `refused` (`[{ name, session, first,
  * at }]`, the names the board refused a chat under), `prefix`, `now`, `appStartedAt` (when the app last started, or
  * null), `focus` (the focus goal's id, or null), `bases` (B598: check.mjs `basesNow`, or none), `branches` (P2: check.mjs `faultsNow`) and `live` (P2: `{ landing, startedAt, checking }`). The review: `seen` (a Map) holds since when the
  * runner has seen what only counts once it has lasted (an owner missing from the list, the helper not running); what
  * is seen now is added to `observed` (an array), so the runner keeps it and forgets the rest.
  */
-export function findStuck({ items = new Map(), lanes = [], partner = null, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], recaps = [], seen = new Map(), observed = [] }) {
-  const view = { items, lanes, partner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, recaps }
+export function findStuck({ items = new Map(), lanes = [], partner = null, hasPartner = true, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], nobody = [], recaps = [], seen = new Map(), observed = [] }) {
+  const view = { items, lanes, partner, hasPartner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, nobody, recaps }
   return REPAIR_RULES.filter(rule => rule.id !== 'worktrees' && rule.id !== 'browsers').flatMap(rule => rule.check(view, { seen, observed }))
 }

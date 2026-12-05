@@ -11,6 +11,7 @@ import { describe, it as test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
+import { OPEN_FIRST_MS } from '../src/opener.mjs'
 import { foldOutbox } from '../src/store.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -53,12 +54,12 @@ async function stop(child) {
   await gone
 }
 
-async function until(check, what) {
-  for (const end = Date.now() + 60_000; Date.now() < end;) {
+async function until(check, what, ms = 60_000) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
     if (await check()) return
     await new Promise(done => setTimeout(done, 200))
   }
-  throw new Error(`Not within 60 s: ${what}`)
+  throw new Error(`Not within ${ms / 1000} s: ${what}`)
 }
 
 const REFUSAL = '{"deny":"PreToolUse:mcp__ccd_session_mgmt__send_message hook error: Not run: in auto mode Claude Desktop doesn\'t run this tool when a plugin\'s own code calls it. Have Claude make the call."}'
@@ -107,6 +108,9 @@ async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NO
   // Landing 1 ships A off; a board copy that tests A (landing 2) turns it on.
   const launchFile = join(dir, 'launches.jsonl')
   const { out } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: byModel ? '1' : '0', WORKER_BOARD_OPEN_STUB: launchFile })
+  // Hotfix (2026-11-27): when the board said it listens (its first wake pass is OPEN_FIRST_MS after that), and a way to stop it early.
+  const readyAt = Date.now()
+  const stopBoard = () => Promise.all(started.map(stop))
   const base = `http://127.0.0.1:${port}`
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   const call = (path, body, headers = {}) => fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key, 'X-Workers-Mod': '0.27.1', ...headers }, body: JSON.stringify(body) })
@@ -127,7 +131,22 @@ async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NO
   const token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
   const state = () => fetch(`${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json())
   const launches = () => readFile(launchFile, 'utf8').then(text => text.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)), () => [])
-  return { out, call, json, claim, words, record, state, launches }
+  /**
+   * B1568: the page's Check button, and its end: a check ends with a wake pass (src/startupCheckRun.mjs `afterApply`); a check already
+   * running when asked ends with one too, after the ask. So a pass runs after the calls made before this, whatever the board's timers did.
+   */
+  const checkNow = async () => {
+    const asked = Date.now()
+    const reply = await fetch(`${base}/api/check`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': token, Origin: base }, body: '{}' })
+    assert.equal(reply.status, 200, await reply.text())
+    await until(async () => {
+      const check = (await state()).check ?? null
+      return check !== null && check.running !== true && (check.at >= asked || check.trigger === 'start')
+    }, 'the check done', 120_000)
+  }
+  /** B1568: the person's Resume all on this running board: pause.json as the board writes it. */
+  const resumeNow = record => put(join(project, '.claude', 'work', 'pause.json'), JSON.stringify(record))
+  return { out, call, json, claim, words, record, state, launches, readyAt, stopBoard, checkNow, resumeNow, transcriptOf: cli => join(transcripts, `${cli}.jsonl`), w2 }
 }
 
 /** The page's word to wake Worker 2 (a B577 wake word): a hand's job, but only while the app runs the hands' sends. */
@@ -142,40 +161,83 @@ const HELD = { B12: `Id: B12\nKind: step\nTitle: Plant the hedge\nState: in prog
 // minute), so they run side by side: the four that wait for the minute start first, and the file takes about as long as the longest of them, not the sum of all twenty.
 // The delivery pass runs at every refresh (the settings' 5 s here, not the 30 s of every day).
 describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
-  // The one case that needs the wake pass 10 s after the start to find its courier call already made: it runs first and alone, as it did before the others ran side by side.
-  test('chat 1\'s re-check 1: past the grace the holder that still has not started gets the courier\'s word', { timeout: 240_000 }, async t => {
-    const pause = { state: 'resuming', since: Date.now() - 4 * MIN, pausedSince: NOW - 60 * MIN, by: 'person' }
-    const { json, words } = await boardWith(t, { refused: true, pause, files: HELD })
+  // B1568: it runs first and alone, as it did before the others ran side by side. Until B1568 it was "past the grace the holder that
+  // still has not started gets the courier's word" on a board started while resuming: that premise raced the board's start (below), so
+  // the grace's bite is test/wakeCarry.test.mjs `mainCoversResume` (red with the grace taken out), and this case is the board's own flow.
+  test('chat 1\'s re-check 1, on the board: Resume all on a running board, the asleep holder that has not started gets ONE courier word', { timeout: 300_000 }, async t => {
+    const { json, words, state, checkNow, resumeNow } = await boardWith(t, { refused: true, files: HELD })
+    // B1568: Resume all comes to the running board once it heard its chats, as the person's click does. A board that started while resuming
+    // ended the resume in its first seconds, before its word was made (the flake under load: no word at all, 2026-11-29): mended in
+    // B1611, whose restart case is test/asleepAfterRestart.test.mjs.
+    await until(async () => (await state()).chats?.find(lane => lane.name === 'Worker 2')?.asleep === true, 'Worker 2 read asleep')
+    await resumeNow({ state: 'resuming', since: Date.now() - 4 * MIN, pausedSince: NOW - 60 * MIN, by: 'person' })
+    await until(async () => (await state()).pause?.waiting?.some(one => one.chat === 'Worker 2') === true, 'the resume waiting for Worker 2', 120_000)
+    // B1568: Main runs the whole case, as a running Main does: it reports again every 10 s (this resume began 4 minutes ago: past the
+    // grace in which Main's list covers its holders).
+    let seq = 1
+    const heartbeat = setInterval(() => void json('/api/bridge/report', { chat: 'Main', session: 'main-id', report: { state: 'idle', since: NOW - 2 * MIN, seq: ++seq, run: 1 } }).catch(() => {}), 10_000)
+    t.after(() => clearInterval(heartbeat))
     // The board's state has read Main's report (it runs) before the courier calls.
     await new Promise(done => setTimeout(done, 3000))
     await json('/api/bridge/wakes-due', {})
-    // Within 40 s (B1554: 20 s before; a board that starts beside nine others is slower; Main's report in this test goes stale after a minute; then Main no longer covers the list either way).
+    // B1568: the word comes at a wake pass after the courier's call. The pass 10 s after the start came before the call on a slow start,
+    // and under load a check can end without its pass (its state read past the bound): the page's Check button, pressed again until the
+    // word came, runs passes after the call whatever the timers did (in place of the hotfix's fresh boards).
+    const isWord = async () => (await words()).some(one => one.command === 'wake-carry' && one.about === 'Worker 2' && typeof one.of !== 'string')
     let found = false
-    for (const end = Date.now() + 40_000; Date.now() < end && !found;) {
-      found = (await words()).some(one => one.command === 'wake-carry' && one.about === 'Worker 2' && typeof one.of !== 'string')
-      if (!found) await new Promise(done => setTimeout(done, 250))
+    for (const end = Date.now() + 150_000; Date.now() < end && !found;) {
+      await checkNow()
+      for (const look = Date.now() + 10_000; Date.now() < look && !found;) {
+        found = await isWord()
+        if (!found) await new Promise(done => setTimeout(done, 250))
+      }
     }
-    assert.ok(found, 'the courier\'s word for the holder, past the grace')
-    assert.deepEqual((await words()).filter(one => one.command === 'wake-carry' && one.about === 'Worker 2').map(one => one.for), ['resume'])
+    assert.ok(found, 'the courier\'s word for the holder')
+    // ONE word, never a second at the next pass. On a running board the resume's envelope for the holder comes first (its need is the
+    // envelope); the resume list's need ('resume') when none came yet: either is the holder's one word.
+    await checkNow()
+    const carried = (await words()).filter(one => one.command === 'wake-carry' && one.about === 'Worker 2')
+    assert.equal(carried.length, 1, JSON.stringify(carried))
+    assert.ok(['envelope', 'resume'].includes(carried[0].for), JSON.stringify(carried[0]))
   })
 
   describe("the other cases run side by side", { concurrency: 2 }, () => {
     describe("the cases that wait for the board's wake minute", { concurrency: 4 }, () => {
-      test('review 8: while refused, the page\'s wake word for Worker 2 goes as one word for the courier (once it calls); once that word closes, so does the carry word', { timeout: 240_000 }, async t => {
-        const { json, words } = await boardWith(t, { refused: true, lines: [WAKE_WORD] })
+      test('review 8: while refused, the board\'s wake word for the stopped Worker 2 goes as one word for the courier (once it calls); once that word closes, so does the carry word', { timeout: 240_000 }, async t => {
+        // F92 (2026-12-01): the garden is what the board's own wake word always stands on (say.mjs `wakeStoppedWords`): a waiting word TO
+        // Worker 2 held by a stop, and the stop's time on the wake word. Without them Worker 2 is no stopped chat (stopped.mjs `stoppedOf`:
+        // null), and the outbox sweep closes the wake word at its FIRST run (every tick: "Worker 2 is no longer stopped"), so the carry word
+        // came only when the courier's call below beat the board's first deliver pass: a race the test lost under load ("Not within 130 s").
+        // Do not take the held word or stoppedAt out: the sweep's rule is pinned in test/wakeWordSweep.test.mjs.
+        const stoppedAt = Date.now() - 4 * MIN
+        const held = { id: 'heldword0000008', at: Date.now() - 5 * MIN, to: 'Worker 2', ask: null, step: null, title: null, version: null, verdict: null, text: 'Go on.', state: 'waiting', stoppedAt }
+        const { json, words, transcriptOf, w2 } = await boardWith(t, { refused: true, lines: [{ ...WAKE_WORD, stoppedAt }, held] })
+        // B577's chat runs (its mod reports idle) but its stopped session drops every typed word until a message by its id: so it has no
+        // wake need of its own (a need's courier word would mark its wake on its way and hold the wake word's carry off, F17 check 1),
+        // and the wake word to Main is what carries. Its transcript shows no turn after the stop yet, so the stop holds.
+        await json('/api/bridge/report', { chat: 'Worker 2', session: w2, report: { state: 'idle', since: Date.now(), seq: 2, run: 2 } })
         // The courier calls: from now the board counts on it. (A wake pass may run inside this first call, after it set the courier's time:
         // then this very call lists the new word already. Either is right: the test waits for the word, not for an empty first list.)
         await json('/api/bridge/wakes-due', {})
         let carried = []
+        // Hotfix (2026-11-27): up to two of the board's minutes, as below; the minute's pass may land just past a 60 s wait (it failed alone inside the fence).
+        // Worker 2 runs, so it has no wake need of its own (above): the only carry word here is the one `of` the wake word. The filter on
+        // `of` stays so the case reads that word and never a need's courier word (no `of`), should the garden ever change.
         await until(async () => {
-          carried = (await words()).filter(one => one.command === 'wake-carry')
+          carried = (await words()).filter(one => one.command === 'wake-carry' && one.of === WAKE_WORD.id)
           return carried.length > 0
-        }, 'a carry word for the wake word')
-        assert.deepEqual([carried.length, carried[0].of, carried[0].about, carried[0].wakeText], [1, WAKE_WORD.id, 'Worker 2', 'The worker board holds words for you; they come in now.'])
+        }, 'a carry word for the wake word', 130_000)
+        assert.deepEqual([carried.length, carried[0].about, carried[0].wakeText], [1, 'Worker 2', 'The worker board holds words for you; they come in now.'])
         assert.equal(carried[0].to, 'the courier')
-        // In this garden Worker 2 is no stopped chat: the outbox sweep closes the page's wake word, and the carry word follows it.
-        await until(async () => (await words()).find(one => one.id === WAKE_WORD.id).state === 'dropped', 'the wake word closed')
-        // At the next wake pass (once a minute): up to two minutes.
+        assert.deepEqual((await words()).filter(one => one.command === 'wake-carry' && one.of !== undefined && one.of !== WAKE_WORD.id), [], 'no carry word of another word')
+        // The stop holds: the wake word still waits. This check alone cannot show a wrong close while the stop holds (the sweep runs in
+        // the reconcile pass, its next pass up to 5 s away); test/wakeWordSweep.test.mjs shows that rule, in both directions.
+        assert.equal((await words()).find(one => one.id === WAKE_WORD.id).state, 'waiting', 'the wake word waits while its stop holds')
+        // The stop ends: Worker 2 begins a turn after it (a line typed to it; the lane's turnAt is its transcript's turn start). Then the
+        // outbox sweep closes the wake word, and the carry word follows it at the next wake pass (once a minute): up to two minutes.
+        await writeFile(transcriptOf(w2), `${typed(Date.now(), 'Go on.')}\n`)
+        await until(async () => (await words()).find(one => one.id === WAKE_WORD.id).state === 'dropped', 'the wake word closed', 90_000)
+        assert.equal((await words()).find(one => one.id === WAKE_WORD.id).why, 'Worker 2 is no longer stopped')
         for (const end = Date.now() + 130_000; Date.now() < end;) {
           if ((await words()).find(one => one.id === carried[0].id).state === 'dropped') break
           await new Promise(done => setTimeout(done, 500))
@@ -296,13 +358,26 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         const justNow = Date.now() - MIN
         const word = { id: 'c0c0c0c0c0c0c004', at: justNow, to: 'Main', command: 'wake-carry', about: 'Worker 2', forModel: true, spell: SPELL, session: 'local_w2', wakeText: 'x', text: 'Wake Worker 2 for the worker board: send_message with session_id "local_w2"', state: 'waiting' }
         const attempt = { path: 'message', at: justNow, by: 'Main', jobId: word.id, sentAt: null, runBefore: 1, verdict: null, verdictAt: null, why: null, step: null, carry: 'model' }
-        const { json, claim, words, record } = await boardWith(t, { refused: true, lines: [word], attempts: [attempt], byModel: true })
-        assert.deepEqual((await claim()).filter(job => job.id === word.id), [], 'no hand takes it')
-        // Main busy on its own turn: its take does not get the word.
-        await json('/api/bridge/report', { chat: 'Main', session: 'main-id', report: { state: 'busy', since: Date.now(), seq: 2, run: 1, word: null, turn: Date.now() - 1000 } })
-        const busy = await json('/api/bridge/take', { chat: 'Main', session: 'main-id' })
-        assert.deepEqual((busy.messages ?? []).filter(one => one.id === word.id), [])
-        assert.equal((await words()).find(one => one.id === word.id).state, 'waiting')
+        // Hotfix (2026-11-27): a pass that runs while Main reports busy rightly drops the word ("Main can no longer carry it") and plans
+        // it anew; on a slow start (cases side by side, inside the fence) such a pass fell between the busy report and the check. So the
+        // case begins after the pass 10 s after the start, and a board where a pass still came in between is tried again, fresh (three).
+        // The retry repeats only that spoiled premise (the designed drop, by its why), never the assertion: any other state fails at once.
+        let board = null
+        for (let tries = 1; ; tries += 1) {
+          if (board !== null) await board.stopBoard()
+          board = await boardWith(t, { refused: true, lines: [word], attempts: [attempt], byModel: true })
+          await new Promise(done => setTimeout(done, OPEN_FIRST_MS + 5000))
+          assert.deepEqual((await board.claim()).filter(job => job.id === word.id), [], 'no hand takes it')
+          // Main busy on its own turn: its take does not get the word.
+          await board.json('/api/bridge/report', { chat: 'Main', session: 'main-id', report: { state: 'busy', since: Date.now(), seq: 2, run: 1, word: null, turn: Date.now() - 1000 } })
+          const busy = await board.json('/api/bridge/take', { chat: 'Main', session: 'main-id' })
+          assert.deepEqual((busy.messages ?? []).filter(one => one.id === word.id), [])
+          const now = (await board.words()).find(one => one.id === word.id)
+          if (now.state === 'dropped' && /can no longer carry/.test(now.why ?? '') && tries < 3) continue
+          assert.equal(now.state, 'waiting', JSON.stringify(now))
+          break
+        }
+        const { json, words, record } = board
         // Main idle: its take types it; not sent yet.
         await json('/api/bridge/report', { chat: 'Main', session: 'main-id', report: { state: 'idle', since: Date.now(), seq: 3, run: 1 } })
         const idle = await json('/api/bridge/take', { chat: 'Main', session: 'main-id' })
@@ -316,12 +391,26 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
 
       test('A (landing 2, on in this copy), the real case on the board: Worker 2 asleep with an answer waiting, the hands\' sends refused: ONE carry word to a free chat, none twice', { timeout: 240_000 }, async t => {
         const answerWord = { id: 'answer000000001', at: NOW - MIN, to: 'Worker 2', ask: 'chat:Worker 2', step: null, title: null, version: null, verdict: null, text: 'Yes, go on.', state: 'waiting' }
-        const { claim, words } = await boardWith(t, { refused: true, lines: [answerWord], byModel: true })
+        const { claim, words, json, checkNow } = await boardWith(t, { refused: true, lines: [answerWord], byModel: true })
+        // B1568: the free chats run the whole case, as running chats do: they report again every 10 s (a carrier counts only with a report
+        // of the last minute). And the page's Check runs a pass once their reports and Worker 2's are in: the pass 10 s after the start
+        // came before them under load (Worker 2's lane unknown: no need), and the minute's found the carriers stale (no word, 2026-11-29).
+        let seq = 1
+        const heartbeat = setInterval(() => {
+          seq += 1
+          for (const [chat, session] of [['Main', 'main-id'], ['Worker 1', 'w1-id']]) void json('/api/bridge/report', { chat, session, report: { state: 'idle', since: NOW - 2 * MIN, seq, run: 1 } }).catch(() => {})
+        }, 10_000)
+        t.after(() => clearInterval(heartbeat))
         let carried = []
-        await until(async () => {
+        const isCarried = async () => {
           carried = (await words()).filter(one => one.command === 'wake-carry')
           return carried.length > 0
-        }, 'a carry word')
+        }
+        for (const end = Date.now() + 150_000; Date.now() < end && !(await isCarried());) {
+          await checkNow()
+          for (const look = Date.now() + 10_000; Date.now() < look && !(await isCarried());) await new Promise(done => setTimeout(done, 250))
+        }
+        assert.ok(carried.length > 0, 'a carry word')
         assert.equal(carried.length, 1)
         assert.ok(['Main', 'Worker 1'].includes(carried[0].to), carried[0].to)
         assert.deepEqual([carried[0].about, carried[0].session, carried[0].forModel], ['Worker 2', 'local_w2', true])

@@ -3,11 +3,18 @@
 // (the evidence picture, every agreed point pass, fail or ask, the score). It reads only the step's own points and its
 // standard; nothing of the project's work is named here.
 
-import { askFiledMs, sinceMs, valueOf } from './item.mjs'
+import { makesOfFailed, namedIds, newPoint, placesOf, pointNamed, wordsIn } from './checkNotes.mjs'
+import { agreedPoints, askFiledMs, madeAtMs, openBlockersOf, owedPoints, sinceMs, valueOf } from './item.mjs'
 import { linksOf } from './links.mjs'
+import { isHandedIn, isReport, wordsOf } from './reportLines.mjs'
 import { standardOf } from './standard.mjs'
 
+export { agreedPoints, owedPoints } from './item.mjs'
+export { ANOTHER_WAY } from './checkNotes.mjs'
+
 const VERDICTS = ['pass', 'fail', 'ask']
+/** How many points a check or a self-check keeps (the most a step ever had is 31; every agreed point is owed, so the cap stays well above). */
+export const POINTS_MAX = 80
 /** B701: the plain lines of a check the person's task window shows (what was tried, why it fell short, the one-line conclusion). */
 export const NOTES = ['tried', 'why', 'conclusion']
 const NOTE_MAX = 400
@@ -18,12 +25,13 @@ const NOTE_MAX = 400
  * (repair.mjs) shares it.
  */
 export const UNCHECKED_MS = 30 * 60_000
-const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
 
 /**
- * Whether a step needs the result check: it has agreed points ("What we build", "Not in it" lines left out) or a
- * Standard line that is not "none (...)". T9.1.1: never a Quality Assurance task (its head `Checks` names the step it
- * checks): it is the result check itself, ended by the holder's `work checked` on that step, and has no check of its own.
+ * Whether a step's points and Standard ask for the result check: it has agreed points ("What we build", "Not in it" lines
+ * left out) or a Standard line that is not "none (...)". T9.1.1: never a Quality Assurance task (its head `Checks` names the
+ * step it checks): it is the result check itself, ended by the holder's `work checked` on that step, and has no check of its own.
+ * B1629: this is today's text: a report reads it (`reportOwes`), and `owesResultCheck` for a step reported before that record.
+ * Whether a step in review owes its check is `owesResultCheck`, never this.
  */
 export function needsResultCheck(item) {
   if (item?.head !== undefined && valueOf(item, 'Checks') !== null) return false
@@ -43,7 +51,8 @@ export function parsePoints(value) {
   if (all.length === 0) return { ok: false, why: 'Give every agreed point in "points", each "pass: <point>", "fail: <point>" or "ask: <point>".' }
   const points = []
   const notes = {}
-  for (const one of all.slice(0, 40)) {
+  // P1 (chat 1's re-check, 2): the first POINTS_MAX point lines are kept; the plain lines are read apart and never count toward it.
+  for (const one of all) {
     const found = one.trim().replace(/^[-*]\s+/, '').match(/^(\w+)\s*[:–-]\s*(.+)$/)
     const verdict = found?.[1].toLowerCase()
     // B701: the lines the person's task window reads (`tried`, `why`, `conclusion`) are no points: kept apart, never counted.
@@ -53,27 +62,19 @@ export function parsePoints(value) {
     }
     if (found === null || !VERDICTS.includes(verdict)) return { ok: false, why: `"${one.trim().slice(0, 60)}" is no point: write "pass: <point>", "fail: <point>" or "ask: <point>" (or "tried: <the way>", "why: <why it fell short>", "conclusion: <one line>").` }
     // B381: a point is kept whole (a long one up to 4000 characters), so its fix step carries all of it.
-    points.push({ verdict, text: found[2].replace(/\s+/g, ' ').trim().slice(0, 4000) })
+    if (points.length < POINTS_MAX) points.push({ verdict, text: found[2].replace(/\s+/g, ' ').trim().slice(0, 4000) })
   }
   if (points.length === 0) return { ok: false, why: 'Give every agreed point in "points", each "pass: <point>", "fail: <point>" or "ask: <point>": the lines "tried:", "why:" and "conclusion:" are no points.' }
   return { ok: true, points, notes }
 }
 
-/**
- * The words of a History line ("- <date time> <who>: <words>"): what follows the first ": " after the time. The
- * second review: only there, so free words further on ("no longer waits for: result check passed") never count; a
- * chat whose name holds a ":" is not read, which fails safe (its step waits).
- */
-const wordsOf = line => line.replace(HISTORY_TIME, '').match(/^.*?:\s(.*)$/)?.[1] ?? ''
 const historyOf = item => item?.sections?.get('History') ?? []
 const RESULT = /^result check (?:passed|failed|waits)\b/
-/** A report's History line: a move to review, or "reported again". */
-const REPORTED = /^(?:\S[^:]* → review\b|reported again\b)/
 
-/** The words of the step's History since its last report: a report anew asks for a check anew (the review). */
+/** The words of the step's History since its last report (reportLines.mjs): a report anew asks for a check anew (the review). */
 function sinceReport(item) {
-  const words = historyOf(item).map(wordsOf)
-  return words.slice(Math.max(0, words.findLastIndex(one => REPORTED.test(one))))
+  const lines = historyOf(item)
+  return lines.slice(Math.max(0, lines.findLastIndex(one => isReport(one)))).map(wordsOf)
 }
 
 /** The step's last result check line since its last report, or undefined. */
@@ -95,6 +96,67 @@ export function resultCheckOf(item) {
 export function resultCheckSummary(item) {
   const last = historyOf(item).map(wordsOf).filter(one => RESULT.test(one)).at(-1)
   return last === undefined ? null : last.replace(/^result check (?:passed|failed|waits for you|waits)\s*:?\s*/, '').split(';')[0].trim() || null
+}
+
+/** B1629: the report's record in History: "owes a result check: ..." or "owes no result check: ...". */
+const OWES = /^owes (a|no) result check\b/
+
+/**
+ * B1629: the record written since the step was last handed in (reportLines.mjs `isHandedIn`: a report, or its builder's move into
+ * the go-live line): 'a' (it owes a result check), 'no', or null for none.
+ */
+function owesRecordOf(item) {
+  const lines = historyOf(item)
+  return lines.slice(Math.max(0, lines.findLastIndex(one => isHandedIn(one)))).map(one => OWES.exec(wordsOf(one))?.[1]).filter(Boolean).at(-1) ?? null
+}
+
+/**
+ * B1629: whether the record of the step's last hand-in is written: one record per hand-in. A report always writes its own; a landing
+ * finds the one its step got as it went in the line, and writes one only for a step that was in the line before the record.
+ */
+export const isOwesRecorded = item => owesRecordOf(item) !== null
+
+/** When the step was last handed in (ms): that History line's own minute; NaN when it never was. */
+function handedInAtMs(item) {
+  const line = historyOf(item).filter(one => isHandedIn(one)).at(-1)
+  return line === undefined ? Number.NaN : sinceMs(line.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1])
+}
+
+/**
+ * B1629 (2026-11-30 15:29: a refine of B1582 and B1567, both in review, took their points away, their Standard was "none", and
+ * the board closed both unchecked): the board's ONE rule for whether a step in review owes a result check. Its report fixed that
+ * from the points and the Standard of that moment and wrote it in History (`reportOwes`); no edit after it, by a call or by hand,
+ * changes the answer. Whether an owed check is over is each reader's own question, as before: a passed check (`resultCheckOf`),
+ * its fix done (`fixesThrough`), the person's tick or Accept (the step is done), or a board whose settings name no partner (guards.mjs).
+ * A step reported before this record owes one when its points or Standard ask for it, when a check task of it is still open
+ * (one made before its last report serves that report too: api.mjs `qaStep`), or when one was made for it since its last report,
+ * whatever became of that task (both times are to the minute: a task of the report's own minute counts).
+ * Never a Quality Assurance task. `items` is the store's items by id. Read by guards.mjs (review → done), api.mjs (`recapOnDone`,
+ * `check`), `reviewWaitOf` and repair.mjs (`isMergedAndChecked`); nobody works it out from the points or the Standard again.
+ */
+export function owesResultCheck(item, items) {
+  if (item?.head !== undefined && valueOf(item, 'Checks') !== null) return false
+  const kept = owesRecordOf(item)
+  if (kept !== null) return kept === 'a'
+  if (needsResultCheck(item)) return true
+  const id = item?.head === undefined ? null : valueOf(item, 'Id')
+  const at = handedInAtMs(item)
+  return id !== null && [...(items?.values() ?? [])].some(one => valueOf(one, 'Checks') === id && (isOpenStep(one) || !(madeAtMs(one) < at)))
+}
+
+/**
+ * B1629: the record a report writes in History (`owesResultCheck` reads it). Worked out anew at every report, from the step's
+ * points as they stand (the last agreed ones while a refine round is open, `setRefine`) and its Standard. A check that the step
+ * (`before`, as it was when it was reported) owed since it was handed in before, and that has not passed, nor its fix, stays owed
+ * whatever they say now. (In a flow with a go-live line it is written as the step goes in the line: `isOwesRecorded`.)
+ */
+export function reportOwes(before, items) {
+  if (needsResultCheck(before)) {
+    const points = agreedPoints(before).filter(one => !/^Not in it\b/i.test(one)).length
+    return `owes a result check: ${points === 0 ? 'its Standard asks for it' : `${points} agreed point${points === 1 ? '' : 's'}`}`
+  }
+  const isStillOwed = Number.isFinite(handedInAtMs(before)) && owesResultCheck(before, items) && resultCheckOf(before) !== 'passed' && !fixesThrough(before, items)
+  return isStillOwed ? 'owes a result check: the one owed since its last report has not passed' : 'owes no result check: no agreed points and no Standard to check'
 }
 
 /** When the step's last result check line was written (ms), or NaN: the History line's own minute. */
@@ -122,6 +184,151 @@ export function answerReading(text) {
   if (/^(?:approved?|done|yes|yep|ok|okay|keep(?: it)?|accepted|accept|agreed|good|fine)\b/i.test(words)) return /\b(?:but|however|except|although)\b/i.test(words) ? null : 'yes'
   return null
 }
+
+/**
+ * P1 (the delivery review's proposal 1, 2026-11-28): the builder checks its own result before it reports. A report of a step that
+ * needs the result check (`needsResultCheck`) carries the check's own fields, `points` (every agreed point, read by `parsePoints`:
+ * one parser; fewer than the step's agreed points is refused, `fewPointsWhy`) and `score` (owed when the Standard line has a target,
+ * `scoreWanted`), and at will `evidence`; the report keeps them under "## Self-check" in the shape of "## Checked" and writes the
+ * History line "self-check: 5 of 7 points pass, 1 fail, 1 ask, score 70 of 75" (`selfCheckWords`). The independent check (`checked`)
+ * stays as it is and decides; the retrospective reads both lines per step. A report with no points on such a step is refused with the
+ * points to tick (`selfCheckWanted`); one that fails a point or scores under its target (`selfCheckMissOf`) is refused the first time
+ * (`selfCheckRefused`, the self-check kept on the step) and goes through with the same miss (`sameMiss`), said back (`selfCheckStands`).
+ */
+export const SELF_CHECK = 'Self-check'
+const SELF_CHECK_LINE = /^self-check: /
+
+/** Chat 1's condition (c): the refusal's list of points is cut before the chat's message limit, so the instruction always arrives. */
+export const SELF_CHECK_LIST_CHARS = 1200
+const SELF_CHECK_POINT_CHARS = 160
+
+/**
+ * The points of the refusal, each cut to SELF_CHECK_POINT_CHARS, the list to SELF_CHECK_LIST_CHARS with "… and n more" (the step's
+ * record has them all: `work next`). An empty list for a step with no agreed points (a Standard line alone).
+ */
+export function selfCheckPointLines(points) {
+  const lines = []
+  let used = 0
+  for (const [index, point] of points.entries()) {
+    const text = point.length > SELF_CHECK_POINT_CHARS ? `${point.slice(0, SELF_CHECK_POINT_CHARS - 1).trimEnd()}…` : point
+    if (used + text.length > SELF_CHECK_LIST_CHARS && index > 0) {
+      lines.push(`… and ${points.length - index} more (work next shows them all)`)
+      break
+    }
+    lines.push(`- ${text}`)
+    used += text.length
+  }
+  return lines
+}
+
+/**
+ * One rule for the report's self-check and for `checked` (chat 1's re-check, 1): every agreed point is owed (`owedPoints`; a fix:
+ * every fail text and every "Makes pass" line). The refusal's words when fewer are ticked, with the points listed, or null. The
+ * independent check keeps its reach (`fixOnly`: B526, a fix's check ticks every fail text and Makes pass line; on any other step a
+ * checker may add, split or fold points, and `parentPointsOf` ties them back), so there the count binds a fix alone.
+ */
+export function fewPointsWhy(id, item, ticked, { fixOnly = false } = {}) {
+  const fixOf = valueOf(item, 'Fix of')
+  if (fixOnly && fixOf === null) return null
+  const owed = owedPoints(item)
+  if (ticked >= owed.length) return null
+  const head = fixOf === null
+    ? `${id} has ${owed.length} agreed points: tick each of them in "points" (pass:, fail: or ask:), not ${ticked}.`
+    : `${id} is a fix of ${fixOf}: tick each of its ${owed.length} agreed points, every fail text and every "Makes pass" line of its What we build, not ${ticked}.`
+  return [head, ...selfCheckPointLines(owed)].join('\n')
+}
+
+/** The refusal of a report without the self-check on a step that needs the result check: the exact points to tick. */
+export function selfCheckWanted(id, item) {
+  const points = owedPoints(item)
+  const standard = standardOf(item)
+  const target = targetOf(standard)
+  return [
+    `Before reporting ${id}, check your own result against its agreed points and standard: tick each in "points" ("pass: <point>", "fail: <point>", or "ask: <point>" for a point only the person can judge)${target === null ? ', score it ("score": "<n> of <target>") where the kind\'s definition of done gives a rubric' : `, and score it against the kind's definition of done ("score": "<n> of ${target}")`}, then report again. A near miss is fixed in this step first.`,
+    ...(points.length === 0 ? [] : ['The points:', ...selfCheckPointLines(points)]),
+    ...(standard === null ? [] : [`Standard: ${standard}`]),
+  ].join('\n')
+}
+
+/** Chat 1's condition (b): the refusal of a self-check without a score on a step whose Standard line has a target. */
+export const scoreWanted = (id, target) => `${id}'s standard has the target ${target}: give your self-check's score too ("score": "<n> of ${target}", the judges' middle score against the kind's definition of done), then report again.`
+
+/** The target of a Standard line ("map · <picture> · target 75"), as a number, or null. */
+export const targetOf = standard => {
+  const found = String(standard ?? '').match(/\btarget\s+(\d{1,4})\b/i)
+  return found === null ? null : Number(found[1])
+}
+
+/** The first number of a score ("66 of 75" → 66), or null. */
+export const scoreOf = score => {
+  const found = String(score ?? '').match(/^\s*(\d{1,4})\b/)
+  return found === null ? null : Number(found[1])
+}
+
+/**
+ * Chat 1's core review (1): what a self-check misses: `{ fails: [the fail texts], under: { scored, target } | null }`, or null when
+ * every point passes (an ask point is no miss) and the score is not under the step's target.
+ */
+export function selfCheckMissOf(points, score, item) {
+  const fails = points.filter(one => one.verdict === 'fail').map(one => one.text)
+  const target = targetOf(standardOf(item))
+  const scored = scoreOf(score)
+  const under = target !== null && scored !== null && scored < target ? { scored, target } : null
+  return fails.length === 0 && under === null ? null : { fails, under }
+}
+
+/**
+ * Whether the step's recorded self-check (`selfCheckOf`, the one a refusal kept) misses the same: the same fail texts (any order)
+ * and under the target alike. The second report with the same miss goes through: the builder says it cannot pass in this step.
+ */
+export function sameMiss(recorded, miss, item) {
+  if (recorded === null || miss === null) return false
+  const before = selfCheckMissOf(recorded.points, recorded.score ?? '', item)
+  if (before === null) return false
+  const sorted = list => [...list].sort().join('\n')
+  return sorted(before.fails) === sorted(miss.fails) && (before.under === null) === (miss.under === null)
+}
+
+const missWords = miss => [miss.fails.length > 0 ? `fails ${miss.fails.length} point${miss.fails.length === 1 ? '' : 's'}` : null, miss.under === null ? null : `scores ${miss.under.scored} under its target ${miss.under.target}`].filter(Boolean).join(' and ')
+const missIt = miss => (miss.fails.length > 0 && miss.under === null ? (miss.fails.length === 1 ? 'it' : 'them') : 'that')
+
+/** The refusal (409) of a first report whose self-check misses: fix it in this step now; a second report with the same miss goes through. */
+export const selfCheckRefused = (id, miss) => `Your self-check ${missWords(miss)}: fix ${missIt(miss)} in ${id} now, then report (a point only the person can judge is an "ask:" point). When it cannot pass in this step, report again with the same points and say why in the result: the result check then decides.`
+
+/** What the answer says when a report with the same miss goes through: the check will fail it. */
+export const selfCheckStands = miss => `Your self-check still ${missWords(miss)}: the result check will fail ${missIt(miss)} and make a fix step.`
+
+/** The lines of the "## Self-check" section a report writes: the shape of "## Checked" (Evidence, Score, the points). */
+export const selfCheckLines = (points, score, evidence) => [...(evidence === '' ? [] : [`Evidence: ${evidence}`]), ...(score === '' ? [] : [`Score: ${score}`]), ...points.map(one => `- ${one.verdict}: ${one.text}`)]
+
+/**
+ * The History line's words of a self-check: "self-check: 5 of 7 points pass, 1 fail, 1 ask, score 70 of 75" (the fail and ask counts
+ * when there are any; chat 1's review (5)); `refused` for the first report a miss sent back: "self-check refused: ...: fix it in this
+ * step first". The retrospective (selfcheck/a.mjs) reads both.
+ */
+export function selfCheckWords(points, score, refused = false) {
+  const count = verdict => points.filter(one => one.verdict === verdict).length
+  const counts = [`${count('pass')} of ${points.length} points pass`, count('fail') > 0 ? `${count('fail')} fail` : null, count('ask') > 0 ? `${count('ask')} ask` : null, score === '' ? null : `score ${score}`].filter(Boolean).join(', ')
+  return refused ? `self-check refused: ${counts}: fix it in this step first` : `self-check: ${counts}`
+}
+
+/**
+ * The step's self-check as its "## Self-check" section keeps it: `{ evidence, score, points, passed, total }`, or null when its last
+ * report carried none (a report without one, allowed on a step that needs no result check, leaves no section).
+ */
+export function selfCheckOf(item) {
+  const lines = (item?.sections?.get(SELF_CHECK) ?? []).map(one => one.trim()).filter(Boolean)
+  if (lines.length === 0) return null
+  const named = name => lines.find(one => one.startsWith(`${name}: `))?.slice(name.length + 2) ?? null
+  const points = lines.flatMap(one => {
+    const found = one.match(/^-\s+(pass|fail|ask):\s+(.+)$/)
+    return found === null ? [] : [{ verdict: found[1], text: found[2] }]
+  })
+  return { evidence: named('Evidence'), score: named('Score'), points, passed: points.filter(one => one.verdict === 'pass').length, total: points.length }
+}
+
+/** Whether the step's History holds a self-check line since its last report (the retrospective's and the tests' reading). */
+export const selfCheckedSinceReport = item => sinceReport(item).some(one => SELF_CHECK_LINE.test(one))
 
 /** Whether the board's own check (git) passed last: its History's last "check passed", "failed" or "pending". */
 export function gitCheckPassed(item) {
@@ -309,13 +516,15 @@ export function chainTries(id, items) {
 
 /** B664: a chain that had this many tries gets no patch of the same way: its next fix waits for the partner's other way. */
 export const TRIES_BEFORE_ANOTHER_WAY = 2
-/** B664: the line an open fix of a long chain carries, and the line the partner's other way starts its what with. */
-export const ANOTHER_WAY = 'Two rounds, then another way: the partner refines it another way'
 /** B1042 (X152): "Tried before:", or a short part before the colon ("Tried before, bridges:"; at most 40 characters, one line). */
 const TRIED_BEFORE = /\bTried before\b[^:\n]{0,40}:/i
 
 /** B664: whether a step's what (its What we build, or its refine block) names the ways tried before ("Tried before: ..."). */
-export const hasTriedBefore = item => ['What we build', 'Refined'].some(name => (item?.sections?.get(name) ?? []).some(one => TRIED_BEFORE.test(one)))
+export function hasTriedBefore(item) {
+  // B1629: never by the points kept from an earlier round while this one is open.
+  const sections = withoutKeptPoints(item)?.sections
+  return ['What we build', 'Refined'].some(name => (sections?.get(name) ?? []).some(one => TRIED_BEFORE.test(one)))
+}
 
 /**
  * B1236 (X202: B1155 → B1196 → B1214 → B1230, a round written with no "Tried before:" was handed out): a fix that is the
@@ -357,12 +566,8 @@ function namedStep(id, items) {
   if (title === '') return id
   return `${id} ${title.length <= WAIT_TITLE_CHARS ? title : `${title.slice(0, WAIT_TITLE_CHARS).replace(/\s+\S*$/, '')}…`}`
 }
-/** 2026-10-31 (B689): the open steps a step is blocked by (its `Blocked by` and `Waits for`), each once, itself left out. */
-function openBlockersOf(item, items) {
-  const id = valueOf(item, 'Id')
-  return [...new Set(`${valueOf(item, 'Blocked by') ?? ''} ${valueOf(item, 'Waits for') ?? ''}`.match(/\bB\d+\b/g) ?? [])]
-    .filter(one => one !== id && items?.has(one) && isOpenStep(items.get(one)))
-}
+/** 2026-10-31 (B689): the open steps a step waits for (its `Blocked by` and `Waits for`), itself left out; B1571: through the one rule openBlockersOf (item.mjs). */
+const openWaitStepsOf = (item, items) => openBlockersOf(item, items, ['Blocked by', 'Waits for']).filter(one => one !== valueOf(item, 'Id'))
 /** 2026-10-31 (B689): the open Quality Assurance task that checks the step `id` (its head `Checks`), the oldest of two, or null. */
 function openCheckOf(id, items) {
   const open = [...(items?.values() ?? [])].filter(one => valueOf(one, 'Checks') === id && isOpenStep(one))
@@ -393,7 +598,7 @@ function lastLinkWaitOf(link, items, held, now, recaps = null) {
     if (valueOf(qa, 'State') === 'in progress' && who !== null) return { kind: 'checking', qa: qaId, who, text: `is being checked by ${who}` }
     return { kind: 'qa-queued', qa: qaId, who, text: `waits for its check ${qaId}${who === null ? '' : `, given to ${who}`}` }
   }
-  const blockers = openBlockersOf(link, items)
+  const blockers = openWaitStepsOf(link, items)
   if (blockers.length > 0) return { kind: 'blocked', blockers, text: `waits for ${blockers.map(one => namedStep(one, items)).join(' and ')}` }
   if (state === 'review') {
     if (!gitCheckPassed(link) && reportCheckFailedOf(link) === null) return { kind: 'board', text: 'waits for the board\'s check of its report' }
@@ -489,7 +694,7 @@ export function reportCheckFailedOf(item) {
   const lines = historyOf(item)
   const words = lines.map(wordsOf)
   const at = words.findLastIndex(one => BOARD_CHECK_LINE.test(one))
-  if (at < 0 || !words[at].startsWith('check failed') || words.slice(at + 1).some(one => REPORTED.test(one))) return null
+  if (at < 0 || !words[at].startsWith('check failed') || lines.slice(at + 1).some(one => isReport(one))) return null
   const when = lines[at].match(/^-\s+(\d{4}-\d{2}-\d{2} (\d{2}:\d{2}))/)
   const detail = words[at].replace(/^check failed:?\s*/, '')
   const reason = detail.split(';').map(one => one.trim()).find(one => one !== '' && !PASS_CLAUSE.test(one)) ?? ''
@@ -547,7 +752,7 @@ function waitOf(item, items, held, now, depth, recaps = null) {
     if (refused.back !== null) return { kind: 'report', fix: null, since: refused.at, clock: refused.clock, why: refused.why, text: `back with ${valueOf(item, 'Owner') ?? 'its worker'}: ${refused.why}` }
     return { kind: 'report', fix: null, since: refused.at, clock: refused.clock, why: refused.why, text: `waits for ${valueOf(item, 'Owner') ?? 'its worker'} to report again: its report check failed at ${refused.clock} (${refused.why})` }
   }
-  if (valueOf(item, 'State') !== 'review' || !gitCheckPassed(item) || !needsResultCheck(item)) return null
+  if (valueOf(item, 'State') !== 'review' || !gitCheckPassed(item) || !owesResultCheck(item, items)) return null
   const id = valueOf(item, 'Id')
   const result = resultCheckOf(item)
   if (result === 'passed') return null
@@ -665,14 +870,10 @@ export const NAME_THE_ASK = 'name the open ask that carries each ask point ("ask
 
 /**
  * B1103: the asks an ask point names as the one that carries it: "ask: <point> (Q712)", the ask ids in the brackets that end it
- * ("(Q711, Q712)" names two); [] when its last brackets hold anything else.
+ * ("(Q711, Q712)" names two); [] when they hold anything else. B1682: a note's id may stand with them ("(Q712, N2783)"): one rule
+ * reads both (checkNotes.mjs `namedIds`).
  */
-export function namedAskIds(text) {
-  const tail = String(text ?? '').match(/\(([^()]*)\)\s*$/)?.[1]
-  if (tail === undefined) return []
-  const ids = tail.split(/\s*(?:,|;|\band\b)\s*/).map(one => one.trim()).filter(Boolean)
-  return ids.length > 0 && ids.every(one => /^Q\d+$/.test(one)) ? ids : []
-}
+export const namedAskIds = text => namedIds(text).filter(one => one.startsWith('Q'))
 
 /**
  * B1103: the asks that carry the ask points of the step's last check: each one an ask point names (`namedAskIds`), and each one a
@@ -839,23 +1040,68 @@ export function fixOutcomeOf(id, items) {
   return { ...base, isFixed: false, isOpen: !finished, note }
 }
 
-const BULLET = /^\s*[-*]\s+/
 const MAKES_PASS = /^Makes pass:\s*/i
-// Words too common to tie a checked point to an agreed one.
-const COMMON = new Set(['with', 'that', 'this', 'from', 'when', 'each', 'every', 'they', 'them', 'their', 'have', 'into', 'only', 'once', 'then', 'than', 'what', 'which', 'does', 'there', 'step', 'still', 'stays', 'more'])
-const wordsIn = text => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter(one => !COMMON.has(one)))
+
+/** The section of a step's agreed points. */
+const POINTS = 'What we build'
 
 /**
- * B526: a step's agreed points as its "What we build" holds them, a "Not in it" line too: one per bullet, a line
- * without a bullet joined to the one before, the bullet taken off.
+ * B1629: the sections a refine round writes: its Summary, its Picture (a round without one: gone) and the block itself
+ * (`Refined`). The points ("What we build") are replaced only by a round that has its own: an open round without them leaves the
+ * last agreed ones (kept points), so a step is never without the points it was built to. Every writer of a round goes through
+ * here (api.mjs `refine`, `refineText`, `refineByAdvice`) but `refined`, whose round always has its own. `sections` (a Map) is
+ * changed in place, to those of `round` (a Map).
  */
-export function agreedPoints(item) {
-  const points = []
-  for (const one of item?.sections?.get('What we build') ?? []) {
-    if (BULLET.test(one)) points.push(one.replace(BULLET, '').trim())
-    else if (one.trim() !== '' && points.length > 0) points[points.length - 1] += ` ${one.trim()}`
+export function setRefine(sections, round) {
+  for (const name of ['Summary', 'Picture', 'Refined']) {
+    if (round.has(name)) sections.set(name, round.get(name))
+    else sections.delete(name)
   }
-  return points.filter(Boolean)
+  if (round.has(POINTS)) sections.set(POINTS, round.get(POINTS))
+}
+
+/**
+ * B1629: whether a step's points are kept from an earlier round (`setRefine`): its refine is not ready, and its block names no
+ * "What we build:" of its own (a round's own points always stand in its block too, also in a fix made open).
+ */
+export function hasKeptPoints(item) {
+  const block = item?.sections?.get('Refined') ?? []
+  return item?.sections?.has(POINTS) === true && item.head?.get('Refined') !== 'ready' && block.length > 0 && !block.some(one => /^\s*What we build:/.test(one))
+}
+
+/**
+ * B1629: the step without its kept points: an open refine round has no points of its own until `refined`. What was built is
+ * judged by the kept ones all the same (`agreedPoints`: the report's record, a check task's points, a fix's).
+ */
+export function withoutKeptPoints(item) {
+  return hasKeptPoints(item) ? { ...item, sections: new Map([...item.sections].filter(([name]) => name !== POINTS)) } : item
+}
+
+/** The states in which nobody holds a step: the next round's points will be the ones it is built to, so kept ones are not shown. */
+const NOT_HELD = ['new', 'refined', 'queued']
+/** The states in which a step is no longer refined: its kept points are the ones its check goes by, for good. */
+const NOT_REFINED = ['review', 'done', 'dropped']
+/** The label of kept points, in the record a chat reads and in the step's window. */
+export const KEPT_TITLE = 'Agreed points from the last round'
+
+/**
+ * B1629 (chat 1's review: a worker that takes a step in an open round is judged by points it could not see): the kept points of a
+ * step that somebody holds or held (from taken onwards), as its window and the chats show them, under their own label, never as
+ * the open round's: `{ title, note, lines }`, `note` saying which round is open and what goes by them. Null for any other step.
+ */
+export function keptPointsOf(item) {
+  const state = item?.head === undefined ? null : valueOf(item, 'State')
+  if (!hasKeptPoints(item) || NOT_HELD.includes(state)) return null
+  const round = item.sections.get('Refined')[0].match(/\bround\s+(\d+)/i)?.[1] ?? null
+  const note = `${round === null ? 'a new round' : `round ${round}`} is open; the report and its check go by these${NOT_REFINED.includes(state) ? '' : ' until refined'}`
+  return { title: KEPT_TITLE, note, lines: item.sections.get(POINTS) }
+}
+
+/** B1629: the step as a chat reads its record: its kept points under their own label (`keptPointsOf`), or left out. */
+export function withKeptLabel(item) {
+  const kept = keptPointsOf(item)
+  if (kept === null) return withoutKeptPoints(item)
+  return { ...item, sections: new Map([...item.sections].map(([name, lines]) => (name === POINTS ? [`${kept.title} (${kept.note})`, lines] : [name, lines]))) }
 }
 
 /**
@@ -867,15 +1113,28 @@ export function agreedPoints(item) {
  * A fix of a fix names the first step's point, not the words of an earlier fail: a fix's fail text stands with its
  * "Makes pass" line, which counts; a fix made before B526 has none, and its fail text is followed up the chain of
  * `Fix of` through the checks that made it (`items`, the store's steps by id).
+ * B1682: where changes of the step's points count (`changesOf(step)`, checkNotes.mjs), a failed point that names one line is that line
+ * (`pointNamed`, the check's own match). A line that a change covers comes back by the new words with the note's id (`newPoint`), and
+ * so does the next line it leads to, so a fix is never held to the old ones. Without a change nothing differs. The fix itself asks `fixPairs`.
  */
-export function parentPointsOf(origin, points, failed, items = null, depth = 0) {
+export const parentPointsOf = (origin, points, failed, items = null, more = {}) => passesOf(origin, points, failed, items, more).map(one => one[0])
+
+/**
+ * The points each failed point must make pass, as a list: one (`parentPointsOf`), but for a line that stands more than once in a fix
+ * that was refined (B1682: where changes count, its words alone led both copies of a fail text to the first one's point, and the
+ * second was lost). Then it goes to the place its order or words lead to, when that is one of them, else to all its places. There each
+ * line is its own point, so a change covers all its copies or none: covered, they all give the same new words.
+ */
+function passesOf(origin, points, failed, items, { depth = 0, changesOf = () => [] }) {
   const raw = agreedPoints(origin)
+  const changes = changesOf(origin)
+  const places = placesOf(origin, changes)
   const all = raw.map(one => one.replace(MAKES_PASS, ''))
   const kept = all.map((text, place) => ({ text, place })).filter(one => !/^Not in it\b/i.test(one.text)).map(one => one.place)
   const standard = standardOf(origin)
   const summary = (origin?.sections?.get('Summary') ?? []).join(' ').trim()
   const fallback = standard !== null && !/^none\b/i.test(standard) ? `Standard: ${standard}` : summary === '' ? null : summary
-  if (all.length === 0) return failed.map(() => fallback)
+  if (all.length === 0) return failed.map(() => [fallback])
   const inOrder = points.length === all.length ? all.map((_, place) => place) : points.length === kept.length ? kept : null
   const placeOf = one => {
     if (inOrder !== null && inOrder[one.index] !== undefined) return inOrder[one.index]
@@ -896,19 +1155,38 @@ export function parentPointsOf(origin, points, failed, items = null, depth = 0) 
   }
   const isFix = valueOf(origin, 'Fix of') !== null
   const hasPasses = raw.some(one => MAKES_PASS.test(one))
-  return failed.map(one => {
-    const place = placeOf(one)
-    if (place < 0) return fallback
-    if (!isFix) return all[place]
-    if (MAKES_PASS.test(raw[place])) return all[place]
-    if (MAKES_PASS.test(raw[place + 1] ?? '')) return all[place + 1]
+  const pointAt = place => (places[place].change === null ? all[place] : newPoint(places[place].change))
+  const passAt = place => {
+    if (places[place].change !== null) return pointAt(place)
+    if (!isFix) return pointAt(place)
+    if (MAKES_PASS.test(raw[place])) return pointAt(place)
+    if (MAKES_PASS.test(raw[place + 1] ?? '')) return pointAt(place + 1)
     // A fix made before B526: its fail text was a failed point of the check that made it.
     const parent = hasPasses || items === null || depth >= 10 ? undefined : items.get(valueOf(origin, 'Fix of'))
     const check = parent === undefined ? null : checkedOf(parent)
     const index = check === null ? -1 : check.points.findIndex(point => point.verdict === 'fail' && point.text === raw[place])
-    if (index < 0) return all[place]
-    return parentPointsOf(parent, check.points, [{ ...check.points[index], index }], items, depth + 1)[0] ?? all[place]
+    if (index < 0) return pointAt(place)
+    return parentPointsOf(parent, check.points, [{ ...check.points[index], index }], items, { depth: depth + 1, changesOf })[0] ?? pointAt(place)
+  }
+  return failed.map(one => {
+    const named = changes.length === 0 ? undefined : pointNamed(one.text, origin, changes)?.point
+    const its = raw.flatMap((text, place) => (text === named ? [place] : []))
+    const led = its.length === 1 ? its[0] : placeOf(one)
+    if (its.length < 2 || its.includes(led)) return [led < 0 ? fallback : passAt(led)]
+    return [...new Set(its.map(passAt))]
   })
+}
+
+/**
+ * B1682: the pairs of a fix, `[{ fail, makes }]` (`makes` null for none), as `fixLines` writes them: each failed point with what it
+ * makes pass (`passesOf`). Where changes of the step's points count, a failed point may stand for several (checkNotes.mjs
+ * `makesOfFailed`): its fail text then stands there once for each, and the same pair only once, so no point that may have failed is lost.
+ */
+export function fixPairs(origin, points, failed, items, changesOf) {
+  const changes = changesOf(origin)
+  const passes = passesOf(origin, points, failed, items, { changesOf })
+  const pairs = failed.flatMap((one, at) => (makesOfFailed(one.text, origin, changes) ?? passes[at]).map(makes => ({ fail: one.text, makes })))
+  return changes.length === 0 ? pairs : pairs.filter((one, at) => pairs.findIndex(other => other.fail === one.fail && other.makes === one.makes) === at)
 }
 
 /** A fix step's title: "Fix: <the failed points in a few words>", no brackets at its end, at most about 100 characters. */

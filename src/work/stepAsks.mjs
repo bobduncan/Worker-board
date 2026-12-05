@@ -4,9 +4,10 @@
 // questions: open, the step waits for the person; answered since the block was last written, its answer waits for the
 // Advisor's next round, as an answered question in the block does. PURE.
 
-import { HOLD_ROUTE } from './askHold.mjs'
+import { heldAtMinute, isHeld } from './askHold.mjs'
 import { valueOf } from './item.mjs'
-import { isKeptLook } from './keptLook.mjs'
+import { isKeptLook, isPutUnder, routedWords } from './keptLook.mjs'
+import { minuteOf, wordsOf } from './reportLines.mjs'
 import { linksOf } from './links.mjs'
 import { answerReading } from './resultCheck.mjs'
 
@@ -44,7 +45,7 @@ export function asksOfStep(items, stepId) {
 
 /**
  * The asks that count as the step's refine questions now, `[{ id, title, answer }]` (`answer` null while open): every
- * open ask under it, and every one answered since its refine block was last written (but the refine's own questions,
+ * open ask under it that holds back a refined step (B1666: `holdsRefined`, as `openAsksOf`), and every one answered since its refine block was last written (but the refine's own questions,
  * `Via: refine`, whose answers the block holds and counts itself). Which came last is read from the
  * step's History ("<id> answered" after "refined, round n" or "refined is ready"), else from the times (the ask's
  * Since, the block's head), an answer in the same minute counting as after. None while the step has no refine block:
@@ -60,7 +61,8 @@ export function refineAsksOf(items, step) {
     const id = valueOf(ask, 'Id')
     const state = valueOf(ask, 'State')
     const shown = { id, title: valueOf(ask, 'Title') ?? '' }
-    if (state === 'open') return [{ ...shown, answer: null }]
+    // B1666: an open one counts only when it holds back the refined step (`holdsRefined`, the one rule `openAsksOf` reads too).
+    if (state === 'open') return holdsRefined(ask, step) ? [{ ...shown, answer: null }] : []
     // The refine's own question (`Via: refine`) stands in the block with its answer: answered, it counts there only.
     if (state !== 'answered' || valueOf(ask, 'Via') === 'refine') return []
     const words = (ask.sections.get('Answer') ?? []).join(' ').trim()
@@ -81,9 +83,65 @@ export function refineAsksOf(items, step) {
 }
 
 /**
- * The open asks under a step: `refined` is refused while one is, and a queue asked before the refine waits for them.
- * With the step itself (`step`), the decisions an agreed how brings to the person are left out (`isHowDecision`). And a look the partner
- * handed over that Autopilot keeps for the recap (2026-11-02): it holds no worker and no refine, so only the step's done guard ("no open
- * look", guards.mjs) still counts it. Rule 15: and an ask held for the person's words (Route asker) asks nobody and holds nothing.
+ * B1659: the asks under a step that closed (answered or withdrawn), `[{ id, since }]` by id, `since` the minute each closed.
+ * The key of the step's refine block holds them (backlog.mjs `withAsks`), so once one closes, the block is asked about once
+ * more (src/refineGate.mjs), and the cap of its words counts from the last of them. Not the refine's own questions (the
+ * block holds their answers, and each new round withdraws the open ones) nor the decisions of an agreed how (`isHowDecision`).
  */
-export const openAsksOf = (items, stepId, step = null) => asksOfStep(items, stepId).filter(ask => valueOf(ask, 'State') === 'open' && valueOf(ask, 'Route') !== HOLD_ROUTE && !isHowDecision(ask, step) && !isKeptLook(ask))
+export const closedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id'))
+  .filter(ask => valueOf(ask, 'State') !== 'open' && valueOf(ask, 'Via') !== 'refine' && !isHowDecision(ask, step))
+  .map(ask => ({ id: valueOf(ask, 'Id'), since: valueOf(ask, 'Since') }))
+
+/** B1666: an ask routed to the goal's recap, in the words every route writes (keptLook.mjs `routedWords`). */
+const KEPT_WORDS = routedWords('recap')
+
+/**
+ * B1666 (chat 1's review): the open asks under a step that stopped holding it at some point, `[{ id, since }]` by id, `since` the minute
+ * of the last time one did: held for the person's words (its newest hold line), or routed to the goal's recap after its filing (a look
+ * kept later, by the partner's or the main chat's hand-over or a later pass). The key of the step's refine block holds them
+ * (backlog.mjs `withAsks`, as `freed`) and the gate's rounds count from them (refineGate.mjs `countsFrom`), as B1659 does for a
+ * closed ask: once an ask stops holding, the block is asked about once more, also when its one word went before the ask was filed.
+ * An entry stays while the ask is open, so a released hold or a look no longer kept never brings back an old key. Not a look kept at
+ * its filing (its routed line right after its "asked" line, in the same minute: makeAsk writes both in one call) nor one put under
+ * the step only as it was kept ("autopilot: put under <step>" right after the routed line): neither held the step, so neither
+ * changes its key. A later Autopilot pass that keeps a look filed in the same minute (Autopilot switched on within that minute)
+ * reads as kept at filing: a known limit. Not the refine's own questions nor the decisions of an agreed how (`isHowDecision`), as
+ * `closedAsksOf`. A writer whose name holds ": " is not read here (reportLines.mjs `wordsOf`): a known limit, as there.
+ */
+export const freedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id'))
+  .filter(ask => valueOf(ask, 'State') === 'open' && valueOf(ask, 'Via') !== 'refine' && !isHowDecision(ask, step))
+  .flatMap(ask => {
+    const history = (ask.sections?.get('History') ?? []).map(line => String(line).trim())
+    const held = heldAtMinute(ask)
+    const kept = history.findLastIndex(line => wordsOf(line) === KEPT_WORDS)
+    // Kept at its filing: makeAsk (api.mjs) writes the route's line right after the "asked (...)" line, in the same call and minute.
+    const atFiling = kept > 0 && /^asked \(/.test(wordsOf(history[kept - 1])) && minuteOf(history[kept - 1]) === minuteOf(history[kept])
+    // Put under this step only as it was kept (api.mjs `routeAsk` writes that line right after the routed one): it never held it.
+    const placedNow = kept >= 0 && isPutUnder(wordsOf(history[kept + 1] ?? ''), valueOf(step, 'Id'))
+    const keptLater = kept > 0 && !atFiling && !placedNow ? minuteOf(history[kept]) : null
+    const since = [held, keptLater].filter(Boolean).sort().at(-1) ?? null
+    return since === null ? [] : [{ id: valueOf(ask, 'Id'), since }]
+  })
+
+/**
+ * B1666: whether an open ask holds back its step: not one held for the person's words (rule 15, Route asker: it asks nobody and
+ * holds nothing until its chat re-asks, withdraws or releases it) nor a look the partner handed over that Autopilot keeps for the
+ * recap (2026-11-02: it holds no worker and no refine). The ready list's line for blocking asks (guards.mjs `readyHold`), the
+ * flow's rest and parked guards, the rest planner (parked.mjs `openAskIds`) and the recap wait (waitsOn.mjs) read this; a closed ask holds nothing here (an answer to fold in is `refineAsksOf`'s).
+ */
+export const holdsBack = ask => valueOf(ask, 'State') === 'open' && !isHeld(ask) && !isKeptLook(ask)
+
+/**
+ * B1666: the one rule for which open asks hold back a refined step: those that hold back the step (`holdsBack`), but for the
+ * decisions an agreed how brings to the person (`isHowDecision`, with the step). `refined` (`openAsksOf`), the refine gate, the
+ * ready list and the Advisor tab's Refine part (`refineAsksOf`) all go by it. One difference stays (chat 1 decides, B1666): a how's
+ * decision marked blocking still holds the hand-out (readyHold's blocking line reads `holdsBack`), never `refined`.
+ */
+export const holdsRefined = (ask, step) => holdsBack(ask) && !isHowDecision(ask, step)
+
+/**
+ * The open asks under a step: `refined` is refused while one is, and a queue asked before the refine waits for them. Those that
+ * hold back a refined step (`holdsRefined`): with the step itself (`step`), the decisions an agreed how brings to the person are
+ * left out. A look kept for the recap is left out here, so only the step's done guard ("no open look", guards.mjs) still counts it.
+ */
+export const openAsksOf = (items, stepId, step = null) => asksOfStep(items, stepId).filter(ask => holdsRefined(ask, step))

@@ -1,7 +1,7 @@
 // B570: a new Workers mod reaches the chats between their steps, without the person restarting anything. The person,
 // 2026-10-24 (I95): "it happens too often a mod needs to upgrade and i dont want to restart all the chats manually. it's
 // very disruptive, is there a way chats get signalled and they auto update mods between steps?" A chat takes a new mod
-// only when its process starts anew; an idle chat is restarted alone by archiving and unarchiving it in the app (its
+// when its process starts anew (one that loaded it by itself, seen 2026-11-30, says its new version and is not asked for); an idle chat is restarted alone by archiving and unarchiving it in the app (its
 // process ends, its next word starts it on the installed mod, nothing is spent until then). A chat cannot do that to
 // itself, so the board asks: the main chat for every chat, the partner for the main chat. Only an idle chat is asked
 // for (its turn ended, nothing in the background, no step in progress). T8.5 step 6: not a worker any more: a worker on

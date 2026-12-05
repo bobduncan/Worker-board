@@ -6,7 +6,7 @@
 import { access, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 
 import { BACKUP_LINE, FOCUS_LINE, GOAL_LINE, LAST_LINE, doneBulletOf, hasDoneWhen, hasRun, nextAskId, nextGoalId, parseGoals, partOf } from './goals.mjs'
-import { besideOf, moveInPlace, writeAtomic, writeNew } from './write.mjs'
+import { again, moveInPlace, writeAtomic, writeBeside } from './write.mjs'
 
 export const files = { readFile, writeFile, rename, rm, mkdir, access, open }
 
@@ -20,24 +20,27 @@ export async function rewrite(file, change, fs) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     let before
     try {
-      before = (await fs.readFile(file)).toString('latin1')
-    } catch {
-      return { ok: false, why: 'gone' }
+      before = (await again(() => fs.readFile(file))).toString('latin1')
+    } catch (error) {
+      // B1707 (chat 1's review): only a map that is not there is gone; one that could not be read (held, too many open files) is a
+      // failed write, so nobody is told the goal is no longer in the map.
+      return { ok: false, why: error?.code === 'ENOENT' ? 'gone' : 'write' }
     }
     const ticked = change(before)
     if (!ticked.ok) return ticked
-    // B406: flushed beside, and put in place tried again while Windows holds the file.
-    const beside = besideOf(file)
+    // B406: flushed beside, and put in place tried again while Windows holds the file. B1707: the file beside under a new
+    // name for each try (writeBeside), as a failed open has made its file already.
+    let beside = null
     try {
-      await writeNew(beside, Buffer.from(ticked.text, 'latin1'), fs)
-      if ((await fs.readFile(file)).toString('latin1') !== before) {
+      beside = await writeBeside(file, Buffer.from(ticked.text, 'latin1'), fs)
+      if ((await again(() => fs.readFile(file))).toString('latin1') !== before) {
         await fs.rm(beside, { force: true })
         continue
       }
       await moveInPlace(beside, file, fs)
       return { ok: true }
     } catch {
-      await fs.rm(beside, { force: true }).catch(() => {})
+      if (beside !== null) await fs.rm(beside, { force: true }).catch(() => {})
       return { ok: false, why: 'write' }
     }
   }

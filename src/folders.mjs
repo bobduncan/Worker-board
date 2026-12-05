@@ -1,7 +1,8 @@
 // Source 5: the game's working folders, from git. Only commands that read: `worktree list`, `status`,
 // `rev-list --count` and `log -1` (when the last commit was made, its short name and its first line). Nothing here commits, switches, merges, fetches or pushes.
 
-import { execFile } from 'node:child_process'
+import './gitEnv.mjs' // first (F125)
+import { runHere } from './spawnThread.mjs'
 
 const GIT_SECONDS = 5
 
@@ -73,12 +74,18 @@ export async function readBranches(repos, run) {
   return [...new Set(lists.flatMap(list => list.split('\n').map(line => line.trim()).filter(line => line !== '')))]
 }
 
-/** Runs git without a shell. `--no-optional-locks` keeps `status` from taking the index lock a chat may need. */
-export function gitRunner() {
-  return args => new Promise(resolve => {
-    execFile('git', ['--no-optional-locks', ...args], { timeout: GIT_SECONDS * 1000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
-      (error, stdout) => resolve(error === null ? stdout : null))
-  })
+/**
+ * Runs git without a shell. `--no-optional-locks` keeps `status` from taking the index lock a chat may need. Answers its output, or
+ * null when it failed. B1603: every git start goes through the board's one child runner (src/spawnThread.mjs `runChild`, windowsHide):
+ * `run` the children's thread's `run` (sync: its start never holds the board's loop), or by default `runHere`, in this process (the
+ * state thread's git reads, already off the loop there; the board's other looks, as before).
+ */
+export function gitRunner(run = runHere) {
+  const start = typeof run === 'function' ? run : runHere
+  return async args => {
+    const done = await start('git', ['--no-optional-locks', ...args], { timeoutMs: GIT_SECONDS * 1000, maxBuffer: 4 * 1024 * 1024 })
+    return done.error === null && done.code === 0 ? done.stdout : null
+  }
 }
 
 /**
@@ -94,6 +101,7 @@ export function cached(read, ttlMs, now = Date.now) {
   let running = null
   let queued = null
   let round = 0
+  let revalidateAfter = false
   const start = () => {
     const mine = round
     const reading = read().then(answer => {
@@ -107,8 +115,13 @@ export function cached(read, ttlMs, now = Date.now) {
       return answer
     }).finally(() => {
       if (running?.reading === reading) running = null
+      if (revalidateAfter && running === null) {
+        revalidateAfter = false
+        // Its failure is a read's like any other: the next caller reads again.
+        start().catch(() => {})
+      }
     })
-    running = { reading, round: mine }
+    running = { reading, round: mine, at: now() }
     return reading
   }
   const fresh = () => {
@@ -132,7 +145,14 @@ export function cached(read, ttlMs, now = Date.now) {
    * nothing reads as written since (`readAt` stays finite). At most one read at a time: none starts while one is under way. The
    * read's promise (its failure is the caller's to record), or null when none started.
    */
-  fresh.revalidate = () => (running === null ? start() : null)
+  fresh.revalidate = () => {
+    if (running === null) return start()
+    // B1535 (chat 1's core review): with the build in its thread a read runs most of the time. One that began before this ask may
+    // have missed what the ask is for (B1502: a card moved meanwhile): the read in the background starts once it lands (one, however
+    // often it was asked meanwhile). One that began at this very time (the same clock reading) has it, and none is started.
+    if (now() > running.at) revalidateAfter = true
+    return null
+  }
   /** B736: the newest answer any read gave, however old, or undefined before the first: for what must not wait for a read. */
   fresh.last = () => latest
   /** F42: when that newest answer came (-Infinity before the first); unlike `readAt`, a reset does not forget it. */

@@ -92,11 +92,16 @@ button, textarea, select { font: inherit; color: inherit; }
 .cpu-level:hover { color: var(--text); }
 .cpu-level.is-on { background: var(--inset); color: var(--text); border-color: #3a4a63; }
 .cpu-level:disabled { cursor: default; }
+/* The optional until time beside Away: the level buttons' border, radius and font, a gap from them. */
+.cpu-until { margin-left: 8px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--muted); font: inherit; }
+.cpu-until[hidden] { display: none; }
+.cpu-until:disabled { cursor: default; }
 .cpu-count { margin-left: 8px; color: var(--muted); }
 /* B-max: "Workers at most", a number between its "−" and "+"; the button at an end of the range is dimmed. */
 .cpu-number { min-width: 36px; padding: 5px 0; border: solid var(--line); border-width: 1px 0; color: var(--text); text-align: center; font-variant-numeric: tabular-nums; }
 .cpu-step[data-step="1"] { border-left-width: 1px; }
 .cpu-step:disabled { opacity: 0.4; }
+.cpu-number.is-same { color: var(--muted); }
 .quiet-button { margin-right: 12px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--muted); font-size: 13.5px; cursor: pointer; }
 .quiet-button:hover { color: var(--text); border-color: #3a4a63; }
 .quiet-button:disabled { opacity: 0.5; cursor: default; }
@@ -104,13 +109,15 @@ button, textarea, select { font: inherit; color: inherit; }
 .restart .ready { color: var(--working); font-weight: 600; }
 .restart-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .restart-ask p { flex: 1 1 260px; }
-/* B364: the pause's ring, the user's pick B of 2026-10-19 */
+/* B364: the pause's ring, the user's pick B of 2026-10-19; B1612: is-background, a chat whose background
+   helper may still run, or a go-live: it holds Safe, but nothing here is the person's, so a quiet blue and no blink */
 .pause-panel { display: flex; align-items: center; gap: 18px; }
 .pause-ring { position: relative; flex: none; width: 96px; height: 96px; }
 .pause-ring-svg { width: 96px; height: 96px; }
 .pause-slice { stroke: var(--unknown); }
 .pause-slice.is-track { stroke: var(--inset); }
 .pause-slice.is-still { stroke: var(--working); }
+.pause-slice.is-background { stroke: var(--free); }
 .pause-slice.is-working, .pause-slice.is-typing { stroke: var(--waiting); animation: pause-blink 1.4s ease-in-out infinite; }
 .pause-slice.is-asking { stroke: var(--ask); }
 .pause-slice.is-off { stroke: var(--unknown); opacity: 0.6; }
@@ -125,6 +132,7 @@ button, textarea, select { font: inherit; color: inherit; }
 .pause-legend span { display: flex; align-items: center; gap: 7px; }
 .pause-key { flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--unknown); }
 .pause-key.is-still { background: var(--working); }
+.pause-key.is-background { background: var(--free); }
 .pause-key.is-working, .pause-key.is-typing { background: var(--waiting); }
 .pause-key.is-asking { background: var(--ask); }
 .restart:has(.pause-panel.is-done) { border-color: #1f6b45; }
@@ -1208,21 +1216,21 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .is-interrupted .fill, .is-held .fill, .is-noanswer .fill, .is-linkgone .fill { background: var(--warn); }
 .span.is-interrupted, .span.is-held, .span.is-noanswer, .span.is-linkgone { background: var(--warn); }
 /* T13 part 3: an asleep chat whose turn was cut resumes by itself: a quiet cool tone, never the alarm's. */
-.pill.is-asleep, .pill.is-stopped, .pill.is-restarting, .pill.is-checking, .pill.is-handing, .pill.is-offered { background: #5b7fae; color: var(--ink); }
+.pill.is-asleep, .pill.is-stopped, .pill.is-restarting, .pill.is-compacting, .pill.is-checking, .pill.is-handing, .pill.is-offered { background: #5b7fae; color: var(--ink); }
 .pill.is-unknown.is-late, .workers-panel .pill.is-unknown.is-late, .pill.is-working.is-late, .workers-panel .pill.is-working.is-late { background: rgba(141, 154, 174, 0.14); color: var(--warn); box-shadow: inset 0 0 0 1px rgba(255, 122, 89, 0.5); }
 .status-why { margin-left: 8px; color: var(--muted); font-size: 0.78rem; }
-.count-pill.is-checking, .count-pill.is-handing, .count-pill.is-offered, .count-pill.is-restarting, .count-pill.is-stopped, .count-pill.is-asleep { border-color: #34465f; }
+.count-pill.is-checking, .count-pill.is-handing, .count-pill.is-offered, .count-pill.is-restarting, .count-pill.is-compacting, .count-pill.is-stopped, .count-pill.is-asleep { border-color: #34465f; }
 .count-pill.is-held, .count-pill.is-noanswer, .count-pill.is-linkgone { border-color: #6a3a2a; }
 .count-pill.is-paused { border-color: #4b3f85; }
 .is-held > .dot, .dot.is-held, .is-noanswer > .dot, .dot.is-noanswer, .is-linkgone > .dot, .dot.is-linkgone { background: var(--warn); }
-.is-checking > .dot, .dot.is-checking, .is-handing > .dot, .dot.is-handing, .is-offered > .dot, .dot.is-offered, .is-restarting > .dot, .dot.is-restarting, .is-stopped > .dot, .dot.is-stopped, .is-asleep > .dot, .dot.is-asleep { background: #5b7fae; }
+.is-checking > .dot, .dot.is-checking, .is-handing > .dot, .dot.is-handing, .is-offered > .dot, .dot.is-offered, .is-restarting > .dot, .dot.is-restarting, .is-compacting > .dot, .dot.is-compacting, .is-stopped > .dot, .dot.is-stopped, .is-asleep > .dot, .dot.is-asleep { background: #5b7fae; }
 .is-paused > .dot, .dot.is-paused { background: var(--suspended); }
 .is-unknown > .dot, .dot.is-unknown { background: var(--unknown); }
-.workers-panel .pill.is-asleep, .workers-panel .pill.is-stopped, .workers-panel .pill.is-restarting, .workers-panel .pill.is-checking, .workers-panel .pill.is-handing, .workers-panel .pill.is-offered { background: rgba(91, 127, 174, 0.16); color: #9db8dc; box-shadow: inset 0 0 0 1px rgba(91, 127, 174, 0.5); }
+.workers-panel .pill.is-asleep, .workers-panel .pill.is-stopped, .workers-panel .pill.is-restarting, .workers-panel .pill.is-compacting, .workers-panel .pill.is-checking, .workers-panel .pill.is-handing, .workers-panel .pill.is-offered { background: rgba(91, 127, 174, 0.16); color: #9db8dc; box-shadow: inset 0 0 0 1px rgba(91, 127, 174, 0.5); }
 .lane.is-interrupted.is-asleep { border-color: #34465f; }
 .lane.is-interrupted.is-asleep .fill { background: #5b7fae; }
-.is-asleep .avatar, .is-stopped .avatar, .is-restarting .avatar, .is-checking .avatar, .is-handing .avatar, .is-offered .avatar { color: #9db8dc; border-color: #34465f; }
-.worker-icon.is-asleep, .worker-icon.is-stopped, .worker-icon.is-restarting, .worker-icon.is-checking, .worker-icon.is-handing, .worker-icon.is-offered { color: #9db8dc; }
+.is-asleep .avatar, .is-stopped .avatar, .is-restarting .avatar, .is-compacting .avatar, .is-checking .avatar, .is-handing .avatar, .is-offered .avatar { color: #9db8dc; border-color: #34465f; }
+.worker-icon.is-asleep, .worker-icon.is-stopped, .worker-icon.is-restarting, .worker-icon.is-compacting, .worker-icon.is-checking, .worker-icon.is-handing, .worker-icon.is-offered { color: #9db8dc; }
 
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px 16px; min-width: 0; }
 .panel h2, .inbox h2, .talk h2 { font-size: 21px; font-weight: 700; display: flex; align-items: baseline; gap: 12px; }
@@ -1552,7 +1560,9 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 
 #today { margin-bottom: 14px; }
 .today { display: flex; gap: 22px; align-items: flex-start; }
-.timeline { flex: 1; min-width: 0; }
+/* F118: `align-self: stretch`, so the timeline keeps the row's width where .today becomes a column (under 1250 px, and in a narrow
+   column); `flex: 1` alone then only shares the height, and the tracks shrank to 0 px. In the wide row it changes nothing seen. */
+.timeline { flex: 1; min-width: 0; align-self: stretch; }
 .row { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; gap: 10px; height: 30px; }
 .row-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track { position: relative; height: 11px; border-radius: 3px; background: #1a2434; }
@@ -1969,6 +1979,7 @@ dialog::backdrop { background: rgba(4, 7, 12, 0.74); }
   .workers-columns { display: none; }
   .workers-panel .lane-row { grid-template-columns: minmax(150px, 0.9fr) minmax(0, 1.5fr) minmax(90px, 0.6fr) 36px; grid-template-areas: "who what eta menu" ". progress . ." "queue queue queue queue"; }
   .today { flex-direction: column; }
+  .timeline { padding-right: 18px; } /* F118: the last hour's label is centred on the track's end; half a label of room, inside the same width */
   .legend { margin-top: 0; grid-auto-flow: column; grid-template-rows: repeat(2, auto); }
   .more { grid-template-columns: minmax(0, 1fr); }
 }
@@ -1996,6 +2007,7 @@ dialog::backdrop { background: rgba(4, 7, 12, 0.74); }
   .advice-panel, .talk { margin: 14px 16px; }
   .talk { height: 80vh; }
   .today { flex-direction: column; }
+  .timeline { padding-right: 18px; } /* F118: the last hour's label is centred on the track's end; half a label of room, inside the same width */
   .legend { margin-top: 0; grid-auto-flow: column; }
   .more { grid-template-columns: minmax(0, 1fr); }
 }
@@ -3595,3 +3607,33 @@ body.is-in-setup { overflow: hidden; }
   .goals-roadmap-list { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 }
 .goals-tools small { order: 5; }
+
+/* The Retrospective tab (public/retro.js): the button, the weeks newest first, one page opened as text. Quiet tones only: amber,
+   gold, orange and red ask for attention. */
+.retro-view { padding: 28px clamp(16px, 4vw, 64px); overflow: auto; }
+#retro-content { max-width: 900px; margin: 0 auto; padding-bottom: 40px; }
+.retro-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.retro-title { font-size: 26px; margin: 0; flex: 1 1 auto; }
+.retro-head .retro-muted { flex-basis: 100%; }
+.retro-run { padding: 9px 14px; border: 1px solid #4a5a78; border-radius: 8px; color: #e9eef8; background: #24304a; cursor: pointer; font-weight: 600; }
+.retro-run:disabled { opacity: .55; cursor: default; }
+.retro-muted { color: #a5a9b8; font-size: 12px; line-height: 1.6; margin: 6px 0; }
+.retro-weeks { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.retro-week { background: #1c1c28; border: 1px solid #363545; border-radius: 10px; }
+.retro-week.is-newest { border-color: #4a5a78; }
+.retro-week-open { display: grid; gap: 4px; width: 100%; text-align: left; padding: 14px 18px; background: none; border: 0; color: #e9e8f1; cursor: pointer; font: inherit; }
+.retro-one-line { color: #c9cbd6; font-size: 13px; line-height: 1.5; }
+.retro-page { padding: 0 18px; }
+.retro-page:not(:empty) { padding: 4px 18px 16px; border-top: 1px solid #2c2b3a; }
+.retro-heading { margin: 16px 0 6px; font-size: 15px; color: #f0edf8; }
+.retro-paragraph, .retro-list { font-size: 13px; line-height: 1.65; color: #d6d6e0; margin: 6px 0; }
+.retro-list { padding-left: 22px; }
+ol.retro-list { list-style: decimal; }
+ul.retro-list { list-style: disc; }
+.retro-table-scroll { overflow-x: auto; }
+.retro-table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 8px 0; }
+.retro-table th, .retro-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2c2b3a; }
+@media (max-width: 420px) { .retro-view { padding: 20px 12px; } }
+/* A "this week" cell the retrospective marked [+] (better) or [-] (worse): the board's own green and red. */
+.retro-table td.retro-better { color: var(--working); font-weight: 600; }
+.retro-table td.retro-worse { color: var(--warn); font-weight: 600; }

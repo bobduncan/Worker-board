@@ -2,6 +2,7 @@
 // person's own words, so it must be addressed to a chat on the board and, when it answers a request, fit that
 // request: a verdict for work to verify, "done" for something only the person can do, words for a question.
 
+import { isMarkOnly } from './history.mjs'
 import { refinedKey } from './backlog.mjs'
 import { doneWhenText } from './goals.mjs'
 import { blockTitlesFor, brainstormFixWords, brainstormStrandedWords, leftOutKey } from './brainstorm.mjs'
@@ -281,7 +282,9 @@ export function planWords(command, { to, id, words = null, job, written = false,
 /**
  * B233: the word that asks the Advisor to refine a step of the backlog: say the problem the step solves or its goal,
  * and ask what it needs to know, as the step's refine block (roles/partner.md, "Refine a step"). `round` is the round
- * it writes; from round 2 on, the person's answers and feedback stand in the block already.
+ * it writes; from round 2 on, the person's answers and feedback stand in the block already. B1659: of a step on the ready
+ * list whose round is still open, the word names that round (`openRoundWords`); its `Round:` line and its `round` stay the
+ * next round's: a word is answered once its round is written (work/refineWait.mjs `isBlockWritten`), and the open one is.
  */
 export const refineWords = (to, step, round) => ({
   to, ask: null, step: null, title: null, version: null, verdict: null, command: 'refine', about: step.id, round,
@@ -291,8 +294,14 @@ export const refineWords = (to, step, round) => ({
     ? `\nThe person answered ${answeredAsks(step).join(', ')} under the step: fold the answers in${step.refined?.ready === true ? '' : ', with what the refine block holds'}.`
     : step.refined?.ready === true
       ? '\nThe step is ready: check it again against the backlog and the goals.'
-      : '\nThe answers and feedback are written in the step\'s refine block.'}${anotherWayWords(step)}`,
+      : isRoundOpen(step) && !hasWords(step.refined) ? '' : '\nThe answers and feedback are written in the step\'s refine block.'}${openRoundWords(step)}${anotherWayWords(step)}`,
 })
+
+/** B1659: whether a step is on the ready list (refined in the store) with its refine round still open: `refined` makes it ready. */
+const isRoundOpen = step => step.item?.state === 'refined' && (step.refined ?? null) !== null && step.refined.ready !== true
+const openRoundWords = step => (isRoundOpen(step) ? `\nRound ${step.refined.round} is open: call refined; write a new round only if something changed.` : '')
+/** B1659: whether the block holds words of the person's (an answer, feedback, an accept): each new round starts without them. */
+const hasWords = refined => refined.questions.some(question => question.answer !== null) || refined.feedback.length > 0 || refined.accepted !== null
 
 /**
  * B664: the open fix of a chain with two tries behind it: the word says to refine it another way (roles/partner.md, "Two
@@ -683,7 +692,8 @@ function startCheck(body, state, text) {
 
 /**
  * B124: what the board asks by itself when the main chat is alone in the list: three workers. It asks once per
- * empty list: again only after a worker was there (the history, `lines`, holds one since that ask) and all went.
+ * empty list: again only after a worker was there (the history, `lines`, holds one since that ask; a line only for the pause
+ * mark, B1646, is none) and all went.
  * Only while the main chat's chat is open, so the word is taken and not lost; an ask that is still open, also
  * the person's, stands for it. `outbox` is everything sent, also long ago. Null when nothing is to be asked.
  */
@@ -693,7 +703,7 @@ export function spawnWhenAlone(state, outbox, lines) {
   if (main === null || workers.count > 0 || workers.ask?.isOpen === true) return null
   if ((state.chats ?? []).find(chat => chat.name === main)?.isRunning !== true) return null
   const asked = outbox.findLast(sent => sent.command === 'spawn' && sent.why === 'alone')
-  if (asked !== undefined && !lines.some(line => line.gap !== true && typeof line.chat === 'string' && line.chat !== main && line.at > asked.at)) return null
+  if (asked !== undefined && !lines.some(line => line.gap !== true && !isMarkOnly(line) && typeof line.chat === 'string' && line.chat !== main && line.at > asked.at)) return null
   return spawnWords(main, 3, 'alone')
 }
 
@@ -840,12 +850,20 @@ export const reportedBackgroundWords = (to, step, reportedAt) => ({
 })
 
 /**
+ * F98: how long an idle report with background work stands before the board types its line about it: a minute longer than the mod says
+ * so when it is not sure after a load (`UNSURE_MS`, mods/workers/hooks/register.tsx; a change there changes this one too).
+ */
+export const REPORTED_BACKGROUND_MS = 11 * 60_000
+
+/**
  * B739: the lines still to type, one for each worker whose last report (state.mjs `clearOwed`: newer than its last clear, its
  * Workers mod able to clear, the step not dropped) stands while its turn has ended and background work it started runs.
  * Once for each report: not again while a word for the same chat, step and report time was sent, whatever became of it.
- * Never while the person pauses all chats. `outbox` is everything sent.
+ * Never while the person pauses all chats. `outbox` is everything sent. F98 (the review): the chat's own report of it must have
+ * stood for REPORTED_BACKGROUND_MS: after a load of the mod a chat that is not sure says "background" for a while when nothing
+ * runs, and the line would start a turn to stop work that is not there. It is never urgent: the clear goes with the next task.
  */
-export function reportedBackgroundDue(state, outbox) {
+export function reportedBackgroundDue(state, outbox, now) {
   if (isHolding(state.pause)) return []
   const words = []
   for (const lane of state.chats ?? []) {
@@ -855,6 +873,8 @@ export function reportedBackgroundDue(state, outbox) {
     // The lazy clear (Task 4, D7): a worker on its next step owes the clear of its last one while its background work is that
     // step's own: only a worker that holds no step is told to stop it.
     if ((lane.held ?? null) !== null) continue
+    // A lane with no report of its own (an older mod) is read from its conversation, as before.
+    if (lane.report != null && !(Number.isFinite(lane.report.since) && now - lane.report.since > REPORTED_BACKGROUND_MS)) continue
     const isTold = (outbox ?? []).some(sent => sent.command === 'report-background' && sent.to === lane.name && sent.about === owed.step && sent.reportedAt === owed.reportedAt)
     if (!isTold) words.push(reportedBackgroundWords(lane.name, owed.step, owed.reportedAt))
   }
@@ -975,19 +995,45 @@ export function wakesStopped(state, stopped, outbox, clock) {
 }
 
 /**
- * B298: a line the person typed on the board to a chat is filed as an instruction before it is kept for delivery, and
- * carries its id at its end ("Make it blue [I17]"), so the chat closes the one it was given. `file(body)` is the work
- * API as the person. An answer to a request and the board's own words are no instruction; when nothing is filed (no
- * store, or the board only shows: the page says so on top), the line goes as it is, without an id.
+ * B298: a line the person typed on the board to a chat carries an instruction id at its end ("Make it blue [I17]"), so
+ * the chat closes the one it was given. B1704: the id is only reserved here (`file(body)` is the work API as the
+ * person); the instruction itself is filed once the word is on file (`fileInstructions`), so a chat never sees an
+ * instruction for a line that was not sent. An answer to a request and the board's own words are no instruction; when no
+ * id is reserved (no store, or the board only shows: the page says so on top), the line goes as it is, without an id.
  */
 export async function withInstruction(message, file) {
   if ((message.ask ?? null) !== null || (message.command ?? null) !== null) return message
   const words = String(message.text ?? '').trim()
-  const text = words !== '' ? words : typeof message.picture === 'string' ? `(a picture: ${message.picture})` : ''
+  const text = typedText(words, message)
   if (text === '') return message
-  const filed = await Promise.resolve().then(() => file({ action: 'instruction', chat: message.to, text })).catch(() => null)
+  const filed = await Promise.resolve().then(() => file({ action: 'instruction', chat: message.to, text, reserve: true })).catch(() => null)
   if (filed?.ok !== true || typeof filed.result?.id !== 'string') return message
   return { ...message, text: `${words}${words === '' ? '' : ' '}[${filed.result.id}]`, instruction: filed.result.id }
+}
+
+/** What an instruction says: the typed words, or the picture sent without any. */
+const typedText = (words, message) => (words !== '' ? words : typeof message.picture === 'string' ? `(a picture: ${message.picture})` : '')
+
+/** B1704: how old a word may be whose instruction is still filed (older ones are never brought back as open). */
+export const FILE_WITHIN_MS = 7 * 24 * 60 * 60_000
+
+/**
+ * B1704: the instructions of the words that are on file and have none yet (`items` the work store's, by id; `file(body)`
+ * the work API as the person): each filed under the id its word carries, with the word's own time. Right after a word is
+ * written, and at each look (a failed write, or a board that ended in between). Answers what failed, never throws.
+ */
+export async function fileInstructions({ words, items, isWritten, file, now }) {
+  const failed = []
+  for (const word of words) {
+    if (typeof word.instruction !== 'string' || items?.has(word.instruction) || !isWritten(word) || !(now - word.at < FILE_WITHIN_MS)) continue
+    const mark = `[${word.instruction}]`
+    const said = String(word.text ?? '')
+    const text = typedText((said.endsWith(mark) ? said.slice(0, -mark.length) : said).trim(), word)
+    const done = await Promise.resolve().then(() => file({ action: 'instruction', chat: word.to, text, id: word.instruction, at: word.at }))
+      .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))
+    if (done?.ok !== true) failed.push(`${word.instruction} could not be filed: ${done?.why ?? 'no answer'}`)
+  }
+  return failed
 }
 
 /**

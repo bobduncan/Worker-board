@@ -8,7 +8,7 @@ import test from 'node:test'
 
 import { valueOf } from '../../src/work/item.mjs'
 import { queueFor } from '../queueFor.mjs'
-import { NOW, fileCheck, fresh, item, items, openQa, remove, reported } from '../qaKit.mjs'
+import { NOW, fileCheck, fresh, item, items, openQa, remove, reported, ticks } from '../qaKit.mjs'
 
 const qaTasksOf = async (dir, id) => [...(await items(dir)).values()].filter(one => valueOf(one, 'Checks') === id)
 
@@ -83,7 +83,7 @@ test('a fix whose check passes and leaves the step it fixes in review (a point f
     const fixId = checked.result.fix
     assert.equal(await queueFor(store.dir, fixId, 'Lamplighter', { now: NOW + 60_000 }).then(() => true), true)
     await store.lamplighter({ action: 'take', minutes: 30, id: fixId, branch: 'b-fix-lamps' })
-    await store.lamplighter({ action: 'report', id: fixId, result: 'All lamps are warm yellow.', merged: 'beef123' })
+    await store.lamplighter({ action: 'report', id: fixId, result: 'All lamps are warm yellow.', merged: 'beef123', points: await ticks(store, fixId) })
     const fixChecked = await store.server({ action: 'check', id: fixId, passed: true, lines: ['branch gone'] })
     // The fix has points of its own, so it waits for its own check first.
     const [fixQa] = await qaTasksOf(store.dir, fixId)
@@ -98,6 +98,29 @@ test('a fix whose check passes and leaves the step it fixes in review (a point f
     assert.equal(valueOf(again, 'State'), 'refined')
     assert.ok(again.sections.get('Context').some(one => one.trim() === `Why: its fix ${fixId} is done: file its check again`))
     assert.equal(valueOf(await item(store.dir, id), 'State'), 'review')
+  } finally {
+    await remove(store.dir)
+  }
+})
+
+test('B1634: a fix done after the settings name no partner any more makes no new QA task for the step it fixes', async () => {
+  const store = await fresh({ hasPartner: true })
+  try {
+    const { id } = await reported(store)
+    const checked = await fileCheck(store, id, { evidence: 'pictures/b2/evidence.png', points: ['pass: a lamp at every bench', 'fail: warm yellow light, never white (two lamps are white)', 'ask: is the yellow warm enough?'] })
+    assert.equal(checked.ok, true, checked.why)
+    const fixId = checked.result.fix
+    assert.equal((await queueFor(store.dir, fixId, 'Lamplighter', { now: NOW + 60_000 })).ok, true)
+    assert.equal((await store.lamplighter({ action: 'take', minutes: 30, id: fixId, branch: 'b-fix-lamps' })).ok, true)
+    assert.equal((await store.lamplighter({ action: 'report', id: fixId, result: 'All lamps are warm yellow.', merged: 'beef123', points: await ticks(store, fixId) })).ok, true)
+    const before = (await qaTasksOf(store.dir, id)).length
+    store.ctx.hasPartner = false // the calls below read it from here
+    const fixChecked = await store.server({ action: 'check', id: fixId, passed: true, lines: ['branch gone'] })
+    assert.equal(fixChecked.ok, true, fixChecked.why)
+    assert.equal(valueOf(await item(store.dir, fixId), 'State'), 'done', 'the fix is closed by its own check')
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'review', 'it has a point left for the person')
+    assert.equal(await openQa(store.dir, id), null, 'no new task for it')
+    assert.equal((await qaTasksOf(store.dir, id)).length, before)
   } finally {
     await remove(store.dir)
   }

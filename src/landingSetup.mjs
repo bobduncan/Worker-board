@@ -5,7 +5,7 @@
 // gets both on the person's y. Nothing here reads or writes a folder it was not given: `home` is always the caller's (the tests give a
 // temporary one), and a settings file that is no JSON is left as it is.
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { FORCE_PUSH_DENY, allowCodeJobs, withAllowRules, withDenyRules } from './codeJobs.mjs'
@@ -13,7 +13,7 @@ import { FORCE_PUSH_DENY, allowCodeJobs, withAllowRules, withDenyRules } from '.
 /** The word that stands for Claude Code's own autoMode lines in a list. */
 export const DEFAULTS_WORD = '$defaults'
 
-const FILES = { readFile, writeFile, mkdir }
+const FILES = { readFile, writeFile, mkdir, open, rename, rm }
 const slashes = path => String(path).replace(/\\/g, '/')
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value)
 const plural = (count, one) => `${count} ${one}${count === 1 ? '' : 's'}`

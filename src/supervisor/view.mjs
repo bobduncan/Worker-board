@@ -10,7 +10,7 @@ const DEFAULT_KEEP = Object.freeze({ messageMs: 10 * 60_000, answerMs: 48 * 60 *
 
 /**
  * The view: `items` (the store's items, a Map), `lanes` (the board's chats, state.mjs; the main chat first), `partner`
- * and `helper` (their cards, or null), `supervisor` (the supervisor's chat's card, or null), `prefix` (the chats' titles' start), `appStartedAt` (the app's last start, or null), `now`, `outbox` (the board's messages as the
+ * and `helper` (their cards, or null), `hasPartner` (B1634: whether the settings name a partner, its chat in the list or not), `supervisor` (the supervisor's chat's card, or null), `prefix` (the chats' titles' start), `appStartedAt` (the app's last start, or null), `now`, `outbox` (the board's messages as the
  * board sees them now), `limits`, `pause` (the store's), `refused` (the names a chat's mod was refused under lately),
  * `leftovers` (the loop's look at leftover worktrees: `{ found }` or `{ error }`; undefined without one), `browsers` (the
  * loop's look at leaked headless browsers, the same shape), `bases` (B598:
@@ -35,6 +35,8 @@ export function buildView({ state = {}, items = new Map(), outbox = [], keep = n
     assets,
     lanes,
     partner: state.advisor ?? null,
+    // B1634: whether the settings name a partner (state.mjs), also while its chat is missing and `partner` is null.
+    hasPartner: state.hasPartner !== false,
     helper: state.advisorHelper ?? null,
     // B541: the supervisor's own chat, which runs a Workers mod too (the rule old-mod).
     supervisor: state.supervisorChat ?? null,
@@ -56,8 +58,12 @@ export function buildView({ state = {}, items = new Map(), outbox = [], keep = n
     // P7, the review: the state's signal "the focus goal has work, none can be handed out" (state.mjs `noWork`, src/stepStatus.mjs
     // `noneReadyOf`), the one the Overview draws: the rule none-ready tells Main and the partner the same words, never its own.
     noWork: state.noWork !== null && typeof state.noWork === 'object' ? state.noWork : null,
+    // P3: the go-live line (`{ items, faults, stopped }`), or null on a board that runs none (the rule line-lost).
+    goliveLine: state.goliveLine !== null && typeof state.goliveLine === 'object' && Array.isArray(state.goliveLine.items) ? state.goliveLine : null,
     // Redesign Part 2: the board's ready list (the rule ready-while-free).
     ready: Object.freeze([...(state.readyList?.ready ?? [])].map(one => Object.freeze({ ...one }))),
+    // The checks no worker may do (work/handOut.mjs `nobodyMay`): the rule nobody-may-check.
+    nobody: Object.freeze([...(state.reconciled?.nobody ?? [])].map(one => Object.freeze({ ...one }))),
     // Gap 3: what the list holds back, `{ id, why }` (outside the focus goal, a blocker, an ask, a standard), or null
     // without a list: the health summary tells them apart, so a sweep does not take them for work a free worker misses.
     held: Array.isArray(state.readyList?.held) ? Object.freeze(state.readyList.held.map(one => Object.freeze({ ...one }))) : null,
@@ -72,6 +78,8 @@ export function buildView({ state = {}, items = new Map(), outbox = [], keep = n
     wakeBoardSince: Number.isFinite(state.wakeBoardSince) ? state.wakeBoardSince : null,
     // F59 review 4, re-check a: whether no hand at all answers the wake-ups now (never a hand in one long round), or null when the state does not say.
     wakeNoHands: typeof state.wakeNoHands === 'boolean' ? state.wakeNoHands : null,
+    // P2.1: when the courier last called, or null (never on this account, or the state does not say); the rule wake-nothing-runs reads it.
+    wakeCourierAt: Number.isFinite(state.wakeCourierAt) ? state.wakeCourierAt : null,
     // The start-up check (2026-11-05): the newest check's result (`state.check`), or null before the first; the rule check-unreachable reads it.
     check: state.check !== null && typeof state.check === 'object' ? Object.freeze({ ...state.check }) : null,
     limits: limits ?? state.limits ?? {},
@@ -99,6 +107,8 @@ export function buildView({ state = {}, items = new Map(), outbox = [], keep = n
     stalls: Object.freeze((Array.isArray(state.stalls) ? state.stalls : []).map(stallOf).filter(one => one !== null).map(one => Object.freeze(one))),
     // board-fast-answer: the day's work-call figures (state.mjs `workCalls`), or null.
     workCalls: state.workCalls !== null && typeof state.workCalls === 'object' ? Object.freeze({ ...state.workCalls }) : null,
+    // B1535: what the slow work calls of the last 10 min waited on (callTrace.mjs `slowCause`, with the build's way), or null.
+    slowCause: state.slowCause !== null && typeof state.slowCause === 'object' && Number.isFinite(state.slowCause.calls) ? Object.freeze({ ...state.slowCause }) : null,
     lateCalls: Object.freeze((Array.isArray(state.lateCalls) ? state.lateCalls : []).filter(one => Number.isFinite(one?.at) && Number.isFinite(one?.ms)).map(one => Object.freeze({ at: one.at, ms: one.ms, ...(typeof one.popup === 'string' ? { popup: one.popup } : {}) }))),
     since: statesSince(timeline, lanes),
     repairs: Object.freeze([...repairs]),

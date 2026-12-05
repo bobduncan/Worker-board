@@ -14,11 +14,11 @@ import { readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { affinityMask, lowCores } from './cpu.mjs'
 import { writeAtomic } from './write.mjs'
 
-/** The person's choices (2026-11-25): two performance cores kept free in Full; Low on two threads, as today. */
+/** The person's choice (2026-11-25): two performance cores kept free in Full. Low's cores are the limiter's own (cpu.mjs). */
 export const PERSON_CORES = 2
-export const LOW_THREADS = 2
 
 /** The PowerShell that reads the CPU sets: `group,logical,core,efficiencyClass;` per logical processor. */
 export const TOPOLOGY_SCRIPT = [
@@ -66,9 +66,10 @@ const maskOfList = list => list.reduce((mask, one) => mask | (1n << BigInt(one.l
  * The masks of a topology, or null when it has none: one processor group, at most 64 logical processors, and room for
  * work beside the person's cores. `person`: every thread of the first `personCores` performance cores (one on a PC with
  * two or fewer, so the work is never left the efficiency cores alone); `work`: the rest; `low`: what the board's Low
- * really uses (cpu.mjs `affinityMask`: the last `lowThreads` logical processors). Masks are BigInts; `hexOf` writes them.
+ * uses, taken from the limiter itself (cpu.mjs `affinityMask` and `lowCores`: one rule, one place). Masks are BigInts;
+ * `hexOf` writes them.
  */
-export function masksOf(topology, { personCores = PERSON_CORES, lowThreads = LOW_THREADS } = {}) {
+export function masksOf(topology, { personCores = PERSON_CORES } = {}) {
   const rows = validTopology(topology)
   if (rows === null || rows.length > 64 || rows.some(one => one.group !== 0 || one.logical >= 64)) return null
   const sorted = [...rows].sort((a, b) => a.logical - b.logical)
@@ -79,12 +80,11 @@ export function masksOf(topology, { personCores = PERSON_CORES, lowThreads = LOW
   const personList = performance.filter(one => kept.has(one.core))
   const workList = sorted.filter(one => !personList.includes(one))
   if (workList.length === 0) return null
-  const lowList = sorted.slice(-Math.min(lowThreads, sorted.length))
   return {
     person: maskOfList(personList),
     work: maskOfList(workList),
-    low: maskOfList(lowList),
-    threads: { person: personList.length, work: workList.length, low: lowList.length, all: sorted.length },
+    low: BigInt.asUintN(64, BigInt(affinityMask(sorted.length, 'low'))),
+    threads: { person: personList.length, work: workList.length, low: lowCores(sorted.length), all: sorted.length },
   }
 }
 
@@ -138,9 +138,11 @@ export function modeFileOf(env = process.env) {
 /** How old the mode file's beat may be before a reader takes it for no file (the queue's helper, S5). */
 export const MODE_BEAT_STALE_MS = 2 * 60 * 1000
 
-/** The mode file's content: the level, the masks in hex, their thread counts, since when and by whom, its owner and its beat. */
-export function modeOf({ level, masks, since, who, owner, beat }) {
-  return { level, masks: hexOf(masks), threads: { work: masks.threads.work, low: masks.threads.low }, since, who, ...owner, beat }
+/** The mode file's content: `slots` (test-slots: how many heavy runs go at once in Full, as `{ full }`) when known, the level, the masks in hex, their thread counts, since when and by whom, its owner and its beat. */
+export function modeOf({ level, masks, since, who, away = null, slots = null, owner, beat }) {
+  // `away` (the Away switch) is written only when on.
+  const on = away ? { away: { since: away.since ?? null, who: away.who ?? null, until: away.until ?? null, weekStopAt: away.weekStopAt ?? null } } : {}
+  return { level, masks: hexOf(masks), threads: { work: masks.threads.work, low: masks.threads.low }, since, who, ...on, ...(slots === null ? {} : { slots: { full: slots } }), ...owner, beat }
 }
 
 /**
@@ -148,9 +150,10 @@ export function modeOf({ level, masks, since, who, owner, beat }) {
  * (the CPU loop never waits on it), `masks()` gives the core map when it is read (null: no map, no file), `beat()` writes the
  * beat on every CPU pass and tries again a write that failed. One write at a time, always of the latest state, so a level
  * set while the start's write runs is never overwritten by it. `stop()` removes the file on a clean stop, when it is still
- * this board's. `run` records a write's failure (the server's loops.run); the writer itself never throws.
+ * this board's. `run` records a write's failure (the server's loops.run); the writer itself never throws. `slots({ away, at })` gives
+ * the number of test runs at each write, from the Away switch that this write carries and the moment of its beat (Away part 3).
  */
-export function modeWriter({ file, owner, now = Date.now, write = writeAtomic, remove = path => rm(path, { force: true }), run = fn => fn() }) {
+export function modeWriter({ file, owner, slots = () => null, now = Date.now, write = writeAtomic, remove = path => rm(path, { force: true }), run = fn => fn() }) {
   let state = null
   let masks
   let chain = Promise.resolve()
@@ -163,15 +166,16 @@ export function modeWriter({ file, owner, now = Date.now, write = writeAtomic, r
         written = null
         return
       }
-      const mode = modeOf({ ...state, masks, owner, beat: now() })
+      const at = now()
+      const mode = modeOf({ ...state, masks, slots: slots({ away: state.away, at }), owner, beat: at })
       await write(file, `${JSON.stringify(mode)}\n`)
       written = mode
     })).catch(() => {})
     return chain
   }
   return {
-    level({ level, since, who }) {
-      state = { level, since, who }
+    level({ level, since, who, away = null }) {
+      state = { level, since, who, away }
       return flush()
     },
     masks(found) {

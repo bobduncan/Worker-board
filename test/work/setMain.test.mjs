@@ -153,8 +153,8 @@ test('verifier 2, 7: the set word for Main and its hand-over are written in one 
   const one = await garden(opusStep('B1163'))
   try {
     const batches = []
-    const sayAll = one.outbox.sayAll.bind(one.outbox)
-    one.outbox.sayAll = async added => { batches.push(added.map(message => message.id)); return sayAll(added) }
+    const sayKept = one.outbox.sayKept.bind(one.outbox)
+    one.outbox.sayKept = async added => { batches.push(added.map(message => message.id)); return sayKept(added) }
     const first = await one.decide(await one.lane(), NOW)
     assert.deepEqual(batches, [[first.envelope.waitsFor, first.envelope.id]])
   } finally { await cleanUp(one.dir) }

@@ -40,8 +40,8 @@ const check = (id, board, seen = new Map()) => {
   return Object.defineProperty(found, 'observed', { value: observed, enumerable: false })
 }
 
-test('the watch rules: thirty-three, report only, each with what it says (signals change 4: wake-failed and nobody-answers-wakes; B1271: start-untaken)', () => {
-  assert.deepEqual(WATCH_RULES.map(one => one.id), ['stale-suspended', 'ready-while-free', 'overlap-idle', 'working-not-running', 'opus-wait', 'skip-repeats', 'repair-repeats', 'browser-leaks', 'undelivered', 'report-check-twice', 'old-mod', 'odd-effort', 'review-stuck', 'dropped-fix', 'review-held', 'chain-long', 'open-fix', 'stale-checkpoint', 'effort-mismatch', 'handover-held', 'handover-unanswered', 'clear-owed-repeat', 'wake-failed', 'start-untaken', 'nobody-answers-wakes', 'check-unreachable', 'old-limit-reading', 'board-deaf', 'board-slow', 'week-stop-ignored', 'five-hour-stop-ignored', 'pause-stale', 'obsolete-wrong'])
+test('the watch rules: thirty-six (P3: line-stopped and line-lost; P2.1: wake-nothing-runs), report only, each with what it says (signals change 4: wake-failed and nobody-answers-wakes; B1271: start-untaken)', () => {
+  assert.deepEqual(WATCH_RULES.map(one => one.id), ['stale-suspended', 'ready-while-free', 'line-stopped', 'line-lost', 'overlap-idle', 'working-not-running', 'opus-wait', 'skip-repeats', 'repair-repeats', 'browser-leaks', 'undelivered', 'report-check-twice', 'old-mod', 'odd-effort', 'review-stuck', 'dropped-fix', 'review-held', 'chain-long', 'open-fix', 'stale-checkpoint', 'effort-mismatch', 'handover-held', 'handover-unanswered', 'clear-owed-repeat', 'wake-failed', 'wake-nothing-runs', 'start-untaken', 'nobody-answers-wakes', 'check-unreachable', 'old-limit-reading', 'board-deaf', 'board-slow', 'week-stop-ignored', 'five-hour-stop-ignored', 'pause-stale', 'obsolete-wrong'])
   // Redesign Part 2: the rules of Main's queues are gone.
   // T8.5 step 6: the old hand-over rules are gone (their findings are handover-held and handover-unanswered now).
   for (const gone of ['idle-while-waiting', 'queued-not-running', 'not-cleared', 'not-taking']) assert.equal(WATCH_RULES.some(one => one.id === gone), false, gone)
@@ -274,7 +274,7 @@ test('repair-repeats (B590): a rule whose key carries an hour still counts by it
 })
 
 test('repair-repeats (B590): the rules\' tables say which count by key, also a rule that is gone', () => {
-  assert.deepEqual([...COUNTS_BY_KEY].sort(), ['blocked', 'none-ready', 'review-wait'])
+  assert.deepEqual([...COUNTS_BY_KEY].sort(), ['blocked', 'nobody-may-check', 'none-ready', 'old-hold', 'review-wait'])
   assert.equal(REPAIR_RULES.find(rule => rule.id === 'blocked').countsBy, 'key')
   assert.equal(REPAIR_RULES.some(rule => rule.id === 'review-wait'), false)
 })

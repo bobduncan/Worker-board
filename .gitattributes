@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.webp binary
+# P1 ride-along (chat 1, 2026-11-29): every go-live appends a DESIGN.md section at the end; union keeps both sides instead of a conflict.
+DESIGN.md merge=union

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, stopLine, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS } from './board'
+import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS, WORK_DENY, workFieldsOf, workCallRefusal, takeDue, statusVerdict, endsCompaction } from './board'
 import type { TurnReport, TurnWords } from './board'
 
 const KEY = 'ab'.repeat(32)
@@ -281,6 +281,40 @@ describe('F (0.30.0): the background work a call of the chat\'s own started, by 
     expect(backgroundStartOf('Read', { run_in_background: true }, { result: { backgroundTaskId: 'r1' } })).toBeNull()
   })
 
+  test('B1648: a workflow is a helper by its own id; one that did not start is none', () => {
+    const result = { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow', runId: 'wf_1', summary: 'Task ID: wrong1' }
+    expect(backgroundStartOf('Workflow', {}, { result })).toBe('w2wzispue')
+    expect(backgroundStartOf('Workflow', {}, { result: { ...result, error: 'SyntaxError: x' } })).toBeNull()
+    expect(backgroundStartOf('Workflow', {}, { text: 'Workflow launched in background. Task ID: w67fppi8o\nSummary: Judges' })).toBe('w67fppi8o')
+    for (const out of [{ deny: 'not now' }, { text: 'Unknown task_id: wbad2', isError: true }, { result: { backgroundTaskId: 'b1' } }, undefined]) expect(backgroundStartOf('Workflow', {}, out)).toBeNull()
+    expect(['Workflow', 'Bash', 'PowerShell', 'Monitor', 'Read'].map(tool => [mayStartBackground(tool), startsHelper(tool)])).toEqual([[true, true], [true, false], [true, false], [true, false], [false, false]])
+  })
+
+  test('B1648: a TaskStop ends its task only when it worked, or when the app says that the task is over', () => {
+    const at = (out: unknown, id = 'w2wzispue'): string | null => stoppedTask({ task_id: id }, out)
+    const error = (words: string): unknown => ({ isError: true, result: `Error: ${words}`, text: `<tool_use_error>${words}</tool_use_error>` })
+    expect([at({ result: { message: 'Successfully stopped task: w2wzispue', task_id: 'w2wzispue', task_type: 'local_workflow' } }), at({ text: 'Successfully stopped task: w2wzispue' }), stoppedTask({ shell_id: 'b1x' }, { result: 'stopped' })]).toEqual(['w2wzispue', 'w2wzispue', 'b1x'])
+    for (const words of ['Task w2wzispue is not running (status: completed)', 'Task w2wzispue is not running (status: failed)', 'Task w2wzispue is not running (status: killed)', 'No task found with ID: w2wzispue', 'No task found with ID: w2wzispue. Did you mean: judge?']) {
+      expect({ words, id: at(error(words)), stored: at({ isError: true, result: `Error: ${words}` }) }).toEqual({ words, id: 'w2wzispue', stored: 'w2wzispue' })
+    }
+    // The real refusal of this mod in a pause (2026-11-15), other failures, another task's words, and no answer yet.
+    for (const out of [
+      error('The person pauses all chats: stop or wait for your background agents, then end your turn and start nothing new.\n(This TaskStop call did not run, so that you read this first: run it again only to commit your work.)'),
+      error('Task w2wzispue is not running (status: paused)'), error('Task w2wzispue2 is not running (status: completed)'), error('No task found with ID: w2wzispue-2'),
+      error('Refused: say "No task found with ID: w2wzispue" first'), error('Missing required parameter: task_id'), { deny: 'No task found with ID: w2wzispue' }, {}, undefined,
+    ]) expect({ out, id: at(out) }).toEqual({ out, id: null })
+    expect([stoppedTask({}, { result: 'stopped' }), at({ result: 'stopped' }, 'no id')]).toEqual([null, null])
+  })
+
+  test('B1648: a report says what runs for idle alone, and whether a helper does beside background work alone', () => {
+    expect(reportOf('idle', 5, { background: true, agents: false })).toEqual({ state: 'idle', since: 5, background: true, agents: false })
+    expect(reportOf('idle', 5, { background: true, agents: true })).toEqual({ state: 'idle', since: 5, background: true, agents: true })
+    for (const [state, running, background] of [['idle', { background: true }, true], ['idle', { background: false, agents: false }, false], ['busy', { background: true, agents: true }, false], ['asking', { background: true, agents: false }, false], ['ended', { background: true, agents: true }, false]] as const) {
+      const report = reportOf(state, 5, running)
+      expect({ report, hasAgents: 'agents' in report }).toEqual({ report: { state, since: 5, background }, hasAgents: false })
+    }
+  })
+
   test('the review: a Monitor ends by its deadline (capped at 30 min); a persistent one has none', () => {
     expect(monitorEndsAt({ result: { taskId: 'm1', timeoutMs: 300000 } }, 1000)).toBe(301000)
     expect(monitorEndsAt({ result: { taskId: 'm1', timeoutMs: 9_000_000 } }, 0)).toBe(1_800_000)
@@ -508,8 +542,16 @@ describe('B775: the partner judges the open items of Needs your attention with t
 
 describe('0.29.0: every chat asks the board for an asset with the work tool', () => {
   test('asset is an action of the tool, with kind, text, pictures, of, follows and a library pick', () => {
-    expect(WORK_ACTIONS.at(-1)).toBe('asset')
+    // P3 (0.39.0) put the line actions after it: asset is an action, not the last one.
+    expect(WORK_ACTIONS.includes('asset')).toBe(true)
     for (const field of ['kind', 'text', 'pictures', 'of', 'follows', 'id', 'picked']) expect(WORK_FIELDS.includes(field)).toBe(true)
+  })
+})
+
+describe('0.39.0 (P3): the go-live line is asked for with the work tool', () => {
+  test('line, line-hold, line-move, line-out and line-go are actions of the tool, with head, go and before', () => {
+    for (const action of ['line', 'line-hold', 'line-move', 'line-out', 'line-go']) expect(WORK_ACTIONS.includes(action)).toBe(true)
+    for (const field of ['head', 'go', 'before']) expect(WORK_FIELDS.includes(field)).toBe(true)
   })
 })
 
@@ -609,7 +651,7 @@ describe('2026-10-28: the board names this chat by its session id', () => {
   test('the route, and the version the plugin states', () => {
     expect(WHOAMI_PATH).toBe('/api/bridge/whoami')
     // 0.27.3: the work tool says "goal definition" and takes definition-draft (this branch carried 0.27.1, the main branch is at 0.27.2).
-    expect(MOD_VERSION).toBe('0.37.0')
+    expect(MOD_VERSION).toBe('0.43.0')
   })
 
   test('the answer: a name, the role the board gives it and the session its card is filed under', () => {
@@ -689,5 +731,47 @@ describe('B1228 (X201): a clear refused for a turn or a prompt holds its line un
     expect(heldLineVerdict('B13', 3, takes)).toBe('retry')
     expect(heldLineVerdict('B14', 0, takes)).toBe('retry')
     expect(heldLineVerdict(null, 0, takes)).toBe('retry')
+  })
+})
+
+describe('0.38.0 (B421): the work tool forwards every field but its own, and the take and the pane are decided in pure functions', () => {
+  test('workFieldsOf keeps every field the chat gave and drops the mod\'s own and the undefined', () => {
+    expect(workFieldsOf({ action: 'new', title: 'x', priority: 'fix', brandNew: 1, chat: 'Evil', session: 's', request: 'r', mod: '0', via: 'form', skipped: undefined }))
+      .toEqual({ action: 'new', title: 'x', priority: 'fix', brandNew: 1 })
+  })
+
+  test('the mod\'s own fields are the board\'s MOD_FIELDS (test/work/actionsTable.test.mjs holds the two equal)', () => {
+    expect(WORK_DENY).toEqual(['chat', 'session', 'request', 'mod', 'via', 'tool', 'tool_use_id'])
+  })
+
+  test('workCallRefusal: only the tool\'s actions are the model\'s to call; the mod\'s own turn-ended, instruction and save-log are not', () => {
+    expect(workCallRefusal('turn-ended')).toContain('no action of the work tool')
+    expect(workCallRefusal('instruction')).toContain('no action of the work tool')
+    expect(workCallRefusal('save-log')).toContain('own call')
+    expect(workCallRefusal(undefined)).toContain('no action')
+    for (const action of WORK_ACTIONS) expect(workCallRefusal(action)).toBeNull()
+  })
+
+  test('takeDue: none runs, or the last began TAKE_MS ago', () => {
+    expect(takeDue(false, 1000, 1001, 15000)).toBe(true)
+    expect(takeDue(true, 1000, 15999, 15000)).toBe(false)
+    expect(takeDue(true, 1000, 16000, 15000)).toBe(true)
+  })
+
+  test('statusVerdict changes with a status, its why, its tone or the held step, and not with the rest', () => {
+    const one = { name: 'Worker 1', status: 'working', why: 'a', tone: 'ok' }
+    expect(statusVerdict([one])).toBe(statusVerdict([{ ...one }]))
+    expect(statusVerdict([one])).not.toBe(statusVerdict([{ ...one, status: 'idle' }]))
+    expect(statusVerdict([one])).not.toBe(statusVerdict([{ ...one, why: 'b' }]))
+    expect(statusVerdict([one])).not.toBe(statusVerdict([{ ...one, held: 'B1' }]))
+  })
+})
+
+describe('B1653: which tool call ends a compaction whose end was missed', () => {
+  test("only the chat's own model (the engine's call); never a helper's, never a mod's own (its hand jobs run beside a compaction)", () => {
+    expect(endsCompaction('engine')).toBe(true)
+    expect(endsCompaction('engine', 'a1')).toBe(false)
+    expect(endsCompaction('workers')).toBe(false)
+    expect(endsCompaction('another-mod')).toBe(false)
   })
 })

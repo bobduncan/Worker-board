@@ -5,7 +5,7 @@
 import * as nodeFs from 'node:fs'
 import { join, dirname } from 'node:path'
 
-import { writeAtomic } from '../write.mjs'
+import { absentAs, again, writeAtomic } from '../write.mjs'
 import { FOCUS_LINE } from '../goals.mjs'
 import { blobOf, blobOfFile, ensureDataClone, fastForward, hasIdentity, lines, readIfThere, remoteBranch } from './git.mjs'
 import { loadGuards } from './guards.mjs'
@@ -150,7 +150,9 @@ export async function load(roots, options = {}, deps) {
   if (carriedText !== null) {
     // A first load has no config.json here (roots.config null): nothing of this PC's to keep. Review 4: what this PC keeps is its RAW
     // config.json (codex, label, sync, %ENV% paths as written), never the parsed config with its defaults.
-    const currentRaw = roots.config === null ? {} : await fs.readFile(join(roots.boardDir, 'config.json'), 'utf8').then(text => JSON.parse(text.replace(/^\uFEFF/, '')) ?? {}).catch(() => roots.config ?? {})
+    // B1707 (chat 1's review): config.json is written back below, so only one that is not there or does not parse falls back to the
+    // parsed config; any other error (tried again first) stops the load before this PC's settings are written over.
+    const currentRaw = roots.config === null ? {} : await again(() => fs.readFile(join(roots.boardDir, 'config.json'), 'utf8')).then(text => JSON.parse(text.replace(/^\uFEFF/, '')) ?? {}).catch(error => { if (error?.code === 'ENOENT' || error instanceof SyntaxError) return roots.config ?? {}; throw error })
     const next = set.settingsFromCarry(JSON.parse(carriedText), { project: roots.project, boardDir: roots.boardDir, current: currentRaw })
     if (!dryRun) { await writeAtomic(join(roots.boardDir, 'config.json'), `${JSON.stringify(next, null, 2)}\n`); journal(join(roots.boardDir, 'config.json')) }
   }
@@ -174,7 +176,8 @@ export async function load(roots, options = {}, deps) {
   if (options.userSettings) {
     const carriedUser = await fs.readFile(join(roots.dataDir, 'settings', 'user.json'), 'utf8').then(text => JSON.parse(text)).catch(() => null)
     if (carriedUser !== null) {
-      const theirsText = await fs.readFile(roots.userSettingsFile, 'utf8').catch(() => '{}')
+      // B1707 (chat 1's review): written back below, so only a file that is not there is '{}'; any other error stops the load.
+      const theirsText = await again(() => fs.readFile(roots.userSettingsFile, 'utf8')).catch(absentAs('{}'))
       const theirs = JSON.parse(theirsText)
       const merged = set.mergeUserSettings(theirs, carriedUser)
       added = merged.added ?? []
