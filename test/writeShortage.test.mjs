@@ -49,6 +49,8 @@ test('B1707: no file can be opened for good: each read and write gives up with i
   assert.deepEqual(run.after, run.old, 'nothing emptied or torn')
   assert.deepEqual(run.beside, [], 'nothing left beside')
   // B1707 (chat 1's review of e9ed23bb): the write itself met the shortage, at its first new file beside the target.
+  // B1766: the order holds the result of each write's first open beside (opened, or failed with its code), whatever it was.
+  for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) assert.ok(run.order.some(line => line.startsWith(`${name} write: the write's first open beside: `)), `${name}: no result of its first open in the order ${JSON.stringify(run.order)}`)
   for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) assert.ok(run.shortAtWrite[name] >= 1, `${name}: its write met the shortage`)
 })
 
@@ -57,6 +59,9 @@ test('B1707: a shortage that ends while they try again: every read and write wor
   madeShortages(run)
   assert.equal(run.code, 'EMFILE')
   assert.deepEqual(run.out.filter(one => one.out !== 'worked'), [])
+  // B1766: the first stage's shortage ends on the first EMFILE one of the seven met: so at least one first try met it, and each says what it came to.
+  assert.deepEqual(Object.keys(run.firstStage).sort(), ['append', 'goal map', 'lag log', 'project settings', 'read', 'store item', 'writeAtomic'])
+  assert.ok(Object.values(run.firstStage).some(one => one.met), `no first-stage run met the shortage; their first tries: ${JSON.stringify(run.firstStage)}; the order was ${JSON.stringify(run.order)}`)
   const { after } = run
   assert.equal(after['full.json'], '{"a":2}')
   assert.equal(after['log.jsonl'], '{"n":1}\n{"n":2}\n', 'appended once')
@@ -70,6 +75,8 @@ test('B1707: a shortage that ends while they try again: every read and write wor
   assert.equal(after['lag2.jsonl'].trim().split('\n').length, 1)
   assert.deepEqual([JSON.parse(after['board/app-account.json']).by, JSON.parse(after['board/app-account.json']).kept], ['person', 'yes'], 'the record\'s other fields kept')
   assert.deepEqual(run.beside, [])
+  // B1766: the order holds the result of each write's first open beside (opened, or failed with its code), whatever it was.
+  for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) assert.ok(run.order.some(line => line.startsWith(`${name} write: the write's first open beside: `)), `${name}: no result of its first open in the order ${JSON.stringify(run.order)}`)
   for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) assert.ok(run.shortAtWrite[name] >= 1, `${name}: its write met the shortage, and tried again; the order was ${JSON.stringify(run.order)}`)
 })
 

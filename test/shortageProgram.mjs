@@ -1,12 +1,13 @@
 // B1707: a program of its own for writeShortage.test.mjs. It really opens files until no more can be opened (EMFILE: about
 // 8,189 on Windows), then runs the board's reads and writes of kept files, and prints what came of each as JSON.
 //   node test/shortageProgram.mjs <folder> good   the shortage lasts until every one of them ended
-//   node test/shortageProgram.mjs <folder> ends   it ends while they try again (64 files are closed): in the first stage 150 ms after it started
-//                                                 (nothing there depends on one meeting it), in every later stage on an event, never a clock
-//                                                 (B1766): when the read or the write that must meet it has met EMFILE
+//   node test/shortageProgram.mjs <folder> ends   it ends while they try again (64 files are closed), always on an event, never a clock (B1766): in the first
+//                                                 stage when the first of its seven runs has met EMFILE, in every later stage when the read or the
+//                                                 write that must meet it has. The JSON says what each first try of the first stage came to.
 // A shortage gives each read or write its error after its tries; nothing is emptied, torn, left beside or there twice.
 
 import { closeSync, openSync } from 'node:fs'
+import * as fsp from 'node:fs/promises'
 import { mkdir, open, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -67,24 +68,46 @@ const run = (name, work) => {
   const start = performance.now()
   return work().then(() => ({ name, out: 'worked' }), error => ({ name, out: error.code ?? error.message })).then(one => ({ ...one, ms: Math.round(performance.now() - start) }))
 }
-/** The first stage's shortage ends on a clock: its reads and writes only have to work; none of its checks needs one to meet the shortage. */
-const endingByClock = () => (mode === 'ends' ? new Promise(done => setTimeout(() => { free(64); mark('first stage', 'shortage ended (clock)'); done() }, 150)) : null)
 /** A later stage's shortage ends when the read or write that must meet it has (an event). */
 const endingByEvent = (stage, why) => { if (mode === 'ends') { free(64); mark(stage, `shortage ended (${why})`) } }
 
 fill()
 const count = held.length
-const ended = endingByClock()
+/**
+ * B1766: the first stage's seven runs each get the real files, wrapped: what the run's first open or read came to ('worked' or 'failed <code>')
+ * is kept, and the shortage ends (an event) the first time any of the seven meets EMFILE. Never wait for all seven: a run gives up about
+ * 400 ms after its first failure, so waiting for a slow one would bring the load back.
+ */
+const firstStage = {}
+let firstEnded = false
+const stageFiles = name => {
+  let seen = false
+  firstStage[name] = { first: null, met: false }
+  const watch = work => async (...args) => {
+    try {
+      const got = await work(...args)
+      if (!seen) { seen = true; firstStage[name].first = 'worked' }
+      return got
+    } catch (error) {
+      if (!seen) { seen = true; firstStage[name].first = `failed ${error?.code ?? error.message}` }
+      if (error?.code === 'EMFILE') {
+        firstStage[name].met = true
+        if (!firstEnded) { firstEnded = true; mark('first stage', `${name}'s first try: ${firstStage[name].first}`); endingByEvent('first stage', `${name} met it`) }
+      }
+      throw error
+    }
+  }
+  return { ...fsp, open: watch(fsp.open), readFile: watch(fsp.readFile) }
+}
 const out = await Promise.all([
-  run('read', () => again(() => readFile(path('full.json'), 'utf8'))),
-  run('append', () => appendLines(path('log.jsonl'), '{"n":2}')),
-  run('writeAtomic', () => writeAtomic(path('full.json'), '{"a":2}')),
-  run('store item', async () => { const done = await writeNames(path('store'), { names: { new: 1 } }); if (!done.ok) throw Object.assign(new Error(done.why), { code: /EMFILE|ENFILE/.exec(done.why)?.[0] }) }),
-  run('goal map', async () => { const done = await rewrite(path('goals.md'), before => ({ ok: true, text: `${before}- [ ] G2 New\n` }), goalFiles); if (!done.ok) throw new Error(done.why) }),
-  run('project settings', async () => { const done = await allowCodeJobs({ project: path('project'), tools: ['New'] }); if (!done.ok) throw new Error(done.why) }),
-  run('lag log', () => lagRecorder({ file: path('lag.jsonl'), cores: 1, probe: async () => null }).tidy()),
+  run('read', () => { const fs = stageFiles('read'); return again(() => fs.readFile(path('full.json'), 'utf8')) }),
+  run('append', () => appendLines(path('log.jsonl'), '{"n":2}', stageFiles('append'))),
+  run('writeAtomic', () => writeAtomic(path('full.json'), '{"a":2}', stageFiles('writeAtomic'))),
+  run('store item', async () => { const done = await writeNames(path('store'), { names: { new: 1 } }, stageFiles('store item')); if (!done.ok) throw Object.assign(new Error(done.why), { code: /EMFILE|ENFILE/.exec(done.why)?.[0] }) }),
+  run('goal map', async () => { const done = await rewrite(path('goals.md'), before => ({ ok: true, text: `${before}- [ ] G2 New\n` }), stageFiles('goal map')); if (!done.ok) throw new Error(done.why) }),
+  run('project settings', async () => { const done = await allowCodeJobs({ project: path('project'), tools: ['New'], fs: stageFiles('project settings') }); if (!done.ok) throw new Error(done.why) }),
+  run('lag log', () => { const fs = stageFiles('lag log'); return lagRecorder({ file: path('lag.jsonl'), cores: 1, probe: async () => null, read: file => fs.readFile(file, 'utf8'), write: (file, text) => writeUnflushed(file, text, fs) }).tidy() }),
 ])
-await ended
 free(held.length)
 
 /** The `wx` opens of a new file beside each target that ended with EMFILE (chat 1's review: proof that the write met the shortage). */
@@ -96,17 +119,24 @@ const shortAtWrite = {}
  */
 const watchedOpen = (target, stage) => {
   let started = false
+  let seen = false
   let met = false
   shortAtWrite[target] = 0
   return async (file, flags, ...rest) => {
     const isBeside = flags === 'wx' && String(file).startsWith(`${path(target)}.`) && String(file).endsWith('.tmp')
     if (isBeside && !started) { started = true; fill(stage); mark(stage, 'the write\'s first open beside starts') }
     try {
-      return await open(file, flags, ...rest)
+      const one = await open(file, flags, ...rest)
+      if (isBeside && !seen) { seen = true; mark(stage, 'the write\'s first open beside: opened') }
+      return one
     } catch (error) {
-      if (isBeside && error?.code === 'EMFILE') {
-        shortAtWrite[target] += 1
-        if (!met) { met = true; mark(stage, 'the write\'s open beside met EMFILE'); endingByEvent(stage, 'the write met it') }
+      if (isBeside) {
+        // The result first (whatever it is), then whether it is the EMFILE that ends the shortage.
+        if (!seen) { seen = true; mark(stage, `the write's first open beside: failed ${error?.code ?? error?.message}`) }
+        if (error?.code === 'EMFILE') {
+          shortAtWrite[target] += 1
+          if (!met) { met = true; endingByEvent(stage, 'the write met it') }
+        }
       }
       throw error
     }
@@ -118,17 +148,21 @@ const watchedOpen = (target, stage) => {
  */
 const afterRead = (name, target) => {
   let started = false
+  let seen = false
   let met = false
   return {
     ...goalFiles,
     open: watchedOpen(target, `${name} write`),
     readFile: async (file, ...rest) => {
+      const wasStarted = started
       try {
         const text = await readFile(file, ...rest)
+        if (wasStarted && !seen) { seen = true; mark(`${name} read`, 'the first read after it: worked') }
         if (file === path(name) && !started) { started = true; fill(`${name} read`) }
         return text
       } catch (error) {
-        if (started && !met && error?.code === 'EMFILE') { met = true; mark(`${name} read`, 'a read met EMFILE'); endingByEvent(`${name} read`, 'a read met it') }
+        if (wasStarted && !seen) { seen = true; mark(`${name} read`, `the first read after it: failed ${error?.code ?? error?.message}`) }
+        if (wasStarted && !met && error?.code === 'EMFILE') { met = true; endingByEvent(`${name} read`, 'a read met it') }
         throw error
       }
     },
@@ -167,4 +201,4 @@ free(held.length)
 
 const after = {}
 for (const name of Object.keys(old)) after[name] = await readFile(path(name), 'utf8').catch(error => `(${error.code})`)
-console.log(JSON.stringify({ code, count, out, old, after, shortAtWrite, fills, order }))
+console.log(JSON.stringify({ code, count, out, old, after, shortAtWrite, fills, order, firstStage }))
