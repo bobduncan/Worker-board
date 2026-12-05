@@ -92,11 +92,11 @@ test('matrix: the cases a-h, a pinned load starts under start /AFFINITY with its
   assert.match(loadCommand(caseOf('h')), /^start "" \/B \/WAIT \/LOW \/AFFINITY C00000 cmd \/d \/s \/c "node tools\/visual\/getChromium\.mjs && npx vitest run -c vitest\.screens\.config\.ts"$/)
   assert.equal(folderOf(caseOf('e'), { game: 'G', card: 'C' }), 'C')
   assert.equal(folderOf(caseOf('f'), { board: 'B' }), 'B')
-  const args = queuedCaseArgs('c', { out: 'C:/d/s0.jsonl', game: 'C:/Web/lava tactics', card: undefined })
+  const args = queuedCaseArgs('c', { out: 'C:/d/s0.jsonl', game: 'C:/Repo/game tactics', card: undefined })
   assert.match(args[0], /one-at-a-time\.mjs$/)
   assert.equal(args[1], 'perf-s0-c')
   assert.equal(args[2], '--')
-  assert.match(args[3], /matrix\.mjs" --case c --out C:\/d\/s0\.jsonl --game "C:\/Web\/lava tactics"$/)
+  assert.match(args[3], /matrix\.mjs" --case c --out C:\/d\/s0\.jsonl --game "C:\/Repo\/game tactics"$/)
   assert.doesNotMatch(args.join(' '), /HEAVY_RUN_FIRST/, 'never ahead of a landing gate')
   assert.match(groupOf({ label: 'perf-s0-c', cwd: 'C:/x' }), /perf probe/)
 })
@@ -115,10 +115,10 @@ const at = (local, extra = {}) => ({ at: new Date(local).toISOString(), ...extra
 
 test('run share: wait against run per day, the slot busy counted once, kinds, gates landed and refused, the test share of a step', () => {
   const lines = [
-    at('2026-11-25T10:00:00', { label: 'check', cwd: 'C:/Web/lava-tactics-b7', waitedS: 600, ranS: 120, exit: 0 }),
-    at('2026-11-25T10:05:00', { label: 'check', cwd: 'C:/Web/lava-tactics-b7', waitedS: 300, ranS: 60, exit: 1 }),
+    at('2026-11-25T10:00:00', { label: 'check', cwd: 'C:/Repo/game-b7', waitedS: 600, ranS: 120, exit: 0 }),
+    at('2026-11-25T10:05:00', { label: 'check', cwd: 'C:/Repo/game-b7', waitedS: 300, ranS: 60, exit: 1 }),
     at('2026-11-25T10:00:00', { label: 'test', cwd: 'C:/T/land-gate-1', waitedS: 0, ranS: 900, exit: 0 }),
-    at('2026-11-25T12:00:00', { label: 'check', cwd: 'C:/Web/lava-tactics-b8', waitedS: 0, ranS: 8 * 3600, exit: 0 }),
+    at('2026-11-25T12:00:00', { label: 'check', cwd: 'C:/Repo/game-b8', waitedS: 0, ranS: 8 * 3600, exit: 0 }),
     'not json',
   ]
   const runs = parseRuns(lines.map(l => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n'))

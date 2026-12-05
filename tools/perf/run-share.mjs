@@ -7,6 +7,7 @@
 //   node tools/perf/run-share.mjs [--days N] [--day YYYY-MM-DD] [--until <time>] [--json]
 //   (--until: only what had happened by then, to compare with an earlier reading)
 
+import '../../src/gitEnv.mjs' // first (F125)
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
