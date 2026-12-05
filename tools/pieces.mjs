@@ -10,7 +10,7 @@
 // folder: the worktree (its top); results: a folder outside it, on the same drive, of this job alone; script: its file, or a list with each
 // other file it reads. A piece that must make a test fail (a mutant) uses caught(), never `ok: !got.ok`: that counts a test file that cannot load
 // (a typing error) as a catch, and names no case. caught() is right only when a case failed by an assertion (or by its own named time limit) and
-// its words name that case (with an async tests(): `caught(await tests())`, a promise is refused); answerOf gives no answer for a green run in which no case ran (a --test-name-pattern that no case has; give it `{ cwd: folder }` so that the file is known by its path). In tap, a catch by the last case reads as no answer (src/landing.mjs, safe). A piece's run (and the control) gives `{ answer, ok, text, limit }`: whether it has an answer at all, whether that is
+// its words name that case (with an async tests(): `caught(await tests())`, a promise is refused); answerOf gives no answer for a green run in which no case ran (a --test-name-pattern that no case has; give it `{ cwd: folder }` so that the file is known by its path). In tap, a catch by the last case reads as no answer (src/landing.mjs, safe). Known limit: a case whose name has no space and ends like a file's path (`a.mjs`) is read as a file. A piece's run (and the control) gives `{ answer, ok, text, limit }`: whether it has an answer at all, whether that is
 // right, its words, and whether a test's own time limit gave it (answerOf says when; never that of a subtest of a test()). Anything else, also an
 // error, is no answer.
 // - A result is saved only with an answer, whole (a new file, moved into place), and counts only for exactly the same commit, script texts,
@@ -322,30 +322,49 @@ const isFile = (name, cwd = process.cwd()) => {
   const at = resolve(cwd, name)
   return (existsSync(at) && statSync(at).isFile()) || /^\S+\.[cm]?[jt]sx?$/.test(name)
 }
-/** The names of the cases a run lists, as passed or failed, in both reporters (spec's ✔ and ✖ lines, tap's ok and not ok lines). A skipped or todo case is none. */
-const casesOf = (output, cwd) => output.split(/\r?\n/).flatMap((line) => {
-  const spec = /^\s*[✔✖] (.+) \([\d.]+ms\)(?: # (.*))?$/.exec(line)
-  const tap = spec === null ? /^\s*(?:not )?ok \d+ - (.+?)(?: # (.*))?$/.exec(line) : null
-  const [, name, note = ''] = spec ?? tap ?? []
-  return name === undefined || /^(?:SKIP|TODO)\b/i.test(note) || isFile(name, cwd) ? [] : [name]
-})
+/** Whether the ok / not ok line at `n` of tap's list closes a suite (its yaml says `type: 'suite'`), not a case. */
+const tapSuite = (lines, n) => {
+  for (const line of lines.slice(n + 1, n + 40)) {
+    if (/^\s*type: 'suite'/.test(line)) return true
+    if (/^\s*(?:\.\.\.|(?:not )?ok \d+ )/.test(line) || /^\s*# Subtest/.test(line)) return false
+  }
+  return false
+}
+/**
+ * The names of the leaf cases a run lists, as passed or failed, in both reporters (spec's ✔ and ✖ lines, tap's ok and not ok lines). None of these
+ * is one: a skipped or todo case (any mark after its duration or name), a suite (spec: a name that a `▶` line opened; tap: `type: 'suite'`),
+ * a test file.
+ */
+const casesOf = (output, cwd) => {
+  const lines = output.split(/\r?\n/)
+  const suites = new Set(lines.flatMap(line => /^(\s*)▶ (.+)$/.exec(line)?.slice(1).join('\0') ?? []))
+  return lines.flatMap((line, n) => {
+    const spec = /^(\s*)[✔✖] (.+?) \([\d.]+ms\)(?: # (.*))?$/.exec(line)
+    const tap = spec === null ? /^(\s*)(?:not )?ok \d+ - (.+?)(?: # (.*))?$/.exec(line) : null
+    const [, indent, name, note = ''] = spec ?? tap ?? []
+    const suite = spec === null ? tap !== null && tapSuite(lines, n) : suites.has(`${indent}\0${name}`)
+    return name === undefined || note !== '' || suite || isFile(name, cwd) ? [] : [name]
+  })
+}
 /** One failure's case: its name and the first line of its error (spec: the line after the name; tap: the line of `error:`). */
 const failureOfCase = (block) => {
   const lines = block.split('\n')
-  const at = lines.findIndex(line => /^[✖] /.test(line))
-  if (at >= 0) return { name: /^✖ (.+?)(?: \([\d.]+ms\))?$/.exec(lines[at])?.[1], error: lines[at + 1]?.trim() ?? '' }
+  const at = lines.findIndex(line => /^[✖⚠] /.test(line))
+  // A todo case that fails shows as ⚠ (spec) or with a mark after its name (tap): it is no failure of the run, and no catch.
+  if (at >= 0) return { name: /^[✖⚠] (.+?)(?: \([\d.]+ms\))?(?: # .*)?$/.exec(lines[at])?.[1], error: lines[at + 1]?.trim() ?? '', todo: lines[at].startsWith('⚠') || /\) # /.test(lines[at]) }
   const name = /^\s*not ok \d+ - (.+?)(?: # .*)?$/.exec(lines[0])?.[1]
+  const todo = / # /.test(lines[0].replace(/^\s*not ok \d+ - /, ''))
   const from = lines.findIndex(line => /^\s*error:/.test(line))
   const error = from < 0 ? '' : [lines[from].replace(/^\s*error:\s*(?:[|>][-+]?)?/, ''), ...lines.slice(from + 1)].map(line => line.trim()).find(line => line !== '') ?? ''
-  return { name, error: error.replace(/^'(.*)'$/, '$1') }
+  return { name, error: error.replace(/^'(.*)'$/, '$1'), todo }
 }
 /** Whether a failure is a test file's own (it cannot load, or throws outside a case): its name is the very file its own text names. */
 const failedWhole = (block, name) => name !== undefined && placeOf(block) !== undefined && samePlace(name, placeOf(block))
 /** The first case that failed by an assertion: `"<name>": <the error's first line>`; undefined when none did (a file that cannot load has none). */
 const assertedBy = (output) => {
   for (const block of failuresOf(output)) {
-    const { name, error } = failureOfCase(block)
-    if (/code: 'ERR_ASSERTION'/.test(block) && name !== undefined && !failedWhole(block, name)) return `"${name}": ${error}`
+    const { name, error, todo } = failureOfCase(block)
+    if (/code: 'ERR_ASSERTION'/.test(block) && name !== undefined && !todo && !failedWhole(block, name)) return `"${name}": ${error}`
   }
   return undefined
 }

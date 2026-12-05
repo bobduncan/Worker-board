@@ -26,6 +26,9 @@ const FILES = {
   // A case whose name ends like a file's path, one skipped and one todo.
   'test/path.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('reads the value of src/value.mjs', () => { assert.equal(value, 1) })\n`,
   'test/skipped.test.mjs': `${HEAD}test('skipped one', { skip: true }, () => {})\ntest('todo one', { todo: true }, () => {})\n`,
+  // A suite whose only case is skipped, and a failing todo beside a case that throws a plain Error.
+  'test/suite.test.mjs': `${HEAD}import { describe, it } from 'node:test'\ndescribe('a suite', () => { it('only skipped', { skip: true }, () => {}) })\n`,
+  'test/todo.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('todo that asserts', { todo: 'later' }, () => { assert.equal(value, 1) })\ntest('plain case', () => { if (value !== 1) throw new Error('plain') })\ntest('another passing case', () => {})\n`,
   'test/slow.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('waits for the value', { timeout: 300 }, async () => { if (value !== 1) await new Promise(() => {}) })\n`,
 }
 const NAMED = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'core.autocrlf=false']
@@ -170,6 +173,20 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
     for (const start of Object.keys(START)) assert.equal((await play({ start, change: HARMLESS, args: ['test/skipped.test.mjs'], control: FILE })).state, 'no answer', start)
   })
 
+  it('a suite whose only case is skipped has no case: no answer, in every reporter', async () => {
+    for (const start of Object.keys(START)) assert.equal((await play({ start, change: HARMLESS, args: ['test/suite.test.mjs'], control: FILE })).state, 'no answer', start)
+  })
+
+  it('a todo case that fails by an assertion is no catch: with a plain-Error case beside it the mutant is not caught', async () => {
+    for (const start of ['tools/test.mjs', 'node --test', 'node --test, tap']) {
+      const got = await play({ start, change: CAUGHT, args: ['test/todo.test.mjs'] })
+      assert.notEqual(got.state, 'caught', `${start}: ${got.piece?.text}`)
+    }
+    const spec = await play({ start: 'node --test', change: CAUGHT, args: ['test/todo.test.mjs'] })
+    assert.equal(spec.state, 'not caught')
+    assert.match(spec.piece.text, /no case failed by an assertion/)
+  })
+
   it('with tools/test.mjs a file whose cases are all gone is named in the words, with its reason', async () => {
     const got = await play({ start: 'tools/test.mjs', change: EMPTY, args: ['test/list.test.mjs'] })
     assert.equal(got.state, 'not caught')
@@ -209,10 +226,15 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
     assert.equal(run(spec('✔ reads the value of src/stepStatus.mjs (0.5ms)')).ok, true)
     assert.equal(run(spec('✔ todo one (0.5ms) # TODO')).answer, false)
     assert.equal(run(spec('﹣ skipped one (0ms) # SKIP')).answer, false)
+    assert.equal(run(spec('✔ todo with a reason (0.5ms) # later because')).answer, false)
+    assert.equal(run(spec('▶ a suite\n  ﹣ only skipped (0ms) # SKIP\n✔ a suite (1ms)')).answer, false)
+    assert.equal(run(spec('▶ a suite\n  ✔ its case (0ms)\n✔ a suite (1ms)')).ok, true)
     const tap = lines => `TAP version 13\n${lines}\n1..1\n# tests 1\n# pass 1\n# fail 0\n`
     assert.equal(run(tap('# Subtest: a.test.mjs\nok 1 - a.test.mjs')).answer, false)
     assert.equal(run(tap('# Subtest: one\nok 1 - one')).ok, true)
     assert.equal(run(tap('# Subtest: one\nok 1 - one # SKIP')).answer, false)
     assert.equal(run(tap('# Subtest: one\nok 1 - one # TODO later')).answer, false)
+    assert.equal(run(tap('# Subtest: a suite\n    # Subtest: only skipped\n    ok 1 - only skipped # SKIP\nok 1 - a suite\n  ---\n  type: \'suite\'\n  ...')).answer, false)
+    assert.equal(run(tap('# Subtest: a suite\n    # Subtest: its case\n    ok 1 - its case\nok 1 - a suite\n  ---\n  type: \'suite\'\n  ...')).ok, true)
   })
 })
