@@ -120,7 +120,7 @@ function chatLines(view, now) {
     const runs = `runs ${familyOf(lane.model) ?? 'a model not known'} · ${chatEffort(lane) ?? 'effort not known'}`
     // The step it is on: its card's, else the one the store holds for it.
     // B1657: a card on the step back with it (state.mjs stepOfChat names it since) is read as that, below (`back`), never as a step it works on.
-    const backNow = role === 'worker' ? handedBackOf(view.items, lane.name, view.prefix) : null
+    const backNow = role === 'worker' ? handedBackOf(view.items ?? new Map(), lane.name, view.prefix) : null
     const cardId = lane.task?.stepId ?? null
     const onId = (cardId !== null && cardId !== backNow?.id ? cardId : null) ?? mine.find(item => HELD.slice(0, 3).includes(valueOf(item, 'State')))?.head.get('Id') ?? null
     const on = onId === null ? null : view.items.get(onId) ?? null

@@ -283,7 +283,7 @@ test('the live shape, end to end: the line at 5, at 20 the step goes back on the
   // The give-back path is the board's alone, and only for a step that chat holds.
   assert.equal((await one.as('Worker 1', { action: 'advance', id: 'B12', to: 'refined', giveBack: { chat: 'Worker 2', why: 'x' } }, at(26))).ok, false)
   const refused = await workApi({ action: 'advance', id: 'B12', to: 'refined', giveBack: { chat: 'Worker 1', why: giveBackWords('Worker 1', at(5)) } }, { dir: one.dir, now: at(26), prefix: '', as: 'server' })
-  assert.match(refused.why, /B12 is in progress for Worker 2: only a step taken or in progress for Worker 1 is given back/)
+  assert.match(refused.why, /B12 is in progress for Worker 2: only a step taken or in progress for Worker 1, or one back with it after a failed check, is given back/)
 })
 
 test('the give-back path: waiting on you only for a holder gone from the list; the reconciler never gives a step back at a refresh (mutant: the guard dropped)', async t => {

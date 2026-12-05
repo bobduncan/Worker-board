@@ -2014,7 +2014,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // B534; a parked step going on flipped "newest"). The lane's `held` adds the hand-over's step on top (buildState).
   const stepOfChat = name => {
     // B1657 (chat 1's advice E): the one list of what a chat holds (held.mjs `heldCandidatesOf`), with heldOf: a step back with it too.
-    const item = pickHeld(heldCandidatesOf(raw.work.items, name, prefix).items, name, prefix)
+    const item = pickHeld(heldCandidatesOf(raw.work?.items, name, prefix).items, name, prefix)
     if (item === undefined) return null
     const id = item.head.get('Id')
     const branch = item.head.get('Branch')
@@ -2099,7 +2099,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // B1657 (chat 1's advice A): a step back with it after a failed check (clearOwed.mjs `handedBackOf`, the one rule) is held for the lane: an
     // idle worker on it is stopped (interrupted, never free, so never Unknown), its background work is the task's. The asks, recap and asset
     // readings below stay on the steps it works on.
-    const isBack = handedBackOf(raw.work.items, chat.name, prefix) !== null
+    const isBack = raw.work?.items instanceof Map && handedBackOf(raw.work.items, chat.name, prefix) !== null
     const key = chat.name.toLowerCase()
     // The review of chat-reports: a blocking ask routed to the partner waits for the partner, never for the person (B392).
     const forPartner = waits.partner?.get(key) ?? []
