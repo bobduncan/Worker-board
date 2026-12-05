@@ -176,11 +176,13 @@ test('asked to go on, no progress: given back giveBackAfterMinutes after the lin
   assert.equal(status.why, 'B15 is back with it since 19:53; asked to go on at 20:00')
 })
 
-test('an earlier "go on" (from its build, before the check failed) never counts', () => {
-  const before = { id: 'g0', at: at(-30), to: 'Worker 2', command: HANDOVER_COMMAND, kind: RESUME_KIND, state: 'delivered', resume: resumeMarker('B15', at(-35)), line: 'go on with B15 from your checkpoint', step: null }
-  const due = decideAt(RESUME_MINUTES + 2, { envelopes: [before, told()] })
-  assert.equal(due.envelope?.kind, RESUME_KIND)
-  assert.equal(due.giveBack, null)
+test('the "go on" lines from its build, before the check failed, never count (not toward the most, not as asked)', () => {
+  const lines = [-40, -30].map((minutes, n) => ({ id: `g${n}`, at: at(minutes), to: 'Worker 2', command: HANDOVER_COMMAND, kind: RESUME_KIND, state: 'delivered', resume: resumeMarker('B15', at(minutes - 5)), line: 'go on with B15 from your checkpoint', step: null }))
+  const history = lines.map(one => `- ${stamp(one.at)} server: the board asked Worker 2 to go on (stopped since ${String(new Date(one.at - 5 * MIN).getHours()).padStart(2, '0')}:${String(new Date(one.at - 5 * MIN).getMinutes()).padStart(2, '0')})`)
+  const items = mapOf(back15({ more: history }))
+  const due = decideAt(RESUME_MINUTES + 2, { envelopes: [...lines, told()], items })
+  assert.equal(due.envelope?.kind, RESUME_KIND, 'a fresh line: the two old ones are not of this spell')
+  assert.equal(due.giveBack, null, 'and no give-back counted from an old line')
 })
 
 test('no give-back while its branch lands (the landing lock)', () => {
@@ -195,6 +197,21 @@ test('not told yet: an idle worker gets the back word once; a chat that cannot b
   const off = stopped(at(RESUME_MINUTES + 1), { state: 'off', isRunning: false, report: { state: 'busy', since: at(-2), background: false, at: at(-1) } })
   const goOn = decideAt(RESUME_MINUTES + 1, { envelopes: [], worker: off })
   assert.equal(goOn.envelope?.kind, RESUME_KIND, 'its "go on" line wakes it (wake case 1)')
+})
+
+test('a wait recorded on it holds back the "go on", the give-back and a new step, whatever its lane reads', () => {
+  const items = mapOf(back15({ head: `Waits on: chat 1 · its go to land · ${stamp(at(2))}` }))
+  const off = stopped(at(80), { state: 'off', isRunning: false, report: { state: 'busy', since: at(-2), background: false, at: at(-1) } })
+  const late = decideAt(80, { items, worker: off })
+  assert.deepEqual([late.envelope, late.giveBack], [null, null])
+  const parked = decide({ worker: stopped(at(3), { state: 'suspended' }), items, envelopes: [told()], now: at(3), ready: [{ id: 'B20' }] })
+  assert.equal(parked.give, null)
+})
+
+test('a wait recorded on it past its limit: the Late, as for any wait', () => {
+  const waiting = back15({ head: `Waits on: Lead · its go · ${stamp(at(2))}` })
+  const state = build({ items: [waiting], now: at(100) })
+  assert.equal(state.forYou.filter(one => one.kind === 'wait late').length, 1, JSON.stringify(state.forYou.map(one => [one.kind, one.title])))
 })
 
 test('a wait recorded on it: rule 1 closes a waiting back word and a waiting "go on"; after the wait the back word goes exactly once (must 4)', () => {
