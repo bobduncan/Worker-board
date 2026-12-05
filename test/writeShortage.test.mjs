@@ -35,12 +35,17 @@ const madeShortages = run => {
   assert.ok(run.fills.length >= 1, 'no shortage made at all')
   for (const one of run.fills) assert.equal(one.code, 'EMFILE', `no shortage made: ${one.code} after ${one.count} files (${one.stage})`)
 }
+/** B1766 (chat 1's check of a9060cf9): each read that met a shortage says what its first read after it came to. */
+const readsMarked = run => {
+  for (const name of ['project2/.claude/settings.local.json', 'config.json']) assert.ok(run.order.some(line => line.startsWith(`${name} read: the first read after it: `)), `${name}: no result of its first read in the order ${JSON.stringify(run.order)}`)
+}
 const onWindows = { skip: process.platform !== 'win32' && 'the count of open files is Windows\' own; elsewhere it can be very high' }
 
 test('B1707: no file can be opened for good: each read and write gives up with its error after its tries, and every kept file is as it was', onWindows, async t => {
   const run = await shortage(t, 'good')
   madeShortages(run)
   assert.equal(run.code, 'EMFILE')
+  readsMarked(run)
   for (const one of run.out.filter(one => one.name !== 'app account')) assert.notEqual(one.out, 'worked', `${one.name} met the shortage`)
   for (const one of run.out.filter(one => ['read', 'append', 'writeAtomic', 'store item', 'lag log', 'project settings, after their read', 'store item, after its read', 'lag log, after its read'].includes(one.name))) assert.equal(one.out, 'EMFILE', one.name)
   // B1707 (chat 1's review): the store's, the goal map's and the lag log's own write met the shortage too (their read came before it).
@@ -61,6 +66,12 @@ test('B1707: a shortage that ends while they try again: every read and write wor
   assert.deepEqual(run.out.filter(one => one.out !== 'worked'), [])
   // B1766: the first stage's shortage ends on the first EMFILE one of the seven met: so at least one first try met it, and each says what it came to.
   assert.deepEqual(Object.keys(run.firstStage).sort(), ['append', 'goal map', 'lag log', 'project settings', 'read', 'store item', 'writeAtomic'])
+  readsMarked(run)
+  assert.ok(Object.values(run.firstStage).every(one => one.first !== null), `every one of the seven has a first try: ${JSON.stringify(run.firstStage)}`)
+  // The first stage ended on an event (a run that met it), after that run's first try, never on a clock.
+  const ended = run.order.findIndex(line => line.startsWith('first stage: shortage ended ('))
+  const met = run.order.findIndex(line => /^first stage: [^:]+'s first try: failed EMFILE/.test(line))
+  assert.ok(ended >= 0 && !run.order[ended].includes('(clock)') && met >= 0 && met < ended, `the first stage ends on an event, after a run met it: ${JSON.stringify(run.order)}`)
   assert.ok(Object.values(run.firstStage).some(one => one.met), `no first-stage run met the shortage; their first tries: ${JSON.stringify(run.firstStage)}; the order was ${JSON.stringify(run.order)}`)
   const { after } = run
   assert.equal(after['full.json'], '{"a":2}')
@@ -77,6 +88,12 @@ test('B1707: a shortage that ends while they try again: every read and write wor
   assert.deepEqual(run.beside, [])
   // B1766: the order holds the result of each write's first open beside (opened, or failed with its code), whatever it was.
   for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) assert.ok(run.order.some(line => line.startsWith(`${name} write: the write's first open beside: `)), `${name}: no result of its first open in the order ${JSON.stringify(run.order)}`)
+  // The write's first open beside is marked before its shortage ends.
+  for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) {
+    const result = run.order.findIndex(line => line.startsWith(`${name} write: the write's first open beside: failed EMFILE`))
+    const over = run.order.findIndex(line => line.startsWith(`${name} write: shortage ended (the write met it)`))
+    assert.ok(result >= 0 && over > result, `${name}: the result comes before the shortage ends: ${JSON.stringify(run.order)}`)
+  }
   for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) assert.ok(run.shortAtWrite[name] >= 1, `${name}: its write met the shortage, and tried again; the order was ${JSON.stringify(run.order)}`)
 })
 

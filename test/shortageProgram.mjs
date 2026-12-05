@@ -4,6 +4,7 @@
 //   node test/shortageProgram.mjs <folder> ends   it ends while they try again (64 files are closed), always on an event, never a clock (B1766): in the first
 //                                                 stage when the first of its seven runs has met EMFILE, in every later stage when the read or the
 //                                                 write that must meet it has. The JSON says what each first try of the first stage came to.
+// The "opened" and "worked" results of a first open or read cannot be reached while fill() runs right before it (B1766, chat 1).
 // A shortage gives each read or write its error after its tries; nothing is emptied, torn, left beside or there twice.
 
 import { closeSync, openSync } from 'node:fs'
