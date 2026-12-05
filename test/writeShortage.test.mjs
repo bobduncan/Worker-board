@@ -35,9 +35,14 @@ const madeShortages = run => {
   assert.ok(run.fills.length >= 1, 'no shortage made at all')
   for (const one of run.fills) assert.equal(one.code, 'EMFILE', `no shortage made: ${one.code} after ${one.count} files (${one.stage})`)
 }
-/** B1766 (chat 1's check of a9060cf9): each read that met a shortage says what its first read after it came to. */
+/**
+ * B1766 (chat 1's check of a9060cf9): each read that started a shortage is in the order. The app account's has a read after it
+ * (config.json, then the record), which says what it came to; the project settings are read only once (codeJobs writeRules), so
+ * project2 has no read after its own: its shortage made is what is there to see.
+ */
 const readsMarked = run => {
-  for (const name of ['project2/.claude/settings.local.json', 'config.json']) assert.ok(run.order.some(line => line.startsWith(`${name} read: the first read after it: `)), `${name}: no result of its first read in the order ${JSON.stringify(run.order)}`)
+  assert.ok(run.order.some(line => line.startsWith('config.json read: the first read after it: ')), `config.json: no result of its first read in the order ${JSON.stringify(run.order)}`)
+  assert.ok(run.order.some(line => line.startsWith('project2/.claude/settings.local.json read: shortage made (EMFILE ')), `project2: its read made no shortage: ${JSON.stringify(run.order)}`)
 }
 const onWindows = { skip: process.platform !== 'win32' && 'the count of open files is Windows\' own; elsewhere it can be very high' }
 
