@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url'
 import { minutesOf } from './src/backlog.mjs'
 import { answerReport, answerWhoami, appOfShown, bridgeNote, checkTake, checkTyped, clearRefusal, fitsMod, isUnknownSession, laneRole, messageText, modSaid, movedHere, noteCall, noteReport, noteWhoami, shownChats, shownSessions, sideWordsOf, whoamiOf, whoamiSession, withModHeader } from './src/bridge.mjs'
 import { cardFiledUnder } from './src/chatCards.mjs'
-import { hasMoved } from './src/chatReport.mjs'
+import { hasCompactingMoved, hasMoved } from './src/chatReport.mjs'
 import { landedLines, runningLanding } from './src/landing.mjs'
 import { unknownFields } from './src/work/actions.mjs'
 import { landedWaitOf } from './src/work/landedWait.mjs'
@@ -2550,6 +2550,9 @@ async function main(args) {
     if (before !== 'idle' && after === 'idle') {
       readState.reset()
       void reconcileSoon()
+    } else if (checked?.ok === true && hasCompactingMoved(entryBefore, entryAfter)) {
+      // B1653: a compaction that began or ended reaches the page as fast as a turn's end; it starts nothing (no hand-out, no word).
+      readState.reset()
     }
     // The wait line (T22, the signals lead's decision of 2026-11-02): what the lines saw (a turn that ended) is kept on its word at
     // the moment the report moves (its state, the turn it began, the word it runs on), not only every 30 s; never on the 5-second
@@ -4575,6 +4578,12 @@ async function main(args) {
       if (!checked.ok) return checked
       // Redesign Part 1: the take is the mod's 5-second ping, and carries its report (from 0.19.0). Part 2: an idle one hands out.
       keepReport(body, checked, () => noteReport(reports, body, checked, clock(), appOfShown(takeState, checked)))
+      // B1653 (chat 1's review, 1): a chat that compacts takes with `hold` (Workers mod 0.43.0): it types nothing in now, so nothing is
+      // handed out (its words and its envelope wait here) and the answer is the statuses alone, so its own Workers pane stays current.
+      if (body?.hold === true) {
+        const { statuses } = await handedWithStatuses({ hand: async () => null, readState, now: clock() })
+        return { ok: true, result: { messages: [], startedAt, ...(statuses.length === 0 ? {} : { statuses }) } }
+      }
       // The review of Pause 2: while the person pauses no chat takes what would start a turn; only the board's own
       // "resume" to the main chat goes. The rest waits in the outbox, held until the resume (2026-10-19: Resume all, no
       // longer running: while resuming every line goes, so an answer to a chat that has not started reaches it).

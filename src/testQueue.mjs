@@ -59,32 +59,30 @@ function collectTestQueue({ tool, env, now, runs, read, list }) {
   // A ticket in both is on its way: it counts in the queue.
   const settlesOnly = one => one.copies.every(copy => path.dirname(copy.file) === path.normalize(settleRoomOf(file)))
   const tickets = line.filter(one => !settlesOnly(one))
-  // P4: each ticket as the helper itself reads it (its orderEntry: a settling run goes after every gate), so the view shows the order runs go in.
-  const order = queueOrder(tickets.map(one => orderEntry(one.name, one.info)))
+  // Chat 1's deadlock of 2026-11-28: a run that gave way and settles waits in the tool's settle room, never in the queue. One whose
+  // run holds a slot or has a ticket in the queue is counted there.
+  const settling = line.filter(settlesOnly).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
+  // P4: each ticket as the helper itself reads it (its orderEntry: a settling run goes after every gate), so the view shows the order
+  // runs go in. B1772: the settle room's tickets are ranked with the queue's, as the helper's own line counts them: a run that gave
+  // way keeps its first moment, so it may well go before runs that wait in the queue.
+  const ranked = [...tickets, ...settling]
+  const order = queueOrder(ranked.map(one => orderEntry(one.name, one.info)))
   // In the order they go (F39's queueOrder), not the order of the file names.
-  for (const { name, info } of order.map(one => tickets.find(ticket => ticket.name === one.name))) {
+  for (const [index, entry] of order.entries()) {
+    const one = ranked.find(ticket => ticket.name === entry.name)
+    const { info } = one
     // A run that already holds a slot has left the queue (its ticket goes when it takes its turn): not counted twice.
-    if (running.some(one => one.pid === info.pid)) continue
+    if (running.some(run => run.pid === info.pid)) continue
     // P4, core review 4: a run that gave way to a gate waits since it first came, and says how often it gave way.
-    found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.findIndex(one => one.name === name), ...gaveWayOf(info) })
+    found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', ...(settling.includes(one) ? { settles: true } : {}), since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + index, ...gaveWayOf(info) })
   }
   // S3: the runs that wait for an idle PC (the tool's idle room), after every ticket, oldest first: `idle` marks them, and `since` is
   // when they came, so the board can say "waiting for an idle PC since 14:02". One that holds a slot or stands in the queue for its
   // one look is counted there.
-  // Chat 1's deadlock of 2026-11-28: a run that gave way and settles waits in the tool's settle room, never in the queue (no copy of the
-  // queue code counts it there); after the queue, with how often it gave way.
-  let settled = 0
-  {
-    const settling = line.filter(settlesOnly).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
-    settling.forEach(({ info }, index) => {
-      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', settles: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + index, ...gaveWayOf(info) })
-    })
-    settled = settling.length
-  }
   if (typeof tool.idleRoomOf === 'function') {
     const idle = ticketsOf([tool.idleRoomOf(file)]).filter(one => !running.some(run => run.pid === one.info.pid) && !tickets.some(ticket => ticket.info.pid === one.info.pid))
     idle.forEach(({ info }, index) => {
-      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', idle: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + settled + index, ...gaveWayOf(info) })
+      found.push({ cwd: info.cwd ?? '', label: info.label ?? '', state: 'waiting', idle: true, since: Date.parse(info.gaveWaySince ?? info.startedAt), ahead: running.length + order.length + index, ...gaveWayOf(info) })
     })
   }
   return found

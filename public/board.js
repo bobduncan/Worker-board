@@ -55,6 +55,8 @@ const STATUS_VIEW = {
   'Did not answer': { key: 'noanswer', tone: 'attention' },
   'Paused': { key: 'paused', tone: 'quiet' },
   'Restarting': { key: 'restarting', tone: 'quiet' },
+  // B1653: the chat compacts its conversation between turns (quiet, like Restarting).
+  'Compacting': { key: 'compacting', tone: 'quiet' },
   'Stopped': { key: 'stopped', tone: 'quiet' },
   'Free': { key: 'free', tone: 'quiet' },
   'Asleep': { key: 'asleep', tone: 'quiet' },
@@ -101,6 +103,8 @@ function statusLabel(found, now = Date.now()) {
   if (found === null) return ''
   if (found.status === 'Unknown') return found.age !== null ? `Unknown · no report for ${ageSpan(found.age)}` : found.isReported ? 'Unknown · no report yet' : 'Unknown'
   if (found.status === 'Asleep' && found.since !== null) return `Asleep · since ${sinceClock(found.since, now)}`
+  // B1653: a compaction says when it began, as Asleep does.
+  if (found.status === 'Compacting' && found.since !== null) return `Compacting · since ${sinceClock(found.since, now)}`
   if (found.age !== null && found.age > AGE_SHOWN_MS) return `${found.status} · ${ageSpan(found.age)} ago`
   return found.status
 }
@@ -121,6 +125,16 @@ function stepStatusFor(state, id) {
 function isHeldRow(lane) {
   return lane !== null && typeof lane === 'object' && Object.hasOwn(lane, 'held') && lane.isMain !== true && lane.isLeftover !== true
 }
+/**
+ * B1653 (chat 1's review, 4 and c): the status beneath a compacting lane, as the server worked it out (`lane.statusBeneath`: the same
+ * rules without the Compacting one, src/state.mjs), else Compacting. The pill says Compacting; the remove warning, the lane window and
+ * the "Goes on" time go by this, so a compaction never hides them.
+ */
+function statusBeneath(lane, status) {
+  if (status !== 'Compacting') return status
+  return typeof lane.statusBeneath === 'string' && Object.hasOwn(STATUS_VIEW, lane.statusBeneath) ? lane.statusBeneath : status
+}
+
 // chatstatus:end
 
 // waitline:start
@@ -2706,6 +2720,8 @@ function drawStability(state) {
 const PAUSE_STATES = [
   ['working', null, ''], ['asking', null, ' (waiting for you)'], ['typing', null, ''],
   ['background', 'agent', ' (background helper runs)', ' (background helpers run)'], ['background', 'unknown', ' (background work)'],
+  // B1653: a chat that compacts holds Safe until its compaction ends (work/pause.mjs).
+  ['background', 'compacting', ' (compacting)'],
   ['still', null, ''], ['still', 'command', ' (background command runs)', ' (background commands run)'], ['off', null, ' (not running)'],
 ]
 
@@ -3005,7 +3021,8 @@ function timeOf(lane, now) {
   // T13 part 3: a chat whose process ended while its turn ran (or it held a task) resumes by itself: the board sends it
   // its resume word. No alarm: nothing is wrong yet. Idle with its task open, or cut off: Stopped, quiet.
   if (found.status === 'Stopped') return { ...plain(found.why ?? 'Stopped', 'muted', 'Stopped'), small: lane.asleep === true ? [asleepWords(lane, now)] : [] }
-  if (found.status === 'Paused') {
+  // B1653: a compacting lane suspended for the limit keeps its "Goes on" time (`statusBeneath`).
+  if (found.status === 'Paused' || (statusBeneath(lane, found.status) === 'Paused' && Number.isFinite(lane.suspended?.until))) {
     // B113: held by the limit. The figure is when it goes on; once that has passed it needs a hand.
     const held = lane.suspended ?? null
     if (held === null) return { ...plain('Paused'), small: found.why === null ? [] : [found.why] }
@@ -4712,7 +4729,7 @@ function removalView(lane, main, now) {
   const what = task === null ? null
     : `"${task.text}"${Number.isInteger(task.step) && Number.isInteger(task.steps) ? `, step ${task.step} of ${task.steps}` : ''}`
   const reasons = []
-  const status = laneStatus(lane)?.status ?? null
+  const status = statusBeneath(lane, laneStatus(lane)?.status ?? null)
   if (status === 'Working') {
     reasons.push(what === null
       ? 'It is working. What it does stops at a safe point.'
@@ -4970,7 +4987,10 @@ $('workers-panel').addEventListener('click', event => {
 // B151: a click on a working worker's lane (also paused, stopped, or between two turns) opens its task as it was
 // given. The queue, the unfolded details, its step line and its remove control keep their own clicks.
 $('lanes').addEventListener('click', event => {
-  const card = event.target.closest('.lane.is-working, .lane.is-paused, .lane.is-stopped')
+  const found = event.target.closest('.lane.is-working, .lane.is-paused, .lane.is-stopped, .lane.is-compacting')
+  // B1653: a compacting lane opens its window only where the status beneath it has one (laneWindowChip).
+  const compacting = found !== null && found.classList.contains('is-compacting') ? (board?.chats ?? []).find(one => one.name === found.dataset.lane) : null
+  const card = compacting === undefined || (compacting !== null && laneWindowChip(compacting) === undefined) ? null : found
   if (card === null || board === null || event.target.closest('.queue, .more, .step-line, .remove-button, .remove-warning, .lane-menu, .lane-flag') !== null) return
   openDetails({ lane: card.dataset.lane, task: true })
 })
@@ -8939,8 +8959,10 @@ function clearedNote(line) {
  * limit or a note holds (or one that keeps a task); Not running for a lane whose card was left working. Any other status has none.
  */
 function laneWindowChip(lane) {
-  const found = laneStatus(lane)
-  if (found === null) return undefined
+  const shown = laneStatus(lane)
+  if (shown === null) return undefined
+  // B1653: a compacting lane by the status beneath it (`statusBeneath`).
+  const found = { ...shown, status: statusBeneath(lane, shown.status) }
   if (found.status === 'Working' || found.status === 'Stopped') return found.status
   if (found.status === 'Paused' && (lane.state === 'suspended' || (isHeldRow(lane) ? (lane.held ?? null) !== null : (lane.task ?? null) !== null))) return found.status
   if (found.status === 'Not running' && lane.state === 'off') return found.status

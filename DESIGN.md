@@ -5689,6 +5689,31 @@ runs /clear (`$.command.run({ command: 'clear' })`, queued for when the chat is 
   three real rows of 2026-11-30 and exits 1 when one is missing). Tests:
   `hooks/chats.test.ts` (the limit in all four roles, what stays out, the person's words, a worker gets none),
   `hooks/chatlist.test.ts` (both ways, all four roles).
+  **While it compacts, nothing is typed in (B1653, F103 part 2).** Every way to compact runs through the app's
+  `session.compact` event (read in Claude Code 2.1.334's own code, `logs/b1653/probe-findings.md` in the project folder: a
+  typed /compact `manual`, `$.session.compact` `plugin`, the app's own at its threshold or on a prompt too long `auto`, and
+  `precompute`); its start is the hook being called, its end `next(e)` resolving (`{ messages }`, or `{ skip }` when refused)
+  or rejecting (a failure, a cut-off: "Compaction canceled."). The mod's one hook on it (`register.tsx`) hands back exactly
+  what `next(e)` gave, changes nothing in between, and its own bookkeeping never stops or delays the compaction; a
+  `precompute` and a helper's own (an `agentId`) never count. From the start (or from the moment the mod queues its own
+  /compact) to the end the mod types nothing in: no words of the board, no line of a hand-over and no /clear
+  (`typingHeld` in `board.ts`, the one test shared with a clear on its way). The take still goes every 5 s, with `hold`
+  (chat 1's review, 1): the board then hands out nothing (its words and its envelope wait in the outbox) and answers the
+  statuses alone, so the chat's own Workers pane shows its Compacting and never "board not reached"; the report carries
+  `compacting` (the time it began; the board reads Compacting, see "One status per chat"). A take that was already on its
+  way when the compaction began keeps what it brought (`heldTake`) and types it at the first take after the end, before
+  anything new (review, 8). It always ends: when the compaction ends, fails, is refused or is cut off, at the chat's next
+  turn or tool call of its own (the model's, `next.origin.plugin` `engine`: a missed end never sticks, chat 1's condition; the mod's own hand jobs, which run beside a compaction, end nothing, review 2), at a /clear, at a load of the mod or a new process (nothing of it is kept), 10 minutes after it began at the
+  latest (`COMPACT_MOST_MS`, above the longest measured, 344 s), and 2 minutes after the mod queued its own /compact when it
+  has not begun (`COMPACT_START_MS`). At the end the board is told at once and what waited is taken in, in its order (the
+  hand-over first, as at any take). Lines of the person and of other chats are not held: the app keeps them, as before. A
+  restart of the chat during a compaction loses only that compaction: the transcript stays as it was, as the summary is
+  written at its end. A load of the mod during a compaction would end the hold (nothing of it is kept across a load); a
+  load comes only with an install of the mod, and an install runs only after chat 1's check that no board chat is
+  compacting (F104), so this is accepted (chat 1's review, 9). Of the board's own limits for a word that is not taken, a 6-minute compaction reaches none: each is 10
+  minutes (the hand-over's net `NET_MS`, rule 8's `undeliveredMinutes`, a steering word's `messageKeepMinutes`, the start's
+  `START_UNTAKEN_MS`); only a compaction near its own 10-minute end could reach them, as a clear on its way can.
+  Tests: `hooks/chatlist.test.ts` (B1653), `hooks/reload.test.ts` (a load during one).
 - **When a worker is cleared** (`clearAfter` in `register.tsx`, `clearWhy` in `chats.ts`): when the turn in which it
   reported its step has ended (where the compaction ran), also when more work follows. Not, and compacted instead with
   the reason on its card (`clearNote`), when the board's answer to the turn's end does not name it a worker (`role`), the
@@ -6355,7 +6380,7 @@ decides on, **status** is what the pill shows.
   reads them (and the hand-over, the mod rollout, the pause and the moved card's `cleared.at`) and returns `{ status, why,
   since, reportAt, age }`; `state.mjs` puts those five on every chat of `/api/state.chats[]` and on the partner's, its
   helper's, the supervisor's and the Product owner's cards, and `counts` is one number per status (`countsOf`: the keys
-  working, waiting, checking, handing, offered, held, noanswer, paused, restarting, stopped, free, asleep, off, unknown).
+  working, waiting, checking, handing, offered, held, noanswer, paused, restarting, compacting, stopped, free, asleep, off, unknown).
   Nothing in `reportedOf`, `runningOf`, `decide`, `idleWorkers`, `reconcile`, the rules or `say.mjs` reads the status (a test
   holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map). In the
   person's pause it keeps beside it that the status was Paused (`paused: true`, B1646, *Pause truth*, item 1); the day bar reads it, and
@@ -6369,7 +6394,26 @@ decides on, **status** is what the pill shows.
   (the person's pause, a full limit), or the person's pause once the chat has stopped (one cut off with no checkpoint since
   the pause is unexpected and stays Stopped). 8 **Restarting**: the hand-over's RESTARTING, a Workers-mod rollout asked of the
   chat (the main chat, the partner, the supervisor, the Product owner), or a new conversation (a clear) that has not reported
-  yet, for two minutes from the moved card's `cleared.at`. 9 **Stopped**: idle or ended while holding a step ("task open
+  yet, for two minutes from the moved card's `cleared.at`. 6b **Compacting** (B1653, F103 part 2; since HH:MM): an idle chat
+  whose fresh report carries `compacting`, the time its compaction began (the Workers mod 0.43.0 says it from the start of the
+  app's `session.compact` to its end); before Paused, Restarting, Stopped and Free, after Waiting for you, Link gone and the
+  hand-over's own rows. In a turn (the app's own compaction at its threshold) or beside its background work it stays **Working**,
+  why "compacting"; in the person's pause an idle one reads **Paused**, why "compacting", so the row, the pause card and the day
+  bar agree. Quiet, like Restarting, never counted busy. `state`, `isRunning` and every decision stay as they were (the hand-out,
+  the rules, the wait line, `history.jsonl`'s `state`), with one exception: Pause all counts a chat that compacts as in flight
+  (work/pause.mjs: background "compacting" on the card, no Safe, so Shut down waits too) until the compaction ends or its cap,
+  as a running compaction is lost by an app restart (chat 1's review, 3). A compacting lane also carries `statusBeneath`, the status the same
+  rules give without the Compacting one (state.mjs, `statusOf` with `isCompactingShown` false: Stopped while it is idle with its
+  step open, Paused while suspended or waiting for its own re-check, Free...); the page keeps by it the lane's remove warning, its
+  window and its "Goes on" time (board.js `statusBeneath`; review 4 and c). The field is trusted only in a fresh report
+  (`unknownAfterSeconds`) and for 10 minutes at most (`COMPACT_MOST_MS`; the one rule is chatReport.mjs `compactingAt`, above the
+  longest measured, 344 s); it is never saved in `data/reports.json`, so after its own restart the board trusts it only from the
+  chat's next report. A change of
+  it alone rebuilds the page at once (server.mjs `keepReport`, `hasCompactingMoved`) and starts nothing. The real case: the Advisor
+  compacted from 19:05:09 to 19:10:48 on 2026-11-30 and read Free (`test/compacting.test.mjs`). What failing would look like: a
+  chat that compacts reads Free (or Working without "compacting" outside a turn); a Compacting row that stays after the
+  compaction ended, past 10 minutes, or across a board restart; a word or a hand-over line typed into a chat while it compacts.
+  9 **Stopped**: idle or ended while holding a step ("task open
   since", "cut off at", "resumes by itself"); never Working, never counted busy. 11 **Asleep** (since HH:MM): the process
   ended while the chat is idle; it comes before Free because an asleep chat is not "free to run". 10 **Free**: the hand-over's
   FREE for a worker on it; `state` free for a worker on the timers (the escape hatch), the main chat, the partner, the
@@ -10793,7 +10837,12 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
   - How: it stops its command's whole tree (taskkill /T /F), and once the command ended gives the slot back, trying again for up to
     10 s while a reader holds the slot file open (core review 1; a slot file that names the waiting run itself is free to it). It says
     "gives way to a gate (its command starts over at its next turn)", writes a record to the run log, and waits again where it came
-    from: the idle room, or the back of the queue, never behind its own ticket of before (core review 3). It takes no slot until no
+    from: the idle room, or the queue, never behind its own ticket of before (core review 3). Its ticket is named by the moment it
+    first came, not its give-way (B1772, 2026-12-05: with go-lives back to back a replay waited 1.5 h behind runs queued after it),
+    so it stands right behind the latest waiting gate, before later runs that rank after that gate; runs that waited 30+ minutes before
+    a gate came still go first (F39). HEAVY_RUN_CAME_AT still wins over that moment. "runs now (waited N s)" counts from the turn's own
+    start. The settle step still looks for any gate in the line (`gateInLine`): until it settles only while a gate waits, with one slot a
+    run queued behind a settling run may wait through up to 60 s of empty slot in each gap between gates. It takes no slot until no
     gate was seen for a minute (HEAVY_RUN_SETTLE_MS; a gate's lock says `first`), so the gaps between a landing's gate and its reruns
     do not stop it again. While it settles its ticket goes after every gate in the line, and after what goes before one (queueOrder,
     by the ticket's `gaveWay`; one reader for the helper and the board's view, `orderEntry`; chat 1's re-check, 2026-11-27: ranked by
@@ -11310,6 +11359,9 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   reruns and the hand-off holder's ticket (all first-class: RUNS_BESIDE_GATE, 0, with its reason beside it), for a
   measurement (`perf-`, `b<n>-measure`, `measure`, each also after `yield:` or `idle:`), for an old copy's run (no `lanes: 2` on its ticket or lock) and for
   one that cannot be read. Such a run starts only when nothing runs, and nothing starts beside it.
+  Raising RUNS_BESIDE_GATE above 0 needs this first (B1772, chat 1, 2026-12-05): a run that gave way must then settle only while
+  a gate waits for a slot (`gateWaits`), not while any gate is in the line (`gateInLine`, takeTurn's settle step), or it settles
+  beside a slot it may use. While the number is 0 the two are the same. test/testSlotsQueue.test.mjs fails when only the number moves.
 - **One rule**, `mayStart`: a run starts when fewer tickets go before it than there is room under the limit, which is the slots, or less
   when the run itself, a holder or a ticket before it must be alone. So while a gate waits only the runs the order puts before it (the
   30-minute lead) start, and the slots drain. With a limit of one it is the one-slot queue: same order, give-way and settle room, so

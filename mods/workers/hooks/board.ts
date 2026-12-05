@@ -231,8 +231,54 @@ export function wordsCleared(words: TurnWords): TurnWords {
 }
 
 /** 8c: the report the board is told (take and report route alike): the state as it stands, its order, the word and the turn. */
-export function reportBody(report: TurnReport, words: TurnWords, run: number, seq: number): TurnReport & { run: number; seq: number; word: string | null; turn: number | null } {
-  return { ...report, run, seq, word: words.word, turn: words.turn }
+export function reportBody(report: TurnReport, words: TurnWords, run: number, seq: number, compacting: Compacting | null = null): TurnReport & { run: number; seq: number; word: string | null; turn: number | null; compacting?: number } {
+  // B1653: beside the state (idle or busy as before), the time a compaction of the chat began, while one runs (`reportedCompacting`).
+  const began = reportedCompacting(compacting)
+  return { ...report, run, seq, word: words.word, turn: words.turn, ...(began === null ? {} : { compacting: began }) }
+}
+
+/**
+ * B1653 (F103 part 2): a compaction of this chat's own conversation that holds what the mod types in. `at` when it began (its
+ * `session.compact` event, `started` true) or when the mod queued its own /compact (`started` false: no event yet).
+ */
+export type Compacting = { at: number; started: boolean }
+/** B1653: a compaction ends after this at the latest (above the longest measured, 344 s on 2026-11-30); the board reads the same. */
+export const COMPACT_MOST_MS = 10 * 60_000
+/** B1653: the mod's own /compact that has not begun this long after it was queued holds nothing more. */
+export const COMPACT_START_MS = 2 * 60_000
+
+/** B1653: which compactions count: never a `precompute` (it changes nothing yet), never a helper's own (an `agentId`). PURE. */
+export function isOwnCompaction(e: { trigger: string; agentId?: string }): boolean {
+  return e.trigger !== 'precompute' && e.agentId === undefined
+}
+
+/**
+ * B1653 (chat 1's condition 1 and review 2): whether a tool call ends a compaction whose end was missed: only a call of the chat's own
+ * model (`origin` the hook's `next.origin.plugin`, 'engine'), never one of a helper (`agentId`) or of a mod (the board's hand jobs
+ * run beside a compaction). PURE.
+ */
+export function endsCompaction(origin: string, agentId?: string): boolean {
+  return origin === 'engine' && agentId === undefined
+}
+
+/** B1653: the compaction that still holds at `now`, or null once it is past its limit (2 min unbegun, 10 min begun). PURE. */
+export function compactingNow(compacting: Compacting | null, now: number): Compacting | null {
+  if (compacting === null) return null
+  return now - compacting.at > (compacting.started ? COMPACT_MOST_MS : COMPACT_START_MS) ? null : compacting
+}
+
+/** B1653: the time the board is told, only for a compaction that has begun (a queued /compact is no compaction yet). PURE. */
+export function reportedCompacting(compacting: Compacting | null): number | null {
+  return compacting !== null && compacting.started ? compacting.at : null
+}
+
+/**
+ * B1653: the one test of whether the mod types anything into this chat now (words, a hand-over's line, a /clear): never while a
+ * clear is on its way (`isClearing`) or a compaction holds (`compacting`, as `compactingNow` leaves it). The reason, or null. PURE.
+ */
+export function typingHeld(f: { isClearing: boolean; compacting: Compacting | null }): 'a clear is on its way' | 'it compacts' | null {
+  if (f.isClearing) return 'a clear is on its way'
+  return f.compacting !== null ? 'it compacts' : null
 }
 /**
  * 2026-10-28 (the person: "'which chat you' are by session id even seems more robust"): where the mod asks the board, with
@@ -248,7 +294,7 @@ export const REQUEST_HEADER = 'X-Work-Request'
  * chat that runs an older Workers mod than the one installed. The same as `version` in .claude-plugin/plugin.json.
  */
 export const MOD_HEADER = 'X-Workers-Mod'
-export const MOD_VERSION = '0.42.0'
+export const MOD_VERSION = '0.43.0'
 /** The longest text typed for the board: its own limit for an answer, with room for the request's name around it. */
 export const MOST_CHARS = 3000
 
