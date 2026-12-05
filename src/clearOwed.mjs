@@ -15,6 +15,7 @@
 import { sinceMs, valueOf } from './work/item.mjs'
 import { givenBackOf } from './work/holderTimers.mjs'
 import { boardCheckOf, isHandedIn } from './work/reportLines.mjs'
+import { backCheckOf } from './work/resultCheck.mjs'
 
 /** The Workers mod that can run a clear the board names (`canClear` of the state's `clearOwed`). */
 export const CLEAR_MOD = '0.17.0'
@@ -112,13 +113,32 @@ function lastGivenBack(items, chat, prefix) {
 }
 
 /**
- * B737 (X86): the report the board's check handed back: the chat's newest report, when its check failed and the chat has
- * not reported again (a later report, or a later check that passed, ends it). `{ id, at }`, else null; a dropped step
- * holds nothing. The worker stays in its turn to fix it, so it is given no new step until it reports that step again.
+ * B1657 (chat 1's must 1, 2026-12-05): the chat's steps that are back with it, by the one rule per step (resultCheck.mjs `backCheckOf`:
+ * in review, its newest board check of a report failed, no report, pending check or re-run since) and its Owner that chat. Oldest failed
+ * check first, the one order for every reader. `[{ id, at, checkAt, failed }]`: `at` the report the check failed (its hand-in line, to
+ * the minute; the check's own time when none is found), `checkAt` when the check failed, `failed` the check (reportCheckFailedOf's).
+ * Until B1657 the chat's NEWEST report decided: a step that came back while its worker held another, or one the go-live line landed while
+ * its builder reported another step, was lost once that other report passed (the B1615 stall, never ended).
+ */
+export function backStepsOf(items, chat, prefix = '') {
+  const me = plain(chat, prefix)
+  const found = []
+  for (const item of items instanceof Map ? items.values() : items ?? []) {
+    if ((valueOf(item, 'Kind') ?? 'step') !== 'step' || plain(valueOf(item, 'Owner'), prefix) !== me || me === '') continue
+    const failed = backCheckOf(item)
+    if (failed === null || !Number.isFinite(failed.at)) continue
+    const handedIn = (item.sections?.get('History') ?? []).filter(line => isHandedIn(line)).map(line => sinceMs(LINE.exec(line)?.[1])).filter(at => Number.isFinite(at) && at <= failed.at)
+    found.push({ id: valueOf(item, 'Id'), at: handedIn.length > 0 ? Math.max(...handedIn) : failed.at, checkAt: failed.at, failed })
+  }
+  return found.sort((a, b) => a.checkAt - b.checkAt || String(a.id).localeCompare(String(b.id), 'en', { numeric: true }))
+}
+
+/**
+ * B737 (X86), B1657: the step the board's check handed back to the chat, the first of `backStepsOf` (oldest failed check first):
+ * `{ id, at, checkAt, failed }`, else null. The worker fixes it and reports it again; the board gives it no new step meanwhile.
  */
 export function handedBackOf(items, chat, prefix = '') {
-  const last = reportsOf(items, chat, prefix).at(-1)
-  return last === undefined || !last.failed || last.dropped ? null : { id: last.id, at: last.at }
+  return backStepsOf(items, chat, prefix)[0] ?? null
 }
 
 /**

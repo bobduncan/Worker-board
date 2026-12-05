@@ -20,24 +20,24 @@ const put = async (file, text) => {
 const clone = value => JSON.parse(JSON.stringify(value))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
-/** An older flow: DEFAULT_FLOW without the three give-back moves and done → review (the trial case). */
+/** An older flow: DEFAULT_FLOW without the four give-back moves (B1657: review → refined the fourth) and done → review (the trial case). */
 function older() {
   const flow = clone(DEFAULT_FLOW)
   flow.step.moves = flow.step.moves.filter(move => move.when !== GIVE_BACK_GUARD && !(move.from === 'done' && move.to === 'review'))
   return flow
 }
 
-test('the trial case: exactly the four missing moves, each right after its base predecessor, CRLF kept', () => {
+test('the trial case: exactly the five missing moves, each right after its base predecessor, CRLF kept', () => {
   const text = JSON.stringify(older(), null, 2).replace(/\n/g, '\r\n') + '\r\n'
   const result = withBoardMoves(text)
   assert.equal(result.ok, true)
   assert.equal(result.changed, true)
-  assert.equal(result.added.length, 4)
+  assert.equal(result.added.length, 5)
   assert.deepEqual(result.states, [])
   assert.ok(result.text.includes('\r\n') && !/[^\r]\n/.test(result.text), 'CRLF all through')
   const read = parseFlow(result.text)
   assert.equal(read.problem, null)
-  assert.deepEqual(read.flow, DEFAULT_FLOW, 'the older flow plus those four is the default, in its order')
+  assert.deepEqual(read.flow, DEFAULT_FLOW, 'the older flow plus those five is the default, in its order')
   assert.deepEqual(missingMoves(read.flow), [])
 })
 
@@ -169,8 +169,8 @@ test('describeFlow lists what would be added', async () => {
   await put(file, JSON.stringify(older(), null, 2))
   const lines = await describeFlow({ file })
   assert.equal(lines[0], `Your project's flow, ${file}:`)
-  assert.equal(lines[1], '  4 moves would be added:')
-  assert.equal(lines.length, 7)
+  assert.equal(lines[1], '  5 moves would be added:')
+  assert.equal(lines.length, 8)
   assert.equal(lines.at(-1), '  the old file is copied to flow.json.bak-<time> first')
   const ok = fresh()
   await put(ok, JSON.stringify(DEFAULT_FLOW))

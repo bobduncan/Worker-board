@@ -5,7 +5,7 @@
 // queues; the repairs and incidents of the last day; the words not delivered; the limits and the pause. When it must cut,
 // the newest and oddest lines stay, and so do the steps every chat holds. PURE.
 
-import { endedByOf } from '../clearOwed.mjs'
+import { endedByOf, handedBackOf } from '../clearOwed.mjs'
 import { chatEffort, effortOf, modelOf } from '../work/effort.mjs'
 import { openBlockersOf, sinceMs, valueOf } from '../work/item.mjs'
 import { checkpointOf, isHolding } from '../work/pause.mjs'
@@ -119,7 +119,10 @@ function chatLines(view, now) {
     // B544: the level, never the partner's mode object ("[object Object]", X9).
     const runs = `runs ${familyOf(lane.model) ?? 'a model not known'} · ${chatEffort(lane) ?? 'effort not known'}`
     // The step it is on: its card's, else the one the store holds for it.
-    const onId = lane.task?.stepId ?? mine.find(item => HELD.slice(0, 3).includes(valueOf(item, 'State')))?.head.get('Id') ?? null
+    // B1657: a card on the step back with it (state.mjs stepOfChat names it since) is read as that, below (`back`), never as a step it works on.
+    const backNow = role === 'worker' ? handedBackOf(view.items, lane.name, view.prefix) : null
+    const cardId = lane.task?.stepId ?? null
+    const onId = (cardId !== null && cardId !== backNow?.id ? cardId : null) ?? mine.find(item => HELD.slice(0, 3).includes(valueOf(item, 'State')))?.head.get('Id') ?? null
     const on = onId === null ? null : view.items.get(onId) ?? null
     // B576 (X26): how the switch to the step's setting stands; a mismatch is odd only once it lasts after the take.
     const switching = on === null ? null : switchOf(lane, on, view)
@@ -128,7 +131,9 @@ function chatLines(view, now) {
     const handed = onId === null ? mine.find(item => valueOf(item, 'State') === 'queued')?.head.get('Id') ?? null : null
     // B1176 (X198: Worker 4 merged B423 for an hour while its card named no step): a step of its own in review that the board's check
     // handed back to it (`reportCheckFailedOf`: not merged, or a fact to fix) is the step it is on, not no step.
-    const back = onId === null && handed === null ? mine.find(item => reportCheckFailedOf(item) !== null) ?? null : null
+    // B1657 (F106): by the one rule (clearOwed.mjs `handedBackOf`: its Owner, no re-check pending), the step the row shows Stopped on.
+    const backId = onId === null && handed === null ? backNow?.id ?? null : null
+    const back = backId === null ? null : view.items.get(backId) ?? null
     const backWords = back === null ? '' : `; on ${valueOf(back, 'Id')} "${oneLine(valueOf(back, 'Title'), 60)}" (review, back with it since ${dayClockOf(reportCheckFailedOf(back).at, now)}${reportCheckFailedOf(back).notMerged === null ? '' : ': not merged'})`
     const onWords = onId === null ? back !== null ? backWords : `; on no step${handed === null ? '' : `; ${handed} handed to it`}` : `; on ${onId}${on === null ? '' : ` "${oneLine(valueOf(on, 'Title'), 60)}" (${valueOf(on, 'State')})`}`
     // Chat 1's re-check of the combo: when this worker's steps ended for it, over every step, by the one rule (clearOwed.mjs endedByOf:
@@ -143,8 +148,8 @@ function chatLines(view, now) {
     // The review of chat-reports: a worker that waits for the partner's answer between two turns is no odd one.
     const waitsForPartner = Array.isArray(lane.waitsForPartner) && lane.waitsForPartner.length > 0
     // X46: a chat that is off or unknown, does not run and holds no step is closed, which is normal.
-    const isClosed = (lane.state === 'off' || lane.state === 'unknown') && lane.isRunning !== true && onId === null
-    const stopped = purpose === null && !isClosed && lane.asleep !== true && (ODD_STATES.includes(lane.state) || (lane.isRunning === false && onId !== null))
+    const isClosed = (lane.state === 'off' || lane.state === 'unknown') && lane.isRunning !== true && onId === null && back === null
+    const stopped = purpose === null && !isClosed && lane.asleep !== true && (ODD_STATES.includes(lane.state) || (lane.isRunning === false && (onId !== null || back !== null)))
     const idle = lane.state === 'working' && onId === null && handed === null && back === null && role === 'worker' && !waitsForPartner
     const late = role === 'worker' && switching?.late === true
     // The lazy clear (Task 4, R6): a worker that owes its clear says so with its last why (the envelope's clearWhy): no fault, 'info'.
@@ -156,7 +161,8 @@ function chatLines(view, now) {
     // working-not-running's while its chat does not run, else no rule's; a switch not read back is effort-mismatch's.
     const isFullNow = ['fiveHour', 'week'].some(key => view.limits?.[key]?.level === 'full')
     const owner = ownerOf([
-      ...(stopped ? [lane.state === 'suspended' ? (isFullNow ? 'info' : 'stale-suspended') : onId !== null ? stoppedOwner(lane) : null] : []),
+      // B1657: a worker stopped on a step back with it is the holder timers' as one stopped on its own step ("go on", then the give-back).
+      ...(stopped ? [lane.state === 'suspended' ? (isFullNow ? 'info' : 'stale-suspended') : onId !== null || back !== null ? stoppedOwner(lane) : null] : []),
       // 2026-11-02 (the lead's yes; the 21:13 sweep on "Worker 2 working on no step; cleared at # after B931"): a worker
       // working on no step within the first minutes after its clear runs its first turn (`work next`): no fault, 'info'.
       // The lead's live check (23:2x): and within 5 min after its own last report (the 23:22 sweep on "Worker 4 … working;

@@ -23,6 +23,7 @@ import { gitCheckAtMs, gitCheckPassed } from './resultCheck.mjs'
 import { readStore } from './store.mjs'
 import { refinedOfItem } from './refineWait.mjs'
 import { RESUME_KIND, TIMED_STATES, markerStep } from './holderTimers.mjs'
+import { backStepsOf } from '../clearOwed.mjs'
 import { WITH_WORKER } from './rethink.mjs'
 import { workLineWhy } from './workLines.mjs'
 import { isUntaken, untakenWhy } from './judgeWord.mjs'
@@ -75,11 +76,14 @@ function whyClosedNow(message, ctx) {
   // closes the envelope itself; this catches a task the person moved meanwhile). One without a task waits until late.
   if (message.command === 'handover') {
     // Signals change 3: the "go on" line to a stopped holder (step null, its step in its `resume` marker) matters while its
-    // worker still holds that step, taken or in progress; the decision closes it with the give-back.
+    // worker still holds that step, taken or in progress; the decision closes it with the give-back. B1657 (chat 1's must 3): or while
+    // that step is back with its worker after a failed check (clearOwed.mjs `backStepsOf`, the one rule), else no such line ever went out.
     if (message.kind === RESUME_KIND) {
       const id = markerStep(message.resume)
       const held = id === null || !(items instanceof Map) ? undefined : items.get(id)
-      if (id !== null && items instanceof Map && !(held !== undefined && TIMED_STATES.includes(value(held, 'State')) && plainName(value(held, 'Owner'), ctx.prefix ?? '') === plainName(message.to, ctx.prefix ?? ''))) {
+      const isMine = held !== undefined && plainName(value(held, 'Owner'), ctx.prefix ?? '') === plainName(message.to, ctx.prefix ?? '')
+      const isBack = isMine && value(held, 'State') === 'review' && backStepsOf(items, message.to, ctx.prefix ?? '').some(one => one.id === id)
+      if (id !== null && items instanceof Map && !(isMine && (TIMED_STATES.includes(value(held, 'State')) || isBack))) {
         return { state: 'dropped', why: `${message.to} no longer holds ${id}` }
       }
       return isLate(message, now, keep) ? expired(message, keep) : null

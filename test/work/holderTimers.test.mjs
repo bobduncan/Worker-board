@@ -300,7 +300,7 @@ test('the give-back path: waiting on you only for a holder gone from the list; t
   const store = await readStore(one.dir)
   const done = reconcile({ store, flow: store.flow, lanes: [{ name: 'Worker 2', state: 'interrupted', isMain: false, isLeftover: false, isRunning: false, lastActivityAt: at(-300) }], now: at(31), times: { graceMs: 10 * MIN, askMs: 60 * MIN, idleMs: 5 * MIN }, prefix: '' })
   assert.deepEqual(done.moves.filter(move => move.to === 'refined'), [])
-  assert.deepEqual(DEFAULT_FLOW.step.moves.filter(move => move.to === 'refined' && move.by === 'server' && move.when === GIVE_BACK_GUARD).map(move => move.from), ['taken', 'in progress', 'waiting on you'])
+  assert.deepEqual(DEFAULT_FLOW.step.moves.filter(move => move.to === 'refined' && move.by === 'server' && move.when === GIVE_BACK_GUARD).map(move => move.from), ['taken', 'in progress', 'waiting on you', 'review'])
 })
 
 test('owner-gone: the step of a holder gone from the list goes back at once through the same path, with no note to Main (mutant: still a note)', async t => {

@@ -18,7 +18,8 @@ import { appendLines } from '../write.mjs'
 import { stepLine, stepNotes } from './adapter.mjs'
 import { GIVE_GUARD, flowHandsOut, mayMove } from './flow.mjs'
 import { isPlacedBefore } from './handOut.mjs'
-import { handedBackOf } from '../clearOwed.mjs'
+import { backStepsOf, handedBackOf } from '../clearOwed.mjs'
+import { logBranchName } from '../landing.mjs'
 import { blockersOpen, CLEARED, overlapsIn, touchesOf, waitIds, waitWords } from './guards.mjs'
 import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, LINE_ENDS, askFiledMs, fixFirst, isFix, newestReportOf, reportsOf, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
 import { isAlike, joinTarget, stepOfAsk } from './askPlace.mjs'
@@ -34,7 +35,7 @@ import { acceptRefine, answerRefine } from './refineText.mjs'
 import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from '../places.mjs'
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
-import { ACCEPT_OPTIONS, ACCEPT_VIA, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixPairs, fixesThrough, fixRootsOf, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
+import { AGAIN_FAILED, AGAIN_START, ACCEPT_OPTIONS, ACCEPT_VIA, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixPairs, fixesThrough, fixRootsOf, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
 import { NOTE_CHANGES, alikePoints, changesOf, changesSection, fixLines, followNotes, followedLines, followedOf, followedWords, mayChangePoints, notedWords, notesShown, readChanges, samePoint, speaksOfChange, withAnswer } from './checkNotes.mjs'
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
@@ -3424,9 +3425,8 @@ async function recheck(body, w) {
   return changed(item, undefined, { check: { id, branch: valueOf(item, 'Branch'), ...lastReport(item), touches: touchesLines(item) } })
 }
 
-/** P2: the History words that start the board's own re-run of a failed check (the rule faults-gone), and the start of the failure that ends it. */
-export const AGAIN_START = 'check run again by the board (faults gone)'
-export const AGAIN_FAILED = 'check run again by the board: failed'
+/** P2: the History words that start the board's own re-run of a failed check (the rule faults-gone), and the start of the failure that ends it (B1657: kept in resultCheck.mjs beside the one rule that reads them). */
+export { AGAIN_START, AGAIN_FAILED }
 /** B404: how long a step may stand on "check pending" before the board runs its check again. */
 export const STUCK_CHECK_MS = 2 * 60_000
 const CHECK_LINE = /^- (\d{4}-\d\d-\d\d \d\d:\d\d) server: check (passed|failed|pending)\b/
@@ -4106,7 +4106,8 @@ async function waitOn(found, on, w, isBlock, body) {
   const isHolder = owner !== null && isOwner(found.item, w.who, w.prefix)
   const standing = waitsOnOf(found.item)
   if (isBlock) {
-    if (!isHolder || !TIMED_STATES.includes(stateOf(found.item))) return refuse(isHolder ? 409 : 403, `${id}: only the chat that holds it taken or in progress records a wait on a chat (${owner ?? 'nobody'} holds it, ${stateOf(found.item)}).`)
+    // B1657 (F106): or its own step back with it after a failed check (the one rule): Worker 6 could not record its wait for chat 1 on B1615.
+    if (!isHolder || !(TIMED_STATES.includes(stateOf(found.item)) || isBackWith(found.item, w.who, w))) return refuse(isHolder ? 409 : 403, `${id}: only the chat that holds it taken or in progress, or that it is back with after a failed check, records a wait on a chat (${owner ?? 'nobody'} holds it, ${stateOf(found.item)}).`)
     const problem = waitWhoProblem(on, { self: w.who, names: Array.isArray(w.chats) ? w.chats : [], prefix: w.prefix })
     if (problem !== null) return refuse(400, `${id}: ${problem}.`)
     // The record keeps the list's bare name (the prefix may hold the field's own " · ").
@@ -5573,6 +5574,25 @@ async function advance(body, w) {
 /** Signals change 3: the states a give-back takes a step from: the holder's work; for a holder gone from the list, waiting on you too. */
 const GIVE_BACK_FROM = ['taken', 'in progress']
 const GIVE_BACK_GONE = [...GIVE_BACK_FROM, 'waiting on you']
+/**
+ * B1657 (F106): whether the step is back with `chat` after a failed check by the one rule (clearOwed.mjs `backStepsOf`), read from the
+ * store as it is now, in the store's turn: such a step in review is given back, or noted asked to go on, as a held step is.
+ */
+const isBackWith = (item, chat, w) => stateOf(item) === 'review' && backStepsOf(w.store.items, chat, w.prefix).some(one => one.id === valueOf(item, 'Id'))
+/**
+ * B1657 (chat 1's advice C): whether the landing lock names the step's branch now (`w.landingNow`, the server's read of the lock; as
+ * putDownWaiting reads it): null when it does not, the branch when it does, 'unknown' when the lock could not be read.
+ */
+async function landingOfStep(item, w) {
+  const branch = valueOf(item, 'Branch')
+  if (typeof w.landingNow !== 'function' || typeof branch !== 'string' || logBranchName(branch) === '') return null
+  try {
+    const landing = await Promise.resolve().then(() => w.landingNow())
+    return typeof landing === 'string' && landing !== '' && logBranchName(landing) === logBranchName(branch) ? branch : null
+  } catch {
+    return 'unknown'
+  }
+}
 
 /**
  * Signals change 3, the second half (the person's yes on the flow.json give-back rule): the board gives a held step back
@@ -5587,7 +5607,12 @@ async function giveBackHeld(found, back, w) {
   const why = line(back?.why, 200)
   if (chat === '' || why === '') return refuse(400, `${id}: a give-back names the chat ("chat") and why ("why").`)
   const states = back?.gone === true ? GIVE_BACK_GONE : GIVE_BACK_FROM
-  if (!isOwner(found.item, chat, w.prefix) || !states.includes(stateOf(found.item))) return refuse(409, `${id} is ${stateOf(found.item)} for ${valueOf(found.item, 'Owner') ?? 'nobody'}: only a step ${states.join(' or ')} for ${chat} is given back.`)
+  // B1657: or a step in review back with that chat by the one rule (its check failed, no report, check or re-run since), read again now.
+  const isBack = isBackWith(found.item, chat, w)
+  if (!isOwner(found.item, chat, w.prefix) || !(states.includes(stateOf(found.item)) || isBack)) return refuse(409, `${id} is ${stateOf(found.item)} for ${valueOf(found.item, 'Owner') ?? 'nobody'}: only a step ${states.join(' or ')} for ${chat}, or one back with it after a failed check, is given back.`)
+  // B1657 (chat 1's advice C): never while its branch is landing (the landing would finish on a step held by nobody).
+  const landing = await landingOfStep(found.item, w)
+  if (landing !== null) return refuse(409, landing === 'unknown' ? `${id}: the landing lock could not be read: not given back now.` : `${id}: its branch ${landing} is landing now: not given back.`)
   const moved = move(found.item, 'refined', 'server', w, { ...flowCtx(w, [found.item]), giveBack: id }, ` (${why})`)
   if (!moved.ok) return moved
   // P1: a give-back ends the holder's wait on a chat with the step. F74: a put-down keeps the record (it holds the step off the ready list)
@@ -5612,7 +5637,7 @@ async function goOnNoted(found, goOn, w) {
   const chat = line(goOn?.chat, 80)
   const since = Number(goOn?.since)
   if (chat === '' || !Number.isFinite(since)) return refuse(400, `${id}: name the chat and since when it stopped.`)
-  if (!isOwner(found.item, chat, w.prefix) || !TIMED_STATES.includes(stateOf(found.item))) return refuse(409, `${id} is not taken or in progress for ${chat}.`)
+  if (!isOwner(found.item, chat, w.prefix) || !(TIMED_STATES.includes(stateOf(found.item)) || isBackWith(found.item, chat, w))) return refuse(409, `${id} is not taken or in progress for ${chat}, nor back with it after a failed check.`)
   const next = ordered(said(copy(found.item), w, goOnWords(chat, since)))
   const done = await save(next, found.text, w)
   return done.ok ? changed(next) : done

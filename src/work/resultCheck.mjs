@@ -677,6 +677,33 @@ export function backWordsOf(detail) {
   if (clauses[from].startsWith(BACK)) return { notMerged: false, words: [clauses[from].slice(BACK.length), ...clauses.slice(from + 1)].join('; ').trim() }
   return null
 }
+/** P2: the History words that start the board's own re-run of a failed check (the rule faults-gone), and the start of the failure that ends it (B1657: here, beside the one rule that reads them; api.mjs writes them). */
+export const AGAIN_START = 'check run again by the board (faults gone)'
+export const AGAIN_FAILED = 'check run again by the board: failed'
+
+/**
+ * B1657 (chat 1's must 1): the board's own re-run of the failed check runs now: an AGAIN_START line after the failed check line with
+ * no AGAIN_FAILED after it (a pass is a check line, which reportCheckFailedOf reads already).
+ */
+function isRerunning(item, failed) {
+  const lines = historyOf(item).map(String)
+  const start = lines.findLastIndex(one => one.includes(` server: ${AGAIN_START}`))
+  if (start < 0 || !Number.isFinite(failed?.at)) return false
+  const at = sinceMs(lines[start].match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1])
+  return !(at < failed.at) && !lines.slice(start + 1).some(one => one.includes(` server: ${AGAIN_FAILED}`))
+}
+
+/**
+ * B1657 (chat 1's must 1, 2026-12-05): THE one rule that a step is back with its worker, per step: in review, its newest board check of
+ * a report failed with no report since (reportCheckFailedOf: a "check pending" after it, from Check again or a stuck re-run, ends it),
+ * and the board's own re-run of it does not run now (AGAIN_START). Its Owner is the caller's (clearOwed.mjs `backStepsOf`). The failed
+ * check (reportCheckFailedOf's answer) or null. A step the go-live line landed and whose check then failed is back with its builder too.
+ */
+export function backCheckOf(item) {
+  const failed = reportCheckFailedOf(item)
+  return failed === null || isRerunning(item, failed) ? null : failed
+}
+
 /** B740: how long a failed check's reason may be on the wait line. */
 const WHY_CHARS = 80
 
@@ -690,7 +717,14 @@ const WHY_CHARS = 80
  * reason it can fix (NOT_MERGED or BACK, `backWordsOf`), else null.
  */
 export function reportCheckFailedOf(item) {
-  if (valueOf(item, 'State') !== 'review') return null
+  return valueOf(item, 'State') !== 'review' ? null : failedCheckOf(item)
+}
+
+/**
+ * B1657 (advice F): reportCheckFailedOf's reading in any state: the step's newest board check of a report failed, no report since
+ * (a step the board gave back after it, refined or queued, still carries it for its next worker's line). null for none.
+ */
+export function failedCheckOf(item) {
   const lines = historyOf(item)
   const words = lines.map(wordsOf)
   const at = words.findLastIndex(one => BOARD_CHECK_LINE.test(one))

@@ -297,6 +297,9 @@ export function checkPendingOf(items, name, prefix = '') {
 }
 
 /** The board's "back to you" words for a report whose check failed (as the reconciler words them, reconcile.mjs). */
+/** B1657: the "go on" line for a step back with its worker: what the check found, and that it reports the step again. */
+export const backGoOnLine = (id, failed) => `go on with ${id}: ${backWords(id, failed).replace(/^work: /, '')}`
+
 function backWords(id, failed) {
   if (failed === null) return `work: the board's check of ${id} failed: fix what it names and report ${id} again`
   if (failed.notMerged !== null) return `work: ${failed.notMerged}`
@@ -456,36 +459,43 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     const why = paused ? PAUSED_WHY : LIMIT_WHY
     // P1 (2026-11-09): a "go on" line still waiting for a holder whose lane is parked now (it recorded its wait after the line) is
     // closed: the line would only wake it to wait.
+    // B1657 (chat 1's must 4): and so are a "go on" line and a "back to you" word still waiting for a step back with it (it recorded its
+    // wait on a chat then): the back word is told once after the wait (isTold leaves a word dropped before it was typed out).
     const held = holdingOf(items, name, prefix)
-    const staleGoOn = held === undefined ? null : resumes.find(one => one.state === 'waiting' && markerStep(one.resume) === valueOf(held, 'Id')) ?? null
-    const closing = inFlight !== null ? closeOf(inFlight) : staleGoOn === null ? null : staleGoOn.id
+    const backHeld = held === undefined ? handedBackOf(items, name, prefix) : null
+    const heldId = held !== undefined ? valueOf(held, 'Id') : backHeld?.id ?? null
+    const staleGoOn = heldId === null ? null : resumes.find(one => one.state === 'waiting' && markerStep(one.resume) === heldId) ?? null
+    const staleBack = backHeld === null ? null : envelopes.find(one => one.state === 'waiting' && typeof one.back === 'string' && one.back.startsWith(`${backHeld.id} `)) ?? null
+    const closing = inFlight !== null ? closeOf(inFlight) : staleGoOn !== null ? staleGoOn.id : staleBack === null ? null : staleBack.id
     return result(STATES.SUSPENDED, why, queuedId === null ? (closing === null ? {} : { close: closing }) : { takeBack: { id: queuedId, why }, close: inFlight === null ? null : closing, step: queuedId })
   }
-  // 2. Its own step: the take ended the hand-over.
-  const holding = holdingOf(items, name, prefix)
-  if (holding !== undefined) {
+  // Signals change 3: a holder that stopped gets one "go on" line, and its step goes back when it does not go on. B1657 (chat 1's advice C):
+  // one helper for rule 2 (its own step) and rule 3 (a step back with it after a failed check: `back` `{ from, line }`, holderTimers.mjs).
+  const timedHold = (holding, back = null, extra = {}) => {
     const id = valueOf(holding, 'Id')
-    // Signals change 3: a holder that stopped gets one "go on" line, and its step goes back when it does not go on.
     const timed = holderTimers({
-      worker, holding, items, prefix, envelopes: resumes, stops, pause, runningMs, landings, assets,
+      worker, holding, items, prefix, envelopes: resumes, stops, pause, runningMs, landings, assets, back,
       resumeMs: timers.resumeMs ?? RESUME_MINUTES * MIN, giveBackMs: timers.giveBackMs ?? GIVE_BACK_MINUTES * MIN,
     })
-    if (timed === null) return result(STATES.WORKING, null, { step: id })
+    if (timed === null) return result(STATES.WORKING, null, { step: id, ...extra })
     // P1 (2026-11-09, the double hold guard): no give-back of a step whose branch a landing is running for now (`landing`, the
     // landing lock's branch): the landing would finish on a step held by nobody, or by a second worker (B1081: Worker 5 took a
     // step whose land.ps1 Worker 4 was running). The "go on" line still goes; the give-back waits for the landing to end.
     // Both as the gate log names a branch (`logBranchName`: "qa/b866-x" is "qa-b866-x"): `landing` may come from that name.
     const branch = valueOf(holding, 'Branch')
     const isLanding = typeof landing === 'string' && landing !== '' && typeof branch === 'string' && logBranchName(branch) !== '' && logBranchName(branch) === logBranchName(landing)
-    if (isLanding && timed.giveBack !== null) return result(STATES.WORKING, null, { step: id, asked: timed.asked, giveBack: null, close: null, envelope: null, goOn: null, landing })
+    if (isLanding && timed.giveBack !== null) return result(STATES.WORKING, null, { step: id, asked: timed.asked, giveBack: null, close: null, envelope: null, goOn: null, landing, ...extra })
     const resume = timed.resume === null ? null
       // B1294: with its give-back's minutes, so rule 8 waits for that cure before it names the line (holderTimers.mjs `goOnWaitMs`).
       : { kind: RESUME_KIND, step: null, clear: null, restart: false, set: null, line: timed.resume.line, back: null, resume: timed.resume.marker, giveBackMs: timers.giveBackMs ?? GIVE_BACK_MINUTES * MIN }
     return result(STATES.WORKING, null, {
       step: id, asked: timed.asked, giveBack: timed.giveBack, close: timed.close, envelope: resume,
-      goOn: resume === null ? null : { step: id, chat: name, since: timed.since },
+      goOn: resume === null ? null : { step: id, chat: name, since: timed.since }, ...extra,
     })
   }
+  // 2. Its own step: the take ended the hand-over.
+  const holding = holdingOf(items, name, prefix)
+  if (holding !== undefined) return timedHold(holding)
 
   // The one task in flight (the spec's events table: T, D and the net).
   const report = worker.report ?? null
@@ -562,13 +572,21 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   const wait = () => (report === null ? result(STATES.UNKNOWN, 'its Workers mod has not reported') : !isThere ? result(STATES.UNKNOWN, 'its chat does not run')
     : result(STATES.WORKING, 'its turn runs'))
 
-  // 3. The board's check of its report failed: the step is back with it, told once per failed check.
+  // 3. The board's check of its report failed: the step is back with it (clearOwed.mjs `handedBackOf`, the one rule), told once per failed
+  // check. B1657 (F106, the B1615 stall): once told, the holder timers run for it as for a step of its own (a "go on" line with what the
+  // check found, then the give-back), counted from the later of the told word and the failed check. A word dropped before it was typed
+  // out (rule 1's close while a wait stood) is no telling (chat 1's must 4). A chat that cannot be told now (off, or asleep after a busy
+  // report: no word reaches it, chat 1's must 6) counts its timers from the failed check, so the "go on" line wakes it.
   const back = handedBackOf(items, name, prefix)
   if (back !== null) {
-    const failed = reportCheckFailedOf(items.get(back.id))
+    const failed = back.failed ?? reportCheckFailedOf(items.get(back.id))
     const key = `${back.id} ${failed?.stamp || back.at}`
-    const isTold = envelopes.some(one => one.back === key)
-    if (isTold || !mayHand) return result(STATES.WORKING, null, { step: back.id, takeBack: takenBack })
+    const told = envelopes.filter(one => one.back === key && (!CLOSED.includes(one.state) || one.outcome?.typed === true || Number.isFinite(one.deliveredAt)))
+    const cannotTell = worker.state === 'off' || (worker.asleep === true && report?.state === 'busy')
+    const timedBack = from => timedHold(items.get(back.id), { from, line: backGoOnLine(back.id, failed) }, { takeBack: takenBack })
+    if (told.length > 0) return timedBack(Math.max(back.checkAt, Math.min(...told.map(one => one.at).filter(Number.isFinite))))
+    if (cannotTell) return timedBack(back.checkAt)
+    if (!mayHand) return result(STATES.WORKING, null, { step: back.id, takeBack: takenBack })
     return result(STATES.WORKING, null, { step: back.id, takeBack: takenBack, envelope: { kind: 'back', step: null, clear: null, restart: false, set: null, line: backWords(back.id, failed), back: key } })
   }
   // 4. The board's check of its report has not ended: its end (C) decides again.
@@ -657,7 +675,7 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   const set = setFor(given.id) ?? null
   // Signals change 3: a step the board gave back goes to its next worker as a continuation from its checkpoint.
   const item = items.get(given.id)
-  const line = item !== undefined && continuationOf(item) !== null ? continuationLine(item, { localOnly: localOnly.has(given.id) }) : lineFor(given.id)
+  const line = item !== undefined && continuationOf(item) !== null ? continuationLine(item, { localOnly: localOnly.has(given.id), landings }) : lineFor(given.id)
   return result(STATES.HANDING, said, {
     step: given.id, takeBack: takenBack, give: given.id,
     envelope: { kind: 'task', step: given.id, clear, restart: false, set, line, back: null },
