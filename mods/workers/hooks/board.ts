@@ -252,6 +252,15 @@ export function isOwnCompaction(e: { trigger: string; agentId?: string }): boole
   return e.trigger !== 'precompute' && e.agentId === undefined
 }
 
+/**
+ * B1653 (chat 1's condition 1 and review 2): whether a tool call ends a compaction whose end was missed: only a call of the chat's own
+ * model (`origin` the hook's `next.origin.plugin`, 'engine'), never one of a helper (`agentId`) or of a mod (the board's hand jobs
+ * run beside a compaction). PURE.
+ */
+export function endsCompaction(origin: string, agentId?: string): boolean {
+  return origin === 'engine' && agentId === undefined
+}
+
 /** B1653: the compaction that still holds at `now`, or null once it is past its limit (2 min unbegun, 10 min begun). PURE. */
 export function compactingNow(compacting: Compacting | null, now: number): Compacting | null {
   if (compacting === null) return null

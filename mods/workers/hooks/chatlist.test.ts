@@ -5793,23 +5793,29 @@ describe('B1653 (F103 part 2): while the chat compacts the board reads Compactin
   test('the real case (the Advisor, 19:05:09-19:10:48 on 2026-11-30): the board hears when it began at once, at every ping meanwhile, and its end at once', async ($, on) => {
     const { w, clock } = await joined($, on)
     const release = held(w)
-    await clock.advance(4000)
+    // Two pings first, so the board heard its since before the compaction.
+    await clock.advance(10_000)
+    await settle()
+    expect(takes(w)).toBeGreaterThan(0)
     const compaction = $.session.compact({ trigger: 'plugin', instructions: 'keep it short', messages: MESSAGES })
     await settle()
-    expect(compactings(w)).toEqual([5000])
+    expect(compactings(w)).toEqual([11_000])
     // Every ping meanwhile carries it (5 min 39 s, here a minute): the takes go with hold and the report's compacting.
     await clock.advance(60_000)
     await settle()
     expect(heldTakes(w).length).toBeGreaterThan(5)
-    expect(heldTakes(w).every(one => one === 5000)).toBe(true)
-    expect(compactings(w).every(one => one === 5000)).toBe(true)
+    expect(heldTakes(w).every(one => one === 11_000)).toBe(true)
+    expect(compactings(w).every(one => one === 11_000)).toBe(true)
     release()
     await compaction
     await settle()
     expect(compactings(w).at(-1)).toBe(null)
-    // Its state stays idle all along, with the same since: only the field came and went.
-    const states = w.reports.map(body => (JSON.parse(body) as { report: { state: string; since: number } }).report)
-    expect(new Set(states.map(one => `${one.state}@${one.since}`)).size).toBe(1)
+    // Its state stays idle all along, with the since it had before the compaction (its first take's): only the field came and went.
+    const bodies = [...w.fetched.filter(one => one.url.endsWith('/api/bridge/take')).map(one => one.body), ...w.reports]
+    const states = bodies.map(body => (JSON.parse(body) as { report: { state: string; since: number } }).report)
+    const first = states[0]
+    expect(first).toBeDefined()
+    expect(states.every(one => one.state === 'idle' && one.since === first?.since)).toBe(true)
   })
 
   test('the hook hands back exactly what the compaction gave, also a refusal, and passes its failure on as it came', async ($, on) => {
