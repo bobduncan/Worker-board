@@ -5571,8 +5571,8 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   event when no call came. A record that says busy with no turn is not sure. What ends the doubt: a turn of the chat's own that
   starts or ends, a /clear, or 10 minutes with no call and nothing open by then (`endDoubt`: two looks in a row, 3 minutes
   apart, find no call open and no subagent, and could read the rows). It never ends by the clock alone: a question open for
-  longer keeps it, 6 hours from the load at most, so the turn's next call still says busy and its end, with its "For you"
-  block, is told. A stray call with no turn running reads busy for about 8 minutes: 5 with nothing more heard and no call
+  longer keeps it, for as long as the rows show it open (B1737; 6 hours for rows that can't be read), so the turn's next call
+  still says busy and its end, with its "For you" block, is told. A stray call with no turn running reads busy for about 8 minutes: 5 with nothing more heard and no call
   open, then two quiet looks. **No clear goes out while a turn is doubted** (`turnWhy`), and no compaction at rest: the /clear
   would run right after that turn, and its conversation would be lost. A hand-over's clear is refused as "a turn may still
   run: the mod was loaded anew" and stays owed, and its line goes without it ("The lazy clear"). So a chat handed a step in
@@ -5580,9 +5580,14 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
 - **Nothing taken over stays for ever:** a task leaves at its end's note (also one that came between the copies, read from the
   conversation once), its Monitor's deadline, or 6 hours after the first load. A turn or question with no call that began or
   ended for 15 minutes is looked at every 3 minutes (`takenQuiet`) and given up after two looks in a row that find no call open
-  since the last prompt (each call is a row of its own, also of those made side by side) and no subagent, 6 hours after the
-  load at the latest; the next turn's start ends it too. These times do not count while the PC sleeps: a ping over 2 minutes
-  late moves them on by that long (`stayAwake`); a Monitor's own deadline stays. A copy never writes over a newer one's record.
+  since the last prompt (each call is a row of its own, also of those made side by side) and no subagent; the next turn's
+  start ends it too, and so does a /clear (B1737: the chat says idle then; a question's ask stays until the next turn's end).
+  **An open call in the rows has no time limit (B1737):** a popup or a question form may stay open overnight, and a chat
+  that said idle after 6 hours got the board's go-on line, lost its step and was handed another. The rows are read first,
+  waited for 1 second at most (a read that never answers counts as one that failed); 6 hours count only for what the rows
+  can't show (rows that can't be read, a subagent in the engine's list), from the last look that found an open call, or from
+  the load. Past them one quiet look is enough; after an open call has ended it takes two. These times do not count while
+  the PC sleeps: a ping over 2 minutes late moves them on by that long (`stayAwake`); a Monitor's own deadline stays. A copy never writes over a newer one's record.
 - **A /clear** (a new session in the same process): 0.30.0's rule F stays. The old conversation's shells may run on and their
   notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too. **A workflow that
   still runs stays (B1648, the core review):** the app lets it run on after a /clear (read in the app's code, 2.1.330), and it
