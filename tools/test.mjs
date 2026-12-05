@@ -504,8 +504,17 @@ if (direct) {
       process.stderr.write(`tools/test.mjs: no ${GUARD_LIST} here\n`)
       process.exit(2)
     }
-    process.stdout.write(`guard set: ${listed.length} files of ${GUARD_LIST}: ${listed.join(', ')}\n`)
-    runTests({ files: listed, priority }).then((code) => process.exit(code))
+    // B1752: `--guards <file>...` runs only those files of the set (land.ps1's rerun alone of a guard file that failed as a whole): one that is
+    // not on the list ends the run with 2, so a rerun can never run what the list does not hold.
+    const asked = files.length === 1 && files[0] === 'test/**/*.test.mjs' ? [] : files.map((one) => one.replace(/\\/g, '/').replace(/^\.\//, ''))
+    const off = asked.filter((one) => !listed.includes(one))
+    if (off.length > 0) {
+      process.stderr.write(`tools/test.mjs: not on ${GUARD_LIST}: ${off.join(', ')}\n`)
+      process.exit(2)
+    }
+    const run = asked.length > 0 ? asked : listed
+    process.stdout.write(`guard set: ${run.length} files of ${GUARD_LIST}: ${run.join(', ')}\n`)
+    runTests({ files: run, priority, eventsFile }).then((code) => process.exit(code))
   } else if (gate) {
     const git = (args) => {
       const run = spawnSync('git', args, { cwd: process.cwd(), encoding: 'utf8', windowsHide: true })

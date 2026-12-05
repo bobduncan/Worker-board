@@ -46,6 +46,37 @@ export function ownFailures(text) {
 }
 
 /**
+ * B1752: the guard files that may run once more alone: a guard run (the reporter's lines `text`) that ended by itself with no failing case
+ * anywhere, whose every failure is a test file that failed as a whole (ownFailures: its process ended badly, an error after its tests; or a file failure with no reason of its own, as code 1 gives), and
+ * whose log names exactly those files (`named`, from src/landing.mjs gateVerdict's `files`). `[{ file, why }]` (`file` as the log names it,
+ * with "/"; `why` in words, WHOLE_WHY); none when anything else failed, the run did not end, or the two lists differ. A failing case or a run cut off has no rerun (a file that could not be loaded is rerun once, and fails again): that is the one rule of land.ps1's guard stage. PURE.
+ */
+const CODE_WHY = 'its process ended with the code of a failed test after its tests, or it could not be loaded'
+export function wholeOnly(text, named) {
+  const path = one => String(one).replace(/\\/g, '/').replace(/^\.?\//, '')
+  const run = readRun(text)
+  // A file that failed as a whole with no reason of its own (its process ended with code 1, as a failed test's does, after its tests) is one too.
+  const whole = [...ownFailures(text), ...String(text ?? '').split(String.fromCharCode(10)).flatMap(line => {
+    try {
+      const one = JSON.parse(line)
+      return one?.at === 'fail' && one.case === null && typeof one.why !== 'string' ? [{ file: String(one.file), why: CODE_WHY }] : []
+    } catch {
+      return [] // a line that is still being written, or that a stop cut off
+    }
+  })]
+  const wanted = [...new Set((named ?? []).map(path))]
+  if (!run.ended || run.cases.length > 0 || whole.length === 0 || wanted.length === 0) return []
+  const same = one => wanted.find(file => path(one).toLowerCase() === file.toLowerCase() || path(one).toLowerCase().endsWith(`/${file.toLowerCase()}`))
+  const found = new Map()
+  for (const one of whole) {
+    const file = same(one.file)
+    if (file === undefined) return []
+    found.set(file, WHOLE_WHY[one.why] ?? one.why)
+  }
+  return found.size === wanted.length ? wanted.map(file => ({ file, why: found.get(file) })) : []
+}
+
+/**
  * What a run did, from its reporter's lines `text` (one JSON line each; a line cut off by a stop is passed over):
  * `{ ended, whole, tests, cases, late, unsure, marks, hooks, fileFailed, elsewhere }`.
  * - `ended`: the run ended by itself (its summary line is there, the last thing node --test says); a stalled, stopped or killed run did not.
