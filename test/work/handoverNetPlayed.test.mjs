@@ -271,6 +271,10 @@ for (const how of ['waiting', 'taken']) {
     assert.equal(g.store.outbox().find(one => one.command === 'handover').netAt, T0 + 10 * MIN, 'on file')
     await g.play(11)
     assert.equal(backAt(g), 11)
+    // Taken back by its net's retry, not by the lost-give rule a minute later.
+    const lines = await takeBacks(g)
+    assert.equal(lines.length, 1)
+    assert.ok(lines[0].endsWith(`taken back from W1: ${UNANSWERED_WHY})`), lines[0])
   })
 }
 
