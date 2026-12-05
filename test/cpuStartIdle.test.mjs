@@ -110,7 +110,7 @@ test('F24b through start-board.mjs, under F10: the keeper is made by WMI and inh
     } while (Date.now() < until && stillRunning(script) !== '0')
     assert.equal(stillRunning(script), '0', 'keeper and board of the demo are gone')
   })
-  const started = startLow([join(ROOT, 'start-board.mjs'), '--demo', '--port', String(port), '--owner', String(process.pid)], { cwd: ROOT })
+  const started = startLow([join(ROOT, 'start-board.mjs'), '--demo', '--port', String(port)], { cwd: ROOT })
   const keeper = Number(started.stdout.match(/process (\d+)/)?.[1])
   assert.ok(Number.isInteger(keeper), `${started.stdout} ${started.stderr}`)
   const board = childOf(keeper, `server.mjs --demo --port ${port}`)
@@ -132,7 +132,7 @@ test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW 
     assert.equal(stillRunning(script), '0')
   })
   // The keeper itself at Idle on the two cores, as a chat under Low would spawn it; it runs on (no /WAIT), its board under it.
-  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', LAST_TWO.toString(16), '/B', '""', process.execPath, join(ROOT, 'server.mjs'), '--demo', '--port', String(port), '--owner', String(process.pid)], { cwd: ROOT, windowsHide: true, stdio: 'ignore' })
+  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', LAST_TWO.toString(16), '/B', '""', process.execPath, join(ROOT, 'server.mjs'), '--demo', '--port', String(port)], { cwd: ROOT, windowsHide: true, stdio: 'ignore' })
   t.after(() => shell.kill())
   // The keeper and its board at Idle on two crowded cores load server.mjs slowly (the whole 3.8 MB graph, twice): a loaded PC takes a
   // minute before both are there (seen 2026-11-14 under a gate), so the wait is generous.
@@ -148,10 +148,6 @@ test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW 
 })
 
 test('F24b, the CPU job: a copy of the board at Full started at Idle on two cores runs its keeper and board at Normal on all cores', windows, async t => {
-  // A run that was ended (a queue's give-way, cap or stop: taskkill /T /F) never ran its t.after, and this copy's keeper, made by WMI, is
-  // in no tree: first end what such a run left, only the processes that run a copy of this case under the temp folder (review 2026-12-02).
-  const leftover = `${inLike(tmpdir())}\\board-idle-*\\kiwi-board\\server.mjs`
-  ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${leftover}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
   const dir = await mkdtemp(join(tmpdir(), 'board-idle-'))
   const board = join(dir, 'kiwi-board')
   t.after(async () => {
