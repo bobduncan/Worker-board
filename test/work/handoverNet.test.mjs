@@ -11,7 +11,7 @@ import test from 'node:test'
 
 import { loopRecord } from '../../src/loops.mjs'
 import { fileStore, memoryStore } from '../../src/store.mjs'
-import { HANDOVER_COMMAND, HANDOVER_MOD, LIMIT_WHY, LOST_WHY, NET_MS, PAUSED_WHY, STATES, UNANSWERED_WHY, decide, lineFor } from '../../src/work/handover.mjs'
+import { HANDOVER_COMMAND, HANDOVER_MOD, LIMIT_WHY, LOST_WHY, NET_MS, NOT_TAKEN_WHY, PAUSED_WHY, STATES, UNANSWERED_WHY, decide, lineFor } from '../../src/work/handover.mjs'
 import { deliverAndPass, handOver } from '../../src/work/handoverBoard.mjs'
 import { workApi } from '../../src/work/api.mjs'
 import { forgetTold } from '../../src/work/giveBack.mjs'
@@ -140,6 +140,47 @@ test('review 2: a closed envelope with no answer and no net while its step is st
   const now = at(10, 4)
   const again = decide({ worker: heard(now), items: given(), ready: ready('B2'), envelopes: [closed], now })
   assert.deepEqual([again.takeBack, again.net, again.close, again.give], [{ id: 'B1', why: PAUSED_WHY }, null, null, null])
+})
+
+// Chat 1's check of the fixes (2026-12-05): two gives of the same step in the same minute, the wake hold, by the give's number.
+const gives = (n, since = '2026-11-03 10:00') => mapOf([parseItem(`Id: B1\nKind: step\nTitle: Task B1\nState: queued\nOwner: W1\nSince: ${since}\n\n## History\n${Array.from({ length: n }, (_, i) => `- ${since} server: refined → queued (given by the board to W1)${i === 0 ? '' : ''}`).join('\n')}\n`), step('B2', 'refined')])
+
+test('check: a pause take-back and a re-give of the same step in the SAME minute, the new envelope lost: the old envelope never counts (its give number), a lost give, no mark (mutant: the give\'s Since, to the minute, in place of its number)', () => {
+  // E1 was the first give (its number 1), taken by W1; the pause took B1 back; the re-give in the same minute (number 2) lost its envelope.
+  const e1 = envelope({ state: 'taken', takenAt: at(10, 0, 10), giveNo: 1, givenSince: '2026-11-03 10:00' })
+  const items = gives(2)
+  const soon = decide({ worker: heard(at(10, 5)), items, ready: ready('B2'), envelopes: [e1], now: at(10, 5) })
+  assert.deepEqual([soon.state, soon.takeBack, soon.net], [STATES.HANDING, null, null])
+  const due = decide({ worker: heard(at(10, 10)), items, ready: ready('B2'), envelopes: [e1], now: at(10, 10) })
+  assert.deepEqual([due.takeBack, due.net], [{ id: 'B1', why: LOST_WHY }, null])
+  // The re-give's own envelope (number 2) counts.
+  const e2 = envelope({ id: 'e2', at: at(10, 0, 40), giveNo: 2, givenSince: '2026-11-03 10:00' })
+  const own = decide({ worker: heard(at(10, 11)), items, ready: ready('B2'), envelopes: [e1, e2], now: at(10, 11) })
+  assert.deepEqual([own.takeBack, own.net], [{ id: 'B1', why: UNANSWERED_WHY }, 'e2'])
+})
+
+test('check (d): the wake hold for a give stamped 2 minutes after its pass began: no take-back while the asleep worker is being woken (mutant: the envelope judged by the pass\'s time)', () => {
+  const asleep = now => ({ ...heard(now), isRunning: false, asleep: true })
+  const own = envelope({ giveNo: 1, givenSince: '2026-11-03 10:02' })
+  const held = decide({ worker: asleep(at(10, 15)), items: gives(1, '2026-11-03 10:02'), ready: ready('B2'), envelopes: [own], now: at(10, 15), wake: { state: 'on-its-way' } })
+  assert.deepEqual([held.state, held.takeBack, held.net], [STATES.HANDING, null, null])
+})
+
+test('check (a): the B1160 resend of a set-refused envelope carries its give\'s tie, so it stays this give\'s envelope (mutant: the resend without the tie)', () => {
+  const refused = envelope({ refused: true, state: 'failed', set: { model: 'claude-opus-5-5', effort: 'high' }, giveNo: 1, givenSince: '2026-11-03 10:00' })
+  const now = at(10, 2)
+  const again = decide({ worker: heard(now), items: gives(1), ready: ready('B2'), envelopes: [refused], now })
+  assert.equal(again.envelope?.step, 'B1')
+  assert.deepEqual([again.envelope?.giveNo, again.envelope?.givenSince], [1, '2026-11-03 10:00'])
+})
+
+test('check (b): a turn end that did not take its task, with a later rule deciding the worker (an older mod: its restart), still takes the task back at once (mutant: rules 3-5 drop the take-back)', () => {
+  const typed = envelope({ state: 'delivered', deliveredAt: at(10, 1), settledAt: at(10, 1), giveNo: 1, outcome: { cleared: null, set: null, typed: true, restarted: null, background: false, why: null } })
+  const now = at(10, 3)
+  const older = { ...heard(now), mod: '0.27.0' }
+  const ended = decide({ worker: older, items: gives(1), ready: ready('B2'), envelopes: [typed], now, installed: '0.40.0', event: { kind: 'turn-ended', since: at(10, 2) } })
+  assert.equal(ended.state, STATES.RESTARTING)
+  assert.deepEqual(ended.takeBack, { id: 'B1', why: NOT_TAKEN_WHY })
 })
 
 // The outbox's one line.

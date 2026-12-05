@@ -6755,9 +6755,7 @@ for another, and since step 6 the old rules are gone for every worker:
   In place of not-taking. Fix 0.31.0: not for a lone clear that the board's start sweep settled (`dropped` with the
   why "a lone clear from before 0.31.0, never answered" or the older "no clear goes alone since Workers mod 0.31.0: ..."): X141 counted ba127291
   104 times. Not every `dropped` envelope: the net closes its own waiting envelope `dropped` too, and that one is the miss.
-  B1703: it counts a net only once its step is no longer queued for that worker (until then the pass takes it back again and the
-  loop `handover` shows why), and the net's own take-back ("taken back from <worker>: did not answer its hand-over"), which can
-  now come after its mark, is no handling.
+  B1703: when it counts a net is in "A given task always goes back (B1703)", point 5 (the one place).
 - `ready-while-free`: such a worker is free only in the hand-over's own **free** (its lane's `handover.state`), never by
   the hand-out's older reading (R7, X111). B1008 (X142-X147): one finding per free worker, key `ready-while-free <worker>`,
   its waiting tasks in text and evidence, never one per ready task (one cause made six incidents).
@@ -11724,10 +11722,14 @@ Now (`src/work/handover.mjs` `decide`, `src/work/handoverBoard.mjs` `handOver`, 
 
 1. **The net goes by the step.** The newest envelope of the give counts as in flight for as long as its step is queued for the
    worker, also behind a newer word to it and after its net fired: then the next pass takes the step back again (`UNANSWERED_WHY`),
-   with no second mark. An envelope belongs to its give by the give's own Since (`givenSince`, the work API's answer to the give,
-   compared by equality; chat 1's review, findings 1, 3 and 5): a slow pass never makes a give's own envelope older, and an envelope
-   of an older give of the same step never counts for a new one. Only an envelope written before B1703 (no `givenSince`) is judged
-   by its time (not before the step's Since, a minute's slack). An envelope closed with no answer and no net while its step is still
+   with no second mark. An envelope belongs to its give by the give's number (`giveNo`: the step's give lines right after that give,
+   read back by `handOver`, compared by equality; chat 1's review, findings 1, 3 and 5, and its check of the fixes): a slow pass never
+   makes a give's own envelope older, and an envelope of an older give of the same step never counts for a new one, also not one
+   in the same minute. Without `giveNo` (the store could not be read back), the give's own Since (`givenSince`, the work API's
+   answer, to the minute); only an envelope written before B1703 has neither and is judged by its time (not before the step's
+   Since, a minute's slack). The B1160 resend of a set-refused envelope carries its give's tie (`tieOf`). A turn end that did not
+   take its task (NOT_TAKEN) takes it back at once also when a later rule (a failed report check, a check that runs, a restart)
+   decides the worker's state. An envelope closed with no answer and no net while its step is still
    queued (a pause's, a limit's or a turn end's close whose take-back failed) has its step taken back again at once with its own why:
    no net, no mark, no alarm (review, finding 2). A step queued for the worker with no envelope of its own is a lost hand-over: the worker reads as handing for `NET_MS` of running time from the Since (the board's off
    time left out), then the step goes back with `LOST_WHY` ("its hand-over was lost"): not the worker's fault, so no mark, no alarm,

@@ -214,7 +214,9 @@ export const isNearlyFinished = (item, items) => {
 }
 
 /** The History line of the board's give (api.mjs `give`). */
-const GIVE_LINE = / → queued \(given by the board to /
+export const GIVE_LINE = / → queued \(given by the board to /
+/** B1703: how many times the board gave this step (its give lines): a number unique per give, which ties an envelope to its give. */
+export const giveCountOf = item => (item === undefined || item === null ? 0 : historyOf(item).filter(line => GIVE_LINE.test(line)).length)
 const QUEUED_LINE = / → queued(?:\s|$)/
 
 /**

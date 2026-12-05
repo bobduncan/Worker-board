@@ -14,7 +14,8 @@
 
 import { RESTART_COMMAND, restartWords } from './modRollout.mjs'
 import { EFFORTS, chatEffort, effortOf, effortWords, isSetRefused, modelOf, readBackMarkOf, runSettings, sameModel, setsRefusedOf, settingOf } from './effort.mjs'
-import { CLEAR_ONLY_CLOSED_WHY, CLEAR_ONLY_TAKEN_WHY, HANDOVER_COMMAND, contractOf, decide, envelopesOf, failedWhy, isClearOwedOnly, isQueuedFor, mergeStages, onSequence } from './handover.mjs'
+import { CLEAR_ONLY_CLOSED_WHY, CLEAR_ONLY_TAKEN_WHY, HANDOVER_COMMAND, contractOf, decide, envelopesOf, failedWhy, isClearOwedOnly, isQueuedFor, mergeStages, onSequence, tieOf } from './handover.mjs'
+import { giveCountOf } from './handOut.mjs'
 import { giveBackStep } from './giveBack.mjs'
 import { GIVE_BACK_MINUTES, RESUME_MINUTES, continuationOf, standOf } from './holderTimers.mjs'
 import { isHolding } from './pause.mjs'
@@ -291,12 +292,17 @@ export async function handOver({ lane, state, dir, outbox, apply, config, instal
     }
   }
   const refused = new Set()
-  // B1703 (chat 1's review, findings 1, 3 and 5): the give's own Since, as the work API stamped it, ties the envelope to this give.
+  // B1703 (chat 1's review, findings 1, 3 and 5, and its check): the give's number (its give lines right after it, read back) and its
+  // own Since, as the work API stamped it, tie the envelope to this give.
   let givenSince = null
+  let giveNo = null
   for (let tries = 0; decision.give !== null && tries < 3; tries += 1) {
-    const given = await apply({ action: 'advance', id: decision.give, to: 'queued', for: lane.name }).catch(error => ({ ok: false, why: String(error?.message ?? error) }))
+    const givenId = decision.give
+    const given = await apply({ action: 'advance', id: givenId, to: 'queued', for: lane.name }).catch(error => ({ ok: false, why: String(error?.message ?? error) }))
     if (given?.ok === true) {
       givenSince = typeof given.result?.given?.since === 'string' ? given.result.given.since : null
+      giveNo = await readStore(dir, fs).then(after => giveCountOf(after.items.get(givenId)), () => null)
+      if (!Number.isFinite(giveNo) || giveNo < 1) giveNo = null
       break
     }
     refused.add(decision.give)
@@ -315,7 +321,7 @@ export async function handOver({ lane, state, dir, outbox, apply, config, instal
   // B1207 (X26 back): the step's whole setting at its hand-over (`wants`), set or not, so a later change of the step's model or effort
   // is seen as one (effort.mjs `handedSettingOf`): the envelope's own set is null when the worker ran at it already.
   const wants = going.kind === 'task' && typeof going.step === 'string' ? settingOf(read.items.get(going.step), runSettings(config).models) : null
-  const message = { ...(wants === null ? {} : { wants }), id, at: now, to: lane.name, ask: null, step: going.step, title: null, version: going.version ?? null, verdict: null, command: HANDOVER_COMMAND, about: lane.name, text: textOf({ ...going, asked: going.asked ?? null }), state: 'waiting', ...(givenSince === null || typeof going.step !== 'string' ? {} : { givenSince }), kind: going.kind, clear: going.clear, restart: going.restart, set: going.set, line: going.line, back: going.back ?? null, ...((going.asked ?? null) === null ? {} : { asked: going.asked }), ...(typeof going.resume === "string" ? { resume: going.resume } : {}), ...(Number.isFinite(going.giveBackMs) ? { giveBackMs: going.giveBackMs } : {}) }
+  const message = { ...(wants === null ? {} : { wants }), id, at: now, to: lane.name, ask: null, step: going.step, title: null, version: going.version ?? null, verdict: null, command: HANDOVER_COMMAND, about: lane.name, text: textOf({ ...going, asked: going.asked ?? null }), state: 'waiting', ...(typeof going.step !== 'string' ? {} : givenSince === null && giveNo === null ? tieOf(going) : tieOf({ giveNo, givenSince })), kind: going.kind, clear: going.clear, restart: going.restart, set: going.set, line: going.line, back: going.back ?? null, ...((going.asked ?? null) === null ? {} : { asked: going.asked }), ...(typeof going.resume === "string" ? { resume: going.resume } : {}), ...(Number.isFinite(going.giveBackMs) ? { giveBackMs: going.giveBackMs } : {}) }
   const main = state.restart?.main ?? null
   if (message.set !== null && main === null) {
     // No chat whose hands could set it: the set failed at once (the task back, held, and no step of that model for it until a later envelope is delivered or BAN_MS passes).

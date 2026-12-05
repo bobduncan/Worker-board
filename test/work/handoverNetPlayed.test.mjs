@@ -14,7 +14,7 @@ import { parseConfig } from '../../src/config.mjs'
 import { fileStore } from '../../src/store.mjs'
 import { buildState } from '../../src/state.mjs'
 import { workApi } from '../../src/work/api.mjs'
-import { LOST_WHY, UNANSWERED_WHY } from '../../src/work/handover.mjs'
+import { LOST_WHY, NOT_TAKEN_WHY, UNANSWERED_WHY } from '../../src/work/handover.mjs'
 import { handOut, handOver, handoverPass } from '../../src/work/handoverBoard.mjs'
 import { valueOf } from '../../src/work/item.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
@@ -501,4 +501,52 @@ test('review 6: the net\'s take-back fails, then a pause takes the step back: th
   assert.equal(lines.length, 1)
   assert.doesNotMatch(lines[0], new RegExp(UNANSWERED_WHY), 'taken back by the pause')
   assert.deepEqual(alarmed(g), [11, 12, 13, 14])
+})
+
+// Chat 1's check of the fixes (2026-12-05): the same-minute re-give and a turn end without a take, with the work API's clock ahead.
+
+test('check: a pause take-back and a re-give in the SAME minute, the new envelope lost at a restart: a lost give, back at 10 with its own words; no mark, no alarm (mutant: the give\'s Since in place of its number)', async t => {
+  const g = await garden({})
+  t.after(() => g.close())
+  g.report('W1', 'idle', T0 - MIN)
+  await g.look()
+  await g.take('W1')
+  // 10:00:20 the person pauses: B1 goes back; 10:00:40 the resume: B1 is given to W1 again and the board ends before its envelope.
+  g.now = T0 + 20_000
+  await pauseAt(g, 'pausing')
+  await g.look()
+  assert.equal(valueOf(await g.read('B1'), 'State'), 'refined')
+  g.now = T0 + 40_000
+  await pauseAt(g, 'running')
+  g.dies = true
+  await g.look()
+  assert.equal(valueOf(await g.read('B1'), 'State'), 'queued')
+  await g.restart()
+  assert.equal(g.store.outbox().filter(one => one.command === 'handover').length, 1, 'only the first give\'s envelope is on file')
+  g.now = T0 + MIN
+  g.states = ['queued W1']
+  g.watch = true
+  await g.play(12)
+  assert.equal(backAt(g), 10)
+  const lines = await takeBacks(g)
+  assert.ok(lines.at(-1).endsWith(`taken back from W1: ${LOST_WHY})`), lines.at(-1))
+  assert.equal(g.store.outbox().some(one => one.command === 'handover' && Number.isFinite(one.netAt)), false, 'no mark')
+  assert.deepEqual(alarmed(g), [], 'no alarm')
+})
+
+test('check (d): a turn end without a take, the work API\'s clock 2 minutes ahead: the step goes back at once as not taken (mutant: the envelope judged by the pass\'s time)', async t => {
+  const g = await garden({ tasks: ['B1', 'B2'] })
+  t.after(() => g.close())
+  g.apiAheadMs = 2 * MIN + 10_000
+  g.report('W1', 'idle', T0 - MIN)
+  await g.look()
+  await g.take('W1')
+  const envelope = g.store.outbox().find(one => one.command === 'handover')
+  assert.equal(envelope.giveNo, 1)
+  await g.store.update(envelope.id, { state: 'delivered', deliveredAt: T0 + MIN, settledAt: T0 + MIN, outcome: { cleared: null, set: null, typed: true, restarted: null, background: false, why: null } })
+  g.now = T0 + 3 * MIN
+  const state = await g.build()
+  const done = await handOver({ lane: state.chats.find(one => one.name === 'W1'), state, dir: g.dir, outbox: g.store, apply: g.apply, config: g.config, installed: '0.40.0', now: g.now, newId: () => `m${(g.n += 1)}`, event: { kind: 'turn-ended', since: g.now - 30_000 } })
+  assert.equal(done.decision.takeBack?.why, NOT_TAKEN_WHY)
+  assert.equal(valueOf(await g.read('B1'), 'State'), 'refined')
 })
