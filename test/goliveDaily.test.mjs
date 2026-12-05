@@ -146,7 +146,10 @@ test('F132: a hook that failed makes the daily run red, though the log counts no
     ['lines of another run', [fail('group', { hook: 'before', run: 'other' }), end]], ['a line cut off', [fail('group', { hook: 'before' }), fail('x').slice(0, 20), end]],
     ['a stopped run', [fail('group', { hook: 'before' }), end], `${summary(0)}\nstalled: no test output for 15 minutes; files still open: none named\n`],
     ['no summary in its log', [fail('group', { hook: 'before' }), end], ''],
-  ]) assert.deepEqual([run(lines, output, exit)].map(one => [one.result, one.hooks]), [['none', undefined]], what)
+  ]) {
+    // What is said to be open is of a stop alone (F135): a look of a run that ended by itself may have written down that its file was open.
+    assert.deepEqual([run(lines, output, exit)].map(one => [one.result, one.hooks, one.open]), [['none', undefined, what === 'a stopped run' ? [LAND_TEST] : []]], what)
+  }
   assert.equal(run([fail('group', { hook: 'before' }), end], summary(0), 0).result, 'green', 'its code is 0: the go-live goes by that')
   // The step of it says it too.
   const [owed] = dailyOwed(`${JSON.stringify({ at: '2026-11-30T12:00:00.000Z', head: 'abcdef0123', branch: 'b', result: 'landed', daily: { ...run([fail('group', { hook: 'before' }), end]), day: '2026-11-30' } })}\n`, Date.parse('2026-11-30T13:00:00.000Z'))

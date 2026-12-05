@@ -334,13 +334,14 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
-  // Mutants: each run's lines not kept or not read, one for another run's, the quiet time not read, always could-not-check, always own-gate.
+  // Mutants: each run's lines not kept or not read, one for another run's, the quiet time not read, always could-not-check, always own-gate. F135: what
+  // was open is read from the lines after the stop.
   test('One check: a main run that is stopped is own-gate when it hung in the change\'s own files only (5 minutes without a file that ended, or a stall), else could-not-check; the line says which run and its open files', LONG, async t => {
     const world = await makeWorld(t)
     await world.boards()
     world.branch('feat', { 'test/own.test.mjs': 'x\n', ...READER })
     const land = async (mode, quietMs, open) => {
-      world.config({ gateBoard: `${world.gate(mode)} ${quietMs} ${open}`, ...(mode === 'board-hang-open' ? { gateMinutes: 0.02 } : {}), pollMs: 200 })
+      world.config({ gateBoard: `${world.gate(mode)} ${quietMs} ${open}`, ...(mode.startsWith('board-hang-') ? { gateMinutes: 0.02 } : {}), pollMs: 200 })
       const ran = await world.land('feat')
       assert.equal(ran.status, 1, ran.out)
       const line = world.landings().at(-1)
@@ -354,6 +355,11 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const both = await land('board-hang-open', 300000, 'test/own.test.mjs,test/work/b.test.mjs')
     assert.match(both.last, /could not check: the PC was slow or a test hung; files still open: test\/own\.test\.mjs, test\/work\/b\.test\.mjs \(see /)
     assert.equal(both.kind, 'could-not-check')
+    // F135: after the stop, the run's lines say that the other file ended, so by them only the change's own would be open.
+    world.env.GATE_LATE_FILE = join(world.root, 'late.txt')
+    const late = await land('board-hang-late', 300000, 'test/work/b.test.mjs,test/own.test.mjs')
+    assert.equal(readFileSync(world.env.GATE_LATE_FILE, 'utf8'), 'late', 'that line was written after the stop')
+    assert.deepEqual([late.kind, late.stop], ['could-not-check', { run: 'main', by: 'limit', file: null, open: ['test/work/b.test.mjs', 'test/own.test.mjs'], quietMin: 5 }], late.last)
     const stalled = await land('board-stall-open', 0, 'test/own.test.mjs')
     assert.deepEqual([stalled.kind, stalled.stop.by], ['own-gate', 'stall'])
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
