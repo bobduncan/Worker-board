@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS, WORK_DENY, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
+import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS, WORK_DENY, workFieldsOf, workCallRefusal, takeDue, statusVerdict, endsCompaction } from './board'
 import type { TurnReport, TurnWords } from './board'
 
 const KEY = 'ab'.repeat(32)
@@ -651,7 +651,7 @@ describe('2026-10-28: the board names this chat by its session id', () => {
   test('the route, and the version the plugin states', () => {
     expect(WHOAMI_PATH).toBe('/api/bridge/whoami')
     // 0.27.3: the work tool says "goal definition" and takes definition-draft (this branch carried 0.27.1, the main branch is at 0.27.2).
-    expect(MOD_VERSION).toBe('0.41.0')
+    expect(MOD_VERSION).toBe('0.43.0')
   })
 
   test('the answer: a name, the role the board gives it and the session its card is filed under', () => {
@@ -764,5 +764,14 @@ describe('0.38.0 (B421): the work tool forwards every field but its own, and the
     expect(statusVerdict([one])).not.toBe(statusVerdict([{ ...one, status: 'idle' }]))
     expect(statusVerdict([one])).not.toBe(statusVerdict([{ ...one, why: 'b' }]))
     expect(statusVerdict([one])).not.toBe(statusVerdict([{ ...one, held: 'B1' }]))
+  })
+})
+
+describe('B1653: which tool call ends a compaction whose end was missed', () => {
+  test("only the chat's own model (the engine's call); never a helper's, never a mod's own (its hand jobs run beside a compaction)", () => {
+    expect(endsCompaction('engine')).toBe(true)
+    expect(endsCompaction('engine', 'a1')).toBe(false)
+    expect(endsCompaction('workers')).toBe(false)
+    expect(endsCompaction('another-mod')).toBe(false)
   })
 })

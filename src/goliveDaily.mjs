@@ -71,16 +71,26 @@ export function ownDaily({ day, output, excused = [] }) {
 /**
  * What the daily run by itself found, for the landings line: `{ day, file, own, result, why, cases, open, log }`. `output` is its log
  * (kept at `log`), `verdict` what src/landing.mjs gateVerdict made of it, `events` its reporter's lines and `open` the files still open
- * when it was stopped. Red only when its own summary counts failed tests, or when the file failed as a whole (F117: `whole` says why, in
- * words); `cases` are then those it names. PURE.
+ * when it was stopped. Red only when its own summary counts failed tests, when the file failed as a whole (F117: `whole` says why, in
+ * words), or (F132) when the lines of one whole run have a failure that node did not time out or cancel itself: the summary counts no failed
+ * hook of a group. `cases` are then those it names, and `hooks` the hooks that failed, in words. PURE.
  */
 export function dailyOf({ day, output, verdict, events = '', open = [], log = null }) {
-  const daily = { day, file: LAND_TEST, own: false, result: 'none', why: verdict.why, cases: [], open, log }
+  // F135: what is said to be open is of a stop alone.
+  const daily = { day, file: LAND_TEST, own: false, result: 'none', why: verdict.why, cases: [], open: verdict.stop === undefined ? [] : open, log }
   if (verdict.ok) return { ...daily, result: 'green', why: null, open: [] }
   const failed = [...String(output).matchAll(/^(?:ℹ|#) fail (\d+)\s*$/gm)].some(one => Number(one[1]) > 0)
   const whole = verdict.cause === 'tests' ? ownFailures(events).map(one => WHOLE_WHY[one.why] ?? one.why) : []
-  if (verdict.stop !== undefined || (!failed && whole.length === 0)) return daily
-  return { ...daily, result: 'red', cases: readRun(events).cases, open: [], ...(whole.length > 0 ? { whole } : {}) }
+  const run = readRun(events)
+  const real = run.whole ? run.cases.flatMap((parts, at) => (run.late[at] ? [] : [{ hook: run.hooks[at], name: caseLine(parts) }])) : []
+  const wordsOf = ({ hook, name }) => (hook === null ? name : `the ${hook} hook of ${name}`)
+  const hooks = real.filter(one => one.hook !== null).map(wordsOf)
+  const counted = failed || whole.length > 0
+  // `code`: its log has a summary without a failed test, and only its code says that something failed.
+  if (verdict.stop !== undefined || (!counted && (verdict.code === undefined || real.length === 0))) return daily
+  const all = names => [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' and ')
+  const why = !counted ? `the log counts no failed test, but ${all(real.map(wordsOf))} failed` : hooks.length > 0 ? `${verdict.why}; ${all(hooks)} failed` : verdict.why
+  return { ...daily, result: 'red', why, cases: run.cases, open: [], ...(whole.length > 0 ? { whole } : {}), ...(hooks.length > 0 ? { hooks } : {}) }
 }
 
 /** A go-live further back than this files no step any more (a lost record would otherwise file old ones again). */
@@ -114,6 +124,7 @@ export function dailyOwed(text, now = Date.now()) {
     const cases = (Array.isArray(one.daily.cases) ? one.daily.cases : []).map(caseLine)
     // F117: why the file failed as a whole is one of the words that an open step must have, as a case is.
     const whole = (Array.isArray(one.daily.whole) ? one.daily.whole : []).filter(why => typeof why === 'string')
+    const hooks = (Array.isArray(one.daily.hooks) ? one.daily.hooks : []).filter(hook => typeof hook === 'string')
     return {
       key: `red ${one.daily.day}`, files: [LAND_TEST], covers: redCovers([...cases, ...whole]),
       step: () => ({
@@ -122,6 +133,7 @@ export function dailyOwed(text, now = Date.now()) {
           `Description: ${LAND_TEST} failed in its daily run of ${one.daily.day}, in ${of(one)}. That change touches nothing it tests, so it was not refused for it.`,
           cases.length === 0 ? 'Failed cases: none named.' : 'Failed cases:', ...cases.map(name => `- ${name}`),
           ...whole.map(why => `The file failed as a whole: ${why}.`),
+          ...hooks.map(hook => `A hook failed: ${hook}.`),
           `Log: ${one.daily.log ?? one.gateLog}.`,
         ],
       }),

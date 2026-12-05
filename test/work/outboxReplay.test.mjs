@@ -78,7 +78,10 @@ test('the server\'s take goes through takeFor and its refresh hands deliverWork 
   const take = server.slice(server.indexOf('    take: counted('), server.indexOf('    typed: counted('))
   assert.match(take, /await takeFor\(\{ dir: workDir, outbox: store, [^}]*chat: checked\.chat/)
   assert.doesNotMatch(take, /store\.take\(/)
-  const refresh = server.slice(server.indexOf('const done = await deliverWork({'), server.indexOf('const done = await deliverWork({') + 300)
+  // B1703: the look's delivery runs inside deliverAndPass (handoverBoard.mjs `deliverAndPass`).
+  const at = server.indexOf('deliver: () => deliverWork({')
+  assert.ok(at >= 0, 'the look hands its delivery to deliverAndPass')
+  const refresh = server.slice(at, at + 300)
   assert.match(refresh, /\bkeep,?\s*\}\)/)
 })
 

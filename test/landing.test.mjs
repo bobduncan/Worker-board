@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { after } from 'node:test'
 
-import { RESULTS, STALE_LOCK_MS, landingRestarts, asciiJson, boardProcesses, checkOf, failingFiles, gatePassed, gateVerdict, goLiveNow, hhmm, inspectorDecision, landingLine, lockHolder, refreshLock, releaseLock, stripAnsi, takeLock } from '../src/landing.mjs'
+import { asciiJson, boardProcesses, checkOf, failingFiles, failureKind, gatePassed, gateVerdict, goLiveNow, hhmm, inspectorDecision, landingLine, landingRestarts, lockHolder, refreshLock, releaseLock, RESULTS, STALE_LOCK_MS, stripAnsi, takeLock } from '../src/landing.mjs'
 
 const scratch = mkdtempSync(join(tmpdir(), 'landing-test-'))
 after(() => rmSync(scratch, { recursive: true, force: true }))
@@ -76,9 +76,41 @@ test('F117: a run that says it ran 0 tests is never green: the failure of the te
   for (const output of [none, none.replace(/\n/g, '\r\n'), none.replace(/ℹ/g, '#'), `${none}\n${BOARD_PASS}`, `${BOARD_PASS}\n${none}`]) {
     for (const exit of [0, undefined]) assert.deepEqual(gateVerdict(output, 'board', exit), { ok: false, why: 'the summary says tests 0', cause: 'tests' }, output)
   }
-  assert.deepEqual(gatePassed(none, 'board', 1), { ok: false, why: 'the command ended with code 1', cause: 'pc' })
+  assert.deepEqual(gatePassed(none, 'board', 1), { ok: false, why: 'the command ended with code 1', cause: 'pc', code: 1 })
   assert.equal(gatePassed(none.replace('ℹ fail 0', 'ℹ fail 1'), 'board', 0).why, 'the summary says fail 1')
   for (const words of ['    ℹ tests 0', '✔ ℹ tests 0 (0.1ms)', 'ℹ tests 10', 'ℹ tests 0 of 5', 'tests 0']) assert.equal(gatePassed(`${words}\n${BOARD_PASS}`, 'board', 0).ok, true, words)
+})
+
+// F132. Mutants: each of the two types left out, another type or the words make a failure late, the words not read, or only as they are written.
+test("F132: a failure is late only by node's own type for that case; one with words of a time limit is unsure, whatever its type; everything else is real", () => {
+  for (const failureType of ['testTimeoutFailure', 'cancelledByParent']) {
+    for (const text of ['', 'AssertionError: no', "'test timed out after 100ms'"]) assert.equal(failureKind({ failureType, text }), 'late', `${failureType} ${text}`)
+  }
+  for (const failureType of ['testCodeFailure', 'hookFailed', 'testAborted', 'uncaughtException', undefined, null, '', ['testTimeoutFailure'], 'TestTimeoutFailure']) {
+    for (const words of ['TimeoutError: aborted', 'the page timed out', 'It TIMED OUT', 'cancelledByParent', 'testTimeoutFailure', 'x\n  ℹ cancelled 0', "'test timed out after 100ms'"]) {
+      assert.equal(failureKind({ failureType, text: words }), 'unsure', `${failureType} ${words}`)
+    }
+    for (const text of ['', undefined, 'AssertionError: 1 !== 2', 'timeout', 'cancel', 'untimed outing']) assert.equal(failureKind({ failureType, text }), 'real', `${failureType} ${text}`)
+  }
+})
+
+// F132: the log's text can never tell a timeout of node's own from a test that throws the same words, so it never makes a failure the PC's. `unsure` says when
+// every failure it lists has such words; only pieces.mjs reads it. Mutants: the words or node's own sentence make it the PC's, unsure by one failure,
+// without any, or for the mod.
+test("F132: by its text alone a failed test is always the tests' failure, also with node's own sentence; unsure says that every failure it lists has words of a time limit", () => {
+  const run = (...blocks) => `${BOARD_PASS.replace('ℹ fail 0', `ℹ fail ${blocks.length}`)}\n\n✖ failing tests:\n${blocks.map((block, n) => `\ntest at test\\a.test.mjs:${n + 1}:1\n✖ case ${n} (1ms)\n  ${block}\n`).join('')}`
+  const F117 = 'AssertionError [ERR_ASSERTION]: ✔ one (0.4ms)\n  ℹ tests 0\n  ℹ fail 0\n  ℹ cancelled 0\n  + actual - expected'
+  const REAL = 'AssertionError [ERR_ASSERTION]: 1 !== 2'
+  for (const words of [F117, "'test timed out after 1000ms'", "'test did not finish before its parent and was cancelled'", '[TimeoutError: The operation was aborted due to timeout]', 'Error: timed out waiting for the run']) {
+    assert.deepEqual(gatePassed(run(words), 'board', 1), { ok: false, why: 'the summary says fail 1', cause: 'tests', unsure: true }, words)
+    assert.deepEqual(gatePassed(run(words, REAL), 'board', 1), { ok: false, why: 'the summary says fail 2', cause: 'tests' }, words)
+    assert.equal(gateVerdict(run(words), 'board', 1).cause, 'tests', words)
+  }
+  assert.deepEqual(gatePassed(BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1'), 'board', 1), { ok: false, why: 'the summary says fail 1', cause: 'tests' }, 'no failure listed')
+  assert.deepEqual(gatePassed(run(F117).replace('ℹ fail 1', ' 1 fail'), 'mod', 1), { ok: false, why: 'the summary says fail 1', cause: 'tests' })
+  // The text has no failure at all: the code is all it says (runResult looks at the events), and a stop stays a stop.
+  assert.deepEqual(gatePassed(BOARD_PASS, 'board', 7), { ok: false, why: 'the command ended with code 7', cause: 'pc', code: 7 })
+  assert.equal(gatePassed(`${run(F117)}\nstalled: no test output for 15 minutes; files still open: none named\n`, 'board', 1).stop, 'stall')
 })
 
 // F117. Mutants: the line not read, read before the last summary (a test's own words), a count of 0 fails, a load failure beside it is the PC's, read in
@@ -90,9 +122,9 @@ test('F117: test files that failed as a whole, as tools/test.mjs says them after
   assert.deepEqual(gateVerdict(`${BOARD_PASS}\n${whole(1)}`, 'board', 1).files, ['test\\a.test.mjs'])
   assert.equal(gatePassed(`${whole(1)}\n${BOARD_PASS}`, 'board', 0).ok, true, 'a test that prints the words')
   assert.equal(gatePassed(`${BOARD_PASS}\n${whole(0)}`, 'board', 0).ok, true)
-  // Beside a case that only timed out: that one is the PC's, the file is not.
+  // Beside a case that may only have timed out (text cannot tell): the file is the tests' all the same.
   const late = `${BOARD_PASS.replace('ℹ fail 0', 'ℹ fail 1')}\n\n✖ failing tests:\n\ntest at test\\b.test.mjs:3:1\n✖ slow (9ms)\n  test timed out after 9ms\n`
-  assert.equal(gatePassed(late, 'board', 1).cause, 'pc')
+  assert.deepEqual(gatePassed(late, 'board', 1), { ok: false, why: 'the summary says fail 1', cause: 'tests', unsure: true })
   assert.deepEqual(gatePassed(`${late}${whole(1)}`, 'board', 1), { ok: false, why: 'the summary says fail 1; 1 test file(s) failed as a whole', cause: 'tests' })
   for (const [words, stop] of [['stalled: no test output for 15 minutes; files still open: none named', 'stall'], ['the gate ran longer than 20 minutes after it got its slot and was stopped', 'limit']]) {
     assert.equal(gatePassed(`${BOARD_PASS}\n${whole(1)}\n${words}\n`, 'board', 1).stop, stop)

@@ -6,11 +6,12 @@
 //     for 2.5 s, then runs now and passes) | board-hang-after-start <pid file> (F14: runs now, starts a child that writes its pid there,
 //     then hangs) | board-hang-after-noisy-start <pid file> (the same, with 64 KB of output right after the runs-now line)
 //     | compare <plan> <file> (a test that also fails on main: see below)
-//     | board-hang-open | board-stall-open | board-pass-own | board-fail-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
-import { spawn } from 'node:child_process'
+//     | board-hang-open | board-hang-late | board-stall-open | board-pass-own | board-fail-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
+import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
-import { getPriority } from 'node:os'
+import { getPriority, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 // F68: `--priority=<word>` (anywhere) makes it write tools/test.mjs's first line, "test run: priority <word>" (- as a space).
 const words = process.argv.slice(2)
@@ -19,13 +20,13 @@ const [mode, from, to] = words.filter(word => !word.startsWith('--priority='))
 console.log(`gate cwd: ${process.cwd()}`)
 if (asked !== undefined) console.log(`test run: priority ${asked.slice('--priority='.length).replace(/-/g, ' ')}`)
 console.log(`node_modules marker: ${existsSync('node_modules/marker.txt') ? 'present' : 'missing'}`)
-const board = fails => {
+const board = (fails, cancelled = 0) => {
   console.log('✔ a made-up test (0.1ms)')
   console.log('✔ a test that prints fail 0 in its name (0.1ms)')
   console.log('ℹ tests 2')
-  console.log(`ℹ pass ${2 - fails}`)
+  console.log(`ℹ pass ${2 - fails - cancelled}`)
   console.log(`ℹ fail ${fails}`)
-  console.log('ℹ cancelled 0')
+  console.log(`ℹ cancelled ${cancelled}`)
 }
 if (mode === 'board-pass') {
   // One check: what tools/test.mjs --gate says of the PC before and after the tests (src/pcSpeed.mjs).
@@ -61,6 +62,24 @@ else if (mode === 'board-hang-open' || mode === 'board-stall-open') {
     process.exitCode = 1
   }
 }
+// F135: a main run with the files `to` open that the script stops at its limit, while node's own runner still writes that the first of them ended. What is
+// open was written down at its last look, by the worktree's own tools/test.mjs (one that can). That last line is written by a program outside
+// the stopped tree, as soon as this one is gone; it then makes the file `GATE_LATE_FILE`. Its folder and its command line name no worktree.
+else if (mode === 'board-hang-late') {
+  const events = process.env.GOLIVE_EVENTS
+  const at = (what, file) => `${JSON.stringify({ at: what, file: join(process.cwd(), file), test: null })}\n`
+  const [first] = to.split(',')
+  writeFileSync(events, to.split(',').map(file => at('start', file)).join(''))
+  writeFileSync(`${events}.quiet`, from)
+  const tool = await import(pathToFileURL(join(process.cwd(), 'tools', 'test.mjs')).href)
+  tool.writeOpen?.(events, readFileSync(events), { stopping: false, everyMs: 30_000 })
+  const late = `const { appendFileSync, writeFileSync } = require('node:fs'); const { E, L, P, D } = process.env; const end = Date.now() + 60000
+    const look = setInterval(() => { let runs = true; try { process.kill(Number(P), 0) } catch { runs = false } if (runs && Date.now() < end) return; clearInterval(look); if (!runs) { appendFileSync(E, L); writeFileSync(D, 'late') } }, 5)`
+  const starts = `require('node:child_process').spawn(process.execPath, ['-e', process.env.CODE], { detached: true, stdio: 'ignore', windowsHide: true }).unref()`
+  spawnSync(process.execPath, ['-e', starts], { cwd: tmpdir(), windowsHide: true, env: { ...process.env, CODE: late, E: events, L: at('end', first), P: String(process.pid), D: process.env.GATE_LATE_FILE } })
+  console.error('one-at-a-time: test runs now (waited 0 s)')
+  setTimeout(() => {}, 120000)
+}
 // A test that also fails on main: one file (`to`) alone. `from` is the plan: `change`, a file that only the change has, and
 // for each of `files` what its run `alone`, on `main` and its `last` try do: the cases that fail (none: it passes; one whose name starts
 // with "late" times out), 'hang' or 'stall'. Those two leave their file open, as tools/test.mjs does. Each run is noted in `from`.log.
@@ -81,11 +100,14 @@ else if (mode === 'compare') {
       process.exitCode = 1
     }
   } else {
-    const cases = does.map(name => ({ at: 'fail', file: join(process.cwd(), to), case: ['group', name] }))
-    writeFileSync(process.env.GOLIVE_EVENTS, [...cases, { at: 'summary', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
+    // A timeout of node's own is no failed test for its summary, and each failure has the name of its run (F132). Any other one of a case is the same
+    // failure in each run (its place and the hash of its values).
+    const late = name => name.startsWith('late')
+    const cases = does.map(name => ({ at: 'fail', run: 'made-up', file: join(process.cwd(), to), case: ['group', name], ...(late(name) ? { late: true } : { place: '12:1', same: 'a'.repeat(64) }) }))
+    writeFileSync(process.env.GOLIVE_EVENTS, [...cases, { at: 'summary', run: 'made-up', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
     // As node --test says it: the counts first, then the failures (a failure's text goes on to the end of what is read).
-    board(does.length)
-    if (does.length > 0) console.log(`✖ failing tests:\n${does.map(name => `\ntest at ${to.replace(/\//g, '\\')}:12:1\n✖ ${name} (2ms)\n  ${name.startsWith('late') ? 'test timed out after 5 ms' : 'AssertionError: no'}\n`).join('')}`)
+    board(does.filter(name => !late(name)).length, does.filter(late).length)
+    if (does.length > 0) console.log(`✖ failing tests:\n${does.map(name => `\ntest at ${to.replace(/\//g, '\\')}:12:1\n✖ ${name} (2ms)\n  ${late(name) ? "'test timed out after 5ms'" : 'AssertionError: no'}\n`).join('')}`)
     process.exitCode = does.length > 0 ? 1 : 0
   }
 }
@@ -103,7 +125,7 @@ else if (mode === 'board-fail-own') {
 }
 // One check: the daily run by itself. It fails, with a failed case in its reporter's lines and its file in the list of failures.
 else if (mode === 'daily-red') {
-  writeFileSync(process.env.GOLIVE_EVENTS, [{ at: 'fail', file: join(process.cwd(), from), case: ['group', 'a made-up case'] }, { at: 'summary', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
+  writeFileSync(process.env.GOLIVE_EVENTS, [{ at: 'fail', run: 'made-up', file: join(process.cwd(), from), case: ['group', 'a made-up case'] }, { at: 'summary', run: 'made-up', tests: 2 }].map(one => JSON.stringify(one)).join('\n'))
   console.log(`✖ failing tests:\n\ntest at ${from.replace(/\//g, '\\')}:12:1\n✖ a made-up case (2ms)\n  AssertionError: no\n`)
   board(1)
   process.exitCode = 1

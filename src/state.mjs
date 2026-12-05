@@ -78,7 +78,7 @@ import { clearingOf, decide, envelopesOf, holdingOf, laneWords, onSequence, owed
 import { givenBackFrom } from './work/holderTimers.mjs'
 import { rethinkTopicsOf } from './work/rethinkTopic.mjs'
 import { rethinkFocusOf } from './work/rethinkFocus.mjs'
-import { countsOf, sinceClock, statusOf } from './chatStatus.mjs'
+import { STATUSES, countsOf, sinceClock, statusOf } from './chatStatus.mjs'
 import { factsOf, offMsOf } from './work/handoverBoard.mjs'
 import { stoppedOf } from './stopped.mjs'
 import { agentsOf, backgroundOf, heardTimeOf, laneFromReport, laneWithoutReport, modReports } from './chatReport.mjs'
@@ -910,6 +910,8 @@ function card(chat, raw, { now, aliveAt = null, config, last, lines, main, prefi
       // Start-up check, MUST 1: the session's start (the mod's run id), to tell that the chat ran after a failed wake (wake.mjs `ranSince`).
       ...(Number.isFinite(reported.entry.run) ? { run: reported.entry.run } : {}),
       ...(reported.entry.word === undefined ? {} : { word: reported.entry.word }), ...(Number.isFinite(reported.entry.turn) ? { turn: reported.entry.turn } : {}), ...(Number.isFinite(reported.entry.busyAt) ? { busyAt: reported.entry.busyAt } : {}),
+      // B1653: the time its compaction began, while its mod says one runs (chatStatus.mjs reads it for Compacting; display only).
+      ...(Number.isFinite(reported.entry.compacting) ? { compacting: reported.entry.compacting } : {}),
       // F26: the work spell (bridge.mjs `spellOf`) and the chat's rest, for the timers' reading of a holder's busy spell.
       ...(Number.isFinite(reported.entry.workFrom) ? { workFrom: reported.entry.workFrom } : {}), ...(Number.isFinite(reported.entry.longEndAt) ? { longEndAt: reported.entry.longEndAt } : {}), ...(Number.isFinite(reported.entry.restAt) ? { restAt: reported.entry.restAt } : {}),
       ...(Number.isFinite(reported.entry.heardAt) ? { heardAt: reported.entry.heardAt } : {}) },
@@ -2763,7 +2765,11 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // Rule 15: a worker whose step (the one the holder timers go by, handover.mjs `holdingOf`) has an ask of its own held for the person's
     // words waits for its own re-check: quiet, never "Stopped".
     const heldAsk = heldAskOfLane(lane)
-    return statusOf({ lane: heldAsk === null ? lane : { ...lane, heldAsk }, handover, modRun, clearedAt: Number.isFinite(cleared) ? cleared : null, isPersonPause, isUnsaved, pausedBackground, clearing, now, unknownAfterMs })
+    const input = { lane: heldAsk === null ? lane : { ...lane, heldAsk }, handover, modRun, clearedAt: Number.isFinite(cleared) ? cleared : null, isPersonPause, isUnsaved, pausedBackground, clearing, now, unknownAfterMs }
+    const shown = statusOf(input)
+    // B1653 (chat 1's review c): a compacting lane also carries the status beneath it (statusOf without the Compacting rule): the page's
+    // remove warning, lane window and "Goes on" time go by it (board.js `statusBeneath`).
+    return shown.status === STATUSES.COMPACTING ? { ...shown, statusBeneath: statusOf({ ...input, isCompactingShown: false }).status } : shown
   }
   const oldAsks = new Set((reconciled?.flags ?? []).filter(flag => flag.kind === 'old ask').map(flag => `work:${flag.id}`))
   const flagsOf = name => (reconciled?.flags ?? []).filter(flag => flag.chat === name && LANE_FLAGS.includes(flag.kind)).map(({ kind, id, text, button }) => ({ kind, id, text, button }))

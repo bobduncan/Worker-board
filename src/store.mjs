@@ -514,6 +514,30 @@ function storeOver(lines, messages, alive, write, clock = CLOCK) {
       await addCopies(pairs)
       return pairs.map(([, copy]) => copy.id)
     },
+    /**
+     * The end of a hand-over's envelope, in ONE line: closed as dropped with `why` (only while it waits), marked `netAt`, or both. It's
+     * closed in memory first, so nobody takes it meanwhile. When the write fails, nothing of it stands, so the next pass decides again.
+     */
+    async endHandover(id, { why = null, netAt = null }, now) {
+      const message = messages.find(one => one.id === id)
+      if (message === undefined) return false
+      const fields = { ...(why !== null && message.state === 'waiting' ? { state: 'dropped', why, closedAt: now } : {}), ...(netAt === null ? {} : { netAt }) }
+      const before = Object.keys(fields).map(key => [key, message[key]])
+      if (before.length === 0) return false
+      Object.assign(message, fields)
+      try {
+        await write.outbox([{ id, ...fields }])
+      } catch (error) {
+        // Only what this call set, and only while it still says so: an answer of the chat's that came meanwhile stays.
+        for (const [key, value] of before) {
+          if (message[key] !== fields[key]) continue
+          if (value === undefined) delete message[key]
+          else message[key] = value
+        }
+        throw error
+      }
+      return true
+    },
     /** B285: changes a message the board holds (a held queue ask let go or dropped), written down like the others. */
     async update(id, fields) {
       const message = messages.find(one => one.id === id)

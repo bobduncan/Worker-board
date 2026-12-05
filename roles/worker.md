@@ -160,7 +160,7 @@ step therefore says what it touches ("Touches: ...").
   up, restarts both boards and rolls back with a revert commit when one does not come back. Merge main into your branch
   first, then run the repo-wide guard tests in your worktree: `node tools/test.mjs --guards` (about 10 s; the files are
   `test/guard-files.json`'s, the one list). land.ps1 runs the same set first, before it queues for the test slot, and refuses at
-  once when one fails (F89, 2026-11-28: four go-lives each lost an hour of the line on them). Its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
+  once when one fails (F89, 2026-11-28: four go-lives each lost an hour of the line on them); a file that failed only as a whole, every case green (its process ended badly), runs once more alone first (B1752) and passes with that. Its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
   Pass `-Head <full sha>` with the exact head chat 1 gave its go for (2026-12-01): land.ps1 then lands exactly that commit in place of the main
   checkout's branch head, so a commit made or merged on the local branch meanwhile never lands. It must be the full hash of a commit the main checkout has.
   To push a fix to a branch that is in the line: first take origin's head of the branch over (`git fetch origin <branch>` and `git merge --ff-only
@@ -319,6 +319,8 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   from the board's main checkout. It does not queue the job, stop a piece that hangs (its run must end its
   whole process tree itself at a limit, never by spawnSync's timeout: the header says how), put back what a piece itself writes, or see a
   change of node or the packages: after such an update use a new results folder.
+  A piece for a mutant uses `caught(tests())` (also exported; with an async tests(): `caught(await tests())`, a promise is refused), never `ok: !got.ok`: it counts a mutant only when a case failed by an assertion
+  (or by its own named limit) and names that case; a typing error or a run in which no case ran is no proof (B1741).
 - Tests bite (B527): when your change touches a test file, make the mutant before you report: in a scratch copy
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that

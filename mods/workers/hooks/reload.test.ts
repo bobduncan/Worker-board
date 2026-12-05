@@ -55,6 +55,8 @@ type World = Left & {
   sleepHold: Promise<void> | null
   /** Holds one reading of the clock, after `nowSkip` others went through. */
   nowHold: Promise<void> | null
+  /** B1653: holds the app's compaction beneath the mod. */
+  compactHold?: Promise<void> | null
   nowSkip: number
   rows: unknown[] | null
   /** Holds a read of the rows (it answers with them as they stood when it began); how many each read asked for; one of all of them fails. */
@@ -246,8 +248,10 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     return { value: w.agents.map(one => one.split(':')).map(([id, status = 'running']) => ({ id, description: '', type: 'general-purpose', status })) } as never
   })
   on('ui.toast', () => ({ value: undefined }))
-  on('session.compact', () => {
+  on('session.compact', async () => {
     w.order.push('/compact')
+    // B1653: a compaction the test holds (never let go: the copy is loaded anew meanwhile).
+    if (w.compactHold !== undefined && w.compactHold !== null) await held(w.compactHold)
     return { messages: [{ role: 'user' as const, text: 'A summary.', toolUses: [] }], tokensBefore: 1000, tokensAfter: 10 }
   })
   on('command.run', { command: 'clear' }, () => {
@@ -3264,5 +3268,21 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
     expect(isCallOpen([{ role: 'assistant', toolUses: [{ tool: 'Bash', input: {}, result: {} }] }])).toBe(false)
     expect(isCallOpen([{ role: 'assistant', toolUses: [{ tool: 'Bash', input: {}, text: '' }] }])).toBe(false)
     expect(isCallOpen([])).toBe(false)
+  })
+})
+
+describe('B1653: a load of the mod during a compaction', () => {
+  const compactingOf = (one: unknown): unknown => (one as { compacting?: unknown }).compacting
+  copies('the new copy holds nothing and tells the board of no compaction: what waits for the chat is typed in at its next ping', async ($, { w }) => {
+    w.compactHold = new Promise<void>(() => {})
+    void $.session.compact({ trigger: 'manual', messages: [{ role: 'user' as const, text: 'the transcript', toolUses: [] }] } as never).catch(() => null)
+    await rest()
+    expect(typeof compactingOf(w.reports.at(-1))).toBe('number')
+  }, async ($, { w, clock }) => {
+    await started($)
+    w.waiting = [{ id: 'w1', text: 'after the load' }]
+    await pass(clock, 5_000)
+    expect(w.reports.map(compactingOf).every(one => one === undefined)).toBe(true)
+    expect(w.typed).toEqual(['after the load'])
   })
 })

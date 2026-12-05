@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url'
 import { minutesOf } from './src/backlog.mjs'
 import { answerReport, answerWhoami, appOfShown, bridgeNote, checkTake, checkTyped, clearRefusal, fitsMod, isUnknownSession, laneRole, messageText, modSaid, movedHere, noteCall, noteReport, noteWhoami, shownChats, shownSessions, sideWordsOf, whoamiOf, whoamiSession, withModHeader } from './src/bridge.mjs'
 import { cardFiledUnder } from './src/chatCards.mjs'
-import { hasMoved } from './src/chatReport.mjs'
+import { hasCompactingMoved, hasMoved } from './src/chatReport.mjs'
 import { landedLines, runningLanding } from './src/landing.mjs'
 import { unknownFields } from './src/work/actions.mjs'
 import { landedWaitOf } from './src/work/landedWait.mjs'
@@ -86,7 +86,7 @@ import { createSpendingCollector } from './src/work/routing/collector.mjs'
 import { readRoutingRecord } from './src/work/routing/records.mjs'
 import { parseRoutingPolicy } from './src/work/routing/policy.mjs'
 import { adoptPicture, findDemo, findPicture, readDemo, writeFeedback, PICTURE_BYTES as SHOWN_PICTURE_BYTES, pictureProblem, pictureTooBig, shownFolders, shownRoots } from './src/pictures.mjs'
-import { recapFeedbackWords, recapRoundWords, answerWords, boardLanes, checkSay, focusWords, goalStepFor, goalStepOf, recommendYesAnswer, obsoleteWords, recommendYesOf, reportedBackgroundDue, resumesDue, sayStopWords, spawnWhenAlone, wakesStopped, withInstruction, workWords } from './src/say.mjs'
+import { recapFeedbackWords, recapRoundWords, answerWords, boardLanes, checkSay, fileInstructions, focusWords, goalStepFor, goalStepOf, recommendYesAnswer, obsoleteWords, recommendYesOf, reportedBackgroundDue, resumesDue, sayStopWords, spawnWhenAlone, wakesStopped, withInstruction, workWords } from './src/say.mjs'
 import { keepTalkPicture } from './src/talkPicture.mjs'
 import { firstLook, refineQueue, refineWhenDue } from './src/refineGate.mjs'
 import { recheckText, roundText, roundsNow } from './src/rounds.mjs'
@@ -104,7 +104,7 @@ import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
 import { guardWaiting, keepTripped, lookAtWaiting } from './src/guardWaiting.mjs'
-import { productPlanFile, readMove } from './src/sources.mjs'
+import { keptRows, productPlanFile, readMove, recapRowsNow } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
@@ -142,6 +142,7 @@ import { gitCall, goliveRunner, LINE_EVERY_MS, lineApply, lineReads, modeLevel }
 import { awakeRecordOf, lineFileOf } from './src/work/goliveLine.mjs'
 import { goFileOf } from './src/work/goliveGo.mjs'
 import { patientReportCheck } from './src/work/check.mjs'
+import { ownerRule } from './src/testOwner.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
 import { listedWhere, parseList, readAccountFolders } from './src/appChats.mjs'
@@ -151,7 +152,7 @@ import { asksOf, checkLaneOf, liftBan } from './src/startupCheck.mjs'
 import { createChecker } from './src/startupCheckRun.mjs'
 import { stillTruePass } from './src/stillTrue.mjs'
 import { HANDOVER_COMMAND, envelopesOf, onSequence, outcomeOf, stagesOf } from './src/work/handover.mjs'
-import { addStages, closeClearOnly, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
+import { addStages, closeClearOnly, deliverAndPass, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
 import { coalesce } from './src/work/again.mjs'
 import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, closeWordsIn, createSupervisor, incidentCards, loopGate, loopOwner, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
 import { FILES as WORKTREE_FILES, cleanLeftover, stepLeftovers } from './src/work/worktrees.mjs'
@@ -2012,6 +2013,12 @@ async function main(args) {
     const found = kept ? { state: readState.last() ?? await readState(), why: 'kept' } : await keptStateFor(chat, action, of, forYou)
     trace?.set({ stateWhy: found.why })
     const state = found.state
+    // B1749 (X93): `next` answers from the kept state also after a write (keptState.mjs KEPT_SAFE_ACTIONS); the one store-derived fact
+    // its answer must show fresh, the recap rows' verdicts (its row words), it reads now itself, by the state build's own rule
+    // (sources.mjs `recapRowsNow`); a recap that read gives no rows for keeps the kept state's rows (sources.mjs `keptRows`).
+    const recapRows = action === 'next' && found.why === 'kept'
+      ? keptRows(await recapRowsNow(config), state.recapRows)
+      : state.recapRows ?? null
     const lanes = (state.chats ?? []).filter(lane => !lane.isLeftover)
     const roles = new Map(lanes.map(lane => [lane.name, lane.isMain ? 'main' : 'worker']))
     if (state.advisor) roles.set(state.advisor.name, 'advisor')
@@ -2111,7 +2118,7 @@ async function main(args) {
       // B878: the steps the goals' recaps show, so a step whose part waits for the person's verdict says so in work next and list.
       recaps: state.recapWaits ?? null,
       // The person's "Yes, clear them" (2026-11-04): every row of the recaps and its standing verdict (src/recaps.mjs `recapVerdictsOf`), for the asks the recap has answered.
-      recapRows: state.recapRows ?? null,
+      recapRows,
       // Signals change 6 (B915 4b.4): the first words of the keys the code rules file: a sweep's finding under one is refused.
       ruleKeys: SUPERVISOR_RULE_KEYS,
       // B775: the facts the obsolete check hands the Advisor for each open item: its step, the commits naming it since, its chat.
@@ -2207,6 +2214,17 @@ async function main(args) {
     const found = await remoteBranchesOf(commit)
     if (found === null) return { commit, pushed: false, onMain: false }
     return { commit, pushed: found.onBranch(named), onMain: found.onBranch(found.repo.base) }
+  }
+  /**
+   * B1704: the instructions of the typed words that are on file and have none yet, filed as the person under the id each word
+   * reserved. Right after a word is written, and at each look. Only on the board that writes the store. Throws what failed.
+   */
+  const fileTypedInstructions = async () => {
+    if (workDir === null || workWriters === null || isShowOnly) return
+    const words = store.outbox().filter(word => typeof word.instruction === 'string')
+    if (words.length === 0) return
+    const failed = await fileInstructions({ words, items: (await work())?.items ?? new Map(), isWritten: word => store.isWritten(word), file: body => workAction(body, 'person'), now: clock() })
+    if (failed.length > 0) throw new Error(failed.join('; '))
   }
   const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
@@ -2404,6 +2422,8 @@ async function main(args) {
   // B142: the version this board runs (the commit its folder was on when it started), and whether the folder holds
   // a newer one. A board its keeper runs can be started anew from its page; it ends when its keeper is gone.
   const canRestart = typeof process.send === 'function'
+  // A second way out: on Windows the keeper's board is not detached, so libuv's kill-on-close job already ends it with its
+  // keeper. This line is needed only for a detached board or off Windows (test-boards-end: no test tells the two apart).
   if (canRestart) process.on('disconnect', () => process.exit(0))
   const running = (await gitRunner()(['-C', HERE, 'rev-parse', '--short', 'HEAD']))?.trim() || null
   const versionNow = cached(() => readVersion(gitRunner(), HERE, running), VERSION_MS)
@@ -2544,6 +2564,9 @@ async function main(args) {
     if (before !== 'idle' && after === 'idle') {
       readState.reset()
       void reconcileSoon()
+    } else if (checked?.ok === true && hasCompactingMoved(entryBefore, entryAfter)) {
+      // B1653: a compaction that began or ended reaches the page as fast as a turn's end; it starts nothing (no hand-out, no word).
+      readState.reset()
     }
     // The wait line (T22, the signals lead's decision of 2026-11-02): what the lines saw (a turn that ended) is kept on its word at
     // the moment the report moves (its state, the turn it began, the word it runs on), not only every 30 s; never on the 5-second
@@ -3326,7 +3349,9 @@ async function main(args) {
         done = await decideBy('kept failed')
       }
       if (done === null) return null
-      if (done.envelope !== null || done.decision.takeBack !== null || done.decision.give !== null || done.decision.net !== null) {
+      // B1703: a take-back that failed at a turn's end fails no call: nothing was given, and the next pass takes the step back.
+      if (typeof done.failed === 'string') console.log(`Hand-over: ${done.failed}; the next pass tries again.`)
+      if (done.envelope !== null || done.decision.takeBack !== null || done.decision.give !== null || done.decision.net !== null || typeof done.failed === 'string') {
         work.reset?.()
         readState.reset()
       }
@@ -4231,7 +4256,7 @@ async function main(args) {
       return path === null ? { ok: false, status: 409, why: 'Too many pictures in this minute: wait a minute.' } : { ok: true, result: { path } }
     },
     // B1668: `isOnce` (the board's own calls, never the page's): the caller never sends this word again, so one that can't be written is kept.
-    say: sayNow = async (body, { isOnce = false } = {}) => {
+    say: sayNow = async (body, { isOnce = false, clickOf = null } = {}) => {
       // Reactive board, brief P4a: a plain word of the page (the talk's Send, Talk to Main, the re-check) that carries a click id
       // is queued once: the same id again answers the first word and queues no second. Its one line goes to the actions log.
       const click = clickIdOf(body)
@@ -4242,8 +4267,17 @@ async function main(args) {
           if (before !== null && typeof before.hash === 'string' && before.hash !== bodyHash(body)) return CLASH
           if (before !== null && typeof before.word === 'string') return { ok: true, message: { id: before.word, again: true } }
           const via = ['talk-send', 'main-talk-send', 'recheck', 'nudge', 'ask-pictures', 'recommend'].includes(body.via) ? body.via : 'say'
+          // B1704: a word of this click is on file already (the board ended before the click's record was written): that word
+          // is the answer, so the line is never sent twice. Other input under the click was refused above only when its record
+          // was there; here the word's own hash says it.
+          const sent = store.outbox().find(word => word.click === click)
+          if (sent !== undefined) {
+            if (typeof sent.inputHash === 'string' && sent.inputHash !== bodyHash(body)) return CLASH
+            await clicks.put({ click, via, key: null, route: null, hash: bodyHash(body), at: clock(), word: sent.id })
+            return { ok: true, message: { id: sent.id, again: true } }
+          }
           // Reactive board, brief P4c: a free message of the person (no command) keeps its kind on its word, so its line is drawn where its button was.
-          const done = await sayNow({ ...body, click: undefined, via: undefined, free: FREE_OF_VIA[body.via], freeAbout: typeof body.freeAbout === 'string' ? body.freeAbout.slice(0, 120) : undefined })
+          const done = await sayNow({ ...body, click: undefined, via: undefined, free: FREE_OF_VIA[body.via], freeAbout: typeof body.freeAbout === 'string' ? body.freeAbout.slice(0, 120) : undefined }, { clickOf: { click, hash: bodyHash(body) } })
           if (done.ok && typeof done.message?.id === 'string') {
             await clicks.put({ click, via, key: null, route: null, hash: bodyHash(body), at: clock(), word: done.message.id })
             if (logClick !== null) await logClick({ via, action: 'say', id: null, click })
@@ -4302,8 +4336,10 @@ async function main(args) {
         readState.reset()
         return ticked
       }
-      // B298: a line to a chat is filed as an instruction first and carries its id.
+      // B298: a line to a chat carries an instruction id. B1704: the id is only reserved; the instruction is filed once the word is on file.
       message = await withInstruction(message, body => workAction(body, 'person'))
+      // B1704: the word keeps its click and the hash of its input, so a Send again after a stop finds it (no second word).
+      if (clickOf !== null) message = { ...message, click: clickOf.click, inputHash: clickOf.hash }
       // B769: Stop task and Remove worker go by code for a worker whose mod can (told at its next tool call), and a
       // remove also for one whose chat does not run (a hand closes it); else the main chat does them, as before.
       if (message.command === 'stop' || message.command === 'remove') {
@@ -4313,6 +4349,8 @@ async function main(args) {
         if (isNew || isOff) message = { ...message, byCode: true }
       }
       await (isOnce ? store.sayKept([message]) : store.say(message))
+      // B1704: the word is on file: now its instruction. A failure never fails the send; the look files it again.
+      if (typeof message.instruction === 'string') await fileTypedInstructions().catch(error => loops.failed('typed-instructions', error))
       // Sent to a chat that is not running: signals change 4, the wake procedure wakes it (src/wake.mjs), no start word.
       // What was sent shows at once.
       readState.reset()
@@ -4568,6 +4606,12 @@ async function main(args) {
       if (!checked.ok) return checked
       // Redesign Part 1: the take is the mod's 5-second ping, and carries its report (from 0.19.0). Part 2: an idle one hands out.
       keepReport(body, checked, () => noteReport(reports, body, checked, clock(), appOfShown(takeState, checked)))
+      // B1653 (chat 1's review, 1): a chat that compacts takes with `hold` (Workers mod 0.43.0): it types nothing in now, so nothing is
+      // handed out (its words and its envelope wait here) and the answer is the statuses alone, so its own Workers pane stays current.
+      if (body?.hold === true) {
+        const { statuses } = await handedWithStatuses({ hand: async () => null, readState, now: clock() })
+        return { ok: true, result: { messages: [], startedAt, ...(statuses.length === 0 ? {} : { statuses }) } }
+      }
       // The review of Pause 2: while the person pauses no chat takes what would start a turn; only the board's own
       // "resume" to the main chat goes. The rest waits in the outbox, held until the resume (2026-10-19: Resume all, no
       // longer running: while resuming every line goes, so an answer to a chat that has not started reaches it).
@@ -5270,6 +5314,8 @@ async function main(args) {
       }
       // B1668: the words no sender sends again and that could not be written are written again; until then nobody can take them.
       await loops.run('kept-words', () => store.writeKept())
+      // B1704: a loop of its own: the instruction of each typed word that is on file and has none yet (a failed filing, or a stop in between).
+      await loops.run('typed-instructions', () => fileTypedInstructions())
       const state = await readState()
       await tick(store, state, clock())
       // B446: a loop of its own: its failure shows and is logged, and the look goes on.
@@ -5521,25 +5567,23 @@ async function main(args) {
         // Autopilot (2026-10-31): the board routes the open asks, takes the advice, wakes the main chat for its asks and hands on
         // what waited too long (src/work/autopilot.mjs); on its own, so a failure stops no delivery.
         await loops.run('autopilot', () => autopilotNow(state))
-        const done = await deliverWork({
-          state, dir: workDir, assetsDir, outbox: store, apply: body => workAction(body, 'server'), now: clock(), maxChars: config.maxMessageChars,
-          newId: () => randomBytes(8).toString('hex'), keep,
-        })
-        if (done.moved.length + done.sent.length + done.withdrawn.length + done.closed.length > 0) {
+        // T8.5: the sequence's events at the refresh (a ready task for a free worker, the check's end, a pause or a resume,
+        // a limit, a new mod, a report gone idle, the net), for every worker on it, after the delivery; on its own, so a failure
+        // stops no delivery. B1703 (handoverBoard.mjs `deliverAndPass`): a failed delivery no longer keeps the pass from running, and
+        // still fails this look; the pass's failures show as the loop's, after the reads are reset.
+        const resetReads = () => {
           work.reset?.()
           readState.reset()
         }
-        // T8.5: the sequence's events at the refresh (a ready task for a free worker, the check's end, a pause or a resume,
-        // a limit, a new mod, a report gone idle, the net), for every worker on it; on its own, so a failure stops no delivery.
-        if (config.handover === 'sequence') {
-          await loops.run('handover', async () => {
-            const passed = await handoverPass({ state: await readState(), dir: workDir, outbox: store, apply: body => workAction(body, 'server'), config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }) })
-            if (passed.wrote > 0) {
-              work.reset?.()
-              readState.reset()
-            }
-          })
-        }
+        await deliverAndPass({
+          deliver: () => deliverWork({
+            state, dir: workDir, assetsDir, outbox: store, apply: body => workAction(body, 'server'), now: clock(), maxChars: config.maxMessageChars,
+            newId: () => randomBytes(8).toString('hex'), keep,
+          }),
+          reset: resetReads,
+          runPass: config.handover !== 'sequence' ? null : pass => loops.run('handover', pass),
+          pass: async () => handoverPass({ state: await readState(), dir: workDir, outbox: store, apply: body => workAction(body, 'server'), config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }) }),
+        })
         loops.succeeded('reconcile')
         // P5 (2026-11-09): every item on the person's lists re-checks itself with a test the board already has (an ask whose step ended, a wake line
         // of a chat that ran since, a Supervisor's alarm whose incidents are over); what is not true comes down with a record of why. On its own,
@@ -5737,7 +5781,9 @@ function keepBoard(args) {
   // and gives it to its child as its output; its own lines go there too. Without the flag the output is the keeper's own (the old
   // detached spawn gave it the log).
   const isOwnLog = args.includes('--log')
-  const passed = args.filter(arg => arg !== '--log')
+  // F134: `--owner <pid>` on a test's demo board: only this keeper reads it (src/testOwner.mjs); the board never gets the word.
+  const owner = ownerRule({ args: args.filter(arg => arg !== '--log'), say: line => say(line) })
+  const passed = owner.rest
   const logFile = join(HERE, 'data', 'board.log')
   const openLog = () => {
     try {
@@ -5770,6 +5816,10 @@ function keepBoard(args) {
     },
     done: code => process.exit(code),
     say,
+  })
+  owner.start(() => {
+    keeper.stop()
+    process.exit(0)
   })
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {

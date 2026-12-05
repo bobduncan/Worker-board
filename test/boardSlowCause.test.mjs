@@ -96,7 +96,7 @@ test('B1598: the 17:23 burst names its cause by code: the slowest action, its la
   assert.equal(cause.calls, 8)
   const decide = [5747 - 48, 12818 - 97, 16397 - 38, 19361 - 42, 19763 - 771, 20654 - 187, 15400 - 266, 13699 - 34].reduce((a, b) => a + b, 0)
   const whole = BURST.slice(1).reduce((a, line) => a + Object.values(partsOf(line)).reduce((x, y) => x + y, 0), 0)
-  assert.deepEqual(cause.slow, [{ action: 'turn-ended', part: 'decide', pct: Math.round((decide / whole) * 100), calls: 8, inFlight: 6, rebuilds: 9 }])
+  assert.deepEqual(cause.slow, [{ action: 'turn-ended', part: 'decide', pct: Math.round((decide / whole) * 100), calls: 8, inFlight: 6, rebuilds: 9, afterWrite: 0 }])
   assert.ok(cause.slow[0].pct >= 95, `decide ${cause.slow[0].pct}%`)
   // None of these lines names its decision's read (a board before B1598): none counted.
   assert.deepEqual(cause.decideWhys, [])
@@ -130,16 +130,17 @@ const HOUR = [
   { request: 's-1796049296084-20', attempt: 1, sent: 1796049296084, arrived: 1796049296087, action: 'next', chat: 'Advisor', stateWhy: 'dirty', rebuilds: 2, status: 200, marks: { lock: 10, body: 11, known: 11, begin: 11, fresh: 11, ctx: 3898, action: 4984, answered: 5001 }, total: 5004, beforeBoard: 3, inFlight: 1, loopMax: 20, cpuMax: 89, boardCpuMs: 7405 },
 ]
 /** Each call's own cause: its action, its largest part with that part's share, the calls in flight and the rebuilds during it. */
-const OWN = [['block', 'lock', 81, 1, 0], ['pause-state', 'fresh', 87, 1, 1], ['next', 'ctx', 73, 1, 2], ['next', 'ctx', 94, 1, 2], ['take', 'ctx', 68, 1, 2], ['pause-state', 'ctx', 84, 1, 1], ['next', 'ctx', 78, 1, 2]]
+// B1749: and whether it read the state anew after a write (its `stateWhy` dirty).
+const OWN = [['block', 'lock', 81, 1, 0, 0], ['pause-state', 'fresh', 87, 1, 1, 0], ['next', 'ctx', 73, 1, 2, 1], ['next', 'ctx', 94, 1, 2, 1], ['take', 'ctx', 68, 1, 2, 1], ['pause-state', 'ctx', 84, 1, 1, 1], ['next', 'ctx', 78, 1, 2, 1]]
 const answeredAt = line => line.arrived + line.marks.answered
 /** The cause the board makes at `now`: the calls answered by then, in its 10 minutes (server.mjs). */
 const causeAt = now => slowCause(HOUR.filter(line => answeredAt(line) <= now), { from: now - 10 * 60_000 })
 
 test('B1631: every slow call of the proof hour is named from its answer for 10 minutes, by its own action and largest part', () => {
   for (const [index, call] of HOUR.entries()) {
-    const [action, part, pct, inFlight, rebuilds] = OWN[index]
+    const [action, part, pct, inFlight, rebuilds, afterWrite] = OWN[index]
     // On its own, the cause is the call's own.
-    assert.deepEqual(slowCause([call]).slow, [{ action, part, pct, calls: 1, inFlight, rebuilds }])
+    assert.deepEqual(slowCause([call]).slow, [{ action, part, pct, calls: 1, inFlight, rebuilds, afterWrite }])
     // Beside the others, at every second it is in the window: one entry of its action and its own part, with its calls in flight and rebuilds.
     let looked = 0
     for (let now = answeredAt(call); now - 10 * 60_000 <= answeredAt(call); now += 1000) {
@@ -156,21 +157,22 @@ test('B1631: right after the last one the cause and the rule\'s words name all f
   const cause = causeAt(now)
   assert.equal(cause.calls, 7)
   assert.deepEqual(cause.slow, [
-    { action: 'next', part: 'ctx', pct: 82, calls: 3, inFlight: 1, rebuilds: 2 },
-    { action: 'pause-state', part: 'fresh', pct: 87, calls: 1, inFlight: 1, rebuilds: 1 },
-    { action: 'pause-state', part: 'ctx', pct: 84, calls: 1, inFlight: 1, rebuilds: 1 },
-    { action: 'take', part: 'ctx', pct: 68, calls: 1, inFlight: 1, rebuilds: 2 },
-    { action: 'block', part: 'lock', pct: 81, calls: 1, inFlight: 1, rebuilds: 0 },
+    { action: 'next', part: 'ctx', pct: 82, calls: 3, inFlight: 1, rebuilds: 2, afterWrite: 3 },
+    { action: 'pause-state', part: 'fresh', pct: 87, calls: 1, inFlight: 1, rebuilds: 1, afterWrite: 0 },
+    { action: 'pause-state', part: 'ctx', pct: 84, calls: 1, inFlight: 1, rebuilds: 1, afterWrite: 1 },
+    { action: 'take', part: 'ctx', pct: 68, calls: 1, inFlight: 1, rebuilds: 2, afterWrite: 1 },
+    { action: 'block', part: 'lock', pct: 81, calls: 1, inFlight: 1, rebuilds: 0, afterWrite: 0 },
   ])
   // Two late calls open the rule (none of the hour's did: they took 5 to 7 s); its evidence names every entry, none cut.
   const rule = WATCH_RULES.find(one => one.id === 'board-slow')
   const state = { lateCalls: [{ at: now - 60_000, ms: 12_000 }, { at: now - 30_000, ms: 11_000 }], slowCause: { ...cause, build: 'thread' } }
   const [found] = rule.check(buildView({ state, items: new Map(), now }), { seen: new Map(), observed: [] })
   const words = found.evidence.split('. ').find(part => part.startsWith('cause: '))
-  assert.ok(words.includes('; slow next: the state it read 82% of 3 calls, 1 in flight at most, up to 2 state rebuilds in one call'
+  // B1749: each says how many of its calls waited for a whole read after a write; none when none did.
+  assert.ok(words.includes('; slow next: the state it read 82% of 3 calls, 3 after a write, 1 in flight at most, up to 2 state rebuilds in one call'
     + '; slow pause-state: the check of its chat 87% of 1 call, 1 in flight at most, up to 1 state rebuild in one call'
-    + '; slow pause-state: the state it read 84% of 1 call, 1 in flight at most, up to 1 state rebuild in one call'
-    + '; slow take: the state it read 68% of 1 call, 1 in flight at most, up to 2 state rebuilds in one call'
+    + '; slow pause-state: the state it read 84% of 1 call, 1 after a write, 1 in flight at most, up to 1 state rebuild in one call'
+    + '; slow take: the state it read 68% of 1 call, 1 after a write, 1 in flight at most, up to 2 state rebuilds in one call'
     + '; slow block: the loop lock 81% of 1 call, 1 in flight at most, no state rebuild; the board\'s own CPU'), words)
 })
 
@@ -180,8 +182,8 @@ test('B1631: a slow call without marked parts or without an action is named too'
     { request: null, arrived: 1796049297000, marks: { answered: 5500 } },
   ])
   assert.deepEqual(cause.slow, [
-    { action: 'take', part: null, pct: null, calls: 1, inFlight: null, rebuilds: null },
-    { action: '?', part: 'answered', pct: 100, calls: 1, inFlight: null, rebuilds: null },
+    { action: 'take', part: null, pct: null, calls: 1, inFlight: null, rebuilds: null, afterWrite: 0 },
+    { action: '?', part: 'answered', pct: 100, calls: 1, inFlight: null, rebuilds: null, afterWrite: 0 },
   ])
   const rule = WATCH_RULES.find(one => one.id === 'board-slow')
   const now = 1796049310000
@@ -215,7 +217,7 @@ test('B1631: a call its mod repeated is named by the arrival that did the work, 
   const cause = slowCause(tracer.lines())
   assert.equal(cause.calls, 1)
   assert.equal(cause.from, SENT)
-  assert.deepEqual(cause.slow, [{ action: 'take', part: 'ctx', pct: 80, calls: 1, inFlight: 1, rebuilds: 3 }])
+  assert.deepEqual(cause.slow, [{ action: 'take', part: 'ctx', pct: 80, calls: 1, inFlight: 1, rebuilds: 3, afterWrite: 0 }])
   // The wait is the chat's, from its first send to the answer it got.
   assert.equal(waitedOf(slowCalls(tracer.lines())[0]), 12_005)
 })
@@ -270,8 +272,8 @@ test('B1631: two calls of one chat with one request id are two calls: the slow o
   ]
   // Each group says its own calls in flight, never the most of all.
   assert.deepEqual(slowCause(lines).slow, [
-    { action: 'pause-state', part: 'ctx', pct: 83, calls: 1, inFlight: 13, rebuilds: 2 },
-    { action: 'next', part: 'ctx', pct: 88, calls: 1, inFlight: 12, rebuilds: 2 },
+    { action: 'pause-state', part: 'ctx', pct: 83, calls: 1, inFlight: 13, rebuilds: 2, afterWrite: 0 },
+    { action: 'next', part: 'ctx', pct: 88, calls: 1, inFlight: 12, rebuilds: 2, afterWrite: 0 },
   ])
   // An arrival the board refused before it knew the action (its restart) is that call's first try, no call of its own.
   const refused = { request: 's-1796044949392-3', attempt: 1, sent: 1796044949392, arrived: 1796044949393, marks: { answered: 1 }, total: 6000, beforeBoard: 3 }
@@ -319,7 +321,7 @@ test('B1631: the incident\'s stored evidence still names every slow call of the 
   const kept = await s.evidence(id)
   // The readers that cut it shorter (the judge word at 240, work health at 80) show the cause.
   assert.match(kept, /^cause: 7 slow calls since /)
-  for (const [action, words] of [['next', 'the state it read 82% of 3 calls'], ['pause-state', 'the check of its chat 87% of 1 call'], ['pause-state', 'the state it read 84% of 1 call'], ['take', 'the state it read 68% of 1 call'], ['block', 'the loop lock 81% of 1 call']]) {
+  for (const [action, words] of [['next', 'the state it read 82% of 3 calls, 3 after a write'], ['pause-state', 'the check of its chat 87% of 1 call'], ['pause-state', 'the state it read 84% of 1 call, 1 after a write'], ['take', 'the state it read 68% of 1 call, 1 after a write'], ['block', 'the loop lock 81% of 1 call']]) {
     assert.ok(kept.includes(`; slow ${action}: ${words}, 1 in flight at most, `), `${action}: ${kept}`)
   }
   // Seen again it is counted, and its newest evidence is kept as long.

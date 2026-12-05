@@ -4494,13 +4494,23 @@ const chatOf = (body, w) => (w.role === 'person' || w.role === 'server' ? line(b
 async function instruction(body, w) {
   const chat = chatOf(body, w)
   if (chat === '') return refuse(400, 'Name the chat.')
-  if (w.who !== chat && (w.roleOf?.(chat) ?? null) === null) return refuse(404, `${chat} is no chat of the list.`)
+  // B1704: only the board's own calls (as the person or the server) may reserve an id, or file under the one they reserved
+  // (then the chat was checked when the id was reserved). From a chat, `reserve` and `id` do nothing.
+  const isBoards = w.role === 'person' || w.role === 'server'
+  const given = isBoards && /^I\d+$/.test(String(body.id ?? '')) ? body.id : null
+  if (given === null && w.who !== chat && (w.roleOf?.(chat) ?? null) === null) return refuse(404, `${chat} is no chat of the list.`)
   const typed = lines(body.text, Infinity).join('\n')
   const text = lines(withoutAppBlocks(typed))
   if (text.length === 0) return refuse(400, typed.trim() !== '' ? 'Only the app\'s own notes: no words of the person\'s to file.' : 'Say it in "text".')
-  const id = await nextId(w.dir, 'I', w.fs)
+  // A reserved id files nothing: the line's word is written first, and its instruction is filed under this id once that word is on file.
+  if (isBoards && body.reserve === true) return { ok: true, result: { id: await nextId(w.dir, 'I', w.fs), changed: false } }
+  // Filed under a reserved id once: when that item is there already (a look beside this one, or the chat closed it), nothing changes.
+  if (given !== null && (await readItemFile(w.dir, given, w.fs)) !== null) return { ok: true, result: { id: given, again: true, changed: false } }
+  const id = given ?? await nextId(w.dir, 'I', w.fs)
+  // The word's own time, so a turn that starts between the word and its filing still counts it right.
+  const filedAt = given !== null && Number.isFinite(body.at) ? body.at : w.now
   const item = said({
-    head: new Map([['Id', id], ['Kind', 'instruction'], ['Chat', chat], ['State', 'open'], ['Since', toSecond(w.now)], ['Filed', String(w.now)], ['Via', w.role === 'person' ? 'board' : 'chat'], ['Text', line(text.join(' '), LINE_CHARS)]]),
+    head: new Map([['Id', id], ['Kind', 'instruction'], ['Chat', chat], ['State', 'open'], ['Since', toSecond(filedAt)], ['Filed', String(filedAt)], ['Via', w.role === 'person' ? 'board' : 'chat'], ['Text', line(text.join(' '), LINE_CHARS)]]),
     sections: new Map([['Text', text]]),
     problem: null,
   }, w, 'filed')

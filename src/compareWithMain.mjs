@@ -46,22 +46,36 @@ function notComparable(one, whose) {
   if (typeof one.error === 'string') return one.error
   if (one.stop !== null && one.stop !== undefined) return `${whose} was stopped`
   if (one.run?.ended !== true) return `${whose} did not end by itself`
+  if (one.run.whole !== true) return `${whose}'s own lines are not all of one whole run`
   if (one.run.fileFailed) return `${whose} failed outside any case (it could not be loaded, its process ended early, it had an error after its tests, or it sent no test)`
   if (one.run.elsewhere) return `${whose} failed in another file too (a helper that defines a test)`
   if (one.run.cases.length === 0) return `${whose} names no failing case`
   return Number.isInteger(one.run.tests) ? null : `${whose} does not say how many tests it ran`
 }
 
+/** Why nobody can tell what failed (`unsure` of src/failureMark.mjs), as it stands after "failed". */
+const UNSURE = Object.freeze({
+  limit: 'with words of a time limit',
+  skipped: 'after it had skipped itself',
+  other: 'with something else than an assertion',
+  place: 'in a place that cannot be read',
+  values: 'with values that cannot be compared',
+  unreadable: 'with an error that is too big or cannot be read',
+})
+/** The place of `both` (sameFailures) among what is said. */
+const BOTH = 6
+
 /**
  * Whether every case that failed in the change's rerun alone (which can be compared: nextStep asks first) also fails on main:
- * `{ same: true }`, or `{ same: false, why }` when main passes, fails other cases only, or cannot be compared. A case is its full name,
- * the groups around it too, never its error text. One that failed twice under the same full name must fail at least as often on main.
+ * `{ same: true }`, or `{ same: false, why }` when main passes, fails otherwise, or cannot be compared. A case is its full name, the groups
+ * around it too. Each failure on main stands for one here, so a case that failed twice must do so at least as often on main.
  * A rerun that ran fewer tests than main's run cannot be compared (chat 1): a change that makes tests disappear could hide behind an
  * old failure.
  * What only timed out or was cancelled says nothing of the code (the core review: a slow PC during main's run must not excuse a real
- * failure). So a run on main that failed only for the PC (its `cause`) is not compared with a rerun that failed for its tests. In any
- * other two runs such a case on main (`late`) stands only for one that did the same here; one that failed for real on main stands for
- * either. PURE.
+ * failure). So a run on main that failed only for the PC (its `cause`) is not compared with a rerun that failed for its tests.
+ * F132: in any other two runs a late failure here is excused by any failure of that case on main, and any other one only by the very same
+ * failure there: both sure (src/failureMark.mjs), in the same place and with the same values. Those go first, as a late one takes any that is
+ * left. `why` says of each case what main's run said, and `both` names those that nobody can tell here nor on main. PURE.
  */
 export function sameFailures({ alone, main }) {
   if (main.ok === true) return { same: false, why: 'it passes on main' }
@@ -74,41 +88,57 @@ export function sameFailures({ alone, main }) {
     return { same: false, why: "it could not be compared with main: main's run failed only for the PC (timeouts or cancelled tests)" }
   }
   // A name may hold any character, so the parts are compared as JSON, never joined.
-  const failuresOf = run => run.cases.map((parts, at) => ({ parts, name: JSON.stringify(parts), late: run.late[at] }))
-  const there = failuresOf(main.run)
+  const failuresOf = ({ run }) => run.cases.map((parts, at) => ({ parts, name: JSON.stringify(parts), late: run.late[at], mark: run.marks[at], how: UNSURE[run.unsure[at]] ?? UNSURE.unreadable }))
+  const isSame = (one, other) => one.mark !== null && other.mark !== null && one.mark.place === other.mark.place && one.mark.same === other.mark.same
+  const [here, there] = [alone, main].map(failuresOf)
   const left = [...there]
-  const takes = (name, late) => {
-    const at = left.findIndex(one => one.name === name && one.late === late)
+  const takes = (one) => {
+    const at = left.findIndex(other => other.name === one.name && (one.late || isSame(one, other)))
     if (at >= 0) left.splice(at, 1)
     return at >= 0
   }
-  // A late one takes a late one first, so whichever comes first, none takes what another needs.
-  const onlyHere = failuresOf(alone.run).filter(one => !takes(one.name, one.late) && !(one.late && takes(one.name, false)))
-  if (onlyHere.length === 0) return { same: true }
-  // What main's run said of each: nothing, only late ones, or also real ones, but fewer.
+  const excused = new Set([...here.filter(one => !one.late), ...here.filter(one => one.late)].filter(takes))
+  if (excused.size === here.length) return { same: true }
+  /** What main's run said of one: its place among what is said, and the words before and after its name. */
   const saidOf = (one) => {
     const same = there.filter(other => other.name === one.name)
-    return same.length === 0 ? 'none' : same.every(other => other.late) ? 'late' : 'fewer'
+    const sure = same.filter(other => other.mark !== null)
+    const how = [...new Set(same.filter(other => !other.late && other.mark === null).map(other => other.how))].join(' and ')
+    if (same.length === 0) return [0, 'main does not fail ', ` (it fails ${caseNames(main.run.cases)})`]
+    if (one.late) return [8, 'main fails ', ' less often']
+    if (same.every(other => other.late)) return [1, 'on main ', ' only timed out or got cancelled']
+    if (one.mark === null && sure.length > 0) return [5, 'here ', ` failed ${one.how}, so nobody can tell whether it is main's failure`]
+    if (one.mark === null) return [BOTH, '', ` failed ${one.how}${one.how === how ? ', here and on main' : ` here and ${how} on main`}, so main excuses nothing`]
+    if (sure.length === 0) return [2, 'on main ', ` failed ${how}, so nobody can tell whether it is the same failure`]
+    if (sure.some(other => isSame(one, other))) return [7, 'main has the same failure of ', ' less often']
+    if (sure.some(other => other.mark.place === one.mark.place)) return [4, 'on main ', ' failed in the same place, but with another message or other values']
+    return [3, 'on main ', ' failed in another place']
   }
-  const why = [
-    ['none', names => `main does not fail ${names} (it fails ${caseNames(main.run.cases)})`],
-    ['late', names => `on main ${names} only timed out or got cancelled`],
-    ['fewer', names => `main fails ${names} less often (a timeout or a cancelled test does not count)`],
-  ].flatMap(([said, words]) => {
-    const cases = onlyHere.filter(one => saidOf(one) === said).map(one => one.parts)
-    return cases.length === 0 ? [] : [words(caseNames(cases))]
-  })
-  return { same: false, why: why.join('; ') }
+  const said = new Map()
+  for (const one of here.filter(each => !excused.has(each))) {
+    const words = JSON.stringify(saidOf(one))
+    said.set(words, [...(said.get(words) ?? []), one.parts])
+  }
+  const all = [...said].map(([words, cases]) => [...JSON.parse(words), cases]).sort(([one], [other]) => one - other)
+  const both = all.filter(([place]) => place === BOTH).flatMap(([, , , cases]) => cases)
+  return { same: false, why: all.map(([, before, after, cases]) => `${before}${caseNames(cases)}${after}`).join('; '), ...(both.length > 0 ? { both: caseNames(both) } : {}) }
 }
 
 /**
  * One run of `file` as nextStep takes it. `verdict` is gateVerdict's of that run's own log (src/landing.mjs), `events` its reporter's
- * lines, `open` the files still open when it was stopped and `changed` the change's paths (null when nobody can tell). PURE.
+ * lines, `open` the files still open when it was stopped and `changed` the change's paths (null when nobody can tell).
+ * F132: what stopped the run says its cause itself. A run that ended by itself failed for the PC only when its lines are whole, they have
+ * nothing but cases that node itself timed out or cancelled (no file that failed as a whole, none in another file), and its log says the
+ * same: no failed test, and node's code for failed ones (1). All else is the tests' failure: also a hook that failed (it is in neither
+ * count of the log's summary), a code that no failure explains, and lines that are missing, cut off, old or of another run. PURE.
  */
 export function runResult({ verdict, events, file, open, changed }) {
   const stop = verdict.stop === 'limit' ? 'time' : verdict.stop ?? null
+  const run = readRun(events, file)
+  const lateOnly = verdict.code === 1 && run.whole && run.cases.length > 0 && run.late.every(Boolean) && !run.fileFailed && !run.elsewhere
+  const cause = verdict.ok === true ? null : stop === null && !lateOnly ? 'tests' : 'pc'
   const ownOpen = stop === 'stall' && stopKind({ main: false, by: 'stall', open, changed }).kind === 'own-gate'
-  return { ok: verdict.ok === true, cause: verdict.cause ?? null, stop, ownOpen, run: readRun(events, file) }
+  return { ok: verdict.ok === true, cause, stop, ownOpen, run }
 }
 
 /**
@@ -117,8 +147,9 @@ export function runResult({ verdict, events, file, open, changed }) {
  * Each result so far is `{ ok, run, stop, ownOpen, cause, error }`: whether it passed; what its reporter wrote (src/testEvents.mjs readRun
  * of that file); `stop` is `stall` when it hung, `time` when the time for all reruns together was up, `queue` when it never got its
  * slot, or null; `ownOpen`, for a stall,
- * is true when the change touched every file that was still open; `cause` is gatePassed's (src/landing.mjs): `tests` when the run's own
- * summary counts failing tests that are not all timeouts, else `pc`; `error` says why the run could not be made at all (main's worktree).
+ * is true when the change touched every file that was still open; `cause` is runResult's: `pc` when the
+ * run was stopped, or when node itself timed out or cancelled all that failed and its log counts no failed test, else `tests` (so also for a
+ * timed-out subtest of a parent test(), which node counts as failed); `error` says why the run could not be made at all (main's worktree).
  * `alone` is the rerun alone, `main` the run on main's current code, `last` the last try on the change, the last two null until made;
  * `never` is neverCompared's answer. The steps:
  * - `pass`: the file counts as passed (the rerun alone, or the last try, was green);
@@ -159,12 +190,13 @@ export function nextStep({ never = null, alone, main = null, last = null }) {
   const unsure = notComparable(alone, 'the rerun alone')
   if (unsure === null && main === null) return { step: 'run-main', why: 'it failed again alone', cases: casesOf(alone), kind: null }
   if (unsure === null && main.stop === 'time') return timeUp('main', "main's run")
-  const { same, why } = unsure === null ? sameFailures({ alone, main }) : { same: false, why: `not compared with main: ${unsure}` }
+  const { same, why, both } = unsure === null ? sameFailures({ alone, main }) : { same: false, why: `not compared with main: ${unsure}` }
   if (same) return { step: 'excused', why: 'each case that failed also fails on main', cases: casesOf(alone), kind: null }
   if (last === null) return { step: 'last-try', why, cases: casesOf(alone), kind: null }
   if (isStopped(last)) return stopped(last, 'last', 'the last try')
   if (last.ok === true) return { step: 'pass', why: `it passed in the last try (${why})`, cases: [], kind: null }
-  return refused(`it failed again alone and in the last try; ${why}`)
+  // Only once the last try failed too: nobody must try such a case again for a fault of the PC.
+  return refused(`it failed again alone and in the last try; ${why}${both === undefined ? '' : `; that is no fault of the PC that another try mends: the test of ${both}, or what it tests or waits for, has to be fixed first`}`)
 }
 
 /** A go-live's note on a file that was excused: "not this change's fault: <file>: '<case>' also fails on main <commit>". PURE. */
