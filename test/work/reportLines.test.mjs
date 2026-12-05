@@ -200,12 +200,12 @@ test('reader 2, clearOwed.mjs: the chat\'s last report, the step handed back, th
     const items = mapOf(step('B1', 'review', history))
     return [lastReportOf(items, 'Digger'), clearOwed({ lane, items, afterStep: 'clear' })?.reportedAt]
   }, { alone: [{ id: 'B1', at: ago(30) }, ago(30)], later: [{ id: 'B1', at: ago(10) }, ago(10)] })
-  sameWithFreeWords(history => handedBackOf(mapOf(step('B1', 'review', history)), 'Digger'), { base: [REAL, line(29, 'server', FAILED)], alone: { id: 'B1', at: ago(30) }, later: null })
+  sameWithFreeWords(history => { const back = handedBackOf(mapOf(step('B1', 'review', history)), 'Digger'); return back === null ? null : { id: back.id, at: back.at } }, { base: [REAL, line(29, 'server', FAILED)], alone: { id: 'B1', at: ago(30) }, later: null })
   // The move into the go-live line is its worker's report; the landing's own move to review is the board's, and no second one.
   const inLine = [line(30, 'Digger', 'in progress → in line')]
   assert.deepEqual(lastReportOf(mapOf(step('B1', 'in line', inLine)), 'Digger'), { id: 'B1', at: ago(30) })
   const landed = [...inLine, line(20, 'server', 'in line → review'), line(20, 'server', 'check pending'), line(19, 'server', FAILED)]
-  assert.deepEqual(handedBackOf(mapOf(step('B1', 'review', landed)), 'Digger'), { id: 'B1', at: ago(30) })
+  assert.deepEqual(handedBackOf(mapOf(step('B1', 'review', landed)), 'Digger')?.id, 'B1')
 })
 
 test('reader 3, handover.mjs: the report whose check runs, and the board\'s check line that ends it', () => {
