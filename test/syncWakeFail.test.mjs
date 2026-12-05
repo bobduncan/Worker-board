@@ -242,6 +242,7 @@ test('sendOnce\'s callers: a word that goes, one that went before, one that can\
   const free = { chatPrefix: '', pause: null, chats: [{ name: 'Painter', isLeftover: false, isRunning: true, state: 'free' }] }
   const give = { dir, key: 'main-ask Q1 Main', words: workWords('Painter', 'B5', 'go'), outbox, state: free, now: START, maxChars: 2000, newId: () => 'm1', keep: KEEP }
   // main-ask (server.mjs) and every caller: sendOnce.
+  await assert.doesNotReject(sendOnce(give))
   assert.equal(await sendOnce(give), null)
   assert.deepEqual(await sendWord(give), { message: null, failed: 'EBUSY' })
   // pullFor: nothing said when its line can't be written.
