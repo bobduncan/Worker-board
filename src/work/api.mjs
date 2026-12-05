@@ -35,7 +35,7 @@ import { acceptRefine, answerRefine } from './refineText.mjs'
 import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from '../places.mjs'
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
-import { AGAIN_FAILED, AGAIN_START, ACCEPT_OPTIONS, ACCEPT_VIA, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixPairs, fixesThrough, fixRootsOf, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
+import { AGAIN_FAILED, AGAIN_START, endsRerun, ACCEPT_OPTIONS, ACCEPT_VIA, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixPairs, fixesThrough, fixRootsOf, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
 import { NOTE_CHANGES, alikePoints, changesOf, changesSection, fixLines, followNotes, followedLines, followedOf, followedWords, mayChangePoints, notedWords, notesShown, readChanges, samePoint, speaksOfChange, withAnswer } from './checkNotes.mjs'
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
@@ -3550,8 +3550,9 @@ async function check(body, w) {
   // P2: a check that ends the board's own re-run (the last History line is its start) and fails is written as "check run again by the
   // board: failed: ...", not as a failed check: report-check-twice counts only the checks of reports, and the hand-over's "back to you"
   // word keeps its key (the failed check it re-ran), so none is sent again. A pass is written as every pass is.
-  const lastLine = String((found.item.sections.get('History') ?? []).at(-1) ?? '')
-  if (!passed && lastLine.includes(` server: ${AGAIN_START}`)) {
+  // B1657 (chat 1's review, finding 3): whenever an AGAIN_START stands after the step's newest board check line (resultCheck.mjs
+  // `endsRerun`, by position), not only as the last line: a checkpoint of its worker's may stand between, in the same minute.
+  if (!passed && endsRerun(found.item)) {
     const item = appendHistory(found.item, 'server', `${AGAIN_FAILED}${outcome === '' ? '' : `: ${outcome}`}`, w.now)
     const done = await save(item, found.text, w)
     if (!done.ok) return done

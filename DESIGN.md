@@ -6019,6 +6019,18 @@ the "go on" line, the give-back and `work block` took only taken and in progress
   holder out (`restart.interrupted`: Resume all cannot help it, the timers do); owner-gone gives back a back step of a gone owner, never
   another step in review; the health summary names it ("on B15 ... (review, back with it since ...)") and counts its stop as the
   timers' ('info'), a recorded wait on purpose.
+- **Checked again** (chat 1's early core review, finding 1): the one rule has a second answer, `checking` (`resultCheck.mjs backStandOf`,
+  `clearOwed.mjs checkingStepsOf`): Check again or a stuck re-run (a "check pending" after the failed check) or the board's own faults-gone
+  re-run (an AGAIN_START after it, by line order, never by minutes: finding 3) checks the failed check again. Its worker is held by it:
+  the hand-over's rule 3b says Checking and gives nothing new, the row reads Checking; failed again it is back (AGAIN_FAILED keeps the same
+  check, a new failure a new one), passed it is done. `api.mjs check` writes AGAIN_FAILED whenever an AGAIN_START stands after the newest
+  check line (`endsRerun`), not only as the last line. The step's card says "its check runs again" during the board's re-run (finding 6).
+- **The review's other fixes**: rule 3 types nothing and times nothing while its recorded wait stands, and closes a waiting word (also
+  while the lane reads Working for background work, and at a turn end decided from the kept state: finding 2); a back word the net
+  closed counts as told, and a chat no wake can reach counts as one that cannot be told (finding 4); the outbox sweep keeps a "go on"
+  line while the step's failed check stands at all (a re-run too), and the timers count no line closed before it was typed (finding 5);
+  a "go on" line of this check that went in counts as told, no back word after it (finding 8); the live wording only while the
+  checkpoint is not newer than the landing (finding 9).
 - **What failing would look like**: a worker idle on a step sent back that reads Unknown or Free, or gets a new step; a "back to
   you" or "go on" line typed while its wait stands, or never typed after it; a step in review given back while its check runs again,
   while its branch lands, or one that is not back (passed, waiting for its result check, its fix or the person).

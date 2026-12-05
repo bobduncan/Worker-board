@@ -31,7 +31,7 @@ import { taskTimesOf } from './taskTimes.mjs'
 import { isFix, openBlockersOf, sinceMs, valueOf } from './work/item.mjs'
 import { planOf } from './work/stepPlan.mjs'
 import { heldCandidatesOf, heldOf, lastReportedOf, pickHeld, sizeOf } from './work/held.mjs'
-import { backStepsOf, handedBackOf } from './clearOwed.mjs'
+import { backStepsOf, checkingStepsOf, handedBackOf } from './clearOwed.mjs'
 import { planStarting, planState, withPlanWork } from './plan.mjs'
 import { askIdsIn, askKey, askPartsOf, sameAsk } from './work/askWords.mjs'
 import { forYouRepeat } from './work/askRepeat.mjs'
@@ -2043,10 +2043,10 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     .sort((a, b) => a.since.localeCompare(b.since))
     .map(({ since, ...one }) => one)
   // B1657: a worker that holds no step but one back with it after a failed check (clearOwed.mjs `handedBackOf`, the one rule).
-  const isBackOnly = name => workOk && !storeStepsOf(name).some(one => one.state !== 'review') && handedBackOf(raw.work.items, name, prefix) !== null
+  const isBackOnly = name => workOk && !storeStepsOf(name).some(one => one.state !== 'review') && (handedBackOf(raw.work.items, name, prefix) !== null || checkingStepsOf(raw.work.items, name, prefix).length > 0)
   // B1657: a step whose holder's recorded wait on a chat counts (its Late, its side word): taken, in progress, or back with its Owner.
   const isWaitHeld = item => item.head.get('Kind') === 'step' && (['taken', 'in progress'].includes(item.head.get('State'))
-    || (item.head.get('State') === 'review' && backStepsOf(raw.work.items, String(item.head.get('Owner') ?? ''), prefix).some(one => one.id === item.head.get('Id'))))
+    || (item.head.get('State') === 'review' && [...backStepsOf(raw.work.items, String(item.head.get('Owner') ?? ''), prefix), ...checkingStepsOf(raw.work.items, String(item.head.get('Owner') ?? ''), prefix)].some(one => one.id === item.head.get('Id'))))
   // Redesign Part 1: each chat's last report of its turn state (server.mjs `reports`, kept by bridge.mjs `noteReport`),
   // as its lane: for a chat on a Workers mod that reports, from the session the board shows under its name. It holds a
   // task when the store holds a step taken, in progress or waiting on the person for it (not one in review); a blocking
@@ -2099,7 +2099,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // B1657 (chat 1's advice A): a step back with it after a failed check (clearOwed.mjs `handedBackOf`, the one rule) is held for the lane: an
     // idle worker on it is stopped (interrupted, never free, so never Unknown), its background work is the task's. The asks, recap and asset
     // readings below stay on the steps it works on.
-    const isBack = raw.work?.items instanceof Map && handedBackOf(raw.work.items, chat.name, prefix) !== null
+    // B1657 (chat 1's review, findings 1 and 7): and one whose failed check is being checked again (Checking holds it too); none without a store.
+    const isBack = workOk && (handedBackOf(raw.work.items, chat.name, prefix) !== null || checkingStepsOf(raw.work.items, chat.name, prefix).length > 0)
     const key = chat.name.toLowerCase()
     // The review of chat-reports: a blocking ask routed to the partner waits for the partner, never for the person (B392).
     const forPartner = waits.partner?.get(key) ?? []

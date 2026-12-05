@@ -10,8 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { STATUSES, statusOf } from '../src/chatStatus.mjs'
-import { backStepsOf, handedBackOf } from '../src/clearOwed.mjs'
+import { STATUSES, countsOf, statusOf } from '../src/chatStatus.mjs'
+import { backStepsOf, checkingStepsOf, handedBackOf } from '../src/clearOwed.mjs'
 import { parseConfig } from '../src/config.mjs'
 import { buildState } from '../src/state.mjs'
 import { healthSummary } from '../src/supervisor/health.mjs'
@@ -26,7 +26,7 @@ import { GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, giveB
 import { parseItem } from '../src/work/item.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { whyClosed } from '../src/work/outboxSweep.mjs'
-import { AGAIN_FAILED, AGAIN_START, reportCheckFailedOf } from '../src/work/resultCheck.mjs'
+import { AGAIN_FAILED, AGAIN_START, reportCheckFailedOf, reviewWaitOf } from '../src/work/resultCheck.mjs'
 import { storeFromText } from '../src/work/read.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
 
@@ -285,10 +285,15 @@ test('the next worker\'s line says what the check found and to report it again; 
   const given = back15({ state: 'refined', owner: '', more: [`- ${stamp(at(25))} server: review → refined (${giveBackWords('Worker 2', at(7))})`] })
   const line = continuationLine(given, { localOnly: true })
   assert.match(line, /its report check failed at 19:53 \(the branch b15-gate is still on origin\): fix that and report B15 again; its work may be live already$/)
-  const live = back15({ state: 'refined', owner: '', more: [`- ${stamp(at(-2))} server: Went live ${stamp(at(-2))} as abc1234 (waited 3 min in the line)`] })
+  const live = back15({ state: 'refined', owner: '', more: [`- ${stamp(at(2))} server: Went live ${stamp(at(2))} as abc1234 (waited 3 min in the line)`] })
   const liveLine = continuationLine(live, { localOnly: true })
-  assert.match(liveLine, /its work is live on main since 19:51: start from main/)
+  assert.match(liveLine, /its work is live on main since 19:55: start from main/)
   assert.doesNotMatch(liveLine, /local only|fetch the branch/)
+  // Finding 9: a checkpoint made after the landing is on the branch alone: the branch wording, and "may be live already".
+  const later = back15({ state: 'refined', owner: '', more: [`- ${stamp(at(-30))} server: Went live ${stamp(at(-30))} as abc1234 (waited 3 min in the line)`] })
+  const laterLine = continuationLine(later, { localOnly: false })
+  assert.match(laterLine, /from its checkpoint: branch b15-gate, commit abc1234,/)
+  assert.match(laterLine, /its work may be live already$/)
 })
 
 test('the outbox sweep keeps a "go on" line while its step is back with that chat, and drops it once it is not', () => {
@@ -310,4 +315,98 @@ test('owner-gone gives back a step back with a gone owner; never another step in
   const checking = parseItem(['Id: B18', 'Kind: step', 'Title: Paint', 'State: review', 'Owner: Ghost', `Since: ${stamp(at(0))}`, '', '## History', `- ${stamp(at(0))} Ghost: in progress → review`, `- ${stamp(at(0))} server: check pending`].join('\n'))
   const found = findStuck({ items: mapOf(ghost, checking), lanes, now: at(60), seen: new Map([['missing ghost', at(0)]]) }).filter(one => one.check === 'owner-gone')
   assert.deepEqual(found.map(one => one.fix?.id ?? one.id), ['B15'])
+})
+
+// ---- Chat 1's early core review of 263397c9 (findings 1-10), each as its case.
+
+const REREAD = [`- ${stamp(at(3))} person: check asked again`, `- ${stamp(at(3))} server: check pending`]
+const RERUN = [`- ${stamp(at(3))} server: ${AGAIN_START}: the branch is gone`]
+
+test('finding 1: Check again or the board\'s re-run on a step back with it: Checking, nothing new given, never Free; failed again, back', () => {
+  for (const [kind, more] of [['Check again', REREAD], ['re-run', RERUN]]) {
+    const items = mapOf(back15({ more }))
+    assert.deepEqual(checkingStepsOf(items, 'Worker 2').map(one => one.id), ['B15'], kind)
+    const decided = decide({ worker: stopped(at(4)), items, envelopes: [told()], now: at(4), ready: [{ id: 'B20' }] })
+    assert.deepEqual([decided.state, decided.step, decided.give, decided.envelope], [STATES.CHECKING, 'B15', null, null], kind)
+    const row = lane(build({ items: [back15({ more })], now: at(4) }))
+    assert.equal(row.status, STATUSES.CHECKING, kind)
+    assert.equal(row.state, 'interrupted', `${kind}: the lane holds it`)
+  }
+  const failedAgain = mapOf(back15({ more: [...RERUN, `- ${stamp(at(4))} server: ${AGAIN_FAILED}: back: still there`] }))
+  assert.equal(handedBackOf(failedAgain, 'Worker 2')?.id, 'B15')
+  assert.deepEqual(checkingStepsOf(failedAgain, 'Worker 2'), [])
+})
+
+test('finding 2: a recorded wait holds the back word also while its lane reads Working (background) and at a turn end from the kept state', () => {
+  const items = mapOf(back15({ head: `Waits on: chat 1 · its go to land · ${stamp(at(1))}` }))
+  const background = stopped(at(2), { state: 'working', report: { state: 'idle', since: at(1), background: true, at: at(2) } })
+  const first = decide({ worker: background, items, envelopes: [], now: at(2) })
+  assert.deepEqual([first.envelope, first.giveBack, first.goOn], [null, null, null])
+  const turnEnd = decide({ worker: stopped(at(2), { state: 'working', report: { state: 'busy', since: at(1), background: false, at: at(2) } }), items, envelopes: [], now: at(2), event: { kind: 'turn-ended', since: at(1) } })
+  assert.equal(turnEnd.envelope, null)
+  // A word that waited from before the wait is closed now, and goes once after it.
+  const waiting = told({ state: 'waiting', deliveredAt: undefined, outcome: null })
+  assert.equal(decide({ worker: background, items, envelopes: [waiting], now: at(3) }).close, 'w1')
+})
+
+test('finding 3: a failure written after the re-run with a checkpoint between, in the same minute, is back (by line order); check() writes AGAIN_FAILED', async t => {
+  const between = back15({ more: [...RERUN, `- ${stamp(at(3))} Worker 2: checkpoint def5678 · deleted the branch`, `- ${stamp(at(3))} server: check failed: work in worker-board; back: still there`] })
+  assert.equal(handedBackOf(mapOf(between), 'Worker 2')?.id, 'B15')
+  const one = await store(t, mapOf(back15({ more: [...RERUN, `- ${stamp(at(3))} Worker 2: checkpoint def5678 · deleted the branch`] })))
+  assert.equal((await one.server({ action: 'check', id: 'B15', passed: false, lines: ['work in worker-board', 'back: still there'] }, at(3))).ok, true)
+  const after = await one.read('B15')
+  assert.match(after.sections.get('History').at(-1), new RegExp(`server: ${AGAIN_FAILED}`))
+  assert.equal(handedBackOf(new Map([['B15', after]]), 'Worker 2')?.id, 'B15')
+})
+
+test('finding 4: asleep, its wake failed for good: no second back word after the net; its timers run and give it back', () => {
+  const asleep = stopped(at(12), { isRunning: false, asleep: true, asleepSince: at(1) })
+  const netted = told({ state: 'dropped', deliveredAt: undefined, outcome: null, netAt: at(10) })
+  const wake = { state: 'failed', final: true }
+  const again = decide({ worker: asleep, items: mapOf(back15()), envelopes: [netted], now: at(12), wake })
+  assert.notEqual(again.envelope?.kind, 'back')
+  const fresh = decide({ worker: { ...asleep }, items: mapOf(back15()), envelopes: [], now: at(RESUME_MINUTES + 3), wake })
+  assert.equal(fresh.envelope?.kind, RESUME_KIND, 'no wake reaches it: counted from the failed check')
+})
+
+test('finding 5: a go-on line waiting when the re-run starts stays in the outbox; one the sweep dropped untyped is no line sent', () => {
+  const sent = { id: 'g1', at: at(7), to: 'Worker 2', command: HANDOVER_COMMAND, kind: RESUME_KIND, state: 'waiting', resume: resumeMarker('B15', at(1)), line: GO_ON, step: null }
+  const keep = { messageMs: 10 * MIN, answerMs: 48 * 60 * MIN, pause: null }
+  assert.equal(whyClosed(sent, { all: [sent], items: mapOf(back15({ more: RERUN })), now: at(8), keep, prefix: '', runs: new Map(), closing: new Set(), lanes: [] }), null)
+  // Dropped before it was typed: after the re-run failed, a new line goes before any give-back.
+  const items = mapOf(back15({ more: [...RERUN, `- ${stamp(at(8))} server: ${AGAIN_FAILED}: back: still there`] }))
+  const dropped = { ...sent, state: 'dropped' }
+  const later = decideAt(30, { items, envelopes: [told(), dropped] })
+  assert.deepEqual([later.envelope?.kind, later.giveBack], [RESUME_KIND, null])
+})
+
+test('finding 6: the step\'s card says its check runs again during the re-run, never "back with"', () => {
+  const wait = reviewWaitOf(back15({ more: RERUN }), mapOf(back15({ more: RERUN })))
+  assert.match(wait.text, /^its check runs again/)
+  assert.match(reviewWaitOf(back15(), mapOf(back15())).text, /^back with Worker 2/)
+})
+
+test('finding 8: once a "go on" line of this check went in, no back word after it; its floor stays the failed check', () => {
+  const goOn = { id: 'g1', at: at(6), to: 'Worker 2', command: HANDOVER_COMMAND, kind: RESUME_KIND, state: 'delivered', deliveredAt: at(6), resume: resumeMarker('B15', at(0)), line: GO_ON, step: null }
+  const back = decideAt(8, { envelopes: [goOn] })
+  assert.notEqual(back.envelope?.kind, 'back')
+  assert.equal(back.state, STATES.WORKING)
+})
+
+test('finding 10: the real case from the report handler: report, failed check, then the row, the head\'s counts and the health line', async t => {
+  const building = parseItem(['Id: B15', 'Kind: step', 'Title: Hang the gate', 'State: in progress', 'Owner: Worker 2', `Since: ${stamp(at(-60))}`, 'Branch: b15-gate', '', '## History',
+    `- ${stamp(at(-60))} Worker 2: queued → taken`, `- ${stamp(at(-60))} Worker 2: taken → in progress`].join('\n'))
+  const one = await store(t, mapOf(building))
+  const reported = await one.as('Worker 2', { action: 'report', id: 'B15', result: 'Context: the gate. Change: it hangs. Details: none', merged: 'abc1234' }, at(0))
+  assert.equal(reported.ok, true, reported.why)
+  assert.equal((await one.server({ action: 'check', id: 'B15', passed: false, lines: ['work in worker-board', 'back: the branch b15-gate is still on origin: delete it there'] }, at(0))).ok, true)
+  const stored = await one.read('B15')
+  const state = build({ items: [stored] })
+  const row = lane(state)
+  assert.deepEqual([row.status, row.why], [STATUSES.STOPPED, 'B15 is back with it since 19:53'])
+  const counts = countsOf(state.chats)
+  assert.deepEqual([counts.stopped, counts.working], [1, 0])
+  assert.notEqual(row.status, STATUSES.UNKNOWN)
+  const text = healthSummary(buildView({ state, items: new Map([['B15', stored]]), now: NOW }), NOW)
+  assert.match(text, /Worker 2[^\n]*on B15 "Hang the gate" \(review, back with it since/)
 })

@@ -152,7 +152,9 @@ export function continuationLine(item, { localOnly = false, landings = [] } = {}
   const failed = failedCheckOf(item)
   const live = liveSinceOf(item, landings)
   const found = failed === null ? '' : `; its report check failed at ${failed.clock} (${failed.why}): fix that and report ${id} again`
-  if (live !== null) return `work: ${id} is yours; run work next, then continue ${id}: its work is live on main since ${hourMinute(live)}: start from main (its checkpoint: commit ${commit}, next: ${next})${found}`
+  // B1657 (chat 1's review, finding 9): only while its checkpoint is not newer than the landing; else that work is on the branch alone.
+  const pointAt = checkpointOf(item)?.at
+  if (live !== null && !(finite(pointAt) && pointAt > live)) return `work: ${id} is yours; run work next, then continue ${id}: its work is live on main since ${hourMinute(live)}: start from main (its checkpoint: commit ${commit}, next: ${next})${found}`
   return `work: ${id} is yours; run work next, then continue ${id} from its checkpoint: branch ${branch}, commit ${commit}${localOnly && commit !== 'none' ? ' (local only)' : ''}, next: ${next}; fetch the branch, the old worktree is removed by the sync${failed === null ? '' : `${found}; its work may be live already`}`
 }
 
@@ -332,7 +334,9 @@ export function holderTimers({ worker, holding, items = new Map(), prefix = '', 
   const isWorkingReport = ['busy', 'asking'].includes(report?.state) || (report?.state === 'idle' && report.background === true)
   const mayGiveBack = !(worker.state === 'unknown' && isWorkingReport) && (!finite(stoppedAt) || runningMs(afterPause(pause, stoppedAt)) >= REST_MIN_MS)
 
-  const mine = envelopes.filter(one => one?.kind === RESUME_KIND && markerStep(one.resume) === id && finite(one.at) && !(one.at < floor))
+  // B1657 (chat 1's review, finding 5): a line closed before it was typed out (the sweep, a wait's close) reached nobody: it is no line sent.
+  const isLost = one => ['dropped', 'expired'].includes(one.state) && one.outcome?.typed !== true && !finite(one.deliveredAt)
+  const mine = envelopes.filter(one => one?.kind === RESUME_KIND && markerStep(one.resume) === id && finite(one.at) && !(one.at < floor) && !isLost(one))
   const asked = mine.at(-1) ?? null
   // The lead's review (2026-11-01): at most GO_ON_MOST lines per holder and step (since its take). After the last one the
   // give-back's 15 minutes count whatever short turns come: only a checkpoint after it, or a busy spell of over

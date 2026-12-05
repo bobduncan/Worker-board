@@ -6,7 +6,7 @@
 // any of them. PURE: every fact comes in as an argument.
 
 import { sizeMinutes, withoutNotes } from '../backlog.mjs'
-import { backStepsOf } from '../clearOwed.mjs'
+import { backStepsOf, checkingStepsOf } from '../clearOwed.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { checkpointOf } from './pause.mjs'
 import { isMoveToReview } from './reportLines.mjs'
@@ -89,7 +89,8 @@ export function pickHeld(candidates, holder, prefix = '', handoverStep = null) {
 export function heldCandidatesOf(items, chatName, prefix = '') {
   if (!(items instanceof Map) || typeof chatName !== 'string' || chatName === '') return { items: [], back: new Map() }
   const mine = [...items.values()].filter(item => isStep(item) && HELD_RANK.includes(valueOf(item, 'State')) && isMine(item, chatName, prefix))
-  const back = backStepsOf(items, chatName, prefix).filter(one => items.has(one.id))
+  // B1657 (chat 1's review, finding 1): and a step whose failed check is being checked again holds its worker as well (after them).
+  const back = [...backStepsOf(items, chatName, prefix), ...checkingStepsOf(items, chatName, prefix).map(one => ({ ...one, checking: true }))].filter(one => items.has(one.id))
   return { items: [...mine, ...back.map(one => items.get(one.id))], back: new Map(back.map(one => [one.id, one])) }
 }
 
@@ -122,7 +123,7 @@ export function heldOf(items, chatName, prefix = '', { handoverStep = null } = {
     askedFor: askedForOf(item),
     // eta-remaining (2026-11-11): the task's latest minutes-left as the plan keeps it (`until`, given at `estimatedAt`).
     plan: saved === null ? null : { step: saved.on, steps: saved.steps, names: saved.names, at: saved.writtenAt, until: saved.until, estimatedAt: estimateAtOf(saved) },
-    ...(backed === null ? {} : { back: { at: backed.at, checkAt: backed.checkAt } }),
+    ...(backed === null ? {} : { back: { at: backed.at, checkAt: backed.checkAt, ...(backed.checking === true ? { checking: true } : {}) } }),
   }
 }
 

@@ -19,11 +19,10 @@ import { TRIES } from './passing.mjs'
 import { HANDS_FIRST_MS } from '../hands.mjs'
 import { stamp } from './migrate.mjs'
 import { OLD_CHECK_WHY } from './qaTask.mjs'
-import { gitCheckAtMs, gitCheckPassed } from './resultCheck.mjs'
+import { failedCheckOf, gitCheckAtMs, gitCheckPassed } from './resultCheck.mjs'
 import { readStore } from './store.mjs'
 import { refinedOfItem } from './refineWait.mjs'
 import { RESUME_KIND, TIMED_STATES, markerStep } from './holderTimers.mjs'
-import { backStepsOf } from '../clearOwed.mjs'
 import { WITH_WORKER } from './rethink.mjs'
 import { workLineWhy } from './workLines.mjs'
 import { isUntaken, untakenWhy } from './judgeWord.mjs'
@@ -82,7 +81,9 @@ function whyClosedNow(message, ctx) {
       const id = markerStep(message.resume)
       const held = id === null || !(items instanceof Map) ? undefined : items.get(id)
       const isMine = held !== undefined && plainName(value(held, 'Owner'), ctx.prefix ?? '') === plainName(message.to, ctx.prefix ?? '')
-      const isBack = isMine && value(held, 'State') === 'review' && backStepsOf(items, message.to, ctx.prefix ?? '').some(one => one.id === id)
+      // Chat 1's review, finding 5: while its failed check stands at all, a re-run of it too (failedCheckOf, not the one rule's `back`): the
+      // re-run may fail and leave it back with the same check, and a line dropped here would never go out.
+      const isBack = isMine && value(held, 'State') === 'review' && failedCheckOf(held) !== null
       if (id !== null && items instanceof Map && !(isMine && (TIMED_STATES.includes(value(held, 'State')) || isBack))) {
         return { state: 'dropped', why: `${message.to} no longer holds ${id}` }
       }

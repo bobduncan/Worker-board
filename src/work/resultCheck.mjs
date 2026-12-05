@@ -681,27 +681,51 @@ export function backWordsOf(detail) {
 export const AGAIN_START = 'check run again by the board (faults gone)'
 export const AGAIN_FAILED = 'check run again by the board: failed'
 
-/**
- * B1657 (chat 1's must 1): the board's own re-run of the failed check runs now: an AGAIN_START line after the failed check line with
- * no AGAIN_FAILED after it (a pass is a check line, which reportCheckFailedOf reads already).
- */
-function isRerunning(item, failed) {
-  const lines = historyOf(item).map(String)
-  const start = lines.findLastIndex(one => one.includes(` server: ${AGAIN_START}`))
-  if (start < 0 || !Number.isFinite(failed?.at)) return false
-  const at = sinceMs(lines[start].match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1])
-  return !(at < failed.at) && !lines.slice(start + 1).some(one => one.includes(` server: ${AGAIN_FAILED}`))
-}
+const isAgainStart = line => String(line).includes(` server: ${AGAIN_START}`)
+const isAgainFailed = line => String(line).includes(` server: ${AGAIN_FAILED}`)
 
 /**
- * B1657 (chat 1's must 1, 2026-12-05): THE one rule that a step is back with its worker, per step: in review, its newest board check of
- * a report failed with no report since (reportCheckFailedOf: a "check pending" after it, from Check again or a stuck re-run, ends it),
- * and the board's own re-run of it does not run now (AGAIN_START). Its Owner is the caller's (clearOwed.mjs `backStepsOf`). The failed
- * check (reportCheckFailedOf's answer) or null. A step the go-live line landed and whose check then failed is back with its builder too.
+ * B1657 (chat 1's must 1 and its review findings 1, 3 and 6, 2026-12-05): THE one rule for a step its worker's report check sent back,
+ * per step, by the order of its History lines (never by their minutes): `{ kind, failed }` or null.
+ * - `back`: in review, its newest board check line failed with no report since (reportCheckFailedOf), and no re-run of the board's own
+ *   stands after that line (an AGAIN_START with no AGAIN_FAILED after it): the step is back with its worker.
+ * - `checking`: the same failed check is being checked again: an AGAIN_START stands after it, or a "check pending" line (Check again, a
+ *   stuck re-run) is the newest check line with that failed check after the last report. Its worker is held by it (the hand-over says
+ *   Checking and gives nothing), and once the re-check fails it is back again, with the same failed check (AGAIN_FAILED) or a new one.
+ * `failed` the failed check (reportCheckFailedOf's answer). Its Owner is the caller's (clearOwed.mjs `backStepsOf`, `checkingStepsOf`).
  */
-export function backCheckOf(item) {
-  const failed = reportCheckFailedOf(item)
-  return failed === null || isRerunning(item, failed) ? null : failed
+export function backStandOf(item) {
+  if (valueOf(item, 'State') !== 'review') return null
+  const lines = historyOf(item)
+  const words = lines.map(wordsOf)
+  const at = words.findLastIndex(one => BOARD_CHECK_LINE.test(one))
+  if (at < 0) return null
+  if (words[at].startsWith('check failed')) {
+    const failed = failedCheckOf(item)
+    if (failed === null) return null
+    const start = lines.findLastIndex(isAgainStart)
+    return { kind: start > at && !lines.slice(start + 1).some(isAgainFailed) ? 'checking' : 'back', failed }
+  }
+  if (!words[at].startsWith('check pending')) return null
+  const report = lines.findLastIndex(one => isReport(one))
+  const failedAt = words.slice(0, at).findLastIndex(one => one.startsWith('check failed'))
+  if (failedAt < 0 || failedAt < report || lines.slice(at + 1).some(one => isReport(one))) return null
+  return { kind: 'checking', failed: failedLineOf(lines[failedAt], words[failedAt]) }
+}
+
+/** B1657: the failed check of a step back with its worker (backStandOf `back`), or null. */
+export const backCheckOf = item => { const stand = backStandOf(item); return stand?.kind === 'back' ? stand.failed : null }
+/** B1657 (finding 1): the failed check a re-check of a step back with its worker runs for now (backStandOf `checking`), or null. */
+export const checkingCheckOf = item => { const stand = backStandOf(item); return stand?.kind === 'checking' ? stand.failed : null }
+/**
+ * B1657 (finding 3): whether a failed check now ends the board's own re-run: an AGAIN_START stands after the step's newest board check
+ * line (by position; any line may stand between, a checkpoint of its worker's too). api.mjs `check` then writes AGAIN_FAILED.
+ */
+export function endsRerun(item) {
+  const lines = historyOf(item)
+  const at = lines.map(wordsOf).findLastIndex(one => BOARD_CHECK_LINE.test(one))
+  const start = lines.findLastIndex(isAgainStart)
+  return start > at && !lines.slice(start + 1).some(isAgainFailed)
 }
 
 /** B740: how long a failed check's reason may be on the wait line. */
@@ -729,8 +753,13 @@ export function failedCheckOf(item) {
   const words = lines.map(wordsOf)
   const at = words.findLastIndex(one => BOARD_CHECK_LINE.test(one))
   if (at < 0 || !words[at].startsWith('check failed') || lines.slice(at + 1).some(one => isReport(one))) return null
-  const when = lines[at].match(/^-\s+(\d{4}-\d{2}-\d{2} (\d{2}:\d{2}))/)
-  const detail = words[at].replace(/^check failed:?\s*/, '')
+  return failedLineOf(lines[at], words[at])
+}
+
+/** The failed check line `line` (its words `words`) read: `{ at, stamp, clock, notMerged, back, why }` (failedCheckOf's answer). */
+function failedLineOf(line, words) {
+  const when = String(line).match(/^-\s+(\d{4}-\d{2}-\d{2} (\d{2}:\d{2}))/)
+  const detail = words.replace(/^check failed:?\s*/, '')
   const reason = detail.split(';').map(one => one.trim()).find(one => one !== '' && !PASS_CLAUSE.test(one)) ?? ''
   const handed = backWordsOf(detail)
   const short = (reason.startsWith(BACK) ? reason.slice(BACK.length) : reason).split(/ \(|: /)[0].trim()
@@ -779,6 +808,10 @@ export function reviewWaitOf(item, items, held = null, now = null, recaps = null
 /** `reviewWaitOf`, with how deep it was asked: the last link's own wait (depth 1) says nothing of its last link again. */
 function waitOf(item, items, held, now, depth, recaps = null) {
   // B740: the board's check of the report failed and the worker has not reported again: the step waits for the worker.
+  // B1657 (finding 6): by the one rule: while the board's own re-run checks the failed check again (the History still ends on that failed
+  // check: no "check pending" line), it waits for that check, never "back with". A "check pending" line was never read as back here.
+  const stand = backStandOf(item)
+  if (stand?.kind === 'checking' && reportCheckFailedOf(item) !== null) return { kind: 'report', fix: null, since: stand.failed.at, clock: stand.failed.clock, why: stand.failed.why, text: `its check runs again (it failed at ${stand.failed.clock}: ${stand.failed.why})` }
   const refused = reportCheckFailedOf(item)
   if (refused !== null) {
     if (refused.notMerged !== null) return { kind: 'report', fix: null, since: refused.at, clock: refused.clock, why: refused.why, text: `not merged yet: back with ${valueOf(item, 'Owner') ?? 'its worker'}` }

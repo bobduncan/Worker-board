@@ -5,7 +5,7 @@
 // queues; the repairs and incidents of the last day; the words not delivered; the limits and the pause. When it must cut,
 // the newest and oddest lines stay, and so do the steps every chat holds. PURE.
 
-import { endedByOf, handedBackOf } from '../clearOwed.mjs'
+import { checkingStepsOf, endedByOf, handedBackOf } from '../clearOwed.mjs'
 import { chatEffort, effortOf, modelOf } from '../work/effort.mjs'
 import { openBlockersOf, sinceMs, valueOf } from '../work/item.mjs'
 import { checkpointOf, isHolding } from '../work/pause.mjs'
@@ -120,7 +120,9 @@ function chatLines(view, now) {
     const runs = `runs ${familyOf(lane.model) ?? 'a model not known'} · ${chatEffort(lane) ?? 'effort not known'}`
     // The step it is on: its card's, else the one the store holds for it.
     // B1657: a card on the step back with it (state.mjs stepOfChat names it since) is read as that, below (`back`), never as a step it works on.
-    const backNow = role === 'worker' ? handedBackOf(view.items ?? new Map(), lane.name, view.prefix) : null
+    // Chat 1's review, finding 1: or one whose failed check is being checked again (the row reads Checking on it).
+    const backed = role === 'worker' ? handedBackOf(view.items ?? new Map(), lane.name, view.prefix) : null
+    const backNow = backed ?? (role === 'worker' ? checkingStepsOf(view.items ?? new Map(), lane.name, view.prefix)[0] ?? null : null)
     const cardId = lane.task?.stepId ?? null
     const onId = (cardId !== null && cardId !== backNow?.id ? cardId : null) ?? mine.find(item => HELD.slice(0, 3).includes(valueOf(item, 'State')))?.head.get('Id') ?? null
     const on = onId === null ? null : view.items.get(onId) ?? null
@@ -134,7 +136,7 @@ function chatLines(view, now) {
     // B1657 (F106): by the one rule (clearOwed.mjs `handedBackOf`: its Owner, no re-check pending), the step the row shows Stopped on.
     const backId = onId === null && handed === null ? backNow?.id ?? null : null
     const back = backId === null ? null : view.items.get(backId) ?? null
-    const backWords = back === null ? '' : `; on ${valueOf(back, 'Id')} "${oneLine(valueOf(back, 'Title'), 60)}" (review, back with it since ${dayClockOf(reportCheckFailedOf(back).at, now)}${reportCheckFailedOf(back).notMerged === null ? '' : ': not merged'})`
+    const backWords = back === null ? '' : `; on ${valueOf(back, 'Id')} "${oneLine(valueOf(back, 'Title'), 60)}" (review, ${backed !== null ? 'back with it' : 'its check runs again, failed'} since ${dayClockOf(backNow.failed.at, now)}${backNow.failed.notMerged === null ? '' : ': not merged'})`
     const onWords = onId === null ? back !== null ? backWords : `; on no step${handed === null ? '' : `; ${handed} handed to it`}` : `; on ${onId}${on === null ? '' : ` "${oneLine(valueOf(on, 'Title'), 60)}" (${valueOf(on, 'State')})`}`
     // Chat 1's re-check of the combo: when this worker's steps ended for it, over every step, by the one rule (clearOwed.mjs endedByOf:
     // its own reports, the put-downs that name it; never an earlier holder's).

@@ -15,7 +15,7 @@
 import { sinceMs, valueOf } from './work/item.mjs'
 import { givenBackOf } from './work/holderTimers.mjs'
 import { boardCheckOf, isHandedIn } from './work/reportLines.mjs'
-import { backCheckOf } from './work/resultCheck.mjs'
+import { backStandOf } from './work/resultCheck.mjs'
 
 /** The Workers mod that can run a clear the board names (`canClear` of the state's `clearOwed`). */
 export const CLEAR_MOD = '0.17.0'
@@ -121,11 +121,26 @@ function lastGivenBack(items, chat, prefix) {
  * its builder reported another step, was lost once that other report passed (the B1615 stall, never ended).
  */
 export function backStepsOf(items, chat, prefix = '') {
+  return standingOf(items, chat, prefix, 'back')
+}
+
+/**
+ * B1657 (chat 1's review, finding 1): the chat's steps whose failed check is being checked again (resultCheck.mjs `backStandOf`
+ * `checking`: Check again, a stuck re-run, the board's own faults-gone re-run), its Owner that chat, oldest failed check first, in
+ * `backStepsOf`'s shape. Its worker is held by such a step: the hand-over says Checking and gives it nothing new meanwhile.
+ */
+export function checkingStepsOf(items, chat, prefix = '') {
+  return standingOf(items, chat, prefix, 'checking')
+}
+
+/** backStepsOf and checkingStepsOf: the chat's own steps whose one-rule stand (`backStandOf`) is `kind`. */
+function standingOf(items, chat, prefix, kind) {
   const me = plain(chat, prefix)
   const found = []
   for (const item of items instanceof Map ? items.values() : items ?? []) {
     if ((valueOf(item, 'Kind') ?? 'step') !== 'step' || plain(valueOf(item, 'Owner'), prefix) !== me || me === '') continue
-    const failed = backCheckOf(item)
+    const stand = backStandOf(item)
+    const failed = stand?.kind === kind ? stand.failed : null
     if (failed === null || !Number.isFinite(failed.at)) continue
     const handedIn = (item.sections?.get('History') ?? []).filter(line => isHandedIn(line)).map(line => sinceMs(LINE.exec(line)?.[1])).filter(at => Number.isFinite(at) && at <= failed.at)
     found.push({ id: valueOf(item, 'Id'), at: handedIn.length > 0 ? Math.max(...handedIn) : failed.at, checkAt: failed.at, failed })
