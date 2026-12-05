@@ -221,7 +221,7 @@ test('a record that can\'t be read after the word went is no failed send (the ke
   const outbox = { ...memory, say: async message => { await memory.say(message); sent = true } }
   const fs = { ...files, readFile: (file, ...rest) => (sent && String(file).includes('delivered.json') ? refused() : files.readFile(file, ...rest)) }
   const give = { dir, key: 'sync k', words: workWords('Painter', 'B5', 'go'), outbox, now: START, newId: () => 'm1', keep: KEEP, fs }
-  const got = await sendWord(give)
+  const got = await sendWord(give).catch(error => ({ message: null, failed: error.message }))
   assert.equal(got.failed, null)
   assert.equal(got.message.id, 'm1')
   sent = false
