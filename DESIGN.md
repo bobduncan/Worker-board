@@ -5998,7 +5998,7 @@ the "go on" line, the give-back and `work block` took only taken and in progress
   holds filter only: `storeStepsOf` stays whole), so an idle worker on it is interrupted, its background work Working; it is never free.
 - **The status**: Stopped, "B1615 is back with it since 19:53" (the failed check's time), asleep too, "; asked to go on at HH:MM"
   after its "go on" line (`chatStatus.mjs`). A worker that also holds a step it works on reads by that one. No new status.
-- **The hand-over** (`handover.mjs decide`): rule 3 tells it once per failed check (a word dropped before it was typed out is no
+- **The hand-over** (`handover.mjs decide`): rule 3 tells it once per failed check (rule 3 of "The hand-over as one sequence" says what counts as one; a word dropped before it was typed out is no
   telling), then runs the holder timers for it (`timedHold`, shared with rule 2, with its landing guard): `holderTimers` takes a
   review step only with `back { from, line }`, `from` the later of the told word and the failed check, a floor on its spell and on its
   "go on" count (a "go on" from its build never counts). The line: "go on with B15: the board's check sent B15 back to you at 19:53:
@@ -6792,7 +6792,9 @@ this order, the first that holds wins:
    told (off, asleep after a busy report) from the failed check. B1716: one failed check is one "check failed" line of
    the board's own (`boardCheckOf`); the word's key names it by step, minute and, from that minute's second failed check
    on, which one ("B1 2026-11-30 11:31 #2"). No word goes while that check runs again (a word still waiting then, or
-   one of an older failed check, is closed).
+   one of an older failed check, is closed; so is one waiting while a report again is being checked). A new word is
+   marked `named`; a word of before B1716 (the minute alone) told the newest failed check of its minute standing then.
+   Known window: a word the mod already took is typed even if a check is pending by then.
 4. Its newest report's check has not ended: **checking**; its end decides again.
 5. Its mod is older than the installed one: **restarting**, the envelope `restart` once; **unknown** "its restart did
    not happen" 15 minutes after it. Here too: **held** (its last envelope failed; released by a turn end after it, or by

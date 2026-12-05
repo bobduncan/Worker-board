@@ -96,25 +96,45 @@ for (const kind of ['turn-ended', 'pass']) {
   for (const [name, looks, wanted] of CASES) test(`${name} (${kind})`, () => assert.deepEqual(play(looks, kind), wanted))
 }
 
-test('a word told before B1716 (the key without a number) does not go again; the second failure of its minute does', () => {
-  const sent = [{ id: 'old', at: ago(4), to: 'Digger', command: HANDOVER_COMMAND, state: 'delivered', outcome: { typed: true }, kind: 'back', step: null, clear: null, restart: false, set: null, line: 'x', back: K1 }]
-  assert.deepEqual(play([first], 'turn-ended', [...sent]), [])
-  assert.deepEqual(play([[...first, ...again(29), failedAt(29, 'x')]], 'turn-ended', [...sent]), [`${K1} #2`])
+// A word of before B1716: no `named`, the minute alone; its line is the failed check's own words, as the old board wrote them.
+const wordsFor = history => boardOf([step('B1', 'review', history), READY()]).decision.envelope.line
+const old = (history, more = {}) => ({ id: 'old', at: ago(4), to: 'Digger', command: HANDOVER_COMMAND, state: 'delivered', outcome: { typed: true }, kind: 'back', step: null, clear: null, restart: false, set: null, line: wordsFor(history), back: K1, ...more })
+const second = [...first, ...again(29), failedAt(29, 'on origin')]
+/** Written within the failed minute: only its words tell which check it told. */
+const inMinute = ago(29) + 20_000
+
+test('a word of before B1716 written after the second failure of its minute told that one: nothing more goes', () => {
+  for (const at of [inMinute, ago(4)]) assert.deepEqual(play([second], 'turn-ended', [old(second, { at })]), [], 'told for the newest')
+})
+test('a word of before B1716 written between the two failures lets the second one get its own word', () => {
+  assert.deepEqual(play([first], 'turn-ended', [old(first, { at: inMinute })]), [])
+  assert.deepEqual(play([second], 'turn-ended', [old(first, { at: inMinute })]), [`${K1} #2`])
+})
+test('a word of this board is told by its key alone, also with the same words twice in a minute', () => {
+  const same = [...first, ...again(29), failedAt(29, 'the branch b1 is still there')]
+  assert.deepEqual(play([first, same], 'turn-ended'), [K1, `${K1} #2`])
 })
 
-test('a word still waiting is closed while the check runs again, or once a newer check failed; one of the newest check stays', () => {
-  const waiting = [{ id: 'w1', at: ago(0.5), to: 'Digger', command: HANDOVER_COMMAND, state: 'waiting', kind: 'back', step: null, clear: null, restart: false, set: null, line: 'x', back: K1 }]
-  for (const history of [asked, stuck, own]) {
-    const { decision } = boardOf([step('B1', 'review', history), READY()], waiting, 'pass')
-    assert.deepEqual([decision.state, decision.close, decision.envelope, decision.give], [STATES.CHECKING, 'w1', null, null])
-  }
-  const newer = boardOf([step('B1', 'review', [...first, ...again(29), failedAt(29, 'x')]), READY()], waiting, 'pass').decision
-  assert.deepEqual([newer.close, newer.envelope, newer.give], ['w1', null, null])
-  assert.equal(boardOf([step('B1', 'review', first), READY()], waiting, 'pass').decision.close, null)
-})
+const waitingWord = () => [{ ...old(first), id: 'w1', at: ago(0.5), state: 'waiting', outcome: null, named: true }]
+const reported = [...first, ...again(10)]
+for (const kind of ['turn-ended', 'pass']) {
+  test(`a word still waiting is closed while the check runs again, after a report again or once a newer check failed (${kind})`, () => {
+    for (const history of [asked, stuck, own, reported]) {
+      const { decision } = boardOf([step('B1', 'review', history), READY()], waitingWord(), kind)
+      assert.deepEqual([decision.state, decision.close, decision.envelope, decision.give], [STATES.CHECKING, 'w1', null, null], 'closed while pending')
+    }
+    const newer = boardOf([step('B1', 'review', second), READY()], waitingWord(), kind).decision
+    assert.deepEqual([newer.close, newer.envelope, newer.give], ['w1', null, null], 'closed for the newer check')
+    assert.equal(boardOf([step('B1', 'review', first), READY()], waitingWord(), kind).decision.close, null, 'the newest check\'s own word stays')
+  })
+  test(`closed during the re-run, the re-run fails: exactly one new word (${kind})`, () => {
+    const closed = [{ ...waitingWord()[0], state: 'dropped' }]
+    assert.deepEqual(play([own, [...own, line(9, 'server', 'check run again by the board: failed: x')]], kind, [...closed]), [K1])
+    assert.deepEqual(play([reported, [...reported, failedAt(9, 'x')]], kind, [...closed]), [KEY(9)])
+    assert.deepEqual(play([reported, [...reported, passedAt(9)]], kind, [...closed]), [])
+  })
+}
 
-test('a word closed before it was typed out is told once more; one the app failed to type is not', () => {
-  const word = more => [{ id: 'w1', at: ago(4), to: 'Digger', command: HANDOVER_COMMAND, kind: 'back', step: null, clear: null, restart: false, set: null, line: 'x', back: K1, ...more }]
-  assert.deepEqual(play([first], 'turn-ended', word({ state: 'dropped' })), [K1])
-  assert.deepEqual(play([first], 'turn-ended', word({ state: 'delivered', outcome: { typed: true } })), [])
-})
+test('a word closed before it was typed out is told once more', () => assert.deepEqual(play([first], 'turn-ended', [old(first, { named: true, state: 'dropped', outcome: null })]), [K1]))
+test('a word that was typed is not told again', () => assert.deepEqual(play([first], 'turn-ended', [old(first, { named: true })]), []))
+test('a word the app failed to type is not told again', () => assert.deepEqual(play([first], 'turn-ended', [old(first, { named: true, state: 'failed', outcome: null })]), []))
