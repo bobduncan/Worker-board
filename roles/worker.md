@@ -115,6 +115,9 @@ step therefore says what it touches ("Touches: ...").
   folder forward, fast-forward only. The one exception: `npm ci` in the user's folder when its node_modules is missing or
   broken (it restores what the lock file says and changes nothing else; the person's word, 2026-11-02): run it, never ask
   the person. Never `git worktree remove --force`: it follows links and can delete what they point to.
+- Work in your worktree with full paths (and `git -C <folder>`); never ask the app to change your chat's folder. That call
+  is denied in the project's settings (Away part 4: its popup once kept a worker waiting for hours); a denied call only
+  gives an error, so go on with full paths.
 - A log or a scratch file of a step (test, check or server output, a helper script, a trial picture) goes into the
   project folder's `logs/` (`logs/b<id>-check.log`), never loose in the project folder itself; a picture for the user
   goes to the project's picture folder (the user, 2026-10-28: "there is a lot of mess here like the .logs ... can they not be in a
