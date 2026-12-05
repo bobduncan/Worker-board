@@ -180,6 +180,25 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     assert.deepEqual(off.order, ['first', 'startBoard'])
     writeFileSync(join(root, 'config.json'), '{ "longestFirst": "yes" }\n')
     assert.match(gate().text, /^go-live check: today's order \("longestFirst" in config\.json is neither true nor false\)$/m)
+    // From a worktree, as a go-live's gate runs: the switch and the times are the main checkout's, never the worktree's own (it has none).
+    // Mutants: the switch, or the landings, read in the folder the gate runs in (the mutants found the switch's untested here).
+    const tree = join(mkdtempSync(join(os.tmpdir(), 'golive-tree-')), 'gate')
+    git('worktree', 'add', '-q', '--detach', tree)
+    try {
+      const fromTree = () => {
+        const ran = spawnSync(process.execPath, ['tools/test.mjs', '--gate'], { cwd: tree, encoding: 'utf8', windowsHide: true, env: { ...plain, HEAVY_RUN_LOCK: lock } })
+        assert.equal(ran.status, 0, ran.stdout + ran.stderr)
+        return ran.stdout.replace(/\r\n/g, '\n')
+      }
+      writeFileSync(join(root, 'config.json'), '{ "longestFirst": false }\n')
+      assert.match(fromTree(), /^go-live check: today's order \(switched off in config\.json \("longestFirst": false\)\)$/m)
+      writeFileSync(join(root, 'config.json'), '{}\n')
+      const there = fromTree()
+      assert.ok(there.split('\n').includes(`go-live check: the longest files first, by the times of ${log}`), there)
+    } finally {
+      rmSync(dirname(tree), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      git('worktree', 'prune')
+    }
     writeFileSync(join(root, 'config.json'), '{}\n')
     // P4: a new test file over the threshold (set low here: no five-second file in every go-live) is named; the run still passes.
     one('slowNew', '; return new Promise(done => setTimeout(done, 600))')

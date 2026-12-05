@@ -121,6 +121,23 @@ test('the files start in the order given: node --test sorts them', { timeout: 60
   assert.deepEqual(starts, [['a.test.mjs', 'b.test.mjs', 'c.test.mjs'], ['c.test.mjs', 'a.test.mjs', 'b.test.mjs']])
 })
 
+// Two files that each wait for the other: they pass only when both run at once. Mutant (the mutants found it untested): the runner without the
+// concurrency it is given (run() then takes one file at a time, and node --test's 2 at once would not hold).
+test('the files run as many at once as runTests gives, both ways', { timeout: 60_000 }, async (t) => {
+  const folder = folderOf(t, {})
+  const mark = (name) => JSON.stringify(join(folder, `${name}.mark`))
+  const meets = (me, other) => `${T}import { existsSync, writeFileSync } from 'node:fs'\ntest('meets ${other}', async () => {\n  writeFileSync(${mark(me)}, '')\n  for (let i = 0; i < 100 && !existsSync(${mark(other)}); i += 1) await new Promise((done) => setTimeout(done, 100))\n  if (!existsSync(${mark(other)})) throw new Error('ran alone')\n})\n`
+  writeFileSync(join(folder, 'x.test.mjs'), meets('x', 'y'))
+  writeFileSync(join(folder, 'y.test.mjs'), meets('y', 'x'))
+  const files = ['x', 'y'].map((name) => join(folder, `${name}.test.mjs`).replace(/\\/g, '/'))
+  for (const ordered of [false, true]) {
+    for (const name of ['x', 'y']) rmSync(join(folder, `${name}.mark`), { force: true })
+    const out = sink()
+    const code = await runTests({ files, cores: 4, start: realStart(), env: {}, cwd: folder, out: out.stream, err: out.stream, eventsFile: join(folder, `e-${ordered}.jsonl`), ordered })
+    assert.equal(code, 0, `ordered ${ordered}: ${out.seen.text}`)
+  }
+})
+
 test('a run of no files, or of a file that is not there, is never green', { timeout: 60_000 }, async (t) => {
   const folder = folderOf(t, {})
   const out = sink()

@@ -103,7 +103,8 @@ test('an order that is not the very same files, each once, is never run: today\'
   const files = ['test/a.test.mjs', 'test/b.test.mjs']
   const landings = landing({ gateLog: 'x.log' })
   const readLog = () => list([[1, 'test/a.test.mjs'], [20, 'test/b.test.mjs']]).join('\n')
-  for (const wrong of [(given) => given.slice(1), (given) => [...given, given[0]], (given) => [given[0], given[0]]]) {
+  // A file lost, one twice (longer, and as long), and a stranger in a file's place (as long, each once: the mutants found it untested).
+  for (const wrong of [(given) => given.slice(1), (given) => [...given, given[0]], (given) => [given[0], given[0]], (given) => [given[0], 'test/stranger.test.mjs']]) {
     assert.deepEqual(gateOrder({ files, landings, readLog, orderOf: wrong }), {
       files, ordered: false, lines: ['go-live check: today\'s order (the new order was not the same files, each once)'],
     })
