@@ -1,6 +1,9 @@
 // Own data, all inside `data/`: history.jsonl (what changed per chat), outbox.jsonl (what was typed in the chat
 // box) and alive.json (when the board last ran, so the time it was off shows as unknown). The first two can hold
 // words from a chat; they stay in this folder and are never printed.
+// B1717: every line of the outbox and the history says who wrote it (`w`, src/outboxFold.mjs), and a reload never puts back an
+// older state of a word or line than this process knows: it adds its own lines that the text has not, an older read never
+// replaces a newer one, and a failed read changes nothing (DESIGN.md, "A reload never puts back an older state").
 
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'

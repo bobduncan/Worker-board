@@ -2901,8 +2901,7 @@ page click with its Retry, a failed word's new copy after a restart); no real ca
 4. **A kept word** stays in the outbox, so no rule makes another. Each look writes the kept words again (`writeKept`),
    each as it is by then: one that was closed is written closed, so it is never handed out, also after a restart. One
    that changes during the write is written once more. A `reload` (B488) keeps it, and the word it stands for, as this
-   process has them. It also keeps a word that a kept write held, when that word is no longer waiting here but the file
-   says so: that line can be the write's, from before the word went.
+   process has them: since B1717 by one rule for every change, "A reload never puts back an older state" below.
 5. **Nobody waits without a limit for a write of the kept words** (chat 1's reviews of 2026-12-01: first, one write that
    never ended held every look, sender and hand-over until a restart; then, with one limit of 5 seconds for both rules
    below, appends that worked but took 6 seconds made a loop: no word was ever takeable, and its line was written 100
@@ -2934,9 +2933,65 @@ page click with its Retry, a failed word's new copy after a restart); no real ca
    lost it, as before; a hand-over envelope lost so no longer strands its task (B1703: the net goes by the step). A write that fails after
    some of its lines reached the file (a full disk) leaves them there, and the next start reads them: a word can then go
    twice, also one that `retryFailed` or `revive` sent again, which went once before B1668. A close that lands before its
-   word's own first line (a `say` whose write Windows holds up) reads as waiting after a restart. A key that can't be
-   written (B406) and a failed write of another change (`update`, `close`, a settled state) are as before: after a
-   restart the file's older state counts.
+   word's own first line (a `say` whose write Windows holds up) read as waiting after a restart until B1717: both lines
+   are this process's, so the fold puts them in their own order (it still does so for an older board's lines, which name no
+   writer). A key that can't be written (B406) and a failed write of another change (`update`, `close`, a settled state)
+   are as before: after a restart the file's older state counts (B1717 keeps them across a reload, not across a restart).
+
+### A reload never puts back an older state (B1717)
+
+F130 (Worker 4's check of B1668, 2026-12-01): when a board process read `outbox.jsonl` again (`reload`), its memory could get
+an older state of a word back, with no failed write: of 200 takes beside a reload, 141 to 166 handed the word out twice. The
+Advisor's trials (logs/reload-race-trial) found four more of the kind: the file itself could keep the older state (two
+writes of one process land the other way round: `appendLines` reads the file's last byte, then appends, and nothing keeps two
+calls in order; the real case is word 337891eadd98818d, 31 October, the only one in 7,966 words, its newest line right), two
+reloads at once could undo each other, a failed read emptied the memory (`read` gave '' for every error), and history lines went
+missing (113 of 300) or stood twice (55). Only the order in the file has a real case. Now one rule, no list of exceptions:
+**a reload never puts back an older state of a word or line than this process knows.**
+
+1. **Each line says who wrote it** (`w`, "<process>-<number>", src/outboxFold.mjs). The number counts up in the order the
+   process made its changes in memory (a line is stamped as it is written, before anything is awaited). A word is its lines
+   in the file's order, but the lines of one process keep their own order on the places they have, so two writes that land
+   the other way round still fold to the newer state, in memory, in a reload and after a restart. The same line (the same
+   `w` and text) counts once. A line without `w` (every line before B1717, and an older board's during an update) keeps the
+   file's order, and an older board reads the new lines as before (`w` is one more field; the fold takes it off the word).
+2. **A reload adds this process's own lines that the text has not** (the store's `reread`): being written when the read
+   began, written meanwhile, or failed and not undone (a close, a give-back, a note). Each goes after the lines of others
+   this process knew of its word when it made the change, so others' newer lines still count after it. Lines of others are
+   taken over; a word neither has (a kept word with no line yet) stays. A word that did not change keeps its object. So
+   isAhead, isInKeptWrite and the "older" rule of B1668's reload are gone. A failed take or hand's take is undone by the
+   word's id, on the word as it is now, and only while it is still that take; so is a failed copy's `retriedAs`; the kept
+   writes and `standsFor` follow the new objects.
+3. **An older read never replaces a newer one**, for each file: reads are counted as they start, and only one newer than
+   the last applied is applied.
+4. **A failed read changes nothing.** Only a file that is not there reads as empty (ENOENT); any other error is tried again
+   (write.mjs `again`, about 0.4 s), then the memory stays as it is and the reload throws, naming the file, after taking
+   over the other one. Its loop shows it: the look of a process without the loops, or the loop lock's (a gain). After a gain
+   the reload is owed: `loopGate` answers no while it fails (no loop runs, no take or typed word is taken: they ask the
+   gate) and tries it again at each check; the lock's heartbeat goes on meanwhile, so the lock stays this process's.
+5. **The history gets the same rule**: its lines say who wrote them too, a reload adds this process's own lines the text
+   has not (last: they are the newest), and the same line counts once; so none goes missing or stands twice, and the
+   lines stay in order for lastByChat, today and gapsOf.
+6. **One fold, one place**: the save's held words and pending instructions (src/carry/guards.mjs) and the stability
+   records (`mergedOutbox`) fold the outbox by it. The held words missed a waiting word that a hand gave back, or one with
+   a toldAt line, as those lines name no chat.
+7. **What bounds the own lines.** A written line goes once no reload reads; one written while a read runs goes when the
+   last read ends. One that failed and was not undone stays, at most `FAILED_LINES_KEPT` (1000): a failing look changes no
+   word twice, so that is a day of changes; past it the oldest go, as a restart would lose them. A write or read that
+   never ends keeps its lines, bounded by node's four file threads (a hung write holds one). `pendingLines()` counts them.
+8. **When a reload runs**: when a process gains the loops, and at each look of one that does not run them. One failed write
+   or read of the loop lock makes even the only board reload once (the gate answers no once, then gains). That stays: the
+   reload is harmless now, and keeping the gain on an error could miss another holder's writes, should it have taken over
+   meanwhile.
+9. **What failing would look like**: one word with two takes in the file with no give-back or failed write between them, in
+   the fold's order (a reload put back an older state); a word waiting again after it ended; every word gone from the page
+   at once while no loop shows a failed read; a history line standing twice. Tests: test/reloadRule.test.mjs (every kind of
+   change in six ways beside a reload, Worker 4's race, the order in the file, two processes, two reloads at once, failed
+   reads with a real held file, the owed gain, a take and a word that passed the gate before a failed lock write, the undos,
+   the history, the bound, the save's fold).
+10. **Limits**: an older board that copied a word's `w` into a line of its own (its kept write or a copy writes the whole
+   word) has that line counted among the new process's lines; it only reaches its memory by a reload, which an older loop
+   holder does not do. A restart still starts from the file alone (B1668's limits).
 
 ### A chat that was stopped, or replaced (B577)
 
@@ -4328,7 +4383,7 @@ stuck that day was found by the person. They are now one list in the board, each
 | `partner-ask` | an ask routed to the partner open 10 min with no line about it in that time (the partner was busy) | the partner woken, busy or not (Woke) |
 | `refine-again` | (T9.4) a step still new whose refine word the Advisor took (arrived) 30 min ago or more, with no block written since, none waiting for the person's answers, the board not stopped on it (`refineStop`), not a fix | the Advisor woken with the same word, every 30 min, three times (Woke); then one note to the person (Sent) |
 | `incident-again` | (T9.4; signals change 6, B915) an incident "with the supervisor" for 2 h or more (the pause not counted), with no fix named and not closed | one note to the person (Sent), once; no asks again since change 6 |
-| `old-hold` | (B1693) a new, refined or queued step held in words (`work block on="<words>"`, its "held:" line) for every 48 h of the board's running time (its off time left out, a pause that ended not) since its newest "held:" line; not the person's own hold, not a rethink hold; not while the person pauses or a limit is full | its setter asked once per 48 h, ONE decision per key (step, the line's time, which 48 h), chat 1's review: Main's note for the key filed (the loop's own `noted`, given to the rules in their ctx, kept in sync.json) or a word with the key that waits or arrived (taken, delivered, or its copy stands for it: unaskedWord.mjs `hasEnded`): nothing more, whatever the partner's chat does after; every word with the key ended without arriving (dropped after 30 min, expired, failed): one note to Main instead, its failed words closed first (the loop's port `closeWords`; one that can't be closed leaves the note to the next look), as the outbox would send a failed word again once its chat is replaced; no word yet: the partner's own hold, its chat there with its mod loaded, one word (Woke; a `quiet` wake: a write that failed files no note, the next look sends it), else one note to Main (Sent). So one word to the partner or one note to Main per 48 running hours, and a word that didn't arrive becomes a note to Main. No second try and no new kind of word. It depends on the outbox file keeping every word (it is never trimmed; a test reloads it) and on `noted` keeping the newest 500 keys (90 notes were ever filed), so both outlast 48 running hours, which can be many days by the clock; whoever trims either keeps old-hold's keys that long. A key reaches delivered.json only after its word is on file (sendOnce after `say`, B1668's `add`), so a `quiet` wake can't be silent for a key with no word. A known limit until B1717 is live (chat 1, 2026-12-01): store.close changes the word in memory before its write; when that write fails the look files no note, but the next one reads the word closed and files it, while the file still says failed; should the board then restart and that chat be replaced, the outbox sends the failed word again (`revive`), so the partner gets a word after Main's note. Three rare things in a row, never on the normal path; B1717 settles memory and the file after a write that fails, hangs or lands late. New words start the 48 h again. Failing looks like: a review-held case for a chain that ends in a hold in words, more than one word or note for the same 48 h, or a hold older than 50 running hours that nobody was asked about (pauses and full limits aside) |
+| `old-hold` | (B1693) a new, refined or queued step held in words (`work block on="<words>"`, its "held:" line) for every 48 h of the board's running time (its off time left out, a pause that ended not) since its newest "held:" line; not the person's own hold, not a rethink hold; not while the person pauses or a limit is full | its setter asked once per 48 h, ONE decision per key (step, the line's time, which 48 h), chat 1's review: Main's note for the key filed (the loop's own `noted`, given to the rules in their ctx, kept in sync.json) or a word with the key that waits or arrived (taken, delivered, or its copy stands for it: unaskedWord.mjs `hasEnded`): nothing more, whatever the partner's chat does after; every word with the key ended without arriving (dropped after 30 min, expired, failed): one note to Main instead, its failed words closed first (the loop's port `closeWords`; one that can't be closed leaves the note to the next look), as the outbox would send a failed word again once its chat is replaced; no word yet: the partner's own hold, its chat there with its mod loaded, one word (Woke; a `quiet` wake: a write that failed files no note, the next look sends it), else one note to Main (Sent). So one word to the partner or one note to Main per 48 running hours, and a word that didn't arrive becomes a note to Main. No second try and no new kind of word. It depends on the outbox file keeping every word (it is never trimmed; a test reloads it) and on `noted` keeping the newest 500 keys (90 notes were ever filed), so both outlast 48 running hours, which can be many days by the clock; whoever trims either keeps old-hold's keys that long. A key reaches delivered.json only after its word is on file (sendOnce after `say`, B1668's `add`), so a `quiet` wake can't be silent for a key with no word. A known limit (chat 1, 2026-12-01; B1717 keeps it): store.close changes the word in memory before its write; when that write fails the look files no note, but the next one reads the word closed and files it, while the file still says failed; should the board then restart and that chat be replaced, the outbox sends the failed word again (`revive`), so the partner gets a word after Main's note. Three rare things in a row, never on the normal path. B1717 keeps the closed word across a reload and puts a close that lands late in its order, but a restart still starts from the file. New words start the 48 h again. Failing looks like: a review-held case for a chain that ends in a hold in words, more than one word or note for the same 48 h, or a hold older than 50 running hours that nobody was asked about (pauses and full limits aside) |
 | `nobody-may-check` | (B1700) a ready result check (a Quality Assurance task, pinned to nobody) that bars every worker the board may use (`nobodyMay` in `src/work/handOut.mjs`: the stored `Not by` and the builders of the step and its fix chain; a worker counts when it is not off, or is off and cannot be woken; one off with no free place, the main chat and leftovers do not), while the board may start no other: `maxWorkers` is reached and nobody is on the way, for 10 minutes (`NOBODY_MS`, `seen` and `observed`, as `owner-gone`; the time starts again after a pause or a full limit, when nothing is said) | one note to the main chat (Sent) per check and limit (key `nobody-may-check <check> <limit>`: no time, no names), naming the check, the workers and the limit and the limit it needs (the places taken plus one; above the panel's highest, `MAX_WORKERS_RANGE`, only the person's own check). It is no incident: only the person can raise the limit or check the step. roles/main.md says what to do |
 | `worktrees` | a worktree of a repository the board knows, or an empty folder one left in the project folder (2026-10-24) | removed by the board when safe (Cleaned); else listed with why (Left), no chat told: "Worktree clean-up" below |
 | `browsers` | a headless or remote-driven Edge main process with its profile in the temp folder, more than one thread and its starter gone, over 30 min old or its tree over 2 cores for 5 min in a row (2026-11-13) | its tree closed once (each process while its creation time holds; not while a landing runs or a live process is connected to its DevTools port) and the tool's own folder removed (Cleaned, the row naming the profile's prefix and the tree's CPU); one that could not be, or was tried before, Left with why; the PC's first board alone; no chat told: "Leaked headless browsers" below |
@@ -4412,7 +4467,8 @@ stuck that day was found by the person. They are now one list in the board, each
   `test/routeGuards.test.mjs` asks every `/api/...` route server.mjs names with a POST and fails on one that takes it
   without a guard in the table. The chat logs are the holder's too: only it finishes the open logs of the journal (at its start, or when
   it gains the loops, after reading the journal again, `reload` in chatLogs.mjs) and takes a `save-log`; and the gain
-  reads `alive.json` again, so its first look sees no gap the holder did not have. Test:
+  reads `alive.json` again, so its first look sees no gap the holder did not have. B1717: a reload never puts back an older state
+than the process knows, and a gain whose reload fails is tried again at the next check ("A reload never puts back an older state"). Test:
   `test/oneLoopProcess.test.mjs` (two real processes: the round, a step's line, a refine line and the open chat log go
   out once, only the holder finishes the log, and the other's page refuses a word naming the holder's port; the holder
   is killed, the other takes the lock, writes `board.json`, finishes the log the holder left, and at its own first look
