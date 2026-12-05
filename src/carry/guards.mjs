@@ -2,6 +2,7 @@
 // refusal names who acts. With --practice every check marked final below is a warning instead (the board's own pause rule:
 // `unsaved` and `offBoard` block nothing). The held words and the board steps are read here too (pure, from texts).
 
+import { foldWords } from '../outboxFold.mjs'
 import { RESUMED } from '../work/pause.mjs'
 import { valueOf } from '../work/item.mjs'
 
@@ -83,21 +84,12 @@ export function loadGuards(facts, { park = false } = {}) {
 }
 
 /**
- * The held words: the outbox lines the pause holds back, folded by id (the newest line of an id wins, as the board does); held means
- * state `waiting` and command not `resume` (B442). `[{ id, chat, step, words, at }]`, oldest first.
+ * The held words: the outbox lines the pause holds back, folded by id as the board does (B1717: its one fold, src/outboxFold.mjs;
+ * the newest line alone missed a word a hand gave back, or one with a toldAt line, as those lines hold no `to`); held means state
+ * `waiting` and command not `resume` (B442). `[{ id, chat, step, words, at }]`, oldest first.
  */
 export function heldWordsOf(outboxText) {
-  const byId = new Map()
-  for (const raw of String(outboxText ?? '').split(/\r?\n/)) {
-    if (raw.trim() === '') continue
-    try {
-      const one = JSON.parse(raw)
-      if (typeof one?.id === 'string') byId.set(one.id, one)
-    } catch {
-      // a torn line is no word
-    }
-  }
-  return [...byId.values()].filter(one => one.state === 'waiting' && one.command !== 'resume' && typeof one.to === 'string')
+  return foldWords(outboxText).filter(one => one.state === 'waiting' && one.command !== 'resume' && typeof one.to === 'string')
     .sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
     .map(one => ({ id: one.id, chat: one.to, step: typeof one.step === 'string' ? one.step : null, words: String(one.text ?? ''), at: Number.isFinite(one.at) ? one.at : null }))
 }
@@ -107,16 +99,8 @@ export function heldWordsOf(outboxText) {
  * them, but the outbox does not travel. `[{ id, chat }]`, oldest first.
  */
 export function pendingInstructionsOf(outboxText, items, now, withinMs) {
-  const byId = new Map()
-  for (const raw of String(outboxText ?? '').split(/\r?\n/)) {
-    try {
-      const one = JSON.parse(raw)
-      if (typeof one?.id === 'string') byId.set(one.id, { ...byId.get(one.id), ...one })
-    } catch {
-      // a torn line is no word
-    }
-  }
-  return [...byId.values()].filter(one => typeof one.instruction === 'string' && !items.has(one.instruction) && now - one.at < withinMs)
+  // B1717: the board's one fold (src/outboxFold.mjs).
+  return foldWords(outboxText).filter(one => typeof one.instruction === 'string' && !items.has(one.instruction) && now - one.at < withinMs)
     .sort((a, b) => a.at - b.at).map(one => ({ id: one.instruction, chat: String(one.to) }))
 }
 

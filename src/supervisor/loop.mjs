@@ -664,7 +664,8 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
  * it at most once in `holdMs` (the loops ask at every run, the answer of a second ago stands), and a check that fails is
  * a no, told to `onFailed`. When this process gains the lock after it was refused it (another board process held it,
  * then ended), `onGained` runs first: its memory of the files the other board wrote is read again, and the chats are
- * told where it delivers. `onSucceeded` runs after every check that answered (yes or no): the loop record's "loop-lock" is healthy
+ * told where it delivers; when `onGained` fails (B1717: a file that could not be read), the gate answers no and tries it again at the
+ * next check. `onSucceeded` runs after every check that answered (yes or no): the loop record's "loop-lock" is healthy
  * again after a failure (2026-11-13: a rename that failed once at 20:59 showed as failing for over an hour, nothing cleared it).
  * Gives a function answering true while this process may run the loops.
  */
@@ -687,6 +688,9 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
           await onGained?.()
         } catch (error) {
           onFailed?.(error)
+          // B1717: the gain's reload is owed: until it works this process runs no loop and takes nothing (it answers no, and `was`
+          // stays false), and each check tries it again. The lock's heartbeat (`owner`) goes on meanwhile, so the lock stays its.
+          owns = false
         }
       }
       was = owns
