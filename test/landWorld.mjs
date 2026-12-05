@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join, posix } from 'node:path'
+import { basename, dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -59,6 +59,48 @@ export const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], {
 // start and end does not block: `git` above stays for the cases' own short looks.
 const run = promisify(execFile)
 const gitAway = async (dir, ...args) => (await run('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true })).stdout.trim()
+/** Ends a process and its tree; one that is gone already makes taskkill fail: nothing to do. */
+const taskkill = pid => run('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }).catch(() => {})
+const powershell = async script => (await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true })).stdout.trim()
+/** The command line of each of these processes that runs, by its number. */
+const commandLines = async pids => new Map((await powershell(`Get-CimInstance Win32_Process -Filter "${pids.map(pid => `ProcessId=${Number(pid)}`).join(' or ')}" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`))
+  .split(/\r?\n/).filter(Boolean).map(line => [Number(line.slice(0, line.indexOf(' '))), line.slice(line.indexOf(' ') + 1)]))
+
+/**
+ * B1773 (its core review): ends what a world left running, and nothing else. With eight worlds at once a freed process number can be
+ * another world's by now, and taskkill of it would end that world's landing. So of the children the test started only those node has
+ * not seen end, and of the boards named in data/pid.txt only one whose command line names this world's folder; another is left and
+ * counted (`world.leftAlone`).
+ */
+export async function endStarted(world, { kill = taskkill, commandsOf = commandLines } = {}) {
+  const ours = world.started.filter(child => child.exitCode === null && child.signalCode === null).map(child => child.pid).filter(Boolean)
+  const boards = [world.main, world.trial].map(dir => Number(existsSync(join(dir, 'data', 'pid.txt')) ? readFileSync(join(dir, 'data', 'pid.txt'), 'utf8') : 0))
+    .filter(pid => pid && !world.started.some(child => child.pid === pid))
+  // A list nobody could read leaves the boards: they end by themselves once this test file's process has gone (F134).
+  const commands = boards.length > 0 ? await commandsOf(boards).catch(() => new Map()) : new Map()
+  const name = basename(world.root).toLowerCase()
+  const mine = boards.filter(pid => (commands.get(pid) ?? '').toLowerCase().includes(name))
+  world.leftAlone = boards.filter(pid => commands.has(pid) && !mine.includes(pid)).length
+  await Promise.all([...ours, ...mine].map(pid => kill(pid)))
+}
+
+/**
+ * B1773: whether the process a fixture wrote down (its number, and the time `at` in ms at which it was already running) still runs.
+ * A number that is used again belongs to a process that started later, so it is not that one.
+ */
+export async function stillRuns(pid, at) {
+  const said = await powershell(`$one = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if (-not $one) { 'gone' } else { try { [long]($one.StartTime.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds } catch { 'another' } }`)
+  if (said === 'gone' || said === 'another') return false
+  if (!/^\d+$/.test(said)) throw new Error(`could not read when process ${pid} started: ${said}`)
+  return Number(said) <= at + 100
+}
+
+/** What a fixture wrote into its pid file: `{ pid, at }`. */
+export const written = file => {
+  const [pid, at] = readFileSync(file, 'utf8').split(' ').map(Number)
+  return { pid, at }
+}
+
 export const lines = text => text.replace(/\r/g, '').split('\n').filter(line => line !== '')
 
 /**
@@ -108,9 +150,8 @@ export async function makeWorld(t, { live = false } = {}) {
   world.data = join(world.main, 'data')
   t.after(async () => {
     endRuns(world.runs)
-    const pids = [...world.started.map(child => child.pid), ...[world.main, world.trial].map(dir => Number(existsSync(join(dir, 'data', 'pid.txt')) ? readFileSync(join(dir, 'data', 'pid.txt'), 'utf8') : 0))]
-    // A process that is gone already makes taskkill fail: nothing to do.
-    await Promise.all(pids.filter(Boolean).map(pid => run('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }).catch(() => {})))
+    await endStarted(world)
+    if (world.leftAlone) t.diagnostic?.(`teardown: ${world.leftAlone} process(es) of data/pid.txt left alone: not this world's`)
     await sleep(300)
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
   })

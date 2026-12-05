@@ -10,9 +10,10 @@
 // thread: a synchronous child call in one stops all of them (see test/landWorld.mjs), which held back the runs at once more than the PC did.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { cp, rm } from 'node:fs/promises'
 import { get } from 'node:http'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { describe } from 'node:test'
 
@@ -20,7 +21,7 @@ import { excusedOwed } from '../src/goliveExcused.mjs'
 import { LAND_TEST } from '../src/goliveFiles.mjs'
 import { failingFiles, hhmm } from '../src/landing.mjs'
 import { HAND_OFF_LABEL } from '../tools/one-at-a-time.mjs'
-import { assertCleanedUp, cleanEnv, copiedAside, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep } from './landWorld.mjs'
+import { assertCleanedUp, cleanEnv, copiedAside, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep, endStarted, stillRuns, written } from './landWorld.mjs'
 import { endRuns, runTree } from './runTree.mjs'
 
 /** One check: files of this repository for a made-up branch, as `world.branch` takes them. */
@@ -75,9 +76,9 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       const log = readFileSync(line.gateLog, 'utf8')
       assert.match(log, /\nthe gate ran longer than 1 seconds after it got its slot and was stopped/)
       // The grandchild the gate started is gone too (the tree, not the root alone).
-      const child = Number(readFileSync(pidFile, 'utf8'))
+      const child = written(pidFile)
       await sleep(500)
-      assert.throws(() => process.kill(child, 0), 'the gate\'s child process was killed with the tree')
+      assert.equal(await stillRuns(child.pid, child.at), false, 'the gate\'s child process was killed with the tree')
       assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
       assertCleanedUp(world)
     })
@@ -135,6 +136,9 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       world.env.GATE_SLOW_MS = '2000'
       const lock = join(world.data, 'landing.lock')
       const before = git(world.main, 'rev-parse', 'HEAD')
+      // B1773: main's own ref file, not git: a git call every 20 ms held the thread the other cases share.
+      const mainNow = () => readFileSync(join(world.main, '.git', 'refs', 'heads', 'main'), 'utf8').trim()
+      assert.equal(mainNow(), before)
       const phaseNow = () => { try { return JSON.parse(readFileSync(lock, 'utf8')).phase ?? 'none' } catch { return 'none' } }
       const seen = { gate: false, atMove: null }
       let watching = true
@@ -142,7 +146,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
         while (watching && seen.atMove === null) {
           if (phaseNow() === 'gate') seen.gate = true
           // main first, then the lock: once main has moved, the lock read after it must already say "land".
-          if (git(world.main, 'rev-parse', 'HEAD') !== before) seen.atMove = phaseNow()
+          if (mainNow() !== before) seen.atMove = phaseNow()
           await new Promise(done => setTimeout(done, 20))
         }
       })()
@@ -832,10 +836,9 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     world.config({ gateBoard: world.gate('board-pass-leave-sleeper') })
     const ran = await world.land('feat')
     assert.equal(ran.status, 0, ran.out)
-    const sleeper = Number(readFileSync(pidFile, 'utf8'))
+    const sleeper = written(pidFile)
     rmSync(pidFile, { force: true })
-    let alive = true
-    try { process.kill(sleeper, 0) } catch { alive = false }
+    const alive = await stillRuns(sleeper.pid, sleeper.at)
     assert.equal(alive, false, 'the sleeper is gone')
     assert.match(readFileSync(world.landings().at(-1).gateLog, 'utf8'), /teardown: ended 1 process\(es\) the gate left in the gate worktree: node\.exe \(\d+\)/)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
@@ -1335,6 +1338,8 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(world.worktrees(), 2, 'main and the live landing\'s worktree')
     // Its landing gone, the next run sweeps it too.
     spawnSync('taskkill', ['/PID', String(alive.pid), '/T', '/F'], { windowsHide: true })
+    // Ended here: its number may be another process's by the teardown.
+    world.started.splice(world.started.indexOf(alive), 1)
     await sleep(500)
     const again = await world.land('same')
     assert.ok(lines(again.out).some(line => line.startsWith('note: removed the gate worktree ') && line.includes(live)), again.out)
@@ -1342,4 +1347,28 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'the files behind a junction must survive the sweep')
     assert.equal(world.worktrees(), 1)
   })
+})
+
+// B1773 (its core review). Mutants: every started child killed; every board of data/pid.txt killed.
+test('the teardown ends only what is the world\'s: no child node saw end, and a board of data/pid.txt only when its command line names the world', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'land-script-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const world = { root, main: join(root, 'main'), trial: join(root, 'trial'), started: [{ pid: 11, exitCode: 0, signalCode: null }, { pid: 12, exitCode: null, signalCode: 'SIGTERM' }, { pid: 13, exitCode: null, signalCode: null }] }
+  for (const [dir, pid] of [[world.main, 21], [world.trial, 22]]) {
+    mkdirSync(join(dir, 'data'), { recursive: true })
+    writeFileSync(join(dir, 'data', 'pid.txt'), String(pid))
+  }
+  const killed = []
+  const commandsOf = async () => new Map([[21, `node ${join(world.main, 'server.mjs')}`], [22, 'node C:/another/program.mjs']])
+  await endStarted(world, { kill: async pid => { killed.push(pid) }, commandsOf })
+  assert.deepEqual(killed.sort(), [13, 21])
+  assert.equal(world.leftAlone, 1)
+})
+
+// Mutant: the start time not looked at.
+test('a process written down counts as running only while it is that one, not one that started after the writing', { skip }, async () => {
+  assert.equal(await stillRuns(process.pid, Date.now()), true)
+  assert.equal(await stillRuns(process.pid, Date.now() - Math.ceil(process.uptime() * 1000) - 60_000), false)
+  const ended = spawnSync(process.execPath, ['-e', '0'], { windowsHide: true })
+  assert.equal(await stillRuns(ended.pid, Date.now()), false)
 })
