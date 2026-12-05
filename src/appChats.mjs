@@ -1,6 +1,7 @@
 // Source 1: the desktop app's list of chats, one JSON file per chat. The files are the app's own and can change
 // shape, so every field is checked and a file that does not fit is left out.
 
+import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 
@@ -258,7 +259,7 @@ export async function readAccountFolders(dir, { keep = null } = {}) {
   }
   // A file gone from the folders is forgotten, and so is every file of a folder the board no longer reads (the app moved it: lens 2).
   for (const path of chatFiles.keys()) if (!seen.has(path)) { chatFiles.delete(path); chatDrops += 1 }
-  if (kept !== null) await saveKept(kept)
+  if (kept !== null) await saveKept(kept, seen)
   return folders
 }
 
@@ -281,11 +282,16 @@ const FILES_AT_ONCE = 16
  * fields and the activity time) with each file's stamp, by its whole path (the same app id in two accounts is two files), never a
  * chat's text. A kept parse counts only for a file whose stamp is still the kept one; a file changed, added or gone since is read
  * again, as within a run. A racy read (lens 2) is never kept. Loaded once per process; saved when files were read again or gone,
- * at the first look and then at most every KEEP_EVERY_MS. A kept file that is not there or does not parse keeps nothing.
+ * at the first look and then at most every KEEP_EVERY_MS, with only the files of that look (a file gone is pruned). A kept file that is
+ * not there, does not parse or was kept by another parse (PARSE_VERSION) keeps nothing; a load or save that fails is only a miss, never
+ * an error of the read. Each writer (the loop and the state thread have a module copy each; a trial board may share the project) writes
+ * beside under a name of its own and moves it in place (write.mjs); one move that fails is left for the next save.
  */
 export const APP_CHATS_KEPT = 'app-chats-kept.json'
 const KEEP_EVERY_MS = 30_000
 const KEPT_VERSION = 1
+/** Chat 1's point 1: what the parse reads, by the parsers' own code: a changed parser never takes a parse kept by the one before. */
+export const PARSE_VERSION = createHash('sha256').update(`${parseAppChat}\n${activeAt}`).digest('hex').slice(0, 16)
 let chatDrops = 0
 /** Per kept file: `{ loaded, reads, drops, savedAt, saving }` (the counts at its last save). */
 const keptFiles = new Map()
@@ -301,7 +307,7 @@ async function loadKept(file) {
   state.loaded = (async () => {
     let raw
     try { raw = JSON.parse(await readFile(file, 'utf8')) } catch { return }
-    if (raw?.version !== KEPT_VERSION || raw.files === null || typeof raw.files !== 'object') return
+    if (raw?.version !== KEPT_VERSION || raw.parse !== PARSE_VERSION || raw.files === null || typeof raw.files !== 'object') return
     for (const [path, one] of Object.entries(raw.files)) {
       if (chatFiles.has(path) || !isMark(one?.mark) || !isChat(one.chat) || !Number.isFinite(one.at)) continue
       chatFiles.set(path, { mark: one.mark, racy: false, chat: one.chat, at: one.at })
@@ -313,18 +319,18 @@ async function loadKept(file) {
   return state.loaded
 }
 
-async function saveKept(file) {
+async function saveKept(file, seen) {
   const state = keptFiles.get(file)
   if (state === undefined || state.saving !== null) return
   if (state.reads === chatReads && state.drops === chatDrops) return
   if (Date.now() - state.savedAt < KEEP_EVERY_MS) return
   const [reads, drops] = [chatReads, chatDrops]
   const files = {}
-  for (const [path, one] of chatFiles) if (!one.racy) files[path] = { mark: one.mark, chat: one.chat, at: one.at }
+  for (const [path, one] of chatFiles) if (!one.racy && seen.has(path)) files[path] = { mark: one.mark, chat: one.chat, at: one.at }
   state.saving = (async () => {
     try {
       await mkdir(dirname(file), { recursive: true })
-      await writeUnflushed(file, JSON.stringify({ version: KEPT_VERSION, files }))
+      await writeUnflushed(file, JSON.stringify({ version: KEPT_VERSION, parse: PARSE_VERSION, files }))
       Object.assign(state, { reads, drops, savedAt: Date.now() })
     } catch {
       // Not kept this time (a full disk, a file held): the next look tries again; the board reads as before.

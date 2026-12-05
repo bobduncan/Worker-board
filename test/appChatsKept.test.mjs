@@ -3,10 +3,13 @@
 // `APP_CHATS_KEPT`): a board's next start reads only what changed. A restart here is a fresh copy of the module, as a new process has.
 
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+
+import { parseConfig } from '../src/config.mjs'
+import { appChatsKeptOf, readSources } from '../src/sources.mjs'
 
 let runs = 0
 /** A new start of the board: its own copy of the module, with nothing kept in memory. */
@@ -74,6 +77,10 @@ test('a kept parse never shows a chat as it was: a file changed, added or gone s
   assert.deepEqual([...byAccount['board-account'].ids].sort(), ['local_Digger', 'local_Hot', 'local_Lead', 'local_New'])
   assert.equal(byAccount['other-account'], undefined, 'the gone file is gone')
 
+  // Saved with that look's files only: the gone file is pruned, the racy read is not kept, the same size at another time is the new parse.
+  const saved = JSON.parse(await readFile(keep, 'utf8')).files
+  assert.deepEqual(Object.keys(saved).map(path => path.slice(dir.length + 1)).sort(), ['board-account/org/local_Digger.json', 'board-account/org/local_Lead.json', 'board-account/org/local_New.json'].map(one => join(one)), 'the gone file pruned, the racy read not kept')
+  assert.equal(saved[join(home, 'local_Digger.json')].at, 201)
   // The file written a moment before its read is read again at the next start (lens 2), the rest is kept.
   const after = await start()
   await after.readAccountFolders(dir, { keep })
@@ -92,6 +99,35 @@ test('a kept file that is not there, broken or not given keeps nothing: every fi
   const folders = await broken.readAccountFolders(dir, { keep })
   assert.equal(broken.appChatReads(), 3)
   assert.equal(folders.find(folder => folder.account === 'board-account').chats.get('local_Digger').lastActivityAt, 200)
-  // And it is written whole again.
-  assert.equal(JSON.parse(await readFile(keep, 'utf8')).version, 1)
+  // And it is written whole again, with the parse it was kept by.
+  const written = JSON.parse(await readFile(keep, 'utf8'))
+  assert.deepEqual([written.version, written.parse], [1, broken.PARSE_VERSION])
+})
+
+test('a parse kept by another version of the parser is never used: every file is read anew', async t => {
+  const { dir, keep } = await appFolder(t)
+  await (await start()).readAccountFolders(dir, { keep })
+  const kept = JSON.parse(await readFile(keep, 'utf8'))
+  // The same parses, as an older parser would have kept them, one of them saying something else.
+  const [digger] = Object.keys(kept.files).filter(path => path.endsWith('local_Digger.json'))
+  kept.files[digger].at = 1
+  await writeFile(keep, JSON.stringify({ ...kept, parse: 'an older parser' }))
+  const next = await start()
+  const folders = await next.readAccountFolders(dir, { keep })
+  assert.equal(folders.find(folder => folder.account === 'board-account').at, 200, 'an older parser\'s parse is not used')
+  assert.equal(next.appChatReads(), 3)
+})
+
+test('the kept file is the board project\'s own: a test\'s board keeps it in its temp project, never in the real one', async t => {
+  const { root, dir } = await appFolder(t)
+  // The real project of this checkout's board (its config.json, when there is one): its kept file stays as it was.
+  const real = await readFile(new URL('../config.json', import.meta.url), 'utf8').then(text => appChatsKeptOf(JSON.parse(text)), () => null)
+  const stamp = async () => (real === null ? null : stat(real).then(one => `${one.mtimeMs}:${one.size}`, () => 'none'))
+  const before = await stamp()
+  const config = { ...parseConfig('{}', {}), project: join(root, 'project'), appSessions: dir, transcripts: join(root, 'transcripts') }
+  assert.equal(appChatsKeptOf(config), join(root, 'project', '.claude', 'app-chats-kept.json'))
+  assert.equal(appChatsKeptOf({ ...config, project: '' }), null)
+  await readSources(config, async () => null, Date.now())
+  assert.equal(JSON.parse(await readFile(appChatsKeptOf(config), 'utf8')).version, 1, 'the state read keeps it in the board\'s project')
+  assert.equal(await stamp(), before, 'the real project\'s kept file is unchanged')
 })
