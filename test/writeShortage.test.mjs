@@ -30,10 +30,16 @@ async function shortage(t, mode) {
   const beside = (await readdir(dir, { recursive: true })).filter(name => name.endsWith('.tmp'))
   return { ...JSON.parse(text), beside }
 }
+/** B1766: every shortage the program made stopped on EMFILE; one that stopped on anything else was never a shortage, and says so. */
+const madeShortages = run => {
+  assert.ok(run.fills.length >= 1, 'no shortage made at all')
+  for (const one of run.fills) assert.equal(one.code, 'EMFILE', `no shortage made: ${one.code} after ${one.count} files (${one.stage})`)
+}
 const onWindows = { skip: process.platform !== 'win32' && 'the count of open files is Windows\' own; elsewhere it can be very high' }
 
 test('B1707: no file can be opened for good: each read and write gives up with its error after its tries, and every kept file is as it was', onWindows, async t => {
   const run = await shortage(t, 'good')
+  madeShortages(run)
   assert.equal(run.code, 'EMFILE')
   for (const one of run.out.filter(one => one.name !== 'app account')) assert.notEqual(one.out, 'worked', `${one.name} met the shortage`)
   for (const one of run.out.filter(one => ['read', 'append', 'writeAtomic', 'store item', 'lag log', 'project settings, after their read', 'store item, after its read', 'lag log, after its read'].includes(one.name))) assert.equal(one.out, 'EMFILE', one.name)
@@ -48,6 +54,7 @@ test('B1707: no file can be opened for good: each read and write gives up with i
 
 test('B1707: a shortage that ends while they try again: every read and write works, once', onWindows, async t => {
   const run = await shortage(t, 'ends')
+  madeShortages(run)
   assert.equal(run.code, 'EMFILE')
   assert.deepEqual(run.out.filter(one => one.out !== 'worked'), [])
   const { after } = run
@@ -63,7 +70,7 @@ test('B1707: a shortage that ends while they try again: every read and write wor
   assert.equal(after['lag2.jsonl'].trim().split('\n').length, 1)
   assert.deepEqual([JSON.parse(after['board/app-account.json']).by, JSON.parse(after['board/app-account.json']).kept], ['person', 'yes'], 'the record\'s other fields kept')
   assert.deepEqual(run.beside, [])
-  for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) assert.ok(run.shortAtWrite[name] >= 1, `${name}: its write met the shortage, and tried again`)
+  for (const name of ['store2/names.json', 'goals2.md', 'lag2.jsonl']) assert.ok(run.shortAtWrite[name] >= 1, `${name}: its write met the shortage, and tried again; the order was ${JSON.stringify(run.order)}`)
 })
 
 test('B1707: the board\'s kept files are never written plainly: the project\'s settings, the app\'s account record and the lag log go beside and in place', async () => {
