@@ -10809,7 +10809,12 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
   - How: it stops its command's whole tree (taskkill /T /F), and once the command ended gives the slot back, trying again for up to
     10 s while a reader holds the slot file open (core review 1; a slot file that names the waiting run itself is free to it). It says
     "gives way to a gate (its command starts over at its next turn)", writes a record to the run log, and waits again where it came
-    from: the idle room, or the back of the queue, never behind its own ticket of before (core review 3). It takes no slot until no
+    from: the idle room, or the queue, never behind its own ticket of before (core review 3). Its ticket is named by the moment it
+    first came, not its give-way (B1772, 2026-12-05: with go-lives back to back a replay waited 1.5 h behind runs queued after it),
+    so it stands right behind the latest waiting gate, before later runs that rank after that gate; runs that waited 30+ minutes before
+    a gate came still go first (F39). HEAVY_RUN_CAME_AT still wins over that moment. "runs now (waited N s)" counts from the turn's own
+    start. The settle step still looks for any gate in the line (`gateInLine`): until it settles only while a gate waits, with one slot a
+    run queued behind a settling run may wait through up to 60 s of empty slot in each gap between gates. It takes no slot until no
     gate was seen for a minute (HEAVY_RUN_SETTLE_MS; a gate's lock says `first`), so the gaps between a landing's gate and its reruns
     do not stop it again. While it settles its ticket goes after every gate in the line, and after what goes before one (queueOrder,
     by the ticket's `gaveWay`; one reader for the helper and the board's view, `orderEntry`; chat 1's re-check, 2026-11-27: ranked by
@@ -11326,6 +11331,9 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   reruns and the hand-off holder's ticket (all first-class: RUNS_BESIDE_GATE, 0, with its reason beside it), for a
   measurement (`perf-`, `b<n>-measure`, `measure`, each also after `yield:` or `idle:`), for an old copy's run (no `lanes: 2` on its ticket or lock) and for
   one that cannot be read. Such a run starts only when nothing runs, and nothing starts beside it.
+  Raising RUNS_BESIDE_GATE above 0 needs this first (B1772, chat 1, 2026-12-05): a run that gave way must then settle only while
+  a gate waits for a slot (`gateWaits`), not while any gate is in the line (`gateInLine`, takeTurn's settle step), or it settles
+  beside a slot it may use. While the number is 0 the two are the same. test/testSlotsQueue.test.mjs fails when only the number moves.
 - **One rule**, `mayStart`: a run starts when fewer tickets go before it than there is room under the limit, which is the slots, or less
   when the run itself, a holder or a ticket before it must be alone. So while a gate waits only the runs the order puts before it (the
   30-minute lead) start, and the slots drain. With a limit of one it is the one-slot queue: same order, give-way and settle room, so
