@@ -120,7 +120,7 @@ test('B1789: the clean home goes by LOCALAPPDATA at each use, never as it was wh
   })`
   const run = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, LOCALAPPDATA: loaded }, encoding: 'utf8', windowsHide: true })
   assert.equal(run.status, 0, run.stderr)
-  assert.ok((await stat(join(moved, 'worker-board', 'codex-home'))).isDirectory(), 'made under the LOCALAPPDATA of the moment')
+  assert.equal(await stat(join(moved, 'worker-board', 'codex-home')).then(found => found.isDirectory(), () => false), true, 'made under the LOCALAPPDATA of the moment')
   assert.equal(await stat(join(loaded, 'worker-board', 'codex-home')).then(() => true, () => false), false, 'not under the one it loaded with')
   assert.equal(JSON.parse(run.stdout).folder, join(moved, 'worker-board', 'codex-home', 'generated_images'), 'and read from there')
 })
