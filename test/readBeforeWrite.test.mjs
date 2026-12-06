@@ -126,8 +126,9 @@ test('B1707: the server builds the state from the kept readings and writes them 
   assert.match(server, /const readingsOnDisk = async \(\) => \(READINGS_FILE === null \? \[\] : keptReadingsForWrite\(READINGS_FILE\)\)/)
   assert.match(server, /const readingsKept = readingsKeeper\(readingsOnDisk\)/)
   assert.match(server, /const keptReadings = readingsLook\.readings/)
-  assert.match(server, /await loops\.run\('limit-readings', \(\) => writeBackReadings\(\{ look: readingsLook, now: state\.limitReadings, write: text => writeAtomic\(READINGS_FILE, text\) \}\)\)/)
-  assert.match(server, /await loops\.run\('limit-readings', async \(\) => writeAtomic\(READINGS_FILE, JSON\.stringify\(newestPerWindow\(\[\.\.\.\(await readingsOnDisk\(\)\), reading\]\)\)\)\)/)
+  // B1725: the write-back reads the file again and merges in the same run; both writes keep per account (keptNow).
+  assert.match(server, /await loops\.run\('limit-readings', \(\) => writeBackReadings\(\{ look: readingsLook, now: state\.limitReadings, write: text => writeAtomic\(READINGS_FILE, text\), reread: readingsOnDisk, merge: keptNow \}\)\)/)
+  assert.match(server, /await loops\.run\('limit-readings', async \(\) => writeAtomic\(READINGS_FILE, JSON\.stringify\(keptNow\(\[\.\.\.\(await readingsOnDisk\(\)\), \{ \.\.\.reading, gotAt: Math\.max\(reading\.at, clock\(\)\) \}\]\)\)\)\)/)
 })
 
 test('B1707: the plan\'s record of the board\'s writes: a record that could not be read is never replaced by one file\'s line', async t => {

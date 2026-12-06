@@ -900,7 +900,7 @@ export const weekStopWords = (to, stopAt, resetsAt) => ({
  */
 export function weekStopDue(state, outbox) {
   const week = state.limits?.week ?? null
-  if (isHolding(state.pause) || week === null || week.level !== 'full' || !Number.isFinite(week.used) || !Number.isFinite(week.stopAt) || week.used < week.stopAt) return []
+  if (isHolding(state.pause) || isAccountUnread(state) || week === null || week.level !== 'full' || !Number.isFinite(week.used) || !Number.isFinite(week.stopAt) || week.used < week.stopAt) return []
   const resets = Number.isFinite(week.resetsAt) ? week.resetsAt : null
   const words = []
   for (const lane of state.chats ?? []) {
@@ -925,6 +925,12 @@ export const fiveHourStopWords = (to, stopAt, resetsAt) => ({
 const FIVE_HOUR_WINDOW_MS = 5 * 60 * 60_000
 
 /**
+ * B1725 (chat 1's review, finding 3): a build in which the app's account could not be read (appAccount.mjs `seenNext` `unread`): its
+ * limits may stand by the last account's readings, so the hand-out holds, but no stop word goes out on it (the next read decides).
+ */
+const isAccountUnread = state => state?.account?.seen?.unread === true
+
+/**
  * B758: the lines still to type, one for each worker whose card says it works while the 5-hour limit stands at its stop line
  * (state.limits.fiveHour: `level` full, `used` from `stopAt`; a stop held by a reset ahead is no reading of the line). Once for
  * each window: not again while a word to the same chat for the same reset, or sent inside the window that reset ends, was
@@ -933,7 +939,7 @@ const FIVE_HOUR_WINDOW_MS = 5 * 60 * 60_000
  */
 export function fiveHourStopDue(state, outbox) {
   const five = state.limits?.fiveHour ?? null
-  if (isHolding(state.pause) || five === null || five.level !== 'full' || !Number.isFinite(five.used) || !Number.isFinite(five.stopAt) || five.used < five.stopAt) return []
+  if (isHolding(state.pause) || isAccountUnread(state) || five === null || five.level !== 'full' || !Number.isFinite(five.used) || !Number.isFinite(five.stopAt) || five.used < five.stopAt) return []
   const resets = Number.isFinite(five.resetsAt) ? five.resetsAt : null
   const words = []
   for (const lane of state.chats ?? []) {

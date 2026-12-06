@@ -18,7 +18,7 @@ import { askFacts, brainstormNeeds, brainstormsState } from './brainstorm.mjs'
 import { DEMO_WORDS, demoGaveUp } from './focus.mjs'
 import { DRAFTED_FOR_GO, NO_ROUND, focusStage, goWaitsForLines, goalAskList, goalAskNeeds, goalCounts, parseGoals, unlinkedSteps } from './goals.mjs'
 import { stepMadeFrom } from './goalSteps.mjs'
-import { asWeekPause, limitStop, limitsOf, newestPerWindow, parseUsageHistory, pauseLifted, toldPause, usageReadings } from './limits.mjs'
+import { asWeekPause, keptReadings as keptLimitReadings, limitStop, limitsOf, pauseLifted, toldPause, usageReadings, usageSamples } from './limits.mjs'
 import { mentionedPaths } from './pictures.mjs'
 import { milestoneFromGoals } from './milestone.mjs'
 import { keptFor, ownChatOf, unjoinedOf } from './ownChat.mjs'
@@ -2161,10 +2161,16 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   const everyone = [...firstRead, firstAdvisor, firstHelper, firstSupervisor, firstOwner].filter(one => one !== null)
   // B640: and what the board kept of them: a chat that looked the limits up and was cleared since took its transcript with it.
   const readings = [...everyone.flatMap(one => one.usage), ...keptReadings]
+  // The app's stops of a chat (full), kept per account too (B1725, chat 1's review finding 2).
+  const appStops = everyone.filter(one => one.suspended?.by === 'app').map(one => ({ at: one.suspended.since, limit: one.suspended.limit, resetsAt: one.suspended.named }))
+  // B1725: the app's samples, each with what it names, and which account the app is on (appAccount.mjs `seenNext`): whose reading is whose.
+  const samples = usageSamples(raw.usageText ?? null)
+  const seenAccount = raw.account?.seen ?? null
   const limits = limitsOf({
-    sample: parseUsageHistory(raw.usageText ?? null),
+    samples,
     readings,
-    stops: everyone.filter(one => one.suspended?.by === 'app').map(one => ({ at: one.suspended.since, limit: one.suspended.limit, resetsAt: one.suspended.named })),
+    seen: seenAccount,
+    stops: appStops,
     now,
     warnAt: config.limitWarnPercent,
     weekStopAt: config.weekStopAt,
@@ -2175,8 +2181,9 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // (limits.mjs `pauseLifted`): its card is read again as if it had not paused, so it is free (or between two turns)
   // as any chat, for the hand-out and the "may wait for you" hint too.
   const pauseOver = pause => pauseLifted(pause, limits)
-  // An app's stop is lifted by a reading after it that shows the limit back under full.
-  const isLifted = lane => (lane?.suspended?.by === 'note' || lane?.suspended?.by === 'app') && pauseOver({ limit: lane.suspended.limit, since: lane.suspended.since, percent: lane.suspended.by === 'app' ? 100 : lane.suspended.percent })
+  // An app's stop is lifted by a clear reading after it that shows the limit back under its stop line (B1725 point 7: one at or over
+  // the line keeps it).
+  const isLifted = lane => (lane?.suspended?.by === 'note' || lane?.suspended?.by === 'app') && pauseOver({ limit: lane.suspended.limit, since: lane.suspended.since, percent: lane.suspended.by === 'app' ? limits[lane.suspended.limit]?.stopAt ?? 100 : lane.suspended.percent })
   const read = firstRead.map((lane, at) => (isLifted(lane) ? card(workerChats[at], raw, { ...context, stepOf: stepOfChat, stepById, briefOf, pauseOver }) : lane))
   const advisorCard = isLifted(firstAdvisor) ? card(advisorChat, raw, { ...context, pauseOver }) : firstAdvisor
   const helperCard = isLifted(firstHelper) ? card(helperChat, raw, { ...context, pauseOver }) : firstHelper
@@ -2959,8 +2966,9 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     ...(stability === null ? {} : { stability }),
     // B113: the 5-hour limit and the week, each with how old its figure is; a window nothing is known of is null.
     limits,
-    // B640: the newest reading of each window any chat gave, kept by the server for the next read.
-    limitReadings: newestPerWindow(readings),
+    // B640: the readings any chat gave, kept by the server for the next read; B1725: by account, with the app's samples
+    // (limits.mjs `keptReadings`).
+    limitReadings: keptLimitReadings({ readings, samples, stops: appStops, seen: seenAccount, now, weekStopAt: config.weekStopAt, fiveHourStopAt: config.fiveHourStopAt }),
     chats: shownChats,
     // B300: the reconciler's lines on top (a broken file, an id twice, a state the flow does not know), and what the
     // server carries out; empty and null while the store cannot be read.
