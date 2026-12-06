@@ -155,6 +155,7 @@ const stopsTo = sent => sent.filter(one => one.command === 'five-hour-stop').map
 describe('an old 5-hour reading and a switch of account on a running board', () => {
   test('97%: stop, each worker told once; on B with no such limit: hands out, nobody told; back on A: stops again, nobody told twice', { timeout: 420_000 }, async t => {
     const { outbox, signIn, hand, answerUsage, report, readings, state } = await boardOn(t)
+    const ready = Date.now()
     await until(async () => stopsTo(await outbox()).length >= 3, 'the stop word to each of the three workers')
     assert.deepEqual(stopsTo(await outbox()), WORKING)
     assert.equal((await state()).limits.fiveHour.level, 'full')
@@ -164,9 +165,16 @@ describe('an old 5-hour reading and a switch of account on a running board', () 
     const window = (label, used, resetsAt) => ({ label, percentUsed: used, resetsAt: resetsAt === null ? null : new Date(resetsAt).toISOString() })
     await answerUsage(first, JSON.stringify({ plan: { windows: [window('5-hour limit', 97, Date.now() + 180 * MIN), window('Weekly · all models', 20, null)] } }))
     assert.equal(await hand(), null, 'a fresh lookup: none due')
+    // Chat 1's check (1): a late answer from across the switch. Asked 70 s ago, it arrives now (B's: 5%), and the person switches at once.
+    // Kept with its arrival time it is nobody's (A was not seen a minute after it arrived): it never ends A's stop, so back on A at the end
+    // the stop stands. Stamped with its hand-out time only, it would be filed as A's (A seen from 130 s before it until now).
+    while (Date.now() - ready < 140_000) await new Promise(done => setTimeout(done, 2000))
+    await answerUsage(`usage:${Date.now() - 70_000}`, JSON.stringify({ plan: { windows: [window('5-hour limit', 5, Date.now() + 180 * MIN), window('Weekly · all models', 30, null)] } }))
     // The switch to B. The lookup after a switch (point 9) is handed out from a minute after it, within about 2 minutes.
     await signIn('B')
     const switched = Date.now()
+    // The board reads the account every 5 s: a job asked for before it saw B would be A's own lookup (A has none since the board saw it).
+    await new Promise(done => setTimeout(done, 10_000))
     let next = null
     for (const end = Date.now() + 180_000; next === null && Date.now() < end;) {
       next = await hand()

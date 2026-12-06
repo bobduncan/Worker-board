@@ -559,3 +559,62 @@ test('finding 3: once an account was seen, readings never count as one account\'
   assert.equal(limitsOf({ readings, seen: { app: null, from: null, at: null, ever: false }, now: at(20) }).fiveHour.level, 'ok')
   assert.equal(limitsOf({ readings, seen: null, now: at(20) }).fiveHour.level, 'ok')
 })
+
+// Chat 1's check of f8947897
+
+test('check 1: a late answer through keptReadings and limitsOf: stamped t, arrives t+72 s, the app still seen on A at t+71 s: no account, A\'s stop stands', () => {
+  const b = board()
+  for (let m = 0; m <= 10; m += 1) b.look(m)
+  b.look(11, { answers: [five(at(5), 97, at(280))] })
+  assert.equal(b.look(30).fiveHour.level, 'full')
+  const t = at(31)
+  let seen = b.seen
+  for (const when of [t, t + 30_000, t + 60_000, t + 71_000]) seen = seenNext(seen, ID.A, when)
+  // The hand's write at arrival (server.mjs keptNow), then the next builds while the app still shows A.
+  const late = { ...five(t, 5, at(300)), gotAt: t + 72_000 }
+  const written = keptReadings({ readings: [...keptReadingsOf(JSON.parse(b.file())), late], seen, now: t + 72_000 })
+  assert.deepEqual(written.filter(one => one.fiveHour?.used === 5).map(one => one.account ?? null), [null], 'no account at its arrival')
+  const limits = limitsOf({ readings: keptReadingsOf(JSON.parse(JSON.stringify(written))), seen, now: t + 72_000 })
+  assert.equal(limits.fiveHour.level, 'full', 'A\'s stop stands: the late 5% is nobody\'s')
+})
+
+test('check 3.1: no week stop word on a build in which the account was not read', async () => {
+  const { weekStopDue } = await import('../src/say.mjs')
+  const working = { name: 'Worker 2', state: 'working', isRunning: true, isMain: false, storeSteps: [{ id: 'B1', state: 'in progress' }] }
+  const state = account => ({ pause: null, account, limits: { week: { used: 99, level: 'full', stopAt: 98, resetsAt: null } }, chats: [working] })
+  const seen = { app: KEY.B, from: at(0), at: at(10), ever: true }
+  assert.deepEqual(weekStopDue(state({ seen: { ...seen, unread: true } }), []), [], 'unread: no word')
+  assert.deepEqual(weekStopDue(state({ seen }), []).map(one => one.to), ['Worker 2'], 'read: the word')
+  assert.deepEqual(weekStopDue(state(null), []).map(one => one.to), ['Worker 2'], 'no account watch: the word as before')
+})
+
+test('check 3.2: failed reads for over a minute: no account is in use, every stop stands and its words go out; a switch meanwhile counts once read', async () => {
+  const { fiveHourStopDue } = await import('../src/say.mjs')
+  const b = board()
+  for (let m = 0; m <= 10; m += 1) b.look(m)
+  b.look(11, { answers: [five(at(5), 97, at(280))] })
+  for (let m = 12; m <= 20; m += 1) b.look(m, { app: 'B' })
+  b.look(21, { app: 'B', answers: [five(at(21), 20, at(300))] })
+  assert.equal(b.look(23, { app: 'B' }).fiveHour.level, 'ok', 'B ended A\'s stop')
+  // The reads fail from minute 24; the person switches back to A meanwhile (unseen).
+  assert.deepEqual([b.look(24, { app: null }).fiveHour.level, b.seen.unread, b.seen.app], ['ok', true, KEY.B], 'within the minute: B, unread')
+  const spell = b.look(25, { app: null })
+  assert.deepEqual([spell.fiveHour.level, b.seen.app, b.seen.ever, b.seen.unread], ['full', null, true, undefined], 'after a minute: no account, A\'s stop stands')
+  const working = { name: 'Worker 2', state: 'working', isRunning: true, isMain: false, storeSteps: [{ id: 'B1', state: 'in progress' }] }
+  assert.deepEqual(fiveHourStopDue({ pause: null, account: { seen: b.seen }, limits: spell, chats: [working] }, []).map(one => one.to), ['Worker 2'], 'its word goes out')
+  for (let m = 26; m <= 30; m += 1) assert.equal(b.look(m, { app: null }).fiveHour.level, 'full')
+  // A read finds A again: A's stop stands (it is A's own); B's low reading ends nothing on A.
+  assert.equal(b.look(31, { app: 'A' }).fiveHour.level, 'full')
+  assert.equal(b.look(33, { app: 'A' }).fiveHour.level, 'full')
+})
+
+test('check 5.1 and 1: the server writes the hand\'s lookup with its arrival time, and the build\'s write-back reads the file again and merges', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
+  // The one direct write of a lookup's answer: through keptNow, the answer stamped with when it arrived.
+  assert.match(server, /keptNow\(\[\.\.\.\(await readingsOnDisk\(\)\), \{ \.\.\.reading, gotAt: Math\.max\(reading\.at, clock\(\)\) \}\]\)/, 'the lookup\'s arrival time')
+  // The write-back after a build: the file read again (reread) and merged (keptNow) in the same loop run.
+  assert.match(server, /loops\.run\('limit-readings', \(\) => writeBackReadings\(\{ look: readingsLook, now: state\.limitReadings, write: text => writeAtomic\(READINGS_FILE, text\), reread: readingsOnDisk, merge: keptNow \}\)\)/, 'the merged write-back')
+  // keptNow is the kept readings by the app's account as last read.
+  assert.match(server, /const keptNow = list => keptLimitReadings\(\{ readings: list, seen: account\?\.now\(\)\?\.seen \?\? null,/)
+})

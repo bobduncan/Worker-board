@@ -1205,7 +1205,8 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
     app's `lastKnownAccountUuid` as a 12-digit key, never the id, with since when it was seen without a gap). A reading is that
     account's only when the app was on it from a minute before it until a minute after (`SETTLE_MS`: the app writes a switch some
     seconds late, B1273); a board start or a gap of over a minute (`SEEN_GAP_MS`) begins anew. A read that finds no account (the
-    file caught mid-write) keeps the last one, its last read time unmoved, marked `unread`: no stop word goes out on such a build
+    file caught mid-write) keeps the last one for a minute at most (after that no account is in use: every stop stands and its
+    words go out; chat 1's check 3.2), its last read time unmoved, marked `unread`: no stop word goes out on such a build
     (say.mjs `isAccountUnread`; chat 1's review, finding 3). The account is read with every store read, at least every 30 s by the
     reconciler, page or not. A board lookup is stamped with its hand-out time (`at`) and kept with its arrival time (`gotAt`): the
     app must be seen on the account from a minute before the one until a minute after the other (finding 1: a late answer from

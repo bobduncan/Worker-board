@@ -59,12 +59,17 @@ export const SEEN_GAP_MS = 60_000
  * when, `at` the last read that found it, `ever` once any account was seen since the board started), after a read that found `id` (null:
  * none could be read) at `now`. A read of the same account within SEEN_GAP_MS of the last carries it on; another account, a gap or a
  * first read (a board start) begins anew. Chat 1's review, finding 3: a read that finds none (the file caught mid-write) keeps the last
- * account as it was (`at` does not move, so a reading after it is not that account's until a read finds it again, and a long failure
- * becomes a gap), marked `unread`: no stop word goes out on such a build (say.mjs). Before any account was seen it knows nothing. PURE.
+ * account as it was (`at` does not move, so a reading after it is not that account's until a read finds it again), marked `unread`: no
+ * stop word goes out on such a build (say.mjs). Chat 1's check (3.2): for SEEN_GAP_MS at most after the last read that found it; after
+ * that no account is in use (still `ever` seen): every stop of every account stands, and its words go out. Before any account was seen
+ * it knows nothing. PURE.
  */
 export function seenNext(before, id, now) {
   const app = accountKey(id)
-  if (app === null || !Number.isFinite(now)) return typeof before?.app === 'string' ? { ...before, unread: true } : { app: null, from: null, at: null, ever: before?.ever === true }
+  if (app === null || !Number.isFinite(now)) {
+    if (typeof before?.app === 'string' && Number.isFinite(before.at) && now - before.at <= SEEN_GAP_MS) return { ...before, unread: true }
+    return { app: null, from: null, at: null, ever: before?.ever === true }
+  }
   if (before?.app === app && Number.isFinite(before.from) && Number.isFinite(before.at) && now >= before.at && now - before.at <= SEEN_GAP_MS) return { app, from: before.from, at: now, ever: true }
   return { app, from: now, at: now, ever: true }
 }
