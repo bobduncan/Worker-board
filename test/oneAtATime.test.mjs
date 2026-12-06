@@ -1064,6 +1064,14 @@ test('P4 follow-up, the real case against a run that really waits since 45 min (
   }
 })
 
+// B1791 (chat 1's review): a go-live's level run gets HEAVY_RUN_MAX_MS (125 minutes); its tests' own runs of this helper must not
+// inherit it, or their hold cap is the gate's (a case of this file waited minutes for it). Mutant: the variable passed on.
+test('B1791: the command does not see HEAVY_RUN_MAX_MS: the runs it starts keep the queue\'s own cap, or the one they are given', async () => {
+  const result = await start(newLock(), 'gate', node('console.log(String(process.env.HEAVY_RUN_MAX_MS))'), { HEAVY_RUN_MAX_MS: String(125 * 60000) }).done
+  assert.equal(result.code, 0, result.err)
+  assert.equal(result.out.trim(), 'undefined')
+})
+
 test('P4 follow-up: the command does not see HEAVY_RUN_CAME_AT (a rerun\'s tests queue their own runs as they come)', async () => {
   const result = await start(newLock(), 'rerun', node('console.log(String(process.env.HEAVY_RUN_CAME_AT))'), { HEAVY_RUN_CAME_AT: String(Date.now() - 60_000) }).done
   assert.equal(result.code, 0, result.err)

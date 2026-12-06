@@ -10806,17 +10806,21 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   the top of land.ps1, and a test runs those lines. Nothing is tried again by itself.
 - **Longer on Low** (B1791, the person's "sure" of 2026-12-05 and Q992's 6x of 2026-12-06). On Low the tests run on 2 cores at
   Idle beside the person's game; the three Low go-lives of the logs were each stopped at the main run's 20 minutes with nothing red,
-  and needed about 3.6, 3.6 and 7.7 times that. Once the PC was on Low in a go-live, the main run's and the reruns' limits are
-  `LOW_FACTOR_MAX` (6, src/landing.mjs) times longer: 120 minutes for the main run, 120 for the reruns together. The daily run (it
-  refuses nothing) and the mod check keep theirs. The level is data/cpu.json's (src/cpu.mjs readKept), asked through
-  `landing.mjs gate-limit` at a run's launch and then once a minute with the lock's beat (`Update-GateLevel`); the levels a go-live has
-  seen only grow, so a switch back to Full never cuts a limit and a switch to Low lengthens it within a minute. Low keeps its cores
-  and priority, and the stall watch (15 quiet minutes) still ends a hung run. A stop on Low says it ("the gate ran longer than 120
-  minutes (CPU level low) ..."); after the main run the gate log has "main run limit: <n> min, CPU level <full|low>", which the
-  landing line keeps as `check.limit`. What hangs on these limits follows: the hand-off place's cap counts the main run and the
-  reruns as Low makes them, the queue's own cap of a level run is its Low limit and 5 minutes (`HEAVY_RUN_MAX_MS`, under the
-  waiters' 130), and the age rule of a lock without a beat is 125 minutes. A test's -Config may set `lowFactor` lower, never above
-  6. Tests: test/lowGateLimit.test.mjs (the rule, the command, the real script with a fake clock, the stall watch on Low).
+  and needed about 3.6, 3.6 and 7.7 times that. Once the PC was on Low in a go-live, the limits of the runs that can refuse it are
+  `LOW_FACTOR_MAX` (6, src/landing.mjs) times longer: 120 minutes for the main run, 120 for the reruns together, 120 for the mod
+  check. The daily run refuses nothing and keeps its 10. The level is data/cpu.json's (src/cpu.mjs readKept, config.json's
+  `cpuLimit` as its default, as the board reads it), asked through `landing.mjs gate-limit` at a run's launch and then once a minute
+  with the lock's beat (`Update-GateLevel`); the levels a go-live has seen only grow, so a switch back to Full never cuts a limit and a
+  switch to Low lengthens it within a minute. A read that fails keeps the factor, and its why goes into the gate log once. Low keeps
+  its cores and priority, and the stall watch (15 quiet minutes) still ends a hung run. A stop on Low says it ("the gate ran longer
+  than 120 minutes (CPU level low) ..."); after the main run the gate log has "main run limit: <n> min, CPU level <full|low|unknown>"
+  (unknown: no level was read), which the landing line keeps as `check.limit`. What hangs on these limits follows, as Low makes them
+  from the start (`Initialize-GateFactor`, before any level is read): the hand-off place's cap; the queue's own cap of a level run, its
+  Low limit and 5 minutes (`HEAVY_RUN_MAX_MS`, under the waiters' 130; the queue does not hand it on to the command); a level run
+  counts a sleep only as the queue holder does (its beat's threshold, 180 s); the age rule of a lock without a beat, 125 minutes; and
+  the go-live line's cap of a landing (`LANDING_CAP_MS`, 9 hours, made from `GATE_LIMITS`, which a test holds equal to land.ps1's
+  numbers). A test's -Config may set `lowFactor` lower, never above 6. Tests: test/lowGateLimit.test.mjs (the rule, the command,
+  the limits, the real script with a fake clock, the stall watch on Low).
 - **The mod check goes through the test queue** (`mod-check`). It held no slot before, so another run could go beside it. Now it runs
   as the reruns do: first-class, at the gate's place (`gateCameAt`), through the gate worktree's own queue tool. The hand-off place
   stands until it has ended, and starts again in the gate worktree after a sleep (`$HoldDir`). Its place in the queue, folder and exit code

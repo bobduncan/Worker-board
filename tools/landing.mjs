@@ -15,8 +15,8 @@
 //   node tools/landing.mjs rerun-step --test <file> --changed <paths> --root <gate worktree> --commit <main's> --notes <json> --alone <json>
 //     [--main <json>] [--last <json>]   (what comes next for a red file; --notes is kept for the landings line: { excused, lastTry, failing })
 //   node tools/landing.mjs awake-gap --beat <ms between looks>   (F95: the test queue's sleep threshold, for land.ps1's clocks)
-//   node tools/landing.mjs gate-limit --file <data/cpu.json> [--seen full,low] [--factor <n>]   (B1791: the PC's level and the factor of the
-//     main run's and the reruns' limits: { level, levels, factor, low, why }; a file it cannot read adds no level)
+//   node tools/landing.mjs gate-limit [--file <data/cpu.json>] [--config <config.json>] [--seen full,low] [--factor <n>]   (B1791: the PC's
+//     level and the factor of the level runs' limits: { level, levels, factor, low, gapMs, why }; a file it cannot read adds no level)
 //   node tools/landing.mjs lock-take --file <lock> --by <chat> --branch <branch> --pid <pid> [--stale-minutes 15] [--check-pid yes]
 //   node tools/landing.mjs lock-refresh --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave> [--phase land]
 //   node tools/landing.mjs lock-release --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave>
@@ -205,16 +205,19 @@ export function command(name, args) {
   }
   if (name === 'gate-limit') {
     // B1791: the person's level as the board keeps it (src/cpu.mjs readKept, copied aside with this file by land.ps1 with what it
-    // loads); loaded here, so no other command needs it. A file Windows holds past readKept's tries adds no level, and says why.
+    // loads), with config.json's cpuLimit as its default, as the board reads it; loaded here, so no other command needs it. A file
+    // Windows holds past readKept's tries adds no level, and says why. Without --file nothing is read: the factors alone (the start).
+    // gapMs: the test queue holder's own sleep threshold (its beat's), so a level run's clock leaves out the sleeps the queue's cap does.
     const seen = (given.seen ?? '').split(',').map(one => one.trim()).filter(one => one !== '')
-    return import('../src/cpu.mjs').then(({ readKept }) => readKept(need(given, 'file'))).then(
-      kept => ({ level: kept.level, why: null }),
-      error => ({ level: null, why: `the PC's level could not be read: ${error?.message ?? error}` }),
-    ).then(({ level, why }) => {
+    const read = given.file === undefined ? Promise.resolve({ level: null, why: null }) : import('../src/cpu.mjs').then(({ parseLevel, readKept }) => {
+      const fallback = parseLevel(readObject(given.config)?.cpuLimit) ?? 'full'
+      return readKept(given.file, fallback).then(kept => ({ level: kept.level, why: null }))
+    }).catch(error => ({ level: null, why: `the PC's level could not be read: ${error?.message ?? error}` }))
+    return Promise.all([read, import('./one-at-a-time.mjs')]).then(([{ level, why }, { BEAT_MS, sleepGapOf }]) => {
       const levels = levelsSeen(seen, level)
       const factor = given.factor === undefined ? undefined : Number(given.factor)
-      // low: what Low would give, for the hand-off place's cap (it stands for the whole gate, whatever the level does after).
-      say({ level, levels, factor: gateFactor(levels, factor), low: gateFactor(['low'], factor), why })
+      // low: what Low would give, for the caps that stand for the whole gate, whatever the level does after.
+      say({ level, levels, factor: gateFactor(levels, factor), low: gateFactor(['low'], factor), gapMs: sleepGapOf(BEAT_MS), why })
       return 0
     })
   }

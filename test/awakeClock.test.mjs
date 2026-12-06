@@ -164,7 +164,7 @@ test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-
     writeFileSync(join(dir, 'cpu.json'), '{"level":"low"}')
     const level = spawnSync(process.execPath, [join(dir, 'tools', 'landing.mjs'), 'gate-limit', '--file', join(dir, 'cpu.json')], { encoding: 'utf8', windowsHide: true })
     assert.equal(level.status, 0, level.stderr)
-    assert.deepEqual(JSON.parse(level.stdout), { level: 'low', levels: ['low'], factor: 6, low: 6, why: null })
+    assert.deepEqual(JSON.parse(level.stdout), { level: 'low', levels: ['low'], factor: 6, low: 6, gapMs: 180000, why: null })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

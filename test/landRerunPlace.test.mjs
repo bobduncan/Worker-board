@@ -20,7 +20,7 @@ test('P4 follow-up: the gate notes when it was launched; the rerun alone and the
   assert.match(daily, /^\(\$gateDailyCommand\.Replace\('\{file\}', \$file\)\) \$WorkDir \$log \$script:gateCameAt -Minutes \$dailyMinutes -Events \$events$/, 'and so does the daily run')
   assert.match(gate, /^\$gateBoardCommand /)
   assert.doesNotMatch(gate, /CameAt/, 'the gate queues as it comes')
-  assert.match(mod, / mod-check -- \$command" \(Join-Path \$temp 'mods\\workers'\) \$modLog \$script:gateCameAt -Minutes \$modMinutes -HoldDir \$temp -BelowNormal$/, 'and so does the mod check')
+  assert.match(mod, / mod-check -- \$command" \(Join-Path \$temp 'mods\\workers'\) \$modLog \$script:gateCameAt -Minutes \$modMinutes -HoldDir \$temp -BelowNormal -LevelLimit$/, 'and so does the mod check')
   // The moment is taken right before the gate's own call, so a rerun stands where the gate stood.
   assert.match(LAND, /^ {4}\$script:gateCameAt = \[DateTimeOffset\]::UtcNow\.ToUnixTimeMilliseconds\(\)\r?\n {4}\$code = Invoke-GateCommand \$gateBoardCommand /m)
   assert.equal(/[^\x00-\x7f]/.test(LAND), false, 'land.ps1 stays ASCII')
@@ -33,8 +33,8 @@ test('chat 1\'s follow-up (the hand-off gap): the gate holds the landing\'s plac
   assert.match(LAND, /--hold-place \$At --watch \$PID --until/, 'the holder watches this script')
   // Chat 1's review (the net): it lets go once the landing lock is not this script's, and at its cap (one check: the four limits and the time to spare).
   assert.match(LAND, /--lock `"\$lockFile`" --max-ms \$capMs"$/m)
-  // B1791: the main run's and the reruns' limits as Low makes them, whatever the level at the start (a switch to Low after it).
-  assert.match(LAND, /^ {2}\$capMs = \[long\]\(\(\(\(\$gateMinutes \+ \$rerunMinutes\) \* \$script:lowFactorOf\) \+ \$dailyMinutes \+ \$modMinutes \+ \$handOffSpareMinutes\) \* 60000\)$/m)
+  // B1791: the main run's, the reruns' and the mod check's limits as Low makes them, whatever the level at the start (a switch to Low after it).
+  assert.match(LAND, /^ {2}\$capMs = \[long\]\(\(\(\(\$gateMinutes \+ \$rerunMinutes \+ \$modMinutes\) \* \$script:lowFactorOf\) \+ \$dailyMinutes \+ \$handOffSpareMinutes\) \* 60000\)$/m)
   // Let go right before the gate's finally: after the reruns and the mod check, and nowhere before.
   const gate = LAND.replace(/\r\n/g, '\n').slice(LAND.replace(/\r\n/g, '\n').indexOf('\nfunction Invoke-Gate {'))
   const ends = gate.indexOf('\n  } finally {\n')
