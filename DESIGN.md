@@ -10815,9 +10815,9 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   its cores and priority, and the stall watch (15 quiet minutes) still ends a hung run. A stop on Low says it ("the gate ran longer
   than 120 minutes (CPU level low) ..."); after the main run the gate log has "main run limit: <n> min, CPU level <full|low|unknown>"
   (unknown: no level was read), which the landing line keeps as `check.limit`. What hangs on these limits follows, as Low makes them
-  from the start (`Initialize-GateFactor`, before any level is read): the hand-off place's cap; the queue's own cap of a level run, its
+  from the start (land.ps1's own `$lowFactorMax`, equal to `LOW_FACTOR_MAX`; `Initialize-GateFactor` confirms it): the hand-off place's cap; the queue's own cap of a level run, its
   Low limit and 5 minutes (`HEAVY_RUN_MAX_MS`, under the waiters' 130; the queue does not hand it on to the command); a level run
-  counts a sleep only as the queue holder does (its beat's threshold, 180 s); the age rule of a lock without a beat, 125 minutes; and
+  counts a sleep only as the queue holder does (its beat's threshold, 180 s, and one beat of 60 s of each as awake); the age rule of a lock without a beat, 125 minutes; and
   the go-live line's cap of a landing (`LANDING_CAP_MS`, 9 hours, made from `GATE_LIMITS`, which a test holds equal to land.ps1's
   numbers). A test's -Config may set `lowFactor` lower, never above 6. Tests: test/lowGateLimit.test.mjs (the rule, the command,
   the limits, the real script with a fake clock, the stall watch on Low).

@@ -63,22 +63,22 @@ test('landing.mjs gate-limit: the person\'s level from data/cpu.json (src/cpu.mj
       assert.equal(ran.status, 0, ran.stderr)
       return JSON.parse(ran.stdout)
     }
-    assert.deepEqual(ask('{"level":"low","at":1}'), { level: 'low', levels: ['low'], factor: 6, low: 6, gapMs: 180000, why: null })
-    assert.deepEqual(ask('{"level":"full"}'), { level: 'full', levels: ['full'], factor: 1, low: 6, gapMs: 180000, why: null })
-    assert.deepEqual(ask('{"level":"strong"}', '--seen', 'full'), { level: 'low', levels: ['full', 'low'], factor: 6, low: 6, gapMs: 180000, why: null }, 'an older word for Low')
-    assert.deepEqual(ask('{"level":"full"}', '--seen', 'low'), { level: 'full', levels: ['low', 'full'], factor: 6, low: 6, gapMs: 180000, why: null })
-    assert.deepEqual(ask(null), { level: 'full', levels: ['full'], factor: 1, low: 6, gapMs: 180000, why: null }, "no file: the board's default, Full")
-    assert.deepEqual(ask('{"level":"low"}', '--factor', '9'), { level: 'low', levels: ['low'], factor: 6, low: 6, gapMs: 180000, why: null })
-    assert.deepEqual(ask('{"level":"low"}', '--factor', '2'), { level: 'low', levels: ['low'], factor: 2, low: 2, gapMs: 180000, why: null })
+    assert.deepEqual(ask('{"level":"low","at":1}'), { level: 'low', levels: ['low'], factor: 6, low: 6, gapMs: 180000, beatMs: 60000, why: null })
+    assert.deepEqual(ask('{"level":"full"}'), { level: 'full', levels: ['full'], factor: 1, low: 6, gapMs: 180000, beatMs: 60000, why: null })
+    assert.deepEqual(ask('{"level":"strong"}', '--seen', 'full'), { level: 'low', levels: ['full', 'low'], factor: 6, low: 6, gapMs: 180000, beatMs: 60000, why: null }, 'an older word for Low')
+    assert.deepEqual(ask('{"level":"full"}', '--seen', 'low'), { level: 'full', levels: ['low', 'full'], factor: 6, low: 6, gapMs: 180000, beatMs: 60000, why: null })
+    assert.deepEqual(ask(null), { level: 'full', levels: ['full'], factor: 1, low: 6, gapMs: 180000, beatMs: 60000, why: null }, "no file: the board's default, Full")
+    assert.deepEqual(ask('{"level":"low"}', '--factor', '9'), { level: 'low', levels: ['low'], factor: 6, low: 6, gapMs: 180000, beatMs: 60000, why: null })
+    assert.deepEqual(ask('{"level":"low"}', '--factor', '2'), { level: 'low', levels: ['low'], factor: 2, low: 2, gapMs: 180000, beatMs: 60000, why: null })
     // Chat 1's review: config.json's cpuLimit is the default when data/cpu.json keeps none, as the board reads it (server.mjs cpuLimiter).
     const config = join(dir, 'config.json')
     writeFileSync(config, '{"cpuLimit":"low"}')
-    assert.deepEqual(ask(null, '--config', config), { level: 'low', levels: ['low'], factor: 6, low: 6, gapMs: 180000, why: null })
-    assert.deepEqual(ask('{"level":"full"}', '--config', config), { level: 'full', levels: ['full'], factor: 1, low: 6, gapMs: 180000, why: null }, 'the kept level goes first')
-    assert.deepEqual(ask(null, '--config', join(dir, 'none.json')), { level: 'full', levels: ['full'], factor: 1, low: 6, gapMs: 180000, why: null })
+    assert.deepEqual(ask(null, '--config', config), { level: 'low', levels: ['low'], factor: 6, low: 6, gapMs: 180000, beatMs: 60000, why: null })
+    assert.deepEqual(ask('{"level":"full"}', '--config', config), { level: 'full', levels: ['full'], factor: 1, low: 6, gapMs: 180000, beatMs: 60000, why: null }, 'the kept level goes first')
+    assert.deepEqual(ask(null, '--config', join(dir, 'none.json')), { level: 'full', levels: ['full'], factor: 1, low: 6, gapMs: 180000, beatMs: 60000, why: null })
     // Without --file nothing is read: the factors alone (land.ps1's start), the queue holder's threshold among them.
     const start = spawnSync(process.execPath, [join(ROOT, 'tools', 'landing.mjs'), 'gate-limit', '--factor', '3'], { encoding: 'utf8', windowsHide: true })
-    assert.deepEqual(JSON.parse(start.stdout), { level: null, levels: [], factor: 1, low: 3, gapMs: sleepGapOf(BEAT_MS), why: null })
+    assert.deepEqual(JSON.parse(start.stdout), { level: null, levels: [], factor: 1, low: 3, gapMs: sleepGapOf(BEAT_MS), beatMs: BEAT_MS, why: null })
     // A file that cannot be read adds no level and says why.
     mkdirSync(join(dir, 'folder.json'))
     const held = JSON.parse(spawnSync(process.execPath, [join(ROOT, 'tools', 'landing.mjs'), 'gate-limit', '--file', join(dir, 'folder.json'), '--seen', 'low'], { encoding: 'utf8', windowsHide: true }).stdout)
@@ -106,6 +106,10 @@ test('the limits: land.ps1\'s are GATE_LIMITS; the go-live line\'s cap is made f
     const set = new RegExp(`^\\$${name} = \\[double\\](\\d+)$`, 'm').exec(LAND)
     assert.equal(Number(set?.[1]), minutes, name)
   }
+  // Chat 1's review: land.ps1 starts with what Low would give, before landing.mjs answers anything.
+  assert.equal(Number(/^\$lowFactorMax = \[double\](\d+)$/m.exec(LAND)?.[1]), LOW_FACTOR_MAX)
+  assert.match(LAND, /^\$script:lowFactorOf = \$lowFactorMax$/m)
+  assert.match(LAND, /^ {2}\$script:lowFactor = Get-Setting 'lowFactor' \$script:lowFactor\n {2}Set-LowFactorStart\n/m)
   assert.equal(landingCapMs(GATE_LIMITS, 1), 4 * 60 * 60_000, 'Full: the 4 hours of before')
   assert.equal(LANDING_CAP_MS, landingCapMs())
   assert.equal(LANDING_CAP_MS, 9 * 60 * 60_000)
@@ -142,10 +146,12 @@ test('land.ps1, real, with a fake clock: Full keeps its limit, Low gives 6 times
     writeFileSync(harness, [
       "$ErrorActionPreference = 'Stop'",
       'Set-StrictMode -Version 2.0',
-      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Add-Words', 'Write-SleptNote', 'Start-HandOffPlace', 'Restore-HandOffPlace', 'Initialize-GateFactor', 'Update-GateLevel', 'Save-LevelWhy', 'Write-LevelWhy', 'Get-LimitWords', 'Write-LimitLine', 'Invoke-RerunAlone', 'Invoke-GateCommand'].map(fn),
+      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Add-Words', 'Write-SleptNote', 'Start-HandOffPlace', 'Restore-HandOffPlace', 'Set-LowFactorStart', 'Initialize-GateFactor', 'Update-GateLevel', 'Save-LevelWhy', 'Write-LevelWhy', 'Get-LimitWords', 'Write-LimitLine', 'Invoke-RerunAlone', 'Invoke-GateCommand'].map(fn),
       fn('Invoke-Landing').replace('function Invoke-Landing(', 'function Invoke-RealLanding('),
       // Counts the reads of the level (gate-limit with a file); from $silentFrom on they answer nothing, as a broken node would.
-      "function Invoke-Landing([string[]]$LandingArgs) { if ($LandingArgs[0] -eq 'gate-limit' -and $LandingArgs -contains '--file') { $script:asks += 1; if ($script:silentFrom -ne 0 -and $script:calls -ge $script:silentFrom) { return @{ code = 1; json = $null; err = 'made silent'; out = '' } } }; return Invoke-RealLanding $LandingArgs }",
+      "function Invoke-Landing([string[]]$LandingArgs) { if ($LandingArgs[0] -eq 'gate-limit') { if ($LandingArgs -contains '--file') { $script:asks += 1 }; if ($script:silentFrom -ne 0 -and $script:calls -ge $script:silentFrom) { return @{ code = 1; json = $null; err = 'made silent'; out = '' } } }; return Invoke-RealLanding $LandingArgs }",
+      // land.ps1's own maximum, as its top line sets it.
+      /^\$lowFactorMax = \[double\]\d+$/m.exec(LAND)[0],
       "function Update-LockBeat([bool]$MustHold = $false, [string]$Phase = '') {}",
       'function Stop-GateTree([System.Diagnostics.Process]$Root) { Stop-Tree $Root.Id }',
       `$script:work = ${psWord(ROOT)}`,
@@ -157,10 +163,13 @@ test('land.ps1, real, with a fake clock: Full keeps its limit, Low gives 6 times
       '$script:gateCameAt = 5; $script:sleepGapMs = $null; $script:sleptTotalMs = [double]0; $script:sleptCount = 0; $script:handOffAgain = 0; $script:handOff = $null',
       "$gateFileCommand = \"`\"$node`\" child.mjs 120000 {file}\"",
       '"gap=$(Get-SleepGapMs)"',
-      'function Get-Date { $script:calls += 1; $script:clock = $script:clock.AddSeconds($script:step); if ($script:calls -eq $script:switchAt) { [System.IO.File]::WriteAllText($script:cpu, "{`"level`":`"$($script:switchTo)`"}") }; return $script:clock }',
-      'function Reset([string]$Name, [string]$Level, [int]$SwitchAt = 0, [string]$SwitchTo = "", [double]$Step = 20, [int]$SilentFrom = 0, $Factor = $null) {',
-      "  $script:calls = 0; $script:asks = 0; $script:clock = [datetime]'2026-12-06T20:00:00'; $script:switchAt = $SwitchAt; $script:switchTo = $SwitchTo; $script:step = $Step; $script:silentFrom = $SilentFrom; $script:lowFactor = $Factor",
-      '  $script:gateLevels = @(); $script:gateFactor = [double]1; $script:lowFactorOf = [double]1; $script:levelGapMs = $null; $script:levelWhy = $null; $script:levelWhySaid = $false; $script:handOff = $null',
+      // Every $jumpEvery-th look after the first a sleep of 10 minutes is added (a gap well over the queue's 180 s).
+      'function Get-Date { $script:calls += 1; $script:clock = $script:clock.AddSeconds($script:step); if ($script:jumpEvery -gt 0 -and $script:calls -gt 3 -and (($script:calls - 3) % $script:jumpEvery) -eq 0) { $script:clock = $script:clock.AddSeconds(600) }; if ($script:calls -eq $script:switchAt) { [System.IO.File]::WriteAllText($script:cpu, "{`"level`":`"$($script:switchTo)`"}") }; return $script:clock }',
+      'function Reset([string]$Name, [string]$Level, [int]$SwitchAt = 0, [string]$SwitchTo = "", [double]$Step = 20, [int]$SilentFrom = 0, $Factor = $null, [int]$JumpEvery = 0) {',
+      "  $script:calls = 0; $script:asks = 0; $script:clock = [datetime]'2026-12-06T20:00:00'; $script:switchAt = $SwitchAt; $script:switchTo = $SwitchTo; $script:step = $Step; $script:silentFrom = $SilentFrom; $script:lowFactor = $Factor; $script:jumpEvery = $JumpEvery",
+      // What Initialize-Settings does with the setting: Low's factor from the start.
+      '  Set-LowFactorStart',
+      '  $script:gateLevels = @(); $script:gateFactor = [double]1; $script:levelGapMs = $null; $script:levelBeatMs = $null; $script:levelWhy = $null; $script:levelWhySaid = $false; $script:handOff = $null',
       '  if (Test-Path -LiteralPath $script:cpu) { Remove-Item -LiteralPath $script:cpu }',
       // A folder where the file should be: reading it throws (EISDIR), as a file Windows holds past readKept's tries would.
       '  if ($Level -eq "folder") { $null = New-Item -ItemType Directory -Path $script:cpu } else { [System.IO.File]::WriteAllText($script:cpu, "{`"level`":`"$Level`"}") }',
@@ -176,8 +185,8 @@ test('land.ps1, real, with a fake clock: Full keeps its limit, Low gives 6 times
       '  "$Name code=$Code looks=$($script:calls) asks=$($script:asks) cap=$cap said=$($stop.Trim())"',
       '}',
       // As Invoke-Gate: the factors first, then the main run with its level, then its line.
-      'function Play([string]$Name, [string]$Level, [int]$SwitchAt = 0, [string]$SwitchTo = "", [double]$Step = 20, [int]$SilentFrom = 0, $Factor = $null, [int]$ChildMs = 120000) {',
-      '  Reset $Name $Level $SwitchAt $SwitchTo $Step $SilentFrom $Factor',
+      'function Play([string]$Name, [string]$Level, [int]$SwitchAt = 0, [string]$SwitchTo = "", [double]$Step = 20, [int]$SilentFrom = 0, $Factor = $null, [int]$ChildMs = 120000, [int]$JumpEvery = 0) {',
+      '  Reset $Name $Level $SwitchAt $SwitchTo $Step $SilentFrom $Factor $JumpEvery',
       '  Initialize-GateFactor',
       '  $code = Invoke-GateCommand "`"$node`" child.mjs $ChildMs" $dir $script:gateLog 5 -HoldPlace -Minutes $gateMinutes -LevelLimit -HoldDir (Join-Path $dir "hold")',
       '  Write-LimitLine $gateMinutes',
@@ -194,6 +203,7 @@ test('land.ps1, real, with a fake clock: Full keeps its limit, Low gives 6 times
       "Play 'lowThenSilent' 'low' -SilentFrom 4",
       "Play 'silent' 'low' -SilentFrom -1",
       "Play 'slowLooks' 'low' -Step 150 -ChildMs 20000",
+      "Play 'lowSleeps' 'low' -JumpEvery 3 -ChildMs 30000",
       // The reruns share their limit, as Low makes it: 6 minutes, of which 2 are used; on Full, 1 minute was all and none starts.
       "Reset 'rerunLow' 'low'; $script:rerunUsed = [double]2; $code = Invoke-RerunAlone 'f.test.mjs' $dir $script:gateLog ''; Said 'rerunLow' $code",
       "Reset 'rerunFull' 'full'; $script:rerunUsed = [double]2; $code = Invoke-RerunAlone 'f.test.mjs' $dir $script:gateLog ''; Said 'rerunFull' $code",
@@ -246,12 +256,21 @@ test('land.ps1, real, with a fake clock: Full keeps its limit, Low gives 6 times
     assert.deepEqual(notes(lowThenSilent), ['note: landing.mjs gate-limit gave no answer: made silent; the limits kept the factor they had (6)'])
     const silent = of('silent')
     assert.deepEqual([silent.looks, silent.words], [7, fullWords], said)
+    // Nothing answered at all, not even at the start: the caps are Low's all the same, from land.ps1's own start (chat 1's review).
+    assert.equal(silent.cap, String(16.5 * 60000), said)
+    assert.match(silent.log, new RegExp(`^cap ${11 * 60000}\\r?$`, 'm'))
     assert.deepEqual(checked('silent'), { minutes: 1, level: null })
     // A slow PC's looks of 150 s are under the test queue's threshold (180 s, its holder's beat): no sleep for either clock, so this
     // one stops the run at its limit (past 360 s at the 6th read), before the queue's own cap, as the queue counts the same time.
     const slow = of('slowLooks')
     assert.deepEqual([slow.code, slow.looks, slow.words], [-1, 6, lowWords], said)
     // (The stretch before its slot, launch to first look, is two of the harness's reads: before the clock starts, so it counts for nothing.)
+    // Sleeps on Low (10 minutes after every third look): each counts one beat of the queue holder's (60 s) as awake, as the holder does,
+    // so this clock reaches its 6 minutes no later than the queue's (20 + 20 + 60 s each three looks: past 360 s at the 15th read).
+    const sleeps = of('lowSleeps')
+    assert.deepEqual([sleeps.code, sleeps.looks, sleeps.words], [-1, 15, lowWords], said)
+    assert.equal(notes(sleeps).length, 1, sleeps.log)
+    assert.match(notes(sleeps)[0], /^note: the clocks of this run left out 9 minutes from .+, 9 minutes from .+, 9 minutes from .+, 9 minutes from .+; in this go-live so far: \d+ minutes$/)
     // The reruns: 4 of Low's 6 minutes left (past 240 s at the 16th read), the level asked once at the start; on Full nothing is left.
     const rerunLow = of('rerunLow')
     assert.deepEqual([rerunLow.code, rerunLow.looks, rerunLow.words], [-1, 16, 'the gate ran longer than 6 minutes (CPU level low) (all reruns together) after it got its slot and was stopped'], said)

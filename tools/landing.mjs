@@ -16,7 +16,7 @@
 //     [--main <json>] [--last <json>]   (what comes next for a red file; --notes is kept for the landings line: { excused, lastTry, failing })
 //   node tools/landing.mjs awake-gap --beat <ms between looks>   (F95: the test queue's sleep threshold, for land.ps1's clocks)
 //   node tools/landing.mjs gate-limit [--file <data/cpu.json>] [--config <config.json>] [--seen full,low] [--factor <n>]   (B1791: the PC's
-//     level and the factor of the level runs' limits: { level, levels, factor, low, gapMs, why }; a file it cannot read adds no level)
+//     level and the factor of the level runs' limits: { level, levels, factor, low, gapMs, beatMs, why }; a file it cannot read adds no level)
 //   node tools/landing.mjs lock-take --file <lock> --by <chat> --branch <branch> --pid <pid> [--stale-minutes 15] [--check-pid yes]
 //   node tools/landing.mjs lock-refresh --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave> [--phase land]
 //   node tools/landing.mjs lock-release --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave>
@@ -217,7 +217,7 @@ export function command(name, args) {
       const levels = levelsSeen(seen, level)
       const factor = given.factor === undefined ? undefined : Number(given.factor)
       // low: what Low would give, for the caps that stand for the whole gate, whatever the level does after.
-      say({ level, levels, factor: gateFactor(levels, factor), low: gateFactor(['low'], factor), gapMs: sleepGapOf(BEAT_MS), why })
+      say({ level, levels, factor: gateFactor(levels, factor), low: gateFactor(['low'], factor), gapMs: sleepGapOf(BEAT_MS), beatMs: BEAT_MS, why })
       return 0
     })
   }

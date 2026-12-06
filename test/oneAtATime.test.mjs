@@ -36,7 +36,8 @@ function newLock() {
  */
 function envFor(lock, extra = {}) {
   // Hotfix (2026-11-27): no fence of the run around this test (a gate inside the live fence gives HEAVY_RUN_PRIORITY, _MASK, _CORES).
-  const { HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, ...plain } = process.env
+  // B1791 (chat 1's review): nor a go-live's cap of a level run (125 minutes): a case about the hold cap goes by the queue's own.
+  const { HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, HEAVY_RUN_MAX_MS: _maxMs, ...plain } = process.env
   // One slot unless a test asks for more: the older cases are about one run at a time.
   return { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '200', HEAVY_RUN_SLOTS: '1', ...extra }
 }
@@ -964,6 +965,8 @@ test('S3 review: a live holder past the cap by the wall clock (the PC slept) get
   const result = await waiter.done
   assert.equal(result.code, 0)
   assert.ok(Date.now() - began >= 800, `freed only after two beats (${Date.now() - began} ms)`)
+  // B1791 (chat 1's review): and no later: with a go-live's 125-minute cap in its environment it waited minutes and passed all the same.
+  assert.ok(Date.now() - began < 10_000, `not held up by a longer cap (${Date.now() - began} ms)`)
 })
 
 test('S3 review: after a sleep a younger idle run waits for an older idle run whose beat is old, until it stayed the same for two beats', async () => {

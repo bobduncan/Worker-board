@@ -196,11 +196,16 @@ $modMinutes = [double]20
 # src/landing.mjs GATE_LIMITS too (the go-live line's cap is made from them; a test holds the two the same). $script:gateLevels are
 # the levels this go-live has seen; $script:gateFactor what they give; $script:lowFactorOf what Low would give, from the start
 # (Initialize-GateFactor), for the caps that stand for the whole gate; $script:levelGapMs the test queue holder's sleep threshold.
+# $lowFactorMax is src/landing.mjs LOW_FACTOR_MAX (a test holds the two the same), so the caps are Low's from the start, also when
+# landing.mjs answers nothing (Set-LowFactorStart); gate-limit's answers then only confirm it. $script:levelBeatMs is the queue
+# holder's beat: what a level run's clock counts of a sleep, as the holder does.
 $lowFactor = $null
+$lowFactorMax = [double]6
 $script:gateLevels = @()
 $script:gateFactor = [double]1
-$script:lowFactorOf = [double]1
+$script:lowFactorOf = $lowFactorMax
 $script:levelGapMs = $null
+$script:levelBeatMs = $null
 $script:levelWhy = $null
 $script:levelWhySaid = $false
 # How much longer than the four together the hand-off place may stand: the gaps and the waits for the slot between the runs.
@@ -353,6 +358,7 @@ function Initialize-Settings {
   $script:dailyMinutes = [double](Get-Setting 'dailyMinutes' $script:dailyMinutes)
   $script:modMinutes = [double](Get-Setting 'modMinutes' $script:modMinutes)
   $script:lowFactor = Get-Setting 'lowFactor' $script:lowFactor
+  Set-LowFactorStart
   $script:gateQueueMinutes = [double](Get-Setting 'gateQueueMinutes' $script:gateQueueMinutes)
   $script:gateGuardsCommand = [string](Get-Setting 'gateGuards' 'node tools/test.mjs --guards')
   $script:guardSeconds = [int](Get-Setting 'guardSeconds' 180)
@@ -1032,6 +1038,10 @@ function Write-SleptNote([string[]]$Stretches, [double]$SleptMs) {
   # The script's words stand without it.
   try { Add-Words $script:gateLog "`r`n$text`r`n" } catch { $null = $_ }
 }
+# B1791: what Low would give, from the settings alone: the -Config lowFactor (1 at least), never above $lowFactorMax.
+function Set-LowFactorStart {
+  $script:lowFactorOf = if ($null -ne $script:lowFactor) { [math]::Max(1, [math]::Min([double]$script:lowFactor, $lowFactorMax)) } else { $lowFactorMax }
+}
 # B1791: the factors before any level is read (gate-limit without a file): what Low would give, and the queue's sleep threshold, so
 # the caps that stand for the whole gate are Low's from the start, also when every later read fails.
 function Initialize-GateFactor {
@@ -1041,6 +1051,7 @@ function Initialize-GateFactor {
   if ($null -eq $said.json -or $null -eq $said.json.PSObject.Properties['low']) { Save-LevelWhy "landing.mjs gate-limit gave no answer: $($said.err)"; return }
   $script:lowFactorOf = [double]$said.json.low
   $script:levelGapMs = [double]$said.json.gapMs
+  $script:levelBeatMs = [double]$said.json.beatMs
 }
 # B1791: the PC's level (data/cpu.json, as the board keeps the person's Full or Low; config.json's cpuLimit when it keeps none) for the
 # limits of the level runs: asked at such a run's launch and then once a minute, with the lock's beat, never at every look. The levels
@@ -1058,6 +1069,7 @@ function Update-GateLevel {
   $script:gateFactor = [double]$said.json.factor
   $script:lowFactorOf = [double]$said.json.low
   $script:levelGapMs = [double]$said.json.gapMs
+  $script:levelBeatMs = [double]$said.json.beatMs
 }
 function Save-LevelWhy([string]$Why) { if ($null -eq $script:levelWhy) { $script:levelWhy = $Why.Trim() } }
 function Write-LevelWhy {
@@ -1090,6 +1102,9 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   # B1791: a level run's stretch is a sleep only as the test queue's holder counts one (its beat's threshold), so the queue's cap of the
   # run (its Low limit and 5 minutes) never counts time this clock leaves out.
   if ($LevelLimit -and $null -ne $script:levelGapMs) { $sleepGap = [math]::Max($sleepGap, $script:levelGapMs) }
+  # And of a sleep it counts one beat of the holder's (chat 1's review: one look of this script's would count about 58 s less a sleep,
+  # and after a few sleeps the queue's cap would come first).
+  $awakeMs = if ($LevelLimit -and $null -ne $script:levelBeatMs) { $script:levelBeatMs } else { $pollMs }
   $line = "/s /c `"$Command >> `"$Output`" 2>&1`""
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'cmd.exe'
@@ -1130,8 +1145,8 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
     $now = Get-Date
     $gap = ($now - $lookAt).TotalMilliseconds
     if ($gap -gt $sleepGap) {
-      $sleptMs += $gap - $pollMs
-      $stretches += Get-SleptStretch $lookAt ($gap - $pollMs)
+      $sleptMs += $gap - $awakeMs
+      $stretches += Get-SleptStretch $lookAt ($gap - $awakeMs)
     }
     $lookAt = $now
     # F39: the landing lock's beat while the gate runs (it is taken before the gate), once a minute.
@@ -1184,8 +1199,8 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   $endedAt = Get-Date
   $gap = ($endedAt - $lookAt).TotalMilliseconds
   if ($gap -gt $sleepGap) {
-    $sleptMs += $gap - $pollMs
-    $stretches += Get-SleptStretch $lookAt ($gap - $pollMs)
+    $sleptMs += $gap - $awakeMs
+    $stretches += Get-SleptStretch $lookAt ($gap - $awakeMs)
   }
   if ($null -ne $clockFrom) { $script:gateUsed = (($endedAt - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 }
   Write-SleptNote $stretches $sleptMs
