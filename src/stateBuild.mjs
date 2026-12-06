@@ -60,6 +60,8 @@ export async function rawOf(facts, readWork) {
     // P3 (chat 1's core review of the combo, 2026-11-30): the go-live line as the loop read it (server.mjs `withAssets`), so the state
     // shows a step's place, the stopped note, and the rules line-stopped and line-lost see the line; null on a board that runs none.
     goliveLine: facts.goliveLine ?? null,
+    // Part B: the line's record of sleeps (goliveRunner.mjs `lineAwake`, data: it crosses the state thread), or null for wall time.
+    lineAwake: facts.lineAwake ?? null,
     // B1612: the go-live that runs now (src/landing.mjs `goLiveNow`), or null.
     goLive: facts.goLive ?? null,
     // 2026-11-09: the plan's time as the partner's answer: the board's own write of a decision is not one (src/planWrite.mjs `partnerPageAt`).

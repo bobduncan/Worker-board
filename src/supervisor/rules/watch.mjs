@@ -20,6 +20,7 @@ import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf }
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
 import { overlapIn } from '../../work/guards.mjs'
+import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
 import { isBarred } from '../../work/handOut.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
 import { isFailedForGood, stoppedChats, whyClosed } from '../../work/outboxSweep.mjs'
@@ -822,10 +823,25 @@ function waitsOnPurpose(view, id, why, visited = new Set(), of = null) {
 
 /**
  * B1021: the states in which a step is with a worker that was given it or took it. P3 (chat 1's core review of the combo, 2026-11-30):
- * a step in the go-live line moves too: the line lands it, one at a time, hours apart at times (Low, a long gate); a line that really
- * stands still is line-stopped's or line-lost's case, never review-held's.
+ * a step in the go-live line moves too while the line can land it (`inLineMoves` below: the line lands one at a time, hours apart at
+ * times); a line that really stands still is line-stopped's or line-lost's case, never review-held's.
  */
-const MOVING = ['queued', 'taken', 'in progress', 'in line']
+const MOVING = ['queued', 'taken', 'in progress']
+/**
+ * Chat 1 (part B, 2026-11-30; its small check of the fixes, 2026-12-01): a step in the go-live line moves while the line can land it.
+ * Two things apart (a go is no hold): an item HELD (Main's line-hold, or the hold after a second could-not-check) stands still at once,
+ * whatever its go wait says; else an item that waits for chat 1's go moves for the first GO_WAIT_MOVES_MS (two awake hours: the review
+ * takes that long), then stands still (the status shows how long it waits); else it moves (waiting free, landing, or an item the line
+ * lost: line-lost's case).
+ */
+function inLineMoves(view, id) {
+  const item = (view.goliveLine?.items ?? []).find(one => one.step === id) ?? null
+  if (item === null || item.state === 'landing') return true
+  if (item.held === true) return false
+  // The one function for the times (goliveLine.mjs goWaitedMs), on the view's awake clock when it has one.
+  if (item.waitsGo === true) return goWaitedMs(item, view.now, view.awakeMs ?? undefined) < GO_WAIT_MOVES_MS
+  return true
+}
 /** F5 verifier 3, 6: the states of the step a Touches overlap hold waits for in which the hold is a wait. */
 const OVERLAP_WAITS = [...MOVING, 'waiting on you']
 
@@ -843,6 +859,7 @@ function stepMoves(view, id, visited) {
   visited.add(id)
   const state = stateOf(step)
   if (MOVING.includes(state)) return true
+  if (state === 'in line') return inLineMoves(view, id)
   if (state === 'refined') return refinedMoves(view, id, visited)
   // B1693: no list shows a new step's hold, so its own hold in words is read the same way; a new step without one stands still. Chat 1's
   // review, point 3: its own open blockers still count, read as holdMoves reads them (each with its own copy of `visited`), so a block
