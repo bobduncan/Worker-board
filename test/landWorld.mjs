@@ -268,9 +268,9 @@ export async function makeWorld(t, { live = false } = {}) {
 }
 
 /** What every run leaves behind however it ended: no gate worktree, no junction, no helper folder, no lock, node_modules whole. */
-export function assertCleanedUp(world) {
-  assert.deepEqual(readdirSync(world.tmp), [], 'the temporary folders of the run are gone')
-  assert.equal(world.worktrees(), 1, 'the gate worktree is removed and pruned')
-  assert.equal(existsSync(join(world.main, 'node_modules', 'marker.txt')), true, 'the junction was removed with rmdir: the target is whole')
-  assert.equal(existsSync(join(world.data, 'landing.lock')), false, 'the lock is given back')
+export function assertCleanedUp(world, more = '') {
+  assert.deepEqual(readdirSync(world.tmp), [], `the temporary folders of the run are gone${more}`)
+  assert.equal(world.worktrees(), 1, `the gate worktree is removed and pruned${more}`)
+  assert.equal(existsSync(join(world.main, 'node_modules', 'marker.txt')), true, `the junction was removed with rmdir: the target is whole${more}`)
+  assert.equal(existsSync(join(world.data, 'landing.lock')), false, `the lock is given back${more}`)
 }

@@ -301,19 +301,22 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const was = await Promise.all(world.ports.map(boardState))
     world.config({ gateBoard: world.gate('board-fail') })
     const ran = await world.land('feat')
-    assert.equal(ran.status, 1)
+    // B1773 (it failed once under load and left no words): every failure here carries what land.ps1 and the gate said.
     const [line] = world.landings()
-    assert.match(lines(ran.out).at(-1), new RegExp(`^refused: the gate failed on ${line.head.slice(0, 7)} \\(full run at a priority it did not report\\): the summary says fail 2 \\(see .*landings.*\\.log\\)$`))
-    assert.equal(existsSync(line.gateLog), true, 'the log is there')
+    const gateSaid = line?.gateLog && existsSync(line.gateLog) ? readFileSync(line.gateLog, 'utf8') : 'none'
+    const said = `\nland.ps1 (status ${ran.status}) said:\n${ran.out}\nthe gate log:\n${gateSaid}`
+    assert.equal(ran.status, 1, said)
+    assert.match(lines(ran.out).at(-1), new RegExp(`^refused: the gate failed on ${line?.head.slice(0, 7)} \\(full run at a priority it did not report\\): the summary says fail 2 \\(see .*landings.*\\.log\\)$`), said)
+    assert.equal(existsSync(line.gateLog), true, `the log is there${said}`)
     const log = readFileSync(line.gateLog, 'utf8')
-    assert.match(log, /node_modules marker: present/, 'the gate saw the junction')
-    assert.match(log, /\u2139 fail 2/)
-    assert.equal(line.result, 'refused')
-    assert.equal(line.after, null)
-    assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
-    assert.equal(git(world.remote, 'rev-parse', 'main'), world.before)
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was)
-    assertCleanedUp(world)
+    assert.match(log, /node_modules marker: present/, `the gate saw the junction${said}`)
+    assert.match(log, /\u2139 fail 2/, said)
+    assert.equal(line.result, 'refused', said)
+    assert.equal(line.after, null, said)
+    assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before, said)
+    assert.equal(git(world.remote, 'rev-parse', 'main'), world.before, said)
+    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was, `the boards answer as before (before: ${JSON.stringify(was)})${said}`)
+    assertCleanedUp(world, said)
   })
 
   test('a gate with no summary line is refused, even when the command ended with 0', LONG, async t => {
