@@ -2,7 +2,8 @@
 // environment, without the test's marker. Under test the keeper gets `--test-apps <folder>` on its command line, takes it back out
 // and is a test board again, and so is its board. The proof: start-board.mjs of a copy of the board in Temp, on the WMI route, with
 // no app folder in its settings: the board's log names none found, never the person's, and the keeper's command line carries the
-// folder. Not in the guard stage (a real start takes seconds). Windows only. And (finding 2) one owner per folder: a process that
+// folder. The deciding part: the copy's server.mjs records each process's argv and app folders right after testAppsHome; both lie in
+// <apps>/<pid> and neither holds --test-apps. Not in the guard stage (a real start takes seconds). Windows only. And (finding 2) one owner per folder: a process that
 // started another and ended takes away only its own folder.
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
@@ -43,6 +44,13 @@ function run(args, env, timeout = 120_000) {
 
 test('a keeper start-board.mjs starts through WMI under test is a test board, and so is its board: no app folder of the person\'s', windows, async t => {
   const root = mkdtempSync(join(os.tmpdir(), 'b1789-keeper-'))
+  // Registered before anything can fail (clean-up 3, the B1789 review's P): the copy never stays in Temp. The stop is harmless when no
+  // board started.
+  let stop = null
+  t.after(async () => {
+    if (stop !== null) await stop()
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 })
+  })
   const board = join(root, 'board')
   const apps = join(root, 'apps')
   for (const part of COPIED) cpSync(join(ROOT, part), join(board, part), { recursive: true })
@@ -57,12 +65,8 @@ test('a keeper start-board.mjs starts through WMI under test is a test board, an
   const homeLine = "import './src/testAppsHome.mjs' // a test board's app folders in Temp (B1789)\n"
   assert.ok(server.includes(homeLine))
   writeFileSync(join(board, 'server.mjs'), server.replace(homeLine, `${homeLine}import './src/b1789Probe.mjs'\n`))
-  const env = { ...startEnv(process.env), [TEST_APPS]: apps }
-  for (const name of Object.keys(env)) if (name === 'WORKER_BOARD_START_ROUTE') delete env[name]
-  t.after(async () => {
-    await run([join(board, 'start-board.mjs'), '--stop', '--port', String(port)], env, 60_000)
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 })
-  })
+  const env = { ...startEnv(process.env), [TEST_APPS]: apps, WORKER_BOARD_START_ROUTE: undefined } // undefined: spawn leaves it out
+  stop = () => run([join(board, 'start-board.mjs'), '--stop', '--port', String(port)], env, 60_000)
   const started = await run([join(board, 'start-board.mjs'), '--port', String(port)], env)
   assert.equal(started.status, 0, `${started.stdout}\n${started.stderr}`)
   const log = readFileSync(join(board, 'data', 'board.log'), 'utf8')
