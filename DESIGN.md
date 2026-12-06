@@ -6080,6 +6080,14 @@ the "go on" line, the give-back and `work block` took only taken and in progress
   "go on" count (a "go on" from its build never counts). The line: "go on with B15: the board's check sent B15 back to you at 19:53:
   <what it found>; then report B15 again" (`backGoOnLine`). A chat that cannot be told (off, or asleep after a busy report) counts from
   the failed check, so its "go on" line wakes it. Rule 1 closes a waiting "go on" and a waiting back word for it while its wait stands.
+- **Another step held** (B1804, from B1657's result check): a step that comes back while its worker holds another one (the go-live line
+  landed it while its builder worked on the next) waits: rule 2 goes first, so the row, the "go on" line and the give-back go by the other
+  step, and the back word is told only once the worker holds nothing else; only then do its times start (from that word). How long that
+  takes is how long the other step stays held: while the worker builds it, its whole build (hours for a big step; nothing caps it); once
+  the worker stops on it, at most resumeAfterMinutes plus giveBackAfterMinutes of running time (that step's own "go on", then its
+  give-back), longer while a recorded wait, a blocking ask of it, the person's pause or a full limit holds that step. The step's card
+  says "back with Worker 2" meanwhile. Tests: `test/backWithWorker.test.mjs` (B1804's cases: another step held, the pause, a limit
+  alone, a board restart).
 - **The give-back**: the flow's server move review → refined, guard "the board gives it back" (DEFAULT_FLOW, examples/work/flow.json,
   `npm run setup`'s `--flow`). `giveBackHeld` takes a review step only when the one rule, read again in the store's turn, says it is back
   with that chat, and never while its branch holds the landing lock (`landingNow`, for every give-back). Checkpoint, Branch, the agreed
