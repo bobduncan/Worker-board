@@ -17,7 +17,7 @@ import {
 import type { OpenInstruction, TaskChange } from './chats'
 import { clearRun } from './clearrun'
 import { blockAsksLine, forYouTail, isForYouCut, leftOutLine } from './foryou'
-import { backgroundIn, beginOf, callsNamed, callsOpen, endedTasks, isCallOpen, seqAhead } from './kept'
+import { backgroundIn, beginOf, callsNamed, callsOpen, endedTasks, isCallOpen, parseKept, seqAhead } from './kept'
 import type { AtLoad, KeptCopy, KeptLine, OpenTask, SeenRow } from './kept'
 import { STUCK_SHOWN_MS, isShownForTime, popupText } from './popup'
 import { ARCHIVE_TOOL, CAN_SET_MS, CAN_TOOLS, EFFORT_TOOL, HAND_CALL_MS, HANDS_DONE_PATH, HANDS_MS, HANDS_PATH, LIST_TOOL, MODEL_TOOL, NO_SESSION_MS, NO_SESSION_WHY, NOT_TRIED_WHY, SEND_TOOL, TASK_RUN_TOOL, TASK_UPDATE_TOOL, UNARCHIVE_TOOL, USAGE_TOOL, archivedOf, canFrom, mayClaim, parseJobs, plainResult, raceJob, sendResult, setResult, spawnWhy, usageResult } from './hands'
@@ -2046,6 +2046,12 @@ async function clearAfter($: EngineInterface, c: { list: ChatList; chat: ChatFil
     if (c.handover !== undefined) return clearRefused($, c.handover.envelope, c.handover.outcome, why, { isBackground, isPaused: isPausing })
     await compactAfter($, { moreFollows: c.moreFollows }, 'worker')
   }
+  // B1645 (chat 1's decision 2, A): every clear reads the turn's context as it stands now, also one decided on a late answer of the
+  // board's: the host's late answer may have added the record's message to another chat and its step since (`takeTurnEnd`).
+  if (c.since !== undefined) {
+    const live = lastTurnOf({ answer: c.answer, asked: c.asked, ended: c.ended, step: c.step, since: c.since })
+    c = { ...c, asked: live.asked, step: live.step }
+  }
   // B417: the board read the block itself and says how many questions it read and could not file (a block with more,
   // past nine or too long for the call, leaves some unfiled).
   const isUnfiled = unfiledAsk(c.answer, c.ended) || isForYouCut(c.answer)
@@ -3233,10 +3239,22 @@ let copyNumber = 0
 /**
  * B1645 (fix 3; chat 1's review 2, 4, 5): this copy's place among the copies of its process (kept.ts `KeptCopy.born`): the count in
  * the process's environment, raised at each takeover (`countCopy`). Never a clock: one may fail, or be set back between two loads,
- * and the newer copy would then never write its record. 0: the process would not count it (the guard is off for this copy).
+ * and the newer copy would then never write its record. 0: the process would not count it: the guard is off for this copy, and an
+ * older copy that decides late may then take a number above it and stop its writes, as before 0.45.0. A record of another process
+ * (another mark) moves the count above its own (`decide`). After a downgrade to 0.44.0 its copies write records with no born, which
+ * the next 0.45.0 copy out-numbers (`writeCopy`).
  */
 let born = 0
 const COPIES_KEY = 'WORKERS_MOD_COPIES'
+/** The process's count of copies goes on from `place` when that is higher (chat 1's decision 2, B). */
+async function raiseCount($: EngineInterface, place: number): Promise<void> {
+  try {
+    const before = Number((await $.env.get(COPIES_KEY)) ?? 0)
+    if (!(Number.isSafeInteger(before) && before >= place)) await $.env.set(COPIES_KEY, String(place))
+  } catch {
+    // the next copy counts from what the environment holds
+  }
+}
 /** Raises the process's count of copies and gives this copy's place in it; 0 when the environment refuses. */
 async function countCopy($: EngineInterface): Promise<number> {
   try {
@@ -3451,7 +3469,8 @@ function takeOver($: EngineInterface): Promise<void> {
 async function takeOverNow($: EngineInterface): Promise<void> {
   // B1645: counted first, in the order the copies load; a late answer still counts when it comes.
   const counting = countCopy($).then(place => {
-    born = place
+    // A late count keeps a higher place `decide` gave it (B below).
+    born = Math.max(born, place)
   })
   const now = await Promise.resolve($.clock.now()).catch(() => Date.now())
   takenOverAt = now
@@ -3492,6 +3511,14 @@ async function decide($: EngineInterface, at: AtLoad): Promise<void> {
     const now = await Promise.resolve($.clock.now()).catch(() => Date.now())
     // B1645 (fix 2): a sleep since the last look moves the times that stand first, so none set below moves by it once more.
     stayAwake(now)
+    // Chat 1's decision 2 (B): a record of another process's copy (its mark is not this process's) says how far that process
+    // counted; this process counts from 1, so this copy takes the place above that record's and the count goes on from it. Else an
+    // old process of three copies would stop every copy of the new one from writing its record.
+    const other = parseKept(at.raw)
+    if (other !== null && other.isMarked && at.mark !== other.typedRun && other.born >= born) {
+      born = other.born + 1
+      void raiseCount($, born)
+    }
     const begin = beginOf(at)
     if (begin.how === 'goOn') await goOnFrom($, begin.kept, now)
     else await beginAnew($, begin.how === 'unsure' && begin.isHere, begin.how === 'unsure', now)

@@ -5724,9 +5724,11 @@ would look like:
    raised at each takeover; never a clock, which may fail or be set back): an older copy that decides after a newer one has
    written takes no number above it and writes nothing (else the newer copy would write no record any more). A record above
    this copy's number that names no born at all is from a copy before 0.45.0, so an older one (the load of this release with a
-   late host): this copy takes the number above it and writes, and that copy's own rule then stops it. Where the environment
-   refuses the count, born is 0 and the guard is off for that copy, as before. Failing: a load loses the background work, the
-   turn or the question that runs.
+   late host): this copy takes the number above it and writes, and that copy's own rule then stops it. A record of another
+   process's copy (another mark) moves the count above its born, as the new process counts from 1 again. **Its limit:** where
+   the environment refuses the count, born is 0 and the guard is off for that copy: an older copy that decides late may then take
+   a number above it and stop its writes, as in 0.44.0. After a downgrade to 0.44.0 its copies write no born, and the next
+   0.45.0 copy out-numbers such a record. Failing: a load loses the background work, the turn or the question that runs.
 4. **A new process whose panes wrote before the host's first answer** is not sure with no earlier copy here (`isOwn`): it reads
    no old task from the rows. Failing: a chat started anew says background for 45 minutes.
 5. **A process that will not say its mark** (only `env.get` refuses): after a minute of pings the copy goes on with none, so it
@@ -5747,9 +5749,9 @@ tests, two copies after each other, the second on exactly what the first left.
 Found by B1642's core review (no chat had such a name). Since B1682 the board writes such a name in its History lines without the
 colon ("Maps 2", `writerName`, see "A name is never the board's words" and "A chat's name with \": \" in it"), so its lines are
 read as any other chat's. Two reasons remain: the listed name "Maps: 2" no longer matches its written "Maps 2" in the readers that
-compare a line's writer with a chat's name (`heldByChat`, `buildersOf`, `reportsOf`, `activityOf`, `lastTakeAt`, the take line,
-`partnerTouchMs`), and a bare colon ("Maps:2") is not turned into a space and still stops five readers at the first ":"
-(held, handover, clearOwed, repair, historyWords). Both joins in the mod refuse such a name
+compare a line's writer with a chat's name (the list stands in "A name is never the board's words"), and a bare colon ("Maps:2")
+is not turned into a space and still stops readers at the first ":" (among them held, handover, clearOwed, repair, historyWords,
+holderTimers and the watch rules). Both joins in the mod refuse such a name
 and write nothing: the chat tool's join says why (`NAME_COLON_WHY`), a title with one gives no name (`nameFromTitle`), so the
 chat stays out. A colon is never replaced by another sign: the mod also takes a chat's name from its title (`joinByTitle`), and a
 changed name would never match it. **A chat on the list whose title gets a colon later keeps its old name** (its card is not

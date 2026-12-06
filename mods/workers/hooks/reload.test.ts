@@ -92,6 +92,8 @@ type World = Left & {
   envGetRefuses?: boolean
   /** B1645 (chat 1's review, 1): holds the app's end of a turn beneath the mod (its `next(e)`). */
   turnEndHold?: Promise<void> | null
+  /** B1645 (chat 1's decision 2, A): holds the board's answer to one work action. */
+  workHold?: { action: string; hold: Promise<void> } | null
   formHold: Promise<void> | null
   /** The app's queue: a prompt the mod types does not enter, a /clear of the mod's does not run. */
   submitHold: Promise<void> | null
@@ -353,6 +355,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     if (e.url.endsWith('/api/bridge/take')) return ok({ messages: w.waiting.splice(0), ...(w.handover === null ? {} : { handover: w.handover }) })
     if (e.url.endsWith('/api/bridge/work')) {
       const action = String(body.action)
+      if (w.workHold !== undefined && w.workHold !== null && w.workHold.action === action) await held(w.workHold.hold)
       if (action === 'pause-state') {
         if (w.pauseHold !== null) await held(w.pauseHold)
       } else {
@@ -631,6 +634,8 @@ describe('0.38.1: a load in the same process keeps the background work that runs
     expect([...new Set(said(w))]).toEqual(['idle+background'])
     expect(w.reports[0]?.run).toBe(1_000_000)
     expect(w.env).toEqual({})
+    // B1645: nothing counted the copies: born 0 is written (never left out: no born at all is a copy's before 0.45.0).
+    expect(recordOf(w).born).toBe(0)
   }, { between: later(MIN), before: { envRefuses: true }, after: { envRefuses: true } })
 
   // Right: 0.30.0's rule (F). The old conversation's shell runs on and its note may come into the new one, but it is no work of the
@@ -3707,7 +3712,7 @@ describe('B1645: small remarks about a load of the mod', () => {
     { between: later(MIN), over: silent, play: async ($, at) => {
       await silentStart($, at)
       const cell = at.w.host.kept as Cell
-      const newer = { ...(cell.value as Record<string, unknown>), copy: 2, born: 1_000_000 + 30 * MIN }
+      const newer = { ...(cell.value as Record<string, unknown>), copy: 2, born: 3 }
       at.w.host.kept = { value: newer, version: cell.version + 1 }
       await answer(at.w)
       await pass(at.clock, 10_000)
@@ -3906,7 +3911,13 @@ describe('B1645: small remarks about a load of the mod', () => {
   })
   chain('review 13: a damaged record, the panes written first, the host late: an earlier copy was here, so the rows are read', [
     { play: waits },
-    { between: damaged(() => 'x'), over: () => ({ keptFails: true, rows: [{ role: 'assistant', text: '', toolUses: [{ tool: 'Bash', tool_use_id: 'b', input: {}, result: { backgroundTaskId: 'bold1' } }] }] }), play: async ($, at) => {
+    // The panes' cells of the copy before are dropped, so a written one is surely this copy's own.
+    { between: from => {
+      const broken = damaged(() => 'x')(from)
+      const { chats: _chats, view: _view, ...host } = broken.host
+      return { ...broken, host }
+    }, over: () => ({ keptFails: true, rows: [{ role: 'assistant', text: '', toolUses: [{ tool: 'Bash', tool_use_id: 'b', input: {}, result: { backgroundTaskId: 'bold1' } }] }] }), play: async ($, at) => {
+      expect(at.w.host.chats).toBe(undefined)
       await started($)
       await pass(at.clock, 10_000)
       expect(at.w.host.chats?.version ?? 0).toBeGreaterThan(0)
@@ -3915,4 +3926,59 @@ describe('B1645: small remarks about a load of the mod', () => {
       expect(at.w.reads).toContain(400)
     } },
   ])
+
+  // ---- chat 1's decision (2), 2026-12-06
+  chain('decision 2 A: the board answers the record\'s turn end late, the host answers meanwhile: the late clear sees the message to another chat', [
+    { play: asks },
+    { over: () => ({ ...silent(), answers: { 'turn-ended': { role: 'worker', text: '', handover: { state: 'handing', envelope: HANDED } }, 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\x.txt' } } }), play: async ($, at) => {
+      await silentStart($, at)
+      let board = (): void => {}
+      at.w.workHold = { action: 'turn-ended', hold: new Promise<void>(resolve => { board = resolve }) }
+      const ended = $.turn.complete({ ...ENDED, turnId: 't1' })
+      await rest()
+      await at.clock.advance(2_000)
+      await rest()
+      await answer(at.w)
+      board()
+      at.w.workHold = null
+      await rest()
+      await pass(at.clock, 5_000)
+      await ended
+      expect(at.w.worked.filter(one => one.action === 'turn-ended').length).toBe(1)
+      expect(at.w.order.filter(one => one === 'save-log' || one === '/clear')).toEqual([])
+      expect(JSON.stringify(at.w.told)).toContain('another chat')
+    } },
+  ])
+  chain('decision 2 B: a new process after an old one of three copies counts on above it and writes its record', [
+    { play: waits },
+    { play: async ($, { clock }) => {
+      await started($)
+      await pass(clock, 5_000)
+    } },
+    { play: async ($, { w, clock }) => {
+      await started($)
+      await pass(clock, 5_000)
+      expect(recordOf(w).born).toBe(3)
+    } },
+    { between: from => ({ ...later(MIN)(from), env: {} }), play: async ($, { w, clock }) => {
+      const wrote = w.wrote.length
+      await started($)
+      await pass(clock, 5_000)
+      expect(w.wrote.length).toBeGreaterThan(wrote)
+      expect(recordOf(w)).toMatchObject({ born: 4, typedRun: w.env.WORKERS_MOD_PROCESS })
+      expect(w.env.WORKERS_MOD_COPIES).toBe('4')
+    } },
+  ])
+  copies('decision 2 D: a record above this copy\'s number that says born 0 is a counted copy\'s that could not count: nothing is written over it', waits, async ($, { w, clock }) => {
+    await started($)
+    await pass(clock, 5_000)
+    const before = recordOf(w)
+    expect(before).toMatchObject({ copy: 2, born: 2 })
+    const above = { ...before, copy: 3, born: 0 }
+    w.host.kept = { value: above, version: (w.host.kept as Cell).version + 1 }
+    const wrote = w.wrote.length
+    await pass(clock, 5_000)
+    expect(w.wrote.length).toBe(wrote)
+    expect(recordOf(w)).toEqual(above)
+  }, { between: later(MIN) })
 })
