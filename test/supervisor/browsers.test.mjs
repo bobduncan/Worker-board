@@ -265,7 +265,7 @@ test('chat 1\'s verifier of F8 (1): server.mjs reads `isShowOnly` and `historyFr
 // profile there. The board looks in both folders; a profile in .heavy is seen, and its tool's folder there is the one it may remove.
 // Mutant: only the first temp folder looked at.
 test('S12: a leaked headless Edge whose profile is in the project\'s .heavy folder is seen when that folder is one of the temps', () => {
-  const HEAVY = 'C:\\Web\\proj\\.heavy'
+  const HEAVY = 'D:\\Projects\\proj\\.heavy'
   const leaked = proc(40, 1, 'msedge.exe', LEAKED_AFTER_MS / MIN + 5, { commandLine: `msedge.exe --headless=new --remote-debugging-port=9391 --user-data-dir=${HEAVY}\\edge-cdp-b1126-k3Xp9q about:blank` })
   assert.deepEqual(watch([leaked]), [], 'the system temp alone does not see it')
   const found = watch([leaked], browserMemory(), { temps: [TEMP, HEAVY] })
