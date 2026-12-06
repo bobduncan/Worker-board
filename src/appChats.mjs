@@ -1,10 +1,12 @@
 // Source 1: the desktop app's list of chats, one JSON file per chat. The files are the app's own and can change
 // shape, so every field is checked and a file that does not fit is left out.
 
-import { readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, join } from 'node:path'
 
 import { readHead } from './files.mjs'
+import { sweepBeside, writeUnflushed } from './write.mjs'
 
 /** The app's chat files are about 200 KB. One far larger is not read. */
 const CHAT_FILE_BYTES = 4 * 1024 * 1024
@@ -183,7 +185,7 @@ function activeAt(text) {
  * folders NOT read, with the account folder's name: a chat that is only there lives in the person's other Claude account.
  */
 export async function readAppChats(dir, files = null, elsewhere = null, options = {}) {
-  const folders = await readAccountFolders(dir)
+  const folders = await readAccountFolders(dir, { keep: options.keep ?? null })
   const read = readFoldersOf(folders, options)
   noteFiles(folders, read, files, elsewhere)
   // B1535 (the verifier): the texts are no longer kept with the parses (37 MB held for good); this reader (the tests') reads them anew.
@@ -220,7 +222,10 @@ function noteFiles(folders, read, files, elsewhere) {
  * `[{ account, org, at, ids, paths, chats }]`, `ids` the app id of every chat file, `paths` the whole ones (B1535: their texts are
  * not kept), `chats` a Map from app id to the parsed chat (`parseAppChat`) of each whole file. `at` is the newest activity in it (0 for none).
  */
-export async function readAccountFolders(dir) {
+export async function readAccountFolders(dir, { keep = null } = {}) {
+  // B1790: the parse kept across restarts, when the board names its file (a whole path; anything else keeps nothing).
+  const kept = typeof keep === 'string' && isAbsolute(keep) ? keep : null
+  if (kept !== null) await loadKept(kept)
   const folders = []
   const seen = new Set()
   for (const outer of await list(dir)) {
@@ -232,14 +237,16 @@ export async function readAccountFolders(dir) {
       const ids = []
       const chats = new Map()
       const ats = []
-      for (const file of await list(folder)) {
-        if (!file.isFile() || !/^local_.*\.json$/.test(file.name)) continue
+      const files = (await list(folder)).filter(file => file.isFile() && /^local_.*\.json$/.test(file.name))
+      // B1790: a few files at a time (one by one, 1,258 stats took 0.1 s even with every stamp unchanged); kept in the folder's order.
+      const read = await pooled(files, FILES_AT_ONCE, file => chatFileOf(join(folder, file.name)))
+      for (const [index, file] of files.entries()) {
         const id = file.name.slice(0, -'.json'.length)
         ids.push(id)
         const path = join(folder, file.name)
         seen.add(path)
         // A file that cannot be read is being rewritten by the app; the next read has it. One cut short is no JSON.
-        const one = await chatFileOf(path)
+        const one = read[index]
         if (one !== null) {
           paths.push(path)
           ats.push(one.at)
@@ -251,8 +258,106 @@ export async function readAccountFolders(dir) {
     }
   }
   // A file gone from the folders is forgotten, and so is every file of a folder the board no longer reads (the app moved it: lens 2).
-  for (const path of chatFiles.keys()) if (!seen.has(path)) chatFiles.delete(path)
+  for (const path of chatFiles.keys()) if (!seen.has(path)) { chatFiles.delete(path); chatDrops += 1 }
+  // Review 4: the read never waits for the save (single-flight, its errors a miss).
+  if (kept !== null) saveKept(kept, seen)
   return folders
+}
+
+/** `work(item)` for every item, at most `most` at once; the answers in the items' order. */
+async function pooled(items, most, work) {
+  const out = new Array(items.length)
+  let next = 0
+  const one = async () => { while (next < items.length) { const at = next++; out[at] = await work(items[at]) } }
+  await Promise.all(Array.from({ length: Math.min(most, items.length) }, one))
+  return out
+}
+
+/** B1790: how many chat files are looked at at once. */
+const FILES_AT_ONCE = 16
+
+/**
+ * B1790 (B1786's cause: the board read all 1,241 of the app's chat files cold at every start, 1.3-3 s and more under load, in the
+ * state thread and again on the loop, so its first answer after a landing could pass the page's 5 s): B1535's stamp cache, kept
+ * across restarts in the board's own file (`APP_CHATS_KEPT`, localFile: never in a repository). It holds the parse only (parseAppChat's
+ * fields and the activity time) with each file's stamp, by its whole path (the same app id in two accounts is two files), never a
+ * chat's text. A kept parse counts only for a file whose stamp is still the kept one; a file changed, added or gone since is read
+ * again, as within a run. A racy read (lens 2) is never kept. Loaded once per process; saved when files were read again or gone,
+ * at the first look and then at most every KEEP_EVERY_MS, with only the files of that look (a file gone is pruned). A kept file that is
+ * not there, does not parse or was kept by another parse (PARSE_VERSION) keeps nothing; a load or save that fails is only a miss, never
+ * an error of the read. Each writer (the loop and the state thread have a module copy each; a trial board may share the project) writes
+ * beside under a name of its own and moves it in place (write.mjs); one move that fails is left for the next save, KEEP_EVERY_MS later.
+ * The read never waits for a save. Only the kept file's own folder is made: a project folder that is not there is never made again.
+ */
+export const APP_CHATS_KEPT = 'app-chats-kept.json'
+export const KEEP_EVERY_MS = 30_000
+const KEPT_VERSION = 1
+/**
+ * Chat 1's point 1 (review 1, 3): what the parse depends on, by its own code: a changed parser, helper, size limit or file reader never
+ * takes a parse kept by the one before. Every function or value the parse of one file reaches is in this one list (a new helper goes here).
+ */
+const PARSE_PARTS = [text, number, parseAppChat, activeAt, CHAT_FILE_BYTES, readHead, chatFileOf]
+export const PARSE_VERSION = createHash('sha256').update(PARSE_PARTS.map(String).join('\n')).digest('hex').slice(0, 16)
+/** The tests' seam (each module copy its own): the clock and the writer of the kept file. */
+const keepIo = { now: () => Date.now(), write: (file, data) => writeUnflushed(file, data) }
+export const setKeepIo = more => Object.assign(keepIo, more)
+let chatDrops = 0
+/** Per kept file: `{ loaded, reads, drops, savedAt, saving, saves, failures }` (the counts at its last save). */
+const keptFiles = new Map()
+
+const isMark = value => typeof value === 'string' && /^\d+(\.\d+)?:\d+$/.test(value)
+const isChat = value => value === null || (value !== null && typeof value === 'object' && typeof value.title === 'string' && typeof value.cliSessionId === 'string')
+
+async function loadKept(file) {
+  let state = keptFiles.get(file)
+  if (state !== undefined) return state.loaded
+  state = { reads: chatReads, drops: chatDrops, savedAt: -Infinity, saving: null, loaded: null, saves: 0, failures: 0 }
+  keptFiles.set(file, state)
+  // Review 9: what a board killed mid-save left beside it (best effort, not awaited).
+  void sweepBeside(file).catch(() => {})
+  state.loaded = (async () => {
+    let raw
+    try { raw = JSON.parse(await readFile(file, 'utf8')) } catch { return }
+    if (raw?.version !== KEPT_VERSION || raw.parse !== PARSE_VERSION || raw.files === null || typeof raw.files !== 'object') return
+    for (const [path, one] of Object.entries(raw.files)) {
+      if (chatFiles.has(path) || !isMark(one?.mark) || !isChat(one.chat) || !Number.isFinite(one.at)) continue
+      chatFiles.set(path, { mark: one.mark, racy: false, chat: one.chat, at: one.at })
+    }
+    // What was loaded is no change to save.
+    state.reads = chatReads
+    state.drops = chatDrops
+  })()
+  return state.loaded
+}
+
+/** The tests': the kept file's save under way (it never fails), and how many saves were written and failed. */
+export const appChatsKeptSaving = file => keptFiles.get(file)?.saving ?? Promise.resolve()
+export const appChatsKeptCounts = file => ({ saves: keptFiles.get(file)?.saves ?? 0, failures: keptFiles.get(file)?.failures ?? 0 })
+
+/** Starts the save when one is due (never awaited by a read): single-flight, its errors a miss, at most every KEEP_EVERY_MS. */
+function saveKept(file, seen) {
+  const state = keptFiles.get(file)
+  if (state === undefined || state.saving !== null) return
+  if (state.reads === chatReads && state.drops === chatDrops) return
+  if (keepIo.now() - state.savedAt < KEEP_EVERY_MS) return
+  const [reads, drops] = [chatReads, chatDrops]
+  const files = {}
+  for (const [path, one] of chatFiles) if (!one.racy && seen.has(path)) files[path] = { mark: one.mark, chat: one.chat, at: one.at }
+  state.saving = (async () => {
+    try {
+      // Review 8: the kept file's own folder only, never a project folder that is not there.
+      await mkdir(dirname(file)).catch(error => { if (error?.code !== 'EEXIST') throw error })
+      await keepIo.write(file, JSON.stringify({ version: KEPT_VERSION, parse: PARSE_VERSION, files }))
+      Object.assign(state, { reads, drops, saves: state.saves + 1 })
+    } catch {
+      // Review 2: not kept this time (a full disk, a file held, no folder): only a miss, tried again KEEP_EVERY_MS later.
+      state.failures += 1
+    } finally {
+      // Review 2, 4: whatever happened, the next save may run, and not before KEEP_EVERY_MS.
+      state.savedAt = keepIo.now()
+      state.saving = null
+    }
+  })()
 }
 
 /**
@@ -274,7 +379,7 @@ async function chatFileOf(path) {
     const stats = await stat(path)
     mark = `${stats.mtimeMs}:${stats.size}`
   } catch {
-    chatFiles.delete(path)
+    if (chatFiles.delete(path)) chatDrops += 1
     return null
   }
   const kept = chatFiles.get(path)
@@ -285,7 +390,7 @@ async function chatFileOf(path) {
   const head = await readHead(path, CHAT_FILE_BYTES)
   chatReads += 1
   if (head === null || !head.isWhole) {
-    chatFiles.delete(path)
+    if (chatFiles.delete(path)) chatDrops += 1
     return null
   }
   const one = { mark, racy: readAt - Number(mark.split(':')[0]) < RACY_MS, chat: parseAppChat(head.text), at: activeAt(head.text) }
@@ -298,7 +403,7 @@ async function chatFileOf(path) {
  * stamp: what the state build takes in place of the files' texts, so the 37 MB are neither parsed again nor copied to its thread.
  */
 export async function readAppChatList(dir, files = null, elsewhere = null, options = {}) {
-  const folders = await readAccountFolders(dir)
+  const folders = await readAccountFolders(dir, { keep: options.keep ?? null })
   const read = readFoldersOf(folders, options)
   noteFiles(folders, read, files, elsewhere)
   return read.flatMap(folder => [...folder.chats.values()])

@@ -104,7 +104,7 @@ import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
 import { guardWaiting, keepTripped, lookAtWaiting } from './src/guardWaiting.mjs'
-import { keptRows, productPlanFile, readMove, recapRowsNow } from './src/sources.mjs'
+import { appChatsKeptOf, keptRows, productPlanFile, readMove, recapRowsNow } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
@@ -144,7 +144,7 @@ import { goFileOf } from './src/work/goliveGo.mjs'
 import { patientReportCheck } from './src/work/check.mjs'
 import { ownerRule } from './src/testOwner.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
-import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
+import { deliverWork, mayWake, pullFor, sendOnce, sendWord } from './src/work/deliver.mjs'
 import { listedWhere, parseList, readAccountFolders } from './src/appChats.mjs'
 import { SIDE_CHATS_FILE, SIDE_WORD, sideChatsOf, sideFullMarkOf, sideKeepOf, sideKeptFor, sideKeptOf, sideKeyOf, sideSessionOf, sideWordFor, sideWordOf } from './src/work/sideWord.mjs'
 import { accountWatch } from './src/appAccount.mjs'
@@ -1149,7 +1149,7 @@ async function main(args) {
     record: join(HERE, 'data', 'app-account.json'), chatHome: resolve(HERE, chatHomeOf(config)), clock, log: line => console.log(line),
     // The tests' boards run fast (as WORKER_BOARD_TICK_MS); the board itself waits the minute after the app came back.
     ...(process.env.WORKER_BOARD_ACCOUNT_SETTLE_MS !== undefined && Number(process.env.WORKER_BOARD_ACCOUNT_SETTLE_MS) >= 0 ? { settleMs: Number(process.env.WORKER_BOARD_ACCOUNT_SETTLE_MS), everyMs: 500 } : {}),
-    folders: () => readAccountFolders(config.appSessions),
+    folders: () => readAccountFolders(config.appSessions, { keep: appChatsKeptOf(config) }),
     list: async () => parseList(await readFile(chatFile(config, 'chats', 'list.json'), 'utf8').catch(absentAs(''))),
     // B1283 (F37): the one ask per switch away, in the board's name (as the asset queue's), read back by its id; a copy that only shows asks nothing.
     ask: isShowOnly ? null : {
@@ -3664,7 +3664,7 @@ async function main(args) {
         asks: asksOf(stored.items),
       }
     },
-    readFolders: () => readAccountFolders(config.appSessions),
+    readFolders: () => readAccountFolders(config.appSessions, { keep: appChatsKeptOf(config) }),
     writers: {
       wakes,
       saveWakes: async () => wakesChanged(),
@@ -5431,7 +5431,7 @@ async function main(args) {
           const due = (state.sideWordsDue ?? []).filter(one => sideWordOf(store.outbox(), sideKeyOf(one.id, one.wait)) === null)
           if (due.length > 0) {
             const chats = sideChatsOf((await readHead(localFile(config, SIDE_CHATS_FILE), 16 * 1024).catch(error => { loops.failed('side-chats', error); return null }))?.text ?? '')
-            const folders = await readAccountFolders(config.appSessions).catch(error => { loops.failed('side-chats-folders', error); return null })
+            const folders = await readAccountFolders(config.appSessions, { keep: appChatsKeptOf(config) }).catch(error => { loops.failed('side-chats-folders', error); return null })
             const whereOf = folders === null ? null : id => listedWhere(id, folders, { account: state.account?.board ?? null })
             for (const one of due) {
               if (sideWordOf(store.outbox(), sideKeyOf(one.id, one.wait)) !== null) continue
@@ -5700,10 +5700,15 @@ async function main(args) {
           }
           return done
         },
-        wake: async ({ chat, id, text, key }) => sendOnce({
-          dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
-          now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
-        }),
+        // B1705: a word that could not be written is a wake that failed (the loop tells it and tries again), never "woken before".
+        wake: async ({ chat, id, text, key }) => {
+          const { message, failed } = await sendWord({
+            dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
+            now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
+          })
+          if (failed !== null) throw new Error(`its word could not be written: ${failed}`)
+          return message
+        },
         // B1693 (chat 1's review): old-hold's failed words closed as dropped before its note to Main; false when one could not be (taken or
         // sent again meanwhile): the rule decides anew at its next look.
         closeWords: async (ids, why) => {

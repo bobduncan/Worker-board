@@ -17,7 +17,8 @@ import { syncRunner } from '../../src/supervisor/loop.mjs'
 import { REPAIR_RULES, findStuck } from '../../src/supervisor/rules/repair.mjs'
 import { WATCH_RULES, reviewLateOf } from '../../src/supervisor/rules/watch.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
-import { deliverWork, sendOnce } from '../../src/work/deliver.mjs'
+import { deliverWork, sendOnce, sendWord } from '../../src/work/deliver.mjs'
+import { serverWake } from '../serverWake.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import { ANSWERED_WHY, UNASKED_WHY, reviewWaitOf } from '../../src/work/resultCheck.mjs'
 import { share, writeStore } from '../../src/work/store.mjs'
@@ -81,14 +82,20 @@ async function board(t, items) {
     write: async () => writeStore(work, { items: self.items, activities: [{ name: 'Lamps', steps: ['B7', 'B8'] }] }, undefined, { now: T0 }),
     found: (now, { partner = PARTNER, pause = null } = {}) => findStuck({ items: self.items, lanes: [], partner, hasPartner: true, now, outbox: outbox.outbox(), pause }).filter(one => one.check === 'unchecked'),
     /** The server's wake port (server.mjs, the supervisor's `wake`). */
-    wake: (key, now, { chat = 'Partner', id = 'B7', text = 'file or name its ask' } = {}) => sendOnce({
-      dir: work, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox, state: {}, now, maxChars: 2000, newId, keep: KEEP,
-    }),
+    wake: (key, now, { chat = 'Partner', id = 'B7', text = 'file or name its ask' } = {}) => serverWake({
+      sendWord, sendOnce, workWords, randomBytes: () => ({ toString: () => newId() }), workDir: work, store: outbox,
+      readState: async () => ({}), clock: () => now, config: { maxMessageChars: 2000 }, keep: KEEP,
+    })({ chat, id, text, key }),
     sync: async (now, more) => {
       const sent = []
       for (const one of self.found(now, more)) {
         assert.equal(one.fix.do, 'wake')
-        if (await self.wake(one.key, now, { chat: one.fix.chat, id: one.fix.id, text: one.fix.text }) !== null) sent.push(one.key)
+        // A word that can't be written is a wake that failed (the server's port throws): nothing went.
+        const given = await self.wake(one.key, now, { chat: one.fix.chat, id: one.fix.id, text: one.fix.text }).catch(error => {
+          assert.match(error.message, /^its word could not be written: /)
+          return null
+        })
+        if (given !== null) sent.push(one.key)
       }
       return sent
     },
