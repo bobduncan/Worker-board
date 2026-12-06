@@ -6,6 +6,7 @@
 import { open, readFile } from 'node:fs/promises'
 
 import { gapsOf, isMarkOnly } from './history.mjs'
+import { wordOf } from './outboxFold.mjs'
 import { modelOf } from './work/effort.mjs'
 import { match } from './work/handOut.mjs'
 import { BAN_WHY_MARK } from './work/handover.mjs'
@@ -484,11 +485,18 @@ const readLines = async file => {
 }
 const readJson = async (file, fallback) => JSON.parse(await readFile(file, 'utf8').catch(absentAs(JSON.stringify(fallback)))) ?? fallback
 
-/** The outbox keeps a record as several lines (its first, then each change of state): merged by id. */
+/**
+ * The outbox keeps a record as several lines (its first, then each change of state): merged by id. B1717: as the board's one fold
+ * (src/outboxFold.mjs `wordOf`): the lines of one process in their own order; `w` is the line's, never the record's.
+ */
 export function mergedOutbox(lines) {
   const byId = new Map()
-  for (const line of lines) if (typeof line?.id === 'string') byId.set(line.id, { ...(byId.get(line.id) ?? {}), ...line })
-  return [...byId.values()].filter(record => Number.isFinite(record.at))
+  for (const line of lines) {
+    if (typeof line?.id !== 'string') continue
+    if (byId.has(line.id)) byId.get(line.id).push(line)
+    else byId.set(line.id, [line])
+  }
+  return [...byId.values()].map(wordOf).filter(record => Number.isFinite(record.at))
 }
 
 /** A closed line's measured fields, from the actions and the history's gap lines. */

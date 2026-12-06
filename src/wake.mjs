@@ -751,7 +751,10 @@ function orderOf(state) {
 
 /** The step a lane holds that its resume names: its task's step first, else the oldest taken or in progress. */
 const heldStepOf = lane => {
-  const held = (lane.storeSteps ?? []).filter(one => one.state === 'taken' || one.state === 'in progress')
+  // B1657 (chat 1's must 2): and a step back with it after a failed check (its row's `held`, work/held.mjs heldOf, by the one rule): an
+  // asleep holder on the sequence gets its "go on" line from the hand-over, never the generic line at once.
+  const back = lane.held?.state === 'review' && typeof lane.held.id === 'string' ? [{ id: lane.held.id, title: lane.held.title ?? '', state: 'review' }] : []
+  const held = [...(lane.storeSteps ?? []).filter(one => one.state === 'taken' || one.state === 'in progress'), ...back]
   return { held, step: held.find(one => one.id === lane.task?.stepId) ?? held[0] ?? null }
 }
 

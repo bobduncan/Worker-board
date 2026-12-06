@@ -390,8 +390,9 @@ config.json that still has them is read without complaint and they are ignored.
 sequence that holds a task and has stopped (its lane Stopped, Not running or Unknown, not working) gets one "go on with
 B12 from your checkpoint" line after `resumeAfterMinutes` of the board's running time (the person's pause and the time
 the board was off left out); its task goes back on the list with its checkpoint `giveBackAfterMinutes` after that line
-when the worker made no progress (no checkpoint, no take, no turn). Never for a task with an open ask, one the person
-stopped, a worker being removed, a step in review, a paused board or a chat paused for a limit. At most two "go on" lines
+when the worker made no progress (no checkpoint, no take, no turn). B1657: a step the board's check sent back to its worker
+counts as held by it too (its row "Stopped · B<n> is back with it since HH:MM"; the line says what the check found). Never for a
+task with an open ask, one the person stopped, a worker being removed, another step in review, a paused board or a chat paused for a limit. At most two "go on" lines
 per worker and task. The give-back is the flow's server move "the board gives it back" (examples/work/flow.json): a
 project's older flow.json without it gives nothing back, and the board says so once in board.log.
 `supervisorModel` (`"sonnet"` or `"opus"`, `"sonnet"` unless set) and `supervisorEffort` (a level of the app's, `"low"` unless
