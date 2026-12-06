@@ -323,6 +323,10 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   target is refused the first time: fix it in this step now, then report. Only when it cannot pass in this step, report again
   with the same points and say why in the result: that report goes through, and the result check decides. The independent
   result check still decides every point; your self-check is no evidence for the checker, who ticks every point itself.
+  A point chat 1, the partner or a review moved or changed during your build: ask Main at once for a work note of your step
+  with `Changes point:` / `Now:` lines (B1682) and report only after it is filed; the check follows the note, not your words.
+  A look step: a veto from your own judges is a fail, whatever the middle score; a middle score under the target, or within the
+  judges' spread (about 5) of it, goes to the person as a look ask ("keep it at N, or try again?") before any merge or report.
 - Long background runs of your own (mutant runs, measures) go through the queue with the `yield:` prefix
   (`node tools/one-at-a-time.mjs yield:<name> -- <command>`): such a run is stopped when a go-live needs the slot and starts over
   later, so its command must be safe to kill and rerun (mutants in a scratch copy, or put back at its start). Never an

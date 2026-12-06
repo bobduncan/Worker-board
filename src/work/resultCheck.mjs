@@ -293,7 +293,10 @@ const missWords = miss => [miss.fails.length > 0 ? `fails ${miss.fails.length} p
 const missIt = miss => (miss.fails.length > 0 && miss.under === null ? (miss.fails.length === 1 ? 'it' : 'them') : 'that')
 
 /** The refusal (409) of a first report whose self-check misses: fix it in this step now; a second report with the same miss goes through. */
-export const selfCheckRefused = (id, miss) => `Your self-check ${missWords(miss)}: fix ${missIt(miss)} in ${id} now, then report (a point only the person can judge is an "ask:" point). When it cannot pass in this step, report again with the same points and say why in the result: the result check then decides.`
+export const selfCheckRefused = (id, miss) => `Your self-check ${missWords(miss)}: fix ${missIt(miss)} in ${id} now, then report (a point only the person can judge is an "ask:" point). When it cannot pass in this step, report again with the same points and say why in the result: the result check then decides. ${POINT_MOVED}`
+
+/** First-check-pass (B1653, B1786, B1718: points changed with no note in time): the refusal names the rule of roles/worker.md, the self-check. */
+export const POINT_MOVED = 'A point chat 1, the partner or a review moved or changed needs Main\'s work note with "Changes point:" / "Now:" lines before you report again: the check follows the note, not your words (roles/worker.md, the self-check).'
 
 /** What the answer says when a report with the same miss goes through: the check will fail it. */
 export const selfCheckStands = miss => `Your self-check still ${missWords(miss)}: the result check will fail ${missIt(miss)} and make a fix step.`
