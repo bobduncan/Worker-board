@@ -18,6 +18,7 @@ import { checkSay } from '../src/say.mjs'
 import { buildState } from '../src/state.mjs'
 import { memoryStore } from '../src/store.mjs'
 import { workApi } from '../src/work/api.mjs'
+import { DEFAULT_FLOW } from '../src/work/flow.mjs'
 import { lineFileOf, readLine } from '../src/work/goliveLine.mjs'
 import { giveBackWords } from '../src/work/holderTimers.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
@@ -67,6 +68,8 @@ async function garden(work) {
   const dir = await mkdtemp(join(tmpdir(), 'refine-back-'))
   const data = await mkdtemp(join(tmpdir(), 'refine-back-data-'))
   await writeStore(dir, migrateBacklog('## Lamps\n- [ ] B1 Trim the wicks\n- [ ] B2 Sweep the paths\n', { now: START }), undefined, { now: START })
+  // The person's own flow.json, with the line (part B, chat 1's re-check: a board without the file keeps no go-live line).
+  await writeFile(join(dir, 'flow.json'), JSON.stringify(DEFAULT_FLOW))
   const g = {
     dir, now: START + MIN, outbox: [], cards: {}, closed: [], chats: Object.keys(ROLES), kept: { since: 2, queuedBefore: [], waiting: [] },
     call: (chat, body, more = {}) => workApi(chat === 'server' || chat === 'person' ? body : { chat, ...body }, {

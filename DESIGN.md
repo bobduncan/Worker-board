@@ -11265,7 +11265,8 @@ left): the step moves in progress → in line (a state in no hold set, no Waits 
 (src/work/goliveLine.mjs, the file is the line's truth). The worker is free at once; its move into the line counts as its report for the
 clear and for a check that fails later (reportLines.mjs `isHandedIn`, read by clearOwed.mjs and handover.mjs; the landing's own
 "in line → review" is the board's, never a report of its worker there). The runner (src/goliveRunner.mjs, the mode-writer board
-only, every 30 s) lands one at a time: never while the line is stopped, Pause all is on, the CPU mode is not full or a landing holds the
+only, every 30 s) lands one at a time: never while the line is off (the person's flow.json without the line's moves: a landing already
+running is still settled), the line is stopped, Pause all is on, the CPU mode is not full or a landing holds the
 lock. It looks at the branch on origin first (`ls-remote`), merges origin/main itself in a temp worktree (the head recorded as `pushing`
 before the push), re-reads the item just before land.ps1 (a hold or take-out during the merge stops the start), starts land.ps1 detached
 and hidden, and reads the result from landings.jsonl by branch and head in the landing's window (a refusal without a head by branch).
@@ -11587,6 +11588,97 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
 Tests: test/away.test.mjs, test/awayKeepers.test.mjs, test/awayLimiter.test.mjs, test/awayRound2.test.mjs, test/awayReview.test.mjs (the core
 review), test/cpuLowEnd.test.mjs (with the Low fix), test/testSlots.test.mjs (with the number of test runs). No test starts a keeper.
 
+## Part B of the go-live line, the review's fixes (2026-12-01, chat 1's core review of adfb90ef)
+
+**The one rule: a go is no hold.** An item of the line has three things that are kept apart (src/work/goliveLine.mjs, goliveRunner.mjs):
+- `held`: a hold by Main or the person (`line-hold`, theirs alone) or a second could-not-check. No go ever changes it; `line-hold off` ends
+  only it. An item still waiting for chat 1's go stays where it is, and the answer says so.
+- The go: ONE function says whether an item may land now (`mayLand`): waiting, not held, the line not stopped, its step in line by its own
+  file, and a go that stands for the branch (goliveGo.mjs `goFor`: the newest decision for the branch, a go or a withdrawal) covering the
+  exact head that would land (`goCoverage`). `pick` uses it, and so does the last look before land.ps1, always, also for an item with no
+  stored go at all.
+- `waitsGo`, `waitsGoSince`, `goWhy` and `goHead` only tell the status and review-held what to show; no decision reads them. The runner
+  writes their History lines with `line-said` (a server action that changes no hold).
+
+**goCoverage on real git** (review 1): main is fetched first and its own commits are left out of the listing (`rev-list --parents go..head
+^refs/remotes/origin/main`); every remaining commit must be a merge with a parent on origin/main whose re-merge (`show --remerge-diff`, read
+in full: the files with a diff, DESIGN.md apart, and the "remerge CONFLICT" lines a modify/delete conflict kept by hand leaves) names
+nothing. Review 4: a withdrawal takes back every standing go of the branch, and a head whose later go was taken back is refused even where
+an older go would cover it (`takenBackAfter`). Tests: test/work/goliveGit.test.mjs on small real repositories (main moved by plain commits
+and by merges, two merges in a row, a side branch, an older main in the board's checkout, a merge resolved by hand, a modify/delete kept
+either way, mergeMain's push and conflict), test/work/goliveLine.test.mjs with the fake git whose answers are git's.
+
+**The order before land.ps1** (review 5): the merge, then goCoverage's fetches, then ONE last look with no network after it (`lastLook`):
+the item, the line, the step's own file, the go (still the same record), the pause, the mode, the lock, and the board's `refs/heads/<branch>`
+at the merged head; then land.ps1. **The pushed heads** (review 8): every head the runner pushed itself is kept on the item (`pushed`) until
+it leaves the line; `pushing` is only the push under way, so a push that fails later never returns the step as "moved on origin".
+**The lock's pid** (review 9): `lockPidOf` uses lockBusy's rule, a lock not refreshed for STALE_LOCK_MS stands for no pid; a landing seen
+running again loses its gone mark. **The awake clock** (review 6): the record of sleeps is the board's own off stretches (the history's
+gap lines, afterSleep.mjs `gapsNow`), one record for the runner (the landing's age against the cap) and the state (the go waits), so it
+holds over a restart and a night; a pass that only took long writes no gap. Its limits: a sleep shorter than GAP_MS (3 minutes) counts
+as awake, and a gap ends at the board's first look after the wake or the start (store.mjs `tick` writes a chat's change or a `ran`
+line then; up to one tick, a minute live), so up to that much of a wake counts as asleep. The same gaps are read once per look and
+handed to the runner, the state thread and the Supervisor's view. **tools/go.mjs** (review 7): the ls-remote first, then the
+file read, changed and written under `golive-gos.json.lock`; only a missing file is empty, a torn or busy one is refused and left.
+**The server** (review 10): a `work line` call without `branch` means the step's own Branch (read fresh, git asked for it), and the API
+gets the gos file, so an item with a go at its exact head says so from its entry; test/lineServerBoard.test.mjs runs it through the server.
+
+**Chat 1's read of the fixes (2026-12-01):** (1) the head an item would land from is ONE function, `landHeadOf` (since the one fact: the
+item's head, which is origin's), for pick, the go's settling, the status and the wait's words, so a go given on origin's head after the
+runner's merge is found. (2) Nothing is awaited between the last look's final reads and land.ps1: `lastLook` reads the step's file
+first (local git), then the step's file, the line, and last the go, the pause, the mode and the lock; the History line of the start is
+written after it. (3) An answer git could not give (`cannot`: origin unreadable) or a gos file that cannot be read now changes nothing
+shown and starts nothing; the last real answer stands, and the loop shows a failure after four looks in a row without any answer. (4)
+Main is fetched once per look for every item, a head the checkout holds needs no fetch of its branch, an answer is remembered by what it
+was about (branch, head, go, origin/main's head), and a running landing is settled before any network call.
+
+**What `failing` looks like** on a step that comes back from the line: the Returned field's "failing: <files>" is the landing line's own
+list when red files were run again (idea 2), else the gate log's red files, else F89's guard output beside the gate log.
+
+**The one fact (chat 1's small check of ed7b05ab, 2026-12-01): the head an item lands is the head origin has for its branch.** Every look
+reads origin's heads once, in one `ls-remote` naming main and every waiting branch (goliveRunner.mjs `originHeads`); an answer without
+main, or none, means origin was not read: nothing changes and nothing starts. Every waiting item takes that head (`takeOriginHeads`):
+the runner's own merge, a push whose answer was lost and a builder's new commit are one case, said in one History line ("takes the
+head origin has for <branch> now: ..."); a new commit is taken over, never given back; the go must cover exactly that head (`goCoverage`:
+the go's head, or clean merges of main on it). `pushing` and `pushed` decide nothing (kept for `landedOnMain`; cleared when the step goes
+in again with another head). `mergeMain` merges from origin's head and must find the item's head there: elsewhere is a move during the
+look, nothing is merged, the next look takes it (`again`); the pushed merge is recorded as the item's head right after the push, before
+`update-ref`. A branch missing from origin's answer goes back only when it is missing in two looks in a row, never while the line is
+stopped or paused or the item is held; one whose head is already on main is landed all the same. A fault's wait is cleared for a
+builder's commit and kept for the line's own merge. A landing without its pid on the item (the pid's write failed, or the board stopped
+right after land.ps1 started) is found by the lock's -By (`lockPidFor`: `lineBy(item)`, fresh lock), asked at every look while it has no
+pid (it may be marked gone at the first look, before land.ps1 took its lock; the mark goes when the pid is found). The start is
+written ('landing', no pid) before the last look and goes back to 'waiting' on a no; the line file is written beside itself and moved
+in place, its temp removed on a failure. A coverage answer git cannot give is counted per step (held items left out) and shown with the
+step id and git's words from the fourth look (`warn`, the `golive-coverage` loop); only a failed `ls-remote` or fetch of main concerns the
+whole line. `byHandOf` refuses whatever is not known clean: exactly two parents, names from `--name-status -z --no-renames`, only a
+plain change of DESIGN.md allowed. A go reason is cut to one form of at most 300 characters (the first three files and "and N more")
+before it is compared or saved. tools/go.mjs changes the gos file under a lock that names its owner: EPERM, EACCES and EBUSY mean busy,
+a stale lock is checked again right before it is taken over, a run removes only its own lock, and a failed release still answers
+"recorded". The real-git tests of it all: test/work/goliveGit.test.mjs.
+
+**land.ps1 -Head and the line (fault 2).** The runner passes the merged head it approved to land.ps1 (`-Head`, live since 4e8f4806: "Going
+live: tools/land.ps1") and never moves the main checkout's local branch (no update-ref); `startLand` refuses to start without a full head.
+
+**Part B's last check (2026-12-01, chat 1's review of 7e4d78a4): five faults in the order of events.** (1) A lost landing settles:
+`landingResult` answers `{ kind: 'running' }` for a landing that runs, and only that clears a gone mark; null (gone and marked, the 20
+minutes not over) changes nothing, so the 20-minute rule fires at the real 30-second pace; an item without a pid asks the lock (`lockPidFor`)
+at every look, also while marked, and writes the pid and clears the mark together. (2) The local branch decides nothing: the runner no longer
+runs update-ref; land.ps1 gets the merged head (`-Head`), and the last look reads the step's file, the line, then the go, the pause, the
+mode and the lock. roles/worker.md says how a fix reaches a branch in the line: take origin's head over first (the line may have merged
+main there); a plain push git refuses is never forced. (3) A landing that ended as landed reads origin's head once (main in the answer)
+before anything is recorded (`afterLanding`): gone or on main: landed; another head: the item stays in the line with it and waits for a go,
+one History line says which head went live and which comes next; no good answer: nothing recorded, the item stays 'landing' (nothing else
+starts), a loop error after four looks. Before a start, `landedOnMain` counts the item's current head alone; the heads the line pushed count
+only for a branch gone from origin or for the landing that just ran. (4) ONE list, `NEW_HEAD_CLEARS` (goliveLine.mjs), says what a builder's
+new head clears, for `withItem` and the take-over alike (pushed heads, go, wait, fault, could-not-check marks, the landing's fields); the
+line's own merge keeps the fault and could-not-check marks; `held` is never cleared. (5) Until land.ps1 has been started, any error of the
+last look (a failed read, a runLand that throws at once) is a no: the item goes back to 'waiting' with the writes' usual retries and the
+next look tries again; `readLine` retries a busy file. Small: the golive-coverage warning clears when its step leaves, is held, gets a new
+head or when no step is at four looks any more; no "undefined:" and no look count in a loop error's words (one log line per cause);
+`gitCall` answers NO_ANSWER (-1) with the reason when git did not run or was cut off, which every reader counts as "cannot"; `byHandOf` reads
+git's own lines only, never file content. The driver (test/work/goliveDrive.test.mjs): the real runner on made-up repositories, random
+orders of events from fixed seeds, with the checks the review named.
 ## The Away switch, part 3: its own number of test runs (2026-12-01, chat 4; chat 1's decisions)
 
 - **One number.** `testSlotsAway` (src/config.mjs: 1 to 3, this PC's key) counts while Away is on and its end has not passed, else `testSlots`.

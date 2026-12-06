@@ -12,6 +12,8 @@ import { holderLine } from './work/holders.mjs'
 /** The words the page uses for each loop. A loop without one is shown by its name. */
 export const LOOP_WORDS = {
   look: 'the board\'s look',
+  'golive-line': 'the go-live line\'s look',
+  'golive-coverage': 'the go-live line\'s check of a go',
   reconcile: 'delivery',
   'approve-recaps': 'approving recaps',
   check: 'the check after a report',
@@ -57,6 +59,7 @@ export const LOOP_WORDS = {
   // fails is logged here, a missing file counts as none.
   'golive-pause': 'reading the pause file for the go-live line',
   'golive-step': 'reading a go-live step\'s own file',
+  'line-git': 'asking git whether a branch for the go-live line is on origin at its head, with no worktree left',
   'golive-line': 'the go-live line\'s look',
   'golive-line-read': 'reading the go-live line for the page',
   // F74: the put-down's push check, asked of git before a `step` or `block` call enters the store's queue (server.mjs `pushedAheadOf`).

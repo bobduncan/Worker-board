@@ -299,7 +299,8 @@ export async function readStore(dir, fs = files, { mark = UNMARKED } = {}) {
   const pause = parsePause(await readOr(fs, join(dir, PAUSE_FILE), null))
   // Partner answers (2026-10-19): whether the partner answers detail questions first; on unless switched off.
   const partnerAnswers = parsePartnerAnswers(await readOr(fs, join(dir, PARTNER_FILE), null))
-  return { exists: true, items, ...listed, lastIds, flow: read.flow, problems, viewKept, pause, partnerAnswers }
+  // P3 (chat 1's re-check): `flowFile` says whether the person's own flow.json is there (the default flow stands in for a missing one).
+  return { exists: true, items, ...listed, lastIds, flow: read.flow, flowFile: flowText !== null, problems, viewKept, pause, partnerAnswers }
 }
 
 /** Writes one item to `<dir>/<Id>.md`; with `expected` (the file's text the change was made from) only while it holds that. */
