@@ -101,6 +101,8 @@ export const TEST_TIMEOUT_MS = 10 * 60 * 1000
 export const STALL_MS = 15 * 60 * 1000
 const WATCH_MS = 30 * 1000
 const REPORTER = pathToFileURL(fileURLToPath(new URL('./openFilesReporter.mjs', import.meta.url))).href
+/** F129: the runner that keeps the files in the order given (node --test sorts them), started with the same words (tools/orderedRun.mjs). */
+export const ORDERED_RUN = fileURLToPath(new URL('./orderedRun.mjs', import.meta.url))
 
 const positive = (value, fallback) => {
   const number = Number(value)
@@ -353,6 +355,8 @@ export function runTests({
   lastLine = null,
   // One check: where the reporter's lines go, and stay when the run ends or is stopped (stoppedRun); a temporary file unless given.
   eventsFile = null,
+  // F129: the files start in the order given (a go-live's main run: the longest first), through ORDERED_RUN in place of node --test.
+  ordered = false,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -389,7 +393,7 @@ export function runTests({
     '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${events}`,
     ...files,
   ]
-  const child = start(node, args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true })
+  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true })
   if (child.pid) {
     lower(child.pid, priority)
     // F68: the priority node --test has (its test files inherit it), the asked one when it cannot be read.
@@ -521,8 +525,13 @@ if (direct) {
       return run.status === 0 ? run.stdout : null
     }
     const changed = changedFiles(git)
-    const picked = goliveFiles({ all: testFiles(process.cwd()), changed })
-    for (const line of [...picked.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
-    runTests({ files: picked.files, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
+    const all = testFiles(process.cwd())
+    const picked = goliveFiles({ all, changed })
+    // F129: the longest files first, by the newest landed go-live's times (src/testOrder.mjs), unless the main checkout's switch is off.
+    // Loaded here, as the guards' list is: the copies of this tool that only read a stopped run (landScriptFull.test.mjs) need no more files.
+    const { orderHere } = await import('../src/testOrder.mjs')
+    const order = orderHere({ files: picked.files, all, git })
+    for (const line of [...picked.lines, ...order.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
+    runTests({ files: order.files, ordered: order.ordered, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
   } else runTests({ files, priority, eventsFile }).then((code) => process.exit(code))
 }
