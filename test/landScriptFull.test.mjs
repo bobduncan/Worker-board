@@ -21,7 +21,7 @@ import { excusedOwed } from '../src/goliveExcused.mjs'
 import { LAND_TEST } from '../src/goliveFiles.mjs'
 import { failingFiles, hhmm } from '../src/landing.mjs'
 import { HAND_OFF_LABEL } from '../tools/one-at-a-time.mjs'
-import { assertCleanedUp, cleanEnv, copiedAside, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep, endStarted, stillRuns, written } from './landWorld.mjs'
+import { assertCleanedUp, cleanEnv, copiedAside, boardAnswer, boardAnswers, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep, endStarted, stillRuns, written } from './landWorld.mjs'
 import { endRuns, runTree } from './runTree.mjs'
 
 /** One check: files of this repository for a made-up branch, as `world.branch` takes them. */
@@ -219,7 +219,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       assert.equal(landed.status, 0, landed.out)
       assert.ok(lines(landed.out).some(line => line === `note: an inspector listens on ${inspector} at the ${world.ports[0]} board's child (pid ${child.pid}); no client is attached, going on`), landed.out)
       assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
-      assert.equal((await boardState(world.ports[0])).commit, head.slice(0, 7))
+      assert.equal((await boardAnswer(world.ports[0])).commit, head.slice(0, 7))
     })
 
     test('a board that drops right after the fast-forward (its own self-update) is waited for and comes back by itself: landed, no start-board, no restart asked', LONG, async t => {
@@ -250,7 +250,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       assert.ok(lines(ran.out).some(line => /^note: the push to origin said it failed \(timed out after 15 s\), but origin\/main has [0-9a-f]{7}: going on$/.test(line)), ran.out)
       assert.equal(git(world.remote, 'rev-parse', 'main'), head)
       assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
-      for (const port of world.ports) assert.equal((await boardState(port)).commit, head.slice(0, 7))
+      for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, head.slice(0, 7))
       assert.equal(world.landings()[0].result, 'landed')
     })
   })
@@ -298,7 +298,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const world = await makeWorld(t)
     world.branch('feat')
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     world.config({ gateBoard: world.gate('board-fail') })
     const ran = await world.land('feat')
     // B1773 (it failed once under load and left no words): every failure here carries what land.ps1 and the gate said.
@@ -315,7 +315,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(line.after, null, said)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before, said)
     assert.equal(git(world.remote, 'rev-parse', 'main'), world.before, said)
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was, `the boards answer as before (before: ${JSON.stringify(was)})${said}`)
+    assert.deepEqual(await boardAnswers(world), was, `the boards answer as before (before: ${JSON.stringify(was)})${said}`)
     assertCleanedUp(world, said)
   })
 
@@ -884,7 +884,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const world = await makeWorld(t)
     world.branch('feat')
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     const trace = 'node D:\\tools\\trace.mjs'
     writeFileSync(world.processesFile, JSON.stringify([
       { pid: 7001, ppid: 1, name: 'node.exe', commandLine: `node ${join(world.main, 'server.mjs')}` },
@@ -903,7 +903,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
     assert.equal(git(world.remote, 'rev-parse', 'main'), world.before)
     assert.equal(git(world.trial, 'rev-parse', 'HEAD'), world.before)
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was)
+    assert.deepEqual(await boardAnswers(world), was)
     assert.equal(existsSync(join(world.data, 'landings')), false)
     assertCleanedUp(world)
     assert.equal(world.landings()[0].result, 'refused')
@@ -944,7 +944,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(ran.status, 0, ran.out)
     assert.match(readFileSync(world.landings()[0].gateLog, 'utf8'), /env NO_COLOR=1 FORCE_COLOR=unset/)
     assert.ok(lines(ran.out).includes(`note: the board on ${world.ports[1]} still does not answer: starting it with node start-board.mjs`), ran.out)
-    assert.equal((await boardState(world.ports[1])).commit, head.slice(0, 7))
+    assert.equal((await boardAnswer(world.ports[1])).commit, head.slice(0, 7))
     assertCleanedUp(world)
   })
 
@@ -952,7 +952,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const world = await makeWorld(t)
     world.branch('feat')
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     rmSync(join(world.main, 'node_modules', 'marker.txt'))
     const ran = await world.land('feat')
     assert.equal(ran.status, 1, ran.out)
@@ -961,7 +961,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(line.result, 'refused')
     assert.equal(line.gateLog, null, 'no gate ran')
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was)
+    assert.deepEqual(await boardAnswers(world), was)
     assert.deepEqual(readdirSync(world.tmp), [])
   })
 
@@ -969,7 +969,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const world = await makeWorld(t)
     world.branch('feat')
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     world.config({ gateBoard: world.gate('board-pass-then-empty') })
     const ran = await world.land('feat')
     assert.equal(ran.status, 1, ran.out)
@@ -980,7 +980,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(line.result, 'refused')
     assert.equal(line.after, null)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was)
+    assert.deepEqual(await boardAnswers(world), was)
     assert.equal(world.worktrees(), 2, 'the gate worktree was left')
     const [left] = readdirSync(world.tmp).filter(name => name.startsWith('land-gate-') && !name.endsWith('.owner'))
     assert.equal(existsSync(join(world.tmp, left, 'node_modules')), false, 'its junction is gone')
@@ -1018,7 +1018,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const olds = [await world.board(world.main, world.ports[0]), await world.board(world.trial, world.ports[1])]
     const ran = await world.land('feat', '-Cold', '-By', 'chat 3')
     assert.equal(ran.status, 0, ran.out)
-    for (const port of world.ports) assert.equal((await boardState(port)).commit, head.slice(0, 7))
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, head.slice(0, 7))
     for (const old of olds) assert.notEqual(old.exitCode ?? old.signalCode, null, 'the old process was stopped')
     const [line] = world.landings()
     assert.deepEqual([line.result, line.cold], ['landed', true])
@@ -1136,7 +1136,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(git(world.remote, 'rev-parse', 'main'), head, 'the remote still has the landing: it took no revert')
     assert.equal(git(world.trial, 'rev-parse', 'HEAD'), revert)
     // Both boards answer with the revert commit: they were restarted before the push was tried.
-    for (const port of world.ports) assert.equal((await boardState(port)).commit, revert.slice(0, 7))
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
     const failed = out.find(line => line.startsWith('ROLLBACK FAILED:'))
     assert.ok(failed, ran.out)
     assert.ok(failed.includes(`the revert ${revert.slice(0, 7)} is on main here and the boards run it, but the push to origin failed`), failed)
@@ -1162,7 +1162,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(restarts(world.trial), 2, 'the trial board: the landing\'s restart, then the rollback\'s')
     assert.equal(restarts(world.main), 1, 'the live board was restarted once only: by the rollback, never by the landing')
     const revert = git(world.main, 'rev-parse', 'HEAD')
-    for (const port of world.ports) assert.equal((await boardState(port)).commit, revert.slice(0, 7))
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
     assertCleanedUp(world)
   })
 
@@ -1198,7 +1198,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const revert = git(world.main, 'rev-parse', 'HEAD')
     assert.equal(git(world.main, 'rev-parse', 'HEAD^'), head)
     assert.equal(git(world.remote, 'rev-parse', 'main'), revert)
-    for (const port of world.ports) assert.equal((await boardState(port)).commit, revert.slice(0, 7))
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
     // A fault after the push and another in the rollback: nobody is left guessing: rollback-failed, with the state.
     world.branch('feat2')
     world.config({ failAfter: 'push,rollback' })

@@ -132,6 +132,18 @@ export async function boardState(port) {
 }
 
 /**
+ * B1773: what the made-up board on `port` answers, asked until it does. One ask of `boardState` (10 s) that came late on a busy PC read
+ * as null and failed a comparison of a board that runs. A board that never answers still fails, after `ms`.
+ */
+export async function boardAnswer(port, ms = 120_000) {
+  const state = await firstAnswer(() => boardState(port), { ms })
+  assert.notEqual(state, null, `the made-up board on ${port} did not answer within ${ms / 1000} s`)
+  return state
+}
+/** Both made-up boards of a world, each asked until it answers: what a case compares before and after a landing. */
+export const boardAnswers = world => Promise.all(world.ports.map(port => boardAnswer(port)))
+
+/**
  * This process's environment without the queue's and the go-live's own variables. A test runs inside a run of the test queue in every
  * go-live, and that gives it HEAVY_RUN_HELD=1: a queue tool it starts would then take no slot and say no "runs now" (the core review
  * of 2026-11-30: a test of the mod check's slot would have failed in every go-live, and passed when run by itself).
