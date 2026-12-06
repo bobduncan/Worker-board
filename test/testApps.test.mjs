@@ -75,7 +75,8 @@ test('under test the app\'s search goes in Temp: the person\'s folders are not f
   // Outside a test the same search finds the person's folder: the made-up PC is right.
   const { [TEST_APPS]: _marker, ...plain } = one.env
   assert.equal(await appFolder(plain, 'win32'), join(one.roaming, 'Claude'))
-  assert.equal(await appFolder(one.env, 'win32'), null)
+  // A refusal is no answer here: without the swap the guard would refuse the person's folder, and this says which.
+  assert.equal(await appFolder(one.env, 'win32').catch(error => error.message), null)
   // A test's own app folder in Temp is found.
   const mine = join(one.temp, 'mine')
   mkdirSync(join(mine, 'Claude', 'claude-code-sessions'), { recursive: true })
