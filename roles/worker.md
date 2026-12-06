@@ -169,13 +169,21 @@ step therefore says what it touches ("Touches: ...").
   once when one fails (F89, 2026-11-28: four go-lives each lost an hour of the line on them); a file that failed only as a whole, every case green (its process ended badly), runs once more alone first (B1752) and passes with that. Its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
   Pass `-Head <full sha>` with the exact head chat 1 gave its go for (2026-12-01): land.ps1 then lands exactly that commit in place of the main
   checkout's branch head, so a commit made or merged on the local branch meanwhile never lands. It must be the full hash of a commit the main checkout has.
+  To push a fix to a branch that is in the line: first take origin's head of the branch over (`git fetch origin <branch>` and `git merge --ff-only
+  origin/<branch>`, or start the fix from that head), because the line may have merged main there; then push. A plain push that git refuses is
+  never forced (never `--force`): take origin's head over and push again.
   Never ask to land (2026-11-09): a `work ask` that asks the person or Autopilot to land, merge to main, go live or put a step's work
   live is refused. Tell chat 1 (board dev) through a note to main (`For chat 1: <step> ready to land, <branch> <hash>, gate <line>`),
   record the wait (below), and land only on its go.
 - The go-live line (P3, chat 1's go, 2026-11-28): ONLY once chat 1 has said the line is on (until then the board answers "This board
   keeps no go-live line": land with land.ps1 and report as before, and keep your worktree until the branch is live, so a refused
-  gate can be looked at). With the line on, after chat 1's go on a board branch you no longer run land.ps1 and report
-  yourself. Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
+  gate can be looked at). With the line on, you no longer run land.ps1 and report yourself. Chat 1's go is KEPT ON THE BOARD
+  (chat 1 records it itself, `node tools/go.mjs <branch> <head> --by "chat 1"`, once its review and the tests are done; you never
+  record one, and your quoted words of it decide nothing): put the step in the line as soon as the branch is pushed; it waits, not
+  held ("waits for chat 1's go on <head>"), and goes on by itself the moment the go is recorded. The head the line lands is the head
+  ORIGIN has for your branch: push a fix after the entry and the item takes the new head by itself (its History says so) and waits for
+  a go on it, so you never put it in again; a go covers that head and clean merges of main only, so a new commit after it needs a new
+  go (chat 1 records it on origin's head). Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
   then call `work line id=B<n> branch=<branch> head=<the pushed hash> go="<chat 1's go words> · HH:MM" result="<what the person
   gets now>"` with the self-check (`points`, `score`, `evidence`) exactly as for a report. The board runs the report's checks at
   once (owner, result, self-check, branch on origin at that head, no worktree left); the step shows "in the go-live line, place N"

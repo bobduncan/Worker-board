@@ -16,7 +16,7 @@
 // when a group's hook or body fails, node never puts its cases in the queue, but it does tell that failure.
 import { randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { basename } from 'node:path'
+import { basename, resolve } from 'node:path'
 
 import { failureMark } from '../src/failureMark.mjs'
 import { failureKind } from '../src/landing.mjs'
@@ -37,7 +37,20 @@ const LEAVES_CASES_OUT = ['--test-name-pattern', '--test-skip-pattern', '--test-
  */
 export const leavesCasesOut = words => words.some(word => LEAVES_CASES_OUT.includes(word.split('=')[0].replaceAll('_', '-')))
 
+/** The reporter as node --test loads it: without a list of the run's files. */
 export default async function * openFilesReporter(source) {
+  yield * reporting(source, null)
+}
+
+/**
+ * F129: the reporter for a run that knows its files (tools/orderedRun.mjs gives it the list): when the run ends, a listed file that node never
+ * mentioned is `none`, so a file that never started is named and red like one that sent no test, never green by being left out.
+ */
+export const listedReporter = (listed) => async function * listedFilesReporter(source) {
+  yield * reporting(source, listed)
+}
+
+async function * reporting(source, listed) {
   const run = randomBytes(6).toString('hex')
   const all = !leavesCasesOut(process.execArgv)
   // Per file, the names of the tests and groups around the next one, by how deep they are.
@@ -73,6 +86,10 @@ export default async function * openFilesReporter(source) {
       for (const [one, path] of files) {
         if (began.has(one) && !summed.has(one)) yield * ownFailure(one, path, 'early')
         else if (all && !tested.has(one) && !failed.has(one)) yield * ownFailure(one, path, 'none')
+      }
+      for (const one of listed ?? []) {
+        const path = resolve(one)
+        if (!files.has(keyOf(path))) yield * ownFailure(keyOf(path), path, 'none')
       }
     }
     if (type === 'test:summary' && file === null) yield `${JSON.stringify({ at: 'summary', run, tests: data?.counts?.tests ?? null })}\n`
