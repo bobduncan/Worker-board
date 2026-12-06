@@ -91,7 +91,8 @@ test('landing.mjs gate-limit: the person\'s level from data/cpu.json (src/cpu.mj
 
 // Mutants: the main run without it, its line not written, the daily run with it, the mod check without it (chat 1's review: it can refuse).
 test('the wiring: the main run, the reruns and the mod check go by the level, the line follows the main run, the daily run keeps its own', () => {
-  assert.match(LAND, /^ {4}\$code = Invoke-GateCommand \$gateBoardCommand \$temp \$script:gateLog -HoldPlace -Minutes \$gateMinutes -Events \$mainEvents -LevelLimit\n {4}Write-LimitLine \$gateMinutes\n/m)
+  // The factors first (Low's caps from the start), then the main run with its level, then its line.
+  assert.match(LAND, /^ {4}Initialize-GateFactor\n {4}\$script:gateCameAt = \[DateTimeOffset\]::UtcNow\.ToUnixTimeMilliseconds\(\)\n {4}\$code = Invoke-GateCommand \$gateBoardCommand \$temp \$script:gateLog -HoldPlace -Minutes \$gateMinutes -Events \$mainEvents -LevelLimit\n {4}Write-LimitLine \$gateMinutes\n/m)
   const calls = [...LAND.matchAll(/^\s*\$\w+ = Invoke-GateCommand (.+)$/gm)].map(one => one[1])
   assert.equal(calls.length, 4)
   assert.deepEqual(calls.map(one => / -LevelLimit\b/.test(one)), [true, false, true, true], 'the rerun, the daily run, the main run, the mod check (it can refuse a go-live too)')
@@ -188,6 +189,8 @@ test('land.ps1, real, with a fake clock: Full keeps its limit, Low gives 6 times
       "Play 'fullThenLow' 'full' 4 'low'",
       "Play 'lowTwo' 'low' -Factor 2",
       "Play 'folder' 'folder'",
+      // A rerun in the same go-live after it: its own failed reads are not said again.
+      "$script:rerunUsed = [double]0; $null = Invoke-RerunAlone 'f.test.mjs' $dir (Join-Path $dir 'folder-rerun.log') ''",
       "Play 'lowThenSilent' 'low' -SilentFrom 4",
       "Play 'silent' 'low' -SilentFrom -1",
       "Play 'slowLooks' 'low' -Step 150 -ChildMs 20000",
