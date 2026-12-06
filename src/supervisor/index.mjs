@@ -156,7 +156,9 @@ export function createSupervisor(ports) {
   const supervisorJob = sweepPorts?.job ?? 'roles/supervisor.md'
   // B1601 (X271): the rules read the supervisor's thresholds and the limit of a wait on a chat (`waitOnMinutes`, the person's Late), the same for the loop and the health summary.
   const rulesSettings = { ...(settings.supervisor ?? {}), ...(Number.isInteger(settings.waitOnMinutes) ? { waitOnMinutes: settings.waitOnMinutes } : {}) }
-  const runner = syncRunner({ ...runnerPorts, settings: rulesSettings }, REPAIR_RULES, WATCH_RULES)
+  // A save of sync.json or supervisor.json that fails shows on the page as a loop of its own, until one works.
+  const saved = (name, error) => (error === null ? loops?.succeeded?.(`${name}-file`) : loops?.failed?.(`${name}-file`, error))
+  const runner = syncRunner({ ...runnerPorts, saved, settings: rulesSettings }, REPAIR_RULES, WATCH_RULES)
   let timer = null
   let sweepTimer = null
   /** Task 5: the board's view for the health summary (health.mjs), built now: the board, the store, the outbox, the day's repairs. */

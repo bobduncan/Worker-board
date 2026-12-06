@@ -357,6 +357,17 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
   // The review: since when each thing that counts only once it lasts has been seen (the rules' `ctx.seen`).
   let seen = new Map()
   let memory = memoryOf(null)
+  // The files whose last save failed (`sync`, `supervisor`): until one works, what is in memory counts, and each run saves again.
+  // The same for a file that can't be read (null) once this process has run (`hasRun`).
+  const owed = new Set()
+  let hasRun = false
+  /** A save of one of the two files: it never ends the run. `ports.saved(name, error or null)` shows how it went. */
+  const keep = async (name, save) => {
+    const error = await Promise.resolve().then(save).then(() => null, why => (why instanceof Error ? why : new Error(String(why))))
+    if (error === null) owed.delete(name)
+    else owed.add(name)
+    ports.saved?.(name, error)
+  }
   // The keys of the repair findings of the last run, and when one came that the run before did not have.
   let repairKeys = new Set()
   let newAt = null
@@ -372,15 +383,18 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     // B482: what was noted and seen is kept with the project (sync.json) and read at every run, so a restart, or a
     // board that takes the loop over from another, neither tells the main chat again nor starts a wait anew
     const kept = await ports.noted.load()
-    noted = new Set(Array.isArray(kept) ? kept : kept?.noted ?? [])
-    if (!Array.isArray(kept) && kept?.seen !== null && typeof kept?.seen === 'object') {
+    const known = Array.isArray(kept) ? kept : kept?.noted ?? []
+    const isOwn = hasRun && (owed.has('sync') || kept === null)
+    noted = new Set(isOwn ? [...known, ...noted] : known)
+    if (!isOwn && !Array.isArray(kept) && kept?.seen !== null && typeof kept?.seen === 'object') {
       seen = new Map(Object.entries(kept.seen).filter(([, at]) => Number.isFinite(at)))
     }
     // The supervisor's own memory, read at every run as sync.json is.
     if (typeof ports.memory?.load === 'function') {
       const read = await ports.memory.load({ mark })
-      memory = mark.sync('memoryRead', () => memoryOf(read))
+      if (!hasRun || !(owed.has('supervisor') || read === null)) memory = mark.sync('memoryRead', () => memoryOf(read))
     }
+    hasRun = true
     // Chat 1's verifier of F8 (7): the closes tried before this process (the memory's) stand in the runner's map, so none is tried again.
     for (const [key, tried] of memory.browsers) if (!browsers.closed.has(key)) browsers.closed.set(key, tried)
     const memoryBefore = mark.sync('memoryBefore', () => memoryText(memory))
@@ -438,7 +452,7 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
         changed = true
       }
     }
-    if (changed) await ports.noted.save({ noted: [...noted], seen: Object.fromEntries(seen) })
+    if (changed || owed.has('sync')) await keep('sync', () => ports.noted.save({ noted: [...noted], seen: Object.fromEntries(seen) }))
     // The supervisor: what the repairs did (one row per finding, in their order), for the watch rule repair-repeats. A
     // note to the main chat ("Sent") counts only in the run it went: a finding that stands is told once (`noted`), and
     // its row says Sent at every run all the same. B546: a repair the app's restart caused carries `cause: 'restart'`.
@@ -479,9 +493,9 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     // Chat 1's verifier of F8 (7): the closes tried, as the look pruned them to the browsers still listed.
     memory.browsers = new Map(browsers.closed)
     const memoryNow = mark.sync('memory', () => memoryText(memory))
-    if (typeof ports.memory?.save === 'function' && memoryNow !== memoryBefore) {
+    if (typeof ports.memory?.save === 'function' && (memoryNow !== memoryBefore || owed.has('supervisor'))) {
       const copy = mark.sync('memoryCopy', () => JSON.parse(memoryNow))
-      await ports.memory.save(copy)
+      await keep('supervisor', () => ports.memory.save(copy))
     }
     // Signals change 6: the rules' runs and the board's off time go with the answer, for the incidents' gone clock (index.mjs).
     const answer = {

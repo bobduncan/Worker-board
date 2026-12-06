@@ -47,6 +47,8 @@ export function syncPorts({ marks, keeper, readFresh, before = async () => {}, r
     noted: {
       load: async () => {
         const value = (await load('syncRead', files.sync, mark)) ?? (await load('syncRead', files.syncBefore, mark))
+        // B1708: null (not there, or it can't be read) is told apart from an empty file: the runner counts its own memory once it has run.
+        if (value === null) return null // not there, or it can't be read
         return {
           noted: Array.isArray(value?.noted) ? value.noted.filter(key => typeof key === 'string') : [],
           seen: value?.seen !== null && typeof value?.seen === 'object' ? value.seen : {},

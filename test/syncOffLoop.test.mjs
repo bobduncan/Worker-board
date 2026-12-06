@@ -459,7 +459,7 @@ test('B1638: sync.json and supervisor.json are read and written as before (the o
   await ports.memory.save({ runs: { x: [] } })
   assert.deepEqual(written, [['sync.json', '{"noted":["b"],"seen":{}}'], ['supervisor.json', '{"runs":{"x":[]}}']])
   assert.deepEqual(await wired({ texts: { 'sync.json': '{"noted":["new"]}', 'data/sync.json': '{"noted":["old"]}' } }).ports.noted.load(), { noted: ['new'], seen: {} })
-  assert.deepEqual(await wired().ports.noted.load(), { noted: [], seen: {} })
+  assert.equal(await wired().ports.noted.load(), null, "B1708: nothing to read, or it cannot be read: null, not an empty start")
 })
 
 /**

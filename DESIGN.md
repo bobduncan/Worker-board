@@ -4429,6 +4429,17 @@ stuck that day was found by the person. They are now one list in the board, each
   old-hold's, whose next look sends the word) is told under a
   key of its own (`<key> unsent`, `<key> hand unsent`: both can fail for one finding), with the reason, so the finding's later note
   ("woken before, still stuck", "did not go on ... start it", a hand's word once written) still reaches the main chat, once.
+  B1708: a save of `sync.json` or `supervisor.json` that fails (or throws at once) never ends the run (`keep` in loop.mjs). That file is
+  owed: the next runs go on from what is in memory (the told keys, plus those the file holds, which another board process may have
+  written; `seen`; the supervisor's memory) and save it again at every look, also with nothing new, until a save works. The failure
+  shows on the page as a row of its own: `sync-file` ("keeping what the sync check told") or `supervisor-file` ("keeping what the
+  supervisor saw"), from the first failed save until that file's next good save; the loop "sync" cannot show it, as it counts as fine
+  when its run ends. A file that cannot be read (the server's `kept` answers null, as for a missing file) counts the same once this
+  process has made a run: memory stays, so a file deleted or unreadable while the board runs comes back from memory; to start anew,
+  delete it while the board is off. At a process's first run null is an empty start. Limits: after a restart while saves fail, each
+  note may go once more, and what the watch rules saw over time starts anew (Mason's incident came two looks late in the trial); the
+  health summary reads `supervisor.json` itself, so it shows the older state while saves fail. Failing looks like: Main gets the same
+  line in the sync notes of two looks in a row, or one of the two rows shows and a standing incident's "Last seen" stops.
 - **Asked again, then the person (T9.4)**: the person, 2026-10-26: "yes, build the follow-up for refines and incidents (ask again
   every 30 min, after 3 tries to me)". Work the Advisor took and then stopped on (cut off, a crash, a clear, forgot) came
   back for questions routed to it (the reconciler), but a plain refine and an
@@ -5004,7 +5015,8 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   Without history lines the clock is the wall clock as before. Tests: `test/workingTimeLeft.test.mjs`.
 - **The supervisor's memory**, `<project>/.claude/supervisor.json`, beside `sync.json` and apart from it: its watch
   (`seen`), the repairs of the last day (`repairs`, for `repair-repeats`) and when each rule tripped (`trips`). Read at
-  every run, as `sync.json` is, so a restart or another board taking the loop over goes on from it. `sync.json` and
+  every run, as `sync.json` is, so a restart or another board taking the loop over goes on from it (B1708: a failed save or read
+  never ends the run; memory counts until a save works, and the page shows the failure, see "The main chat is told once"). `sync.json` and
   `sync-loop.json` keep their form.
 - **Incidents** are items of the work store, `X<n>` (`src/work/item.mjs`): Title, State (open, with the supervisor (with the
   advisor before signals change 6), fix, fixed, closed, gone (change 6: not seen for an hour of running time), came back;
