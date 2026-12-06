@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 import { NEWER_BEING_MADE } from '../src/awayBack.mjs'
+import { goLivesOf, workersOf } from '../src/awaySummary.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const script = await readFile(join(ROOT, 'public', 'board.js'), 'utf8')
@@ -94,15 +95,15 @@ test('every line that is not known says so with its reason, never a zero', () =>
   const why = text => ({ known: false, why: text })
   const view = plain(awayBackView({
     ...FULL, from: null, needsYou: why('the work store could not be read'), done: why('when Away went on is not known'),
-    goLives: why('data/landings.jsonl could not be read'), workers: why('data/history.jsonl begins after Away went on'),
+    goLives: why('the go-live record could not be read'), workers: why("the board's record of the workers begins after Away went on"),
     pc: { lines: [], noSleepSeen: false, notKnown: "Windows' log did not answer", readAt: TO },
   }, NOW))
   assert.equal(view.range, 'a start not known to 16:58')
   assert.deepEqual(view.sections.map(one => [one.head, one.lines.map(line => [line.text, line.muted === true])]), [
     ['Needs you', [['Not known: the work store could not be read.', true]]],
     ['Tasks done', [['Not known: when Away went on is not known.', true]]],
-    ['Go-lives', [['Not known: data/landings.jsonl could not be read.', true]]],
-    ['Workers', [['Not known: data/history.jsonl begins after Away went on.', true]]],
+    ['Go-lives', [['Not known: the go-live record could not be read.', true]]],
+    ['Workers', [["Not known: the board's record of the workers begins after Away went on.", true]]],
     ['The PC', [["Not known: Windows' log did not answer.", true]]],
   ])
   assert.ok(!JSON.stringify(view).includes(': 0'), 'no zero where the record could not be read')
@@ -182,4 +183,20 @@ test('the card\'s place and look: one hidden section under the simple bar; no am
   assert.doesNotMatch(rules, /--waiting|--warn|#f6b93b|#ff7a59|#e5484d|amber|orange/i)
   assert.doesNotMatch(cut('awayback'), /innerHTML|insertAdjacentHTML|outerHTML/)
   assert.match(script, /draw\(state\)\n\s*\/\/ Away part 6[^\n]*\n\s*readAwayBack\(\)/, 'read at each refresh')
+})
+
+test('a not-known reason names no file: the go-live record and the board\'s record of the workers, in plain words', () => {
+  const torn = ['{"at":"2026-12', JSON.stringify({ at: new Date(TO - MIN).toISOString(), branch: 'b', result: 'landed' })].join('\n')
+  const history = [JSON.stringify({ at: FROM + MIN, chat: 'Worker 1', state: 'free' })].join('\n')
+  const reasons = [
+    goLivesOf(null, FROM, TO), goLivesOf(torn, FROM, TO),
+    workersOf(null, FROM, TO, { names: ['Worker 1'] }), workersOf('', FROM, TO, { names: ['Worker 1'] }),
+    workersOf(`{"at":${FROM}\n${history}`, FROM, TO, { names: ['Worker 1'] }), workersOf(history, FROM, TO, { names: ['Worker 1'] }),
+  ].map(one => one.why)
+  assert.deepEqual(reasons, [
+    'the go-live record could not be read', 'the go-live record has a line from that time that cannot be read',
+    "the board's record of the workers could not be read", "the board's record of the workers is empty",
+    "the board's record of the workers has a line from that time that cannot be read", "the board's record of the workers begins after Away went on",
+  ])
+  assert.ok(reasons.every(why => !/data\/|\.jsonl?\b|\.mjs\b/.test(why)))
 })

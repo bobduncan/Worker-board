@@ -11745,7 +11745,7 @@ Tests: test/awayEnded.test.mjs, test/awaySummary.test.mjs (with the keeper), tes
   `readAwayBack`, `drawAwayBack`) reads GET /api/away-back beside each refresh and draws nothing for null or a summary with `seen`. It shows
   the title with from-to (a day when not today), how Away ended, **Needs you** first (each ask a `#details=Q<n>` link, with its step), the
   tasks done (four by title, result checks counted apart), go-lives (landed, refused with the branches), the workers' free and waiting
-  minutes with the minutes the board recorded, and the PC's lines; a line whose record is missing says "Not known: <why>". The board's
+  minutes with the minutes the board recorded, and the PC's lines; a line whose record is missing says "Not known: <why>", in plain words that name no file ("the go-live record", "the board's record of the workers", made so in src/awaySummary.mjs). The board's
   neutral panel look, never amber. **Seen** posts `{ to }`: "Saving…" and disabled while it is out, the card hides on 200, and a refusal
   shows the board's words in the card with the button usable again.
 - **R7, Seen answers at once:** the keeper marks the `to` of a build that is queued or running. A Seen of an older `to` meanwhile is

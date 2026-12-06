@@ -129,7 +129,9 @@ test('review 6: the keeper only on the mode-writer board, heard only for a kept 
   const server = await readFile(join(HERE, '..', 'server.mjs'), 'utf8')
   assert.match(server, /const awayBack = heavyMode === null \? null : awayBackKeeper\(/)
   assert.match(server, /onEnded: ended => void awayBack\?\.hear\(ended\)/)
-  assert.match(server, /\.\.\.awayBackRoutes\(awayBack\)/)
+  // Go-live 2: the demo's made-up keeper stands in only on the demo (demoBack is null elsewhere).
+  assert.match(server, /\.\.\.awayBackRoutes\(demoBack \?\? awayBack\)/)
+  assert.match(server, /let demoBack = null\n/)
 })
 
 test('review 6: without a keeper GET gives null and Seen 409; with one, Seen passes the body on', async () => {

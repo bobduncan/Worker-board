@@ -852,7 +852,7 @@ export function demoAwayBack(now) {
     done: { known: true, tasks: 3, steps: [
       { id: 'B05', title: 'Footstep sounds', goal: null, at: to - 300 * MIN }, { id: 'B06', title: 'Tidy the docs', goal: null, at: to - 101 * MIN },
       { id: 'B07', title: 'Fog in the forest', goal: null, at: to - 60 * MIN }], checks: 2 },
-    goLives: { known: false, why: 'a line of data/landings.jsonl in that time cannot be read' },
+    goLives: { known: false, why: 'the go-live record has a line from that time that cannot be read' },
     workers: { known: true, freeMinutes: 8, waitingMinutes: 386, recordedMinutes: 469, windowMinutes: 524, basis: 'only the minutes the board ran' },
     pc: { lines: [{ kind: 'sleep', from: to - 190 * MIN, to: to - 135 * MIN }], noSleepSeen: false, notKnown: null, readAt: to + 20_000 },
   }
