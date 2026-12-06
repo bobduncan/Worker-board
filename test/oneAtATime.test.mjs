@@ -867,10 +867,23 @@ process.exitCode = out.code
 const gaveWayLog = (lock, label) => readFileSync(`${lock}.runs.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((one) => one.label === label && one.stopped === 'gave way to a gate')
 /** B1806: what a test that waits on a pieces job says when it times out: the run's last lines and the job's log. */
 const seen = (run, job) => `the run: ${run.err.trim().split('\n').slice(-5).join(' | ')}; the job: ${job.lines().join(', ')}`
+/**
+ * B1806: until's wait, with other words when the thing never comes. What these tests wait for comes in seconds (each piece waits for its
+ * go-file), so a miss is the queue's fault, not a slow PC: "timed out" would make a pieces job's mutant run (pieces.mjs answerOf) read it as
+ * a time limit and give no answer.
+ */
+async function seenWithin(check, what, ms) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (await check()) return
+    await pause(20)
+  }
+  assert.fail(`never came in ${ms / 1000} s: ${what()}`)
+}
 /** B1806: a gate that comes now, and must take the slot while the job waits where it is. */
 async function gateNow(lock, run, job, what) {
   const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
-  await until(() => /gate runs now/.test(gate.err), () => `${what} (${seen(run, job)})`, 40000)
+  await seenWithin(() => /gate runs now/.test(gate.err), () => `${what} (${seen(run, job)})`, 40000)
   assert.equal((await gate.done).code, 0)
 }
 
@@ -885,19 +898,19 @@ test('B1806, the real case of 2026-12-06: a pieces job that gave way three times
   const run = start(lock, label, job.command, settle)
   // Each of the first three gates finds the job in its control, before it keeps a piece.
   for (let time = 1; time <= 3; time += 1) {
-    await until(() => job.times('control') === time && holding(lock, label), () => `start ${time} in its control (${seen(run, job)})`, 40000)
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} in its control (${seen(run, job)})`, 40000)
     await gateNow(lock, run, job, `gate ${time}`)
   }
-  await until(() => job.times('control') === 4 && holding(lock, label), () => `its fourth start (${seen(run, job)})`, 40000)
+  await seenWithin(() => job.times('control') === 4 && holding(lock, label), () => `its fourth start (${seen(run, job)})`, 40000)
   job.release('control-4')
-  await until(() => job.times('start p1') === 1, () => `the first piece of its kept turn (${seen(run, job)})`, 40000)
+  await seenWithin(() => job.times('start p1') === 1, () => `the first piece of its kept turn (${seen(run, job)})`, 40000)
   assert.match(run.err, new RegExp(`${label} keeps this turn: it gave way to a gate 3 times in a row without keeping a piece`))
   const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
-  await until(() => new RegExp(`${label} asks its pieces job to give way to a gate in its kept turn`).test(run.err), () => `the ask (${seen(run, job)})`, 40000)
+  await seenWithin(() => new RegExp(`${label} asks its pieces job to give way to a gate in its kept turn`).test(run.err), () => `the ask (${seen(run, job)})`, 40000)
   await pause(500)
   assert.doesNotMatch(gate.err, /gate runs now/, 'in its kept turn the gate waits for the running piece')
   job.release('p1')
-  await until(() => /gate runs now/.test(gate.err), () => `the gate taking the slot (${seen(run, job)})`, 40000)
+  await seenWithin(() => /gate runs now/.test(gate.err), () => `the gate taking the slot (${seen(run, job)})`, 40000)
   const then = job.lines()
   assert.ok(then.includes('end p1') && !then.includes('start p2'), `the gate waited for the running piece and no more: ${then.join(', ')}`)
   job.release('control-5', 'p2', 'p3', 'p4')
@@ -917,9 +930,9 @@ test('B1806: give-ways in which a pieces job kept a piece do not count towards a
   const run = start(lock, label, job.command, settle)
   for (let time = 1; time <= 4; time += 1) {
     // Each start keeps one more piece; the gate comes in the next one and stops it there.
-    await until(() => job.times('control') === time && holding(lock, label), () => `start ${time} (${seen(run, job)})`, 40000)
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} (${seen(run, job)})`, 40000)
     job.release(`control-${time}`, `p${time}`)
-    await until(() => job.times(`end p${time}`) === 1 && job.times(`start p${time + 1}`) >= 1, () => `start ${time}, its piece ${time + 1} running (${seen(run, job)})`, 40000)
+    await seenWithin(() => job.times(`end p${time}`) === 1 && job.times(`start p${time + 1}`) >= 1, () => `start ${time}, its piece ${time + 1} running (${seen(run, job)})`, 40000)
     await gateNow(lock, run, job, `gate ${time}, while piece ${time + 1} waits`)
     assert.equal(job.times(`end p${time + 1}`), 0, `gate ${time} did not wait for piece ${time + 1}`)
   }
@@ -938,10 +951,10 @@ test('B1806: a give-way that kept a piece starts the count over: two without, on
   const job = piecesJob({ count: 3 })
   const run = start(lock, label, job.command, settle)
   for (let time = 1; time <= 6; time += 1) {
-    await until(() => job.times('control') === time && holding(lock, label), () => `start ${time} (${seen(run, job)})`, 40000)
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} (${seen(run, job)})`, 40000)
     if (time === 3) {
       job.release('control-3', 'p1')
-      await until(() => job.times('end p1') === 1 && job.times('start p2') >= 1, () => `start 3 keeping p1 (${seen(run, job)})`, 40000)
+      await seenWithin(() => job.times('end p1') === 1 && job.times('start p2') >= 1, () => `start 3 keeping p1 (${seen(run, job)})`, 40000)
     }
     // A gate that comes while the job waits in its control (or, in start 3, in its second piece): it gets the slot at once, every time.
     await gateNow(lock, run, job, `gate ${time}${time === 6 ? ' (its sixth start is no turn of its own)' : ''}`)
