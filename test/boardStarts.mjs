@@ -189,7 +189,7 @@ function objectOf(text, at, expression) {
       const name = key[1] ?? key[2] ?? key[3] ?? key[4]
       const one = key[5] === undefined ? { text: name, at: part.at } : { text: part.text.slice(key[0].length).trim(), at: part.at + key[0].length }
       keys.set(name, one)
-      parts.push({ kind: 'key', name, ...one })
+      parts.push({ kind: 'key', name, computed: key[4] !== undefined, ...one })
     }
   }
   return { keys, spreads, parts }
@@ -400,10 +400,12 @@ function statesOf(file, object, bind, depth, states) {
   if (depth > 12) return [false]
   for (const part of object.parts) {
     if (part.kind === 'key') {
-      if (MARKERS.has(part.name)) states = [!EMPTY.test(part.text)]
+      // A computed key may be the marker: unreadable, but for src/testApps.mjs's own name of it.
+      if (part.computed && part.name.trim() !== 'TEST_APPS') states = [false]
+      else if (MARKERS.has(part.name) || part.computed) states = [!EMPTY.test(part.text)]
       continue
     }
-    if (KEPT_SPREAD.test(part.text) || keptEnv(file, part.text, part.at, bind, depth + 1)) {
+    if (KEPT_SPREAD.test(part.text)) {
       states = [true]
       continue
     }
@@ -415,6 +417,8 @@ function statesOf(file, object, bind, depth, states) {
       continue
     }
     const name = part.text.match(new RegExp(`^(${ID})$`))?.[1]
+    // Clean-up 3, chat 1's check: a spread of what a call left out (a parameter with no argument) adds nothing at run time.
+    if (name !== undefined && bind.has(name) && bind.get(name).text === INHERIT) continue
     const param = name === undefined || bind.has(name) ? null : parameterAround(file, name, part.at)
     if (param !== null) {
       const calls = callsOf(file, param.fn)
@@ -422,9 +426,14 @@ function statesOf(file, object, bind, depth, states) {
       states = calls.length === 0 ? [false] : calls.flatMap(call => {
         const [text, at] = givenFor(file, param, call.args, new Map())
         if (text === INHERIT) return before
+        if (keptEnv(file, text, at, new Map(), depth + 1)) return [true]
         const inner = objectNamed(file, { text, at }, new Map(), depth + 1)
         return inner === null ? [false] : statesOf(file, inner, new Map(), depth + 1, before)
       })
+      continue
+    }
+    if (keptEnv(file, part.text, part.at, bind, depth + 1)) {
+      states = [true]
       continue
     }
     const inner = objectNamed(file, part, bind, depth + 1)
@@ -479,13 +488,22 @@ function objectNamed(file, given, bind, depth) {
   return defined === null ? null : objectNamed(file, { text: defined.value, at: defined.from }, bind, depth + 1)
 }
 
-/** Clean-up 3 (the B1789 review's L): the last const (let, var) `name` before `at` in a block that holds `at`: `{ value, from }`, or null. */
+/**
+ * Clean-up 3 (the B1789 review's L): the last const `name` before `at` in a block that holds `at`: `{ value, from }`, or null. Chat 1's
+ * check of clean-up 3, fail-safe: a name with a `var` anywhere in the file, one defined by `let`, or one changed between its const and
+ * the start (`name =`, `delete name…`, `name.<marker> =`, `name[…] =`, `Object.assign(name`) has an empty value, so it reads as lost.
+ */
 function constOf(file, name, at) {
   if (typeof at !== 'number') return null
-  const defined = [...file.text.slice(0, at).matchAll(new RegExp(`\\b(?:const|let|var)\\s+${name}\\s*=\\s*`, 'g'))].filter(one => inScope(file, one.index, at)).at(-1)
+  const word = name.replace(/\$/g, '\\$')
+  const defined = [...file.text.slice(0, at).matchAll(new RegExp(`\\b(const|let|var)\\s+${word}\\s*=\\s*`, 'g'))].filter(one => inScope(file, one.index, at)).at(-1)
   if (defined === undefined) return null
   const from = defined.index + defined[0].length
-  return { value: expressionAt(file.text, from), from }
+  const value = expressionAt(file.text, from)
+  if (defined[1] !== 'const' || new RegExp(`\\bvar\\s+${word}(?![\\w$])`).test(file.text)) return { value: '', from }
+  const between = file.text.slice(from + value.length, at)
+  const changed = new RegExp(String.raw`(?<![\w$.])${word}\s*(?:\.\s*(?:WORKER_BOARD_TEST_APPS|NODE_TEST_CONTEXT)\s*|\[[^\]]*\]\s*)?=(?![=>])|\bdelete\s+${word}(?![\w$])|\bObject\.assign\(\s*${word}(?![\w$])`)
+  return changed.test(between) ? { value: '', from } : { value, from }
 }
 
 /** What a call's arguments give a parameter: [the expression, its place] (INHERIT when nothing is given and no default). */
@@ -506,7 +524,8 @@ function memberIn(file, given, member, depth) {
   let found = null
   for (const part of object.parts) {
     if (part.kind === 'key') {
-      if (part.name === member) found = [part.text, part.at]
+      if (part.computed) found = ['', part.at]
+      else if (part.name === member) found = [part.text, part.at]
     } else found = memberIn(file, part, member, depth + 1) ?? found
   }
   return found
@@ -539,7 +558,8 @@ function optionsEnvs(file, options, bind, depth = 0) {
     let envs = [[INHERIT, null, bind]]
     for (const part of object.parts) {
       if (part.kind === 'key') {
-        if (part.name === 'env') envs = [[part.text, part.at, bind]]
+        if (part.computed) envs = [['', part.at, bind]]
+        else if (part.name === 'env') envs = [[part.text, part.at, bind]]
       } else {
         const before = envs
         envs = optionsEnvs(file, part, bind, depth + 1).flatMap(one => (one[0] === INHERIT ? before : [one]))

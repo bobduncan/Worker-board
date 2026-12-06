@@ -112,16 +112,21 @@ test('B1789: the clean home goes by LOCALAPPDATA at each use, never as it was wh
   const root = await mkdtemp(join(tmpdir(), 'codex-home-at-use-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const [loaded, moved] = [join(root, 'loaded'), join(root, 'moved')]
-  const script = `import(${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'codex.mjs')).href)}).then(async codex => {
+  // Before its first write the child checks that every home it can reach lies in Temp: the one of its LOCALAPPDATA at load (a home
+  // worked out at load would be that one) and the moved one (the review's O; chat 1's check of clean-up 3: in the child, so it can fail).
+  const script = `const temp = require('node:os').tmpdir().toLowerCase()
+  const outside = path => typeof path !== 'string' || !path.toLowerCase().startsWith(temp)
+  if (outside(process.env.LOCALAPPDATA)) { console.error('LOCALAPPDATA at load lies outside Temp: ' + process.env.LOCALAPPDATA); process.exit(9) }
+  import(${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'codex.mjs')).href)}).then(async codex => {
+    if (outside(codex.cleanCodexHome())) { console.error('the home at load lies outside Temp: ' + codex.cleanCodexHome()); process.exit(9) }
     process.env.LOCALAPPDATA = ${JSON.stringify(moved)}
+    if (outside(codex.cleanCodexHome())) { console.error('the moved home lies outside Temp: ' + codex.cleanCodexHome()); process.exit(9) }
     await codex.prepareCodexHome({ userHome: ${JSON.stringify(join(root, 'user'))} })
     const read = await codex.generatedSince({ since: 0 })
     // Clean-up 3 (the B1789 review's J): a picture job's own default home, the one the board's only caller uses (no codexHome given).
     const made = await codex.makePicture({ command: ${JSON.stringify(FAKE)}, prompt: 'A shop screen', images: [], to: ${JSON.stringify(join(root, 'out', 'v1.png'))}, seconds: 20, userHome: ${JSON.stringify(join(root, 'user'))} })
     console.log(JSON.stringify({ folder: read.folder, made: made.ok }))
   })`
-  // Every folder it can write lies in this test's Temp folder, even with a home worked out at load (the review's O).
-  for (const one of [loaded, moved]) assert.ok(one.startsWith(tmpdir()), `${one} lies in Temp`)
   const log = join(root, 'fake-codex.json')
   const run = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, LOCALAPPDATA: loaded, FAKE_CODEX_LOG: log }, encoding: 'utf8', windowsHide: true })
   assert.equal(run.status, 0, run.stderr)

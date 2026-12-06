@@ -65,8 +65,7 @@ test('a keeper start-board.mjs starts through WMI under test is a test board, an
   const homeLine = "import './src/testAppsHome.mjs' // a test board's app folders in Temp (B1789)\n"
   assert.ok(server.includes(homeLine))
   writeFileSync(join(board, 'server.mjs'), server.replace(homeLine, `${homeLine}import './src/b1789Probe.mjs'\n`))
-  const env = { ...startEnv(process.env), [TEST_APPS]: apps }
-  for (const name of Object.keys(env)) if (name === 'WORKER_BOARD_START_ROUTE') delete env[name]
+  const env = { ...startEnv(process.env), [TEST_APPS]: apps, WORKER_BOARD_START_ROUTE: undefined } // undefined: spawn leaves it out
   stop = () => run([join(board, 'start-board.mjs'), '--stop', '--port', String(port)], env, 60_000)
   const started = await run([join(board, 'start-board.mjs'), '--port', String(port)], env)
   assert.equal(started.status, 0, `${started.stdout}\n${started.stderr}`)

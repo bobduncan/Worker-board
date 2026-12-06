@@ -17,7 +17,7 @@ import { keeperCommandLine, startKeeper, wmiCreateScript } from '../src/keeperSt
 import { FALLBACK, TEST_APPS, TEST_APPS_ARG, appEnv, homeOf, isInside, isTestRun, keeperTestArgs, outsideWords, takeTestArg } from '../src/testApps.mjs'
 import { findCodex } from '../src/codex.mjs'
 import { runTests } from '../tools/test.mjs'
-import { namesWithoutStart, startsOf } from './boardStarts.mjs'
+import { closeOf, codeOf, namesWithoutStart, startsOf } from './boardStarts.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const named = file => relative(ROOT, file).replaceAll('\\', '/')
@@ -254,7 +254,7 @@ function unexcused(starts, keeps) {
   const unused = keeps.filter(keep => !starts.some(one => covers(keep, one)))
   const over = keeps.flatMap(keep => {
     const n = starts.filter(one => covers(keep, one)).length
-    return n > (keep.count ?? 1) ? [`${keep.file}: ${keep.call} covers ${n} lost starts, not ${keep.count ?? 1}`] : []
+    return n > 0 && n !== (keep.count ?? 1) ? [`${keep.file}: ${keep.call} covers ${n} lost starts, not ${keep.count ?? 1}`] : []
   })
   return { lost, unused, over }
 }
@@ -267,6 +267,10 @@ test('every board a test starts keeps the test\'s environment, and so the marker
   for (const [file, least] of [['test/startBoard.test.mjs', 12], ['test/testOwner.test.mjs', 5], ['test/testAppsKeeper.test.mjs', 2], ['test/cpuStartIdle.test.mjs', 3]]) {
     assert.ok(starts.filter(one => one.file === file).length >= least, `${file}: also its starts through SCRIPT, a helper, a script or a positional env`)
   }
+  // The reader takes outsideQueue's copy for the test's own env by its name: right only for lineServerBoard.test.mjs's own, which
+  // drops the queue's HEAVY_RUN_* names and keeps the marker (chat 1's check of clean-up 3). Another file's would be read unseen.
+  const outside = walk(join(ROOT, 'test')).filter(file => /\.m?js$/.test(file) && !own.has(file) && /\boutsideQueue\(\s*process\.env\s*\)/.test(codeOf(readFileSync(file, 'utf8')))).map(named)
+  assert.deepEqual(outside, ['test/lineServerBoard.test.mjs'], 'outsideQueue(process.env) is accepted as the test\'s own env in lineServerBoard.test.mjs only')
   const { lost, unused, over } = unexcused(starts, KEEPS)
   assert.deepEqual(lost, [], 'a test starts a board with an environment the check cannot read as the test\'s own: give it {...process.env, ...} where it is read, or name it in KEEPS with why it keeps the marker')
   assert.deepEqual(unused, [], 'a KEEPS line that names no lost start: take it out')
@@ -360,6 +364,29 @@ test('clean-up 3 (the B1789 review\'s C, L, M, N): the reader reads an env in or
   const helper = calls => `function run(env) {\n  ${start('{ ...process.env, ...env, B: 1 }')}\n}\n${calls}`
   assert.deepEqual(verdicts(helper("run({ A: '1' })\nrun({})")), [true], 'a helper\'s spread parameter, followed to its calls')
   assert.deepEqual(verdicts(helper("run({ A: '1' })\nrun({ NODE_TEST_CONTEXT: '' })")), [false], 'one call empties it')
+  // Chat 1's check of clean-up 3: a spread of what a call left out adds nothing; a function never called keeps nothing.
+  assert.deepEqual(verdicts(`${script}function run(args, env) { return spawn(process.execPath, args, { env: { ...env, FORCE_COLOR: '0' } }) }\nrun([SCRIPT])`), [false], 'a helper\'s env left out at its call')
+  assert.deepEqual(verdicts(`function run(env) {\n  ${start("{ PATH: 'x', ...env }")}\n}\nrun()`), [false], 'a spread parameter left out')
+  assert.deepEqual(verdicts(`function run(env) {\n  ${start('{ ...process.env, ...env }')}\n}\nrun()`), [true], 'left out after the test\'s own')
+  assert.deepEqual(verdicts(`function run(env) {\n  ${start("{ PATH: 'x', ...env }")}\n}\nrun(process.env)`), [true], 'a spread parameter given the test\'s own')
+  assert.deepEqual(verdicts(`function run(env) {\n  ${start('{ ...env }')}\n}`), [false], 'a function never called')
+  assert.deepEqual(verdicts(start("{ ...process.env, ...(fast ? {} : { WORKER_BOARD_TEST_APPS: '' }) }")), [false], 'the mirrored choice')
+  // Fail-safe: a var or let, a const changed before the start, and a computed key other than TEST_APPS are not read.
+  for (const [code, kept, why] of [
+    ['var env = { ...process.env }', false, 'a var'],
+    ['let env = { ...process.env }', false, 'a let'],
+    ['function f() {\n  var env = 1\n}\nconst env = { ...process.env }', false, 'a var of that name elsewhere'],
+    ['const env = { ...process.env }\nenv = {}', false, 'given again'],
+    ['const env = { ...process.env }\ndelete env.NODE_TEST_CONTEXT', false, 'a delete'],
+    ["const env = { ...process.env }\nenv.WORKER_BOARD_TEST_APPS = ''", false, 'a marker set'],
+    ["const env = { ...process.env }\nenv[name] = ''", false, 'a key set'],
+    ['const env = { ...process.env }\nObject.assign(env, more)', false, 'an Object.assign'],
+    ["const env = { ...process.env }\nenv.PATH = 'x'", true, 'another name set'],
+    ["const env = { ...process.env }\nif (env === x) go()", true, 'a comparison'],
+  ]) assert.deepEqual(verdicts(`${code}\n${start('env')}`), [kept], why)
+  assert.deepEqual(verdicts(start('{ ...process.env, [name]: value }')), [false], 'a computed key')
+  assert.deepEqual(verdicts(start('{ ...process.env, [TEST_APPS]: apps }')), [true], 'the marker by its name in src/testApps.mjs')
+  assert.deepEqual(verdicts(start("{ ...process.env, [TEST_APPS]: '' }")), [false], 'emptied by that name')
   // N: cleanEnv's copy drops NODE_TEST_CONTEXT, the marker of a direct node --test run.
   assert.deepEqual(verdicts(start('{ ...cleanEnv() }')), [false])
   // L: a const only in the block that holds the start; a callback's parameter is not read.
@@ -382,10 +409,21 @@ test('clean-up 3 (the B1789 review\'s P): the live WMI case takes its board copy
   for (const early of ['cpSync(', 'await freePort()', 'assert.ok(server.includes(homeLine))']) {
     assert.ok(after > 0 && after < text.indexOf(early, made), `the clean-up is registered before ${early}`)
   }
-  assert.match(text.slice(after, text.indexOf('})', after)), /rmSync\(root, /, 'and it removes the whole folder')
+  // The removal stands in the clean-up's own body, at its first depth, on a line of its own after a whole statement (chat 1's check).
+  const body = text.slice(after, closeOf(text, text.indexOf('{', after) + 1))
+  const removal = body.indexOf('rmSync(root, ')
+  assert.ok(removal > 0, 'and it removes the whole folder')
+  let depth = 0
+  for (const one of body.slice(0, removal)) depth += one === '{' ? 1 : one === '}' ? -1 : 0
+  assert.equal(depth, 1, 'in no block of its own')
+  const lines = body.slice(0, removal).split('\n')
+  assert.match(lines.at(-1), /^\s*$/, 'at the start of its line')
+  const before = lines.at(-2).trim()
+  const header = before.match(/^(?:if|for|while)\s*\(/)
+  assert.ok(!/^else\b/.test(before) && (header === null || before.slice(closeOf(before, header[0].length)).trim() !== ''), `after a whole statement, not under ${before}`)
 })
 
-test('clean-up 3 (the B1789 review\'s K):a KEEPS line covers exactly the lost starts it counts, no more', () => {
+test('clean-up 3 (the B1789 review\'s K): a KEEPS line covers exactly the lost starts it counts, no more and no fewer', () => {
   const lostOf = (starts, keeps) => unexcused(starts, keeps)
   const one = (call, kept = false) => ({ file: 'test/x.test.mjs', call, kept })
   const keeps = [{ file: 'test/x.test.mjs', call: 'spawnSync(a', why: 'w' }]
@@ -393,5 +431,6 @@ test('clean-up 3 (the B1789 review\'s K):a KEEPS line covers exactly the lost st
   const twice = lostOf([one('spawnSync(a, 1)'), one('spawnSync(a, 2)')], keeps)
   assert.deepEqual(twice.over, ['test/x.test.mjs: spawnSync(a covers 2 lost starts, not 1'], 'a second lost start with the same words is not excused')
   assert.deepEqual(lostOf([one('spawnSync(a, 1)'), one('spawnSync(a, 2)')], [{ ...keeps[0], count: 2 }]).over, [])
+  assert.deepEqual(lostOf([one('spawnSync(a, 1)')], [{ ...keeps[0], count: 2 }]).over, ['test/x.test.mjs: spawnSync(a covers 1 lost starts, not 2'], 'a count is exact')
   assert.deepEqual(lostOf([one('spawnSync(a, 1)', true)], keeps).unused.length, 1)
 })
