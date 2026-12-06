@@ -15,7 +15,7 @@ import { rebuildMarks } from '../src/rebuildMarks.mjs'
 import { readKept, writeAtomic } from '../src/write.mjs'
 import { writeStore } from '../src/work/store.mjs'
 import { workWords } from '../src/say.mjs'
-import { syncRunner } from '../src/supervisor/loop.mjs'
+import { loopGate, syncRunner } from '../src/supervisor/loop.mjs'
 
 const MIN = 60_000
 const START = new Date(2026, 10, 30, 10, 0).getTime()
@@ -34,7 +34,7 @@ const ITEMS = new Map([['B5', item({ Id: 'B5', Kind: 'step', Title: 'Step B5', S
   ['B7', item({ Id: 'B7', Kind: 'step', Title: 'Step B7', State: 'in progress', Owner: 'Ghost', Since: '2026-11-30 09:00' })]])
 
 /** `saves` and `reads`: per file (sync, supervisor), the looks at which it can't be saved or read. `other`: another board writes sync.json. */
-async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other = [], checkAt = [], ghostUntil = 0, owns = () => true, deletes = {}, rewriteSeen = [], old = false, hold = null }) {
+async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other = [], checkAt = [], ghostUntil = 0, owns = () => true, lockFailed = [], deletes = {}, rewriteSeen = [], old = false, hold = null }) {
   const root = await mkdtemp(join(tmpdir(), 'keep-'))
   const dir = join(root, 'work')
   const files = { sync: join(root, 'sync.json'), syncBefore: join(root, old ? 'old.json' : 'none.json'), supervisor: join(root, 'supervisor.json') }
@@ -61,9 +61,11 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
     supervisor = createSupervisor({
       ...syncPorts({
         marks, keeper: async () => null, readFresh: async () => ({ items: ITEMS }), repos: () => [], leftoverRules: () => ({}), listsProcesses: false, files,
-        kept: async (file, parse) => {
-          if ((reads[nameOf(file)] ?? []).includes(look)) return null // what the server's `kept` answers for a file that can't be read
-          return (await readKept(file, clock, undefined, { parse })).value
+        kept: async (file, parse, report) => {
+          if ((reads[nameOf(file)] ?? []).includes(look)) { report?.({ missing: false }); return null } // what the server's `kept` answers for a file that can't be read
+          const read = await readKept(file, clock, undefined, { parse })
+          report?.({ missing: read.value === null && read.setAside === null && read.unread === null })
+          return read.value
         },
         write: async (file, text) => {
           tries.push([look, nameOf(file)])
@@ -82,7 +84,7 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
         return { ok: true, result: {} }
       },
       wake: async ({ chat, id, text, key }) => sendOnce({ dir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, now: clock, newId: () => `w${(n += 1)}`, keep: KEEP }),
-      clean: async () => ({ ok: true }), now: () => clock, loops, settings: {}, owns: async () => owns(look),
+      clean: async () => ({ ok: true }), now: () => clock, loops, settings: {}, owns: async () => owns(look), heldByOther: () => !lockFailed.includes(look),
       timers: { setInterval: (fn, ms) => { if (tick === undefined || ms > MIN) tick = fn; return 1 }, clearInterval: () => {} },
     })
     tick = undefined
@@ -272,13 +274,22 @@ for (const [name, group] of GROUPS) {
       assert.deepEqual(rows(done, rowsOf(group)), looks)
       if (looks !== all) same(done, control)
     })
-    test(`B1708 (review 3) ${name} ${what}, and the board restarts at look 7: at most one more note (sync.json) and an incident two looks late (supervisor.json)`, async () => {
+    test(`B1708 (review 3) ${name} ${what}, and the board restarts at look 7: the rows of the failing saves, B7 back, the files, and at most the agreed limits`, async () => {
+      const control = await play({})
       const done = await play({ saves: failing(group, looks), restarts: [7] })
       const got = gets(done)
-      assert.ok(got.back.every(look => CONTROL.back.includes(look)), 'B7 goes back at the looks of the control, or (a wait that starts anew after the restart) not yet')
-      assert.ok(got.note.length <= 2 && got.note.every(look => look === 5 || look === 7), `notes at ${got.note}`)
-      assert.deepEqual(CONTROL.mason.filter(look => !got.mason.includes(look)).filter(look => look !== 7 && look !== 8), [])
-      assert.ok(rows(done, rowsOf(group)).every(look => looks.includes(look)), 'a row only while a save fails')
+      assert.deepEqual(rows(done, rowsOf(group)), looks, 'the rows are the failing looks (a restart starts a new record)')
+      if (looks.length === 1) {
+        // The save of look 5 failed once; the owed save at look 6 works: the restarted process reads complete files.
+        assert.deepEqual(got, CONTROL)
+        same(done, control)
+      } else {
+        assert.ok(got.back.every(look => CONTROL.back.includes(look)), 'B7 goes back at the looks of the control, or (a wait that starts anew after the restart) not yet')
+        assert.ok(got.note.length <= 2 && got.note.every(look => look === 5 || look === 7), `notes at ${got.note}`)
+        assert.deepEqual(CONTROL.mason.filter(look => !got.mason.includes(look)).filter(look => look !== 7 && look !== 8), [])
+        // The file that never fails holds what the control's holds.
+        for (const file of ['sync', 'supervisor']) if (group[file] === undefined && looks !== all) assert.deepEqual(done.files[file], control.files[file], `${file}.json, which never fails`)
+      }
     })
   }
 }
@@ -321,4 +332,58 @@ test('B1708 (review 8) the first run of a process: a file that exists but can no
   const supervisor = await play({ restarts: [8], reads: { supervisor: [8] } })
   assert.deepEqual(gets(supervisor).note, [5])
   assert.deepEqual(CONTROL.mason.filter(look => !gets(supervisor).mason.includes(look)), [8, 9])
+})
+
+// Chat 1's second round (e4b7e901).
+test('B1708 (R1) a failed lock check is no loss: the loop is still this process\'s, so what is owed stays and nobody is told twice', async () => {
+  const done = await play({ saves: { sync: from(5) }, owns: look => look !== 6, lockFailed: [6] })
+  // Look 6 is skipped (its check failed), as before the round: no incident is filed at that look, and nothing else changes.
+  const skipped = Object.fromEntries(Object.entries(CONTROL).map(([key, looks]) => [key, key === 'note' ? looks : looks.filter(look => look !== 6)]))
+  assert.deepEqual(gets(done), skipped)
+  assert.deepEqual(rows(done, ['sync-file']), from(5), 'the row stays through the failed check')
+  // The same check, but another board process holds the loop at look 6: the process lets go (the takeover test above).
+  const taken = await play({ saves: { sync: from(5) }, owns: look => look !== 6 })
+  assert.deepEqual(gets(taken).note, [5, 7], 'a real loss forgets the told key')
+})
+
+test('B1708 (R1) loopGate says whether a no was another process\'s: a failed or busy check is not', async () => {
+  let at = 0
+  const run = async step => {
+    const gate = loopGate({ owner: step, now: () => (at += 5000) })
+    const answer = await gate()
+    return [answer, gate.heldByOther()]
+  }
+  assert.deepEqual(await run(async () => true), [true, false])
+  assert.deepEqual(await run(async () => false), [false, true], 'the check answered no: another process holds the loop')
+  assert.deepEqual(await run(async () => { throw new Error('EPERM on the lock') }), [false, false], 'the check failed')
+})
+
+test('B1708 (R2) the old data/sync.json is read only when sync.json is not there: at the first read of a restart it can not be read: an empty start', async () => {
+  const done = await play({ old: true, restarts: [8], reads: { sync: [8] } })
+  assert.deepEqual(gets(done).note, [5, 8])
+  assert.ok(!done.files.sync.noted.includes('an old key'), 'the old file did not come back')
+  const missing = await play({ old: true })
+  assert.ok(missing.files.sync.noted.includes('an old key'), 'sync.json not there at the first read: the old file counts')
+})
+
+test('B1708 (R3) losing the loop forgets what was seen: a regain whose read gives null starts the waits anew, not from the old first-seen times', async () => {
+  // Ghost leaves at look 6 (first seen), the saves fail from look 6, another process holds the loop at looks 7 and 8, sync.json can't be read at look 9.
+  const kept = await play({ ghostUntil: 6, looks: 24, saves: { sync: span(6, 8) } })
+  const lost = await play({ ghostUntil: 6, looks: 24, saves: { sync: span(6, 8) }, owns: look => look < 7 || look > 8, reads: { sync: [9] } })
+  assert.deepEqual(gets(kept).back.slice(0, 1), [16])
+  assert.deepEqual(gets(lost).back.slice(0, 1), [19], 'the wait starts anew at look 9, 30 minutes before look 19')
+})
+
+test('B1708 (R4) a file that can not be read in a run with the same time as the one before is owed: its save goes again (the supervisor.json half)', async () => {
+  const saved = []
+  const runner = syncRunner({
+    state: async () => ({ chats: [], chatPrefix: '' }), items: async () => new Map(), outbox: () => [], refused: () => [],
+    apply: async () => ({ ok: true, result: {} }), wake: async () => null, now: () => 1_000_000, marks: rebuildMarks().job('sync'),
+    noted: { load: async () => ({ noted: [], seen: {} }), save: async () => {} },
+    memory: { load: async () => null, save: async value => { saved.push(value) } },
+  }, [], [])
+  await runner.run()
+  const first = saved.length
+  await runner.run()
+  assert.equal(saved.length, first + 1, 'the second run changes nothing (the same time), yet the file that answered null is written again')
 })

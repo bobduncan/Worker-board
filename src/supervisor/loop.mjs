@@ -332,7 +332,8 @@ export function withRun(spans, now, status) {
  * names a chat was refused under lately, `apply(body)` the work API as the board, `wake({ chat, id, text, key })` a
  * line sent once per key (the message, or null; it throws when the word could not be written, B1705), `noted` `{ load(), save(keys) }` the keys the main chat was told of (B1708: `load` answers null for a file that is not there or can't be read;
  * once this runner has run, null makes the file owed and memory counts; `saved(name, error or null)` is told how each save of `sync` or `supervisor`
- * went, for the page's rows; `run().lost()` is called when this process no longer holds the loop),
+ * went, for the page's rows; the runner's own `lost()` is called when another board process holds the loop (never after a failed or busy
+ * check): it forgets what it owes, noted, seen and the memory, and the next run reads the files),
  * `now()`; B598: `bases()` (check.mjs `basesNow`) and `recheck(id, why)` (the board's check run again); worktree clean-up: `leftovers({ items, now })` what worktrees.mjs `findLeftovers` finds, and `clean(one)`
  * its `cleanLeftover` (both left out: no such check); leaked browsers: `processes()` the PC's processes with their threads (cpu.mjs) and `closeBrowser(one)` browsers.mjs `closeLeaked` (both left out: no such check). `run({ asked, subject })` answers `{ at, asked, subject, rows, fine,
  * newAt, findings }` (`subject` the chat "Check now" in its menu named, or null; `newAt` when a repair finding last came
@@ -525,7 +526,7 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     },
     /** B1708 (chat 1's review, 5): this process lost the project's loop: what it owes and keeps is no longer its own, the next owned run reads the files. */
     lost: () => {
-      turn = turn.then(() => { owed.clear(); hasRun = false })
+      turn = turn.then(() => { owed.clear(); hasRun = false; noted = null; seen = new Map(); memory = memoryOf(null) })
     },
     shown: now => (shownRun !== null && now - shownRun.at < SYNC_SHOWN_MS ? shownRun : null),
     status: () => status,
@@ -703,12 +704,16 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
   let last = null
   let asking = null
   let was = null
-  return () => {
+  // B1708 (chat 1's review, R1): whether the last no was another process's (the check answered, and said no), not a failed or busy check.
+  let other = false
+  const gate = () => {
     if (last !== null && now() - last.at < holdMs) return Promise.resolve(last.owns)
     asking ??= (async () => {
       let owns = false
+      other = false
       try {
         owns = await owner()
+        other = owns === false
         onSucceeded?.()
       } catch (error) {
         onFailed?.(error)
@@ -729,6 +734,9 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
     })().finally(() => { asking = null })
     return asking
   }
+  /** True while the last no was another board process's holding the loop; false after a failed or busy check, or a yes. */
+  gate.heldByOther = () => other
+  return gate
 }
 
 /**

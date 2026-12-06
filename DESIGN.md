@@ -4440,9 +4440,12 @@ stuck that day was found by the person. They are now one list in the board, each
   process has made a run: memory stays and the file is owed too, so a file deleted, set aside or unreadable while the board runs is
   written again at that look, also with nothing new, and a restart soon after finds it; to start anew, delete it while the board is off.
   At a process's first run null is an empty start (a busy file then counts as empty, as before). The old `data/sync.json` (before
-  B482's review) is read only at a process's first read of sync.json, never when sync.json cannot be read later. When this process
-  loses the project's loop (`owns()` false) it forgets what it owes and clears both rows (`runner.lost()`), so the run it makes after
-  regaining the loop reads the files the other board process wrote; a told key that only its memory held may then go once more. The
+  B482's review) is read only at a process's first read of sync.json and only when sync.json is not there (ENOENT; the server's `kept`
+  tells the caller), never when it is there and cannot be read, and never at a later read. When another board process takes the project's
+  loop (loopGate's `heldByOther`: the lock check answered and said no) this process forgets what it owes, its told keys, `seen` and the
+  supervisor's memory, and clears both rows (`runner.lost()`), so the run it makes after regaining the loop reads the files the other
+  process wrote; a told key that only its memory held may then go once more. A failed or busy lock check (it throws, or the claim is
+  busy) is no loss: it only skips the run, and what is owed stays. The
   other-board limit: while a file is owed, this process's memory counts over what another board process wrote to it meanwhile
   (supervisor.json whole, sync.json's `seen`), until the process loses the loop or a save works. Limits: after a restart while saves fail, each
   note may go once more, and what the watch rules saw over time starts anew (Mason's incident came two looks late in the trial); the
