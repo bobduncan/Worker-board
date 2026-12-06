@@ -63,7 +63,7 @@ async function until(check, what, ms = 15000) {
     if (found) return found
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
-  assert.fail(`timed out waiting for ${what}`)
+  assert.fail(`timed out waiting for ${typeof what === 'function' ? what() : what}`)
 }
 
 const lockText = (over = {}) => JSON.stringify({ pid: process.pid, label: 'someone', cwd: 'C:/elsewhere', startedAt: new Date().toISOString(), ...over })
@@ -839,7 +839,7 @@ function piecesJob({ count = 4, pieceMs = 600, controlMs = 100 } = {}) {
   writeFileSync(script, `import { appendFileSync } from 'node:fs'
 import { setTimeout as nap } from 'node:timers/promises'
 const { runPieces } = await import(${JSON.stringify(PIECES)})
-const mark = (line) => appendFileSync(${JSON.stringify(log)}, line + '\n')
+const mark = (line) => appendFileSync(${JSON.stringify(log)}, line + '\\n')
 const control = async () => { mark('control'); await nap(${controlMs}); return { answer: true, ok: true, text: 'control' } }
 const pieces = Array.from({ length: ${count} }, (_, n) => ({ name: 'p' + (n + 1), run: async () => { mark('start p' + (n + 1)); await nap(${pieceMs}); mark('end p' + (n + 1)); return { answer: true, ok: true, text: 'right' } } }))
 const out = await runPieces({ folder: ${JSON.stringify(repo)}, results: ${JSON.stringify(join(top, 'results'))}, script: import.meta.filename, control, pieces, say: () => {} })
@@ -859,7 +859,7 @@ test('B1806, the real case of 2026-12-06: a pieces job that gave way three times
   const job = piecesJob({ count: 4, pieceMs: 2000, controlMs: 4000 })
   const run = start(lock, label, job.command, settle)
   for (let time = 1; time <= 3; time += 1) {
-    await until(() => job.times('control') === time && holding(lock, label), `start ${time} in its control`, 40000)
+    await until(() => job.times('control') === time && holding(lock, label), () => `start ${time} in its control (the run: ${run.err.trim().split('\n').slice(-5).join(' | ')}; the job: ${job.lines().join(', ')})`, 40000)
     const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
     assert.equal((await gate.done).code, 0)
   }
@@ -891,7 +891,7 @@ test('B1806: give-ways in which a pieces job kept a piece do not count towards a
   const run = start(lock, label, job.command, settle)
   for (let time = 1; time <= 4; time += 1) {
     // Each start keeps one more piece; the gate comes in the next one and stops it there.
-    await until(() => job.times(`end p${time}`) === 1 && job.times(`start p${time + 1}`) >= 1 && holding(lock, label), `start ${time}, its piece ${time + 1} running`, 40000)
+    await until(() => job.times(`end p${time}`) === 1 && job.times(`start p${time + 1}`) >= 1 && holding(lock, label), () => `start ${time}, its piece ${time + 1} running (the run: ${run.err.trim().split('\n').slice(-5).join(' | ')}; the job: ${job.lines().join(', ')})`, 40000)
     const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
     await until(() => /gate runs now/.test(gate.err), `gate ${time} taking the slot`, 40000)
     assert.equal(job.times(`end p${time + 1}`), 0, `gate ${time} did not wait for piece ${time + 1}`)
