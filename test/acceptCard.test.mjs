@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { recapWaitsOf } from '../src/recaps.mjs'
+import { isUnderWay, reworkOf } from '../src/recapRound.mjs'
 import { healthSummary } from '../src/supervisor/health.mjs'
 import { findStuck } from '../src/supervisor/rules/repair.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
@@ -329,6 +331,77 @@ test('B1784: the plans still come first: another open fix (B1081), a block by an
       assert.equal(reviewWaitOf(items.get('B851'), items, null, NOW, recaps).kind, kind, name)
       assert.deepEqual(tasksMade(items, NOW, recaps), [], name)
       if (name === 'an open fix') assert.equal((await workApi({ action: 'qa-task', id: 'B851' }, ctx(dir, NOW, 'server'))).ok, false, name)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('B1784 (chat 1\'s review, 1 and 3): with the recap waits built as the board builds them, a recap verdict still comes first', async () => {
+  // state.mjs: recapWaitsOf(recaps, (recap, part) => reworkOf(part.steps, items, ...)). A stale check from a dropped fix is no work under
+  // way, so the part is not marked rework, its verdict waits, and neither repair makes or keeps a task.
+  const recaps = [{ goal: 'G29', path: 'recaps/G29.md', rounds: [], parts: [{ key: 'walls', title: 'Walls', steps: ['B851'] }] }]
+  const dir = await storeWith({ B851: STEP, B875: FIX, N900: changeNote('N900', 43) })
+  try {
+    const { items } = await readStore(dir)
+    const waits = recapWaitsOf(recaps, (recap, part) => reworkOf(part.steps, items, { now: NOW, statusOf: () => null }))
+    assert.deepEqual(waits.map(one => [one.step, one.verdict, one.rework]), [['B851', null, null]])
+    assert.equal(isUnderWay(items.get('B851'), items, { now: NOW }), false)
+    const wait = reviewWaitOf(items.get('B851'), items, null, NOW, waits)
+    assert.deepEqual([wait.kind, wait.text], ['recap', 'waits for your verdict in the recap of G29'])
+    assert.deepEqual(tasksMade(items, NOW, waits), [])
+    // A task made before the part came to wait for the verdict, nobody took it: the repair drops it (it reads the recaps as well).
+    const task = ['Id: B950', 'Kind: step', 'Title: B851 Quality Assurance: walls', 'State: refined', 'Activity: Garden', `Since: ${at(5)}`, 'Checks: B851', 'Refined: ready', ''].join('\n')
+    await writeFile(join(dir, 'B950.md'), task)
+    const withTask = (await readStore(dir)).items
+    const drops = findStuck({ items: withTask, lanes: [LEAD], partner: PARTNER, now: NOW, recaps: waits }).filter(one => one.fix?.do === 'qa-drop')
+    assert.deepEqual(drops.map(one => one.fix.id), ['B950'])
+    assert.match(drops[0].fix.why, /^B851 waits for your verdict in the recap of G29, not for a check$/)
+    // Without the recap the same task stays: the step waits for its check.
+    assert.deepEqual(findStuck({ items: withTask, lanes: [LEAD], partner: PARTNER, now: NOW, recaps: [] }).filter(one => one.fix?.do === 'qa-drop'), [])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('B1784 (chat 1\'s review, 4): B1653\'s real shape: three notes change three failed points of a long check, its fix dropped', async () => {
+  const points = Array.from({ length: 21 }, (_, at) => `point ${at + 1} of the compaction status, word ${at + 1}`)
+  const failed = [points[3], points[9], points[17]]
+  const step = [
+    'Id: B851', 'Kind: step', 'Title: Show compacting on the board', 'State: review', 'Owner: Painter', 'Activity: Garden', 'Goal: G15', `Since: ${at(80)}`, '',
+    '## Context', '  Reported by Painter: Context: none. Change: compacting shows.', '',
+    '## What we build', ...points.map(one => `- ${one}`), '',
+    '## Checked', 'Evidence: none (nothing on screen)', ...points.map(one => `- ${failed.includes(one) ? 'fail' : 'pass'}: ${one}`), '',
+    '## History', `- ${at(80)} Painter: in progress → review`, `- ${at(80)} server: check passed: work in garden; result named`,
+    `- ${at(44)} Checker: result check failed: 18 of 21 points pass; fix B875 for Painter`, '',
+  ].join('\n')
+  const note = (id, point) => changeNote(id, 43, { now: `${point}, read in the engine's code` }).replaceAll(FAILED, point).replace('## About\nB851', '## About\nB851')
+  const dir = await storeWith({ B851: step, B875: FIX, N3051: note('N3051', failed[0]), N3052: note('N3052', failed[1]), N3053: note('N3053', failed[2]) })
+  try {
+    const { items } = await readStore(dir)
+    const it = items.get('B851')
+    assert.deepEqual(staleChangesOf(it, items).map(one => one.note), ['N3051', 'N3052', 'N3053'])
+    const wait = reviewWaitOf(it, items, null, NOW)
+    assert.deepEqual([wait.kind, wait.dropped, wait.stale, wait.text], ['check', 'B875', ['N3051', 'N3052', 'N3053'], 'its points changed since its check (N3051, N3052, N3053): waits for its check again'])
+    assert.equal(checkWhy(it, items), `its points changed since its check (N3051, N3052, N3053) and its fix B875 was dropped: ${STALE_WHY}`)
+    assert.equal(acceptCardDue(it, items, NOW + 60 * MIN), false)
+    assert.deepEqual(tasksMade(items, NOW).map(one => one.fix), [{ do: 'qa', id: 'B851' }])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('B1784 (chat 1\'s review, 2): the newest round\'s fix decides: an earlier round\'s done fix does not hide a later dropped one', async () => {
+  // Round 1: fix B860, built and done. Round 2: the check failed again with fix B875, which was dropped.
+  const older = ['Id: B860', 'Kind: step', 'Title: Fix: round one', 'State: done', 'Owner: Painter', 'Activity: Garden', `Since: ${at(60)}`, 'Fix of: B851', '',
+    '## History', `- ${at(70)} Checker: made by the result check of B851`, `- ${at(65)} Painter: in progress → review`, `- ${at(60)} server: review → done`, ''].join('\n')
+  for (const [name, files, kind] of [['stale', { N900: changeNote('N900', 43) }, 'check'], ['not stale', {}, 'dropped']]) {
+    const dir = await storeWith({ B851: STEP, B860: older, B875: FIX, ...files })
+    try {
+      const { items } = await readStore(dir)
+      const wait = reviewWaitOf(items.get('B851'), items, null, NOW)
+      assert.deepEqual([wait.kind, wait.fix, wait.since], [kind, kind === 'check' ? null : 'B875', NOW - 42 * MIN], name)
+      if (kind === 'check') assert.equal(checkWhy(items.get('B851'), items), `its points changed since its check (N900) and its fix B875 was dropped: ${STALE_WHY}`)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

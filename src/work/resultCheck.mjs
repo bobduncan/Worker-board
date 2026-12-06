@@ -462,6 +462,12 @@ function staleNotesOf(item, items) {
 /** B1784: the words of a stale check's wait. */
 const staleWords = notes => `its points changed since its check (${notes.join(', ')}): waits for its check again`
 
+/**
+ * B1784 (chat 1's review, 1): whether a review wait is a stale check whose fix was dropped or which made none (kind 'check' with
+ * `stale` and no done fix). Such a step is no work under way (recapRound.mjs `isUnderWay`): the person's recap verdict comes first.
+ */
+export const isStaleDrop = wait => wait?.kind === 'check' && Array.isArray(wait.stale) && wait.fix === null
+
 const numberOf = item => Number(String(valueOf(item, 'Id')).slice(1))
 const isOpenStep = item => !['done', 'dropped'].includes(valueOf(item, 'State'))
 
@@ -927,7 +933,10 @@ function waitOf(item, items, held, now, depth, recaps = null) {
         : last.kind === 'checking' ? `: being checked by ${last.who}` : `, which ${last.text}`
     return { kind: 'fix', fix, chain, end, held: why, unrefined, last, since: resultCheckAtMs(item), text: `waits for its fix ${fix}${hold}${tail}` }
   }
-  const done = fixes.filter(one => valueOf(one, 'State') === 'done').at(-1)
+  // B1784 (chat 1's review, 2): the newest round's fix decides (the newest fix of the step; none is open here): an earlier round's done
+  // fix never hides a later one that was dropped (that goes on below: a stale check, or the card). A fix made after the check (the
+  // person's Send back, B883) is the newest round's too, so its done still asks for the check again.
+  const done = fixes.length > 0 && valueOf(fixes.at(-1), 'State') === 'done' ? fixes.at(-1) : undefined
   if (done !== undefined) {
     // B1784: a fix done without its worker's hand-in on a stale check (`fixesThrough` does not count it): the wait says why.
     const stale = builtFix(done) ? null : staleNotesOf(item, items)

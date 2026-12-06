@@ -487,7 +487,7 @@ function unchecked(view) {
     }
     if (step !== undefined && stateOf(step) === 'review') {
       // Nobody took it, and the check it would make is not due (the person's answer, an open fix): the ready list holds it; here it goes.
-      const notDue = ['refined', 'queued'].includes(stateOf(task)) ? notDueWhy(step, byId, now) : null
+      const notDue = ['refined', 'queued'].includes(stateOf(task)) ? notDueWhy(step, byId, now, view.recaps ?? null) : null
       if (notDue === null) continue
       found.push(finding('unchecked', `qa-drop ${id} ${checks} not due`, id, `${id} checks ${checks}, but ${checks} ${notDue}: its QA task is dropped`, { do: 'qa-drop', id, why: `${checks} ${notDue}` }))
       continue
@@ -937,7 +937,7 @@ export const REPAIR_RULES = [
   { id: 'helper', kind: 'repair', says: 'the partner\'s helper not running while refines or result checks wait', check: helperIdle },
   { id: 'closed-worker', kind: 'repair', says: 'a ready task waits with no running worker free while a worker chat is closed', check: closedWorker },
   { id: 'partner-ask', kind: 'repair', says: 'an ask routed to the partner left unanswered', check: partnerAsk },
-  { id: 'unchecked', kind: 'repair', says: 'a step that waits for its result check with no QA task (also one whose points changed since its failed check and whose fix was dropped): the board makes one;a QA task nobody took whose step left review or waits for something else: dropped; one whose check was filed: ended', check: unchecked },
+  { id: 'unchecked', kind: 'repair', says: 'a step that waits for its result check with no QA task (also one whose points changed since its failed check and whose fix was dropped, made none or was done without a report): the board makes one; a QA task nobody took whose step left review or waits for something else: dropped; one whose check was filed: ended', check: unchecked },
   { id: 'refine-again', kind: 'repair', says: 'a refine the Advisor took and did not write, asked again every 30 minutes, three times, then told to the person', check: refineAgain },
   { id: 'incident-again', kind: 'repair', says: 'an incident with the Supervisor that gets no close and no fix step for over 2 hours, told to the person once', check: incidentAgain },
   { id: 'held-elsewhere', kind: 'repair', says: 'a step in progress over an hour while its worker is on another step, with nothing naming why', check: heldElsewhere },
