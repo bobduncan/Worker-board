@@ -74,6 +74,9 @@ export function filesAtOnce(threads, atOnce) {
   return Math.max(1, Math.floor(Math.min(MOST_AT_ONCE, threads) / (Number.isInteger(runs) && runs >= 1 ? runs : 1)))
 }
 
+/** A run's slots, its --test-concurrency: filesAtOnce of the run's threads and its runs at once (the sleep pool's K comes from it too). */
+export const slotsOf = (env, cores) => filesAtOnce(threadsOf(env, cores), env.HEAVY_RUN_AT_ONCE)
+
 export const LOW = os.constants.priority.PRIORITY_BELOW_NORMAL
 /** F68: the priority of land.ps1's rerun alone of a failed file. */
 export const NORMAL = os.constants.priority.PRIORITY_NORMAL
@@ -370,6 +373,11 @@ export function runTests({
   ordered = false,
   // B1789: how the run's folders are taken away at its end (the tests' seam for one that cannot be).
   remove = rmSync,
+  // The sleep pool (src/sleepPool.mjs): an ordered run's sleep files, run beside `files` at `sleepAt` at once (tools/orderedRun.mjs), and
+  // the line after the file times (`sleepLine(times)`, times as fileTimes gives them). None elsewhere.
+  sleep = [],
+  sleepAt = 0,
+  sleepLine = null,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -402,8 +410,9 @@ export function runTests({
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
-    '--test', `--test-concurrency=${filesAtOnce(threadsOf(env, cores), env.HEAVY_RUN_AT_ONCE)}`, `--test-timeout=${timeoutMs}`,
+    '--test', `--test-concurrency=${slotsOf(env, cores)}`, `--test-timeout=${timeoutMs}`,
     '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${events}`,
+    ...(ordered && sleep.length > 0 && sleepAt >= 1 ? [`--sleep-concurrency=${sleepAt}`, ...sleep.map((file) => `--sleep-file=${file}`)] : []),
     ...files,
   ]
   // B1789: the boards of this run keep their app folders in a folder of its own in Temp, never in the person's; gone with the run. The
@@ -477,7 +486,9 @@ export function runTests({
       if (failed.length > 0) out.write(`\n${wholeLines(failed, cwd).join('\n')}\n`)
       // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
       try {
-        out.write(`\n${timeLines(fileTimes(readFileSync(events, 'utf8'), cwd), changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
+        const times = fileTimes(readFileSync(events, 'utf8'), cwd)
+        out.write(`\n${timeLines(times, changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
+        if (sleepLine !== null) out.write(`${sleepLine(times)}\n`)
       } catch {
         // no reporter's lines: no times
       }
@@ -553,7 +564,12 @@ if (direct) {
     // Loaded here, as the guards' list is: the copies of this tool that only read a stopped run (landScriptFull.test.mjs) need no more files.
     const { orderHere } = await import('../src/testOrder.mjs')
     const order = orderHere({ files: picked.files, all, git })
-    for (const line of [...picked.lines, ...order.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
-    runTests({ files: order.files, ordered: order.ordered, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
+    // The sleep pool: only an ordered main run has one, its K from the same slots as the run's (filesAtOnce); Low's 2 give none.
+    const { mediansHere, sleepPlanHere, slowdownLine } = await import('../src/sleepPool.mjs')
+    const slots = slotsOf(process.env, os.cpus().length)
+    const pool = order.ordered ? sleepPlanHere({ files: order.files, times: order.times, slots }) : { cpu: order.files, sleep: [], k: 0, lines: [] }
+    for (const line of [...picked.lines, ...order.lines, ...pool.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
+    const sleepLine = pool.sleep.length === 0 ? null : (times) => slowdownLine({ times, sleep: pool.sleep, medians: mediansHere({ git }) })
+    runTests({ files: pool.cpu, sleep: pool.sleep, sleepAt: pool.k, sleepLine, ordered: order.ordered, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
   } else runTests({ files, priority, eventsFile }).then((code) => process.exit(code))
 }

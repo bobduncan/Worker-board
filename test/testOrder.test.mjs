@@ -68,7 +68,7 @@ test('the gate\'s order, with the line that says which: by the newest times, or 
   const landings = landing({ gateLog: 'C:\\data\\landings\\x.log' })
   const readLog = () => list([[1, 'test/a.test.mjs'], [20, 'test/b.test.mjs']]).join('\n')
   assert.deepEqual(gateOrder({ files, landings, readLog }), {
-    files: ['test/new.test.mjs', 'test/b.test.mjs', 'test/a.test.mjs'], ordered: true,
+    files: ['test/new.test.mjs', 'test/b.test.mjs', 'test/a.test.mjs'], ordered: true, times: new Map([['test/a.test.mjs', 1], ['test/b.test.mjs', 20]]),
     lines: ['go-live check: the longest files first, by the times of C:\\data\\landings\\x.log (1 file without one goes first)'],
   })
   const none = gateOrder({ files, landings: '', readLog })
@@ -91,7 +91,7 @@ test('a file of the newest times that is gone (deleted or renamed) is skipped an
   const files = ['test\\a.test.mjs', 'test/b.test.mjs']
   const all = [...files, 'test/landScriptFull.test.mjs']
   assert.deepEqual(gateOrder({ files, all, landings, readLog }), {
-    files: ['test/b.test.mjs', 'test\\a.test.mjs'], ordered: true,
+    files: ['test/b.test.mjs', 'test\\a.test.mjs'], ordered: true, times: new Map(times.map(([seconds, file]) => [file, seconds])),
     lines: ['go-live check: the longest files first, by the times of x.log', 'go-live check: 2 files of those times are gone, skipped: test/old.test.mjs, test/older.test.mjs'],
   })
   const one = gateOrder({ files, all, landings, readLog: () => list(times.slice(0, 3)).join('\n') })
