@@ -474,7 +474,7 @@ test('finding 2: the app\'s stop of a chat is kept per account: the chat works a
   assert.deepEqual([back.fiveHour.level, back.fiveHour.used], ['full', 100])
   assert.equal(b.look(201, { app: 'A' }).fiveHour.level, 'ok', 'until its reset')
   // A board before B1725 reads the kept stop as a figure of 100%.
-  assert.ok(newestPerWindow(JSON.parse(b.file()).filter(one => one.isAppStop).map(one => ({ at: one.at, fiveHour: one.fiveHour, week: one.week })))[0].fiveHour.used === 100)
+  assert.equal(newestPerWindow(JSON.parse(b.file()).filter(one => one.isAppStop).map(one => ({ at: one.at, fiveHour: one.fiveHour, week: one.week })))[0]?.fiveHour.used, 100, 'the kept stop keeps its mark, read by an older board as 100%')
 })
 
 test('finding 3: one failed read of the account after B ended A\'s stop sends no stop word, and the stop does not come back', async () => {
@@ -549,4 +549,13 @@ test('finding 5: the write-back reads the file again and merges it: a lookup wri
   let writes = 0
   await writeBackReadings({ look: { readings: [], error: null }, now: [], write: async () => { writes += 1 }, reread: async () => keptReadingsOf(JSON.parse(disk)), merge })
   assert.equal(writes, 0)
+})
+
+test('finding 3: once an account was seen, readings never count as one account\'s again, whatever the seen account says now', () => {
+  // A seen that knows no account now but did before (\`ever\`): a nobody's low reading after a nobody's stop ends nothing.
+  const readings = [five(at(0), 97, at(200)), five(at(10), 5, at(200))]
+  assert.equal(limitsOf({ readings, seen: { app: null, from: null, at: null, ever: true }, now: at(20) }).fiveHour.level, 'full')
+  // Never seen: as before, the newest decides.
+  assert.equal(limitsOf({ readings, seen: { app: null, from: null, at: null, ever: false }, now: at(20) }).fiveHour.level, 'ok')
+  assert.equal(limitsOf({ readings, seen: null, now: at(20) }).fiveHour.level, 'ok')
 })

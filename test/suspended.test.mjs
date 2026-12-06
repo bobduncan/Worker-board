@@ -252,3 +252,10 @@ test('B1725 (chat 1\'s review, finding 2): the state keeps the app\'s stop of a 
   const kept = state.limitReadings.filter(one => one.isAppStop === true)
   assert.deepEqual(kept.map(one => [one.at, one.fiveHour.used, one.fiveHour.resetsAt, one.account]), [[NOW - 14 * MIN, 100, at(23, 40), accountKey(A)]])
 })
+
+test('B1725 point 7: a chat the app stopped stays suspended by a newer reading at or over the stop line, and goes on below it', () => {
+  const later = used => usageResult(NOW - 5 * MIN, { fiveHour: { used, resetsAt: at(23, 40) }, week: { used: 30, resetsAt: null } })
+  const lookedUp = used => build({ tails: { Features: tail(stopped), Main: tail([typed(NOW - 6 * MIN, 'Look'), later(used), answer(NOW - 4 * MIN, 'Done.')]) } })
+  assert.equal(lane(lookedUp(96), 'Features').state, 'suspended', '96%: over the line (95)')
+  assert.notEqual(lane(lookedUp(94), 'Features').state, 'suspended', '94%: below the line')
+})

@@ -63,7 +63,7 @@ test('B1725: after its window ended with no figure since, the bar says "no readi
   assert.doesNotMatch(JSON.stringify(none), /%|d:dd/)
   // The week known, and no 5-hour figure ever: the head says so too.
   const weekOnly = view({ fiveHour: null, week: limit(65) })
-  assert.deepEqual([weekOnly.five.value, weekOnly.five.under, weekOnly.five.width], ['no reading', '', 0])
+  assert.deepEqual([weekOnly.five?.value, weekOnly.five?.under, weekOnly.five?.width], ['no reading', '', 0], 'the 5-hour limit never read: no reading')
 })
 
 test('a figure the app has not renewed for a while is marked as old', () => {
