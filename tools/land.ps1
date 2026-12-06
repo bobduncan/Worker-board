@@ -241,6 +241,15 @@ function Get-MainCheckout {
   return (Get-Full ($first.Substring(9).Trim().Replace('/', '\')))
 }
 
+# S12 (2026-12-06: Defender took 2.5 cores mean during a go-live check): the default tempRoot is the project's own .heavy folder beside
+# the main checkout, when it exists (the person excludes that one folder from the virus scan), else the system's temp as before.
+# tools/test.mjs heavyRoot holds the same rule for its runs (test/heavyRoot.test.mjs holds them equal).
+function Get-HeavyRoot([string]$Main) {
+  $heavy = Join-Path (Split-Path -Parent $Main) '.heavy'
+  if (Test-Path -LiteralPath $heavy -PathType Container) { return $heavy }
+  return $env:TEMP
+}
+
 # The boards of this PC, without a -Config: the main checkout's board, then each trial copy. The ports are the ones the PC's own
 # list of boards holds (boards.json in ~\.worker-board, or in WORKER_BOARD_HOME; src/ports.mjs), else the main board's config.json
 # or 4310. A trial copy is a board of that list, in another folder, that is a clone of the main checkout: its remote `local`
@@ -290,7 +299,10 @@ function Initialize-Settings {
   $nodeCommand = Get-Command node -ErrorAction SilentlyContinue
   if ($null -ne $nodeCommand) { $script:node = $nodeCommand.Source }
   if ($null -eq $script:node) { Refuse 'node is not on the PATH' }
-  $script:tempRoot = Get-Full (Get-Setting 'tempRoot' $env:TEMP)
+  # The main checkout first: the default tempRoot sits beside it (Get-HeavyRoot).
+  $configuredMain = [string](Get-Setting 'main' '')
+  if ($configuredMain -ne '') { $script:mainDir = Get-Full $configuredMain } else { $script:mainDir = Get-MainCheckout }
+  $script:tempRoot = Get-Full (Get-Setting 'tempRoot' (Get-HeavyRoot $script:mainDir))
   # The helpers are copied aside: this run fast-forwards the checkout they came from.
   $script:work = Join-Path $script:tempRoot ('land-run-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
   New-Item -ItemType Directory -Force -Path (Join-Path $script:work 'tools'), (Join-Path $script:work 'src') | Out-Null
@@ -308,8 +320,6 @@ function Initialize-Settings {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'one-at-a-time.mjs') -Destination (Join-Path $script:work 'tools\one-at-a-time.mjs')
   $script:remote = [string](Get-Setting 'remote' 'origin')
   $script:trialRemote = [string](Get-Setting 'trialRemote' 'local')
-  $configuredMain = [string](Get-Setting 'main' '')
-  if ($configuredMain -ne '') { $script:mainDir = Get-Full $configuredMain } else { $script:mainDir = Get-MainCheckout }
   $script:dataDir = Get-Full (Get-Setting 'dataDir' (Join-Path $script:mainDir 'data'))
   $script:lockFile = Join-Path $script:dataDir 'landing.lock'
   $script:landingsLog = Join-Path $script:dataDir 'landings.jsonl'
