@@ -76,11 +76,12 @@ export function fsWhyOf(fileMs, poolMs) {
 }
 
 /**
- * B1718: one call's waits. `now` its clock, `cpu()` `{ main, all }` in µs (or null). `open(part)` starts timing a part (and ends the
+ * B1718: one call's waits. `now` its clock for lengths (performance.now: a read of a small file shows too), `wall` the trace's own clock
+ * (Date.now: when a file call ended, for the probes), `cpu()` `{ main, all }` in µs (or null). `open(part)` starts timing a part (and ends the
  * one before), `close()` ends it, `begin(wait)` answers the end of one wait, `file(op, kind, ms, at)` notes a file call, `finish({ drop })`
  * ends it all and answers `{ waits, cpuParts, slowFile }` (the parts in `drop` left out). After `finish` nothing counts.
  */
-export function waitsRecorder({ now = Date.now, cpu = null } = {}) {
+export function waitsRecorder({ now = () => performance.now(), wall = Date.now, cpu = null } = {}) {
   const active = new Map()
   let anyActive = 0
   let part = null
@@ -96,6 +97,7 @@ export function waitsRecorder({ now = Date.now, cpu = null } = {}) {
       return null // no CPU reading this time: the measuring never fails a call
     }
   }
+  const tenths = ms => Math.round(ms * 10) / 10
   const add = (wait, at) => {
     const since = part.since.get(wait)
     if (since === undefined) return
@@ -108,7 +110,8 @@ export function waitsRecorder({ now = Date.now, cpu = null } = {}) {
     for (const wait of [...part.since.keys()]) add(wait, at)
     if (part.anySince !== null) part.any += Math.max(0, at - part.anySince)
     const whole = Math.max(0, at - part.from)
-    waits[part.name] = { ...Object.fromEntries(WAITS.filter(wait => part.ms[wait] > 0).map(wait => [wait, Math.round(part.ms[wait])])), rest: Math.round(Math.max(0, whole - part.any)) }
+    // Every wait that was under way in the part, also one under a tenth of a ms (it happened: 0), in tenths of a ms.
+    waits[part.name] = { ...Object.fromEntries(WAITS.filter(wait => part.ms[wait] !== undefined).map(wait => [wait, tenths(part.ms[wait])])), rest: tenths(Math.max(0, whole - part.any)) }
     const used = part.cpu === null ? null : cpuNow()
     if (used !== null) {
       const main = (used.main - part.cpu.main) / 1000
@@ -118,13 +121,18 @@ export function waitsRecorder({ now = Date.now, cpu = null } = {}) {
   }
   return {
     clock: now,
+    wall,
     isOver: () => isOver,
     open(name) {
       if (isOver || !WAIT_PARTS.includes(name)) return
       close()
       const at = now()
       part = { name, from: at, ms: {}, since: new Map(), any: 0, anySince: anyActive > 0 ? at : null, cpu: cpuNow() }
-      for (const [wait, count] of active) if (count > 0) part.since.set(wait, at)
+      for (const [wait, count] of active) {
+        if (count <= 0) continue
+        part.since.set(wait, at)
+        part.ms[wait] ??= 0
+      }
     },
     close() {
       if (!isOver) close()
@@ -135,6 +143,7 @@ export function waitsRecorder({ now = Date.now, cpu = null } = {}) {
       active.set(wait, (active.get(wait) ?? 0) + 1)
       anyActive += 1
       if (part !== null) {
+        part.ms[wait] ??= 0
         if (!part.since.has(wait)) part.since.set(wait, at)
         if (part.anySince === null) part.anySince = at
       }
@@ -156,7 +165,7 @@ export function waitsRecorder({ now = Date.now, cpu = null } = {}) {
     },
     file(op, kind, ms, at) {
       if (isOver || !FILE_OPS.includes(op) || !finite(ms)) return
-      if (slowest === null || ms > slowest.ms) slowest = { op, file: FILE_KINDS.includes(kind) ? kind : 'other', ms: Math.round(ms), at }
+      if (slowest === null || ms > slowest.ms) slowest = { op, file: FILE_KINDS.includes(kind) ? kind : 'other', ms: tenths(ms), at }
     },
     finish({ drop = [] } = {}) {
       if (isOver) return { waits: {}, cpuParts: {}, slowFile: null }
@@ -185,10 +194,7 @@ export function timed(work, { wait = null, op = null, file = null } = {}) {
     stop = () => {
       try {
         end()
-        if (op !== null) {
-          const at = call.clock()
-          call.file(op, fileKindOf(file), at - from, at)
-        }
+        if (op !== null) call.file(op, fileKindOf(file), call.clock() - from, call.wall())
       } catch {
         // the measuring never fails a call
       }
@@ -239,8 +245,7 @@ export function fileClock() {
     now: call.clock,
     done(op, file, from) {
       try {
-        const at = call.clock()
-        call.file(op, fileKindOf(file), at - from, at)
+        call.file(op, fileKindOf(file), call.clock() - from, call.wall())
       } catch {
         // the measuring never fails a call
       }
@@ -318,7 +323,7 @@ export function cpuShare(before, after) {
 export function callTracer({
   now = Date.now, statProbe = null, cpus = null, boardCpu = null, jobsDuring = () => [], append = null, read = null, rewrite = null,
   keepMs = TRACE_KEEP_MS, appendMs = APPEND_MS, trimEvery = TRIM_EVERY, mostProbes = MOST_PROBES, onSlow = null, slowMs = SLOW_CALL_MS, rebuildsNow = null,
-  poolProbe = null, threadCpu = null,
+  poolProbe = null, threadCpu = null, fine = () => performance.now(),
 } = {}) {
   const loop = []
   const files = []
@@ -453,7 +458,8 @@ export function callTracer({
     let isEnded = false
     // B1718: what the call's action and decide waited for (the head of this file).
     const waits = waitsRecorder({
-      now,
+      now: fine,
+      wall: now,
       cpu: typeof threadCpu !== 'function' || typeof boardCpu !== 'function' ? null : () => {
         const main = threadCpu()
         const all = boardCpu()
