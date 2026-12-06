@@ -265,13 +265,13 @@ test('chat 1\'s verifier of F8 (1): server.mjs reads `isShowOnly` and `historyFr
 // profile there. The board looks in both folders; a profile in .heavy is seen, and its tool's folder there is the one it may remove.
 // Mutant: only the first temp folder looked at.
 test('S12: a leaked headless Edge whose profile is in the project\'s .heavy folder is seen when that folder is one of the temps', () => {
-  const HEAVY = 'C:\Web\proj\.heavy'
-  const leaked = proc(40, 1, 'msedge.exe', LEAKED_AFTER_MS / MIN + 5, { commandLine: `msedge.exe --headless=new --remote-debugging-port=9391 --user-data-dir=${HEAVY}\edge-cdp-b1126-k3Xp9q about:blank` })
+  const HEAVY = 'C:\\Web\\proj\\.heavy'
+  const leaked = proc(40, 1, 'msedge.exe', LEAKED_AFTER_MS / MIN + 5, { commandLine: `msedge.exe --headless=new --remote-debugging-port=9391 --user-data-dir=${HEAVY}\\edge-cdp-b1126-k3Xp9q about:blank` })
   assert.deepEqual(watch([leaked]), [], 'the system temp alone does not see it')
   const found = watch([leaked], browserMemory(), { temps: [TEMP, HEAVY] })
   assert.equal(found.length, 1)
-  assert.equal(found[0].folder, `${HEAVY}\edge-cdp-b1126-k3Xp9q`)
+  assert.equal(found[0].folder, `${HEAVY}\\edge-cdp-b1126-k3Xp9q`)
   // One in the system temp is still seen with both, and its folder is judged by the system temp.
   const plain = proc(41, 1, 'msedge.exe', LEAKED_AFTER_MS / MIN + 5, { commandLine: cdp })
-  assert.equal(watch([plain], browserMemory(), { temps: [TEMP, HEAVY] })[0].folder, `${TEMP}\edge-cdp-b1126-k3Xp9q`)
+  assert.equal(watch([plain], browserMemory(), { temps: [TEMP, HEAVY] })[0].folder, `${TEMP}\\edge-cdp-b1126-k3Xp9q`)
 })
