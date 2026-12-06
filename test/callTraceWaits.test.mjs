@@ -670,3 +670,127 @@ test('chat 1\'s short check R3: a decide waiting for the outbox\'s kept write co
     }
   }
 })
+
+/** Board clean-up 2: a port whose every call answers the next of `list` (a probe that each tick starts anew). */
+const each = list => () => list.shift().promise
+
+test('clean-up 2, B1718 point 6: fsWhy pairs the slowest file probe with the thread probe of its own tick, never one from another moment', async () => {
+  const files = [held(), held()]
+  const pool = [held(), held()]
+  const { tracer, step, clock } = rig({ statProbe: each([...files]), poolProbe: each([...pool]) })
+  const trace = tracer.open({ request: idAt(clock.t), arrived: clock.t })
+  // One tick: a held file (3 s), the threads free (2 ms).
+  tracer.probe()
+  await step(2)
+  pool[0].done()
+  await step(0)
+  await step(2998)
+  files[0].done()
+  await step(0)
+  // A later tick: the threads full, both probes 1.6 s.
+  tracer.probe()
+  await step(1600)
+  files[1].done()
+  pool[1].done()
+  await step(0)
+  const line = trace.end()
+  assert.deepEqual([line.fsMax, line.poolMax, line.fsWhy], [3000, 1600, 'disk'])
+  assertShape(line)
+})
+
+test('clean-up 2, B1718 point 6: a file probe still running at the end pairs with the thread probe of its tick, also one still running', async () => {
+  const file = held()
+  const pool = held()
+  const { tracer, step, clock } = rig({ statProbe: () => file.promise, poolProbe: () => pool.promise })
+  const trace = tracer.open({ request: idAt(clock.t), arrived: clock.t })
+  tracer.probe()
+  await step(2000)
+  const line = trace.end()
+  assert.deepEqual([line.fsMax, line.poolMax, line.fsWhy], [2000, 2000, 'threads'])
+  file.done()
+  pool.done()
+})
+
+test('clean-up 2, B1718 point 7: a file call works out its kind and its time only when it is the slowest so far', async () => {
+  const { waitsRecorder } = await import('../src/callTrace.mjs')
+  let walls = 0
+  const waits = waitsRecorder({ now: () => 0, wall: () => ++walls })
+  // The review's 3: each path counts how often its name is read (fileKindOf reads it), so the kind's place shows too.
+  let reads = 0
+  const path = name => ({ toString: () => { reads += 1; return name } })
+  waits.file('read', path('x/B1.md'), 5)
+  waits.file('stat', path('x/activities.json'), 3)
+  waits.file('stat', path('x/activities.json'), 5)
+  waits.file('write', path('x/outbox.jsonl'), 9)
+  assert.equal(walls, 2, 'only the two new slowest read the clock')
+  assert.equal(reads, 2, 'only the two new slowest work out their kind')
+  assert.deepEqual(waits.finish().slowFile, { op: 'write', file: 'outbox', ms: 9, at: 2 })
+})
+
+test('clean-up 2, B1718 point 12: a clock that throws never fails a call: its marks, a queue\'s wait, a store read\'s stats', async () => {
+  const { waitBegin } = await import('../src/callTrace.mjs')
+  let isBroken = false
+  const clock = { t: SENT }
+  const tracer = callTracer({ now: () => clock.t, fine: () => { if (isBroken) throw new Error('no clock'); return clock.t } })
+  const step = async ms => {
+    clock.t += ms
+    await new Promise(done => setImmediate(done))
+  }
+  const trace = tracer.open({ request: idAt(SENT), arrived: SENT })
+  trace.set({ action: 'take' })
+  await trace.within(async () => {
+    trace.mark('ctx')
+    isBroken = true
+    const end = waitBegin('queue')
+    assert.doesNotThrow(end)
+    isBroken = false
+    const ended = waitBegin('queue')
+    isBroken = true
+    assert.doesNotThrow(ended)
+    const { items } = await readStore('C:/broken-clock', slowFs(step, { stat: 2 }))
+    assert.equal(items.size, 1)
+    assert.doesNotThrow(() => trace.mark('action'))
+    assert.doesNotThrow(() => trace.mark('decide'))
+  })
+  isBroken = false
+  assert.notEqual(trace.end(), null)
+})
+
+test('clean-up 2, B1718 point 16: a file call under FS_SLOW_MS is not paired with the thread probes (it names no cause)', async () => {
+  const pool = held()
+  const { tracer, step, clock } = rig({ poolProbe: () => pool.promise })
+  const trace = tracer.open({ request: idAt(clock.t), arrived: clock.t })
+  trace.set({ action: 'next' })
+  await trace.within(async () => {
+    trace.mark('ctx')
+    tracer.probe()
+    await timed(() => step(200), { wait: 'store', op: 'read', file: 'x/B12.md' })
+    trace.mark('action')
+  })
+  const line = trace.end()
+  assert.deepEqual(line.slowFile, { op: 'read', file: 'item', ms: 200, poolMs: null, why: null })
+  pool.done()
+})
+
+test('clean-up 2, B1718 point 13 and S1, S2: work after the answer and the savers stay outside the call; no loop run is fired bare', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const source = async path => readFile(new URL(path, import.meta.url), 'utf8')
+  const server = await source('../server.mjs')
+  // 13: afterAnswer queues its runs outside the call that answered (the supervisor's heard, the wakes, the pull).
+  assert.match(server, /\n {4}afterQueue = outsideCall\(\(\) => afterQueue\.then\(/)
+  // S1: the two savers a work call may arm.
+  assert.match(await source('../src/stalls.mjs'), /\n {4}outsideCall\(\(\) => void save\(\)\)\n/)
+  assert.match(await source('../src/work/requests.mjs'), /\n {8}outsideCall\(\(\) => void save\(\)\)\n/)
+  // S2: a loop run that nobody awaits, returns or keeps goes through runLater (or afterAnswer); only these few stand alone, outside every call.
+  const ALONE = ['picture', 'cpu-topology'] // a picture's making (its own route, no work call) and the board's start
+  // The review's 1: anywhere in a statement (behind an `if` or `&&` too); only one that is awaited, returned, kept or handed on is no launch.
+  const bareOf = text => [...text.matchAll(/loops\.(?:run|single)\(\s*(?:'([^']*)'|`([^`]*)`|([^,)]*))/g)]
+    .filter(found => !/(?:await |return |= |=> |\(|: )$/.test(text.slice(Math.max(0, found.index - 8), found.index)))
+    .map(found => found[1] ?? found[2] ?? found[3])
+  assert.deepEqual(bareOf(server), ALONE)
+  const shapes = "if (x) loops.run('if', f)\nx && loops.run('and', f)\nif (x) void loops.single('void', f)\nconst kept = loops.run('kept', f)\nawait loops.run('awaited', f)\nafterAnswer(() => loops.run('handed', f))\n"
+  assert.deepEqual(bareOf(shapes), ['if', 'and', 'void'])
+  // The review's 2: the asset loop and the report check a work call starts run outside it too (B1718 point 13's other two sites).
+  assert.match(server, /if \(done\.ok && body\?\.action === 'asset'\) outsideCall\(\(\) => void lookAtAssets\(\)\)\n/)
+  assert.match(server, /\n {6}outsideCall\(\(\) => void runCheck\(\{ id, branch, /)
+})

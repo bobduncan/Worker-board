@@ -101,12 +101,25 @@ export const USAGE_AGAIN_MS = 2 * 60_000
 
 /**
  * B768: whether a lookup of the limits is due: the newest of the board's `readings` (`{ at }`) is older than
- * USAGE_EVERY_MS (or there is none) and no lookup was given in the last USAGE_AGAIN_MS (`givenAt`).
+ * USAGE_EVERY_MS (or there is none) and no lookup was given in the last USAGE_AGAIN_MS (`givenAt`). B1725 point 9: also from
+ * USAGE_SETTLE_MS after the app came on its account (`seen`, appAccount.mjs `seenNext`: a switch, a board start, a gap) until the
+ * board kept a reading of that account taken since (`account`, limits.mjs `keptReadings`), at most every USAGE_AGAIN_MS: another
+ * account's stop then ends within minutes, not at the next lookup.
  */
-export function usageDue({ readings = [], givenAt = -Infinity, now }) {
-  const newest = readings.reduce((best, one) => (Number.isFinite(one?.at) && one.at > best ? one.at : best), -Infinity)
-  return now - newest >= USAGE_EVERY_MS && now - givenAt >= USAGE_AGAIN_MS
+export function usageDue({ readings = [], givenAt = -Infinity, now, seen = null }) {
+  if (now - givenAt < USAGE_AGAIN_MS) return false
+  // Chat 1's review, finding 4: only lookups and chats' answers count, never the app's samples (a week-only sample says nothing of the
+  // 5-hour limit) nor a kept stop of the app's.
+  const looked = readings.filter(one => one?.bySample !== true && one?.isAppStop !== true)
+  const newest = looked.reduce((best, one) => (Number.isFinite(one?.at) && one.at > best ? one.at : best), -Infinity)
+  if (now - newest >= USAGE_EVERY_MS) return true
+  const app = typeof seen?.app === 'string' && seen.app !== '' ? seen.app : null
+  if (app === null || !Number.isFinite(seen.from) || now - seen.from < USAGE_SETTLE_MS) return false
+  // After a switch: a reading of the account in use that says something of the 5-hour limit (its figure, or that there is none).
+  return !looked.some(one => one?.account === app && Number.isFinite(one.at) && one.at > seen.from && (one.fiveHour != null || one.isNone === true))
 }
+/** B1725 point 9: the lookup after a switch waits this long: a reading in the first minute is nobody's (limits.mjs SETTLE_MS). */
+export const USAGE_SETTLE_MS = 60_000
 
 /**
  * B769 (the person, 2026-10-28: "Yes, B next"): the person's Stop task and Remove worker, by code. A worker whose

@@ -85,8 +85,9 @@ export function fsWhyOf(fileMs, poolMs) {
 /**
  * B1718: one call's waits. `now` its clock for lengths (performance.now: a read of a small file shows too), `wall` the trace's own clock
  * (Date.now: when a file call ended, for the probes), `cpu()` `{ main, all }` in µs (or null). `open(part)` starts timing a part (and ends the
- * one before), `close()` ends it, `begin(wait)` answers the end of one wait, `file(op, kind, ms, at)` notes a file call, `finish({ drop })`
- * ends it all and answers `{ waits, cpuParts, slowFile }` (the parts in `drop` left out). After `finish` nothing counts.
+ * one before), `close()` ends it, `begin(wait)` answers the end of one wait, `file(op, path, ms)` notes a file call, `finish({ drop })`
+ * ends it all and answers `{ waits, cpuParts, slowFile }` (the parts in `drop` left out). After `finish` nothing counts. Clean-up 2 (B1718
+ * point 12): none of them ever throws, also on a clock that does: the measuring never fails a call.
  */
 export function waitsRecorder({ now = () => performance.now(), wall = Date.now, cpu = null } = {}) {
   const active = new Map()
@@ -132,17 +133,26 @@ export function waitsRecorder({ now = () => performance.now(), wall = Date.now, 
     isOver: () => isOver,
     open(name) {
       if (isOver || !WAIT_PARTS.includes(name)) return
-      close()
-      const at = now()
-      part = { name, from: at, ms: {}, since: new Map(), any: 0, anySince: anyActive > 0 ? at : null, cpu: cpuNow() }
-      for (const [wait, count] of active) {
-        if (count <= 0) continue
-        part.since.set(wait, at)
-        part.ms[wait] ??= 0
+      try {
+        close()
+        const at = now()
+        part = { name, from: at, ms: {}, since: new Map(), any: 0, anySince: anyActive > 0 ? at : null, cpu: cpuNow() }
+        for (const [wait, count] of active) {
+          if (count <= 0) continue
+          part.since.set(wait, at)
+          part.ms[wait] ??= 0
+        }
+      } catch {
+        part = null // this part goes unmeasured: the measuring never fails a call
       }
     },
     close() {
-      if (!isOver) close()
+      if (isOver) return
+      try {
+        close()
+      } catch {
+        part = null // the measuring never fails a call
+      }
     },
     begin(wait) {
       if (isOver || !WAITS.includes(wait)) return NO_END
@@ -158,25 +168,39 @@ export function waitsRecorder({ now = () => performance.now(), wall = Date.now, 
       return () => {
         if (isEnded || isOver) return
         isEnded = true
-        const end = now()
         const left = active.get(wait) - 1
         active.set(wait, left)
         anyActive -= 1
         if (part === null) return
-        if (left === 0) add(wait, end)
-        if (anyActive === 0 && part.anySince !== null) {
-          part.any += Math.max(0, end - part.anySince)
-          part.anySince = null
+        try {
+          const end = now()
+          if (left === 0) add(wait, end)
+          if (anyActive === 0 && part.anySince !== null) {
+            part.any += Math.max(0, end - part.anySince)
+            part.anySince = null
+          }
+        } catch {
+          part = null // the measuring never fails a call (a queue's turn, serial's go: work/api.mjs)
         }
       }
     },
-    file(op, kind, ms, at) {
+    file(op, path, ms) {
       if (isOver || !FILE_OPS.includes(op) || !finite(ms)) return
-      if (slowest === null || ms > slowest.ms) slowest = { op, file: FILE_KINDS.includes(kind) ? kind : 'other', ms: tenths(ms), at }
+      // Clean-up 2 (B1718 point 7): only a new slowest works out its kind (from the path, never kept) and when it ended.
+      if (slowest !== null && ms <= slowest.ms) return
+      try {
+        slowest = { op, file: fileKindOf(path), ms: tenths(ms), at: wall() }
+      } catch {
+        // the measuring never fails a call
+      }
     },
     finish({ drop = [] } = {}) {
       if (isOver) return { waits: {}, cpuParts: {}, slowFile: null }
-      close()
+      try {
+        close()
+      } catch {
+        part = null // the measuring never fails a call
+      }
       isOver = true
       for (const name of drop) {
         delete waits[name]
@@ -202,7 +226,7 @@ export function timed(work, { wait = null, op = null, file = null } = {}) {
     stop = () => {
       try {
         end()
-        if (op !== null) call.file(op, fileKindOf(file), call.clock() - from, call.wall())
+        if (op !== null) call.file(op, file, call.clock() - from)
       } catch {
         // the measuring never fails a call
       }
@@ -250,10 +274,17 @@ export function fileClock() {
   const call = current.getStore()
   if (call === undefined || call.isOver()) return null
   return {
-    now: call.clock,
+    // Clean-up 2 (B1718 point 12): a clock that throws gives no time, so that file call is not counted (store.mjs statOf).
+    now() {
+      try {
+        return call.clock()
+      } catch {
+        return Number.NaN
+      }
+    },
     done(op, file, from) {
       try {
-        call.file(op, fileKindOf(file), call.clock() - from, call.wall())
+        call.file(op, file, call.clock() - from)
       } catch {
         // the measuring never fails a call
       }
@@ -310,6 +341,33 @@ export function probeMax(probes, from, to, pending = null) {
   return most === null ? null : Math.round(most)
 }
 
+/**
+ * Clean-up 2 (B1718 point 6): `{ fsMax, fsWhy }` of `from`..`to`: the slowest file probe (`[{ at, ms, tick }]`, one still running at `to`,
+ * begun at `fsPending` on tick `fsTick`, by its age), and fsWhy from the thread probe of that same moment: the one begun on its tick, or one
+ * still running when its tick began (a running one by its age at `to`). Never a thread probe of another moment: a held file at one tick
+ * and full threads at a later one is the disk. PURE.
+ */
+export function fileProbesOf(files, pool, from, to, { fsPending = null, fsTick = null, poolPending = null, poolTick = null } = {}) {
+  let worst = null
+  for (const one of files) {
+    if (!finite(one?.at) || !finite(one?.ms) || one.at < from || one.at - one.ms > to) continue
+    if (worst === null || one.ms > worst.ms) worst = { ms: one.ms, tick: finite(one.tick) ? one.tick : one.at - one.ms }
+  }
+  if (finite(fsPending) && fsPending <= to && (worst === null || to - fsPending > worst.ms)) worst = { ms: to - fsPending, tick: finite(fsTick) ? fsTick : fsPending }
+  if (worst === null) return { fsMax: null, fsWhy: null }
+  let poolMs = null
+  const keep = ms => {
+    if (poolMs === null || ms > poolMs) poolMs = ms
+  }
+  for (const one of pool) {
+    if (!finite(one?.at) || !finite(one?.ms)) continue
+    if (one.tick === worst.tick || (one.at - one.ms <= worst.tick && one.at >= worst.tick)) keep(one.ms)
+  }
+  if (finite(poolPending) && poolPending <= to && (poolTick === worst.tick || poolPending <= worst.tick)) keep(to - poolPending)
+  const fsMax = Math.round(worst.ms)
+  return { fsMax, fsWhy: fsWhyOf(fsMax, poolMs === null ? null : Math.round(poolMs)) }
+}
+
 /** The PC's busy share (0-100) between two `os.cpus()` readings, or null. */
 export function cpuShare(before, after) {
   if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length || before.length === 0) return null
@@ -346,6 +404,9 @@ export function callTracer({
   const cpu = []
   let fsPending = null
   let poolPending = null
+  // Clean-up 2 (B1718 point 6): the tick each running probe began at, to pair a file probe with the thread probe of its moment.
+  let fsTick = null
+  let poolTick = null
   let lastTick = null
   let lastCpus = null
   let inFlight = 0
@@ -379,6 +440,7 @@ export function callTracer({
     if (typeof statProbe === 'function' && fsPending === null) {
       const begun = now()
       fsPending = begun
+      fsTick = at
       let asked
       try {
         asked = Promise.resolve(statProbe())
@@ -386,14 +448,16 @@ export function callTracer({
         asked = Promise.resolve()
       }
       asked.catch(() => null).finally(() => {
-        push(files, { at: now(), ms: now() - begun })
+        push(files, { at: now(), ms: now() - begun, tick: at })
         fsPending = null
+        fsTick = null
       })
     }
     // B1718: at the same moment a job of node's file threads that touches no file: both slow, the threads were full.
     if (typeof poolProbe === 'function' && poolPending === null) {
       const begun = now()
       poolPending = begun
+      poolTick = at
       let asked
       try {
         asked = Promise.resolve(poolProbe())
@@ -401,8 +465,9 @@ export function callTracer({
         asked = Promise.resolve()
       }
       asked.catch(() => null).finally(() => {
-        push(pool, { at: now(), ms: now() - begun })
+        push(pool, { at: now(), ms: now() - begun, tick: at })
         poolPending = null
+        poolTick = null
       })
     }
   }
@@ -505,23 +570,23 @@ export function callTracer({
         const keepsDecide = marks.decide !== undefined || (isCut && marks.action !== undefined && fields.action === 'turn-ended')
         const waited = waits.finish({ drop: keepsDecide ? [] : ['decide'] })
         const slowFile = waited.slowFile === null ? null : (() => {
-          // Chat 1's review, finding 1: a thread probe still waiting at the end counts by its age, as the line's poolMax does.
-          const poolMs = probeMax(pool, waited.slowFile.at - waited.slowFile.ms, waited.slowFile.at, poolPending)
+          // Chat 1's review, finding 1: a thread probe still waiting at the end counts by its age, as the line's poolMax does. Clean-up 2
+          // (B1718 point 16): a file call under FS_SLOW_MS names no cause, so the probes are not looked at.
+          const poolMs = waited.slowFile.ms < FS_SLOW_MS ? null : probeMax(pool, waited.slowFile.at - waited.slowFile.ms, waited.slowFile.at, poolPending)
           return { op: waited.slowFile.op, file: waited.slowFile.file, ms: waited.slowFile.ms, poolMs, why: fsWhyOf(waited.slowFile.ms, poolMs) }
         })()
         const sent = sentOf(id)
         // The probes and the jobs from the chat's send on (a block that held the call before the board took it counts too).
         const from = sent !== null && sent <= arrived ? sent : arrived
         const used = typeof boardCpu === 'function' && cpuBefore !== null ? boardCpu() : null
+        // Clean-up 2 (B1718 points 6 and 16): the file probes looked at once, for fsMax and for fsWhy.
+        const fileProbes = fileProbesOf(files, pool, from, at, { fsPending, fsTick, poolPending, poolTick })
         const line = {
           request: id, attempt, sent, arrived, ...(isCut && rebuildsBefore !== null ? { rebuilds: rebuildsNow() - rebuildsBefore } : {}), ...fields, ...(isCut ? { cut: true } : {}), marks,
           total: sent === null ? null : at - sent, beforeBoard: sent === null ? null : arrived - sent,
           inFlight: flight,
-          loopMax: probeMax(loop, from, at), fsMax: probeMax(files, from, at, fsPending), cpuMax: probeMax(cpu, from, at),
-          ...(typeof poolProbe === 'function' ? (() => {
-            const poolMax = probeMax(pool, from, at, poolPending)
-            return { poolMax, fsWhy: fsWhyOf(probeMax(files, from, at, fsPending), poolMax) }
-          })() : {}),
+          loopMax: probeMax(loop, from, at), fsMax: fileProbes.fsMax, cpuMax: probeMax(cpu, from, at),
+          ...(typeof poolProbe === 'function' ? { poolMax: probeMax(pool, from, at, poolPending), fsWhy: fileProbes.fsWhy } : {}),
           boardCpuMs: used === null ? null : Math.round(((used.user - cpuBefore.user) + (used.system - cpuBefore.system)) / 1000),
           ...(Object.keys(waited.waits).length === 0 ? {} : { waits: waited.waits }),
           ...(Object.keys(waited.cpuParts).length === 0 ? {} : { cpuParts: waited.cpuParts }),

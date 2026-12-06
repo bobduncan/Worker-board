@@ -29,8 +29,11 @@ const numberOf = id => Number(String(id).slice(1))
  * Whether a step is under way: it is new, refined, queued, taken, in progress or waiting on the person, or it is in review with its
  * check still to run: a Quality Assurance task of it is open (`openChecks`, src/recapCard.mjs `openChecksOf`), the board's own check
  * of its report is running or sent it back to its worker, or its result check was never filed ("waits for its first check", "for its check again").
+ * `isOwnPart` (the default): the step stands in a part that waits for the person's verdict itself, so a stale drop is no work under way
+ * (B1784); for a fix deeper in such a step's chain (reworkOf) that stands in no waiting part it is: the repair files its check on its
+ * next tick (clean-up 2, B1784 R3).
  */
-export function isUnderWay(item, items, { openChecks = new Set(), now = null } = {}) {
+export function isUnderWay(item, items, { openChecks = new Set(), now = null, isOwnPart = true } = {}) {
   const state = valueOf(item, 'State')
   if (UNDER_WAY_STATES.includes(state)) return true
   if (state !== 'review') return false
@@ -38,7 +41,7 @@ export function isUnderWay(item, items, { openChecks = new Set(), now = null } =
   // B1784 (chat 1's review, 1): a stale check whose fix was dropped, or which made none (resultCheck.mjs `staleChangesOf`), is no work
   // under way: the person's verdict in the recap comes first (B878), so its part is never marked rework for it.
   const wait = reviewWaitOf(item, items, null, now)
-  return wait?.kind === 'check' && !isStaleDrop(wait)
+  return wait?.kind === 'check' && (!isOwnPart || !isStaleDrop(wait))
 }
 
 /**
@@ -50,9 +53,12 @@ export function isUnderWay(item, items, { openChecks = new Set(), now = null } =
  * "refined" and a refine with its word in flight as nothing sent): the state's, with the ready list and the outbox. Without it the
  * words say "unknown", never a status worked out here.
  */
-export function reworkOf(stepIds, items, { openChecks = new Set(), workerOf = () => null, now = null, statusOf = null } = {}) {
+export function reworkOf(stepIds, items, { openChecks = new Set(), workerOf = () => null, now = null, statusOf = null, waiting = null } = {}) {
   const seen = new Set()
   const queue = [...(Array.isArray(stepIds) ? stepIds : [])]
+  // Clean-up 2 (B1784 R3, its review's 4): a step of this part, or of any part that waits for the person (`waiting`, recaps.mjs
+  // `recapWaitsOf`'s third argument), waits for that verdict first: a stale drop of it is no work under way.
+  const own = new Set([...queue, ...(waiting instanceof Set ? waiting : [])])
   const under = []
   while (queue.length > 0 && seen.size < 80) {
     const id = queue.shift()
@@ -60,7 +66,7 @@ export function reworkOf(stepIds, items, { openChecks = new Set(), workerOf = ()
     seen.add(id)
     const item = items?.get(id)
     if (item === undefined || valueOf(item, 'Kind') !== 'step') continue
-    if (isUnderWay(item, items, { openChecks, now })) under.push(item)
+    if (isUnderWay(item, items, { openChecks, now, isOwnPart: own.has(id) })) under.push(item)
     for (const fix of fixesOf(id, items)) queue.push(valueOf(fix, 'Id'))
   }
   if (under.length === 0) return null
