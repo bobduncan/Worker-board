@@ -1353,7 +1353,7 @@ chain without a read anew, "The same chat after it"; whoami keeps its own read a
 mod (`seen`, so `bridge.isMissing` is false; the version in `modOf`); a session of no chat counts in `seen.other` under
 `session <id>`, a key no lane reads. In the mod (`joinBySession`): at the session's start, at every tick while the chat is unnamed and before a prompt's
 context, at most once a minute per process, the chat joins under the name by the same code as a title does
-(`joinByTitle`, with the title `<prefix><name>`); a `card` from another session is moved to the chat's own session by
+(`joinByTitle`, with the title `<prefix><name>`; B1645: a name with a colon gives none, see "A chat's name holds no colon"); a `card` from another session is moved to the chat's own session by
 the clear's own code (`moveCard`, from `carried` and `lastRole` built from the card and the answer, never from the
 process's memory), and a worker gets the start words of a clear (`clearedStart`) at its next prompt; the main chat, the
 partner and the supervisor get none. Since 0.25.1 (2026-10-28, the person: "Yes, drop them") the classic handlers are
@@ -5642,7 +5642,8 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
     come while that workflow may still run.** If it were held on, the board would refuse the very clear that ends this.
     A chat that is never cleared (the main chat, a partner) keeps leaving `agents` out until that end or a new process, also
     when the workflow ended unheard long ago.
-- **A host that refuses or is late decides nothing.** No record is written over the one it may hold; the chat says idle with
+- **A host that refuses or is late decides nothing** (B1645: but for the process's mark alone, refused for a minute: then it
+  goes on with none). No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
   late, and the 10 minutes of "not sure" count from it. What this copy saw before it (`early`: its own turn, a call, a
   /clear; a task's end: `endsHeard`; a call that may start background work: `runningCalls`; and a prompt, a step taken, a newer
@@ -5659,7 +5660,7 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   run: the mod was loaded anew" and stays owed, and its line goes without it ("The lazy clear"). So a chat handed a step in
   the first 10 minutes after a load gets it without its clear.
 - **Nothing taken over stays for ever, but a call the chat's own rows still show open (B1737, below):** a task leaves at its end's note (also one that came between the copies, read from the
-  conversation once), its Monitor's deadline, or 6 hours after the first load. A turn or question with no call that began or
+  conversation once, at the first ping after the answer, B1645), its Monitor's deadline, or 6 hours after the first load. A turn or question with no call that began or
   ended for 15 minutes is looked at every 3 minutes (`takenQuiet`) and given up after two looks in a row that find no call open
   since the last prompt (each call is a row of its own, also of those made side by side) and no subagent; the next turn's
   start ends it too, and so does a /clear (B1737: the chat says idle then; a question's ask stays until the next turn's end).
@@ -5709,8 +5710,41 @@ name a task with no end until that task's note, 45 minutes at most, also when th
 long over. A free worker still gets its next step in that time, without the clear it owes. A turn that ends with the load is told
 from its own `turn.complete` (its start from the turn's length).
 
+**Small remarks of its check, put right (B1645, Workers mod 0.45.0).** None held a go-live; each with what failing
+would look like:
+1. **The end of a task that came between the two copies** is looked for at the first ping after the host's answer, also in a turn
+   (before, only at the first idle ping, in the newest 60 rows: a turn that began first and added more hid it). A read that fails
+   is tried again at the next ping (it was lost). Failing: a chat says background for hours after a load, for a task long over.
+2. **A PC's sleep before the host's answer:** `decide` moves the times that stand first (`stayAwake`), then sets its own; the
+   record's own limits move by that sleep too, as they would have after the answer. And a turn taken over is never looked at
+   later than now (`takenAt`): a call after a sleep could set it from a clock read past the ping's own look, which then moved it
+   once more. Failing: "it may run" for the sleep's hours after a late answer, or a chat busy for hours after a sleep.
+3. **A copy's number** is its own once its write went through; after a miss it takes one above the newest. A record names when
+   its copy began (`born`): an older copy that decides after a newer one has written takes no number above it and writes
+   nothing (else the newer copy would write no record any more). Failing: a load loses the background work, the turn or the
+   question that runs.
+4. **A new process whose panes wrote before the host's first answer** is not sure with no earlier copy here (`isOwn`): it reads
+   no old task from the rows. Failing: a chat started anew says background for 45 minutes.
+5. **A process that will not say its mark** (only `env.get` refuses): after a minute of pings the copy goes on with none, so it
+   decides and keeps a record; a record that needs a mark is then not taken over (not sure). Failing: every load in such a
+   process says background for 45 minutes and doubts a turn with no end.
+6. **The end of the record's turn, heard before the host's answer and before anything newer** keeps that turn's message to
+   another chat and its reported step in the turn's context (`lastTurn`), so no clear runs into an answer still to come. Not
+   after a new turn of this copy's own or a /clear. Failing: a worker that asked the main chat is cleared at that turn's end.
+8. **A test** for each of the two times a PC's sleep moves that had none: the end of "not sure" and the next look at a doubted turn.
+
 Tests: `mods/workers/hooks/reload.test.ts`. The kit gives each test a module of its own and no load of its own, so each case is two
 tests, two copies after each other, the second on exactly what the first left.
+
+### A chat's name holds no colon (B1645)
+
+The board's History lines are `<who>: <what>`, and every reader that cuts one at the first ": " (some at any ":") would miss the
+lines of a chat named "Maps: 2" (found by B1642's core review; no chat had such a name). Both joins in the mod refuse such a name
+and write nothing: the chat tool's join says why (`NAME_COLON_WHY`), a title with one gives no name (`nameFromTitle`), so the
+chat stays out. A colon is never replaced by another sign: the mod also takes a chat's name from its title (`joinByTitle`), and a
+changed name would never match it. **A chat on the list whose title gets a colon later keeps its old name** (its card is not
+renamed) until its title has none again. Failing: a chat's moves missing from the board's History, its step times and incidents.
+Tests: `hooks/chats.test.ts`, `hooks/chatlist.test.ts` ("no chat joins under a name with a colon", "a title with a colon").
 
 ### The Git pane starts no program by itself (F99, in the same release)
 

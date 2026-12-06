@@ -26,6 +26,11 @@ export type KeptCalls = { open: { id: string; ends: number | null }[]; until: nu
  */
 export type KeptCopy = {
   copy: number
+  /**
+   * B1645 (fix 3): when the copy that wrote it began (its first look at the host; 0: not known). A copy loads only after the one
+   * before it, so a record of a later-born copy is a newer copy's: an older copy never writes over it, nor takes a number above it.
+   */
+  born: number
   run: number
   seq: number
   tickets: number
@@ -112,7 +117,7 @@ export function parseKept(raw: unknown): KeptCopy | null {
   const takes = isRecord(raw.takes) ? raw.takes : {}
   const me = raw.me
   return {
-    copy: raw.copy, run: raw.run, seq: raw.seq, tickets: raw.tickets, typedRun: raw.typedRun, isMarked: raw.isMarked === true,
+    copy: raw.copy, born: isTime(raw.born) ? raw.born : 0, run: raw.run, seq: raw.seq, tickets: raw.tickets, typedRun: raw.typedRun, isMarked: raw.isMarked === true,
     report: { state: report.state as TurnReport['state'], since: report.since, background: report.background },
     word: textOf(raw.word), wordTurn: isTime(raw.wordTurn) ? raw.wordTurn : null,
     background: raw.background as KeptCopy['background'], dropped, unsureUntil: raw.unsureUntil, isTurnDoubted: raw.isTurnDoubted,
@@ -132,20 +137,29 @@ export function parseKept(raw: unknown): KeptCopy | null {
   }
 }
 
-/** What the host and the process said of the copy before: the record as given back, whether any copy ever wrote anything, the mark. */
-export type AtLoad = { raw: unknown; isWritten: boolean; mark: string | null }
+/**
+ * What the host and the process said of the copy before: the record as given back, whether any copy ever wrote anything, the mark.
+ * B1645 (fix 4): `isOwn`, no record was ever written and this very copy wrote what its panes draw before the host answered: then
+ * `isWritten` may be this copy's own writes alone, and says nothing of an earlier copy in this process.
+ */
+export type AtLoad = { raw: unknown; isWritten: boolean; mark: string | null; isOwn?: boolean }
 /**
  * How a copy of the mod begins, by the two things that outlive a copy: `$.state` (its host's memory) and the mark in the process's
  * environment; neither can outlive the process. Null: the host has not answered yet, and nothing is decided.
  * - `goOn`: a whole record, and the process has its mark (or could never be given one: then the host's word alone);
  * - `new`: nothing of this mod's in `$.state`: a new process;
  * - `unsure`: anything else, a record of another process's mark too (the two disagree): nothing is taken over. `isHere`: an
- *   earlier copy ran in this very process all the same (it left nothing to read), so the conversation may be asked.
+ *   earlier copy ran in this very process all the same (it left nothing to read), so the conversation may be asked. B1645 (fix 4):
+ *   not when what was written may be this copy's own panes alone (`isOwn`): a new process whose host answered late would else count
+ *   the old tasks of its rows as running for up to 45 minutes. What failing would look like: a chat started anew reads "idle with
+ *   background" for 45 minutes after a slow start.
+ * B1645 (fix 5): a mark the process would not give (`mark` null after a minute of refusals) takes nothing over from a record that
+ * needs one: `unsure`, as for another process's mark.
  */
 export type Begin = { how: 'goOn'; kept: KeptCopy } | { how: 'new' } | { how: 'unsure'; isHere: boolean }
 export function beginOf(at: AtLoad): Begin {
   const kept = parseKept(at.raw)
-  if (kept === null) return at.isWritten ? { how: 'unsure', isHere: true } : { how: 'new' }
+  if (kept === null) return at.isWritten ? { how: 'unsure', isHere: at.isOwn !== true } : { how: 'new' }
   if (kept.isMarked && at.mark !== kept.typedRun) return { how: 'unsure', isHere: false }
   return { how: 'goOn', kept }
 }

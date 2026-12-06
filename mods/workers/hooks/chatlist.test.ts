@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { FsEntry, On } from 'claude-code'
 
 import type { ChatFile, ChatTask } from '../types'
-import { COMPACT_LIMIT, LEFT_TEXT, chatText, compactKeep, parseChat } from './chats'
+import { COMPACT_LIMIT, LEFT_TEXT, NAME_COLON_WHY, chatText, compactKeep, parseChat } from './chats'
 import { forYouTail } from './foryou'
 import { MOD_VERSION, WORK_ACTIONS } from './board'
 
@@ -798,6 +798,47 @@ describe('who is in the list', () => {
     expect((await $.tool.call({ tool: TOOL, action: 'list' })).result).toBe('No chat is in the list yet.')
     expect((await $.tool.call({ tool: TOOL, action: 'plan', text: 'x' })).result).toBe('This chat is not in the list: nothing was recorded.')
     expect((await $.tool.call({ tool: TOOL, action: 'leave' })).result).toBe('This chat is not in the list.')
+  })
+
+  // B1645 (fix 10): the board's History lines are "<who>: <what>": a name with a colon would be cut there.
+  test('no chat joins under a name with a colon, through the tool or its title: nothing is written, and the tool says why', async ($, on) => {
+    mock.clock(on)
+    const w = world('s1', { [`${CHATS}/list.json`]: '{}
+' })
+    stand(on, w)
+    await $.session.start(START)
+    await $.turn.start({ text: 'join', turnId: 't1' })
+    for (const name of ['Maps: 2', 'Maps:2', ' Maps : 2 ']) {
+      const refused = await $.tool.call({ tool: TOOL, action: 'join', name })
+      expect(refused.result).toBe(NAME_COLON_WHY)
+      expect(fileOf(w, 's1')).toBeNull()
+    }
+    expect(NAME_COLON_WHY).toContain('":"')
+    expect((await $.tool.call({ tool: TOOL, action: 'join', name: 'Maps 2' })).result).toBe('This chat is in the list as "Maps 2" (a worker).')
+    // On the list, a name with a colon is refused too, and the one it has stays.
+    expect((await $.tool.call({ tool: TOOL, action: 'join', name: 'Maps: 3' })).result).toBe(NAME_COLON_WHY)
+    expect(fileOf(w, 's1')?.name).toBe('Maps 2')
+  })
+
+  test('a title with a colon gives no name: a new chat stays out, a chat on the list keeps its name', async ($, on) => {
+    const clock = mock.clock(on)
+    const w = world('units', { ...listed(), [BOARD]: board })
+    stand(on, w)
+    await startedAs($, w, 'Maps: 2')
+    await $.prompt.submit({ text: 'hi', ...ASKED } as never)
+    expect(fileOf(w)).toBeNull()
+    w.whoami = { name: 'Units', role: null, card: null }
+    await clock.advance(60_000)
+    await settle()
+    await $.prompt.submit({ text: 'hi', ...ASKED } as never)
+    expect(fileOf(w)?.name).toBe('Units')
+    for (const name of ['Units: 2', 'Units:2']) {
+      w.whoami = { name, role: null, card: null }
+      await clock.advance(60_000)
+      await settle()
+      await $.prompt.submit({ text: 'hi', ...ASKED } as never)
+      expect(fileOf(w)?.name).toBe('Units')
+    }
   })
 
   test('a chat that was taken out stays out until it is asked back; a closed chat is taken out by its name', async ($, on) => {

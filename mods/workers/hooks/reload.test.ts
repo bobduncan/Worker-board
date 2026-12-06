@@ -27,8 +27,11 @@ const NOTE = (id: string): unknown => ({ text: `<task-notification>\n<task-id>${
 type Cell = { value?: unknown; version: number }
 /** What outlives a copy of the mod: the host's `$.state` and the environment (the process), the mod's store and the files (the disk), the time. */
 type Left = { host: Record<string, Cell>; env: Record<string, string>; stored: Record<string, unknown>; files: Record<string, string>; now: number }
-/** `run`: that long awake, with a ping at least every 110 s; `sleepPc`: the PC sleeps that long (no ping), then wakes. */
-type Clock = MockClock & { run: (ms: number) => Promise<void>; sleepPc: (ms: number) => Promise<void> }
+/**
+ * `run`: that long awake, with a ping at least every 110 s; `sleepPc`: the PC sleeps that long (no ping), then wakes. B1645: `jump`,
+ * the PC has slept that long and every clock read says so, but no ping has come yet.
+ */
+type Clock = MockClock & { run: (ms: number) => Promise<void>; sleepPc: (ms: number) => Promise<void>; jump: (ms: number) => void }
 /** What the hooks beneath the mod answer from, and what the mod did. */
 type World = Left & {
   id: string
@@ -76,6 +79,8 @@ type World = Left & {
   /** Holds every reading of the record; a host that refuses its whole state; one that lets no mod set the environment. */
   stateHold: Promise<void> | null
   stateFails: boolean
+  /** B1645 (fix 4): only the reading of the record is refused (what the panes draw is written and read as ever). */
+  keptFails?: boolean
   /** A hook's reads of the host are pinned to the moment of its first one, until its own next write (also one that misses). */
   pinned: Cell | null
   /** Holds every card write. */
@@ -83,6 +88,8 @@ type World = Left & {
   /** The record's turn at each report that went out. */
   turnAtReport: unknown[]
   envRefuses: boolean
+  /** B1645 (fix 5): the process will not say its environment (only `env.get` refuses). */
+  envGetRefuses?: boolean
   formHold: Promise<void> | null
   /** The app's queue: a prompt the mod types does not enter, a /clear of the mod's does not run. */
   submitHold: Promise<void> | null
@@ -228,6 +235,9 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
       await advance(5_000)
       await rest()
     },
+    jump: ms => {
+      jumped += ms
+    },
   }
   const w: World = {
     ...copyOf(from), id: 'units', reports: [], worked: [], answers: {}, typed: [], order: [], told: [], waiting: [], handover: null,
@@ -272,7 +282,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   })
   on('state.get', async (_$, e) => {
     if (w.stateHold !== null && e.key === 'kept') await held(w.stateHold)
-    if (w.stateFails) return { deny: 'the host holds no state' } as never
+    if (w.stateFails || (w.keptFails === true && e.key === 'kept')) return { deny: 'the host holds no state' } as never
     return { value: copyOf((e.key === 'kept' ? w.pinned : null) ?? w.host[e.key] ?? { version: 0 }) } as never
   })
   on('state.set', (_$, e) => {
@@ -290,7 +300,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     if (e.key === 'kept') w.wrote.push(copyOf(e.value) as Record<string, unknown>)
     return { value: { isSet: true, version } } as never
   })
-  on('env.get', (_$, e) => ({ value: w.env[e.name] }))
+  on('env.get', (_$, e) => (w.envGetRefuses === true ? { deny: 'not now' } as never : { value: w.env[e.name] }))
   on('env.set', (_$, e) => {
     processes.add(e.value)
     testOf.set(String(e.value), running.name)
@@ -3584,4 +3594,226 @@ describe('B1737: a popup or a question form still open after a load: no time lim
     await pastTheLimitOpen(w, clock, rowsOf('AskUserQuestion', 'b'))
     expect(recordOf(w).isTurnDoubted).toBe(true)
   }, { between: older })
+})
+
+// B1645: the small remarks of the check of 0.38.1 (batch 2). Each case names its fix; what failing would look like stands beside the
+// change in register.tsx.
+describe('B1645: small remarks about a load of the mod', () => {
+  let answers = (): void => {}
+  const silent = (): Partial<World> => ({ stateHold: new Promise<void>(resolve => { answers = resolve }) })
+  const silentStart: Play = async ($, { clock }) => {
+    const start = $.session.start(START)
+    await clock.advance(1_000)
+    await start
+    await rest()
+  }
+  const answer = async (w: World): Promise<void> => {
+    w.stateHold = null
+    answers()
+    await rest()
+  }
+  const noteRow = (id: string): unknown => ({ role: 'user', text: (NOTE(id) as { text: string }).text, toolUses: [] })
+  const unsure = (from: Left): Left => ({ ...later(MIN)(from), env: {} })
+
+  // ---- fix 1: the end of a task that came between the two copies
+  copies('fix 1: a turn that begins before the first ping and adds over 60 rows: the end of the task is found all the same', waits, async ($, { w, clock }) => {
+    w.rows = [noteRow('bgate1')]
+    await started($)
+    await $.turn.start({ text: 'go on', turnId: 't2' })
+    await pass(clock, 5_000)
+    w.rows = [...w.rows, ...Array.from({ length: 70 }, () => ({ role: 'assistant', text: 'x', toolUses: [] }))]
+    await $.turn.complete({ ...ENDED, turnId: 't2' })
+    await rest()
+    expect(last(w)).toBe('idle')
+    expect(recordOf(w).background).toEqual([])
+  })
+  copies('fix 1: a first read of the rows that fails is tried again at the next ping', waits, async ($, { w, clock }) => {
+    await started($)
+    await pass(clock, 5_000)
+    expect(last(w)).toBe('idle+background')
+    w.rows = [noteRow('bgate1')]
+    await pass(clock, 5_000)
+    expect(last(w)).toBe('idle')
+  })
+
+  // ---- fix 2: a PC that sleeps
+  chain('fix 2: the host answers after a sleep: the ten minutes of not sure count from its answer, not eight hours later', [
+    { play: waits },
+    { between: unsure, over: silent, play: async ($, at) => {
+      await silentStart($, at)
+      expect(last(at.w)).toBe('idle+background')
+      at.clock.jump(8 * 60 * MIN)
+      await answer(at.w)
+      await at.clock.run(9 * MIN)
+      expect(last(at.w)).toBe('idle+background')
+      await at.clock.run(2 * MIN)
+      expect(last(at.w)).toBe('idle')
+    } },
+  ])
+  chain('fix 2: ... and the limits of the record move by that sleep, as they would after the answer', [
+    { play: waits },
+    { over: silent, play: async ($, at) => {
+      await silentStart($, at)
+      at.clock.jump(8 * 60 * MIN)
+      await answer(at.w)
+      await pass(at.clock, 5_000)
+      const [task] = recordOf(at.w).background as { id: string; ends: number }[]
+      expect(task?.id).toBe('bgate1')
+      expect(task?.ends ?? 0).toBeGreaterThan(1_000_000 + (360 + 479) * MIN)
+      expect(task?.ends ?? 0).toBeLessThan(1_000_000 + (360 + 481) * MIN)
+    } },
+  ])
+  copies('fix 2: the pause read after a sleep, a call, then the ping: a turn taken over is still looked at after 15 quiet minutes', async ($, { w }) => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await rest()
+    expect(last(w)).toBe('busy')
+  }, async ($, { w, clock }) => {
+    w.rows = [{ role: 'user', text: 'go', toolUses: [] }]
+    await started($)
+    await pass(clock, 5_000)
+    clock.jump(8 * 60 * MIN)
+    await $.prompt.submit({ text: 'and now', origin: { kind: 'composer' } } as never)
+    await $.tool.call({ tool: 'Read', file_path: 'x' } as never)
+    await rest()
+    expect(last(w)).toBe('busy')
+    await clock.run(25 * MIN)
+    expect(last(w)).toBe('idle')
+  })
+
+  // ---- fix 3: the copy's number
+  copies('fix 3: another copy wrote first, with the number this one would take: this one takes the next', waits, async ($, { w, clock }) => {
+    const cell = w.host.kept as Cell
+    const record = cell.value as Record<string, unknown>
+    w.pinned = copyOf(cell)
+    w.host.kept = { value: { ...record, copy: 2, born: 1 }, version: cell.version + 1 }
+    await started($)
+    await pass(clock, 5_000)
+    expect(recordOf(w).copy).toBe(3)
+    expect(w.wrote.map(one => one.copy)).toEqual([3])
+  }, { between: later(MIN) })
+  chain('fix 3: an older copy that decides after a newer one has written takes no number above it, and writes nothing', [
+    { play: waits },
+    { between: later(MIN), over: silent, play: async ($, at) => {
+      await silentStart($, at)
+      const cell = at.w.host.kept as Cell
+      const newer = { ...(cell.value as Record<string, unknown>), copy: 2, born: 1_000_000 + 30 * MIN }
+      at.w.host.kept = { value: newer, version: cell.version + 1 }
+      await answer(at.w)
+      await pass(at.clock, 10_000)
+      expect(at.w.wrote).toEqual([])
+      expect(recordOf(at.w)).toEqual(newer)
+    } },
+  ])
+
+  // ---- fix 4: a new process whose panes wrote before the host's late answer
+  chain('fix 4: a new process whose panes write before the host\'s late answer reads no old task from the rows', [
+    { play: waits },
+    { between: from => later(MIN)(gone(from)), over: () => ({ keptFails: true, rows: [{ role: 'assistant', text: '', toolUses: [{ tool: 'Bash', tool_use_id: 'b', input: {}, result: { backgroundTaskId: 'bold1' } }] }] }), play: async ($, at) => {
+      await started($)
+      await pass(at.clock, 10_000)
+      expect(at.w.host.chats?.version ?? 0).toBeGreaterThan(0)
+      expect(at.w.wrote).toEqual([])
+      at.w.keptFails = false
+      await pass(at.clock, 5_000)
+      expect(at.w.wrote.length).toBeGreaterThan(0)
+      expect(at.w.reads).not.toContain(400)
+      expect(recordOf(at.w).background).toEqual([])
+      await at.clock.run(11 * MIN)
+      expect(last(at.w)).toBe('idle')
+    } },
+  ])
+
+  // ---- fix 5: a process that will not say its mark
+  copies('fix 5: the mark is refused for good: after a minute this copy decides, not sure, and keeps a record', waits, async ($, { w, clock }) => {
+    await started($)
+    await clock.run(30_000)
+    expect(w.wrote).toEqual([])
+    await clock.run(40_000)
+    expect(recordOf(w).copy).toBe(2)
+    expect(recordOf(w).background).toEqual([])
+    expect(last(w)).toBe('idle+background')
+    await clock.run(11 * MIN)
+    expect(last(w)).toBe('idle')
+  }, { between: later(MIN), after: { envGetRefuses: true } })
+  copies('fix 5: the mark is refused for a while only: the record is taken over', waits, async ($, { w, clock }) => {
+    await started($)
+    await clock.run(20_000)
+    expect(w.wrote).toEqual([])
+    w.envGetRefuses = false
+    await pass(clock, 5_000)
+    expect(w.reports.at(-1)?.run).toBe(1_000_000)
+    expect((recordOf(w).background as { id: string }[]).map(one => one.id)).toEqual(['bgate1'])
+  }, { between: later(MIN), after: { envGetRefuses: true } })
+
+  // ---- fix 6: the end of the record's turn, heard before the host's answer
+  const asks: Play = async ($, { w }) => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await $.session.send({ to: 'Game - Main', text: 'Question from Game - Units: A or B?', origin: { kind: 'model' } } as never)
+    await $.tool.call({ tool: WORK, action: 'report', id: 'B12', result: 'it is in' } as never)
+    await rest()
+    expect(recordOf(w).turn).toMatchObject({ asked: true, step: 'B12' })
+  }
+  chain('fix 6: a late answer after the end of the record\'s turn: its message and its step stay in its context', [
+    { play: asks },
+    { over: silent, play: async ($, at) => {
+      await silentStart($, at)
+      await $.turn.complete({ ...ENDED, turnId: 't1' })
+      await rest()
+      await answer(at.w)
+      expect(recordOf(at.w).last).toMatchObject({ answer: 'ok', asked: true, step: 'B12' })
+    } },
+  ])
+  chain('fix 6: ... but not after a new turn of this copy\'s own', [
+    { play: asks },
+    { over: silent, play: async ($, at) => {
+      await silentStart($, at)
+      await $.turn.complete({ ...ENDED, turnId: 't1' })
+      await $.turn.start({ text: 'next', turnId: 't2' })
+      await $.turn.complete({ ...ENDED, turnId: 't2' })
+      await rest()
+      await answer(at.w)
+      expect(recordOf(at.w).last).toMatchObject({ answer: 'ok', asked: false, step: null })
+    } },
+  ])
+  chain('fix 6: ... nor after a /clear', [
+    { play: asks },
+    { over: silent, play: async ($, at) => {
+      await silentStart($, at)
+      await $.turn.complete({ ...ENDED, turnId: 't1' })
+      await rest()
+      await $.session.end({ reason: 'clear', sessionId: 'units', resume: { id: 'units' } } as never)
+      at.w.id = 'units2'
+      await answer(at.w)
+      const context = recordOf(at.w).last as { asked?: boolean; step?: string | null } | null
+      expect(context?.asked ?? false).toBe(false)
+      expect(context?.step ?? null).toBe(null)
+    } },
+  ])
+
+  // ---- remark 8: a PC that sleeps moves the times of not sure and of the doubt
+  copies('remark 8: a sleep moves the end of not sure', waits, async ($, { w, clock }) => {
+    await started($)
+    const until = Number(recordOf(w).unsureUntil)
+    await clock.run(5 * MIN)
+    await clock.sleepPc(8 * 60 * MIN)
+    const moved = Number(recordOf(w).unsureUntil)
+    expect(moved).toBeGreaterThan(until + 479 * MIN)
+    expect(moved).toBeLessThan(until + 481 * MIN)
+    expect(last(w)).toBe('idle+background')
+    await clock.run(4 * MIN)
+    expect(last(w)).toBe('idle+background')
+    await clock.run(2 * MIN)
+    expect(last(w)).toBe('idle')
+  }, { between: unsure })
+  copies('remark 8: a sleep moves the next look at a doubted turn', waits, async ($, { w, clock }) => {
+    w.rows = []
+    await started($)
+    expect(recordOf(w).isTurnDoubted).toBe(true)
+    await clock.run(5 * MIN)
+    await clock.sleepPc(8 * 60 * MIN)
+    await clock.run(4 * MIN)
+    expect(recordOf(w).isTurnDoubted).toBe(true)
+    await clock.run(4 * MIN)
+    expect(recordOf(w).isTurnDoubted).toBe(false)
+  }, { between: unsure })
 })

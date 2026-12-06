@@ -11,7 +11,7 @@ import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOS
 import type { Board, BoardStart, ClearStage, Compacting, Envelope, Handover, Outcome, PauseState, PauseWhere, PendingClear, Running, StopAsk, TurnContext, TurnReport, TurnWords, TypedWord, Whoami } from './board'
 import {
   BEAT_MS, CHATS_DIR, LEFT_MAX_SIZE, LEFT_TEXT, LIST_FILE, afterTurn, atTurnStart, chatNote, clearWhy, clearedStart, compactKeep, compactWhy, chatText, chatsSummary, fileName,
-  boardReading, cardStep, foldersAbove, formAnswer, formQuestions, hasLeft, instructionsLine, isAgentId, isFiled, isOwnerChat, lineOf, modNote, movedText, nameFromTitle, openFrom, orderChats, parseChat, personsWords, parseList, recordedLine, roleFrom, roleOrOwner, sessionOf, uniqueByName,
+  boardReading, cardStep, foldersAbove, formAnswer, formQuestions, hasLeft, instructionsLine, isAgentId, isFiled, isNameOk, isOwnerChat, lineOf, modNote, movedText, NAME_COLON_WHY, nameFromTitle, openFrom, orderChats, parseChat, personsWords, parseList, recordedLine, roleFrom, roleOrOwner, sessionOf, uniqueByName,
   unfiledAsk, withDone, withPlan, withSend, withState, withStep, workCard,
 } from './chats'
 import type { OpenInstruction, TaskChange } from './chats'
@@ -468,7 +468,10 @@ async function readFolders($: EngineInterface, isAsked: boolean): Promise<Folder
 async function load($: EngineInterface, isAsked = false): Promise<FoldersView> {
   const next = await readFolders($, isAsked)
   const before = await read($, viewAtom)
-  if (JSON.stringify(before) !== JSON.stringify(next)) await update($, viewAtom, () => next)
+  if (JSON.stringify(before) !== JSON.stringify(next)) {
+    hasOwnPanes = true
+    await update($, viewAtom, () => next)
+  }
   return next
 }
 
@@ -518,6 +521,7 @@ async function readBranches($: EngineInterface, id: string): Promise<void> {
   const branch = await toldBranch($, id, folder, row.branch)
   const branches = listed === null ? [] : branchList(listed)
   branchesRead.set(id, { branch, at: await $.clock.now(), branches })
+  hasOwnPanes = true
   await update($, viewAtom, view => ({ ...view, rows: view.rows.map(one => (one.id === id ? { ...one, branch, branches } : one)) }))
 }
 
@@ -690,7 +694,10 @@ async function readView($: EngineInterface, options: { all?: boolean }): Promise
   // Chat 1's verifier (14): an all reading (the week-old cards too) is the chat tool's answer alone, never the pane's.
   if (options.all === true) return next
   const before = await read($, chatsAtom)
-  if (shown(before) !== shown(next)) await update($, chatsAtom, () => next)
+  if (shown(before) !== shown(next)) {
+    hasOwnPanes = true
+    await update($, chatsAtom, () => next)
+  }
   return next
 }
 
@@ -2789,8 +2796,19 @@ async function backgroundAgain($: EngineInterface): Promise<void> {
  * called before a load of the mod; or it says background for up to 45 minutes after such a command ended.
  */
 async function readGap($: EngineInterface, isOver: boolean): Promise<void> {
-  const isForEnds = isGapDue && isOver
-  if (isForEnds) isGapDue = false
+  // B1645 (fix 1): the ends are looked for at the first ping after the answer, also in a turn: a turn that begins first and adds over
+  // GAP_ROWS rows before the first idle ping hid them, and the task counted for up to TAKEN_MOST_MS. Due until a read answers: a read
+  // that fails is tried again at the next ping. One read at a time. What failing would look like: a chat says background for hours
+  // after a load, for a task whose end note came between the two copies.
+  const isForEnds = isGapDue && !isGapReading
+  if (isForEnds) isGapReading = true
+  try {
+    await readGapNow($, isOver, isForEnds)
+  } finally {
+    if (isForEnds) isGapReading = false
+  }
+}
+async function readGapNow($: EngineInterface, isOver: boolean, isForEnds: boolean): Promise<void> {
   // The times stand before the read: one that never answers holds nothing open.
   const now = await $.clock.now()
   stayAwake(now)
@@ -2808,7 +2826,10 @@ async function readGap($: EngineInterface, isOver: boolean): Promise<void> {
   }
   // Nothing is waited for from here on: a /clear during the read has left no call to find.
   const { open, ended } = backgroundIn(rows ?? [])
-  if (isForEnds) for (const id of ended) endBackground(id)
+  if (isForEnds && rows !== null) {
+    isGapDue = false
+    for (const id of ended) endBackground(id)
+  }
   for (const task of open) {
     if (!gapCalls.has(String(task.call)) || !countGuess(task, now)) continue
     foundIds.add(task.id)
@@ -2833,7 +2854,7 @@ function letGapCallGo(id: string): void {
 }
 /** The same where something is to be read, waited for KEPT_READ_MS at most: a read that answers later still counts. */
 async function readGapInTime($: EngineInterface, isOver: boolean): Promise<void> {
-  if (gapCalls.size > 0 || (isGapDue && isOver)) await withinTime($, readGap($, isOver), KEPT_READ_MS)
+  if (gapCalls.size > 0 || isGapDue) await withinTime($, readGap($, isOver), KEPT_READ_MS)
 }
 
 /** Keeps the pane in step with the chat list, once the project has one. */
@@ -3131,8 +3152,26 @@ let isTakenOver = false
 /** The host has answered, and what the copy before left is decided (`decide`, once): no record is written before that. */
 let isDecided = false
 let isDeciding = false
-/** What this copy saw before that answer: its own turn starting or ending, a call of the model's, a /clear. */
-const early = { turn: false, call: false, clear: false }
+/**
+ * What this copy saw before that answer: its own turn starting or ending, a call of the model's, a /clear. B1645 (fix 6): `start`, a
+ * turn of its own began; `end`, the first of it was the end of a turn this copy did not see begin (the record's).
+ */
+const early = { turn: false, call: false, clear: false, start: false, end: false }
+/** B1645 (fix 6): what the record's turn left for its context while that context is not there yet (`lastTurnOf`). */
+let turnEndTaken: (Pick<TurnContext, 'asked' | 'step' | 'since'>) | null = null
+const isSameTurn = (a: TurnContext['since'], b: TurnContext['since']): boolean => a.prompts === b.prompts && a.turn === b.turn
+/** B1645 (fix 6): the asked and the step of the turn whose end this copy heard alone go into that turn's context, now or once it is set. */
+function takeTurnEnd(taken: Pick<TurnContext, 'asked' | 'step'>): void {
+  const since = { prompts: promptCount, turn: turnNumber }
+  if (lastTurn !== null && isSameTurn(lastTurn.since, since)) lastTurn = lastTurnOf(lastTurn, { ...taken, since })
+  else turnEndTaken = { ...taken, since }
+}
+/** The context of a turn that ended, with what the record's turn left for it (`takeTurnEnd`), when it is that very turn. */
+function lastTurnOf(context: TurnContext, taken: Pick<TurnContext, 'asked' | 'step' | 'since'> | null = turnEndTaken): TurnContext {
+  if (taken === null || !isSameTurn(taken.since, context.since)) return context
+  turnEndTaken = null
+  return { ...context, asked: context.asked || taken.asked, step: context.step ?? taken.step }
+}
 /** The tasks whose end it heard before that answer, or (B1647) while the result of a call that ran at the load is not read yet. */
 const endsHeard = new Set<string>()
 /** When the look began. */
@@ -3143,8 +3182,9 @@ let takenOverAt = 0
  */
 let seenOpenAt = 0
 const isPastLimit = (now: number): boolean => now - Math.max(takenOverAt, seenOpenAt) >= TAKEN_MOST_MS
-/** The last moment this copy looked at its times (`stayAwake`). */
+/** The last moment this copy looked at its times (`stayAwake`); B1645: how long the PC slept before the host's answer. */
 let awakeAt: number | null = null
+let sleptUndecided = 0
 /** Not sure what runs until then (null: sure). */
 let unsureUntil: number | null = null
 /** The tasks whose end time is a limit of ours, not a Monitor's own deadline. */
@@ -3166,8 +3206,9 @@ let isMarked = false
 let isTurnDoubted = false
 let doubtLookAt = Infinity
 let doubtQuietLooks = 0
-/** The rows are to be read once for the end of a task taken over, also of a helper dropped before (`readGap`). */
+/** The rows are to be read once for the end of a task taken over, also of a helper dropped before (`readGap`); such a read runs. */
 let isGapDue = false
+let isGapReading = false
 /**
  * B1647: the chat's own calls that may start background work (board.ts `mayStartBackground`), each by its `tool_use_id`: those this
  * copy hears end, while they run; and those that ran at a load, whose result only the rows hold (`readGap`), each with when it stops
@@ -3183,6 +3224,8 @@ const foundIds = new Set<string>()
 let isClearLate = false
 /** This copy's number in its process once its record is written; the record as last written; the number it names for `seq`. */
 let copyNumber = 0
+/** B1645 (fix 3): when this copy began (kept.ts `KeptCopy.born`; 0: its clock did not answer). Never moved by a sleep. */
+let born = 0
 let keptText = ''
 let seqKept = 0
 /** The writes of the record, one after the other; one is due; the due one looks whether the record is still there. */
@@ -3196,7 +3239,7 @@ function copyNow(): Omit<KeptCopy, 'copy'> {
   const line = (one: { envelope: Envelope; outcome: Outcome } | null, more: Partial<KeptLine>): KeptLine | null => (
     one === null ? null : { envelope: one.envelope, outcome: one.outcome, session: null, isPauseSeen: false, isCleared: false, ...more })
   return {
-    run: reportRun, seq: seqKept, tickets: clearTickets, typedRun: processRun, isMarked,
+    born, run: reportRun, seq: seqKept, tickets: clearTickets, typedRun: processRun, isMarked,
     report: { state: turnReport.state, since: turnReport.since, background: turnReport.background }, word: turnWords.word, wordTurn: turnWords.turn,
     background: [...backgroundIds].map(id => ({ id, ends: backgroundEnds.get(id) ?? null, isLimit: limitedIds.has(id), ...(helperIds.has(id) ? { isHelper: true } : {}) })),
     dropped: [...droppedHelpers],
@@ -3247,11 +3290,19 @@ async function writeCopy($: EngineInterface): Promise<void> {
     for (let tries = 0; tries < WRITE_TRIES; tries += 1) {
       const { value: there, version } = await $.state.get(keptRef)
       const newest = Number.isSafeInteger(there?.copy) ? Number(there?.copy) : 0
-      // A newer copy runs: what a hook of this one still does is this one's, its record is not.
+      // A newer copy runs: what a hook of this one still does is this one's, its record is not. B1645 (fix 3): also one this copy
+      // never saw a number of: it began after this one (an older copy that decides late would else take a number above it, and the
+      // newer copy would write no record any more).
+      const bornThere = typeof there?.born === 'number' ? Number(there.born) : 0
+      if (born > 0 && bornThere > born) return
       if (copyNumber > 0 && newest > copyNumber) return
       if (text === keptText && there !== undefined && newest === copyNumber) return
-      if (copyNumber === 0) copyNumber = newest + 1
-      if (!(await $.state.set(keptRef, { ...record, copy: copyNumber }, { ifVersion: version })).isSet) continue
+      // B1645 (fix 3): the number is this copy's once its write went through: after a miss the next try takes one above the newest,
+      // never the one another copy wrote meanwhile. What failing would look like: two copies share a number and the older one's late
+      // hook writes over the newer one's record (a load then loses the background work, the turn or the question that runs).
+      const mine = copyNumber > 0 ? copyNumber : newest + 1
+      if (!(await $.state.set(keptRef, { ...record, copy: mine }, { ifVersion: version })).isSet) continue
+      copyNumber = mine
       keptText = text
       return
     }
@@ -3272,11 +3323,30 @@ async function lookAtHost($: EngineInterface): Promise<AtLoad | null> {
     // A copy before 0.38.1 kept no record, but wrote what its panes draw.
     const [kept, view, chats] = await Promise.all([$.state.get(keptRef), $.state.get(viewRef), $.state.get(chatsRef)])
     const isWritten = kept.version > 0 || view.version > 0 || chats.version > 0
-    return { raw: kept.value, isWritten, mark: isWritten ? (await $.env.get('WORKERS_MOD_PROCESS')) ?? null : null }
+    // B1645 (fix 4): read after the reads answered, so a write of this copy's panes that began before them counts.
+    const isOwn = kept.version === 0 && hasOwnPanes
+    if (!isWritten) return { raw: kept.value, isWritten, mark: null, isOwn }
+    try {
+      const mark = (await $.env.get('WORKERS_MOD_PROCESS')) ?? null
+      envRefusedAt = null
+      return { raw: kept.value, isWritten, mark, isOwn }
+    } catch {
+      // B1645 (fix 5): the host has answered, only the process will not say its mark: after a minute of pings this copy goes on with
+      // none (kept.ts `beginOf`), so it decides and keeps a record. What failing would look like: each load of the mod in such a process
+      // says background for up to 45 minutes, and never stops doubting a turn.
+      const now = clockSeen ?? takenOverAt
+      envRefusedAt ??= now
+      return now - envRefusedAt >= ENV_REFUSED_MS ? { raw: kept.value, isWritten, mark: null, isOwn } : null
+    }
   } catch {
     return null
   }
 }
+/** B1645 (fix 5): since when the process refuses its mark to the look; how long the look waits for it. */
+let envRefusedAt: number | null = null
+const ENV_REFUSED_MS = 60_000
+/** B1645 (fix 4): this copy wrote what its panes draw (set before each write: one that lands late counts too). */
+let hasOwnPanes = false
 
 /** Marks the process as this copy's (every later copy of it finds the mark; a new process has none); false when it may not. */
 async function markProcess($: EngineInterface): Promise<boolean> {
@@ -3320,6 +3390,8 @@ function stayAwake(now: number): void {
   const slept = awakeAt === null ? 0 : now - awakeAt
   awakeAt = now
   if (slept <= ASLEEP_MS) return
+  // B1645 (fix 2): the times the host's answer brings are set after this; they move by what was slept before it (`goOnFrom`).
+  if (!isDecided) sleptUndecided += slept
   takenOverAt += slept
   seenOpenAt += slept
   lookedAt += slept
@@ -3327,7 +3399,9 @@ function stayAwake(now: number): void {
   if (unsureUntil !== null) unsureUntil += slept
   if (callsUntil !== null) callsUntil += slept
   for (const [id, ends] of gapCalls) gapCalls.set(id, ends + slept)
-  if (takenAt !== null) takenAt += slept
+  // B1645 (fix 2): never past now: a call may have set it from a clock read after the sleep already (`pauseNow`), and a turn taken over
+  // would be looked at that much too late. What failing would look like: a chat reads busy for hours after a PC's sleep.
+  if (takenAt !== null) takenAt = Math.min(takenAt + slept, now)
   for (const id of limitedIds) {
     const ends = backgroundEnds.get(id)
     if (ends !== undefined) backgroundEnds.set(id, ends + slept)
@@ -3350,7 +3424,12 @@ function takeOver($: EngineInterface): Promise<void> {
   return takingOver
 }
 async function takeOverNow($: EngineInterface): Promise<void> {
-  const now = await Promise.resolve($.clock.now()).catch(() => Date.now())
+  let isClock = true
+  const now = await Promise.resolve($.clock.now()).catch(() => {
+    isClock = false
+    return Date.now()
+  })
+  born = isClock ? now : 0
   takenOverAt = now
   awakeAt = now
   const look = lookAtHost($)
@@ -3387,6 +3466,8 @@ async function decide($: EngineInterface, at: AtLoad): Promise<void> {
   isDeciding = true
   try {
     const now = await Promise.resolve($.clock.now()).catch(() => Date.now())
+    // B1645 (fix 2): a sleep since the last look moves the times that stand first, so none set below moves by it once more.
+    stayAwake(now)
     const begin = beginOf(at)
     if (begin.how === 'goOn') await goOnFrom($, begin.kept, now)
     else await beginAnew($, begin.how === 'unsure' && begin.isHere, begin.how === 'unsure', now)
@@ -3433,11 +3514,13 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
   // Its own turn, or a /clear, came after everything the record says of a turn, a question and what was not sure.
   const isNewer = early.turn || early.clear
   if (!isNewer) turnWords = { ...turnWords, word: kept.word, turn: kept.wordTurn }
+  // B1645 (fix 2): the record's own limits did not count while the PC slept after the load either.
+  const moved = (time: number | null): number | null => (time === null ? null : time + sleptUndecided)
   for (const one of kept.background) {
     // B1648: a /clear before the answer leaves the helpers that run, as any /clear (`clearBackground`).
     if (endsHeard.has(one.id) || (early.clear && !one.isHelper)) continue
     backgroundIds.add(one.id)
-    backgroundEnds.set(one.id, one.ends ?? now + TAKEN_MOST_MS)
+    backgroundEnds.set(one.id, (one.isLimit ? moved(one.ends) : one.ends) ?? now + TAKEN_MOST_MS)
     if (one.ends === null || one.isLimit) limitedIds.add(one.id)
     if (one.isHelper) helperIds.add(one.id)
     isGapDue = true
@@ -3452,11 +3535,11 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
     // B1647: the calls that ran at this load, and at one before whose result is not read yet (with the end time they had).
     // One that began in this copy before the host's answer is its own. The time they had is for those of a load before alone.
     const ran = kept.calls.open.filter(one => !runningCalls.has(one.id))
-    for (const one of ran) gapCalls.set(one.id, one.ends ?? takenOverAt + TAKEN_MOST_MS)
-    callsUntil = ran.some(one => one.ends !== null) ? kept.calls.until : null
+    for (const one of ran) gapCalls.set(one.id, moved(one.ends) ?? takenOverAt + TAKEN_MOST_MS)
+    callsUntil = ran.some(one => one.ends !== null) ? moved(kept.calls.until) : null
     for (const id of kept.calls.ended) endsHeard.add(id)
   }
-  unsureUntil = early.clear ? null : kept.unsureUntil
+  unsureUntil = early.clear ? null : moved(kept.unsureUntil)
   // Busy with no turn: the old copy was stopped while one started.
   if (!isNewer && kept.report.state === 'busy' && kept.turn === null) unsureUntil = Math.max(unsureUntil ?? 0, now + UNSURE_MS)
   if (kept.turn !== null && !isNewer) {
@@ -3487,6 +3570,9 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
   isTurnDoubted = false
   if (!isNewer && (!isInTurn || kept.isTurnDoubted)) doubtTurn(now + UNSURE_MS)
   if (kept.last !== null && !isNewer && promptCount === 0) lastTurn = { ...kept.last, since: { prompts: promptCount, turn: turnNumber } }
+  // B1645 (fix 6): the end of the record's turn was all this copy heard before the answer (`early.end`): that turn asked another chat,
+  // or reported its step, in the copy before. Both go into its context, so a clear never runs into an answer that is still to come.
+  if (early.end && !early.start && !early.clear && kept.turn !== null) takeTurnEnd({ asked: kept.turn.asked, step: kept.turn.step })
   if (!early.clear) {
     pendingStart = [...kept.start, ...pendingStart]
     blockAsks = [...kept.blockAsks, ...blockAsks]
@@ -4630,7 +4716,7 @@ async function afterOwnTurn($: EngineInterface, e: TurnEndEvent): Promise<void> 
       }
       // 0.32.0, point 4: what this turn's end leaves for an envelope that comes with a later take (`contextForTake`: only while no
       // new prompt or turn came, and for the same step). The snapshot's asked and counts (chat 1's verifier of 0.31.1, 1 and 11).
-      if (e.reason === 'answer') lastTurn = { answer: e.answer, asked, ended: told.ended, step: at.step, since: turnAt }
+      if (e.reason === 'answer') lastTurn = lastTurnOf({ answer: e.answer, asked, ended: told.ended, step: at.step, since: turnAt })
       // 0.32.0, point 1: a word the prompt held whose report at the turn's start failed (the board's file unreadable then) is told now.
       const untold = untoldIds.filter(id => !reportedWords.has(id))
       if (untold.length > 0) void reportEntered($, untold).catch(() => null)
@@ -4685,6 +4771,8 @@ async function chatToolCall($: EngineInterface, e: { agentId?: string }, input: 
   if (action === 'join') {
     const name = typeof input.name === 'string' ? input.name.trim() : ''
     if (name === '') return { result: 'Give the chat a name in "name".' }
+    // B1645 (fix 10): no name with a colon; nothing is written.
+    if (!isNameOk(name)) return { result: NAME_COLON_WHY }
     const role: ChatRole = input.role === 'main' ? 'main' : 'worker'
     // The tool runs inside a turn: this session is working.
     const isWritten = await join($, name, role, 'working')
@@ -4848,6 +4936,7 @@ export const register: Register = on => {
     // B1653: the chat's next turn ends a compaction that still holds (one the app runs in this turn begins anew with its event).
     if (compacting !== null) compactEnds($, null)
     early.turn = true
+    early.start = true
     await withinHook($, ownTurnStarts($, e), () => undefined, next)
     void keepCopy($)
 
@@ -4868,6 +4957,8 @@ export const register: Register = on => {
       turnStartedAt = Math.max(takenOverAt, clockSeen ?? 0) - e.durationMs
       isTurnEndTold = false
     }
+    // B1645 (fix 6): the end of the record's turn, heard before anything newer and before the host's answer.
+    if (!isDecided && !isDeciding && !early.turn && !early.clear) early.end = true
     early.turn = true
     leaveTaken()
     // A popup ask still standing when the turn ends is withdrawn (popup.ts): no call of the turn waits any more.
