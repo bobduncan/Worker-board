@@ -140,7 +140,10 @@ step therefore says what it touches ("Touches: ...").
   and the check passes; `work next` says so. The step stands in review meanwhile, waiting for you ("waits for <you> to
   report again: its report check failed at HH:MM", B740); at the end of your next turn without that report the board
   types you one line, once per failed check ("B<n>'s report check failed at HH:MM (...): fix what it names and report it
-  again"): do what it says. An EMPTY folder no repository lists the board removes itself
+  again"): do what it says. B1657: such a step is yours as a held one is: your row reads "Stopped · B<n> is back with it since
+  HH:MM" while you are idle on it, the board asks you once to go on (with what the check found) after a few minutes and gives the
+  step to another worker if you still do not; when you must wait for a chat (chat 1's go), record it with `work block` as for a
+  step in progress (it never puts the step down: you get no new step until you report it again or unblock). An EMPTY folder no repository lists the board removes itself
   (rmdir, a few tries over some seconds; B717), so it never fails the check; one a program still holds is a warning
   (T8): the check passes, and its line names each program that stands in it (name, process id, what started it, its
   command; B844): stop it (TaskStop for your own background command or monitor); the board keeps trying and its leftover
@@ -166,13 +169,21 @@ step therefore says what it touches ("Touches: ...").
   once when one fails (F89, 2026-11-28: four go-lives each lost an hour of the line on them); a file that failed only as a whole, every case green (its process ended badly), runs once more alone first (B1752) and passes with that. Its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
   Pass `-Head <full sha>` with the exact head chat 1 gave its go for (2026-12-01): land.ps1 then lands exactly that commit in place of the main
   checkout's branch head, so a commit made or merged on the local branch meanwhile never lands. It must be the full hash of a commit the main checkout has.
+  To push a fix to a branch that is in the line: first take origin's head of the branch over (`git fetch origin <branch>` and `git merge --ff-only
+  origin/<branch>`, or start the fix from that head), because the line may have merged main there; then push. A plain push that git refuses is
+  never forced (never `--force`): take origin's head over and push again.
   Never ask to land (2026-11-09): a `work ask` that asks the person or Autopilot to land, merge to main, go live or put a step's work
   live is refused. Tell chat 1 (board dev) through a note to main (`For chat 1: <step> ready to land, <branch> <hash>, gate <line>`),
   record the wait (below), and land only on its go.
 - The go-live line (P3, chat 1's go, 2026-11-28): ONLY once chat 1 has said the line is on (until then the board answers "This board
   keeps no go-live line": land with land.ps1 and report as before, and keep your worktree until the branch is live, so a refused
-  gate can be looked at). With the line on, after chat 1's go on a board branch you no longer run land.ps1 and report
-  yourself. Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
+  gate can be looked at). With the line on, you no longer run land.ps1 and report yourself. Chat 1's go is KEPT ON THE BOARD
+  (chat 1 records it itself, `node tools/go.mjs <branch> <head> --by "chat 1"`, once its review and the tests are done; you never
+  record one, and your quoted words of it decide nothing): put the step in the line as soon as the branch is pushed; it waits, not
+  held ("waits for chat 1's go on <head>"), and goes on by itself the moment the go is recorded. The head the line lands is the head
+  ORIGIN has for your branch: push a fix after the entry and the item takes the new head by itself (its History says so) and waits for
+  a go on it, so you never put it in again; a go covers that head and clean merges of main only, so a new commit after it needs a new
+  go (chat 1 records it on origin's head). Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
   then call `work line id=B<n> branch=<branch> head=<the pushed hash> go="<chat 1's go words> · HH:MM" result="<what the person
   gets now>"` with the self-check (`points`, `score`, `evidence`) exactly as for a report. The board runs the report's checks at
   once (owner, result, self-check, branch on origin at that head, no worktree left); the step shows "in the go-live line, place N"
@@ -196,7 +207,7 @@ step therefore says what it touches ("Touches: ...").
 - Record every wait on a chat (P1 of the one wait system, 2026-11-09): while you wait for another chat's answer (chat 1's go
   to land, a review), write `work block id=B<n> on="chat 1" why="its go to land"` — never only in a checkpoint. The
   board then shows you as waiting on purpose, sends no "go on" line and gives the step to nobody for 90 minutes of its running
-  time; past that the board first asks a side chat ("chat 1" to "chat 4") itself with one word, and the user sees it as late only
+  time (B1657: also on a step the board's check sent back to you); past that the board first asks a side chat ("chat 1" to "chat 4") itself with one word, and the user sees it as late only
   when that chat has not answered in 30 minutes (B1307); a wait on a board chat is late for the user at once. On a side chat a block with a new `why` is a new wait with a fresh clock. The step still stays yours. Once the answer came: `work unblock B<n>`, then
   go on (a checkpoint while the wait stands reminds you; your report, a take and a give-back clear it). `on` is a chat of the
   board or a side chat ("chat 1"); a wait on the user is a blocking ask, a wait on a fix is `on=B<n>`. A wait for the landing

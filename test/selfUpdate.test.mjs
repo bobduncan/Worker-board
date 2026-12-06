@@ -180,6 +180,12 @@ test('a step reported a moment ago whose chat log is not kept yet holds the rest
   assert.deepEqual(reportedNotLogged({ items, now: noon + REPORTED_BLOCKS_MS }), [])
   // Its log was asked for after the report (the chat's title carries the project's prefix): the log's own wait takes over.
   assert.deepEqual(reportedNotLogged({ items, now: noon, loggedAt: new Map([['Game - Worker 1', noon]]) }), [])
+  // P3 (chat 1's re-check) and B1642: a step put in the go-live line a moment ago is handed in too (reportLines.mjs isHandedIn); the landing's
+  // own move to review (the server's) is nobody's report.
+  const lined = { head: new Map([['Kind', 'step'], ['State', 'in line'], ['Owner', 'Worker 2']]), sections: new Map([['History', ['- 2026-10-24 14:00 Worker 2: in progress → in line']]]) }
+  assert.deepEqual(reportedNotLogged({ items: [lined], now: noon }), ['Worker 2'])
+  const landed = { head: new Map([['Kind', 'step'], ['State', 'review'], ['Owner', 'Worker 2']]), sections: new Map([['History', ['- 2026-10-24 12:00 Worker 2: in progress → in line', '- 2026-10-24 14:00 server: in line → review']]]) }
+  assert.deepEqual(reportedNotLogged({ items: [landed], now: noon }), [])
   assert.deepEqual(reportedNotLogged({ items, now: noon, loggedAt: new Map([['Game - Worker 1', new Date(2026, 9, 24, 13, 59).getTime()]]) }), ['Worker 1'])
   assert.deepEqual(reportedNotLogged({ items, now: noon, loggedAt: new Map([['Game - Worker 11', noon]]) }), ['Worker 1'])
   // A step not in review, or one without an owner, holds nothing.

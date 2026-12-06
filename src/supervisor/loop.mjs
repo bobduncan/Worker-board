@@ -66,7 +66,8 @@ export async function readLoopLock(read) {
  * The findings carried out, in their order. `ports`: `unblock(id, on, why)` and `unpin(id)` (the work API as
  * the board: `{ ok, why }`), `recheck(id, why)` (B598: the board's check run again: `{ ok, why }`), `apply(body)` (T9.1.1: the work API as the
  * board, for `qa-task` and the drop of a QA task whose step left review: `{ ok, result, why }`), `wake({ chat, id, text, key })` (the line sent once per key: the message, or null when it
- * went before), `person({ of, text })` (T9.4: a note to the person about `of`, a board note of the supervisor's: `{ ok, why }`), `clean(leftover)` (worktree clean-up: `{ ok, why }`). `noted` the keys the main chat was told of before.
+ * went before; it throws when the word could not be written, B1705), `person({ of, text })` (T9.4: a note to the person about `of`, a board note of the supervisor's: `{ ok, why }`), `clean(leftover)` (worktree clean-up: `{ ok, why }`). `noted` the keys the main chat was told of before (a failed wake's or hand's
+ * note has a key of its own, B1705).
  * Answers `{ rows, note, keys, fine }`: a row per finding (`{ check, status, text }`, status Fixed, Woke, Sent, For
  * Main, Cleaned or Left), the lines of the one note to the main chat (what it was not told before), their keys, and
  * how many checks found nothing (a check that only lists, Left, counts as one that found nothing).
@@ -83,7 +84,7 @@ export async function closeWordsIn(outbox, ids, why, now) {
   return true
 }
 
-/** A wake through its port: `{ message, why }`, the message or null (sent before), and why it failed when it threw. */
+/** A wake through its port: `{ message, why }`, the message or null (sent before), and why it failed when it threw (B1705: also a word that could not be written). */
 const wakeBy =(ports, one) => Promise.resolve().then(() => ports.wake(one))
   .then(message => ({ message: message ?? null, why: null }), error => ({ message: null, why: error instanceof Error ? error.message : String(error) }))
 
@@ -101,9 +102,11 @@ async function carryOut(findings, ports, noted, own) {
   const rows = []
   const note = []
   const keys = []
-  const tell = (one, line) => {
-    if (noted.has(one.key) || keys.includes(one.key)) return
-    keys.push(one.key)
+  // B1705: a finding's key is used up only once its word or its note is on file. A note about a word that could not be sent goes under a
+  // key of its own (`<key> unsent`, `<key> hand unsent`), so the finding's later note still reaches the main chat, once.
+  const tell = (one, line, key = one.key) => {
+    if (noted.has(key) || keys.includes(key)) return
+    keys.push(key)
     note.push(line)
   }
   const row = (one, status, text) => rows.push({ check: one.check, status, text })
@@ -156,11 +159,11 @@ async function carryOut(findings, ports, noted, own) {
       const sent = own.on(await own.off(wakeBy(ports, { chat: fix.chat, id: fix.id, text: fix.text, key: one.key })))
       if (sent.message !== null) row(one, 'Woke', one.text)
       else {
-        const text = `${one.text}: ${sent.why === null ? 'woken before, still stuck' : `not woken (${sent.why})`}`
+        const text = `${one.text}: ${sent.why === null ? 'woken before, still stuck' : `not woken (${sent.why}); the board tries again at its next look`}`
         row(one, 'For Main', text)
-        // B1693 (chat 1's review): a `quiet` wake (old-hold's) is given only while no word with its key exists, so a null is a write that
-        // failed: no note of its own, the rule sends the word at the next look.
-        if (fix.quiet !== true) tell(one, text)
+        // B1693 (chat 1's review): a `quiet` wake (old-hold's) is given only while no word with its key exists, so one that did not go
+        // is a write that failed: no note of its own, the rule sends the word at the next look.
+        if (fix.quiet !== true) tell(one, text, sent.why === null ? one.key : `${one.key} unsent`)
       }
     } else if (fix.do === 'person') {
       // T9.4: what the board asked again in vain goes to the person as one note (the rule looks in the store for it, so it is not filed twice).
@@ -206,7 +209,9 @@ async function carryOut(findings, ports, noted, own) {
       const sent = own.on(await own.off(wakeBy(ports, { chat: fix.chat, id: fix.id, text: fix.text, key: `${one.key} hand` })))
       const text = `${one.text}: ${sent.why === null ? `its work went to ${fix.chat}` : `${fix.chat} could not be told (${sent.why})`}`
       row(one, 'For Main', text)
-      tell(one, `${text}; start it`)
+      // B1705: a hand goes again at each look after its word did: a later failure is no news once it was told as done (the finding's own key).
+      const isTold = noted.has(one.key) || keys.includes(one.key)
+      tell(one, `${text}; start it`, sent.why === null || isTold ? one.key : `${one.key} hand unsent`)
     } else {
       row(one, 'For Main', one.text)
       tell(one, fix.text ?? one.text)
@@ -325,7 +330,7 @@ export function withRun(spans, now, status) {
  * The board's runner of the list: one run at a time, in turn (a click while a run goes waits for it, then runs). `ports`:
  * `state()` the board's state (state.mjs), `items()` the store's items, `outbox()` the board's messages, `refused()` the
  * names a chat was refused under lately, `apply(body)` the work API as the board, `wake({ chat, id, text, key })` a
- * line sent once per key (the message, or null), `noted` `{ load(), save(keys) }` the keys the main chat was told of,
+ * line sent once per key (the message, or null; it throws when the word could not be written, B1705), `noted` `{ load(), save(keys) }` the keys the main chat was told of,
  * `now()`; B598: `bases()` (check.mjs `basesNow`) and `recheck(id, why)` (the board's check run again); worktree clean-up: `leftovers({ items, now })` what worktrees.mjs `findLeftovers` finds, and `clean(one)`
  * its `cleanLeftover` (both left out: no such check); leaked browsers: `processes()` the PC's processes with their threads (cpu.mjs) and `closeBrowser(one)` browsers.mjs `closeLeaked` (both left out: no such check). `run({ asked, subject })` answers `{ at, asked, subject, rows, fine,
  * newAt, findings }` (`subject` the chat "Check now" in its menu named, or null; `newAt` when a repair finding last came
@@ -664,7 +669,8 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
  * it at most once in `holdMs` (the loops ask at every run, the answer of a second ago stands), and a check that fails is
  * a no, told to `onFailed`. When this process gains the lock after it was refused it (another board process held it,
  * then ended), `onGained` runs first: its memory of the files the other board wrote is read again, and the chats are
- * told where it delivers. `onSucceeded` runs after every check that answered (yes or no): the loop record's "loop-lock" is healthy
+ * told where it delivers; when `onGained` fails (B1717: a file that could not be read), the gate answers no and tries it again at the
+ * next check. `onSucceeded` runs after every check that answered (yes or no): the loop record's "loop-lock" is healthy
  * again after a failure (2026-11-13: a rename that failed once at 20:59 showed as failing for over an hour, nothing cleared it).
  * Gives a function answering true while this process may run the loops.
  */
@@ -687,6 +693,9 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
           await onGained?.()
         } catch (error) {
           onFailed?.(error)
+          // B1717: the gain's reload is owed: until it works this process runs no loop and takes nothing (it answers no, and `was`
+          // stays false), and each check tries it again. The lock's heartbeat (`owner`) goes on meanwhile, so the lock stays its.
+          owns = false
         }
       }
       was = owns

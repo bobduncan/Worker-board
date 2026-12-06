@@ -283,7 +283,7 @@ test('the live shape, end to end: the line at 5, at 20 the step goes back on the
   // The give-back path is the board's alone, and only for a step that chat holds.
   assert.equal((await one.as('Worker 1', { action: 'advance', id: 'B12', to: 'refined', giveBack: { chat: 'Worker 2', why: 'x' } }, at(26))).ok, false)
   const refused = await workApi({ action: 'advance', id: 'B12', to: 'refined', giveBack: { chat: 'Worker 1', why: giveBackWords('Worker 1', at(5)) } }, { dir: one.dir, now: at(26), prefix: '', as: 'server' })
-  assert.match(refused.why, /B12 is in progress for Worker 2: only a step taken or in progress for Worker 1 is given back/)
+  assert.match(refused.why, /B12 is in progress for Worker 2: only a step taken or in progress for Worker 1, or one back with it after a failed check, is given back/)
 })
 
 test('the give-back path: waiting on you only for a holder gone from the list; the reconciler never gives a step back at a refresh (mutant: the guard dropped)', async t => {
@@ -300,7 +300,7 @@ test('the give-back path: waiting on you only for a holder gone from the list; t
   const store = await readStore(one.dir)
   const done = reconcile({ store, flow: store.flow, lanes: [{ name: 'Worker 2', state: 'interrupted', isMain: false, isLeftover: false, isRunning: false, lastActivityAt: at(-300) }], now: at(31), times: { graceMs: 10 * MIN, askMs: 60 * MIN, idleMs: 5 * MIN }, prefix: '' })
   assert.deepEqual(done.moves.filter(move => move.to === 'refined'), [])
-  assert.deepEqual(DEFAULT_FLOW.step.moves.filter(move => move.to === 'refined' && move.by === 'server' && move.when === GIVE_BACK_GUARD).map(move => move.from), ['taken', 'in progress', 'waiting on you'])
+  assert.deepEqual(DEFAULT_FLOW.step.moves.filter(move => move.to === 'refined' && move.by === 'server' && move.when === GIVE_BACK_GUARD).map(move => move.from), ['taken', 'in progress', 'waiting on you', 'review'])
 })
 
 test('owner-gone: the step of a holder gone from the list goes back at once through the same path, with no note to Main (mutant: still a note)', async t => {
@@ -526,4 +526,13 @@ test('the cap: a busy spell of 3 min after the second line starts the 15 minutes
   assert.equal(decideAt(30, { envelopes: lines, worker: cut }).giveBack, null, 'unknown over busy: nothing back')
   assert.equal(decideAt(30, { envelopes: lines, worker: { ...cut, state: 'interrupted', isRunning: true } }).giveBack?.step, 'B12')
   assert.equal(decideAt(30, { envelopes: lines, worker: { ...cut, state: 'off', isRunning: false } }).giveBack?.step, 'B12')
+})
+
+test('B1657 pin: a recorded wait holds the timers whatever the lane reads (Stopped after a report blip): no "go on" line, no give-back; without it both come', () => {
+  const waits = mapOf(held({ 'Waits on': `chat 1 · its go to land · ${stamp(at(2))}` }))
+  for (const minutes of [20, 60]) {
+    const decision = decideAt(minutes, { items: waits })
+    assert.deepEqual([decision.envelope, decision.giveBack], [null, null], JSON.stringify(decision))
+  }
+  assert.notEqual(decideAt(20).envelope, null, 'without the wait the "go on" line goes')
 })

@@ -19,6 +19,8 @@ import { assetProgressAt, assetWaitOf } from './assetWait.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { stamp } from './migrate.mjs'
 import { isKeptLook } from './keptLook.mjs'
+import { failedCheckOf } from './resultCheck.mjs'
+import { WENT_LIVE_WORDS } from './goliveLine.mjs'
 
 const MIN = 60_000
 /** The envelope kind of the "go on" line (the Workers mod 0.27.x reads an unknown kind as 'task': it types the line, no clear). */
@@ -142,10 +144,27 @@ export function continuationOf(item) {
  * yours; run work next, then continue B12 from its checkpoint: branch X, commit Y, next: Z; fetch the branch, the old
  * worktree is removed by the sync`, with "(local only)" after a commit that is on no remote branch (`localOnly`).
  */
-export function continuationLine(item, { localOnly = false } = {}) {
+export function continuationLine(item, { localOnly = false, landings = [] } = {}) {
   const id = valueOf(item, 'Id')
   const { branch, commit, next } = standOf(item)
-  return `work: ${id} is yours; run work next, then continue ${id} from its checkpoint: branch ${branch}, commit ${commit}${localOnly && commit !== 'none' ? ' (local only)' : ''}, next: ${next}; fetch the branch, the old worktree is removed by the sync`
+  // B1657 (chat 1's advice F): a step given back after its report's check failed: what the check found, and that it is reported again. Its
+  // work went live already when the go-live line or a landing of its branch landed it: the branch is gone and the commit is on main.
+  const failed = failedCheckOf(item)
+  const live = liveSinceOf(item, landings)
+  const found = failed === null ? '' : `; its report check failed at ${failed.clock} (${failed.why}): fix that and report ${id} again`
+  // B1657 (chat 1's review, finding 9): only while its checkpoint is not newer than the landing; else that work is on the branch alone.
+  const pointAt = checkpointOf(item)?.at
+  if (live !== null && !(finite(pointAt) && pointAt > live)) return `work: ${id} is yours; run work next, then continue ${id}: its work is live on main since ${hourMinute(live)}: start from main (its checkpoint: commit ${commit}, next: ${next})${found}`
+  return `work: ${id} is yours; run work next, then continue ${id} from its checkpoint: branch ${branch}, commit ${commit}${localOnly && commit !== 'none' ? ' (local only)' : ''}, next: ${next}; fetch the branch, the old worktree is removed by the sync${failed === null ? '' : `${found}; its work may be live already`}`
+}
+
+/** B1657 (advice F): the History line the go-live line writes when it landed the step ("server: Went live <date time> as ..."). */
+const WENT_LIVE_LINE = new RegExp(String.raw`^-\s+\S+ \S+ server: ${WENT_LIVE_WORDS} (\d{4}-\d\d-\d\d \d\d:\d\d)\b`)
+/** B1657 (advice F): since when the step's work is live on main: its newest went-live line, or a landing of its branch (`landings`); null for none. */
+export function liveSinceOf(item, landings = []) {
+  const lines = historyOf(item).map(line => WENT_LIVE_LINE.exec(String(line))).filter(Boolean).map(hit => sinceMs(hit[1])).filter(finite)
+  const at = Math.max(-Infinity, ...lines, landedAtOf(item, landings))
+  return finite(at) ? at : null
 }
 
 /**
@@ -259,10 +278,15 @@ export const REST_MIN_MS = MIN
  * `{ line, marker }` the line due now, `giveBack` `{ step, chat, askedAt }` due now, `close` the waiting line to close
  * with the give-back.
  */
-export function holderTimers({ worker, holding, items = new Map(), prefix = '', envelopes = [], stops = [], pause = null, runningMs, resumeMs = RESUME_MINUTES * MIN, giveBackMs = GIVE_BACK_MINUTES * MIN, landings = [], assets = [] }) {
+export function holderTimers({ worker, holding, items = new Map(), prefix = '', envelopes = [], stops = [], pause = null, runningMs, resumeMs = RESUME_MINUTES * MIN, giveBackMs = GIVE_BACK_MINUTES * MIN, landings = [], assets = [], back = null }) {
   const id = valueOf(holding, 'Id')
   const name = worker.name
-  if (!TIMED_STATES.includes(valueOf(holding, 'State')) || !STOPPED_LANES.includes(worker.state)) return null
+  // B1657 (chat 1's advice D): a step back with its worker after a failed check (handover.mjs rule 3, `back` `{ from, line }`: the caller
+  // read the one rule) is timed in review too, with one floor (`from`, the later of the told word and the failed check) on its spell and
+  // on the "go on" count: nothing before its check failed counts. Its line says what the check found (`line`).
+  const isBack = back !== null && back !== undefined && Number.isFinite(back.from) && valueOf(holding, 'State') === 'review'
+  const floor = isBack ? back.from : -Infinity
+  if (!(TIMED_STATES.includes(valueOf(holding, 'State')) || isBack) || !STOPPED_LANES.includes(worker.state)) return null
   if (finite(worker.removedAt) || worker.removal?.isOpen === true || (worker.suspended ?? null) !== null) return null
   // F23 review 4: a holder whose board link is gone (src/modGone.mjs) gets no "go on" line and is never given back: its process may still
   // work on the step; its row says to restart it. The timers count again from its first report after the restart.
@@ -302,7 +326,7 @@ export function holderTimers({ worker, holding, items = new Map(), prefix = '', 
   // F26b: a kept report's `at` moved to the board's start after a restart is no work: the time it was really heard (`heardAt`) counts.
   const heardAt = report === null ? null : finite(report.heardAt) ? report.heardAt : report.at
   const stoppedAt = report === null ? -Infinity : ['idle', 'ended'].includes(report.state) ? (finite(report.since) ? report.since : heardAt) : heardAt
-  const since = Math.max(progressAt, ...[stoppedAt, worker.turnAt].filter(finite))
+  const since = Math.max(progressAt, floor, ...[stoppedAt, worker.turnAt].filter(finite))
   if (!finite(since)) return null
   // F26 (chat 1's review, finding 3): a report gap (lane unknown) over a chat that was busy or had background work: it may well still
   // work; nothing is given back until the lane resolves (interrupted, asleep or off, at most offAfterMinutes). And a give-back needs
@@ -310,13 +334,15 @@ export function holderTimers({ worker, holding, items = new Map(), prefix = '', 
   const isWorkingReport = ['busy', 'asking'].includes(report?.state) || (report?.state === 'idle' && report.background === true)
   const mayGiveBack = !(worker.state === 'unknown' && isWorkingReport) && (!finite(stoppedAt) || runningMs(afterPause(pause, stoppedAt)) >= REST_MIN_MS)
 
-  const mine = envelopes.filter(one => one?.kind === RESUME_KIND && markerStep(one.resume) === id && finite(one.at))
+  // B1657 (chat 1's review, finding 5): a line closed before it was typed out (the sweep, a wait's close) reached nobody: it is no line sent.
+  const isLost = one => ['dropped', 'expired'].includes(one.state) && one.outcome?.typed !== true && !finite(one.deliveredAt)
+  const mine = envelopes.filter(one => one?.kind === RESUME_KIND && markerStep(one.resume) === id && finite(one.at) && !(one.at < floor) && !isLost(one))
   const asked = mine.at(-1) ?? null
   // The lead's review (2026-11-01): at most GO_ON_MOST lines per holder and step (since its take). After the last one the
   // give-back's 15 minutes count whatever short turns come: only a checkpoint after it, or a busy spell of over
   // LONG_BUSY_MS after it, starts them anew, and no further line goes.
   // P1: the "go on" lines count from the take, or from the last record or clear of a wait on a chat (an unblock starts them anew).
-  const countFrom = Math.max(...[takenAt, ...waitMarks].filter(finite))
+  const countFrom = Math.max(floor, ...[takenAt, ...waitMarks].filter(finite))
   const noted = goOnsOf(holding, name, prefix, countFrom)
   const sent = mine.filter(one => !finite(countFrom) || one.at >= countFrom)
   if (Math.max(noted.length, sent.length) >= GO_ON_MOST) {
@@ -339,5 +365,5 @@ export function holderTimers({ worker, holding, items = new Map(), prefix = '', 
   if (runningMs(afterPause(pause, since)) < resumeMs) return idle
   const marker = resumeMarker(id, since)
   if (mine.some(one => one.resume === marker)) return idle
-  return { ...idle, resume: { line: goOnLine(holding), marker } }
+  return { ...idle, resume: { line: isBack && typeof back.line === 'string' ? back.line : goOnLine(holding), marker } }
 }
