@@ -1157,7 +1157,10 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
 - *The bar.* In the head, in the title's row, once: the 5-hour limit with its figure, its reset and how long that
   is; the week smaller beside it; and how old the figure is (marked when older than 20 minutes). Calm below 80%
   (`limitWarnPercent`), a warning colour from there, and at 100%, or while a stop's reset is ahead, "Limit reached"
-  with when work goes on. After a known reset with no figure since, the bar is empty and says since when.
+  with when work goes on. B1725 (chat 1's point 11): a limit without a reading (its window is over, or the account in use names no
+  such limit) says "no reading", with no percent and no time, in the head, the simple view and the health summary; the head says
+  it for the 5-hour limit also when only the week was ever read. Inside, `used` is then null and `resetAt` says when the limit
+  ended (the rule that counts waits from a limit's end, `limitEndOf`, and a suspended lane's `heldUntil` read it).
 - *The week's stop line (B742, the fix of X95 and X96).* The person's rule (2026-10-19) stops all work at 98% of the week,
   so the week counts full from `weekStopAt` (config.json, 98; a missing or wrong value reads 98). That one level (`limits.mjs`, `stopAt` beside `level`) is what the hand-out, the rules that skip a full limit
   and the bar's "(full)" follow. At the stop line the board types each working worker once per week (`say.mjs`
@@ -1178,7 +1181,7 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   5-hour limit counted full only at 100. It now counts full from `fiveHourStopAt` (config.json, 95; a missing or wrong value
   reads 95) while its reset is more than `fiveHourStopMinutes` (10) away; within 10 min of the reset it hands out as before,
   and at 100 it is full always. A reset no chat read counts as far off (the line holds on a guess rather than spend extra
-  usage). The same one level (`limits.mjs`, `stopAt` beside `level`) is what the hand-out, the starts, the spawns, the rules
+  usage), for one window's length at most (B1725, below). The same one level (`limits.mjs`, `stopAt` beside `level`) is what the hand-out, the starts, the spawns, the rules
   that skip a full limit and the "(full)" follow, as for the week. At the line the board types each working worker once per
   window (`say.mjs` `fiveHourStopDue`, command `five-hour-stop`, the board's own word; a word sent inside the window the
   reset ends counts for it): "The 5-hour limit reached the stop line (95%): bring your work to a safe point (commit,
@@ -1191,6 +1194,53 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   the hand-out holds; at 94, or at 96 with the stop line set to 97, nobody is told; without the server's call that types
   the word it fails.)
   The word goes only to a worker that holds a step not yet reported (B771: see the week's stop line above).
+- *Whose figure, and how long it counts (B1725, chat 1, 2026-12-01: the page showed "5-hour limit 0% used, reset at 14:40" of
+  27 November days later; a figure of 97% whose reset nobody read stopped all work for good, and one of another account kept
+  the work stopped after a switch).* `src/limits.mjs` `limitOf`, with chat 1's three guarantees: if in doubt the stop stays; the
+  stop lines do not change and no paid extra usage is spent; switches are tested both ways in their real order.
+  - *A figure counts for its own window:* until the reset it names, else one a figure of the same account named for that window,
+    else one window's length after it was read (5 hours, 7 days; `WINDOW_MS`). After that there is no reading and nothing stops
+    the work by it. A reset older than a figure says nothing of it.
+  - *Whose reading:* the lookups name no account, so the board reads which one the app is on (`appAccount.mjs` `seenNext`: the
+    app's `lastKnownAccountUuid` as a 12-digit key, never the id, with since when it was seen without a gap). A reading is that
+    account's only when the app was on it from a minute before it until a minute after (`SETTLE_MS`: the app writes a switch some
+    seconds late, B1273); a board start or a gap of over a minute (`SEEN_GAP_MS`) begins anew. A read that finds no account (the
+    file caught mid-write) keeps the last one for a minute at most (after that no account is in use: every stop stands and its
+    words go out; chat 1's check 3.2), its last read time unmoved, marked `unread`: no stop word goes out on such a build
+    (say.mjs `isAccountUnread`; chat 1's review, finding 3). The account is read with every store read, at least every 30 s by the
+    reconciler, page or not. A board lookup is stamped with its hand-out time (`at`) and kept with its arrival time (`gotAt`): the
+    app must be seen on the account from a minute before the one until a minute after the other (finding 1: a late answer from
+    across a switch is nobody's). Any other reading is nobody's: it can start or keep a stop, never end one. Only while no account
+    was ever seen (`seen.ever`; no app file) is every reading the one account's, as before.
+  - *What ends a stop before its window ends:* a newer, clear, low reading (below the line, or, for the 5-hour limit only, an
+    answer that gives the week's figure and names only weekly windows: `readingOfAnswer` `isNone`; a window without a figure or
+    with a name the board does not know ends nothing; a sample never says it) of the account in use, or of the stop's own
+    account. Each account keeps its own stop: back on it before its reset, it counts again at once. A reading asked before the stop
+    (a late answer) ends nothing. The app's stop of a chat counts as 100% and follows the same rule; its lane is lifted (`pauseLifted`
+    on the limit's `clear`, the account in use's newest reading) only below the stop line; a worker's own pause for the 5-hour
+    limit also ends when the account in use first names no such limit after it.
+  - *The end that does not move (point 5):* with an answer every 10 minutes, the limit's end (`resetAt`) is the FIRST answer
+    without the limit after the newest figure of any account; the newest only says it still holds.
+  - *Kept* (`keptReadings`, the project's `limit-readings.json`): for each account and for nobody's, each window's newest figure, its
+    newest at or over the stop line and its newest that names a reset (so a later sample keeps its window's end), and the newest
+    answer without the 5-hour limit with `since` the first. The app's samples go in too (`usageSamples`: a sample gives what it
+    names, also only the week; marked `bySample`). The app's stop of a chat is kept too, at 100% with its named reset, account and
+    time (`isAppStop`; finding 2: the chat works again on the other account and its stop line is gone, but back on its account the
+    stop stands at once). An entry older than 8 days goes (`KEEP_MS`). The write-back after a build reads the file again in the
+    same loop run and writes the merge (`writeBackReadings` `reread`/`merge`; finding 5), so a lookup the hand wrote meanwhile stays. A board before B1725 reads the file's figures
+    newest per window and leaves the rest (a rollback keeps the newest figure at the line; its own write drops the accounts, which
+    then read as nobody's).
+  - *A lookup soon after a switch* (`hands.mjs` `usageDue`, point 9): from a minute after the app came on its account until the
+    board kept a reading of that account taken since that says something of the 5-hour limit (its figure, or that there is none),
+    at most every 2 minutes (also once after each board start). Only lookups and chats' answers count, never the app's samples or a
+    kept stop (finding 4); otherwise the
+    other account's stop would last until the next 10-minute lookup. The health summary marks a stop that stands only by a
+    reading that is not the account in use's ("a lookup on the account in use ends it", `byOther`).
+  - *What failing looks like:* work goes on although the account in use is at or over the line, also just after a switch back; or
+    the board says "Limit reached" or holds the work over 15 minutes after the account in use showed room or named no such limit.
+    Trials: `logs/old-limit-trial/` (README); tests `test/oldLimit.test.mjs` (the 11 stories, the real switches, the doubts, chat 1's
+    six findings) and `test/oldLimitBoard.test.mjs` (a running board through a switch and back, its lookups through the hands route
+    of a mod with `can: ['usage']`). Chat 1's early core review: `.claude/plans/review-b1725-2026-12-06.md`.
 - *Suspended.* A state of its own, in place of working or free, in two cases. The app stopped the chat at the
   limit: its line is the last thing in the transcript, and names the time. Or a worker paused by itself: its last
   word to the main chat says in its first line "paused for the limit", with "until HH:MM" when it knows, and its
@@ -1201,7 +1251,8 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   clock time after it). A note's pause stands until, after the note's minute, the chat uses a tool of its own work or
   sends the main chat a message: its card, the work tool, the app's recap and a look at the limits are no work.
   B312: a worker's own pause also ends early once a reading of the limits taken after it (the board's own: the app's
-  usage file, a chat's look at its limits; `src/limits.mjs`, `pauseLifted`) shows the window it paused for back: that
+  usage file, a chat's look at its limits; `src/limits.mjs`, `pauseLifted`; B1725: a clear reading, the account in use's, never a
+  nobody's, and for the 5-hour limit also an answer that names no such limit) shows the window it paused for back: that
   window began after the pause (its reset time minus its length lies past the pause's start), or its use is below the
   percent the note names for it (the figure after "5-hour" or "week", else the only one; below 50% when it names
   none). Then the chat counts as not paused at all: free, or between two turns, with the hand-out and the "may wait
@@ -8179,7 +8230,9 @@ a later round's dropped one, and a later fix made outside a check never hides th
   step waits for its check again (`reviewWaitOf` kind 'check' with `stale` and `dropped`, "its points changed since its check
   (N3051, N3052, N3053): waits for its check again"). No card is due, an open one is withdrawn (4). It is no work under way for
   the recap while no check task of it is open (recapRound.mjs `isUnderWay`, `isStaleDrop`), so a part that waits for the person's
-  verdict keeps waiting for it, and the repair `unchecked` (which reads the wait with the recaps) makes no task meanwhile. An open
+  verdict keeps waiting for it (only for a step of a part that waits, this one or another: a fix deeper in its chain with a stale drop
+  that stands in no waiting part stays under way, since the repair files its check on its next tick; clean-up 2, B1784 R3 and its
+  review's 4: recapWaitsOf hands reworkOf the steps of every waiting part), and the repair `unchecked` (which reads the wait with the recaps) makes no task meanwhile. An open
   task keeps the part "Being reworked" and its check goes on, as before (chat 1's decision); so the drop of a task nobody took
   (qaTask.mjs `notDueWhy`) and the ready list's hold (handOut.mjs `staleQaWhy`) need no recaps: while a task is open, both read 'check'.
 - that fix done without its worker's hand-in (the person's tick): not through (`fixesThrough`), so nothing closes the step
@@ -9192,7 +9245,10 @@ then), `slowFile` (the call's slowest single file call: open, read, write, flush
 transcript, a state file (.json) or other; never a path or a name; with `poolMs`, the thread probe's longest wait then), and `poolMax`
 beside `fsMax`: a job of node's file threads that touches no file (crypto.randomBytes), timed with the file probe. Both slow (the
 thread job at least half the file probe's 300 ms or more): the call waited for a thread (`fsWhy: 'threads'`); only the file probe slow:
-the disk, Defender or another program held the file (`'disk'`). What it cannot see: which program held a file, which job filled node's
+the disk, Defender or another program held the file (`'disk'`). The line's `fsWhy` pairs the slowest file probe with the thread probe of
+its own tick (begun with it, or still running when it began), never one from another moment (`fileProbesOf`; clean-up 2, B1718 point 6);
+a `slowFile` under 300 ms names no cause and its `poolMs` is null; only a new slowest file call works out its kind and time (point 7); and
+the recorder, the end of a queue's wait and a store read's stats never throw, also on a clock that does (point 12). What it cannot see: which program held a file, which job filled node's
 threads, the state thread's own work (only that it was waited for, and its CPU as `other`), and a few store calls that fall into
 `rest` (finding 9): a new id's claim (its folder, listing, claim file and removal), the folders made before a write, and the removal of
 a file written beside that could not be put in place. `callCause` names one call by its largest
@@ -11995,6 +12051,65 @@ commits have it), made-up commits on one branch, and seven branches. Nothing was
 each git command its folder with `git -C <folder>` or `--git-dir`. Never run `git config` in a task folder of a real repository: its
 worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.
 On 2026-11-21 a review helper set `user.name p` and `user.email p@x` in such a folder. The board's commits most likely carry that name since then.
+
+## B1789: a test board never reads the person's Claude app (2026-12-06)
+
+A board whose settings name a list of chats that is not there searches for the app (B273, `appFolder` in src/config.mjs) through APPDATA and
+LOCALAPPDATA. A test board did that and found the person's real app folder: it read every chat file there cold (1,241 that day), so its first
+answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read the person's chats. Now no test board looks there.
+
+- **How a board knows it is a test's** (src/testApps.mjs `isTestRun`): `WORKER_BOARD_TEST_APPS`, a folder in Temp that tools/test.mjs makes
+  for each run, gives node --test and takes away after it. In a direct `node --test` run, node's own NODE_TEST_CONTEXT, with the folder
+  `worker-board-test-apps` in Temp. Both reach every test file, and every board started with an environment made from process.env. A
+  keeper start-board.mjs starts through WMI (F10) gets the person's logon environment instead: under test only, its command line carries
+  `--test-apps <folder>` (keeperTestArgs), which the keeper takes back out of its arguments (takeTestArg) and makes its own marker, so it and
+  its board are test boards too. A real start's command line is byte for byte as before.
+- **The setting:** server.mjs and start-board.mjs import src/testAppsHome.mjs right after src/gitEnv.mjs. Under test it sets the process's
+  APPDATA and LOCALAPPDATA to `<that folder>/<process id>/Roaming` and `/Local`, each only where it pointed outside Temp or into another
+  process's folder there (a test that made its own app folder in Temp keeps it). **One owner per folder:** a board its launcher started
+  moves to a folder of its own, so each process works in and at its exit removes only its own (most make nothing there).
+- **Test files:** one that does not import server.mjs or start-board.mjs keeps the person's values, so npm, Edge, codex and PowerShell it
+  starts are as before. One that imports them (to test a part; about 28 files) runs testAppsHome in its own process too: from then on it and
+  all it starts have these folders in Temp (Edge per user, codex under LOCALAPPDATA and the Store lookup are not found there). The board's
+  clean Codex home is worked out at each use, so the order of imports cannot split it.
+- **One place for the search:** `appFolder` searches with that environment under test (also when a tool or a test calls it with
+  process.env), and `loadConfig` fills `%APPDATA%` with it (the usage file). **The guard:** under test, `appFolder` throws `BrokenConfig`
+  for an app folder it finds outside Temp ("A test board found the Claude app's folder ...", src/testApps.mjs outsideWords), before
+  anything there is read; a board stops at its start with that line. It refuses only a folder the search finds, never one a test's own
+  settings name. On a Mac or Linux the search goes by HOME, which stays: there the guard fails such a board.
+- **What the board's children read** (they inherit the swapped values): git reads HOME and its own variables, not these folders (the
+  guard test compares `git config --list --show-origin` with and without). The state thread and other worker threads are threads of the
+  same process and share its environment (the guard test reads a thread's). PowerShell keeps a module cache under LOCALAPPDATA; with an
+  empty one it is no slower (measured 1.3-1.7 s against 1.2-1.4 s) and makes none there. Codex: the board's clean Codex home
+  (`%LOCALAPPDATA%\worker-board\codex-home`) lies in Temp; `findCodex` does not find the person's Codex there, and under test it never asks
+  the Store (that PowerShell call made each test board's start 1-3 s slower). `findClaude` finds no app folder and looks on the PATH only.
+  npm, run by a board, would use an empty cache in Temp.
+- **Outside B1789:** a test board still reaches the person's ~/.claude (settings, scheduled tasks, code jobs; where CLAUDE_CONFIG_DIR is
+  not set), ~/.codex (a picture job copies its login) and the Codex on the PATH: they go by the home folder and PATH, not these two
+  variables. A follow-up step gives test boards CLAUDE_CONFIG_DIR and CODEX_HOME in the test home and keeps findCodex off the PATH outside Temp.
+- **The tests:** test/testApps.test.mjs (in test/guard-files.json): the swap, one owner per folder and the guard on made-up folders, the
+  keeper's argument (a real command line as on main), the runner's marker (also when its events folder cannot be taken away), the import
+  order of both boards, a start under a direct run (its folders, its threads and git, nothing left after it), and the start check
+  (test/boardStarts.mjs): every start of server.mjs or start-board.mjs in test/ keeps process.env or names the marker. A start is a call of
+  node's or of a function of the file that starts one, whose program's words name the board's file, written out or through a name of the
+  file (SCRIPT, a script in a string). Its environment is read through options, consts, functions and a helper's parameters at every call;
+  a direct start of node's without one inherits; anything it cannot read is lost. An env object and an options object are read in
+  their order: the last part that can set the marker (or env) decides, a key that empties it, a computed key (but [TEST_APPS]) or a
+  spread it cannot read makes it lost. In an env object a spread of a helper's parameter is followed to every call (left out, it adds
+  nothing) and a bracketed choice both ways; in an options object only a helper's parameter is followed. A const counts only in a block
+  around the start and unchanged up to it (no `x =`, delete, marker or `[…]` set, Object.assign); a let, a name with a var, and a
+  callback's parameter are not read; cleanEnv's copy is not the test's (it drops NODE_TEST_CONTEXT), and outsideQueue's only in
+  lineServerBoard.test.mjs. A KEEPS line excuses exactly as many lost starts as it counts (one unless it says). A start in a string goes by the start that runs that
+  string; one in code goes by its own env, also inside another start's arguments. Helpers are read as `function x(`, `const x = function`,
+  `const x = (...) =>` and `const x = args =>`, a body over any number of lines. The few it cannot read stand in KEEPS with why. A floor:
+  a file that names a board's file and starts a process but shows no board start fails, unless NAMES_ONLY names it with why. The reader
+  is fail-safe, not complete (chat 1's third round): the swap and appFolder's guard are the protection; its known gaps are on the clean-up list. codexHome.test.mjs: the Codex home follows LOCALAPPDATA at each use, also a picture job's own default. Not in the
+  guard stage, test/testAppsKeeper.test.mjs: start-board.mjs of a board copy on the WMI route under test, whose server.mjs records each
+  process's arguments and folders (the keeper's and the board's in the test's folder, by their ids; neither holds the argument; only the
+  keeper's command line carries it; the board's log names no app folder), and a launcher that ends while its board runs (the board's folder
+  stays until the board ends).
+- **Measured** (B1786's probe, a board copy as restartKeepsToken starts it, idle PC): first /api/state 0.87-1.16 s with the person's
+  folder, 0.25-0.45 s under test; the start itself the same.
 
 ## F120: started through a folder link (2026-12-01)
 

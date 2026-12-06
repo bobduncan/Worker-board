@@ -33,8 +33,7 @@ const freePort = () => new Promise(done => {
  * 5-7 s under load, which the first ask's 5 s did not wait for; 0.1-0.7 s on the test's own).
  */
 function coldEnv(board) {
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: join(dirname(board), 'claude-config'), WORKER_BOARD_HOME: join(dirname(board), 'pc'), APPDATA: join(dirname(board), 'roaming'), LOCALAPPDATA: join(dirname(board), 'local') }
-  for (const name of ['WORKER_BOARD_CHILD', 'WORKER_BOARD_KEY', 'WORKER_BOARD_TOKEN']) delete env[name]
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: join(dirname(board), 'claude-config'), WORKER_BOARD_HOME: join(dirname(board), 'pc'), APPDATA: join(dirname(board), 'roaming'), LOCALAPPDATA: join(dirname(board), 'local'), WORKER_BOARD_CHILD: undefined, WORKER_BOARD_KEY: undefined, WORKER_BOARD_TOKEN: undefined } // undefined: spawn leaves such a name out
   return env
 }
 
