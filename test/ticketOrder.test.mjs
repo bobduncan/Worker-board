@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { allEndSeen, queueLeftovers } from './helpers/queueLeftovers.mjs'
 
 import { readTestQueue } from '../src/testQueue.mjs'
 import * as tool from '../tools/one-at-a-time.mjs'
@@ -22,10 +23,10 @@ const scratch = mkdtempSync(join(tmpdir(), 'ticket-order-test-'))
 const running = new Set()
 let counter = 0
 
-after(() => {
-  for (const child of running) child.kill()
-  rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-})
+// The flags plan: this file's end, its all-end file and the preload that notes every start it makes (test/helpers/queueLeftovers.mjs).
+const leftovers = queueLeftovers(scratch)
+const ALL_END = leftovers.allEnd
+after(() => leftovers.atEnd({ running }))
 
 /** A copy of the tool from `text`, with `edits` (each text once). */
 function copyOf(text, edits = []) {
@@ -59,7 +60,8 @@ function newLock() {
 }
 function envFor(lock, extra = {}) {
   const plain = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('HEAVY_RUN_')))
-  return { ...plain, TICKET_TEST_DIR: dirname(lock), HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '100', HEAVY_RUN_SLOTS: '1', ...extra }
+  // NODE_OPTIONS: every Node process of the run notes its start (the end of this file looks for those that still run).
+  return { ...plain, NODE_OPTIONS: leftovers.nodeOptions, TICKET_TEST_DIR: dirname(lock), HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '100', HEAVY_RUN_SLOTS: '1', ...extra }
 }
 const FIRST = { HEAVY_RUN_FIRST: '1' }
 function watch(child) {
@@ -75,10 +77,10 @@ function watch(child) {
 const start = (lock, label, command, extra = {}, helper = HELPER) => watch(spawn(process.execPath, [helper, label, '--', ...command], { env: envFor(lock, extra), stdio: ['ignore', 'ignore', 'pipe'] }))
 const node = code => ['node', '-e', code]
 /**
- * Code for a command that runs until the file `f` (code) is there. It also ends when that file's folder is gone, or after 2 minutes:
- * when a test failed, the end of this file ends only the queue tool, and the command stayed behind for good.
+ * Code for a command that runs until the file `f` (code) is there, or this file's end (`allEnd`). It also ends when that file's folder
+ * is gone, or after 2 minutes: when a test failed, the end of this file ends only the queue tool, and the command stayed behind for good.
  */
-const untilThere = (f, ms) => `const { existsSync } = require('fs'); const until = ${f}; const end = Date.now() + 120000; setInterval(() => { if (existsSync(until) || !existsSync(require('path').dirname(until)) || Date.now() > end) process.exit(0) }, ${ms})`
+const untilThere = (f, ms, allEnd = ALL_END) => `const { existsSync } = require('fs'); const until = ${f}; const end = Date.now() + 120000; setInterval(() => { if (existsSync(until) || ${allEndSeen(allEnd)} || !existsSync(require('path').dirname(until)) || Date.now() > end) process.exit(0) }, ${ms})`
 async function until(check, what, ms = 20000) {
   for (const end = Date.now() + ms; !check(); await new Promise(resolve => setTimeout(resolve, 20))) if (Date.now() > end) assert.fail(`timed out waiting for ${what}`)
 }

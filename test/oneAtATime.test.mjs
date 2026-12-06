@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { allEndSeen, queueLeftovers } from './helpers/queueLeftovers.mjs'
 import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale, settleRoomOf } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
@@ -17,10 +18,10 @@ const scratch = mkdtempSync(join(tmpdir(), 'heavy-run-test-'))
 const running = new Set()
 let counter = 0
 
-after(() => {
-  for (const child of running) child.kill()
-  rmSync(scratch, { recursive: true, force: true })
-})
+// The flags plan: this file's end, its all-end file and the preload that notes every start it makes (test/helpers/queueLeftovers.mjs).
+const leftovers = queueLeftovers(scratch)
+const ALL_END = leftovers.allEnd
+after(() => leftovers.atEnd({ running }))
 
 /** A lock path in a folder of its own, which exists (the first test makes one that does not). */
 function newLock() {
@@ -37,14 +38,15 @@ function envFor(lock, extra = {}) {
   // Hotfix (2026-11-27): no fence of the run around this test (a gate inside the live fence gives HEAVY_RUN_PRIORITY, _MASK, _CORES).
   const { HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, ...plain } = process.env
   // One slot unless a test asks for more: the older cases are about one run at a time.
-  return { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '200', HEAVY_RUN_SLOTS: '1', ...extra }
+  // NODE_OPTIONS: every Node process of the run notes its start (the end of this file looks for those that still run).
+  return { ...plain, NODE_OPTIONS: leftovers.nodeOptions, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '200', HEAVY_RUN_SLOTS: '1', ...extra }
 }
 
 /** Starts the helper as the package scripts do; `done` resolves to its exit code and what it wrote. */
 function start(lock, label, command, extra = {}, cwd = undefined) {
   const child = spawn(process.execPath, [HELPER, label, '--', ...command], { env: envFor(lock, extra), cwd, stdio: ['ignore', 'pipe', 'pipe'] })
   running.add(child)
-  const run = { child, out: '', err: '' }
+  const run = { child, label, out: '', err: '' }
   child.stdout.on('data', (data) => (run.out += data))
   child.stderr.on('data', (data) => (run.err += data))
   run.done = new Promise((resolve) =>
@@ -66,15 +68,28 @@ async function until(check, what, ms = 15000) {
   assert.fail(`timed out waiting for ${what}`)
 }
 
+/** What `runs` ended with, within `ms`: one that has not ended by then fails the test, named (nothing is stopped here). */
+async function ends(runs, ms = 15000) {
+  let timer = null
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms) })
+  const all = await Promise.race([Promise.all(runs.map((run) => run.done)), late])
+  clearTimeout(timer)
+  if (all === null) assert.fail(`not ended within ${ms / 1000} s: ${runs.filter((run) => run.child.exitCode === null).map((run) => run.label).join(', ')}`)
+  return all
+}
+
 const lockText = (over = {}) => JSON.stringify({ pid: process.pid, label: 'someone', cwd: 'C:/elsewhere', startedAt: new Date().toISOString(), ...over })
 const node = (code) => ['node', '-e', code]
 const quick = node("console.log('ran')")
 
-/** Code that runs until `file` is there; also until its folder is gone, or for 2 minutes: after a failed test nothing else ends it. */
-const untilThere = (file) => `const { existsSync } = require('fs'); const until = ${JSON.stringify(file)}; const end = Date.now() + 120000; const t = setInterval(() => { if (existsSync(until) || !existsSync(require('path').dirname(until)) || Date.now() > end) clearInterval(t) }, 100)`
+/**
+ * Code that runs until `file` is there, or this file's end (`allEnd`); also until its folder is gone, or for 2 minutes: after a failed
+ * test nothing else ends it.
+ */
+const untilThere = (file, allEnd = ALL_END) => `const { existsSync } = require('fs'); const until = ${JSON.stringify(file)}; const end = Date.now() + 120000; const t = setInterval(() => { if (existsSync(until) || ${allEndSeen(allEnd)} || !existsSync(require('path').dirname(until)) || Date.now() > end) clearInterval(t) }, 100)`
 
-/** A command that runs until the file `flag` is there; also until its folder is gone, or for 2 minutes, so it never stays behind. */
-const untilFlag = (flag) => [...node("const { existsSync } = require('fs'); const f = process.argv[1]; const end = Date.now() + 120000; (function look() { if (existsSync(f) || !existsSync(require('path').dirname(f)) || Date.now() > end) return; setTimeout(look, 20) })()"), flag]
+/** A command that runs until the file `flag` is there, or this file's end; also until its folder is gone, or for 2 minutes, so it never stays behind. */
+const untilFlag = (flag, allEnd = ALL_END) => [...node(`const { existsSync } = require('fs'); const f = process.argv[1]; const end = Date.now() + 120000; (function look() { if (existsSync(f) || ${allEndSeen(allEnd)} || !existsSync(require('path').dirname(f)) || Date.now() > end) return; setTimeout(look, 20) })()`), flag]
 
 /**
  * Starts a run that beats every 200 ms, and answers the lock as its run decided and after two beats, and how the run ended. Its command
@@ -135,12 +150,22 @@ test('a run takes the lock while its command runs, and gives it back', async () 
   assert.equal(existsSync(lock), false)
 })
 
-test('a second run waits until the first has ended, and says who it waits for', async () => {
+test('a second run waits until the first has ended, and says who it waits for', { timeout: 60000 }, async () => {
   const lock = newLock()
-  const first = start(lock, 'first', node('setTimeout(() => console.log(Date.now()), 700)'))
-  await until(() => existsSync(lock), 'the first run to take the lock')
-  const second = start(lock, 'second', node('console.log(Date.now())'))
-  const [one, two] = await Promise.all([first.done, second.done])
+  const free = join(scratch, `free-${++counter}.txt`)
+  // The first ends once the test has seen the second wait, never by its own clock (700 ms: on a busy PC the second came after it).
+  const first = start(lock, 'first', node(`process.on('exit', () => console.log(Date.now())); ${untilThere(free)}`))
+  let second = null
+  try {
+    await until(() => existsSync(lock), 'the first run to take the lock')
+    second = start(lock, 'second', node('console.log(Date.now())'))
+    await until(() => /waiting for first/.test(second.err) || second.out !== '', 'the second run waiting for the first')
+    assert.equal(second.out, '', `the second command ran while the first still ran: ${second.err.trim()}`)
+  } finally {
+    // Also when it failed: the first run ends now, never after its 2 minutes.
+    writeFileSync(free, '')
+  }
+  const [one, two] = await ends([first, second])
   assert.equal(one.code, 0)
   assert.equal(two.code, 0)
   assert.ok(Number(two.out) >= Number(one.out), 'the second command ran only after the first one was done')
@@ -398,25 +423,42 @@ test('a ticket whose process is gone does not hold up the queue', async () => {
 
 // The person, 2026-11-11: "too often claude slows down my pc very often ... the test suite", then "lets do A": one run at
 // a time across all chats. The lock lies in the PC's temporary folder, so every worktree and chat shares it.
-test('one at a time by default, across two folders: a run from another worktree waits for the first', async () => {
+test('one at a time by default, across two folders: a run from another worktree waits for the first, whether it starts at once or 2 s later', { timeout: 90000 }, async () => {
   assert.equal(DEFAULT_SLOTS, 1)
   const apart = { HEAVY_RUN_LOCK: newLock() }
   assert.equal(slotsOf(apart), 1)
   assert.equal(slotsOf({ ...apart, HEAVY_RUN_SLOTS: 'x' }), 1)
-  const lock = newLock()
-  const here = join(scratch, `worktree-a-${counter}`)
-  const there = join(scratch, `worktree-b-${counter}`)
-  mkdirSync(here)
-  mkdirSync(there)
-  const plain = { HEAVY_RUN_SLOTS: '' }
-  const first = start(lock, 'first', node('setTimeout(() => console.log(Date.now()), 700)'), plain, here)
-  await until(() => existsSync(lock), 'the first run to take the lock')
-  const second = start(lock, 'second', node('console.log(Date.now())'), plain, there)
-  const [one, two] = await Promise.all([first.done, second.done])
-  assert.equal(one.code, 0)
-  assert.equal(two.code, 0)
-  assert.ok(Number(two.out) >= Number(one.out), 'the second ran only after the first was done')
-  assert.match(two.err, /waiting for first in .*worktree-a/)
+  // B1691's go-live (2026-12-01): the first ended by its own clock (700 ms), so a second run that started late found the slot free and
+  // passed for no wait at all. Now the first ends only once the test has seen the second wait, and a second that goes at once fails.
+  for (const [what, later] of [['a plain start', 0], ['the second run 2 s later', 2000]]) {
+    const lock = newLock()
+    const here = join(scratch, `worktree-a-${counter}`)
+    const there = join(scratch, `worktree-b-${counter}`)
+    mkdirSync(here)
+    mkdirSync(there)
+    const free = join(scratch, `free-${++counter}.txt`)
+    const ended = join(scratch, `ended-${++counter}.txt`)
+    const plain = { HEAVY_RUN_SLOTS: '' }
+    const first = start(lock, 'first', node(`process.on('exit', () => { require('fs').writeFileSync(${JSON.stringify(ended)}, ''); console.log(Date.now()) }); ${untilThere(free)}`), plain, here)
+    let second = null
+    try {
+      await until(() => existsSync(lock), `${what}: the first run to take the lock`)
+      if (later > 0) await new Promise((resolve) => setTimeout(resolve, later))
+      // Its command says whether the first one's had ended when it began.
+      second = start(lock, 'second', node(`console.log(Date.now() + ' ' + require('fs').existsSync(${JSON.stringify(ended)}))`), plain, there)
+      await until(() => /waiting for first in .*worktree-a/.test(second.err) || second.out !== '', `${what}: the second run waiting for the first`)
+      assert.equal(second.out, '', `${what}: the second run started before the first had ended (it did not wait): ${second.err.trim()}`)
+    } finally {
+      // Also when it failed: the first run ends now (Windows keeps its folder while it runs in it, so no other end would come for 2 minutes).
+      writeFileSync(free, '')
+    }
+    const [one, two] = await ends([first, second])
+    assert.deepEqual([one.code, two.code], [0, 0], `${what}: ${one.err}${two.err}`)
+    const [began, firstEnded] = two.out.trim().split(' ')
+    assert.equal(firstEnded, 'true', `${what}: the first run had ended when the second one's command began`)
+    assert.ok(Number(began) >= Number(one.out), `${what}: the second ran only after the first was done`)
+    assert.match(two.err, /waiting for first in .*worktree-a/)
+  }
 })
 
 test('a slot beyond this run\'s own counts: a run allowed one waits while another copy holds its second slot', async () => {
@@ -619,21 +661,30 @@ test('S3: two idle runs go oldest first, also when the younger one looks far mor
   assert.ok(Number(two.out) >= Number(one.out), 'the younger idle run went after the older one')
 })
 
-test('S3, P4: a gate that comes right after an ordinary run took the slot waits for that run to end, and no longer (measured)', async (t) => {
+test('S3, P4: a gate that comes right after an ordinary run took the slot waits for that run to end, and no longer (measured)', { timeout: 60000 }, async (t) => {
   const lock = newLock()
-  const check = start(lock, 'check', node('setTimeout(() => console.log(Date.now()), 1500)'))
-  await until(() => existsSync(lock) && readFileSync(lock, 'utf8').includes('"check"'), 'the ordinary run holding the slot')
-  const came = Date.now()
-  const gate = start(lock, 'gate', node('console.log(Date.now())'), { HEAVY_RUN_FIRST: '1' })
-  const [one, two] = await Promise.all([check.done, gate.done])
+  const free = join(scratch, `free-${++counter}.txt`)
+  // The run ends once the test has seen the gate wait, and says when, never by its own clock: with a run of 1.5 s a gate whose start
+  // was 2 s late passed though it never waited (flags-624-proof.mjs, 2026-12-06).
+  const check = start(lock, 'check', node(`process.on('exit', () => console.log(Date.now())); ${untilThere(free)}`))
+  let gate = null
+  try {
+    await until(() => existsSync(lock) && readFileSync(lock, 'utf8').includes('"check"'), 'the ordinary run holding the slot')
+    gate = start(lock, 'gate', node('console.log(Date.now())'), { HEAVY_RUN_FIRST: '1' })
+    await until(() => /waiting for check/.test(gate.err) || gate.out !== '', 'the gate waiting for the ordinary run')
+    assert.equal(gate.out, '', `the gate's command ran beside the run: ${gate.err.trim()}`)
+  } finally {
+    // Also when it failed: the run ends now, never after its 2 minutes.
+    writeFileSync(free, '')
+  }
+  const [one, two] = await ends([check, gate])
   assert.deepEqual([one.code, two.code], [0, 0])
   assert.doesNotMatch(one.err, /gives way/, 'an ordinary run never gives way')
-  const left = Number(one.out) - came
-  const waited = Number(two.out) - came
-  t.diagnostic(`the run had ${left} ms left when the gate came; the gate's command began after ${waited} ms`)
-  assert.ok(waited >= left, 'the gate never runs beside the run')
+  const waited = Number(two.out) - Number(one.out)
+  t.diagnostic(`the gate's command began ${waited} ms after the run's command ended`)
+  assert.ok(waited >= 0, 'the gate never runs beside the run')
   // A poll, a shell and a node start, under whatever load the PC has: the bound is wide, the diagnostic says the real number.
-  assert.ok(waited - left < 10000, `the gate waited ${waited - left} ms beyond the run's time left (a poll and a node start)`)
+  assert.ok(waited < 10000, `the gate began ${waited} ms after the run had ended (a poll and a node start)`)
 })
 
 /** P4: a short settle time after a give-way (GATE_SETTLE_MS is a minute), for the cases that are not about it. */
@@ -1194,7 +1245,7 @@ test('chat 1\'s follow-up (the hand-off gap): the holder keeps a first-class tic
   assert.match(held.err, /leaves the landing's place \(the landing let go\)/)
   // The landing it watches ends (killed, say): the holder leaves too.
   const landed = join(scratch, `free-${++counter}.txt`)
-  const landing = spawn(process.execPath, ['-e', untilThere(landed)], { stdio: 'ignore' })
+  const landing = spawn(process.execPath, ['-e', untilThere(landed)], { env: { ...process.env, NODE_OPTIONS: leftovers.nodeOptions }, stdio: 'ignore' })
   const orphan = holder(lock, Date.now(), { watch: landing.pid, until: join(scratch, `never-${++counter}.txt`) })
   await until(() => handOffTickets(lock).length === 1, 'the second holder\'s ticket')
   writeFileSync(landed, '')

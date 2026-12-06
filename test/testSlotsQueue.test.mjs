@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { allEndSeen, queueLeftovers } from './helpers/queueLeftovers.mjs'
 
 import { modeOf } from '../src/cpuTopology.mjs'
 import { namesStep } from '../src/work/stepNames.mjs'
@@ -20,13 +21,10 @@ const scratch = mkdtempSync(join(tmpdir(), 'heavy-slots-test-'))
 const running = new Set()
 let counter = 0
 
-after(async () => {
-  // A test that failed may leave a command that still waits for its flag: it ends at this file (untilFlag), or this one never would.
-  writeFileSync(join(scratch, 'all-end'), '')
-  for (const child of running) child.kill()
-  await new Promise(resolve => setTimeout(resolve, running.size > 0 ? 500 : 0))
-  rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-})
+// The flags plan: this file's end, its all-end file and the preload that notes every start it makes (test/helpers/queueLeftovers.mjs).
+const leftovers = queueLeftovers(scratch)
+const ALL_END = leftovers.allEnd
+after(() => leftovers.atEnd({ running }))
 
 /** The real copy of before P4's order (6e18ab56): its tickets and locks have no lanes mark, and its lock never says it is a gate's. */
 const OLD_COPY = (() => {
@@ -66,7 +64,8 @@ const modeFile = lock => `${lock}.mode.json`
 
 function envFor(lock, extra = {}) {
   const plain = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('HEAVY_RUN_')))
-  return { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '100', ...extra }
+  // NODE_OPTIONS: every Node process of the run notes its start (the end of this file looks for those that still run).
+  return { ...plain, NODE_OPTIONS: leftovers.nodeOptions, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '100', ...extra }
 }
 const FIRST = { HEAVY_RUN_FIRST: '1' }
 
@@ -94,7 +93,7 @@ async function until(check, what, ms = 30000) {
 
 const node = code => ['node', '-e', code]
 /** A command that runs until `flag` is there, or until this file ends; at most 2 minutes, so it never stays behind when a test failed. */
-const untilFlag = flag => [...node("const { existsSync } = require('fs'); const f = process.argv[1]; const end = Date.now() + 120000; (function look() { if ([f, process.argv[2]].some(one => existsSync(one)) || !existsSync(require('path').dirname(f)) || Date.now() > end) return; setTimeout(look, 20) })()"), flag, join(scratch, 'all-end')]
+const untilFlag = (flag, allEnd = ALL_END) => [...node(`const { existsSync } = require('fs'); const f = process.argv[1]; const end = Date.now() + 120000; (function look() { if (existsSync(f) || ${allEndSeen(allEnd)} || !existsSync(require('path').dirname(f)) || Date.now() > end) return; setTimeout(look, 20) })()`), flag]
 const raise = flag => writeFileSync(flag, '')
 const runs = one => / runs now /.test(one.err)
 const waitLines = one => one.err.split('waiting for').length - 1
