@@ -64,12 +64,12 @@ const NAMES = ['Lead', 'Worker 1', 'Worker 2', 'Advisor']
 const report = (name, state, more = {}) => [name, { state, since: at(1) + 25 * SEC, background: false, at: NOW - 2 * SEC, session: `cli-${name}`, mod: HANDOVER_MOD, ...more }]
 const config = { ...parseConfig('{"advisor":"Advisor"}', {}), project: 'C:\\game' }
 
-function build({ items = [back15()], reports = [report('Lead', 'idle'), report('Worker 2', 'idle')], outbox = [told()], now = NOW } = {}) {
+function build({ items = [back15()], reports = [report('Lead', 'idle'), report('Worker 2', 'idle')], outbox = [told()], now = NOW, board = { startedAt: at(-60), offSince: null } } = {}) {
   const work = storeFromText('## Work\n', { now: at(-120) })
   for (const item of items) work.items.set(item.head.get('Id'), item)
   const raw = { listText: '{"prefix":"Studio · ","main":"Lead"}', appChatTexts: NAMES.map(app), tails: {}, planLineTexts: {}, work, adviceText: null, folders: null, askTexts: [], pictureLists: {}, appStartedAt: at(-300) }
   return buildState(raw, {
-    lines: [], outbox, runs: [], now, config, seen: { shown: Object.fromEntries(NAMES.map(name => [name, now - 5 * SEC])), other: {} }, board: { startedAt: at(-60), offSince: null },
+    lines: [], outbox, runs: [], now, config, seen: { shown: Object.fromEntries(NAMES.map(name => [name, now - 5 * SEC])), other: {} }, board,
     reports: new Map(reports), mods: { Lead: HANDOVER_MOD, 'Worker 2': HANDOVER_MOD },
   })
 }
@@ -449,6 +449,118 @@ test('decision 2, pins: heldOf holds a step checked again (marked checking); its
   const waiting = mapOf(back15({ head: `Waits on: chat 1 · its go to land · ${stamp(at(7))}` }))
   const background = stopped(at(8), { state: 'working', report: { state: 'idle', since: at(7), background: true, at: at(8) } })
   assert.equal(decide({ worker: background, items: waiting, envelopes: [told(), g1], now: at(8) }).close, 'g1')
+})
+
+// ---- B1804 (the result check of B1657): the 'Also' cases no test named: another step held too, the person's pause, a limit alone, a
+// board restart. And how long a step back while its worker holds another one waits to be told (DESIGN.md, B1657, "Another step held").
+
+/** B17, Worker 2's other step: taken a minute after B15 came back (a step the go-live line landed while its builder worked on the next). */
+function b17(state, more = []) {
+  const owner = state === 'refined' ? '' : 'Worker 2'
+  return parseItem([
+    'Id: B17', 'Kind: step', 'Title: Paint it', `State: ${state}`, ...(owner === '' ? [] : [`Owner: ${owner}`]), `Since: ${stamp(at(1))}`, 'Branch: b17-paint', '', '## History',
+    `- ${stamp(at(1))} server: refined → queued (given by the board to Worker 2)`, `- ${stamp(at(1))} Worker 2: queued → taken`, `- ${stamp(at(1))} Worker 2: taken → in progress`,
+    ...more,
+  ].join('\n'))
+}
+const B17_DONE = [`- ${stamp(at(30))} Worker 2: in progress → review`, `- ${stamp(at(30))} server: check pending`, `- ${stamp(at(30))} server: check passed: work in worker-board`, `- ${stamp(at(31))} server: review → done`]
+
+test('another step held too: the hand-over and the row go by that step; B15 is not told and its timers do not run while it is held', () => {
+  const items = mapOf(back15(), b17('in progress'))
+  assert.equal(heldOf(items, 'Worker 2').id, 'B17')
+  // Busy on B17 long past both of B15's times: nothing about B15.
+  const busy = decide({ worker: stopped(at(90), { state: 'working', report: { state: 'busy', since: at(1), background: false, at: at(90) } }), items, envelopes: [], now: at(90) })
+  assert.deepEqual([busy.step, busy.envelope, busy.giveBack], ['B17', null, null])
+  const row = lane(build({ items: [back15(), b17('in progress')], outbox: [], reports: [report('Lead', 'idle'), report('Worker 2', 'busy')] }))
+  assert.deepEqual([row.status, row.held?.id], [STATUSES.WORKING, 'B17'])
+  assert.doesNotMatch(row.why ?? '', /B15 is back/)
+})
+
+test('another step held too, and it stops: B17\'s own timers run (its "go on", then its give-back), never B15\'s; B15 is told once B17 is gone', () => {
+  const idleSince = at(2)
+  const idle = minutes => stopped(at(minutes), { report: { state: 'idle', since: idleSince, background: false, at: at(minutes) } })
+  const items = mapOf(back15(), b17('in progress'))
+  const due = decide({ worker: idle(2 + RESUME_MINUTES + 1), items, envelopes: [], now: at(2 + RESUME_MINUTES + 1) })
+  assert.equal(due.envelope?.kind, RESUME_KIND)
+  assert.match(due.envelope.resume, /^resume B17 /, 'the "go on" line is B17\'s')
+  assert.doesNotMatch(due.envelope.line, /B15/)
+  const askedAt = at(2 + RESUME_MINUTES + 1)
+  const line = { id: 'g1', at: askedAt, to: 'Worker 2', command: HANDOVER_COMMAND, kind: RESUME_KIND, state: 'delivered', deliveredAt: askedAt, resume: due.envelope.resume, line: due.envelope.line, step: null }
+  const over = decide({ worker: idle(2 + RESUME_MINUTES + 1 + GIVE_BACK_MINUTES + 1), items, envelopes: [line], now: at(2 + RESUME_MINUTES + 1 + GIVE_BACK_MINUTES + 1) })
+  assert.deepEqual(over.giveBack, { step: 'B17', chat: 'Worker 2', askedAt })
+  // B17 given back (refined, no Owner): B15 is all it holds now, and the back word goes.
+  const later = at(2 + RESUME_MINUTES + GIVE_BACK_MINUTES + 3)
+  const after = decide({ worker: stopped(later, { report: { state: 'idle', since: idleSince, background: false, at: later } }), items: mapOf(back15(), b17('refined')), envelopes: [line], now: later })
+  assert.deepEqual([after.step, after.envelope?.kind, after.envelope?.back], ['B15', 'back', KEY])
+})
+
+test('another step held too, reported and done: then B15 is told, and its times start from that word, not from the failed check', () => {
+  const items = mapOf(back15(), b17('done', B17_DONE))
+  const idle = minutes => stopped(at(minutes), { report: { state: 'idle', since: at(31), background: false, at: at(minutes) } })
+  // Its failed check is 31 minutes old by now: still no "go on" line, the back word first.
+  const first = decide({ worker: idle(31), items, envelopes: [], now: at(31) })
+  assert.deepEqual([first.envelope?.kind, first.envelope?.back], ['back', KEY])
+  // The word went in at 20:29, a few minutes after (its line waited in the mod): the times count from it, not from the stop at 20:24.
+  const word = told({ at: at(36), deliveredAt: at(36) })
+  const early = decide({ worker: idle(36 + RESUME_MINUTES - 1), items, envelopes: [word], now: at(36 + RESUME_MINUTES - 1) })
+  assert.deepEqual([early.envelope, early.giveBack], [null, null], 'no "go on" line before resumeAfterMinutes from the told word')
+  const due = decide({ worker: idle(36 + RESUME_MINUTES + 1), items, envelopes: [word], now: at(36 + RESUME_MINUTES + 1) })
+  assert.deepEqual([due.envelope?.kind, due.envelope?.line], [RESUME_KIND, GO_ON])
+  // And the row reads by B15 again, since the failed check's time.
+  const row = lane(build({ items: [back15(), b17('done', B17_DONE)], outbox: [], now: at(32) }))
+  assert.deepEqual([row.status, row.why], [STATUSES.STOPPED, 'B15 is back with it since 19:53'])
+})
+
+test('the person\'s pause: Suspended, nothing typed or given back; a back word still waiting is closed and goes once after the resume', () => {
+  const waiting = told({ state: 'waiting', deliveredAt: undefined, outcome: null })
+  const during = decideAt(60, { paused: true, pause: { state: 'pausing', since: at(1) }, envelopes: [waiting] })
+  assert.deepEqual([during.state, during.envelope, during.giveBack, during.close], [STATES.SUSPENDED, null, null, 'w1'])
+  // A told step: nothing during the pause, however long.
+  const toldDuring = decideAt(200, { paused: true, pause: { state: 'pausing', since: at(1) } })
+  assert.deepEqual([toldDuring.state, toldDuring.envelope, toldDuring.giveBack], [STATES.SUSPENDED, null, null])
+  // After the resume the dropped word was never typed: the word goes once.
+  const after = decideAt(61, { pause: { state: 'running', since: at(60) }, envelopes: [{ ...waiting, state: 'dropped' }] })
+  assert.deepEqual([after.envelope?.kind, after.envelope?.back], ['back', KEY])
+})
+
+test('the person\'s pause: the times of a told step leave the pause out and count again from its end', () => {
+  // Told at 19:53:26; paused 19:55 to 20:40 (`running` since its end): resumeAfterMinutes counts from 20:40.
+  const pause = { state: 'running', since: at(47) }
+  assert.equal(decideAt(47 + RESUME_MINUTES - 1, { pause }).envelope, null)
+  assert.deepEqual([decideAt(47 + RESUME_MINUTES + 1, { pause }).envelope?.kind, decideAt(47 + RESUME_MINUTES + 1, { pause }).envelope?.line], [RESUME_KIND, GO_ON])
+  // While the resume runs, nothing either (it wakes the holders itself).
+  assert.equal(decideAt(90, { pause: { state: 'resuming', since: at(47) } }).envelope, null)
+})
+
+test('a full limit alone (no wait recorded): Suspended, nothing typed or given back; a waiting back word is closed and goes once after it', () => {
+  const line = { id: 'g1', at: at(7), to: 'Worker 2', command: HANDOVER_COMMAND, kind: RESUME_KIND, state: 'delivered', deliveredAt: at(7), resume: resumeMarker('B15', at(1) + 25 * SEC), line: GO_ON, step: null }
+  const full = decideAt(7 + GIVE_BACK_MINUTES + 30, { limitFull: true, envelopes: [told(), line] })
+  assert.deepEqual([full.state, full.envelope, full.giveBack], [STATES.SUSPENDED, null, null], 'no give-back while the limit is full, however long')
+  // The lane the limit suspended (state suspended), the limit itself gone from the facts: the same.
+  const parked = decide({ worker: stopped(at(60), { state: 'suspended' }), items: mapOf(back15()), envelopes: [told(), line], now: at(60) })
+  assert.deepEqual([parked.state, parked.envelope, parked.giveBack], [STATES.SUSPENDED, null, null])
+  const waiting = told({ state: 'waiting', deliveredAt: undefined, outcome: null })
+  assert.equal(decideAt(3, { limitFull: true, envelopes: [waiting] }).close, 'w1')
+  const after = decideAt(40, { envelopes: [{ ...waiting, state: 'dropped' }] })
+  assert.deepEqual([after.envelope?.kind, after.envelope?.back], ['back', KEY])
+})
+
+test('a board restart: the told word is kept (no second word), the time the board was off does not count, and the row stays Stopped', () => {
+  // The board was off from 19:56 to 20:26; its outbox kept the word typed at 19:53:26.
+  const off = now => from => now - from - Math.max(0, Math.min(at(33), now) - Math.max(at(3), from))
+  const justAfter = decideAt(33, { runningMs: off(at(33)), boardStartedAt: at(33) })
+  assert.deepEqual([justAfter.state, justAfter.envelope], [STATES.WORKING, null], 'no second back word and no "go on" line yet: 3 minutes ran')
+  // Stopped since 19:54:25: resumeAfterMinutes of running time are over at 20:24:25 plus the 30 minutes off.
+  assert.equal(decideAt(31 + RESUME_MINUTES, { runningMs: off(at(31 + RESUME_MINUTES)), boardStartedAt: at(33) }).envelope, null)
+  const due = decideAt(33 + RESUME_MINUTES, { runningMs: off(at(33 + RESUME_MINUTES)), boardStartedAt: at(33) })
+  assert.deepEqual([due.envelope?.kind, due.envelope?.line], [RESUME_KIND, GO_ON])
+  // The row right after the restart: its report kept from before (heard 19:55, counted as heard at the start) still reads Stopped since
+  // 19:53; and so does its first report after the restart.
+  const restarted = { startedAt: at(33), offSince: at(3) }
+  for (const [kind, saved, now] of [['kept', at(2), at(33) + 5 * SEC], ['fresh', at(36) - 2 * SEC, at(36)]]) {
+    const row = lane(build({ outbox: [told()], now, reports: [report('Lead', 'idle', { at: now - 2 * SEC }), report('Worker 2', 'idle', { at: saved })], board: restarted }))
+    assert.deepEqual([row.status, row.why, row.state], [STATUSES.STOPPED, 'B15 is back with it since 19:53', 'interrupted'], kind)
+  }
 })
 
 test('decision 2, pin: finding 4 end to end: the net closes the word, a go-on line follows, then the give-back', () => {
