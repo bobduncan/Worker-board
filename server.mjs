@@ -371,11 +371,17 @@ export const POST_ROUTES = Object.freeze({
 
 /**
  * Away part 6: the two routes of the summary of the last Away, from its keeper (src/awayBack.mjs), or null on a board that keeps none (not
- * the mode writer): then GET gives null and Seen 409. Seen names the summary it marks (`{ to }`).
+ * the mode writer): then GET gives null and Seen 409. Seen names the summary it marks (`{ to }`). The clean-up's review 3: GET says
+ * `building`, whether a build for a newer end is queued or running, so the card keeps "being made" while it is.
  */
 export function awayBackRoutes(keeper) {
   return {
-    awayBack: async () => (keeper === null ? null : keeper.view()),
+    awayBack: async () => {
+      const summary = keeper === null ? null : await keeper.view()
+      if (summary === null || typeof summary !== 'object') return summary ?? null
+      const building = keeper.building?.() ?? null
+      return { ...summary, building: Number.isFinite(building) && building > summary.to }
+    },
     awayBackSeen: async body => (keeper === null ? { ok: false, status: 409, why: 'Only the PC\'s first board keeps the summary of an Away.' } : keeper.seen(body)),
   }
 }
@@ -3114,6 +3120,8 @@ async function main(args) {
   // records are read when an Away ends: the store and what needs the person (the state), the go-lives and the chats' history.
   const awayBack = heavyMode === null ? null : awayBackKeeper({
     file: join(HERE, 'data', 'away-back.json'), now: clock, log: line => console.log(line),
+    // The clean-up's review 4: the sleep read's thread marks a start it makes on the loop, as the sync's does.
+    block: marks.job('away summary').block,
     // R1: the records in src/awayBack.mjs (awayBackRecords), so the last look and the listed workers are tested where they are chosen.
     records: () => awayBackRecords({
       work, readState, store,

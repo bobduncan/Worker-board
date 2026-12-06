@@ -26,6 +26,8 @@ export const SLEEP_READ_MS = 20_000
 export const READ_BEFORE_MS = 60 * 60_000
 /** A start counts as unexpected when a 41 or 6008 is written this soon after it (both are written at the start, ms). */
 export const UNEXPECTED_NEAR_MS = 10 * 60_000
+/** Review 11's case: a 41 or 6008 may be stamped this much before the start (12) of its own boot (ms); a new boot takes longer. */
+export const STAMPED_EARLY_MS = 30_000
 
 export const KERNEL_POWER = 'Microsoft-Windows-Kernel-Power'
 export const TROUBLESHOOTER = 'Microsoft-Windows-Power-Troubleshooter'
@@ -123,11 +125,12 @@ export function pcOf(read, { from, to, readAt = null, builtAt = null }) {
   if (asleep !== null && asleep.at >= from && asleep.at <= to) unclear.push(SLEEP_WITHOUT_WAKE)
   // Starts of the PC: a start (12) in the window, unexpected when a 41 or 6008 is written at it; a 41 or 6008 with no start of its own
   // stands for one too. Review 11: a 41 or 6008 belongs only to the last start at or before it (no other start between), within
-  // UNEXPECTED_NEAR_MS: a clean restart a few minutes after a crash's start is not called unexpected, in either order.
+  // UNEXPECTED_NEAR_MS: a clean restart a few minutes after a crash's start is not called unexpected, in either order. One stamped
+  // just before its own start (STAMPED_EARLY_MS) belongs to that start: one line, not two.
   const ends = events.filter(one => is(one, KERNEL_POWER, 41) || is(one, EVENT_LOG, 6008))
   const starts = events.filter(one => is(one, KERNEL_GENERAL, 12))
   const ownerOf = end => {
-    const start = starts.filter(one => one.at <= end.at).at(-1)
+    const start = starts.filter(one => one.at <= end.at + STAMPED_EARLY_MS).at(-1)
     return start !== undefined && end.at - start.at <= UNEXPECTED_NEAR_MS ? start : null
   }
   const unexpectedAt = start => ends.some(end => ownerOf(end) === start)

@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 
 import { NEWER_BEING_MADE, NOT_READ, NOT_SAVED, awayBackKeeper, awayBackRecords, threadedSleepRead } from '../src/awayBack.mjs'
 import { OLD_REASONS, awaySummary, goLivesOf, keptSummaryOf, workersOf } from '../src/awaySummary.mjs'
-import { cpuLimiter } from '../src/cpu.mjs'
+import { RETELL_FIRST_MS, cpuLimiter } from '../src/cpu.mjs'
 import { EVENT_LOG, KERNEL_GENERAL, KERNEL_POWER, OFF_AT_END, TROUBLESHOOTER, pcOf } from '../src/sleepLog.mjs'
 import { awayBackRoutes, createBoard } from '../server.mjs'
 
@@ -141,7 +141,7 @@ test('review 6: without a keeper GET gives null and Seen 409; with one, Seen pas
   assert.deepEqual(await none.awayBackSeen({ to: 5 }), { ok: false, status: 409, why: "Only the PC's first board keeps the summary of an Away." })
   const heard = []
   const some = awayBackRoutes({ view: async () => ({ to: 5 }), seen: async body => { heard.push(body); return { ok: true, result: {} } } })
-  assert.deepEqual(await some.awayBack(), { to: 5 })
+  assert.deepEqual(await some.awayBack(), { to: 5, building: false })
   await some.awayBackSeen({ to: 5 })
   assert.deepEqual(heard, [{ to: 5 }])
 })
@@ -512,8 +512,12 @@ test('R2: a summary whose save failed once is saved at the CPU limiter\'s next p
   assert.deepEqual(await Promise.all(hearings), [null], 'the first save failed: nothing kept')
   await new Promise(done => setImmediate(done))
   assert.equal(await keeper.view(), null)
+  // The clean-up's review 1: not before the back-off's first wait.
   await limiter.apply()
-  assert.equal(hearings.length, 2, 'told again at the next pass')
+  assert.equal(hearings.length, 1, 'not again at once')
+  clock.now += RETELL_FIRST_MS
+  await limiter.apply()
+  assert.equal(hearings.length, 2, 'told again at the next pass after 10 s')
   assert.equal(await hearings[1], true)
   const kept = JSON.parse(await readFile(file, 'utf8'))
   assert.deepEqual([kept.from, kept.to, kept.pc.noSleepSeen], [NOW7, NOW7 + HOUR, true])
@@ -576,8 +580,11 @@ test('C9: the demo\'s made-up summary is made only inside `if (isDemo) {`: its i
   const server = await readFile(join(HERE, '..', 'server.mjs'), 'utf8').then(text => text.replaceAll('\r\n', '\n'))
   const start = server.indexOf('let demoBack = null\n  if (isDemo) {\n')
   assert.ok(start > 0, 'the demo block follows `let demoBack = null`')
-  const end = server.indexOf('\n  }\n', start)
+  // The clean-up's review 2: the block ends at the if branch's own close, never at the end of the real board's else branch.
+  const end = server.indexOf('\n  } else {', start)
+  assert.ok(end > start, 'the demo block has its else branch')
   const block = server.slice(start, end)
+  assert.ok(!block.includes('} else {'), 'the cut holds the if branch only')
   const outside = server.slice(0, start) + server.slice(end)
   assert.match(block, /const \{[^}]*\bdemoAwayBack\b[^}]*\} = await import\('\.\/fixtures\/demo\.mjs'\)/)
   assert.match(block, /\n    demoBack = demoAwayBack\(clock\)\n/)
@@ -615,3 +622,86 @@ test('D2: a Seen whose read of the kept file fails says the board could not read
   assert.deepEqual(await unsaved.seen({ to: TO }), { ok: false, status: 503, why: 'Not saved: the board could not write the summary just now. Click Seen again.' })
   assert.doesNotMatch(NOT_READ, /[\/]|\.json|EBUSY/)
 }))
+
+// ---- The clean-up's review (chat 1's decision, 14:32): 1, 2 (in C9 above), 3, 4, 11's one case
+
+test('clean-up 1: a write that always fails is heard only a few times over 20 passes (backed off), logged once; the first success saves and stops', () => within(async dir => {
+  const clock = { now: NOW7 }
+  const file = keptFile(dir)
+  let fail = true
+  const logged = []
+  const keeper = awayBackKeeper({
+    file, now: () => clock.now, records: async () => ({}), readPc: EMPTY_LOG, log: one => logged.push(one),
+    write: async (path, text) => { if (fail) throw busy('EPERM'); const { writeAtomic } = await import('../src/write.mjs'); return writeAtomic(path, text) },
+  })
+  const hearings = []
+  const limiter = cpuLimiter({
+    file: join(dir, 'cpu.json'), platform: 'win32', cores: 8, sessions: async () => [], now: () => clock.now, awayHere: true,
+    processes: { list: async () => [], set: async changes => changes.map(one => one.pid) },
+    onEnded: one => { const heard = keeper.hear(one); hearings.push(heard); return heard },
+  })
+  const settle = async () => { await Promise.all(hearings); await new Promise(done => setImmediate(done)) }
+  await limiter.away({ on: true }, 'p')
+  clock.now = NOW7 + HOUR
+  await limiter.away({ on: false }, 'q')
+  await settle()
+  for (let pass = 0; pass < 20; pass += 1) {
+    clock.now += 5_000
+    await limiter.apply()
+    await settle()
+  }
+  // 100 s of passes: told at the end, then again after 10, 20 and 40 s more (+10, +30, +70 s).
+  assert.equal(RETELL_FIRST_MS, 10_000)
+  assert.deepEqual(await Promise.all(hearings), [null, null, null, null], 'four hearings in 20 passes, never one per pass')
+  assert.equal(logged.filter(one => one.startsWith("Away's summary:")).length, 1, 'only the first failure of the streak is logged')
+  fail = false
+  clock.now = NOW7 + HOUR + 150_000
+  await limiter.apply()
+  await settle()
+  assert.equal(hearings.length, 5)
+  assert.equal(await hearings[4], true, 'the first success saves')
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).to, NOW7 + HOUR)
+  for (let pass = 0; pass < 5; pass += 1) {
+    clock.now += 60_000
+    await limiter.apply()
+    await settle()
+  }
+  assert.equal(hearings.length, 5, 'and stops')
+}))
+
+test('clean-up 3: GET says whether a build for a newer end runs (`building`), while its records are read; false once it is saved', () => within(async dir => {
+  const file = keptFile(dir)
+  await writeFile(file, `${line(summaryOf({ pc: { lines: [], noSleepSeen: true, notKnown: null, readAt: TO } }))}\n`)
+  let release
+  const keeper = awayBackKeeper({ file, now: () => at(20), records: () => new Promise(done => { release = () => done({}) }), readPc: EMPTY_LOG })
+  const routes = awayBackRoutes(keeper)
+  assert.deepEqual([(await routes.awayBack()).to, (await routes.awayBack()).building], [TO, false])
+  const hearing = keeper.hear({ ...ENDED, since: at(18), at: at(19) })
+  for (let turn = 0; turn < 200 && release === undefined; turn += 1) await new Promise(done => setImmediate(done))
+  assert.deepEqual([(await routes.awayBack()).to, (await routes.awayBack()).building], [TO, true], 'the older summary, and a newer one being made')
+  release()
+  assert.equal(await hearing, true)
+  assert.deepEqual([(await routes.awayBack()).to, (await routes.awayBack()).building], [at(19), false])
+}))
+
+test('clean-up 4: the sleep read\'s thread is made with the board\'s marks (`block`), as the other children\'s threads are', () => within(async dir => {
+  const block = () => {}
+  const options = []
+  const thread = given => { options.push(given); return { run: async () => ({ code: 0, stdout: JSON.stringify({ oldest: 0, events: [] }), stderr: '', error: null }) } }
+  await threadedSleepRead({ thread, block })(FROM)
+  assert.equal(options[0]?.block, block)
+  const keeper = awayBackKeeper({ file: keptFile(dir), now: () => TO + HOUR, records: async () => ({}), thread, block })
+  assert.equal(await keeper.hear(ENDED), true)
+  assert.equal(options[1]?.block, block, 'the keeper passes it on')
+  const server = (await readFile(join(HERE, '..', 'server.mjs'), 'utf8')).replaceAll('\r\n', '\n')
+  assert.match(server, /awayBackKeeper\(\{\n[^\n]*\n[^\n]*\n\s+block: marks\.job\('away summary'\)\.block,\n/)
+}))
+
+test('clean-up 11: a 41 stamped just before its own start (12) at the same boot gives one restart line, unexpected', () => {
+  const ev = (provider, id, ms) => ({ provider, id, at: ms, sleepAt: null, wakeAt: null })
+  // The 41 alone (no 6008 after the start to mark it), and with one.
+  const alone = pcOf({ ok: true, oldest: 0, events: [ev(KERNEL_POWER, 41, at(3) - 2000), ev(KERNEL_GENERAL, 12, at(3))] }, { from: at(2), to: at(4) })
+  assert.deepEqual(alone.lines, [{ kind: 'restart', at: at(3), unexpected: true, stoppedAt: null }])
+  const pc = pcOf({ ok: true, oldest: 0, events: [ev(KERNEL_POWER, 41, at(3) - 2000), ev(KERNEL_GENERAL, 12, at(3)), ev(EVENT_LOG, 6008, at(3) + 20_000)] }, { from: at(2), to: at(4) })
+  assert.deepEqual(pc.lines, [{ kind: 'restart', at: at(3), unexpected: true, stoppedAt: null }])
+})

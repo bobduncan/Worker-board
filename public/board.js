@@ -2355,7 +2355,8 @@ const AWAY_BACK_AGAIN_MS = 4000
 
 /**
  * Reads the kept summary (at the start and at each refresh); a newer one clears the words of a refused click. D3: the read a moment after
- * a "being made" refusal (`isLate`) clears those words also when the summary is the same: that build failed, and no newer one is coming.
+ * a "being made" refusal (`isLate`) clears those words also when the summary is the same, but only when the board says no newer build
+ * runs (`building`, the clean-up's review 3): that build failed, and no newer one is coming. A build still running keeps them.
  */
 async function readAwayBack({ isLate = false } = {}) {
   try {
@@ -2363,7 +2364,7 @@ async function readAwayBack({ isLate = false } = {}) {
     if (!answer.ok) return
     const summary = await answer.json()
     if (awayBackShown.busy) return
-    if (summary?.to !== awayBackShown.summary?.to || (isLate && /being made/.test(awayBackShown.problem))) awayBackShown.problem = null
+    if (summary?.to !== awayBackShown.summary?.to || (isLate && summary?.building !== true && /being made/.test(awayBackShown.problem))) awayBackShown.problem = null
     awayBackShown.summary = summary
     // C8: drawn inside the try, so a card that cannot be drawn never ends a refresh in an unhandled error.
     drawAwayBack()

@@ -17,7 +17,9 @@
 //
 // The clean-up round (2026-12-06, chat 4): a hearing that saved nothing because something failed answers null, and the CPU limiter tells
 // that end again at its next pass (R2); the PC line's read knows when the summary was saved (R4); the sleep read's PowerShell starts in a
-// children's thread of its own, never on the board's loop (15); a Seen whose read of the kept file failed says so (D2).
+// children's thread of its own, never on the board's loop (15); a Seen whose read of the kept file failed says so (D2). Its review: a
+// streak of failed hearings of one end logs only its first failure (1); GET says whether a newer build runs (`building`, 3); the sleep
+// read's thread marks a start it makes on the loop (`block`, 4).
 
 import { readFile } from 'node:fs/promises'
 
@@ -64,10 +66,11 @@ export async function awayBackRecords({ work, readState, store, text }) {
  * Review 15: the sleep log's read as the keeper makes it: its PowerShell starts in a children's thread (src/spawnThread.mjs, made at the
  * first read and kept), never on the board's loop, where each start holds it 0.4-1.7 s. `thread` makes it (the tests give their own).
  */
-export function threadedSleepRead({ thread = spawnThread } = {}) {
+export function threadedSleepRead({ thread = spawnThread, block = null } = {}) {
   let children = null
   return from => {
-    children ??= thread()
+    // The clean-up's review 4: with the board's marks (`block`), as every children's thread is made: a start on the loop (its fallback) is named.
+    children ??= thread({ block })
     return readSleepLog({ from, run: (script, timeoutMs) => powershell(script, '', timeoutMs, children.run) })
   }
 }
@@ -75,10 +78,11 @@ export function threadedSleepRead({ thread = spawnThread } = {}) {
 /**
  * `file` data/away-back.json; `now` the clock; `records()` the records as read, `{ items, forYou, landings, history, prefix, aliveAt,
  * workers }` (each null when it could not be read; it may throw or hang, then every line is "not known"); `readPc(from)` the sleep log's
- * read (`threadedSleepRead`, in a children's thread made by `thread`); `wait(ms)` the pause before a second read; `log` one line for what failed.
+ * read (`threadedSleepRead`, in a children's thread made by `thread`, `block` the board's marks of a start on the loop); `wait(ms)` the
+ * pause before a second read; `log` one line for what failed (a streak of failed hearings of one end: its first only).
  */
 export function awayBackKeeper({
-  file, now = Date.now, records, thread = spawnThread, readPc = threadedSleepRead({ thread }), read = path => readFile(path, 'utf8'), write = writeAtomic,
+  file, now = Date.now, records, thread = spawnThread, block = null, readPc = threadedSleepRead({ thread, block }), read = path => readFile(path, 'utf8'), write = writeAtomic,
   log = () => {}, recordsMs = RECORDS_MS, wakeAgainMs = WAKE_AGAIN_MS, wait = ms => new Promise(done => setTimeout(done, ms).unref?.()),
 }) {
   // undefined: not read yet (or a read that failed: the next call reads again); null: none kept (not there, or broken).
@@ -90,9 +94,11 @@ export function awayBackKeeper({
   let building = null
   // R7: a Seen whose save failed, `{ to, at }`: written with the next save of that summary (memory never shows it before).
   let seenHeld = null
-  const queue = job => {
+  // The clean-up's review 1: the end (`to`) whose hearings are failing now; its later failures are not logged again.
+  let failing = null
+  const queue = (job, quiet = false) => {
     const turn = chain.then(job)
-    chain = turn.then(() => {}, error => log(`Away's summary: ${message(error)}`))
+    chain = turn.then(() => {}, error => { if (!quiet) log(`Away's summary: ${message(error)}`) })
     return turn
   }
   /**
@@ -143,7 +149,7 @@ export function awayBackKeeper({
   }
 
   /** The PC's line of a saved summary, and its save; once at a time per summary in this process. */
-  async function fillPc(summary) {
+  async function fillPc(summary, quiet = false) {
     if (reading.has(summary.to)) return false
     reading.add(summary.to)
     try {
@@ -164,7 +170,7 @@ export function awayBackKeeper({
         if (kept?.to !== summary.to) return false
         await save({ ...kept, pc })
         return true
-      })
+      }, quiet)
     } finally {
       reading.delete(summary.to)
     }
@@ -180,6 +186,7 @@ export function awayBackKeeper({
     // R7: marked before it waits in the queue; a later hearing's mark wins, and only the build that set it clears it.
     building = ended.at
     const done = () => { if (building === ended.at) building = null }
+    const quiet = failing === ended.at
     try {
       const summary = await queue(async () => {
         const before = await load()
@@ -187,18 +194,24 @@ export function awayBackKeeper({
         const made = awaySummary(ended, await gather(), now())
         await save(made)
         return made
-      }).finally(done)
-      if (summary === null) return false
+      }, quiet).finally(done)
+      if (summary === null) { failing = null; return false }
       // Only after the summary is saved: the PC's line. A failure or timeout is "not known" (pcOf) and changes nothing else.
-      return await fillPc(summary)
+      const filled = await fillPc(summary, quiet)
+      failing = null
+      return filled
     } catch {
-      // Logged by the chain already (queue); the switch never waits for it. R2: null, so the end is told again (src/cpu.mjs `endKept`).
+      // Logged by the chain already (queue), once per streak; the switch never waits for it. R2: null, so the end is told again
+      // (src/cpu.mjs `endKept`, backed off).
+      failing = ended.at
       return null
     }
   }
 
   return {
     hear,
+    /** The clean-up's review 3: the end (`to`) of a build that is queued or running, or null. */
+    building: () => building,
     /** Review 14: the kept summary at once, or null (also while a read of the file fails: logged, and read again at the next call). */
     view: async () => {
       if (kept !== undefined) return kept

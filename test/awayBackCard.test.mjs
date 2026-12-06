@@ -299,3 +299,16 @@ test('D3: a "being made" refusal whose newer build failed: the read a moment lat
   const button = all(card, one => one.tag === 'button')[0]
   assert.deepEqual([button.textContent, button.disabled], ['Seen', false])
 })
+
+test('clean-up 3: the late read keeps "being made" while the board says a newer build still runs (a build longer than 4 s)', async () => {
+  const running = { ...FULL, building: true }
+  const { awayBackShown, sendAwayBackSeen, drawAwayBack, card, timers } = board({ seen: refusal(NEWER_BEING_MADE), summaries: [running] })
+  awayBackShown.summary = FULL
+  drawAwayBack(NOW)
+  await sendAwayBackSeen(TO)
+  assert.deepEqual(timers.map(one => one.ms), [4000])
+  await timers[0].fn()
+  await new Promise(done => setImmediate(done))
+  assert.equal(awayBackShown.summary.to, TO)
+  assert.deepEqual(all(card, one => one.className === 'away-back-problem').map(one => one.textContent), [NEWER_BEING_MADE], 'the words stay while it is made')
+})

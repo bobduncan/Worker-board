@@ -11848,6 +11848,12 @@ Tests: test/awayBackCard.test.mjs (the card, cut out of board.js), test/awayBack
     (every 5 s) until a hearing took. A kept summary with the same end and a PC line makes such a hearing do nothing.
   - **R4:** a start of the PC after the end counts as "down when Away ended" only when it came before the summary was saved (`builtAt`):
     the board saw the PC running then, so a later unclean stop read at a re-read gives no wrong reason.
+  - **Its review (chat 1's decision, 14:32):** the retry of R2 is backed off per end: told again after 10 s, then 20 s, 40 s and so on,
+    at most every 10 minutes (`RETELL_FIRST_MS`, `RETELL_MOST_MS`); a new end starts afresh, and the keeper logs only the first failure
+    of a streak. GET /api/away-back carries `building` (a build for a newer end is queued or running), and the late read clears "being
+    made" only when it is false. The sleep read's thread is made with the board's marks (`block`, job 'away summary'), so a start it
+    makes on the loop (its fallback) is named in a stall. A 41 or 6008 stamped up to 30 s before its own start (`STAMPED_EARLY_MS`)
+    belongs to that start: one line. The C9 test's cut ends at the if branch's own close.
   - **R6, a known limit:** the workers' minutes count by the list of workers when the summary is built. A worker removed during the Away
     loses its minutes (0, still marked known), and a name reused by a new chat inherits the old one's last state. data/history.jsonl writes
     no line when a lane leaves the list, so the window cannot tell when a worker stopped being listed; closing it needs such a line (a
