@@ -63,8 +63,9 @@ export function isSideNameOf(name, listed, prefix = '') {
  * checkpoint ("checkpoint <commit> · ... → review") or a step of its plan ("step 2/4, ...") has more than a state's name before its
  * arrow. B1642: the board's own words also end there, so free words that start with them are none.
  */
+const STATE_WORDS = '[\\p{L}-]+(?: [\\p{L}-]+){0,3}'
 const handIn = (states, { notFrom = null, also = ['reported again'] } = {}) => {
-  const move = `${notFrom === null ? '' : `(?!${notFrom} → )`}[\\p{L}-]+(?: [\\p{L}-]+){0,3} → (?:${states})`
+  const move = `${notFrom === null ? '' : `(?!${notFrom} → )`}${STATE_WORDS} → (?:${states})`
   return new RegExp(`^(?:${[move, ...also].join('|')})(?:$| \\()`, 'u')
 }
 
@@ -93,3 +94,48 @@ const CHECKED = /^-\s+\S+ \S+ server: check (passed|failed)\b/
 
 /** How the board's check of a report ended, by its own line: 'passed' or 'failed'; null for every other line, also one that quotes it. */
 export const boardCheckOf = line => CHECKED.exec(String(line))?.[1] ?? null
+
+/**
+ * B1727 (entry 27 of logs/b1642-other-patterns.md): a move the board wrote itself (api.mjs `move` with the writer "server"), read as the
+ * WHOLE line: the time (seconds too), "server: ", the state it left and the state it went to (each a state's name, the pattern of
+ * `handIn`), and its why in brackets to the line's end, or nothing. `{ at, from, to, why }` (`why` null for none), or null. Several of
+ * the board's own lines repeat a chat's or the person's words (the list below), so neither "the board wrote it" nor the line's start is
+ * proof: a reader of a give, a take or a give-back asks this, then reads only its own why, whole, in the form the board writes it
+ * (holderTimers.mjs `givenBackLine`, held.mjs and qaTask.mjs `takenForOf`, watch.mjs `GIVEN_LINE`). A line such as "server: landed
+ * ...: no longer waits on chat 1 (<a wait's words>)" is no move at all, whatever its words say; nor is "<old> renamed to <new>", which
+ * starts with a chat's name.
+ *
+ * The board's lines with a chat's or the person's free words in them (B1727, point 5; DESIGN.md "A chat's words inside the board's own
+ * lines" has the same list with each reader): on a step, the landing's line (a wait's words), the sync check's and a take's "no longer
+ * waits for: <a hold's words>", a check line (it quotes branches and the report), the go-live line's return and hold (their why), a
+ * take-back's why (also the app's error text), a check run again (its why or error), a give-back's put-down (the wait's words), the
+ * result check's line (the checker's score), a chat's rename, and the line's go words; on an ask, the recap's close (the person's
+ * answer), "to the person: <why>", "withdrawn: <why>" and words that joined it; on an incident or an instruction, what it was closed as.
+ * None of them is a move of the board's with one of the whys the readers above take: a why is read only whole, and a chat's name in a
+ * give, a take or a give-back has no brackets.
+ */
+const BOARD_MOVE = new RegExp(`^-\\s+(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d(?::\\d\\d)?)\\s+server: (${STATE_WORDS}) → (${STATE_WORDS})(?: \\((.*)\\))?$`, 'u')
+export function boardMoveOf(line) {
+  const hit = BOARD_MOVE.exec(String(line ?? '').trimEnd())
+  return hit === null ? null : { at: hit[1], from: hit[2], to: hit[3], why: hit[4] ?? null }
+}
+
+/**
+ * B1727 (entry 27): the chat the board took a step for (api.mjs `take`: "server: queued → taken (for <chat>)"), read whole; null for
+ * every other line. A chat's name has no brackets here. Read by held.mjs `takenAtOf`, qaTask.mjs `buildersOf` and rethinkFocus.mjs.
+ */
+const TAKEN_FOR_WHY = /^for ([^()]+)$/
+export function takenForOf(line) {
+  const move = boardMoveOf(line)
+  return move === null || move.to !== 'taken' || move.why === null ? null : TAKEN_FOR_WHY.exec(move.why)?.[1].trim() ?? null
+}
+
+/**
+ * B1727 (entry 27): the chat the board gave a step to (api.mjs `give`: "server: refined → queued (given by the board to <chat>)"), read
+ * whole; null for every other line. Read by watch.mjs `fiveHourStopIgnored`.
+ */
+const GIVEN_TO_WHY = /^given by the board to ([^()]+)$/
+export function givenToOf(line) {
+  const move = boardMoveOf(line)
+  return move === null || move.to !== 'queued' || move.why === null ? null : GIVEN_TO_WHY.exec(move.why)?.[1].trim() ?? null
+}

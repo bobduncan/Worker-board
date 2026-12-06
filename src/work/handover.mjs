@@ -13,9 +13,9 @@
 import { backStepsOf, checkingStepsOf, clearOwed, clearedStageOf, modAtLeast, handedBackOf } from '../clearOwed.mjs'
 import { waitsOnOf } from './waitsOn.mjs'
 import { giveCountOf, match } from './handOut.mjs'
-import { GIVEN_BACK, GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, holderTimers, isPutDownLine, markerStep } from './holderTimers.mjs'
+import { GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, givenBackLine, holderTimers, markerStep } from './holderTimers.mjs'
 import { sinceMs, valueOf } from './item.mjs'
-import { boardCheckOf, isHandedIn } from './reportLines.mjs'
+import { boardCheckOf, boardMoveOf, isHandedIn } from './reportLines.mjs'
 import { boardCheckPending, reportCheckFailedOf } from './resultCheck.mjs'
 import { holdEndOf } from './pause.mjs'
 import { chatEffort, familyOf, isSetRefused } from './effort.mjs'
@@ -255,22 +255,31 @@ function lastTakeAt(items, name, prefix) {
 /**
  * The person's answer to the spec's open question 2 (2026-10-31: yes): a task the worker did not take in the turn its line
  * started is not offered to it again until it takes another task. The ids taken back from it so since its last take.
- * Signals change 3: so is a step the board gave back from it because it did not go on (holderTimers.mjs `GIVEN_BACK`, the
- * words the give-back's move writes), until it takes another task.
+ * Signals change 3: so is a step the board gave back from it because it did not go on (holderTimers.mjs `givenBackLine`, the
+ * words the give-back's move writes), until it takes another task. B1727: each only as the board's own move, read whole
+ * (reportLines.mjs `boardMoveOf`), so the same words inside another line of the board's or a chat's never count.
  */
 export function notOfferedAgain(items, name, prefix = '') {
   const since = lastTakeAt(items, name, prefix)
-  const back = new RegExp(`^-\\s+(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d(?::\\d\\d)?)\\s+server: queued → refined \\(taken back from (.+?): ${escaped(NOT_TAKEN_WHY)}\\b`)
   const ids = new Set()
   for (const item of items.values()) {
     if (kindOf(item) !== 'step') continue
     for (const line of historyOf(item)) {
-      // F74: a put-down bars nobody: its builder is the one we want back on it (holderTimers.mjs `isPutDownLine`).
-      const hit = back.exec(line) ?? (isPutDownLine(line) ? null : GIVEN_BACK.exec(line))
-      if (hit !== null && plain(hit[2], prefix) === plain(name, prefix) && sinceMs(hit[1]) >= since) ids.add(valueOf(item, 'Id'))
+      // F74: a put-down bars nobody: its builder is the one we want back on it (holderTimers.mjs `givenBackLine`, `putDown`).
+      const back = takenBackLine(line) ?? givenBackLine(line)
+      if (back !== null && back.putDown !== true && plain(back.chat, prefix) === plain(name, prefix) && sinceMs(back.stamp) >= since) ids.add(valueOf(item, 'Id'))
     }
   }
   return ids
+}
+
+/** B1727: the take-back's why for a task not taken in its turn (`takeBack` with NOT_TAKEN_WHY, "; stuck" after it when the line was stuck), whole. */
+const NOT_TAKEN_BACK = new RegExp(`^taken back from ([^()]+?): ${escaped(NOT_TAKEN_WHY)}(?:; stuck)?$`)
+/** That move of the board's (queued → refined), read back: `{ stamp, chat }`, or null. */
+export function takenBackLine(line) {
+  const move = boardMoveOf(line)
+  const hit = move === null || move.from !== 'queued' || move.to !== 'refined' || move.why === null ? null : NOT_TAKEN_BACK.exec(move.why)
+  return hit === null ? null : { stamp: move.at, chat: hit[1].trim() }
 }
 
 /**
