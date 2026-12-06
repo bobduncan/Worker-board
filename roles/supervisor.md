@@ -123,7 +123,7 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
   open step blocks it ("its fix B<n> was dropped, waits for B<m>", B630): odd only when that step is stalled itself. The
   A step whose report check failed and was not reported again is its worker's to fix: the board's hand-over types the
   worker one line at its first turn's end without that report ("B<n>'s report check failed at HH:MM (...): fix what it
-  names and report it again"), once per failed check; no rule watches it by the clock: since B1657 the hand-over's holder timers
+  names and report it again"), once per failed check (each failure of its own, none while a check runs again); no rule watches it by the clock: since B1657 the hand-over's holder timers
   do (its worker reads Stopped on it, gets one "go on" line, then the step is given back; a recorded wait is on purpose), and the
   health summary counts its stop as theirs ('info'). The
   review-stuck rule watches a check not filed within the review minutes; the dropped-fix rule a dropped fix with no new
