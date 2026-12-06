@@ -41,9 +41,9 @@
 //   waits its turn here is not stuck. A change to the files' shape ({ pid, label, cwd, startedAt }) or names changes that reader too.
 // - F39 (2026-11-21, the person's yes): a run at work keeps its slot. The holder beats: it writes a new `beat` time into its slot
 //   file every minute (HEAVY_RUN_BEAT_MS) while its command runs. A lock is stale when its process is gone, it cannot be read, or
-//   its beat is older than 5 minutes (a reused process id). A lock without a beat (an older copy's) keeps the age rule, now 75
-//   minutes, longer than land.ps1's 60-minute gate clock (on 2026-11-21 the 45-minute rule removed a live gate's lock at 12:05
-//   and a second gate started beside it).
+//   its beat is older than 5 minutes (a reused process id). A lock without a beat (an older copy's) keeps the age rule, now 125
+//   minutes, longer than land.ps1's longest gate clock (on 2026-11-21 the 45-minute rule removed a live gate's lock at 12:05
+//   and a second gate started beside it; B1791: 20 minutes x src/landing.mjs LOW_FACTOR_MAX on Low, and spare).
 // - F39: fair order (queueOrder, one pure function, so two runs never both think it is their turn): a first-class ticket counts as
 //   if it came 30 minutes earlier than it did. A landing jumps at most 30 minutes ahead; a worker that has waited 30 minutes or
 //   more goes before a landing that came after that (on 2026-11-21 workers sat 50-100 minutes behind four landings). An old
@@ -111,8 +111,12 @@ export const GIT_PLACE = [
 ]
 /** Whether `name` is one of them, in any letter case, or a setting GIT_CONFIG_COUNT counts. */
 export const isGitPlace = (name) => GIT_PLACE.includes(name.toUpperCase()) || /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/i.test(name)
-/** F39: the age rule for a lock without a beat (an older copy's): above land.ps1's gate clock (gateMinutes, 60). */
-export const MAX_AGE_MS = 75 * 60 * 1000
+/**
+ * F39: the age rule for a lock without a beat (an older copy's): longer than land.ps1's longest gate clock. B1791: that is the main
+ * run's on Low, gateMinutes (20) x src/landing.mjs LOW_FACTOR_MAX (6), and 5 minutes to spare; under the hold cap's 130 (HOLD_MAX_MS
+ * and HOLD_MARGIN_MS, which whyStale asks first and which would end such a lock anyway).
+ */
+export const MAX_AGE_MS = 125 * 60 * 1000
 /** F39: how often the holder beats, and how old its beat may be before the lock is stale. */
 export const BEAT_MS = 60 * 1000
 export const BEAT_STALE_MS = 5 * 60 * 1000
@@ -343,7 +347,7 @@ export function whyStale(info, now = Date.now(), runs = pidRuns, holdMaxMs = HOL
   // F39: a holder that beats keeps its slot however long it runs; one whose beat stopped (a reused process id) does not.
   const beat = Date.parse(info.beat)
   if (Number.isFinite(beat)) return now - beat > BEAT_STALE_MS ? 'its beat is older than 5 minutes' : null
-  if (now - Date.parse(info.startedAt) > MAX_AGE_MS) return 'it is older than 75 minutes and does not beat'
+  if (now - Date.parse(info.startedAt) > MAX_AGE_MS) return `it is older than ${MAX_AGE_MS / 60000} minutes and does not beat`
   return null
 }
 

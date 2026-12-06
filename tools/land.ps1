@@ -60,7 +60,7 @@
 #  Exit 0 only for `landed`. Exit 1 refused, 2 rolled back, 3 rollback failed. Every run adds one line to data/landings.jsonl.
 #
 # -Config <json file> is for tests only: { main, boards: [{ dir, port }], remote, trialRemote, gateBoard, gateMod, gateFile and gateDaily ({file}
-# in them is the test file run alone), claudeExe, dataDir, tempRoot, nodeModules, nodeModulesMarker, comeBackSeconds, pollMs, gateMinutes, rerunMinutes, dailyMinutes, modMinutes, gateQueueMinutes, gateGuards, guardSeconds, pushTimeoutSeconds, lockStaleMinutes, lockBeatSeconds,
+# in them is the test file run alone), claudeExe, dataDir, tempRoot, nodeModules, nodeModulesMarker, comeBackSeconds, pollMs, gateMinutes, rerunMinutes, dailyMinutes, modMinutes, lowFactor, gateQueueMinutes, gateGuards, guardSeconds, pushTimeoutSeconds, lockStaleMinutes, lockBeatSeconds,
 # processesFile, connectionsFile, claudeProcesses, printBoards, printClaude, failAfter }. Without it the defaults are the PC's real boards: the
 # main checkout (the repository's first working tree) with the port the PC's list of boards gives it, and each trial copy (a board
 # of that list that is a clone of the main checkout: its remote `local`). The boards chosen are said on every run.
@@ -190,6 +190,14 @@ $gateMinutes = [double]20
 $rerunMinutes = [double]20
 $dailyMinutes = [double]10
 $modMinutes = [double]20
+# B1791 (Q992, 2026-12-06): once the PC was on Low in this go-live (2 cores at Idle beside the person's game), the main run's and the
+# reruns' limits are that many times longer: src/landing.mjs LOW_FACTOR_MAX, unless a test's -Config sets lowFactor (never above it).
+# The daily run (it refuses nothing) and the mod check keep theirs. $script:gateLevels are the levels this go-live has seen, and
+# $script:gateFactor and $script:lowFactorOf what they give, and what Low would give (Update-GateLevel); 1 until it answers.
+$lowFactor = $null
+$script:gateLevels = @()
+$script:gateFactor = [double]1
+$script:lowFactorOf = [double]1
 # How much longer than the four together the hand-off place may stand: the gaps and the waits for the slot between the runs.
 $handOffSpareMinutes = [double]30
 # F14: how long a gate may wait for its one-at-a-time slot before it is stopped (the clock above counts only once it holds the slot).
@@ -306,6 +314,12 @@ function Initialize-Settings {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\guardFiles.mjs') -Destination (Join-Path $script:work 'src\guardFiles.mjs')
   # F95: landing.mjs reads the test queue's sleep threshold from it (awake-gap); it imports node's own modules only.
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'one-at-a-time.mjs') -Destination (Join-Path $script:work 'tools\one-at-a-time.mjs')
+  # B1791: landing.mjs reads the PC's level with src/cpu.mjs (gate-limit), which loads the four after it; beyond them node's own modules.
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\cpu.mjs') -Destination (Join-Path $script:work 'src\cpu.mjs')
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\spawnThread.mjs') -Destination (Join-Path $script:work 'src\spawnThread.mjs')
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\psText.mjs') -Destination (Join-Path $script:work 'src\psText.mjs')
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\write.mjs') -Destination (Join-Path $script:work 'src\write.mjs')
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\callTrace.mjs') -Destination (Join-Path $script:work 'src\callTrace.mjs')
   $script:remote = [string](Get-Setting 'remote' 'origin')
   $script:trialRemote = [string](Get-Setting 'trialRemote' 'local')
   $configuredMain = [string](Get-Setting 'main' '')
@@ -333,6 +347,7 @@ function Initialize-Settings {
   $script:rerunMinutes = [double](Get-Setting 'rerunMinutes' $script:rerunMinutes)
   $script:dailyMinutes = [double](Get-Setting 'dailyMinutes' $script:dailyMinutes)
   $script:modMinutes = [double](Get-Setting 'modMinutes' $script:modMinutes)
+  $script:lowFactor = Get-Setting 'lowFactor' $script:lowFactor
   $script:gateQueueMinutes = [double](Get-Setting 'gateQueueMinutes' $script:gateQueueMinutes)
   $script:gateGuardsCommand = [string](Get-Setting 'gateGuards' 'node tools/test.mjs --guards')
   $script:guardSeconds = [int](Get-Setting 'guardSeconds' 180)
@@ -941,7 +956,8 @@ function Start-HandOffPlace([long]$At, [string]$WorkDir) {
   $psi.FileName = $script:node
   # Chat 1's review (the net): it also lets go once the landing lock no longer names this script, and at its cap: the limits of the
   # main run, the reruns, the daily run and the mod check together (one check: it stands until the last of them ends), and time to spare.
-  $capMs = [long](($gateMinutes + $rerunMinutes + $dailyMinutes + $modMinutes + $handOffSpareMinutes) * 60000)
+  # B1791: the main run's and the reruns' as Low makes them, always: a switch to Low after this start lengthens them, never the cap.
+  $capMs = [long](((($gateMinutes + $rerunMinutes) * $script:lowFactorOf) + $dailyMinutes + $modMinutes + $handOffSpareMinutes) * 60000)
   $psi.Arguments = "tools/one-at-a-time.mjs --hold-place $At --watch $PID --until `"$($script:handOffStop)`" --lock `"$lockFile`" --max-ms $capMs"
   $psi.WorkingDirectory = $WorkDir
   $psi.UseShellExecute = $false
@@ -1011,13 +1027,39 @@ function Write-SleptNote([string[]]$Stretches, [double]$SleptMs) {
   # The script's words stand without it.
   try { Add-Words $script:gateLog "`r`n$text`r`n" } catch { $null = $_ }
 }
+# B1791: the PC's level (data/cpu.json, as the board keeps the person's Full or Low) for the limits of the main run and the reruns:
+# asked at such a run's launch and then once a minute, with the lock's beat, never at every look. The levels this go-live has seen
+# only grow (src/landing.mjs levelsSeen), so a switch back to Full never cuts a limit and a switch to Low lengthens it at the next
+# minute; the factor is gateFactor's. An answer that cannot be read changes nothing.
+function Update-GateLevel {
+  $ask = @('gate-limit', '--file', (Join-Path $script:dataDir 'cpu.json'))
+  if ($script:gateLevels.Count -gt 0) { $ask += @('--seen', ($script:gateLevels -join ',')) }
+  if ($null -ne $script:lowFactor) { $ask += @('--factor', "$($script:lowFactor)") }
+  $said = Invoke-Landing $ask
+  if ($null -eq $said.json -or $null -eq $said.json.PSObject.Properties['factor']) { return }
+  $script:gateLevels = @($said.json.levels)
+  $script:gateFactor = [double]$said.json.factor
+  $script:lowFactorOf = [double]$said.json.low
+}
+# B1791: a level run's limit in words: its minutes as the levels seen make them, with the level when Low made them longer.
+function Get-LimitWords([double]$Minutes, [string]$Note = '') {
+  return "$(Span-Words ($Minutes * $script:gateFactor))$(if ($script:gateFactor -gt 1) { ' (CPU level low)' })$Note"
+}
+# B1791: after the main run, the limit it had and the level it went by, for the landing line (src/landing.mjs checkOf reads it).
+function Write-LimitLine([double]$Minutes) {
+  $level = if ($script:gateFactor -gt 1) { 'low' } else { 'full' }
+  $shown = ([math]::Round($Minutes * $script:gateFactor, 2)).ToString([System.Globalization.CultureInfo]::InvariantCulture)
+  Add-Words $script:gateLog "main run limit: $shown min, CPU level $level`r`n"
+}
 # One check (2026-11-30): $Minutes is this run's limit, awake, from its slot, and $Limit its words (the reruns share theirs, so one gets what
-# is left); $script:gateUsed is how much of it the run took. $Events is the file where tools/test.mjs keeps its reporter's lines
+# is left); $script:gateUsed is how much of it the run took. B1791: -LevelLimit makes $Minutes a Full limit, times the factor of the levels
+# seen (Update-GateLevel, at the launch and once a minute), less $Spent (what the reruns before it took), with words of its own and $Note. $Events is the file where tools/test.mjs keeps its reporter's lines
 # (GOLIVE_EVENTS; Save-Stopped has them read after a stop). $HoldDir is the folder the hand-off place starts in: the gate worktree, also when the command runs below it. -BelowNormal starts the command below normal when
 # this script is above that: a program inherits it, and the test queue's fence still sets its own level.
 $script:gateUsed = [double]0
-function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace, [double]$Minutes = $gateMinutes, [string]$Limit = '', [string]$Events = '', [string]$HoldDir = $WorkDir, [switch]$BelowNormal) {
+function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace, [double]$Minutes = $gateMinutes, [string]$Limit = '', [string]$Events = '', [string]$HoldDir = $WorkDir, [switch]$BelowNormal, [switch]$LevelLimit, [double]$Spent = 0, [string]$Note = '') {
   $script:gateUsed = [double]0
+  if ($LevelLimit) { Update-GateLevel }
   if ($Limit -eq '') { $Limit = Span-Words $Minutes }
   $sleepGap = Get-SleepGapMs
   $line = "/s /c `"$Command >> `"$Output`" 2>&1`""
@@ -1033,7 +1075,11 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   if ($CameAt -gt 0) { $psi.EnvironmentVariables['HEAVY_RUN_CAME_AT'] = [string]$CameAt }
   foreach ($name in 'FORCE_COLOR', 'GOLIVE_EVENTS') { if ($psi.EnvironmentVariables.ContainsKey($name)) { $psi.EnvironmentVariables.Remove($name) } }
   if ($Events -ne '') { $psi.EnvironmentVariables['GOLIVE_EVENTS'] = $Events }
-  $self = [System.Diagnostics.Process]::GetCurrentProcess()
+  # B1791: the test queue stops a run that holds its slot past 120 minutes (tools/one-at-a-time.mjs HOLD_MAX_MS), Low's main run limit.
+  # A level run's cap is its limit as Low makes it and 5 minutes more, so this clock stops it first, with its own words; a waiter frees
+  # the slot only 10 minutes past 120 (HOLD_MARGIN_MS).
+  if ($LevelLimit) { $psi.EnvironmentVariables['HEAVY_RUN_MAX_MS'] = [string][long](($Minutes * $script:lowFactorOf + 5) * 60000) }
+  $self =[System.Diagnostics.Process]::GetCurrentProcess()
   $had = $self.PriorityClass
   $lower = $BelowNormal -and ("$had" -in 'Normal', 'AboveNormal', 'High')
   if ($lower) { $self.PriorityClass = 'BelowNormal' }
@@ -1072,6 +1118,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
         try { Update-LockBeat $true } catch { Stop-GateTree $process; throw }
       }
       $beatAt = $now
+      if ($LevelLimit) { Update-GateLevel }
     }
     if ($null -eq $clockFrom) {
       # All that is new since the last look, with the unfinished last line of the look before (a line may arrive in two parts).
@@ -1089,9 +1136,11 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
     }
     Restore-HandOffPlace $HoldDir
     if ($null -ne $clockFrom) { $script:gateUsed = (($now - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 }
-    if ($script:gateUsed -gt $Minutes) {
+    $limitNow = if ($LevelLimit) { $Minutes * $script:gateFactor - $Spent } else { $Minutes }
+    if ($script:gateUsed -gt $limitNow) {
       Stop-GateTree $process
       Write-SleptNote $stretches $sleptMs
+      if ($LevelLimit) { $Limit = Get-LimitWords $Minutes $Note }
       Add-Words $Output "`r`nthe gate ran longer than $Limit after it got its slot and was stopped`r`n"
       return -1
     }
@@ -1119,15 +1168,17 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
 # One check: runs one failed test file again alone, with its output in $Log, and gives back its exit code. All reruns share one limit
 # ($rerunMinutes), so each gets what the ones before it left; with nothing left it does not start, and $Log says so as for a stop.
 $script:rerunUsed = [double]0
+# B1791: on Low their limit is longer too (-LevelLimit; a stall still ends a hung one after 15 quiet minutes): two files as slow as the
+# two-PC test on Low (12 minutes) would pass the shared 20 and refuse a go-live with nothing red.
 function Invoke-RerunAlone([string]$File, [string]$WorkDir, [string]$Log, [string]$Events) {
-  $limit = "$(Span-Words $rerunMinutes) (all reruns together)"
-  $left = $rerunMinutes - $script:rerunUsed
+  Update-GateLevel
+  $left = $rerunMinutes * $script:gateFactor - $script:rerunUsed
   if ($left -le 0) {
-    [System.IO.File]::WriteAllText($Log, "the gate ran longer than $limit before this rerun could start and was stopped`r`n")
+    [System.IO.File]::WriteAllText($Log, "the gate ran longer than $(Get-LimitWords $rerunMinutes ' (all reruns together)') before this rerun could start and was stopped`r`n")
     return -1
   }
   Restore-HandOffPlace $script:gateTemp
-  $code = Invoke-GateCommand ($gateFileCommand.Replace('{file}', $File)) $WorkDir $Log $script:gateCameAt -Minutes $left -Limit $limit -Events $Events -HoldDir $script:gateTemp
+  $code = Invoke-GateCommand ($gateFileCommand.Replace('{file}', $File)) $WorkDir $Log $script:gateCameAt -Minutes $rerunMinutes -Spent $script:rerunUsed -Note ' (all reruns together)' -LevelLimit -Events $Events -HoldDir $script:gateTemp
   $script:rerunUsed += $script:gateUsed
   return $code
 }
@@ -1363,7 +1414,8 @@ function Invoke-Gate {
     [System.IO.File]::AppendAllText($script:gateLog, "gate: $gateBoardCommand`r`n")
     $mainEvents = Join-Path $script:work 'events-main.jsonl'
     $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $code = Invoke-GateCommand $gateBoardCommand $temp $script:gateLog -HoldPlace -Minutes $gateMinutes -Events $mainEvents
+    $code = Invoke-GateCommand $gateBoardCommand $temp $script:gateLog -HoldPlace -Minutes $gateMinutes -Events $mainEvents -LevelLimit
+    Write-LimitLine $gateMinutes
     # One check (2026-11-30): how fast the PC was right before the tests, and how long they took (src/pcSpeed.mjs), for the landing
     # line. A measure and a warning: never a refusal, also when they cannot be read.
     $measured = Invoke-Landing @('check-of', '--file', $script:gateLog)

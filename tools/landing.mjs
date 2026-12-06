@@ -15,6 +15,8 @@
 //   node tools/landing.mjs rerun-step --test <file> --changed <paths> --root <gate worktree> --commit <main's> --notes <json> --alone <json>
 //     [--main <json>] [--last <json>]   (what comes next for a red file; --notes is kept for the landings line: { excused, lastTry, failing })
 //   node tools/landing.mjs awake-gap --beat <ms between looks>   (F95: the test queue's sleep threshold, for land.ps1's clocks)
+//   node tools/landing.mjs gate-limit --file <data/cpu.json> [--seen full,low] [--factor <n>]   (B1791: the PC's level and the factor of the
+//     main run's and the reruns' limits: { level, levels, factor, low, why }; a file it cannot read adds no level)
 //   node tools/landing.mjs lock-take --file <lock> --by <chat> --branch <branch> --pid <pid> [--stale-minutes 15] [--check-pid yes]
 //   node tools/landing.mjs lock-refresh --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave> [--phase land]
 //   node tools/landing.mjs lock-release --file <lock> --pid <pid> --at <the time lock-take (or the last refresh) gave>
@@ -32,7 +34,7 @@ import { caseNames, excusedNote, neverCompared, nextStep, runResult } from '../s
 import { dailyDue, dailyOf, ownDaily } from '../src/goliveDaily.mjs'
 import { asRepoPath, pathsOf } from '../src/goliveFiles.mjs'
 import { guardFiles } from '../src/guardFiles.mjs'
-import { STALE_LOCK_MS, asciiJson, checkOf, pidRuns, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
+import { STALE_LOCK_MS, asciiJson, checkOf, gateFactor, levelsSeen, pidRuns, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
 import { stopKind } from '../src/runStop.mjs'
 import { wholeOnly } from '../src/testEvents.mjs'
 
@@ -110,7 +112,7 @@ function readGuards(root) {
 
 const say = value => process.stdout.write(`${asciiJson(value)}\n`)
 
-/** Runs one command; the number is the exit code (a promise of it for awake-gap). */
+/** Runs one command; the number is the exit code (a promise of it for awake-gap and gate-limit). */
 export function command(name, args) {
   const given = options(args)
   if (name === 'gate-check') {
@@ -201,6 +203,21 @@ export function command(name, args) {
       return 0
     })
   }
+  if (name === 'gate-limit') {
+    // B1791: the person's level as the board keeps it (src/cpu.mjs readKept, copied aside with this file by land.ps1 with what it
+    // loads); loaded here, so no other command needs it. A file Windows holds past readKept's tries adds no level, and says why.
+    const seen = (given.seen ?? '').split(',').map(one => one.trim()).filter(one => one !== '')
+    return import('../src/cpu.mjs').then(({ readKept }) => readKept(need(given, 'file'))).then(
+      kept => ({ level: kept.level, why: null }),
+      error => ({ level: null, why: `the PC's level could not be read: ${error?.message ?? error}` }),
+    ).then(({ level, why }) => {
+      const levels = levelsSeen(seen, level)
+      const factor = given.factor === undefined ? undefined : Number(given.factor)
+      // low: what Low would give, for the hand-off place's cap (it stands for the whole gate, whatever the level does after).
+      say({ level, levels, factor: gateFactor(levels, factor), low: gateFactor(['low'], factor), why })
+      return 0
+    })
+  }
   if (name === 'lock-take') {
     const staleMs = given['stale-minutes'] === undefined ? STALE_LOCK_MS : Number(given['stale-minutes']) * MIN
     const by = need(given, 'by')
@@ -235,7 +252,7 @@ export function command(name, args) {
     process.stdout.write(`${line}\n`)
     return 0
   }
-  throw new Error(`a wrong call: the command ${name} is not one of gate-check, guard-rerun, check-of, daily-due, daily-own, daily-run, stop-kind, run-result, rerun-step, awake-gap, lock-take, lock-refresh, lock-release, inspect, log-line`)
+  throw new Error(`a wrong call: the command ${name} is not one of gate-check, guard-rerun, check-of, daily-due, daily-own, daily-run, stop-kind, run-result, rerun-step, awake-gap, gate-limit, lock-take, lock-refresh, lock-release, inspect, log-line`)
 }
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

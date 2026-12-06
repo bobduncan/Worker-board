@@ -16,7 +16,7 @@ test('P4 follow-up: the gate notes when it was launched; the rerun alone and the
   const calls = [...LAND.matchAll(/^\s*\$(\w+) = Invoke-GateCommand (.+)$/gm)].map((one) => [one[1], one[2].trim()])
   assert.deepEqual(calls.map(([name]) => name), ['code', 'code', 'code', 'modCode'], 'the rerun alone (Invoke-RerunAlone), the daily run (Invoke-DailyRun), the gate, the mod check')
   const [alone, daily, gate, mod] = calls.map(([, call]) => call)
-  assert.match(alone, /^\(\$gateFileCommand\.Replace\('\{file\}', \$File\)\) \$WorkDir \$Log \$script:gateCameAt -Minutes \$left /, 'the rerun alone keeps the gate\'s place')
+  assert.match(alone, /^\(\$gateFileCommand\.Replace\('\{file\}', \$File\)\) \$WorkDir \$Log \$script:gateCameAt -Minutes \$rerunMinutes -Spent \$script:rerunUsed /, 'the rerun alone keeps the gate\'s place')
   assert.match(daily, /^\(\$gateDailyCommand\.Replace\('\{file\}', \$file\)\) \$WorkDir \$log \$script:gateCameAt -Minutes \$dailyMinutes -Events \$events$/, 'and so does the daily run')
   assert.match(gate, /^\$gateBoardCommand /)
   assert.doesNotMatch(gate, /CameAt/, 'the gate queues as it comes')
@@ -33,7 +33,8 @@ test('chat 1\'s follow-up (the hand-off gap): the gate holds the landing\'s plac
   assert.match(LAND, /--hold-place \$At --watch \$PID --until/, 'the holder watches this script')
   // Chat 1's review (the net): it lets go once the landing lock is not this script's, and at its cap (one check: the four limits and the time to spare).
   assert.match(LAND, /--lock `"\$lockFile`" --max-ms \$capMs"$/m)
-  assert.match(LAND, /^ {2}\$capMs = \[long\]\(\(\$gateMinutes \+ \$rerunMinutes \+ \$dailyMinutes \+ \$modMinutes \+ \$handOffSpareMinutes\) \* 60000\)$/m)
+  // B1791: the main run's and the reruns' limits as Low makes them, whatever the level at the start (a switch to Low after it).
+  assert.match(LAND, /^ {2}\$capMs = \[long\]\(\(\(\(\$gateMinutes \+ \$rerunMinutes\) \* \$script:lowFactorOf\) \+ \$dailyMinutes \+ \$modMinutes \+ \$handOffSpareMinutes\) \* 60000\)$/m)
   // Let go right before the gate's finally: after the reruns and the mod check, and nowhere before.
   const gate = LAND.replace(/\r\n/g, '\n').slice(LAND.replace(/\r\n/g, '\n').indexOf('\nfunction Invoke-Gate {'))
   const ends = gate.indexOf('\n  } finally {\n')

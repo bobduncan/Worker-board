@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { LOW_FACTOR_MAX } from '../src/landing.mjs'
 import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale, settleRoomOf } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
@@ -185,7 +186,7 @@ test('a lock whose process is gone, that is too old or that cannot be read is ta
   const gone = spawnSync(process.execPath, ['-e', '0']).pid
   const cases = {
     'its process is gone': lockText({ pid: gone }),
-    'it is older than 75 minutes and does not beat': lockText({ startedAt: new Date(Date.now() - 76 * 60 * 1000).toISOString() }),
+    'it is older than 125 minutes and does not beat': lockText({ startedAt: new Date(Date.now() - 126 * 60 * 1000).toISOString() }),
     'its beat is older than 5 minutes': lockText({ startedAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(), beat: new Date(Date.now() - 6 * 60 * 1000).toISOString() }),
     'an empty file': '',
     'a file of zeros': '\0'.repeat(120),
@@ -282,12 +283,12 @@ test('a signal while waiting ends the wait and leaves the other run its lock', a
   assert.equal(readFileSync(lock, 'utf8'), text)
 })
 
-test('whyStale: a lock is stale when it cannot be read, its process is gone, its beat is older than 5 minutes, or (no beat) older than 75 minutes', () => {
+test('whyStale: a lock is stale when it cannot be read, its process is gone, its beat is older than 5 minutes, or (no beat) older than 125 minutes', () => {
   const now = Date.parse('2026-10-25T12:00:00Z')
   const info = (minutesAgo, beatAgo = null) => ({ pid: 4242, label: 'x', cwd: 'y', startedAt: new Date(now - minutesAgo * 60000).toISOString(), ...(beatAgo === null ? {} : { beat: new Date(now - beatAgo * 60000).toISOString() }) })
   assert.equal(whyStale(info(10), now, () => true), null)
-  assert.equal(whyStale(info(74), now, () => true), null)
-  assert.match(whyStale(info(76), now, () => true), /older than 75 minutes and does not beat/)
+  assert.equal(whyStale(info(124), now, () => true), null)
+  assert.match(whyStale(info(126), now, () => true), /older than 125 minutes and does not beat/)
   assert.match(whyStale(info(1), now, () => false), /process is gone/)
   assert.match(whyStale(null, now, () => true), /cannot be read/)
   // F39, the real case (2026-11-21 12:05): a gate past 45 and past 60 minutes, alive and beating, keeps its slot.
@@ -299,9 +300,11 @@ test('whyStale: a lock is stale when it cannot be read, its process is gone, its
   assert.equal(BEAT_STALE_MS, 5 * 60 * 1000)
 })
 
-test('F39: the age rule for a lock without a beat is longer than land.ps1\'s gate clock', () => {
+// B1791: on Low the main run's clock is gateMinutes x LOW_FACTOR_MAX. Mutants: the rule back at 75, the factor raised past it.
+test('F39: the age rule for a lock without a beat is longer than land.ps1\'s longest gate clock, its main run on Low', () => {
   const land = readFileSync(new URL('../tools/land.ps1', import.meta.url), 'utf8')
-  const gate = Number(land.match(/\$gateMinutes = \[double\](\d+)/)[1])
+  const gate = Number(land.match(/\$gateMinutes = \[double\](\d+)/)[1]) * LOW_FACTOR_MAX
+  assert.equal(gate, 120)
   assert.ok(MAX_AGE_MS > gate * 60 * 1000, `${MAX_AGE_MS / 60000} min > ${gate} min`)
 })
 
