@@ -2397,8 +2397,11 @@ async function main(args) {
   let demoMods = () => null
   // Stability numbers (task 4): the demo's made-up days.
   let demoStability = () => null
+  // Away part 6: the demo's made-up summary of the last Away and its Seen (fixtures/demo.mjs, DEMO ONLY), or null.
+  let demoBack = null
   if (isDemo) {
-    const { demoSources, demoStability: madeUpDays, demoSupervisor: madeUp, ROOTS } = await import('./fixtures/demo.mjs')
+    const { demoSources, demoStability: madeUpDays, demoSupervisor: madeUp, demoAwayBack, ROOTS } = await import('./fixtures/demo.mjs')
+    demoBack = demoAwayBack(clock)
     demoStability = madeUpDays
     config.pictureRoots = ROOTS
     store = memoryStore()
@@ -4220,7 +4223,7 @@ async function main(args) {
     }),
     ...retroActions(),
     // Away part 6: the summary of the last Away, and the person's Seen (null and 409 on a board that keeps none).
-    ...awayBackRoutes(awayBack),
+    ...awayBackRoutes(demoBack ?? awayBack),
     cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, or it shows the history of another board.' } : body?.away !== undefined && body?.level !== undefined ? { ok: false, status: 400, why: 'Send level or away, not both.' } : body?.away !== undefined ? cpu.away({ on: body.away, until: body.until, weekStopAt: body.weekStopAt }, body?.who ?? null) : cpu.set(body?.level, body?.who ?? null)),
     // T5.2 A6b: the person's click on a home file's line; the board never writes these by itself.
     homeFile: async body => {

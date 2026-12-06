@@ -3,11 +3,17 @@
 // the gate's refusals and clock, the landing lock, the debugger checks, the board starts and restarts, the junction, the settings, the
 // rollback's corners, the sweep. The one file that not every go-live runs: only one that changes the go-live code (the script, its
 // fixtures, this world, the test tools), and the daily run (src/goliveFiles.mjs).
+// B1773 (2026-12-05), what a test limit bites on (probed, node 24.19): --test-timeout (tools/test.mjs TEST_TIMEOUT_MS, 10 minutes) fails a
+// single case that has no timeout of its own, never a describe or this file's process; each real run here has its own (LONG, 400 s). So
+// this file's 1236 s of 2026-11-30 and 599 s of 2026-12-05 failed nothing. Its time counts because it is most of its go-live's main run,
+// which has a limit of its own (land.ps1 gateMinutes). The target is under 5 minutes for the file and each part of it. The cases share one
+// thread: a synchronous child call in one stops all of them (see test/landWorld.mjs), which held back the runs at once more than the PC did.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { cp, rm } from 'node:fs/promises'
 import { get } from 'node:http'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { describe } from 'node:test'
 
@@ -15,7 +21,7 @@ import { excusedOwed } from '../src/goliveExcused.mjs'
 import { LAND_TEST } from '../src/goliveFiles.mjs'
 import { failingFiles, hhmm } from '../src/landing.mjs'
 import { HAND_OFF_LABEL } from '../tools/one-at-a-time.mjs'
-import { assertCleanedUp, cleanEnv, copiedAside, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep } from './landWorld.mjs'
+import { assertCleanedUp, cleanEnv, copiedAside, boardAnswer, boardAnswers, boardState, freePort, git, lines, LONG, makeWorld, MIN, ROOT, SCRIPT, skip, sleep, endStarted, stillRuns, written } from './landWorld.mjs'
 import { endRuns, runTree } from './runTree.mjs'
 
 /** One check: files of this repository for a made-up branch, as `world.branch` takes them. */
@@ -32,14 +38,15 @@ const READER = filesOf(
 // of the queue it starts (landWorld's cleanEnv). Set here, so this file run by itself is the same as in a go-live.
 Object.assign(process.env, { HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: String(process.pid), HEAVY_RUN_PRIORITY: 'BelowNormal', HEAVY_RUN_CORES: '20', HEAVY_RUN_MASK: '0xFFFFF0' })
 
-/** B1595: how many real runs go at once (the clock cases count as one). */
-const CONCURRENCY = 3
+/** B1595, B1773: how many real runs go at once (each lane of clock cases counts as one). */
+const CONCURRENCY = 8
 
 // B1595: the real runs go several at once (each in its own world: its folders, ports and heavy-run lock), CONCURRENCY at a time.
 // The cases that race a clock (the gate clock, the lock beat, a kill mid-gate, a board that drops, a slow push, a real debugger)
-// run one at a time among themselves, as one of those slots (concurrency 1 stated: a nested suite takes its parent's otherwise).
+// run one at a time within their lane, each lane as one of those slots (concurrency 1 stated: a nested suite takes its parent's
+// otherwise). B1773: two lanes, as one lane of them alone took over 5 minutes; they share no folder, port or lock.
 describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
-  describe('the clock cases, one at a time', { concurrency: 1 }, () => {
+  describe('the clock cases, lane one', { concurrency: 1 }, () => {
     test('F14: the gate\'s clock starts once its run holds the one-at-a-time slot: a gate queued for 2.5 s passes under a 1.2 s clock; the run goes first-class', LONG, async t => {
       const world = await makeWorld(t)
       world.branch('feat')
@@ -69,9 +76,9 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       const log = readFileSync(line.gateLog, 'utf8')
       assert.match(log, /\nthe gate ran longer than 1 seconds after it got its slot and was stopped/)
       // The grandchild the gate started is gone too (the tree, not the root alone).
-      const child = Number(readFileSync(pidFile, 'utf8'))
+      const child = written(pidFile)
       await sleep(500)
-      assert.throws(() => process.kill(child, 0), 'the gate\'s child process was killed with the tree')
+      assert.equal(await stillRuns(child.pid, child.at), false, 'the gate\'s child process was killed with the tree')
       assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
       assertCleanedUp(world)
     })
@@ -129,6 +136,9 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       world.env.GATE_SLOW_MS = '2000'
       const lock = join(world.data, 'landing.lock')
       const before = git(world.main, 'rev-parse', 'HEAD')
+      // B1773: main's own ref file, not git: a git call every 20 ms held the thread the other cases share.
+      const mainNow = () => readFileSync(join(world.main, '.git', 'refs', 'heads', 'main'), 'utf8').trim()
+      assert.equal(mainNow(), before)
       const phaseNow = () => { try { return JSON.parse(readFileSync(lock, 'utf8')).phase ?? 'none' } catch { return 'none' } }
       const seen = { gate: false, atMove: null }
       let watching = true
@@ -136,7 +146,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
         while (watching && seen.atMove === null) {
           if (phaseNow() === 'gate') seen.gate = true
           // main first, then the lock: once main has moved, the lock read after it must already say "land".
-          if (git(world.main, 'rev-parse', 'HEAD') !== before) seen.atMove = phaseNow()
+          if (mainNow() !== before) seen.atMove = phaseNow()
           await new Promise(done => setTimeout(done, 20))
         }
       })()
@@ -149,6 +159,9 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       assert.equal(seen.atMove, 'land', 'the lock said "land" by the time main had moved')
     })
 
+  })
+
+  describe('the clock cases, lane two', { concurrency: 1 }, () => {
     test('F39: a land.ps1 killed mid-gate frees the landing lock at once: the next landing breaks it and lands', LONG, async t => {
       const world = await makeWorld(t)
       const head = world.branch('feat-a', { 'a.txt': 'a\n' })
@@ -206,7 +219,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       assert.equal(landed.status, 0, landed.out)
       assert.ok(lines(landed.out).some(line => line === `note: an inspector listens on ${inspector} at the ${world.ports[0]} board's child (pid ${child.pid}); no client is attached, going on`), landed.out)
       assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
-      assert.equal((await boardState(world.ports[0])).commit, head.slice(0, 7))
+      assert.equal((await boardAnswer(world.ports[0])).commit, head.slice(0, 7))
     })
 
     test('a board that drops right after the fast-forward (its own self-update) is waited for and comes back by itself: landed, no start-board, no restart asked', LONG, async t => {
@@ -237,7 +250,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       assert.ok(lines(ran.out).some(line => /^note: the push to origin said it failed \(timed out after 15 s\), but origin\/main has [0-9a-f]{7}: going on$/.test(line)), ran.out)
       assert.equal(git(world.remote, 'rev-parse', 'main'), head)
       assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
-      for (const port of world.ports) assert.equal((await boardState(port)).commit, head.slice(0, 7))
+      for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, head.slice(0, 7))
       assert.equal(world.landings()[0].result, 'landed')
     })
   })
@@ -285,22 +298,25 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const world = await makeWorld(t)
     world.branch('feat')
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     world.config({ gateBoard: world.gate('board-fail') })
     const ran = await world.land('feat')
-    assert.equal(ran.status, 1)
+    // B1773 (it failed once under load and left no words): every failure here carries what land.ps1 and the gate said.
     const [line] = world.landings()
-    assert.match(lines(ran.out).at(-1), new RegExp(`^refused: the gate failed on ${line.head.slice(0, 7)} \\(full run at a priority it did not report\\): the summary says fail 2 \\(see .*landings.*\\.log\\)$`))
-    assert.equal(existsSync(line.gateLog), true, 'the log is there')
+    const gateSaid = line?.gateLog && existsSync(line.gateLog) ? readFileSync(line.gateLog, 'utf8') : 'none'
+    const said = `\nland.ps1 (status ${ran.status}) said:\n${ran.out}\nthe gate log:\n${gateSaid}`
+    assert.equal(ran.status, 1, said)
+    assert.match(lines(ran.out).at(-1), new RegExp(`^refused: the gate failed on ${line?.head.slice(0, 7)} \\(full run at a priority it did not report\\): the summary says fail 2 \\(see .*landings.*\\.log\\)$`), said)
+    assert.equal(existsSync(line.gateLog), true, `the log is there${said}`)
     const log = readFileSync(line.gateLog, 'utf8')
-    assert.match(log, /node_modules marker: present/, 'the gate saw the junction')
-    assert.match(log, /\u2139 fail 2/)
-    assert.equal(line.result, 'refused')
-    assert.equal(line.after, null)
-    assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
-    assert.equal(git(world.remote, 'rev-parse', 'main'), world.before)
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was)
-    assertCleanedUp(world)
+    assert.match(log, /node_modules marker: present/, `the gate saw the junction${said}`)
+    assert.match(log, /\u2139 fail 2/, said)
+    assert.equal(line.result, 'refused', said)
+    assert.equal(line.after, null, said)
+    assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before, said)
+    assert.equal(git(world.remote, 'rev-parse', 'main'), world.before, said)
+    assert.deepEqual(await boardAnswers(world), was, `the boards answer as before (before: ${JSON.stringify(was)})${said}`)
+    assertCleanedUp(world, said)
   })
 
   test('a gate with no summary line is refused, even when the command ended with 0', LONG, async t => {
@@ -823,10 +839,9 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     world.config({ gateBoard: world.gate('board-pass-leave-sleeper') })
     const ran = await world.land('feat')
     assert.equal(ran.status, 0, ran.out)
-    const sleeper = Number(readFileSync(pidFile, 'utf8'))
+    const sleeper = written(pidFile)
     rmSync(pidFile, { force: true })
-    let alive = true
-    try { process.kill(sleeper, 0) } catch { alive = false }
+    const alive = await stillRuns(sleeper.pid, sleeper.at)
     assert.equal(alive, false, 'the sleeper is gone')
     assert.match(readFileSync(world.landings().at(-1).gateLog, 'utf8'), /teardown: ended 1 process\(es\) the gate left in the gate worktree: node\.exe \(\d+\)/)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), head)
@@ -869,7 +884,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const world = await makeWorld(t)
     world.branch('feat')
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     const trace = 'node D:\\tools\\trace.mjs'
     writeFileSync(world.processesFile, JSON.stringify([
       { pid: 7001, ppid: 1, name: 'node.exe', commandLine: `node ${join(world.main, 'server.mjs')}` },
@@ -888,7 +903,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
     assert.equal(git(world.remote, 'rev-parse', 'main'), world.before)
     assert.equal(git(world.trial, 'rev-parse', 'HEAD'), world.before)
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was)
+    assert.deepEqual(await boardAnswers(world), was)
     assert.equal(existsSync(join(world.data, 'landings')), false)
     assertCleanedUp(world)
     assert.equal(world.landings()[0].result, 'refused')
@@ -929,7 +944,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(ran.status, 0, ran.out)
     assert.match(readFileSync(world.landings()[0].gateLog, 'utf8'), /env NO_COLOR=1 FORCE_COLOR=unset/)
     assert.ok(lines(ran.out).includes(`note: the board on ${world.ports[1]} still does not answer: starting it with node start-board.mjs`), ran.out)
-    assert.equal((await boardState(world.ports[1])).commit, head.slice(0, 7))
+    assert.equal((await boardAnswer(world.ports[1])).commit, head.slice(0, 7))
     assertCleanedUp(world)
   })
 
@@ -937,7 +952,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const world = await makeWorld(t)
     world.branch('feat')
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     rmSync(join(world.main, 'node_modules', 'marker.txt'))
     const ran = await world.land('feat')
     assert.equal(ran.status, 1, ran.out)
@@ -946,7 +961,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(line.result, 'refused')
     assert.equal(line.gateLog, null, 'no gate ran')
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was)
+    assert.deepEqual(await boardAnswers(world), was)
     assert.deepEqual(readdirSync(world.tmp), [])
   })
 
@@ -954,7 +969,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const world = await makeWorld(t)
     world.branch('feat')
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     world.config({ gateBoard: world.gate('board-pass-then-empty') })
     const ran = await world.land('feat')
     assert.equal(ran.status, 1, ran.out)
@@ -965,7 +980,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(line.result, 'refused')
     assert.equal(line.after, null)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was)
+    assert.deepEqual(await boardAnswers(world), was)
     assert.equal(world.worktrees(), 2, 'the gate worktree was left')
     const [left] = readdirSync(world.tmp).filter(name => name.startsWith('land-gate-') && !name.endsWith('.owner'))
     assert.equal(existsSync(join(world.tmp, left, 'node_modules')), false, 'its junction is gone')
@@ -1003,7 +1018,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const olds = [await world.board(world.main, world.ports[0]), await world.board(world.trial, world.ports[1])]
     const ran = await world.land('feat', '-Cold', '-By', 'chat 3')
     assert.equal(ran.status, 0, ran.out)
-    for (const port of world.ports) assert.equal((await boardState(port)).commit, head.slice(0, 7))
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, head.slice(0, 7))
     for (const old of olds) assert.notEqual(old.exitCode ?? old.signalCode, null, 'the old process was stopped')
     const [line] = world.landings()
     assert.deepEqual([line.result, line.cold], ['landed', true])
@@ -1121,7 +1136,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(git(world.remote, 'rev-parse', 'main'), head, 'the remote still has the landing: it took no revert')
     assert.equal(git(world.trial, 'rev-parse', 'HEAD'), revert)
     // Both boards answer with the revert commit: they were restarted before the push was tried.
-    for (const port of world.ports) assert.equal((await boardState(port)).commit, revert.slice(0, 7))
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
     const failed = out.find(line => line.startsWith('ROLLBACK FAILED:'))
     assert.ok(failed, ran.out)
     assert.ok(failed.includes(`the revert ${revert.slice(0, 7)} is on main here and the boards run it, but the push to origin failed`), failed)
@@ -1147,7 +1162,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(restarts(world.trial), 2, 'the trial board: the landing\'s restart, then the rollback\'s')
     assert.equal(restarts(world.main), 1, 'the live board was restarted once only: by the rollback, never by the landing')
     const revert = git(world.main, 'rev-parse', 'HEAD')
-    for (const port of world.ports) assert.equal((await boardState(port)).commit, revert.slice(0, 7))
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
     assertCleanedUp(world)
   })
 
@@ -1183,7 +1198,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const revert = git(world.main, 'rev-parse', 'HEAD')
     assert.equal(git(world.main, 'rev-parse', 'HEAD^'), head)
     assert.equal(git(world.remote, 'rev-parse', 'main'), revert)
-    for (const port of world.ports) assert.equal((await boardState(port)).commit, revert.slice(0, 7))
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
     // A fault after the push and another in the rollback: nobody is left guessing: rollback-failed, with the state.
     world.branch('feat2')
     world.config({ failAfter: 'push,rollback' })
@@ -1326,6 +1341,8 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(world.worktrees(), 2, 'main and the live landing\'s worktree')
     // Its landing gone, the next run sweeps it too.
     spawnSync('taskkill', ['/PID', String(alive.pid), '/T', '/F'], { windowsHide: true })
+    // Ended here: its number may be another process's by the teardown.
+    world.started.splice(world.started.indexOf(alive), 1)
     await sleep(500)
     const again = await world.land('same')
     assert.ok(lines(again.out).some(line => line.startsWith('note: removed the gate worktree ') && line.includes(live)), again.out)
@@ -1333,4 +1350,28 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'the files behind a junction must survive the sweep')
     assert.equal(world.worktrees(), 1)
   })
+})
+
+// B1773 (its core review). Mutants: every started child killed; every board of data/pid.txt killed.
+test('the teardown ends only what is the world\'s: no child node saw end, and a board of data/pid.txt only when its command line names the world', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'land-script-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const world = { root, main: join(root, 'main'), trial: join(root, 'trial'), started: [{ pid: 11, exitCode: 0, signalCode: null }, { pid: 12, exitCode: null, signalCode: 'SIGTERM' }, { pid: 13, exitCode: null, signalCode: null }] }
+  for (const [dir, pid] of [[world.main, 21], [world.trial, 22]]) {
+    mkdirSync(join(dir, 'data'), { recursive: true })
+    writeFileSync(join(dir, 'data', 'pid.txt'), String(pid))
+  }
+  const killed = []
+  const commandsOf = async () => new Map([[21, `node ${join(world.main, 'server.mjs')}`], [22, 'node C:/another/program.mjs']])
+  await endStarted(world, { kill: async pid => { killed.push(pid) }, commandsOf })
+  assert.deepEqual(killed.sort(), [13, 21])
+  assert.equal(world.leftAlone, 1)
+})
+
+// Mutant: the start time not looked at.
+test('a process written down counts as running only while it is that one, not one that started after the writing', { skip }, async () => {
+  assert.equal(await stillRuns(process.pid, Date.now()), true)
+  assert.equal(await stillRuns(process.pid, Date.now() - Math.ceil(process.uptime() * 1000) - 60_000), false)
+  const ended = spawnSync(process.execPath, ['-e', '0'], { windowsHide: true })
+  assert.equal(await stillRuns(ended.pid, Date.now()), false)
 })

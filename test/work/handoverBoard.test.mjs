@@ -501,3 +501,16 @@ test('B1207 (X26 back): the envelope keeps the step\'s whole setting at its hand
     await cleanUp(two.dir)
   }
 })
+
+// B1716: the word kept in the outbox says it is a new one (`named`), so its key alone says which failed check it told.
+test('a back word is kept in the outbox with its key and as a named one', async () => {
+  const failed = step('B12', 'review', { Owner: 'Digger' }, [`- ${stamp(NOW - 30 * MIN)} Digger: in progress → review`, `- ${stamp(NOW - 30 * MIN)} server: check failed: work in garden; back: the branch b12 is still there`])
+  const one = await garden(failed)
+  try {
+    await one.decide(await one.lane(), NOW, { kind: 'turn-ended', since: NOW - 5 * MIN })
+    const word = one.outbox.outbox().find(message => message.kind === 'back')
+    assert.deepEqual([word?.back, word?.named], [`B12 ${stamp(NOW - 30 * MIN).slice(0, 16)}`, true], 'the kept back word')
+  } finally {
+    await cleanUp(one.dir)
+  }
+})

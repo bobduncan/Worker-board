@@ -839,6 +839,35 @@ export async function demoSources(now) {
   }
 }
 
+/**
+ * DEMO ONLY. Away part 6: the made-up summary of the last Away (as src/awaySummary.mjs makes one), from the demo's own made-up data: its
+ * open asks Q95 and Q96 (of B40), its done steps B05, B06 and B07, one line not known (the go-lives), and a sleep. A keeper of its own for
+ * the two routes (src/awayBack.mjs's view and seen): Seen answers 200 and writes nothing; it is kept in memory until the demo stops.
+ */
+export function demoAwayBack(now) {
+  const to = now() - 25 * MIN
+  const summary = {
+    from: to - 8 * 60 * MIN - 44 * MIN, to, how: 'off', by: 'the person', who: 'the person', until: null, builtAt: to + 2_000, seen: null,
+    needsYou: { known: true, asks: [{ id: 'Q95', title: 'P5: how does the game reach people?', of: null }, { id: 'Q96', title: 'How should the landing feel?', of: 'B40' }] },
+    done: { known: true, tasks: 3, steps: [
+      { id: 'B05', title: 'Footstep sounds', goal: null, at: to - 300 * MIN }, { id: 'B06', title: 'Tidy the docs', goal: null, at: to - 101 * MIN },
+      { id: 'B07', title: 'Fog in the forest', goal: null, at: to - 60 * MIN }], checks: 2 },
+    goLives: { known: false, why: 'the go-live record has a line from that time that cannot be read' },
+    workers: { known: true, freeMinutes: 8, waitingMinutes: 386, recordedMinutes: 469, windowMinutes: 524, basis: 'only the minutes the board ran' },
+    pc: { lines: [{ kind: 'sleep', from: to - 190 * MIN, to: to - 135 * MIN }], noSleepSeen: false, notKnown: null, readAt: to + 20_000 },
+  }
+  let seen = null
+  return {
+    view: async () => ({ ...summary, seen }),
+    seen: async (body = {}) => {
+      if (!Number.isFinite(body?.to)) return { ok: false, status: 400, why: 'Say which summary was seen: its end time (to).' }
+      if (body.to !== summary.to) return { ok: false, status: 409, why: 'A newer summary came: look at it first.' }
+      seen = now()
+      return { ok: true, result: { ...summary, seen } }
+    },
+  }
+}
+
 /** The demo's ideas for the Design tab: one being looked at, one agreed, one that failed. Made-up, as all of it. */
 export function demoIdeas(now) {
   const version = (n, minutesAgo, picture, more = {}) => ({ n, at: now - minutesAgo * MIN, change: null, from: null, state: 'done', picture, why: null, seconds: 52, ...more })

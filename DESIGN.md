@@ -4893,7 +4893,8 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   review whose board check passed and whose fix is open is refused, naming the fix: the step closes by itself once that fix
   passes (B356). One whose board check failed may still be reported again.
   Since T8.5 step 6 the board's word for it is the hand-over's `back` envelope, typed at the worker's first turn's end
-  without that report, once per failed check ("The hand-over as one sequence", rule 3 of the decision); the 30-minute
+  without that report, once per failed check ("The hand-over as one sequence", rule 3 of the decision, which says what
+  counts as one); the 30-minute
   word of the reconciler (`REPORT_AGAIN_MINUTES`) and the report part of `review-stuck` are gone, and the health
   summary counts such a wait as no late one.
   It stands beside its title on the Backlog tab and in the work tool's `next`
@@ -6074,12 +6075,20 @@ the "go on" line, the give-back and `work block` took only taken and in progress
   holds filter only: `storeStepsOf` stays whole), so an idle worker on it is interrupted, its background work Working; it is never free.
 - **The status**: Stopped, "B1615 is back with it since 19:53" (the failed check's time), asleep too, "; asked to go on at HH:MM"
   after its "go on" line (`chatStatus.mjs`). A worker that also holds a step it works on reads by that one. No new status.
-- **The hand-over** (`handover.mjs decide`): rule 3 tells it once per failed check (a word dropped before it was typed out is no
+- **The hand-over** (`handover.mjs decide`): rule 3 tells it once per failed check (rule 3 of "The hand-over as one sequence" says what counts as one; a word dropped before it was typed out is no
   telling), then runs the holder timers for it (`timedHold`, shared with rule 2, with its landing guard): `holderTimers` takes a
   review step only with `back { from, line }`, `from` the later of the told word and the failed check, a floor on its spell and on its
   "go on" count (a "go on" from its build never counts). The line: "go on with B15: the board's check sent B15 back to you at 19:53:
   <what it found>; then report B15 again" (`backGoOnLine`). A chat that cannot be told (off, or asleep after a busy report) counts from
   the failed check, so its "go on" line wakes it. Rule 1 closes a waiting "go on" and a waiting back word for it while its wait stands.
+- **Another step held** (B1804, from B1657's result check): a step that comes back while its worker holds another one (the go-live line
+  landed it while its builder worked on the next) waits: rule 2 goes first, so the row, the "go on" line and the give-back go by the other
+  step, and the back word is told only once the worker holds nothing else; only then do its times start (from that word). How long that
+  takes is how long the other step stays held: while the worker builds it, its whole build (hours for a big step; nothing caps it); once
+  the worker stops on it, at most resumeAfterMinutes plus giveBackAfterMinutes of running time (that step's own "go on", then its
+  give-back), longer while a recorded wait, a blocking ask of it, the person's pause or a full limit holds that step. The step's card
+  says "back with Worker 2" meanwhile. Tests: `test/backWithWorker.test.mjs` (B1804's cases: another step held, the pause, a limit
+  alone, a board restart).
 - **The give-back**: the flow's server move review → refined, guard "the board gives it back" (DEFAULT_FLOW, examples/work/flow.json,
   `npm run setup`'s `--flow`). `giveBackHeld` takes a review step only when the one rule, read again in the store's turn, says it is back
   with that chat, and never while its branch holds the landing lock (`landingNow`, for every give-back). Checkpoint, Branch, the agreed
@@ -6865,7 +6874,14 @@ this order, the first that holds wins:
 3. A step of its own is back with it after a failed check (B1657: the one rule per step, `handedBackOf`, oldest first): **working**,
    with the board's "back to you" words once per failed check (in place of the 30-minute report again); once told, the holder
    timers run for that step as in rule 2 (one helper), from the later of the told word and the failed check; a chat that cannot be
-   told (off, asleep after a busy report) from the failed check.
+   told (off, asleep after a busy report) from the failed check. B1716: one failed check is one "check failed" line of
+   the board's own (`boardCheckOf`); the word's key names it by step, minute and, from that minute's second failed check
+   on, which one ("B1 2026-11-30 11:31 #2"). No word goes while that check runs again (a word still waiting then, or
+   one of an older failed check, is closed; so is one waiting while a report again is being checked). A new word is
+   marked `named`; a word of before B1716 (the minute alone) told the newest failed check of its minute standing then.
+   Accepted case: a word of before B1716 written between two failed checks of one minute with the same words counts as told for the
+   second (History has minute precision only).
+   Known window: a word the mod already took is typed even if a check is pending by then.
 4. Its newest report's check has not ended: **checking**; its end decides again.
 5. Its mod is older than the installed one: **restarting**, the envelope `restart` once; **unknown** "its restart did
    not happen" 15 minutes after it. Here too: **held** (its last envelope failed; released by a turn end after it, or by
@@ -9649,8 +9665,9 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   order of the checks, the heartbeat), and `test/landScriptFull.test.mjs`, which only a
   go-live that touches its area runs: the script, its fixtures, the world and every file they import (chat 1's call: a go-live that
   does not touch it runs the core alone; since 2026-11-30 also a daily run, "One check" below). It holds the other refusals, the gates, the lock, the rollback's push that fails, the
-  canary, the sweep, the debugger, a dead board, `-Cold`, a push that times out and faults on purpose; six real runs go at once,
-  the cases that race a clock one at a time among themselves, and two pairs of checks share one real landing each (the stale lock
+  canary, the sweep, the debugger, a dead board, `-Cold`, a push that times out and faults on purpose; eight real runs go at once
+  (B1773: the world's setup and teardown do not block the one thread the cases share, which held the runs back),
+  the cases that race a clock in two lanes, one at a time within a lane, and two pairs of checks share one real landing each (the stale lock
   with P4's quiet gate, the dead board with the gate's environment),
   `test/landingSetup.test.mjs` (the landing rules of a new project, with a temporary home folder only).
 
@@ -10686,6 +10703,34 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
 - **Every go-live runs every test file** (land.ps1's gate is `npm test -- --gate`; tools/test.mjs, src/goliveFiles.mjs). Its first lines
   say how many files run, such as "go-live check: 683 of 684 test files". node --test sorts the files by name, whatever order they are given
   in (Node 24.19; the core review found that a list of the long ones first did nothing, and it went). An order needs `run({ files })`.
+- **The longest files first** (F129, 2026-12-05; chat 1: "B decided: faster in both pairs"). Only `--gate`'s main run: the guards, the
+  reruns alone, the daily run and every other run keep `node --test`. Measured on one commit with all 739 files (.claude/overview/chat2/scripts/
+  f129-results): 393 s against 505 s in one pair, 344 s against 374 s in the other, with no lag cost; how much it saves per go-live is read
+  from the go-live times once it is live.
+  - **The order** (src/testOrder.mjs `orderHere`, `gateOrder`): the times are the newest landed go-live's, as its gate log's longest "test
+    files by time" list has them (the main run's; the guards, reruns and daily run list fewer). They are read where the main checkout keeps
+    its data: the folder above `git rev-parse --path-format=absolute --git-common-dir`, so the same from any worktree. Files without a time
+    (new ones) go first in today's order, then the most seconds first; equal times keep today's order. A refused go-live, a log that is gone
+    or one without a list is passed over; a torn list or a file listed twice in the newest log gives today's order (never an older log's).
+  - **Never a reason to fail a run.** Whatever cannot be read, and an order that is not the very same files each once, gives today's order
+    with `node --test`; the log's line says which, e.g. "go-live check: the longest files first, by the times of <log> (2 files without one go
+    first)" or "go-live check: today's order (<why>)".
+  - **Gone files:** a file of those times that is no test file any more (deleted or renamed) is skipped and named: "go-live check: 2 files of
+    those times are gone, skipped: ...". A file this run only leaves out (landScriptFull) is still there, so it is not named.
+  - **The switch** (chat 1, 2026-12-05): `"longestFirst": false` in the main checkout's config.json takes the next go-live back to
+    today's order, with no change of code. Without the key it is on, so nobody edits the live config.json. A config.json that cannot be
+    read, or a value that is no true or false, gives today's order, and the line says why.
+  - **The runner** (tools/orderedRun.mjs): runTests starts it in place of `node --test` with the very same words (`ordered`), so the rest
+    of the run stays runTests' own: its priority, the stall watchdog, the open files, the whole-file lines, the file times and the exit code.
+    It does what node's command line does with its files: `run({ files, concurrency, timeout })`, each reporter behind the stream as
+    `compose(stream, reporter).pipe(destination)`, and code 1 unless every summary is a success. A word it does not know, no reporter or no
+    file ends it with 1 before any test starts: a run of none is never green. It has no handler of Ctrl+C (only `--test` has one; our stops
+    end the whole tree by force).
+  - **A listed file that never started is red:** node only mentions the files it starts, so the reporter gets the run's list
+    (`listedReporter`) and names a listed file it never saw `none`, like one that sent no test. Without a list (node --test) nothing changes.
+  - Tests: test/testOrder.test.mjs, test/orderedRun.test.mjs (both ways side by side on the same made-up files: the same tests, cases,
+    whole-file failures, verdict and code; the order; no files; a missing file; a stall stopped with its processes) and
+    test/goliveFiles.test.mjs (the real `--gate`, without and with the main checkout's times).
 - **The one exception is test/landScriptFull.test.mjs** (`LAND_TEST`), which only tests the go-live code. It runs when the branch
   changed that file or one of `LAND_GLOBS`, read as `git diff --name-only --no-renames refs/heads/main...HEAD` (or origin/main; a
   renamed file names its old path too). When git cannot tell, it runs. A test checks that the globs cover every repository file it
@@ -11781,6 +11826,32 @@ data only, nothing on the page yet.
   keeper answers Seen 409.
 
 Tests: test/awayEnded.test.mjs, test/awaySummary.test.mjs (with the keeper), test/sleepLog.test.mjs, test/awayBackReview.test.mjs.
+
+- **The card (go-live 2, 2026-12-06; pictures in art-inbox/away-back/card-*.png):** one hidden `#away-back` section in the Overview's head,
+  under the simple bar, so it shows in Simple and Details. public/board.js (`awayback:start`-`end`: `awayBackView`, `sendAwayBackSeen`,
+  `readAwayBack`, `drawAwayBack`) reads GET /api/away-back beside each refresh and draws nothing for null or a summary with `seen`. It shows
+  the title with from-to (a day when not today), how Away ended, **Needs you** first (each ask a `#details=Q<n>` link, with its step), the
+  tasks done (four by title, result checks counted apart), go-lives (landed, refused with the branches), the workers' free and waiting
+  minutes with the minutes the board recorded, and the PC's lines; a line whose record is missing says "Not known: <why>", in plain words that name no file ("the go-live record", "the board's record of the workers", made so in src/awaySummary.mjs). The board's
+  neutral panel look, never amber. **Seen** posts `{ to }`: "Saving…" and disabled while it is out, the card hides on 200, and a refusal
+  shows the board's words in the card with the button usable again.
+- **R7, Seen answers at once:** the keeper marks the `to` of a build that is queued or running. A Seen of an older `to` meanwhile is
+  refused at once with 409 "A newer summary is being made; it shows here in a moment." (shown in the card). Otherwise Seen goes down the
+  chain, which then holds only fast saves, and answers after its save. A Seen whose save fails answers 503 and memory keeps showing the
+  summary unseen (it never claims a save that did not happen), but the Seen is held and written with the next save of the same summary
+  (its PC line, or the next Seen). **Limit:** a board that stops before that save forgets the held Seen, so after its restart the card
+  comes back and the person clicks Seen once more.
+- **The short check of go-live 2 (chat 1's decision 3):** a held Seen is dropped when another summary is saved, so a later Away's card
+  still shows (C1); the "being made" mark is cleared when its build ends or fails, and only a build for a newer end sets the refusal off
+  (C2, C3). A Seen that cannot be saved or read answers "Not saved: the board could not write the summary just now. Click Seen again."
+  without a path; the raw error goes to the log (C4). After a refused Seen the card reads the summary again at once, and once more four
+  seconds after "being made" (C5). The card draws through `once()`, so a refresh with the same summary leaves its Seen button alone (C6).
+  A summary kept by go-live 1 is read with today's not-known words (`keptSummaryOf`, `OLD_REASONS`), as an Away may end before this
+  lands (C7).
+- **The demo** (`--demo`) answers GET with a made-up summary from its own made-up data (fixtures/demo.mjs `demoAwayBack`, marked DEMO
+  ONLY: its asks Q95 and Q96, three done steps, the go-lives not known, a sleep); its Seen answers 200, writes nothing and is kept in memory.
+
+Tests: test/awayBackCard.test.mjs (the card, cut out of board.js), test/awayBackReview.test.mjs (R7, the demo).
 
 ## F125: a test never reaches a real git repository (2026-12-01)
 

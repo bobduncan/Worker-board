@@ -10,13 +10,13 @@
 // outbox (its envelopes and their outcomes) and its lane (its report, its mod, the pause and the limits). The board side
 // (src/work/handoverBoard.mjs) gathers the facts, carries out what `decide` answers and writes the envelope.
 
-import { checkingStepsOf, clearOwed, clearedStageOf, modAtLeast, handedBackOf } from '../clearOwed.mjs'
+import { backStepsOf, checkingStepsOf, clearOwed, clearedStageOf, modAtLeast, handedBackOf } from '../clearOwed.mjs'
 import { waitsOnOf } from './waitsOn.mjs'
 import { giveCountOf, match } from './handOut.mjs'
 import { GIVEN_BACK, GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, holderTimers, isPutDownLine, markerStep } from './holderTimers.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { boardCheckOf, isHandedIn } from './reportLines.mjs'
-import { reportCheckFailedOf } from './resultCheck.mjs'
+import { boardCheckPending, reportCheckFailedOf } from './resultCheck.mjs'
 import { holdEndOf } from './pause.mjs'
 import { chatEffort, familyOf, isSetRefused } from './effort.mjs'
 import { stamp } from './migrate.mjs'
@@ -297,6 +297,33 @@ export function checkPendingOf(items, name, prefix = '') {
   return after.some(line => boardCheckOf(line) !== null) ? null : { id: valueOf(newest.item, 'Id') }
 }
 
+/**
+ * B1716 (F128): the key of a step's "back to you" word, naming the failed check itself: the step, the check's minute and, from that
+ * minute's second failed check on, which one it is ("B1 2026-11-30 11:31 #2"). The first keeps the form without a number, so a line told
+ * before B1716 never goes again. Failed checks are counted by `boardCheckOf` alone (a re-run's "check run again by the board: failed" is
+ * none); `failed` is the step's newest failed check (clearOwed.mjs `backStepsOf`). The id stays first (outboxSweep.mjs reads it).
+ */
+const placeOf = (item, stamp) => historyOf(item).filter(line => boardCheckOf(line) === 'failed' && String(line).startsWith(`- ${stamp} `)).length
+function backKey(item, back) {
+  const stamp = back.failed?.stamp
+  if (!stamp) return `${back.id} ${back.at}`
+  const place = placeOf(item, stamp)
+  return `${back.id} ${stamp}${place > 1 ? ` #${place}` : ''}`
+}
+
+/**
+ * Whether the back word `word` tells the step's newest failed check (`key` its backKey). B1716 (chat 1's review, 1): a word without
+ * `named` was written before B1716, with the minute alone, and told the newest failed check of its minute that stood then: this one
+ * when it was the only failed check of its minute, or was written after that minute, or (within it) with this check's own words.
+ */
+function tellsCheck(word, key, id, failed, item) {
+  const stamp = failed?.stamp
+  if (word.named === true || !stamp) return word.back === key
+  if (word.back !== `${id} ${stamp}`) return false
+  if (placeOf(item, stamp) < 2) return true
+  return word.line === backWords(id, failed) || sinceMs(stamp) + MIN <= word.at
+}
+
 /** The board's "back to you" words for a report whose check failed (as the reconciler words them, reconcile.mjs). */
 /** B1657: the "go on" line for a step back with its worker: what the check found, and that it reports the step again. */
 export const backGoOnLine = (id, failed) => `go on with ${id}: ${backWords(id, failed).replace(/^work: /, '')}`
@@ -401,7 +428,8 @@ const result = (state, why = null, more = {}) => ({ state, why, step: null, take
  *    (`wake` on its way) HANDING and no net; once every way to wake it failed, the task goes back once (WAKE_FAILED_WHY),
  *    UNKNOWN; the net counts from the "woke" verdict; a turn end counts only once the line is settled typed, and never
  *    the woken chat's first;
- * 3. its newest report's check failed and it did not report again: WORKING, with the "back to you" words once per failed check;
+ * 3. its newest report's check failed and it did not report again: WORKING, with the "back to you" words once per failed check
+ *    (`backKey`), none while that check runs again;
  * 4. its newest report's check is pending: CHECKING;
  * 5. its mod is older than the installed one: RESTARTING, the envelope `restart` once (UNKNOWN after RESTART_NET_MS);
  *    HELD (a failed envelope not yet released by a turn end or its report) and UNKNOWN (after the net) come here;
@@ -558,9 +586,17 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     }
   }
   // B1657 (chat 1's review, finding 2): a "back to you" word still waiting while its step's own recorded wait on a chat stands is closed
-  // (rule 3 tells it once after the wait), never handed out into that wait.
+  // (rule 3 tells it once after the wait), never handed out into that wait. B1716: so is one whose step is being checked again (no such
+  // word while a check is pending: a re-check, or a report again) or has failed a newer check since (rule 3 then tells that one).
   const waitingBack = last !== null && last.kind === 'back' && last.state === 'waiting' && typeof last.back === 'string' ? items.get(last.back.split(' ')[0]) : undefined
-  if (takenBack === null && waitingBack !== undefined && isMine(waitingBack, name, prefix) && waitsOnOf(waitingBack) !== null) return result(STATES.WORKING, null, { step: valueOf(waitingBack, 'Id'), close: last.id })
+  if (takenBack === null && waitingBack !== undefined && isMine(waitingBack, name, prefix)) {
+    const id = valueOf(waitingBack, 'Id')
+    const isChecking = boardCheckPending(waitingBack) || checkingStepsOf(items, name, prefix).some(one => one.id === id)
+    const standing = backStepsOf(items, name, prefix).find(one => one.id === id)
+    if (waitsOnOf(waitingBack) !== null || isChecking || (standing !== undefined && !tellsCheck(last, backKey(waitingBack, standing), id, standing.failed, waitingBack))) {
+      return result(isChecking ? STATES.CHECKING : STATES.WORKING, null, { step: id, close: last.id })
+    }
+  }
   // An envelope without a task (the back words, a restart, or a clear alone an older board wrote) still on its way: nothing new beside it.
   // A turn that ended after it was carried ends it; the net marks one that never answered, once.
   if (last !== null && takenBack === null && last.netAt === undefined && ['waiting', 'taken'].includes(last.state) && (last.outcome ?? null) === null && typeof last.step !== 'string'
@@ -589,13 +625,13 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   const back = handedBackOf(items, name, prefix)
   if (back !== null) {
     const failed = back.failed ?? reportCheckFailedOf(items.get(back.id))
-    const key = `${back.id} ${failed?.stamp || back.at}`
+    const key = backKey(items.get(back.id), back)
     if (waitsOnOf(items.get(back.id)) !== null) {
-      const stale = [...envelopes.filter(one => one.state === 'waiting' && one.back === key), ...resumes.filter(one => one.state === 'waiting' && markerStep(one.resume) === back.id)][0] ?? null
+      const stale = [...envelopes.filter(one => one.state === 'waiting' && typeof one.back === 'string' && tellsCheck(one, key, back.id, failed, items.get(back.id))), ...resumes.filter(one => one.state === 'waiting' && markerStep(one.resume) === back.id)][0] ?? null
       return result(STATES.WORKING, null, { step: back.id, takeBack: takenBack, ...(stale === null ? {} : { close: stale.id }) })
     }
     const isIn = one => !CLOSED.includes(one.state) || one.outcome?.typed === true || Number.isFinite(one.deliveredAt) || Number.isFinite(one.netAt)
-    const told = envelopes.filter(one => one.back === key && isIn(one))
+    const told = envelopes.filter(one => typeof one.back === 'string' && tellsCheck(one, key, back.id, failed, items.get(back.id)) && isIn(one))
     // Chat 1's decision (2), point 2: also one still on its way (waiting or taken, not closed untyped): the same news never comes twice.
     const goneOn = resumes.some(one => markerStep(one.resume) === back.id && Number.isFinite(one.at) && one.at >= back.checkAt && (['delivered', 'waiting', 'taken'].includes(one.state) || one.outcome?.typed === true))
     const cannotTell = worker.state === 'off' || (worker.asleep === true && report?.state === 'busy') || isWakeFailed
@@ -603,7 +639,7 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     if (told.length > 0) return timedBack(Math.max(back.checkAt, Math.min(...told.map(one => one.at).filter(Number.isFinite))))
     if (cannotTell || goneOn) return timedBack(back.checkAt)
     if (!mayHand) return result(STATES.WORKING, null, { step: back.id, takeBack: takenBack })
-    return result(STATES.WORKING, null, { step: back.id, takeBack: takenBack, envelope: { kind: 'back', step: null, clear: null, restart: false, set: null, line: backWords(back.id, failed), back: key } })
+    return result(STATES.WORKING, null, { step: back.id, takeBack: takenBack, envelope: { kind: 'back', step: null, clear: null, restart: false, set: null, line: backWords(back.id, failed), back: key, named: true } })
   }
   // 3b. B1657 (chat 1's review, finding 1): a step of its own back with it is being checked again (Check again, a stuck re-run, the board's
   // own faults-gone re-run): CHECKING, nothing new given; once the re-check fails it is back again (rule 3), passed it is done.
