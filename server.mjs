@@ -5826,7 +5826,8 @@ async function main(args) {
         },
         now: clock,
         // B482, B488: the list runs where the loops run (ownsLoops, above); a board without the lock runs it as its own
-        owns: ownsLoops, heldByOther: ownsLoops.heldByOther,
+        owns: ownsLoops,
+        heldByOther: ownsLoops.heldByOther,
         loops,
         closing: () => isClosing,
         settings: config,
