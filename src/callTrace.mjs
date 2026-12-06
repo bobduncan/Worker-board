@@ -22,8 +22,8 @@
 //   store       reading the work store (work/store.mjs: its listing, stats and files)
 //   transcript  reading a chat's transcript (the hand-over's tail)
 //   git         a git command (folders.mjs `gitRunner`)
-//   lock        the loop lock's check and the landing lock's read
-//   write       writing a file (its open, its text, its close; an append, a delete); flush: its flush to disk; rename: putting it
+//   lock        the landing lock's read (the loop lock's check comes before the call's action: only its mark `lock` times it)
+//   write       writing a file (its open, its text, its close; an append, a delete; the wait for the outbox's write); flush: its flush to disk; rename: putting it
 //               in place, with every try Windows refused and the pauses between them (write.mjs)
 //   rest        the time in which none of them was under way (the call's own computing, the loop, and what no part times)
 // Each wait is the time in which at least one of its kind was under way, so two reads at once count once; the waits of one part
@@ -40,7 +40,12 @@
 // `poolMax` beside `fsMax`: a job of node's file threads that touches no file (crypto.randomBytes), timed at the same moment as the
 // file probe. Both slow: the call waited for a thread (`fsWhy: 'threads'`); only the file probe slow: the disk, Defender or another
 // program held the file (`fsWhy: 'disk'`). What it cannot see: which other program held a file, which job filled node's threads,
-// and work of the state thread itself (only that it was waited for, and its CPU as `other`).
+// and work of the state thread itself (only that it was waited for, and its CPU as `other`); nor these store calls, which fall into
+// `rest` (chat 1's review, finding 9): a new id's claim (its folder, listing, claim file and its removal), the folders made before a
+// write, and the removal of a file written beside that could not be put in place. A call awaiting a shared promise through a wait
+// (a build under way) goes on one turn of the loop after an outside caller of the same promise (finding 15): no answer or order of
+// the board's depends on it. Failing would look like a call over 5 s whose largest wait is `rest`, a wait longer than its part, or a
+// longer `action` for every call since the go-live.
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 

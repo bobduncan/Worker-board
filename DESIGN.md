@@ -9103,7 +9103,8 @@ call waited for, `waits: { action: { <wait>: ms, rest: ms }, decide: {...} }` in
 too; every wait that was under way is listed, also at 0): `queue` (another call ahead in the store's one-at-a-time, work/api.mjs
 `serial`, or the hand-over's, handoverBoard.mjs `inTurn`, up to the call's own turn), `build` (a state read, folders.mjs `cached` with
 `part: 'build'`: the call's own or one it joined), `store` (work/store.mjs: the whole read, each file read, the listing), `transcript`
-(the hand-over's tail), `git` (folders.mjs `gitRunner`), `lock` (the landing lock's read, the loop lock's check), `write` (open, text,
+(the hand-over's tail), `git` (folders.mjs `gitRunner`, the go-live line's `lineGitIn`), `lock` (the landing lock's read; the loop lock's check comes before
+`action` and shows only by its mark), `write` (the outbox's write it waits for, open, text,
 close, append, delete), `flush` and `rename` (write.mjs: putting a file in place with every try Windows refused and the pauses between
 them), and `rest`, the time in which none of them was under way (the call's own computing and what no wait times). A wait is the time in
 which at least one of its kind ran, so two reads at once count once; waits overlap one another (a store read inside a build is both), so
@@ -9111,15 +9112,20 @@ they may add up to more than their part, never one to more than its part. The ca
 AsyncLocalStorage (`trace.within`, server.mjs runs the bridge's work handler in it): a state build several calls wait for is the work
 of the call that started it, the others show `build` alone; what a call starts that goes on after its answer (`afterAnswer`, a
 report's check, an asset's start) runs outside it (`outsideCall`) and never counts. A wait that never ends, throws or is cut ends with
-its part. Outside a call every wrapper is the plain call; nothing is awaited that was not before, so no order and no answer changes,
-and a fault of the measuring fails no call. Also: `cpuParts` (the board's CPU per part, in the main thread by
+its part. Loop runs a call launches and forgets (server.mjs `runLater`), the savers' timers it arms and a state thread its build starts
+are made outside it too (chat 1's review, findings 2, 4, 5). Outside a call every wrapper is the plain call; nothing is awaited that
+was not before, so no order and no answer changes, and a fault of the measuring fails no call; one shift: a call awaiting a shared
+promise through a wait (a build under way) goes on one turn of the loop after an outside caller of it (finding 15), on which nothing
+depends. Also: `cpuParts` (the board's CPU per part, in the main thread by
 process.threadCpuUsage, and in all other threads: the state thread, node's file threads, the garbage collector, shared by every call
 then), `slowFile` (the call's slowest single file call: open, read, write, flush, close, rename or stat, on an item, the outbox, a
 transcript, a state file (.json) or other; never a path or a name; with `poolMs`, the thread probe's longest wait then), and `poolMax`
 beside `fsMax`: a job of node's file threads that touches no file (crypto.randomBytes), timed with the file probe. Both slow (the
 thread job at least half the file probe's 300 ms or more): the call waited for a thread (`fsWhy: 'threads'`); only the file probe slow:
 the disk, Defender or another program held the file (`'disk'`). What it cannot see: which program held a file, which job filled node's
-threads, the state thread's own work (only that it was waited for, and its CPU as `other`). `callCause` names one call by its largest
+threads, the state thread's own work (only that it was waited for, and its CPU as `other`), and a few store calls that fall into
+`rest` (finding 9): a new id's claim (its folder, listing, claim file and removal), the folders made before a write, and the removal of
+a file written beside that could not be put in place. `callCause` names one call by its largest
 part and, in `action` or `decide`, its largest wait ("the hand-over's decide: waited for a state build, 12.1 s of 14.9 s"; `rest` the
 largest: "cause not known"); call-trace-read.mjs prints it with the waits, the CPU and the slowest file, and board-slow's groups go by
 it (below). A line written before B1718 reads as before. Failing would look like a call over 5 s whose largest wait is `rest`, a wait
