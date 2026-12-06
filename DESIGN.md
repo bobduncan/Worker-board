@@ -5652,18 +5652,24 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   event when no call came. A record that says busy with no turn is not sure. What ends the doubt: a turn of the chat's own that
   starts or ends, a /clear, or 10 minutes with no call and nothing open by then (`endDoubt`: two looks in a row, 3 minutes
   apart, find no call open and no subagent, and could read the rows). It never ends by the clock alone: a question open for
-  longer keeps it, 6 hours from the load at most, so the turn's next call still says busy and its end, with its "For you"
-  block, is told. A stray call with no turn running reads busy for about 8 minutes: 5 with nothing more heard and no call
+  longer keeps it, for as long as the rows show it open (B1737; 6 hours for rows that can't be read), so the turn's next call
+  still says busy and its end, with its "For you" block, is told. A stray call with no turn running reads busy for about 8 minutes: 5 with nothing more heard and no call
   open, then two quiet looks. **No clear goes out while a turn is doubted** (`turnWhy`), and no compaction at rest: the /clear
   would run right after that turn, and its conversation would be lost. A hand-over's clear is refused as "a turn may still
   run: the mod was loaded anew" and stays owed, and its line goes without it ("The lazy clear"). So a chat handed a step in
   the first 10 minutes after a load gets it without its clear.
-- **Nothing taken over stays for ever:** a task leaves at its end's note (also one that came between the copies, read from the
+- **Nothing taken over stays for ever, but a call the chat's own rows still show open (B1737, below):** a task leaves at its end's note (also one that came between the copies, read from the
   conversation once), its Monitor's deadline, or 6 hours after the first load. A turn or question with no call that began or
   ended for 15 minutes is looked at every 3 minutes (`takenQuiet`) and given up after two looks in a row that find no call open
-  since the last prompt (each call is a row of its own, also of those made side by side) and no subagent, 6 hours after the
-  load at the latest; the next turn's start ends it too. These times do not count while the PC sleeps: a ping over 2 minutes
-  late moves them on by that long (`stayAwake`); a Monitor's own deadline stays. A copy never writes over a newer one's record.
+  since the last prompt (each call is a row of its own, also of those made side by side) and no subagent; the next turn's
+  start ends it too, and so does a /clear (B1737: the chat says idle then; a question's ask stays until the next turn's end).
+  **An open call in the rows has no time limit (B1737):** a popup or a question form may stay open overnight, and a chat
+  that said idle after 6 hours got the board's go-on line, lost its step and was handed another. The rows are read first,
+  waited for 1 second at most, one read at a time: one that answers later counts at the next look (a slow read still lets a
+  turn whose end nobody heard be given up), and only one that never answers counts as failed; 6 hours count only for what the rows
+  can't show (rows that can't be read, a subagent in the engine's list), from the last look that found an open call, or from
+  the load. Past them one quiet look is enough; after an open call has ended it takes two. These times do not count while
+  the PC sleeps: a ping over 2 minutes late moves them on by that long (`stayAwake`); a Monitor's own deadline stays. A copy never writes over a newer one's record.
 - **A /clear** (a new session in the same process): 0.30.0's rule F stays. The old conversation's shells may run on and their
   notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too. **A workflow that
   still runs stays (B1648, the core review):** the app lets it run on after a /clear (read in the app's code, 2.1.330), and it
@@ -11198,6 +11204,32 @@ that is unknown, leaves the run as it was, and a branch without a step id stays 
 mods/workers (the mod check, one check of 2026-11-30) is read the same way; `gate` is still the land-gate folder. The memory of the
 last pass keys the branch as it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
+
+## B1785: a worker with no checkpoint is told once (2026-12-06, the fix of X279)
+
+X279: B1685's worker (the game's step) waited over 4 h for the game's slow tier to name its commit on main. That run waits for an idle PC with no
+cap, so it is no run of the step's folder in the test queue and no recorded wait (`Waits on`); the step had no checkpoint for 4 h and the chat read
+busy. The Supervisor's stale-checkpoint rule named it and the Supervisor closed it as a wait on purpose; it came back; nothing told the worker.
+(A newer main would never be named by that run, but here main still was the commit: the idle wait was the cause. The idle wait itself is the
+game's B1688.) Now the repair rule `quiet-holder` (src/supervisor/rules/repair.mjs) reads `checkpointLate` (watch.mjs, imported, never copied: every
+excuse of that rule holds, B1302, B1571, B1601, the pause, a full limit, a holder that does not work) and types the holder ONE line per case
+through `wakeOr` with no other way (`late` null, as partner-ask): key `quiet-holder <id> <the checkpoint the case stands on>`, so a newer
+checkpoint that went quiet is one new line; woken within 10 min it says `woken`, later nothing more; a chat whose Workers mod is gone gets none; the
+fix is `quiet` (a write that failed files no note, the next look sends it). The words are `quietHolderWords` (one function; tests and docs use it):
+"<id>: no checkpoint for <time> while you work on this step. Write one now (work step) with what you do. Don't hold the step for a wait the board can't
+see (a run you didn't start, a time): start that run yourself with <id> in its label, or report what you have and say what is pending. A wait on a
+chat or a step: work block." With no checkpoint at all: "<id>: no checkpoint yet after <time> at work." The incident (its key, times, text, evidence and
+the Supervisor's close) is unchanged and no note goes to Main. It counts by its step for repair-repeats (not by key): the same step woken three times in a day is a repeat the Supervisor sees.
+repair.mjs now imports watch.mjs, which imports `BOUNDED_RULES` and `COUNTS_BY_KEY` from repair.mjs: safe only while neither reads the other at load
+(both use the other's names inside functions); a test imports repair.mjs alone first. `findStuck` (repair.mjs, the narrow view of old tests) skips the
+rule: it reads the supervisor's whole view. Chat 1's review (2026-12-06, one round): a word under the key that closed as dropped, expired or failed never arrived, so it counts as not sent
+and goes once more under `<key> again` (`quietKeyOf`; two tries at most; a failed word that went again as a copy stands for itself); once a
+wait the board saw ran out (`late.waited`, `late.queueSeen`) the words name it and the checkpoint's own age and ask for a checkpoint or a
+report, never a `work block`; no word while the holder's card names another step (held-elsewhere's case); the rule's `says` takes the limit
+from `SUPERVISOR_DEFAULTS.checkpointMinutes`. Not in it: the game's slow tier, the stale rule's times, excuses and caps, the hand-over's "go on" line for a
+stopped holder, a new kind of recorded wait. Failing looks like: a step with no checkpoint for hours whose worker got no line; a line typed while the
+person pauses, a limit is full, or the holder's own run waits in the queue; a line again every look; a note to Main for it. Tests:
+`test/supervisor/quietHolder.test.mjs` (X279's case from its records, each excuse, the key, the 10 minutes, the words).
 
 ## P2.1: failed wakes as one case (2026-11-27, chat 3, the part "Repeating incidents fixed at the root, failed wakes first")
 

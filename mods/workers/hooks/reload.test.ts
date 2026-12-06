@@ -61,6 +61,8 @@ type World = Left & {
   rows: unknown[] | null
   /** Holds a read of the rows (it answers with them as they stood when it began); how many each read asked for; one of all of them fails. */
   rowsHold: Promise<void> | null
+  /** B1737: every read of the rows answers late: after the first move of the test's clock that began after it (5 s at least). */
+  rowsLate?: boolean
   reads: number[]
   wholeFails: boolean
   /** Holds the chat's own call LONG and a Monitor's. */
@@ -202,21 +204,28 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
         return hook(...args)
       } : hook)) as unknown as On
   const kit = mock.clock(onto, { now: from.now })
+  /** B1737: the late reads (`rowsLate`) waiting; each answers after the first move of the clock that began after it. */
+  const lateReads: (() => void)[] = []
+  const advance = async (ms: number): Promise<void> => {
+    const waiting = lateReads.splice(0)
+    await kit.advance(ms)
+    for (const answer of waiting) answer()
+  }
   const clock: Clock = {
-    ...kit, now: () => kit.now() + jumped,
+    ...kit, now: () => kit.now() + jumped, advance,
     run: async ms => {
       for (let passed = 0; passed < ms;) {
         const step = Math.min(110_000, ms - passed)
         const ping = Math.min(5_000, step)
         jumped += step - ping
-        await kit.advance(ping)
+        await advance(ping)
         passed += step
       }
       await rest()
     },
     sleepPc: async ms => {
       jumped += ms
-      await kit.advance(5_000)
+      await advance(5_000)
       await rest()
     },
   }
@@ -236,6 +245,8 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     w.reads.push(newest)
     const rows = w.rows === null || (w.wholeFails && newest === 4096) ? null : copyOf(w.rows.slice(-newest))
     if (w.rowsHold !== null) await held(w.rowsHold)
+    // A late read: its look waits for it 1 s on the clock, and every move of the clock is 5 s at least (a ping), so it answers after that.
+    if (w.rowsLate === true) await held(new Promise<void>(resolve => { lateReads.push(resolve) }))
     return (rows === null ? { deny: 'no messages here' } : { value: rows }) as never
   })
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
@@ -372,6 +383,11 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   on('tool.call', { tool: 'AskUserQuestion' }, async () => {
     if (w.formHold !== null) await held(w.formHold)
     return { result: { answers: { 'Which port?': '4320' } } } as never
+  })
+  // B1737: a call that opens an app popup (popup.ts), held open the same way.
+  on('tool.call', { tool: 'mcp__ccd_directory__change_directory' }, async () => {
+    if (w.formHold !== null) await held(w.formHold)
+    return { result: 'moved' } as never
   })
   running.worlds.push({ end, clock })
   return { w, clock }
@@ -957,13 +973,14 @@ describe('0.38.1: a load while a turn is starting (the review: the record said b
       expect(turnEnds(w).map(one => String(one.forYouText).includes('A or B?'))).toEqual([true])
     }, { between, after })
   }
-  copies('... and six hours from the load at most', inTurn, async ($, { w, clock }) => {
+  // B1737: six hours for rows that can't be read; a question open in the rows keeps it for good (the part "B1737" below).
+  copies('... and six hours from the load at most, with rows that can\'t be read', inTurn, async ($, { w, clock }) => {
     await started($)
     await clock.run(359 * MIN)
     expect(recordOf(w).isTurnDoubted).toBe(true)
     await clock.run(9 * MIN)
     expect(recordOf(w).isTurnDoubted).toBe(false)
-  }, { between: older, after: { rows: askedRows } })
+  }, { between: older, after: { rows: null } })
 
   copies('a record that says busy with no turn is not sure: idle WITH background for ten minutes, and a call says busy', idle, async ($, { w, clock }) => {
     await started($)
@@ -3285,4 +3302,286 @@ describe('B1653: a load of the mod during a compaction', () => {
     expect(w.reports.map(compactingOf).every(one => one === undefined)).toBe(true)
     expect(w.typed).toEqual(['after the load'])
   })
+})
+
+describe('B1737: a popup or a question form still open after a load: no time limit ends it while the rows show it open', () => {
+  // Each case for an app popup and for the question form. Two older gaps are not in it (a load in a popup's first minute, and a
+  // popup answered while a call beside it runs on): logs/popup-limit-trial/README.md.
+  const HOUR = 60 * MIN
+  const FOLDER = { tool: 'mcp__ccd_directory__change_directory', tool_use_id: 'toolu_folder', path: 'D:/Work/project' }
+  /** What the chat said, without repeats. */
+  const moves = (w: World): string[] => said(w).filter((one, at, all) => one !== all[at - 1])
+  const closed = (w: World): string[] => w.worked.filter(one => one.action === 'withdraw' || one.action === 'answered-in-chat').map(one => `${String(one.action)} ${String(one.id)}`)
+  /** All a look could do wrong: what it said, what it closed, cleared or typed, and each turn's end it told. */
+  const all = (w: World): unknown => ({ moves: moves(w), closed: closed(w), cleared: w.order.filter(one => one === '/clear' || one === '/compact').length, typed: w.typed.length, ends: turnEnds(w).length })
+  const UNTOUCHED = { moves: ['asking'], closed: [], cleared: 0, typed: 0, ends: 0 }
+  const kept = (w: World): unknown => ({ turn: recordOf(w).turn !== null, isTurnDoubted: recordOf(w).isTurnDoubted, forms: recordOf(w).forms })
+  const KEPT = { turn: true, isTurnDoubted: false, forms: 1 }
+  type Use = { result?: unknown; text?: string; isError?: true }
+  const rowsOf = (tool: string, id: string, more: Use = {}): unknown[] => [{ role: 'user', text: 'go', toolUses: [] }, { role: 'assistant', text: '', toolUses: [{ tool, tool_use_id: id, input: {}, ...more }] }]
+  /** The record as 0.40.0 writes it. */
+  const asOf040 = damaged(record => {
+    const { dropped: _dropped, ...rest } = record
+    return rest
+  })
+  type Kind = { what: string; before: Play; rows: (more?: Use) => unknown[]; closes: string }
+  const KINDS: Kind[] = [
+    {
+      what: 'popup', closes: 'withdraw Q969', rows: more => rowsOf(FOLDER.tool, FOLDER.tool_use_id, more),
+      before: async ($, { w, clock }) => {
+        w.formHold = new Promise<void>(() => {})
+        await $.turn.start({ text: 'go', turnId: 't1' })
+        void $.tool.call(FOLDER as never).catch(() => undefined)
+        await pass(clock, 2 * MIN)
+        expect(last(w)).toBe('asking')
+      },
+    },
+    {
+      what: 'form', closes: 'answered-in-chat Q969', rows: more => rowsOf('AskUserQuestion', 'toolu_form', more),
+      before: async ($, { w }) => {
+        w.formHold = new Promise<void>(() => {})
+        await $.turn.start({ text: 'go', turnId: 't1' })
+        void $.tool.call(FORM as never).catch(() => undefined)
+        await rest()
+        expect(last(w)).toBe('asking')
+      },
+    },
+  ]
+  const ASKED = { before: { answers: { ask: { id: 'Q969', text: 'Q969' } } } }
+  const read = ($: Engine): Promise<unknown> => $.tool.call({ tool: 'Read', file_path: 'x' } as never)
+  /** A /clear that the person types, with all the mod does after it (its card moves, so its pings report again). */
+  const cleared = async ($: Engine, w: World): Promise<void> => {
+    w.rows = []
+    await $.session.end({ reason: 'clear', sessionId: w.id, resume: { id: w.id } } as never)
+    w.id = 'units2'
+    await rest()
+    await $.command.run({ command: 'clear', args: '', origin: { kind: 'composer' } } as never)
+    await rest()
+  }
+
+  /**
+   * Chat 1's review, 2: the rows can't be read from a look that found the call open until the look just before TAKEN_MOST_MS from it;
+   * then they show it open again, and the first look past that time reads them. `openRows` are put back at once after that look.
+   */
+  const pastTheLimitOpen = async (w: World, clock: Clock, openRows: unknown[]): Promise<void> => {
+    // A look reads the rows within 10 minutes (every 3 and a ping); a mod that reads no more fails here, not by a time limit.
+    const looked = async (): Promise<void> => {
+      const before = w.reads.length
+      for (let waited = 0; w.reads.length === before && waited < 10 * MIN; waited += 5_000) await pass(clock, 5_000)
+      expect(w.reads.length).toBeGreaterThan(before)
+    }
+    await looked()
+    const seen = clock.now()
+    w.rows = null
+    // Looks come every 3 minutes (and a ping): one in the last ones before the limit reads nothing, and none comes after it until then.
+    await clock.run(350 * MIN)
+    while (clock.now() - seen < TAKEN_MOST - 5_000) await pass(clock, 5_000)
+    w.rows = openRows
+    await looked()
+    expect(clock.now() - seen).toBeGreaterThanOrEqual(TAKEN_MOST)
+    await clock.run(30 * MIN)
+  }
+  const TAKEN_MOST = 6 * HOUR
+
+  for (const kind of KINDS) {
+    const open: Play = async ($, { w }) => {
+      w.rows = kind.rows()
+      await started($)
+    }
+    const at = (name: string, then: Play, o: Parameters<typeof copies>[3] = {}): void => {
+      copies(`${kind.what}: ${name}`, kind.before, async ($, here) => {
+        await open($, here)
+        await then($, here)
+      }, { ...ASKED, ...o })
+    }
+
+    // 1. It stays open.
+    at('5 h 50, record 0.40.0', async (_$, { w, clock }) => {
+      await clock.run(350 * MIN)
+      expect([all(w), kept(w)]).toEqual([UNTOUCHED, KEPT])
+    }, { between: asOf040 })
+    at('6 h 10, record 0.40.0', async (_$, { w, clock }) => {
+      await clock.run(370 * MIN)
+      expect([all(w), kept(w)]).toEqual([UNTOUCHED, KEPT])
+    }, { between: asOf040 })
+    at('30 h', async (_$, { w, clock }) => {
+      await clock.run(30 * HOUR)
+      expect([all(w), kept(w)]).toEqual([UNTOUCHED, KEPT])
+    })
+    chain(`${kind.what}: two loads, 8 h and then 8 h`, [
+      { play: kind.before, over: () => ({ answers: ASKED.before.answers }) },
+      { play: async ($, here) => {
+        await open($, here)
+        await here.clock.run(8 * HOUR)
+        expect([all(here.w), kept(here.w)]).toEqual([UNTOUCHED, KEPT])
+      } },
+      { play: async ($, here) => {
+        await open($, here)
+        await here.clock.run(8 * HOUR)
+        expect([all(here.w), kept(here.w)]).toEqual([UNTOUCHED, KEPT])
+      } },
+    ])
+
+    // 2. It ends after 7 hours, each way. `busy` and `idle` once, the ask closed once, the turn's end told at most once.
+    at('end: answered, the model calls at once', async ($, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rows = kind.rows({ result: {}, text: 'ok' })
+      await read($)
+      await rest()
+      expect(moves(w)).toEqual(['asking', 'busy'])
+      await $.turn.complete({ ...ENDED, turnId: 't1' })
+      await rest()
+      expect(all(w)).toEqual({ ...UNTOUCHED, moves: ['asking', 'busy', 'idle'], closed: [kind.closes], ends: 1 })
+    })
+    at('end: answered, the model writes for 4 minutes (a look finds no open call), then calls', async ($, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rows = kind.rows({ result: {}, text: 'ok' })
+      await clock.run(4 * MIN)
+      expect(moves(w)).toEqual(['asking'])
+      await read($)
+      await rest()
+      expect(moves(w)).toEqual(['asking', 'busy'])
+    })
+    at('end: refused, and the turn stops', async ($, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rows = kind.rows({ isError: true, text: 'refused' })
+      await $.turn.complete({ ...ENDED, answer: '', isAborted: true, reason: 'aborted', turnId: 't1' })
+      await rest()
+      expect({ ...(all(w) as object), ends: 0 }).toEqual({ ...UNTOUCHED, moves: ['asking', 'idle'], closed: [kind.closes] })
+    })
+    at('end: a new prompt, and no copy heard the old turn end', async ($, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rows = [...kind.rows(), { role: 'user', text: 'never mind', toolUses: [] }]
+      await $.turn.start({ text: 'never mind', turnId: 't2' })
+      await rest()
+      expect({ moves: moves(w), closed: closed(w) }).toEqual({ moves: ['asking', 'busy'], closed: [kind.closes] })
+    })
+    at('end: nobody hears it, the rows show the result: idle once, after two looks', async (_$, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rows = [...kind.rows({ isError: true, text: 'refused' }), { role: 'assistant', text: 'Then I stop here.', toolUses: [] }]
+      await clock.run(2.5 * MIN)
+      expect(moves(w)).toEqual(['asking'])
+      await clock.run(8 * MIN)
+      expect(moves(w)).toEqual(['asking', 'idle'])
+    })
+    at('end: a /clear right after the turn was stopped', async ($, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      await $.turn.complete({ ...ENDED, answer: '', isAborted: true, reason: 'aborted', turnId: 't1' })
+      await cleared($, w)
+      await pass(clock, 30_000)
+      expect({ moves: moves(w), closed: closed(w) }).toEqual({ moves: ['asking', 'idle'], closed: [kind.closes] })
+    })
+    for (const hours of [1, 7]) {
+      at(`end: a /clear alone after ${String(hours)} h (no copy heard the turn end)`, async ($, { w, clock }) => {
+        await clock.run(hours * HOUR)
+        await cleared($, w)
+        await pass(clock, 30_000)
+        expect(moves(w)).toEqual(['asking', 'idle'])
+        await $.turn.start({ text: 'go', turnId: 't2' })
+        await $.turn.complete({ ...ENDED, turnId: 't2' })
+        await rest()
+        expect({ moves: moves(w), closed: closed(w) }).toEqual({ moves: ['asking', 'idle', 'busy', 'idle'], closed: [kind.closes] })
+      })
+    }
+    at('end: the process ends', async ($, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      await $.session.end({ reason: 'exit', sessionId: 'units' } as never)
+      await rest()
+      expect(moves(w)).toEqual(['asking', 'ended'])
+    })
+
+    // 3. Rows that can't be read.
+    at('rows never readable: idle after 6 h, as today', async (_$, { w, clock }) => {
+      w.rows = null
+      await clock.run(350 * MIN)
+      expect(moves(w)).toEqual(['asking'])
+      await clock.run(20 * MIN)
+      expect(moves(w)).toEqual(['asking', 'idle'])
+    })
+    at('one read fails after 7 h', async (_$, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rows = null
+      await clock.run(3.5 * MIN)
+      w.rows = kind.rows()
+      await clock.run(10 * MIN)
+      expect([all(w), kept(w)]).toEqual([UNTOUCHED, KEPT])
+    })
+    at('rows not readable any more after 7 h: idle 6 h later, not at once', async (_$, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rows = null
+      await clock.run(350 * MIN)
+      expect(moves(w)).toEqual(['asking'])
+      await clock.run(20 * MIN)
+      expect(moves(w)).toEqual(['asking', 'idle'])
+    })
+    at('a read that never answers, from 7 h on: idle 6 h later', async (_$, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rowsHold = new Promise<void>(() => {})
+      await clock.run(350 * MIN)
+      expect(moves(w)).toEqual(['asking'])
+      await clock.run(20 * MIN)
+      expect(moves(w)).toEqual(['asking', 'idle'])
+    })
+
+    // 4. A PC that slept.
+    at('the PC sleeps 9 h after 7 h, and the first read after it fails', async (_$, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rows = null
+      await clock.sleepPc(9 * HOUR)
+      await clock.run(4 * MIN)
+      w.rows = kind.rows()
+      await clock.run(10 * MIN)
+      expect([all(w), kept(w)]).toEqual([UNTOUCHED, KEPT])
+    })
+
+    // 5. Chat 1's review: the rows come before the limit; a read that is only slow still counts.
+    at('rows unreadable until just before 6 h after a look saw the call open, then the first look past them reads it open: kept', async (_$, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      await pastTheLimitOpen(w, clock, kind.rows())
+      expect([all(w), kept(w)]).toEqual([UNTOUCHED, KEPT])
+    })
+    at('every read answers late (after its look stopped waiting) from 7 h on, the call still open: asking 8 h later', async (_$, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rowsLate = true
+      await clock.run(8 * HOUR)
+      expect([all(w), kept(w)]).toEqual([UNTOUCHED, KEPT])
+      // The read of the last look answers before the test ends, so nothing of the mod runs on after it.
+      await pass(clock, 5_000)
+    })
+    at('end: nobody hears it, every read answers late (after its look stopped waiting): idle a few looks later, not 6 h later', async (_$, { w, clock }) => {
+      await clock.run(7 * HOUR)
+      w.rowsLate = true
+      w.rows = [...kind.rows({ isError: true, text: 'refused' }), { role: 'assistant', text: 'Then I stop here.', toolUses: [] }]
+      await clock.run(20 * MIN)
+      expect(moves(w)).toEqual(['asking', 'idle'])
+      await pass(clock, 5_000)
+    })
+  }
+
+  // 6. Other states with an open call.
+  copies('other: a turn with a long command, no question: busy for 30 h', async $ => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+  }, async ($, { w, clock }) => {
+    w.rows = rowsOf('Bash', 'a')
+    await started($)
+    await clock.run(30 * HOUR)
+    expect(moves(w)).toEqual(['busy'])
+  })
+  copies('other: an unsure start with a question open in the rows: still doubted after 30 h, so no clear', async $ => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+  }, async ($, { w, clock }) => {
+    w.rows = rowsOf('AskUserQuestion', 'b')
+    await started($)
+    await clock.run(30 * HOUR)
+    expect({ moves: moves(w), isTurnDoubted: recordOf(w).isTurnDoubted }).toEqual({ moves: ['idle+background', 'idle'], isTurnDoubted: true })
+  }, { between: older })
+  copies('other: an unsure start, rows unreadable until just before 6 h after a look saw a question open, then read open past them: still doubted', async $ => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+  }, async ($, { w, clock }) => {
+    w.rows = rowsOf('AskUserQuestion', 'b')
+    await started($)
+    await clock.run(30 * MIN)
+    await pastTheLimitOpen(w, clock, rowsOf('AskUserQuestion', 'b'))
+    expect(recordOf(w).isTurnDoubted).toBe(true)
+  }, { between: older })
 })
