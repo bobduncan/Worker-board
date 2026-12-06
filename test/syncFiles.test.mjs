@@ -240,10 +240,10 @@ test('B1708 while a save is owed the keys in the file count too: after the good 
 const FILES = done => done.files
 
 test('B1708 (review 1) while sync.json is owed, `seen` comes from memory: a wait first seen after the last good save still counts its 30 minutes', async () => {
-  // Ghost is on the list until look 2; sync.json fails from look 2, so the file never holds Ghost's wait (first seen at look 2).
-  const control = await play({ ghostUntil: 2 })
-  const owed = await play({ ghostUntil: 2, saves: { sync: from(2) } })
-  assert.deepEqual(gets(control).back, span(12, 14), 'in the control, B7 goes back 30 minutes after look 2')
+  // Ghost is on the list until look 6; sync.json holds the note of look 5 and fails from look 6, so the file never holds Ghost's wait (first seen at look 6).
+  const control = await play({ ghostUntil: 6, looks: 20 })
+  const owed = await play({ ghostUntil: 6, looks: 20, saves: { sync: from(6) } })
+  assert.deepEqual(gets(control).back, span(16, 20), 'in the control, B7 goes back 30 minutes after look 6')
   assert.deepEqual(gets(owed), gets(control))
 })
 
