@@ -12083,7 +12083,11 @@ false five-hour incident, another take time, a builder that never built. No real
   not offered, its next worker not going on from the checkpoint).
 - **Tests**: `test/work/boardWords.test.mjs` (31: real `checked` calls with such scores, the new fix open, done and dropped, a fix of
   a fix, and the second read with the rule dropped-fix and the Accept card) and `test/work/boardWordsMoves.test.mjs` (27: each line of
-  the list with each kind of bad words, and each real line from every state, also with seconds).
+  the list with each kind of bad words, and each real line from every state, also with seconds). Chat 1's point 2:
+  `test/work/boardWordsReal.test.mjs` reads every real line of the store of 2026-12-06 that the old readers took
+  (`fixtures/board-lines.txt`: stand-in names, the checkers' words with their letters as x) and gets the old answer from each new
+  reader: 39 give-backs, 9 take-backs, 7 takes for a chat, 1,424 gives and 281 failed checks, each failed check's step through with its
+  fix done and never with it open.
 
 ## F131: a long `yield:` job keeps its results (2026-12-01, chat 2; chat 1's plan and decisions)
 
