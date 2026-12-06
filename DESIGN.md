@@ -11886,7 +11886,10 @@ answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read 
   node's or of a function of the file that starts one, whose program's words name the board's file, written out or through a name of the
   file (SCRIPT, a script in a string). Its environment is read through options, consts, functions and a helper's parameters at every call;
   a direct start of node's without one inherits; anything it cannot read is lost. A start in a string goes by the start that runs that
-  string. The few it cannot read stand in KEEPS with why. codexHome.test.mjs: the Codex home follows LOCALAPPDATA at each use. Not in the
+  string; one in code goes by its own env, also inside another start's arguments. Helpers are read as `function x(`, `const x = function`,
+  `const x = (...) =>` and `const x = args =>`, a body over any number of lines. The few it cannot read stand in KEEPS with why. A floor:
+  a file that names a board's file and starts a process but shows no board start fails, unless NAMES_ONLY names it with why. The reader
+  is fail-safe, not complete (chat 1's third round): the swap and appFolder's guard are the protection; its known gaps are on the clean-up list. codexHome.test.mjs: the Codex home follows LOCALAPPDATA at each use. Not in the
   guard stage, test/testAppsKeeper.test.mjs: start-board.mjs of a board copy on the WMI route under test, whose server.mjs records each
   process's arguments and folders (the keeper's and the board's in the test's folder, by their ids; neither holds the argument; only the
   keeper's command line carries it; the board's log names no app folder), and a launcher that ends while its board runs (the board's folder

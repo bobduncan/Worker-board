@@ -17,7 +17,7 @@ import { keeperCommandLine, startKeeper, wmiCreateScript } from '../src/keeperSt
 import { FALLBACK, TEST_APPS, TEST_APPS_ARG, appEnv, homeOf, isInside, isTestRun, keeperTestArgs, outsideWords, takeTestArg } from '../src/testApps.mjs'
 import { findCodex } from '../src/codex.mjs'
 import { runTests } from '../tools/test.mjs'
-import { startsOf } from './boardStarts.mjs'
+import { namesWithoutStart, startsOf } from './boardStarts.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const named = file => relative(ROOT, file).replaceAll('\\', '/')
@@ -256,7 +256,30 @@ test('every board a test starts keeps the test\'s environment, and so the marker
   assert.deepEqual(lost, [], 'a test starts a board with an environment the check cannot read as the test\'s own: give it {...process.env, ...} where it is read, or name it in KEEPS with why it keeps the marker')
   const unused = KEEPS.filter(keep => !starts.some(one => one.file === keep.file && one.call.startsWith(keep.call) && !one.kept))
   assert.deepEqual(unused, [], 'a KEEPS line that names no lost start: take it out')
+  // The floor (H): a file that names a board's file and starts a process, yet shows no board start, has a shape the reader cannot read.
+  const files = walk(join(ROOT, 'test')).filter(file => /\.m?js$/.test(file) && !own.has(file))
+  const unread = files.filter(file => namesWithoutStart(readFileSync(file, 'utf8'))).map(named).sort()
+  assert.deepEqual(unread.filter(file => !NAMES_ONLY.has(file)), [], 'names server.mjs or start-board.mjs and starts a process, but no board start is read: make the start readable, or name the file in NAMES_ONLY with why it starts none')
+  assert.deepEqual([...NAMES_ONLY.keys()].filter(file => !unread.includes(file)), [], 'a NAMES_ONLY line for a file that has a start now, or names no board: take it out')
 })
+
+/** Test files that name a board's file and start some process, but never a board, each with why (the floor's list). */
+const NAMES_ONLY = new Map([
+  ['test/compareWithMain.test.mjs', 'file lists; it starts git'],
+  ['test/gitEnvGuard.test.mjs', 'the list of files that start git; it starts git'],
+  ['test/goliveDaily.test.mjs', 'reads server.mjs as text; it starts the runner on a made-up repository'],
+  ['test/goliveFiles.test.mjs', 'file lists; it starts copies of tools/test.mjs'],
+  ['test/install.test.mjs', 'writes an empty server.mjs into a made-up install; it starts PowerShell'],
+  ['test/landing.test.mjs', 'made-up process lists; it starts git'],
+  ['test/landingCli.test.mjs', 'made-up process lists; it starts the landing tool'],
+  ['test/landScriptFull.test.mjs', 'made-up process lists and land.ps1\'s words; its boards start through test/landWorld.mjs (read there)'],
+  ['test/newProject.test.mjs', 'a made-up shortcut and launch entry; it starts git and PowerShell'],
+  ['test/supervisor/boundary.test.mjs', 'the import boundary\'s words; it starts git'],
+  ['test/testRun.test.mjs', 'a folder pattern\'s cases; it starts made-up test runs'],
+  ['test/testSlotsAway.test.mjs', 'reads server.mjs as text; it starts the test queue tool'],
+  ['test/watcherSetup.test.mjs', 'a made-up process list; it starts PowerShell'],
+  ['test/work/worktrees.test.mjs', 'reads server.mjs as text; it starts git'],
+])
 
 test('the start check itself: what it reads, what it follows, and what it counts as lost', () => {
   const verdicts = text => startsOf(text).map(one => one.kept)
@@ -291,5 +314,16 @@ test('the start check itself: what it reads, what it follows, and what it counts
   assert.deepEqual(verdicts("writeFileSync(file, `spawnSync(process.execPath, ['C:/b/start-board.mjs'])`)"), [false], 'a start in a string nothing here runs')
   assert.deepEqual(verdicts(helper("await runWatchingLog(\n  ['--demo'],\n  startEnv(process.env),\n  'w')")), [true])
   assert.deepEqual(verdicts("unknownHelper([join(board, 'server.mjs')], {})"), [], 'a call that starts nothing (no function of the file, not node\'s) is no start')
+  // Chat 1's third round. H: helpers written as an arrow without brackets, or with a body over several lines, are read.
+  assert.deepEqual(verdicts(`${script}const run = async args => spawn(process.execPath, args, { env: { PATH: 'x' } })\nrun([SCRIPT])`), [false], 'a bracketless arrow helper')
+  assert.deepEqual(verdicts(`${script}const run = async args => spawn(process.execPath, args, { env: { ...process.env } })\nrun([SCRIPT])`), [true])
+  assert.deepEqual(verdicts(`${script}const run = (args, env) => new Promise(done => {\n  const child = spawn(process.execPath, args, { env })\n  child.once('exit', done)\n})\nrun([SCRIPT], { PATH: 'x' })`), [false], 'a helper whose body runs over several lines')
+  assert.deepEqual(verdicts(`${script}const run = (args, env) => new Promise(done => {\n  const child = spawn(process.execPath, args, { env })\n  child.once('exit', done)\n})\nrun([SCRIPT], startEnv(process.env))`), [true])
+  // H, the floor: a file that names a board and starts a process but in which no start is read is named.
+  assert.equal(namesWithoutStart(`${script}const tools = await load()\nspawn('git', ['status'])\ntools.run([SCRIPT], { env: { PATH: 'x' } })`), true, 'a start the reader cannot see')
+  assert.equal(namesWithoutStart(`${script}spawn(process.execPath, [SCRIPT], { env: { PATH: 'x' } })`), false, 'a start it reads (lost or kept) is no miss')
+  assert.equal(namesWithoutStart("const text = readFileSync(join(ROOT, 'server.mjs'), 'utf8')"), false, 'naming without starting anything')
+  // I: a start in code inside another start's arguments is judged by its own env, never by the outer one's.
+  assert.deepEqual(verdicts("execFile(process.execPath, [join(board, 'server.mjs'), '--demo'], { env: { ...process.env } }, () => spawn(process.execPath, [join(board, 'server.mjs')], { env: { PATH: process.env.PATH } }))"), [true, false])
   assert.deepEqual(verdicts(`${script}const x = join(SCRIPT, 'a')\ncp(join(ROOT, 'server.mjs'), to)\nspawn('git', ['status'])\nconst words = ['server.mjs', /'x/]`), [], 'a path, a copy, git and a list are no start')
 })

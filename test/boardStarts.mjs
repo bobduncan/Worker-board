@@ -239,19 +239,32 @@ function isStarter(file, name, depth = 0) {
 
 /** The function `name` of the file, defined before or after `at`: `{ params: [{ text, at }], body: [from, to), open }`, or null. */
 function functionNamed(file, name) {
-  const found = [...file.text.matchAll(new RegExp(String.raw`(?:function\s+${name}\s*\(|\b(?:const|let)\s+${name}\s*=\s*(?:async\s*)?\()`, 'g'))]
-  if (found.length !== 1) return null
-  const open = found[0].index + found[0][0].length
-  const shut = closeOf(file.text, open)
-  const rest = file.text.slice(shut).match(/^\s*(?:=>\s*)?/)[0]
-  const from = shut + rest.length
-  const to = file.text[from] === '{' || file.text[from] === '(' ? closeOf(file.text, from + 1) : file.text.indexOf('\n', from)
-  return { params: partsOf(file.text, open, shut - 1), body: [from, to], open }
+  // function x(...) {}, const x = function (...) {}, const x = (...) => ..., const x = async args => ... (one parameter, no brackets).
+  const heads = [...file.text.matchAll(new RegExp(String.raw`(?:\bfunction\s+${name}\s*\(|\b(?:const|let)\s+${name}\s*=\s*(?:async\s+)?(?:function\b[^(]*\(|\(|(${ID})\s*=>))`, 'g'))]
+  if (heads.length !== 1) return null
+  const head = heads[0]
+  let params
+  let after
+  if (head[1] !== undefined) {
+    // A single parameter without brackets: from its name to its arrow.
+    const at = head.index + head[0].length - head[0].slice(head[0].lastIndexOf(head[1])).length
+    params = [{ text: head[1], at }]
+    after = head.index + head[0].length
+  } else {
+    const open = head.index + head[0].length
+    const shut = closeOf(file.text, open)
+    params = partsOf(file.text, open, shut - 1)
+    after = shut + file.text.slice(shut).match(/^\s*(?:=>\s*)?/)[0].length
+  }
+  while (/\s/.test(file.text[after] ?? '')) after++
+  // A block to its closing bracket; any other body (an arrow's expression) to its own end, over any number of lines.
+  const end = file.text[after] === '{' ? closeOf(file.text, after + 1) : after + expressionAt(file.text, after).length
+  return { params, body: [after, end], open: head.index + head[0].length }
 }
 
 /** The function around `at` whose parameters name `name`: `{ fn, index, member }` (`member` for a destructured one), or null. */
 function parameterAround(file, name, at) {
-  const heads = [...file.text.slice(0, at).matchAll(new RegExp(String.raw`(?:function\s+(${ID})\s*\(|\b(?:const|let)\s+(${ID})\s*=\s*(?:async\s*)?\()`, 'g'))].reverse()
+  const heads = [...file.text.slice(0, at).matchAll(new RegExp(String.raw`(?:\bfunction\s+(${ID})\s*\(|\b(?:const|let)\s+(${ID})\s*=\s*(?:async\s+)?(?:function\b|\(|${ID}\s*=>))`, 'g'))].reverse()
   for (const head of heads) {
     const fn = functionNamed(file, head[1] ?? head[2])
     if (fn === null || at < fn.body[0] || at > fn.body[1]) continue
@@ -389,11 +402,21 @@ export function startsOf(text) {
   const file = fileOf(text)
   const starts = boardStarts(file)
   const judged = one => {
-    if (one.runner !== null) return judged(one.runner)
+    if (one.inString && one.runner !== null) return judged(one.runner)
     // A start in a string that no start of the file runs (a script written to a file, run by another program): not read, so lost.
     if (one.holder === null) return !one.inString && startKept(file, one)
     const runners = starts.filter(other => !other.inString && other.runner === null && new RegExp(`\\b${one.holder}\\b`).test(other.call))
     return runners.length > 0 && runners.every(other => judged(other))
   }
   return starts.map(one => ({ call: one.call, at: one.at, kept: judged(one) }))
+}
+
+/**
+ * Chat 1's floor (H): a file whose code names server.mjs or start-board.mjs (not in an import) and starts a process of node's, but in
+ * which no board start is found: a shape the reader cannot read, unless the file only names the board (test/testApps.test.mjs lists
+ * those, each with why).
+ */
+export function namesWithoutStart(text) {
+  const code = codeOf(text).replace(/^\s*(?:import|export)\b[^\n]*$/gm, '').replace(/\bimport\(\s*(['"`])[^'"`]*\1\s*\)/g, '')
+  return new RegExp(BOARD).test(code) && /(?<![\w$.])(?:spawn|spawnSync|execFile|execFileSync|fork)\s*\(/.test(code) && startsOf(text).length === 0
 }

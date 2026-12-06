@@ -2,11 +2,12 @@
 // marketplaces of the person's setup (they flash windows and steal focus). The tests use stand-ins and temp folders.
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { cleanCodexHome, makePicture, prepareCodexHome, userCodexHome } from '../src/codex.mjs'
 
@@ -105,14 +106,21 @@ test('the person\'s home is CODEX_HOME of the environment, else ~/.codex; the cl
   assert.ok(!slash(home).startsWith(board), `${home} lies inside the board's folder`)
 })
 
-test('B1789: the clean home goes by LOCALAPPDATA at each use, never as it was when this file loaded (a board under test moves it)', { skip: process.platform !== 'win32' ? 'Windows only' : false }, async t => {
+test('B1789: the clean home goes by LOCALAPPDATA at each use, never as it was when codex.mjs loaded (a board under test moves it)', { skip: process.platform !== 'win32' ? 'Windows only' : false }, async t => {
+  // In a process of its own that loads codex.mjs with one Temp LOCALAPPDATA and then moves it to another: even with the home worked out
+  // at load, nothing is written outside this test's folder (never the live board's codex-home).
   const root = await mkdtemp(join(tmpdir(), 'codex-home-at-use-'))
-  const before = process.env.LOCALAPPDATA
-  t.after(async () => {
-    process.env.LOCALAPPDATA = before
-    await rm(root, { recursive: true, force: true })
-  })
-  process.env.LOCALAPPDATA = join(root, 'local')
-  await prepareCodexHome({ userHome: join(root, 'user') })
-  assert.ok((await stat(join(root, 'local', 'worker-board', 'codex-home'))).isDirectory(), 'made under the LOCALAPPDATA of the moment')
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const [loaded, moved] = [join(root, 'loaded'), join(root, 'moved')]
+  const script = `import(${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'codex.mjs')).href)}).then(async codex => {
+    process.env.LOCALAPPDATA = ${JSON.stringify(moved)}
+    await codex.prepareCodexHome({ userHome: ${JSON.stringify(join(root, 'user'))} })
+    const read = await codex.generatedSince({ since: 0 })
+    console.log(JSON.stringify({ folder: read.folder }))
+  })`
+  const run = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, LOCALAPPDATA: loaded }, encoding: 'utf8', windowsHide: true })
+  assert.equal(run.status, 0, run.stderr)
+  assert.ok((await stat(join(moved, 'worker-board', 'codex-home'))).isDirectory(), 'made under the LOCALAPPDATA of the moment')
+  assert.equal(await stat(join(loaded, 'worker-board', 'codex-home')).then(() => true, () => false), false, 'not under the one it loaded with')
+  assert.equal(JSON.parse(run.stdout).folder, join(moved, 'worker-board', 'codex-home', 'generated_images'), 'and read from there')
 })
