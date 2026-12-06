@@ -168,10 +168,41 @@ test('Accept marks the step done as the person; Send back needs a note and makes
     assert.match(items.get('B851').sections.get('Your words')?.join('\n') ?? '', /big jagged teeth/)
     // No new card for it.
     assert.deepEqual((await server(back, NOW + 60 * MIN)).result.filed, [])
+    // B1784 (chat 1): once that fix is built and done, the step waits for its check again by that fix, not by the dropped fix its
+    // check named (resultCheck.mjs `roundFixOf`, its Send back line): no card again.
+    await builtAndDone(back, sent.result.fix)
+    const after = (await readStore(back)).items
+    const again = reviewWaitOf(after.get('B851'), after, null, NOW + 90 * MIN)
+    assert.deepEqual([again.kind, again.fix, again.text], ['check', sent.result.fix, 'waits for its check again'])
   } finally {
     await rm(back, { recursive: true, force: true })
   }
+  // The same for the partner's Send back on the person's behalf ("made by your partner's Send back in Q<n>").
+  const partner = await storeWith({ B851: STEP, B875: FIX })
+  try {
+    await server(partner)
+    const id = cardsOf((await readStore(partner)).items)[0].head.get('Id')
+    const file = join(partner, `${id}.md`)
+    await writeFile(file, (await readFile(file, 'utf8')).replace(/^(Via: accept)$/m, '$1\nRoute: partner'))
+    const sent = await workApi({ chat: 'Partner', action: 'partner-answer', id, text: ['B Send back', 'the top edge needs big jagged teeth'], why: 'the person\'s earlier choice' }, ctx(partner, NOW + MIN, undefined))
+    assert.equal(sent.ok, true, sent.why)
+    const made = (await readStore(partner)).items.get(sent.result.fix)
+    assert.match(made.sections.get('History').join('\n'), /made by your partner's Send back in Q\d+/)
+    await builtAndDone(partner, sent.result.fix)
+    const after = (await readStore(partner)).items
+    const again = reviewWaitOf(after.get('B851'), after, null, NOW + 90 * MIN)
+    assert.deepEqual([again.kind, again.fix], ['check', sent.result.fix])
+  } finally {
+    await rm(partner, { recursive: true, force: true })
+  }
 })
+
+/** A fix made open by a Send back, then built, reported and done (its file edited as the flow would leave it). */
+async function builtAndDone(dir, id) {
+  const file = join(dir, `${id}.md`)
+  const text = await readFile(file, 'utf8')
+  await writeFile(file, text.replace(/^State: .*$/m, 'State: done').replace(/(## History\r?\n(?:- .*\r?\n)*)/, `$1- ${at(-60)} Painter: in progress → review\n- ${at(-80)} server: review → done\n`))
+}
 
 test('a card whose step went on is withdrawn; a step that is blocked or has an open fix gets none', async () => {
   const dir = await storeWith({ B851: STEP, B875: FIX })
