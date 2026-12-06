@@ -23,6 +23,9 @@ for (const name of ['HEAVY_RUN_PRIORITY', 'HEAVY_RUN_MASK', 'HEAVY_RUN_CORES']) 
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const LAND = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n/g, '\n')
+// A text check of land.ps1 that fails with a short line: assert.match would print the whole script, whose words of time limits read
+// as a run stopped by one (tools/pieces.mjs answerOf).
+const has = pattern => assert.ok(pattern.test(LAND), `land.ps1 has no line like ${String(pattern).slice(0, 120)}`)
 
 // Mutants: the level ignored (Low gives 1), a factor over 6 taken, a factor under 1 taken, the levels cut back on a switch to Full.
 test('the rule: Low among the levels seen gives LOW_FACTOR_MAX (6, or less when asked, never more); Full alone gives 1; the levels only grow', () => {
@@ -92,7 +95,7 @@ test('landing.mjs gate-limit: the person\'s level from data/cpu.json (src/cpu.mj
 // Mutants: the main run without it, its line not written, the daily run with it, the mod check without it (chat 1's review: it can refuse).
 test('the wiring: the main run, the reruns and the mod check go by the level, the line follows the main run, the daily run keeps its own', () => {
   // The factors first (Low's caps from the start), then the main run with its level, then its line.
-  assert.match(LAND, /^ {4}Initialize-GateFactor\n {4}\$script:gateCameAt = \[DateTimeOffset\]::UtcNow\.ToUnixTimeMilliseconds\(\)\n {4}\$code = Invoke-GateCommand \$gateBoardCommand \$temp \$script:gateLog -HoldPlace -Minutes \$gateMinutes -Events \$mainEvents -LevelLimit\n {4}Write-LimitLine \$gateMinutes\n/m)
+  has(/^ {4}Initialize-GateFactor\n {4}\$script:gateCameAt = \[DateTimeOffset\]::UtcNow\.ToUnixTimeMilliseconds\(\)\n {4}\$code = Invoke-GateCommand \$gateBoardCommand \$temp \$script:gateLog -HoldPlace -Minutes \$gateMinutes -Events \$mainEvents -LevelLimit\n {4}Write-LimitLine \$gateMinutes\n/m)
   const calls = [...LAND.matchAll(/^\s*\$\w+ = Invoke-GateCommand (.+)$/gm)].map(one => one[1])
   assert.equal(calls.length, 4)
   assert.deepEqual(calls.map(one => / -LevelLimit\b/.test(one)), [true, false, true, true], 'the rerun, the daily run, the main run, the mod check (it can refuse a go-live too)')
@@ -108,12 +111,12 @@ test('the limits: land.ps1\'s are GATE_LIMITS; the go-live line\'s cap is made f
   }
   // Chat 1's review: land.ps1 starts with what Low would give, before landing.mjs answers anything.
   assert.equal(Number(/^\$lowFactorMax = \[double\](\d+)$/m.exec(LAND)?.[1]), LOW_FACTOR_MAX)
-  assert.match(LAND, /^\$script:lowFactorOf = \$lowFactorMax$/m)
-  assert.match(LAND, /^ {2}\$script:lowFactor = Get-Setting 'lowFactor' \$script:lowFactor\n {2}Set-LowFactorStart\n/m)
+  has(/^\$script:lowFactorOf = \$lowFactorMax$/m)
+  has(/^ {2}\$script:lowFactor = Get-Setting 'lowFactor' \$script:lowFactor\n {2}Set-LowFactorStart\n/m)
   assert.equal(landingCapMs(GATE_LIMITS, 1), 4 * 60 * 60_000, 'Full: the 4 hours of before')
   assert.equal(LANDING_CAP_MS, landingCapMs())
   assert.equal(LANDING_CAP_MS, 9 * 60 * 60_000)
-  assert.match(LAND, /^ {2}if \(\$LevelLimit\) \{ \$psi\.EnvironmentVariables\['HEAVY_RUN_MAX_MS'\] = \[string\]\[long\]\(\(\$Minutes \* \$script:lowFactorOf \+ 5\) \* 60000\) \}$/m)
+  has(/^ {2}if \(\$LevelLimit\) \{ \$psi\.EnvironmentVariables\['HEAVY_RUN_MAX_MS'\] = \[string\]\[long\]\(\(\$Minutes \* \$script:lowFactorOf \+ 5\) \* 60000\) \}$/m)
   const now = Date.parse('2026-12-06T20:00:00Z')
   const held = minutes => ({ pid: 1, label: 'test', cwd: 'x', since: new Date(now - minutes * 60_000).toISOString(), startedAt: new Date(now).toISOString(), beat: new Date(now).toISOString() })
   const queueCap = Math.max(GATE_LIMITS.gateMinutes, GATE_LIMITS.rerunMinutes, GATE_LIMITS.modMinutes) * LOW_FACTOR_MAX + 5
