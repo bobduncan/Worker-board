@@ -491,7 +491,8 @@ export function callTracer({
         const keepsDecide = marks.decide !== undefined || (isCut && marks.action !== undefined && fields.action === 'turn-ended')
         const waited = waits.finish({ drop: keepsDecide ? [] : ['decide'] })
         const slowFile = waited.slowFile === null ? null : (() => {
-          const poolMs = probeMax(pool, waited.slowFile.at - waited.slowFile.ms, waited.slowFile.at)
+          // Chat 1's review, finding 1: a thread probe still waiting at the end counts by its age, as the line's poolMax does.
+          const poolMs = probeMax(pool, waited.slowFile.at - waited.slowFile.ms, waited.slowFile.at, poolPending)
           return { op: waited.slowFile.op, file: waited.slowFile.file, ms: waited.slowFile.ms, poolMs, why: fsWhyOf(waited.slowFile.ms, poolMs) }
         })()
         const sent = sentOf(id)
@@ -620,13 +621,22 @@ export function callCause(line) {
 
 const seconds = ms => `${(ms / 1000).toFixed(1)} s`
 
-/** B1718: one call's cause in words: "the store: flush, 3.1 s of 6.7 s", "the hand-over's decide: cause not known, 10.2 s of 14.6 s". PURE. */
+/**
+ * B1718 (chat 1's review, finding 11): a wait in words, with its share when given: "waited for a state build 82% of it", "cause not known
+ * (no timed wait)". The one place for board-slow's words and the tool's. PURE.
+ */
+export function waitWords(wait, pct = null) {
+  const words = wait === 'rest' ? `${WAIT_WORDS.rest} (no timed wait)` : WAIT_WORDS[wait] ?? String(wait)
+  return finite(pct) ? `${words} ${pct}% of it` : words
+}
+
+/** B1718: one call's cause in words: "the store: flush, 3.1 s of 6.7 s", "the hand-over's decide: cause not known (no timed wait), 10.2 s of 14.6 s". PURE. */
 export function callCauseWords(cause) {
   if (cause === null || cause === undefined) return 'no part marked'
   const of = finite(cause.of) ? ` of ${seconds(cause.of)}` : ''
   const where = PART_WORDS[cause.part] ?? cause.part
   if (cause.wait === null) return `${where}, ${seconds(cause.ms)}${of}`
-  return `${where}: ${WAIT_WORDS[cause.wait] ?? cause.wait}${cause.wait === 'rest' ? ' (none of the timed waits)' : ''}, ${seconds(cause.ms)}${of}`
+  return `${where}: ${waitWords(cause.wait)}, ${seconds(cause.ms)}${of}`
 }
 
 /**

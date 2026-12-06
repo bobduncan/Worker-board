@@ -7,8 +7,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  FILE_KINDS, FILE_OPS, WAITS, callCause, callCauseWords, callTracer, fileKindOf, fsWhyOf, outsideCall, slowCause, timed, waitPart,
+  FILE_KINDS, FILE_OPS, WAITS, callCause, callCauseWords, callTracer, fileKindOf, fsWhyOf, outsideCall, slowCause, timed, waitPart, waitWords,
 } from '../src/callTrace.mjs'
+import { stateThread } from '../src/stateThread.mjs'
 import { cached, gitRunner } from '../src/folders.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
@@ -297,6 +298,7 @@ test('decide is timed from the store\'s answer to the decision, and only a turn 
   const line = turn.end()
   assert.deepEqual(line.waits, { action: { store: 100, rest: 0 }, decide: { queue: 1200, build: 9000, rest: 400 } })
   assert.deepEqual(line.cpuParts, { action: { main: 50, other: 30 }, decide: { main: 2000, other: 7000 } })
+  assertShape(line)
   // A next has no decide: the time after its action is its answer's.
   const next = await oneCall(tracer, async () => step(10), { action: 'next', step })
   assert.deepEqual(Object.keys(next.waits), ['action'])
@@ -314,6 +316,7 @@ test('the two probes: a slow file probe with a slow thread probe waited for a th
   await step(0)
   const threads = trace.end()
   assert.deepEqual([threads.fsMax, threads.poolMax, threads.fsWhy], [900, 900, 'threads'])
+  assertShape(threads)
   fileProbe = held()
   poolProbe = held()
   await step(1)
@@ -327,6 +330,7 @@ test('the two probes: a slow file probe with a slow thread probe waited for a th
   await step(0)
   const line = disk.end()
   assert.deepEqual([line.fsMax, line.poolMax, line.fsWhy], [1202, 2, 'disk'])
+  assertShape(line)
   // The rule itself, at its edges.
   assert.equal(fsWhyOf(299, 299), null)
   assert.equal(fsWhyOf(1000, 500), 'threads')
@@ -363,7 +367,14 @@ function assertShape(line) {
     assert.ok(FILE_OPS.includes(line.slowFile.op), line.slowFile.op)
     assert.ok(FILE_KINDS.includes(line.slowFile.file), line.slowFile.file)
     assert.ok(Number.isFinite(line.slowFile.ms))
+    assert.ok(line.slowFile.poolMs === null || Number.isFinite(line.slowFile.poolMs), String(line.slowFile.poolMs))
+    assert.ok([null, 'threads', 'disk'].includes(line.slowFile.why), String(line.slowFile.why))
+    assert.deepEqual(Object.keys(line.slowFile), ['op', 'file', 'ms', 'poolMs', 'why'])
   }
+  // Chat 1's review, finding 14: the probes' fields and the CPU's keys too.
+  if (line.fsWhy !== undefined) assert.ok([null, 'threads', 'disk'].includes(line.fsWhy), String(line.fsWhy))
+  if (line.poolMax !== undefined) assert.ok(line.poolMax === null || Number.isFinite(line.poolMax), String(line.poolMax))
+  for (const used of Object.values(line.cpuParts ?? {})) assert.deepEqual(Object.keys(used), ['main', 'other'])
 }
 
 test('a fault of the measuring never fails a call: a CPU port that throws, a wait off the list', async () => {
@@ -384,7 +395,7 @@ test('the cause of one call: its largest part and what it waited for most there;
   assert.deepEqual(callCause(build), { part: 'decide', wait: 'build', ms: 12_100, of: 14_926 })
   assert.equal(callCauseWords(callCause(build)), 'the hand-over\'s decide: waited for a state build, 12.1 s of 14.9 s')
   const unknown = { ...SHAPE, waits: { decide: { build: 100, rest: 14_000 } } }
-  assert.equal(callCauseWords(callCause(unknown)), 'the hand-over\'s decide: cause not known (none of the timed waits), 14.0 s of 14.9 s')
+  assert.equal(callCauseWords(callCause(unknown)), 'the hand-over\'s decide: cause not known (no timed wait), 14.0 s of 14.9 s')
   const flush = { ...SHAPE, action: 'checked', marks: { ctx: 10, action: 6718, answered: 6720 }, total: 6725, waits: { action: { flush: 3100, rename: 200, rest: 300 } } }
   assert.equal(callCauseWords(callCause(flush)), 'the store: flush, 3.1 s of 6.7 s')
   // A line written before B1718 reads by its part alone.
@@ -418,7 +429,7 @@ test('slowCause and board-slow name each slow action by that same cause; old lin
   const state = { lateCalls: [{ at: at - 5000, ms: 14_926 }, { at: at - 4000, ms: 12_340 }], slowCause: { ...cause, build: 'thread' } }
   const evidence = rule.check(buildView({ state, items: new Map(), now: at }), { seen: new Map(), observed: [] })[0].evidence
   assert.match(evidence, /slow turn-ended: the hand-over's decide \d+% \(waited for a state build \d+% of it\) of 2 calls/)
-  assert.match(evidence, /slow partner-answer: the store \d+% \(cause not known: no timed wait \d+% of it\) of 1 call/)
+  assert.match(evidence, /slow partner-answer: the store \d+% \(cause not known \(no timed wait\) \d+% of it\) of 1 call/)
   assert.match(evidence, /slow take: the store \d+% of 1 call/)
   assert.match(evidence, /by the file probes 1 waited for node's file threads/)
 })
@@ -485,4 +496,110 @@ test('the real case\'s shape through the board\'s own server: a turn end whose d
   assert.equal(decide.rest, 700)
   assert.equal(callCause(line).wait, 'build')
   assert.deepEqual(Object.keys(line.waits.action), ['store', 'rest'])
+})
+
+test('chat 1\'s review, finding 1: a slow file call while node\'s thread probe still waits at the end is a thread wait', async () => {
+  const { tracer, step, clock } = rig({ poolProbe: () => poolProbe.promise })
+  const poolProbe = held()
+  const trace = tracer.open({ request: idAt(clock.t), arrived: clock.t })
+  trace.set({ action: 'next' })
+  await trace.within(async () => {
+    trace.mark('ctx')
+    // The thread probe starts and waits for a thread; the store's read waits 4 s behind the same full threads, and ends.
+    tracer.probe()
+    await timed(() => step(4000), { wait: 'store', op: 'read', file: 'x/B12.md' })
+    trace.mark('action')
+  })
+  const line = trace.end()
+  assert.deepEqual(line.slowFile, { op: 'read', file: 'item', ms: 4000, poolMs: 4000, why: 'threads' })
+  assert.equal(line.fsWhy, null, 'no file probe in this rig: the line says nothing of the disk')
+  assertShape(line)
+  poolProbe.done()
+})
+
+test('chat 1\'s review, findings 2 and 5: work a call fires and forgets behind its own turn (outsideCall) is never its queue', async () => {
+  const { tracer, step } = rig()
+  let fired = null
+  const line = await oneCall(tracer, async () => {
+    await inTurn('C:/store-fire', async () => {
+      // As server.mjs runLater launches a loop run: it queues behind this very turn.
+      outsideCall(() => { fired = inTurn('C:/store-fire', async () => waitPart('store', () => step(50))) })
+      await step(300)
+    })
+  }, { step })
+  await fired
+  // Its own turn's wait was none; the fired run's 50 ms read, after that turn, is no wait of this call either (rest).
+  assert.deepEqual(line.waits, { action: { queue: 0, rest: 350 } })
+})
+
+test('chat 1\'s review, finding 3: the go-live line\'s git is timed as git (server.mjs lineGitIn), a slow ls-remote too', async () => {
+  const { lineGitIn } = await import('../server.mjs')
+  const { tracer, step } = rig()
+  const asked = []
+  const line = await oneCall(tracer, async () => {
+    const found = await lineGitIn({ branch: 'b801-bed' }, {
+      cwd: 'C:/nowhere', timeout: 15_000,
+      git: async args => {
+        asked.push(args[0])
+        await step(args[0] === 'ls-remote' ? 6000 : 40)
+        return args[0] === 'ls-remote' ? { code: 0, out: 'abc123\trefs/heads/b801-bed', err: '' } : { code: 0, out: '', err: '' }
+      },
+    })
+    assert.equal(found.remoteHead, 'abc123')
+  }, { action: 'line', step })
+  assert.deepEqual(asked, ['ls-remote', 'worktree'])
+  assert.deepEqual(line.waits, { action: { git: 6040, rest: 0 } })
+  assert.equal(callCauseWords(callCause({ ...line, total: 6100 })), 'the store: git, 6.0 s of 6.1 s')
+})
+
+test('chat 1\'s review, finding 4: a state thread a call\'s build starts is made outside that call', async () => {
+  const { tracer, step } = rig()
+  let madeInCall = null
+  const builder = stateThread({
+    inLoop: () => ({ built: 'in the loop' }),
+    // A thread that cannot start: its maker would time a wait for the call it runs in.
+    start: () => {
+      madeInCall = timed(() => true, { wait: 'lock' }) === true
+      throw new Error('no thread here')
+    },
+  })
+  const line = await oneCall(tracer, async () => {
+    assert.deepEqual(await builder.build({}, {}), { built: 'in the loop' })
+  }, { step })
+  assert.equal(madeInCall, true)
+  assert.equal(line.waits.action.lock, undefined, JSON.stringify(line.waits))
+})
+
+test('chat 1\'s review, finding 11: one rule for a wait\'s words, with its share', () => {
+  assert.equal(waitWords('build', 82), 'waited for a state build 82% of it')
+  assert.equal(waitWords('rest'), 'cause not known (no timed wait)')
+  assert.equal(waitWords('rest', 80), 'cause not known (no timed wait) 80% of it')
+  assert.equal(waitWords('flush'), 'flush')
+})
+
+test('two kinds that cross in decide: a queue wait inside a build each count whole, rest the time neither ran', async () => {
+  const { tracer, step } = rig()
+  const trace = tracer.open({ request: idAt(SENT), arrived: SENT })
+  trace.set({ action: 'turn-ended' })
+  await trace.within(async () => {
+    trace.mark('ctx')
+    trace.mark('action')
+    const build = held()
+    const building = waitPart('build', () => build.promise)
+    await step(1000)
+    const before = held()
+    void inTurn('C:/store-cross', () => before.promise)
+    const queued = inTurn('C:/store-cross', async () => {})
+    await step(2000)
+    build.done()
+    await step(0)
+    await step(500)
+    before.done()
+    await Promise.all([building, queued])
+    await step(100)
+    trace.mark('decide')
+  })
+  const line = trace.end()
+  assert.deepEqual(line.waits.decide, { queue: 2500, build: 3000, rest: 100 })
+  assertShape(line)
 })

@@ -185,6 +185,22 @@ try {
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * Chat 1's core review of the combo (2026-11-30): the go-live line's git for `branch` in `cwd`: origin's head of it (ls-remote) and the
+ * worktrees that hold it, `{ remoteHead, worktrees }`, or `{ error }`. B1718 (chat 1's review, finding 3): the one network git inside a
+ * work call, each command timed as the wait `git` (callTrace.mjs), so a slow GitHub reads as git, not "cause not known". `git` the tests'.
+ */
+export async function lineGitIn({ branch }, { timeout, cwd, git = gitCall } = {}) {
+  if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return { remoteHead: null, worktrees: [] }
+  const remote = await waitPart('git', () => git(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd, timeout }))
+  if (remote.code !== 0) return { error: `git ls-remote: ${remote.err || remote.code}` }
+  const listed = await waitPart('git', () => git(['worktree', 'list', '--porcelain'], { cwd, timeout }))
+  if (listed.code !== 0) return { error: `git worktree list: ${listed.err || listed.code}` }
+  const worktrees = listed.out.split(/\r?\n\r?\n/).filter(block => block.split(/\r?\n/).includes(`branch refs/heads/${branch}`))
+    .map(block => block.split(/\r?\n/).find(one => one.startsWith('worktree '))?.slice('worktree '.length)).filter(Boolean)
+  return { remoteHead: remote.out.split(/\s+/)[0] || null, worktrees }
+}
 /** The board's own writes into the product plan (src/planWrite.mjs): a data file, so the record survives a restart. */
 const PLAN_WRITES_FILE = join(HERE, 'data', 'plan-writes.json')
 /** Never 0.0.0.0: the board shows private chats and can type into one. */
@@ -1020,6 +1036,11 @@ async function main(args) {
     return afterQueue
   }
   const loops = loopRecord({ now: clock, holders: isDemo ? null : files => fileHolders(files), write: isDemo || config.project === '' ? () => {} : fileLog(resolve(HERE, localFile(config, 'board-errors.log'))), track: trackJob })
+  /**
+   * B1718 (chat 1's review, findings 2, 4, 5): a loop run nobody waits for (fire and forget), started outside every work call's measure
+   * (callTrace.mjs `outsideCall`): a call that starts one is never charged for its reads, its queue or its writes. The one way to launch them.
+   */
+  const runLater = (name, run) => outsideCall(() => void loops.run(name, run))
   /** B404: the checks after a report that run now, by step id; a restart waits for them, the stuck-check pass skips them. */
   const runningChecks = new Map()
   /** B404: set once a restart was asked: the board takes no more work and its loops start nothing new. */
@@ -1247,16 +1268,7 @@ async function main(args) {
   /** P3: the board's git for `line`: the branch's head on origin (null when origin has none) and the worktrees that have it checked out. */
   // Chat 1's core review of the combo (2026-11-30): asked in `workAction` BEFORE the call enters the store's queue, within LINE_GIT_MS, so a
   // slow GitHub never holds every other work call (F74's push check does the same).
-  const lineGitOf = async ({ branch }, { timeout = LINE_GIT_MS } = {}) => {
-    if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return { remoteHead: null, worktrees: [] }
-    const remote = await gitCall(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: HERE, timeout })
-    if (remote.code !== 0) return { error: `git ls-remote: ${remote.err || remote.code}` }
-    const listed = await gitCall(['worktree', 'list', '--porcelain'], { cwd: HERE, timeout })
-    if (listed.code !== 0) return { error: `git worktree list: ${listed.err || listed.code}` }
-    const worktrees = listed.out.split(/\r?\n\r?\n/).filter(block => block.split(/\r?\n/).includes(`branch refs/heads/${branch}`))
-      .map(block => block.split(/\r?\n/).find(one => one.startsWith('worktree '))?.slice('worktree '.length)).filter(Boolean)
-    return { remoteHead: remote.out.split(/\s+/)[0] || null, worktrees }
-  }
+  const lineGitOf = (args, { timeout = LINE_GIT_MS } = {}) => lineGitIn(args, { timeout, cwd: HERE })
   /**
    * Focus 2 (spec 2026-10-18, sections 3 and 6): a move of the Focus page, or a draft of the partner's (the page's route,
    * or the work tool's definition-draft and how-draft through the work API), written into the
@@ -1307,7 +1319,7 @@ async function main(args) {
     const isKnown = Array.isArray(running)
     // B359: the partner's how-draft ended the goal guard's evaluation: back to the usual partner, unless another runs.
     // Stop and rethink: and the steps held for it go free (not awaited: this may run inside the work API's turn).
-    if (done.ok && done.result?.evaluated === true) void loops.run('rethink-free', () => rethinkFreeNow(state))
+    if (done.ok && done.result?.evaluated === true) runLater('rethink-free', () => rethinkFreeNow(state))
     if (done.ok && done.result?.evaluated === true && isKnown && running.length === 0) await partnerMode(state, 'usual', 'the evaluation ended with the how: back to the usual partner')
     // 2026-10-24: Fable was for the evaluation that ended only: one that still runs keeps its own mode (Opus unless the person's A).
     else if (done.ok && done.result?.evaluated === true && isKnown) await loops.run('evaluations', async () => partnerModeNow(state, mode => `the evaluation ended with the how; another still runs, on ${PARTNER_MODES[mode].label}`))
@@ -1510,7 +1522,7 @@ async function main(args) {
   }
   const withdrawGuardAsk = (id, why) => {
     if (typeof id !== 'string' || !/^Q\d+$/.test(id)) return
-    void loops.run('guard', async () => {
+    runLater('guard', async () => {
       const done = await workAction({ action: 'withdraw', id, why }, 'server')
       // One that is no longer open (answered meanwhile) needs nothing.
       if (!done.ok && done.status !== 409) throw new Error(`${id} could not be withdrawn: ${done.why}`)
@@ -2405,7 +2417,7 @@ async function main(args) {
         const accountNow = account === null ? null : await loops.run('app-account', () => account.read())
         // B1283, chat 1's review (the deadlock): the ask is filed and kept AFTER the read, not awaited: it writes through the work API,
         // whose write waits for a state read, which is this read.
-        if (account !== null && !isShowOnly) void loops.run('app-account-ask', () => account.tend())
+        if (account !== null && !isShowOnly) runLater('app-account-ask', () => account.tend())
         if (accountNow?.away === true && !isShowOnly) await loops.run('app-account-import', () => account.importMissing())
       })
       // B1579: the loop hands the thread only these small results it keeps itself; the thread reads the sources (src/stateBuild.mjs).
@@ -2484,7 +2496,7 @@ async function main(args) {
       // background (stale while revalidate), never reset: a reset would make the chat's next `work next` wait for a whole read.
       // Chat 1's third review: only while the kept state still lacks the session (a take, hands or typed call often waited for a
       // read that shows it), and as a loop, so one failed read shows until the next good one and no longer.
-      if (body !== null && typeof body === 'object' && movedBodies.delete(body) && isUnknownSession(body, readState.last() ?? {})) void loops.run('state-revalidate', () => readState.revalidate())
+      if (body !== null && typeof body === 'object' && movedBodies.delete(body) && isUnknownSession(body, readState.last() ?? {})) runLater('state-revalidate', () => readState.revalidate())
     }
   }
   // B319: the Workers mod this folder carries against the one the PC runs (one per PC, for every project's board).
@@ -2590,7 +2602,7 @@ async function main(args) {
     if (checked?.ok === true) hearing?.heard(clock())
     const entryAfter = checked?.ok === true && reports !== null ? reports.get(checked.chat) : undefined
     // T13: a kept report is written to data/reports.json a moment later.
-    if (entryAfter !== entryBefore) reportsSave?.changed()
+    if (entryAfter !== entryBefore) outsideCall(() => reportsSave?.changed())
     const after = entryAfter?.state ?? null
     if (before !== 'idle' && after === 'idle') {
       readState.reset()
@@ -3231,7 +3243,7 @@ async function main(args) {
     })
     const lookAtLine = () => {
       if (isClosing) return
-      void loops.run('golive-line', async () => {
+      runLater('golive-line', async () => {
         const done = await runner.pass()
         if (done.did === 'error') throw new Error(typeof done.step === 'string' ? `${done.step}: ${done.why}` : String(done.why))
       })
@@ -3452,7 +3464,8 @@ async function main(args) {
     else console.log(`Wake: could not wake ${who} at ${timeOf(attempt.verdictAt)}: ${triedWords([attempt], timeOf).join('; ')}.`)
   }
   const wakesChanged = () => {
-    wakesSave?.changed()
+    // B1718: the save's timer is armed outside any call (its file calls are no call's own).
+    outsideCall(() => wakesSave?.changed())
     readState.reset()
   }
   /** Change 4: the resume list while the person resumes (pause.mjs `pauseAnswer`), for the needs of case B.2. */
@@ -4095,8 +4108,7 @@ async function main(args) {
     // B529: a board process that does not run the loops takes no write of its page: its words would wait in an outbox
     // no chat takes from. It names the page of the one that runs them.
     mayWrite: async () => {
-      // B1718: the loop lock's check is the wait `lock` (before a work call's action: its own mark `lock` too).
-      if (LOOP_LOCK === null || await waitPart('lock', () => ownsLoops())) return null
+      if (LOOP_LOCK === null || await ownsLoops()) return null
       const port = await loopHolderPort()
       return `Another board process of this project runs the loops: do this on its page${port === null ? '' : `, http://${HOST}:${port}/`}.`
     },
@@ -4147,7 +4159,7 @@ async function main(args) {
       // background: the switch answers at once; a check running already, no partner chat or nothing open is skipped quietly).
       if (checked.key === 'autopilot' && checked.value === true && workDir !== null && !isShowOnly) {
         await loops.run('autopilot', async () => autopilotNow(await readState(), { sweep: true }))
-        void loops.run('autopilot', async () => { await obsoleteStart({ by: 'autopilot' }) })
+        runLater('autopilot', async () => { await obsoleteStart({ by: 'autopilot' }) })
       }
       return { ok: true, result: boardSettingsNow() }
     }),
@@ -4606,7 +4618,7 @@ async function main(args) {
       if (done.ok && body?.action === 'resume-all' && !isShowOnly) {
         const state = await readState()
         // T13 part 4, change 4: and the wake's minute at once (a launch when no chat runs; the hands wake the rest).
-        void loops.run('opener', () => wakePass(state))
+        runLater('opener', () => wakePass(state))
         const main = resumeTypeTo(state)
         const typed = main === null ? null : await sayNow({ to: main, command: 'resume' }, { isOnce: true })
         return { ok: true, result: { ...done.result, typed: typed?.ok === true } }

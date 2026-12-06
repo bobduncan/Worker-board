@@ -37,7 +37,7 @@ import { BOARD_TRIES } from '../../refineGate.mjs'
 import { rebuildHoldOf } from '../../goalGuard.mjs'
 import { DEAF_KEEP_MS, deafNotOffMs } from '../../hearing.mjs'
 import { isSleep, stallWords } from '../../stallWords.mjs'
-import { PART_WORDS, WAIT_WORDS } from '../../callTrace.mjs'
+import { PART_WORDS, waitWords as waitWordsOf } from '../../callTrace.mjs'
 import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
 import { isRethinkHold, rethinkWords } from '../../work/rethink.mjs'
@@ -1596,13 +1596,8 @@ function fsWhyWords(whys) {
   return said.length === 0 ? '' : `; by the file probes ${said.join(', ')}`
 }
 
-/**
- * B1718: what the group's calls waited for most inside that part (callTrace.mjs `callCause`): " (waited for a state build 70% of it)",
- * " (cause not known: no timed wait 80% of it)"; nothing for calls traced before B1718.
- */
-const waitWords = one => (typeof one.wait !== 'string' ? '' : one.wait === 'rest'
-  ? ` (${WAIT_WORDS.rest}: no timed wait${Number.isFinite(one.waitPct) ? ` ${one.waitPct}% of it` : ''})`
-  : ` (${WAIT_WORDS[one.wait] ?? one.wait}${Number.isFinite(one.waitPct) ? ` ${one.waitPct}% of it` : ''})`)
+/** B1718: what the group's calls waited for most inside that part (callTrace.mjs `callCause`, its words `waitWords`); nothing for calls traced before B1718. */
+const waitWords = one => (typeof one.wait !== 'string' ? '' : ` (${waitWordsOf(one.wait, one.waitPct)})`)
 
 /** B1631: the most characters of the named slow actions; the rest of what the incident keeps is for the cause's other words. */
 const SLOW_WORDS_CHARS = INCIDENT_EVIDENCE_CHARS - 700
@@ -1623,7 +1618,8 @@ function slowWords(cause) {
     Number.isFinite(one.inFlight) ? `${one.inFlight} in flight at most` : null,
     !Number.isFinite(one.rebuilds) ? null : one.rebuilds === 0 ? 'no state rebuild' : `up to ${one.rebuilds} state rebuild${one.rebuilds === 1 ? '' : 's'} in one call`,
   ].filter(Boolean).join(', '))
-  const short = slow.map(one => `${one.action} (${one.part === null ? 'no part marked' : PART_WORDS[one.part] ?? one.part})`)
+  // B1718 (chat 1's review, finding 11): with the wait, so two groups of one action and part never read alike.
+  const short = slow.map(one => `${one.action} (${one.part === null ? 'no part marked' : PART_WORDS[one.part] ?? one.part}${typeof one.wait === 'string' ? `: ${waitWordsOf(one.wait)}` : ''})`)
   // The first `count` in full, the others up to `named` by action and part alone, the rest counted.
   const wordsOf = (count, named) => {
     const rest = [...short.slice(count, named), ...(named < slow.length ? [`and ${slow.length - named} more`] : [])]
