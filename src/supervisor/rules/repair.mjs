@@ -958,19 +958,19 @@ const AGAIN_TAIL = ' again'
 const NEVER_ARRIVED = ['dropped', 'expired', 'failed']
 
 /**
- * Chat 1's review (item 2): the key the case's word goes under now, or null for none. A word under the key that closed as dropped, expired
+ * Chat 1's review (item 2): the key the case's word goes under now. A word under the key that closed as dropped, expired
  * or failed never arrived (a chat whose mod was unloaded, a held link): `wakeOr` would find it and wait for it for good, so such a word counts
- * as not sent and the word goes once more under `<key> again`; with both of them ended nothing more goes (two tries at most).
+ * as not sent and the word goes once more under `<key> again`; the second word is then judged by `wakeOr` as any (waiting or arrived: `woken` for 10 min; ended too: nothing, as `wakeOr` finds it and
+ * has no other way), so two tries at most.
  */
 function quietKeyOf(key, outbox) {
   const words = outbox.filter(message => message.syncKey === key || message.syncKey === `${key}${AGAIN_TAIL}`)
   const again = words.some(message => message.syncKey === `${key}${AGAIN_TAIL}`)
-  const ended = tail => {
-    const mine = words.filter(message => message.syncKey === `${key}${tail}`)
+  const ended = () => {
+    const mine = words.filter(message => message.syncKey === key)
     return mine.length > 0 && mine.every(message => message.retriedAs === undefined && NEVER_ARRIVED.includes(message.state))
   }
-  if (!again) return ended('') ? `${key}${AGAIN_TAIL}` : key
-  return ended(AGAIN_TAIL) ? null : `${key}${AGAIN_TAIL}`
+  return again || ended() ? `${key}${AGAIN_TAIL}` : key
 }
 
 /**
@@ -995,7 +995,6 @@ function quietHolder(view) {
     const on = holder.task?.stepId ?? null
     if (on !== null && on !== id) continue
     const key = quietKeyOf(`quiet-holder ${id} ${stamp(late.since)}`, view.outbox ?? [])
-    if (key === null) continue
     const fix = wakeOr(key, { do: 'wake', chat: holder.name, id, text: quietHolderWords(id, late, view.now), quiet: true }, null)
     if (fix !== null) found.push(finding('quiet-holder', key, id, `${id}: no checkpoint from ${holder.name} for ${hoursOf(late.quiet)}`, fix))
   }
