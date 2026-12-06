@@ -775,7 +775,7 @@ test('F55: a dead owner\'s lock, a lapsed lock and a claim left behind (a proces
   file = ''
   claim.store.text = JSON.stringify({ pid: 9, port: 4312, at: clock })
   dead.add(9)
-  assert.equal(await me(), false, 'a dead process\'s claim is taken away, and that is this round')
+  assert.equal(await me(), null, 'a dead process\'s claim is taken away, and that is this round')
   assert.deepEqual([file, claim.store.text], ['', null], 'nothing written yet; the claim is gone')
   assert.equal(await me(), true, 'the next ask claims and writes')
   assert.deepEqual([JSON.parse(file).pid, claim.store.text], [7, null])
@@ -783,13 +783,13 @@ test('F55: a dead owner\'s lock, a lapsed lock and a claim left behind (a proces
   dead.clear()
   file = ''
   claim.store.text = JSON.stringify({ pid: 9, port: 4312, at: clock - CLAIM_STALE_MS - 1 })
-  assert.deepEqual([await me(), claim.store.text], [false, null], 'a claim past CLAIM_STALE_MS is abandoned')
+  assert.deepEqual([await me(), claim.store.text], [null, null], 'a claim past CLAIM_STALE_MS is abandoned')
   assert.equal(await me(), true)
   assert.equal(JSON.parse(file).pid, 7)
   // a torn claim (cut off mid-write): abandoned too
   file = ''
   claim.store.text = '{"pid":9,"po'
-  assert.deepEqual([await me(), claim.store.text], [false, null], 'a torn claim is abandoned')
+  assert.deepEqual([await me(), claim.store.text], [null, null], 'a torn claim is abandoned')
   assert.equal(await me(), true)
   // a live young claim of another: theirs; nothing is taken away or written
   file = ''
@@ -800,7 +800,7 @@ test('F55: a dead owner\'s lock, a lapsed lock and a claim left behind (a proces
   file = ''
   claim.store.text = JSON.stringify({ pid: 9, port: 4312, at: clock })
   const vanishing = loopOwner({ read: async () => file, write: async text => { file = text }, claim: { ...claim, read: async () => { claim.store.text = null; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) } }, alive: () => true, pid: 7, port: 4310, now: () => clock })
-  assert.deepEqual([await vanishing(), file], [false, ''])
+  assert.deepEqual([await vanishing(), file], [null, ''], 'B1708: no answer, as for an abandoned claim')
   assert.equal(await me(), true)
   // a write that fails under the claim: the claim is let go of and the failure is the gate\'s (a no)
   file = ''
@@ -826,11 +826,11 @@ test('F55: a dead owner\'s lock, a lapsed lock and a claim left behind (a proces
   claim.store.text = JSON.stringify({ pid: 9, port: 4312, at: clock })
   const heldCreate = loopOwner({ read: async () => file, write: async text => { file = text }, claim: { ...claim, create: async () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }) } }, alive: () => true, pid: 7, port: 4310, now: () => clock })
   file = ''
-  assert.deepEqual([await heldCreate(), file, JSON.parse(claim.store.text).pid], [false, '', 9])
+  assert.deepEqual([await heldCreate(), file, JSON.parse(claim.store.text).pid], [null, '', 9])
   claim.store.text = JSON.stringify({ pid: 9, port: 4312, at: clock })
   const heldClaim = loopOwner({ read: async () => file, write: async text => { file = text }, claim: { ...claim, read: async () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }) } }, alive: () => true, pid: 7, port: 4310, now: () => clock })
   file = ''
-  assert.deepEqual([await heldClaim(), file, JSON.parse(claim.store.text).pid], [false, '', 9])
+  assert.deepEqual([await heldClaim(), file, JSON.parse(claim.store.text).pid], [null, '', 9])
   claim.store.text = null
   // Review 4: a removal that fails changes no answer (the claim stays; it is abandoned at the next claim of another)
   file = ''

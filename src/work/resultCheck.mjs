@@ -258,7 +258,7 @@ export function fewPointsWhy(id, item, ticked, { fixOnly = false } = {}) {
   if (ticked >= owed.length) return null
   const head = fixOf === null
     ? `${id} has ${owed.length} agreed points: tick each of them in "points" (pass:, fail: or ask:), not ${ticked}.`
-    : `${id} is a fix of ${fixOf}: tick each of its ${owed.length} agreed points, every fail text and every "Makes pass" line of its What we build, not ${ticked}.`
+    : `${id} is a fix of ${fixOf}: tick each of its ${owed.length} agreed points, every fail text, every "Makes pass" line of its What we build and its "Target N:" line where it has one, not ${ticked}.`
   return [head, ...selfCheckPointLines(owed)].join('\n')
 }
 
@@ -317,7 +317,14 @@ const missWords = miss => [miss.fails.length > 0 ? `fails ${miss.fails.length} p
 const missIt = miss => (miss.fails.length > 0 && miss.under === null ? (miss.fails.length === 1 ? 'it' : 'them') : 'that')
 
 /** The refusal (409) of a first report whose self-check misses: fix it in this step now; a second report with the same miss goes through. */
-export const selfCheckRefused = (id, miss) => `Your self-check ${missWords(miss)}: fix ${missIt(miss)} in ${id} now, then report (a point only the person can judge is an "ask:" point). When it cannot pass in this step, report again with the same points and say why in the result: the result check then decides.`
+// First-check-pass (chat 1's review, 2): under the target, the look rule of roles/worker.md, not "report again"; a failed point keeps it.
+export const selfCheckRefused = (id, miss) => [`Your self-check ${missWords(miss)}: fix ${missIt(miss)} in ${id} now, then report (a point only the person can judge is an "ask:" point).`,
+  ...(miss.fails.length > 0 ? [`When ${miss.under === null ? 'it' : 'a failed point'} cannot pass in this step, report again with the same points and say why in the result: the result check then decides.`] : []),
+  ...(miss.under === null ? [] : [`A look under its target: ask the person "keep it at ${miss.under.scored}, or try again?" before you report (roles/worker.md, the self-check).`]),
+  POINT_MOVED].join(' ')
+
+/** First-check-pass (B1653, B1786, B1718: points changed with no note in time): the refusal names the rule of roles/worker.md, the self-check. */
+export const POINT_MOVED = 'A point chat 1, the partner or a review moved or changed needs Main\'s work note with "Changes point:" / "Now:" lines before you report again: the check follows the note, not your words (roles/worker.md, the self-check).'
 
 /** What the answer says when a report with the same miss goes through: the check will fail it. */
 export const selfCheckStands = miss => `Your self-check still ${missWords(miss)}: the result check will fail ${missIt(miss)} and make a fix step.`

@@ -581,8 +581,11 @@ function wordLines(view, now) {
 function limitLines(view, now) {
   // B601: a reading older than `oldReadingMinutes` says how old it is.
   const age = value => ((readingAgeMinutes(value, now) ?? 0) > view.settings.oldReadingMinutes ? ` (old: ${readingAgeMinutes(value, now)} min)` : '')
+  // B1725 point 11: a limit without a reading says so, with no percent and no time; point 9: a stop by a reading that is not the account in
+  // use's says that a lookup on this account ends it.
   const limit = (name, value) => (value === null || value === undefined ? `${name}: not known`
-    : `${name}: ${Math.round(value.used)}% used (${value.level}), read at ${dayClockOf(value.at, now)}${age(value)}${Number.isFinite(value.resetsAt) ? `, resets at ${dayClockOf(value.resetsAt, now)}` : ''}`)
+    : value.level !== 'full' && !Number.isFinite(value.used) ? `${name}: no reading${value.noneAt !== undefined ? ' (the account in use names no such limit)' : ''}`
+    : `${name}: ${Math.round(value.used)}% used (${value.level}), read at ${dayClockOf(value.at, now)}${age(value)}${Number.isFinite(value.resetsAt) ? `, resets at ${dayClockOf(value.resetsAt, now)}` : ''}${value.byOther === true ? ' (a reading of another account, or one nobody knows the account of: a lookup on the account in use ends it)' : ''}`)
   const pause = view.pause === null || view.pause === undefined ? 'pause: none known'
     : `pause: ${view.pause.state ?? 'not known'}${Number.isFinite(view.pause.since) ? ` since ${dayClockOf(view.pause.since, now)}` : ''}`
   return [

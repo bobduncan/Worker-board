@@ -171,7 +171,8 @@ function staleSuspended(view, ctx) {
     } else if (Number.isFinite(held.since) && window !== null && view.now - held.since > window) {
       why = `its pause began ${Math.floor((view.now - held.since) / HOUR)} h ago, longer than ${LIMIT_WORDS[held.limit]} lasts`
       since = held.since + window
-    } else if (held.by === 'app' && limit !== null && !isFull && Number.isFinite(limit.used) && limit.used < 100 && Number.isFinite(limit.at) && limit.at > (held.since ?? Infinity)) {
+    // B1725 point 7: the app's stop ends below the stop line (one at or over it keeps the stop), as the state lifts it (limits.mjs pauseLifted).
+    } else if (held.by === 'app' && limit !== null && !isFull && Number.isFinite(limit.used) && limit.used < (Number.isFinite(limit.stopAt) ? limit.stopAt : 100) && Number.isFinite(limit.at) && limit.at > (held.since ?? Infinity)) {
       why = `${LIMIT_WORDS[held.limit] ?? held.limit} shows ${Math.round(limit.used)}% used`
     }
     if (why === null || isFull) continue

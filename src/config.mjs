@@ -7,6 +7,7 @@ import { EFFORTS, MODELS, modelIds } from './work/effort.mjs'
 import { parseRoutingPolicy } from './work/routing/policy.mjs'
 import { ASSET_KINDS, DEFAULT_PROVIDERS, PROVIDERS } from './providers/index.mjs'
 import { PICTURE_PLACES, isPictures } from './picturesSetup.mjs'
+import { appEnv, outsideWords } from './testApps.mjs'
 
 /**
  * B300: the work store's reconciler (src/work/reconcile.mjs). A step held by a chat that is not running is flagged after
@@ -678,7 +679,9 @@ const isFolder = path => stat(path).then(info => info.isDirectory(), () => false
  * only a marker, `.user-data-left.<id>`. A marker is followed before the folder that holds it, and every folder in
  * Claude-Data is looked at after the usual places.
  */
-export async function appFolder(env, platform = process.platform, { list = readdir, there = isFolder } = {}) {
+export async function appFolder(given, platform = process.platform, { list = readdir, there = isFolder } = {}) {
+  // B1789: a test's search goes in Temp (src/testApps.mjs), and a folder found outside it is refused below: the one place of both.
+  const env = appEnv(given, { platform })
   const byUpper = new Map(Object.entries(env).map(([name, value]) => [name.toUpperCase(), value]))
   const [roaming, local, home] = ['APPDATA', 'LOCALAPPDATA', 'HOME'].map(name => byUpper.get(name) ?? '')
   const places = []
@@ -699,7 +702,12 @@ export async function appFolder(env, platform = process.platform, { list = readd
     }
     if (moved !== null) for (const name of await list(moved).catch(() => [])) places.push(join(moved, String(name)))
   } else if (home !== '') places.push(platform === 'darwin' ? join(home, 'Library', 'Application Support', 'Claude') : join(home, '.config', 'Claude'))
-  for (const place of new Set(places)) if (await there(join(place, 'claude-code-sessions'))) return place
+  for (const place of new Set(places)) {
+    if (!(await there(join(place, 'claude-code-sessions')))) continue
+    const outside = outsideWords(place, env, platform)
+    if (outside !== null) throw new BrokenConfig(outside)
+    return place
+  }
   return null
 }
 
@@ -785,6 +793,8 @@ export const settingFileFor = (config, configFile, key) => (typeof config?.setti
 
 /** The settings in `file`. A broken file throws `BrokenConfig`; a missing one leaves the defaults (B127 takes that). */
 export async function loadConfig(file, env = process.env, platform = process.platform) {
+  // B1789: a test's board searches for the app, and fills %APPDATA% and %LOCALAPPDATA%, in Temp (src/testApps.mjs).
+  env = appEnv(env, { platform })
   let text = null
   try {
     text = await readFile(file, 'utf8')

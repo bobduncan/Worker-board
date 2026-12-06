@@ -2633,33 +2633,38 @@ function dayClock(at, now) {
   return isToday ? clock(at) : `${WEEKDAYS[then.getDay()]} ${clock(at)}`
 }
 
+/** B1725: whether the board has a figure of a limit whose window still runs (else the page says "no reading": no percent, no time). */
+const isLimitRead = limit => limit !== null && limit !== undefined && (limit.level === 'full' || Number.isFinite(limit.used))
+
 /**
  * What the head shows of the limits: `five` and `week` as `{ name, value, width, tone, under }` (null for a limit
  * nothing is known of) and `age`, how old the figure is. Null when neither is known. `tone` is the limit's level:
- * `ok`, `warn` from about 80%, `full` when it is reached.
+ * `ok`, `warn` from about 80%, `full` when it is reached. B1725 point 11: a limit without a reading (its window is over, or the
+ * account in use names no such limit) says "no reading", with no percent and no time; so does the 5-hour limit when only the week was
+ * ever read.
  */
 function limitsView(limits, now) {
   const [five, week] = [limits?.fiveHour ?? null, limits?.week ?? null]
   if (five === null && week === null) return null
-  const width = limit => (limit.level === 'full' ? 100 : Math.max(0, Math.min(100, Math.round(limit.used))))
+  const width = limit => (limit.level === 'full' ? 100 : isLimitRead(limit) ? Math.max(0, Math.min(100, Math.round(limit.used))) : 0)
   const fiveUnder = () => {
-    if (five.resetAt !== null) return `reset at ${clock(five.resetAt)}`
     if (five.resetsAt === null) return 'reset time not known yet'
     return `${five.level === 'full' ? 'work goes on at' : 'resets'} ${clock(five.resetsAt)} · in ${span(five.resetsAt - now)}`
   }
-  // The age is that of a figure something gave: an empty bar after a reset is the board's own conclusion.
-  const read = [five, week].filter(limit => limit !== null && limit.resetAt === null).map(limit => limit.at)
+  const noReading = name => ({ name, value: 'no reading', width: 0, tone: 'ok', under: '' })
+  // The age is that of a figure something gave: a limit without a reading has none.
+  const read = [five, week].filter(isLimitRead).map(limit => limit.at)
   const newest = read.length === 0 ? null : Math.max(...read)
   return {
-    five: five === null ? null : { name: '5-hour limit', value: five.level === 'full' ? 'Limit reached' : `${Math.round(five.used)}% used`, width: width(five), tone: five.level, under: fiveUnder() },
-    week: week === null ? null : {
+    five: five === null ? noReading('5-hour limit') : !isLimitRead(five) ? noReading('5-hour limit') : { name: '5-hour limit', value: five.level === 'full' ? 'Limit reached' : `${Math.round(five.used)}% used`, width: width(five), tone: five.level, under: fiveUnder() },
+    week: week === null ? null : !isLimitRead(week) ? noReading('Week') : {
       name: 'Week',
       value: week.level === 'full' ? 'Reached' : `${Math.round(week.used)}%`,
       width: width(week),
       tone: week.level,
       under: week.resetsAt === null ? 'reset not known' : `${week.level === 'full' ? 'until' : 'resets'} ${dayClock(week.resetsAt, now)}`,
     },
-    age: newest === null ? { text: 'no figure since the reset', isOld: false } : { text: `read ${ago(newest, now)}`, isOld: now - newest > LIMIT_OLD_MS },
+    age: newest === null ? { text: 'no reading', isOld: false } : { text: `read ${ago(newest, now)}`, isOld: now - newest > LIMIT_OLD_MS },
   }
 }
 
@@ -3493,12 +3498,12 @@ function simpleView({ focus = null, counts = {}, limits = null, milestone = null
   const busy = counts?.working ?? 0
   const five = limits?.fiveHour ?? null
   let limit = null
-  if (five !== null) {
+  // B1725 point 11: without a reading (also when only the week was ever read) "no reading", with no percent and no time.
+  if (five !== null && (five.level === 'full' || Number.isFinite(five.used))) {
     const full = five.level === 'full'
-    const reset = five.resetAt !== null && five.resetAt !== undefined ? ` · reset at ${clock(five.resetAt)}`
-      : five.resetsAt === null || five.resetsAt === undefined ? '' : ` · ${full ? 'work goes on at' : 'resets'} ${clock(five.resetsAt)}`
+    const reset = five.resetsAt === null || five.resetsAt === undefined ? '' : ` · ${full ? 'work goes on at' : 'resets'} ${clock(five.resetsAt)}`
     limit = { text: `5-hour ${full ? 'limit reached' : `${Math.round(five.used)}%`}${reset}`, tone: five.level }
-  }
+  } else if (five !== null || (limits?.week ?? null) !== null) limit = { text: '5-hour no reading', tone: 'ok' }
   void now
   return { bar, busy: { text: `${busy} of ${all} workers busy`, isBusy: busy > 0 }, limit }
 }

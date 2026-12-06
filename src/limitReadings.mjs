@@ -27,11 +27,19 @@ export function readingsKeeper(read) {
 /**
  * B1707 (chat 1's review of 8929fb65): the write back after a state build, for one `loops.run('limit-readings', ...)`: it throws the
  * look's read error (so the failure shows, and nothing is written over the kept file), writes `now` when it differs from what was
- * read, and otherwise does nothing; it counts as working only after a read that worked.
+ * read, and otherwise does nothing; it counts as working only after a read that worked. B1725 (chat 1's review, finding 5): with
+ * `reread` and `merge`, the file is read again here and `merge` (limits.mjs `keptReadings`) of what it holds now and `now` is written
+ * when it differs from it, so a reading written beside the build (the hand's lookup) is never written over; a read that fails throws.
  */
-export async function writeBackReadings({ look, now, write }) {
+export async function writeBackReadings({ look, now, write, reread = null, merge = null }) {
   if (look.error !== null) throw look.error
-  if (JSON.stringify(now) !== JSON.stringify(look.readings)) await write(JSON.stringify(now))
+  if (reread === null || merge === null) {
+    if (JSON.stringify(now) !== JSON.stringify(look.readings)) await write(JSON.stringify(now))
+    return
+  }
+  const disk = await reread()
+  const next = merge([...disk, ...now])
+  if (JSON.stringify(next) !== JSON.stringify(disk)) await write(JSON.stringify(next))
 }
 
 /**
