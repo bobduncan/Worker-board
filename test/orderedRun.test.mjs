@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import os from 'node:os'
 import { basename, join } from 'node:path'
 import test from 'node:test'
@@ -13,7 +14,7 @@ import { gateVerdict } from '../src/landing.mjs'
 import { ownFailures, readRun } from '../src/testEvents.mjs'
 import openFilesReporter, { listedReporter } from '../tools/openFilesReporter.mjs'
 import { optionsOf } from '../tools/orderedRun.mjs'
-import { ORDERED_RUN, runTests, startedFiles } from '../tools/test.mjs'
+import { ORDERED_RUN, runTests, startedFiles, stopTree } from '../tools/test.mjs'
 
 // Each real run works in its own temporary folder (`cwd`), as test/testRun.test.mjs's do: a stopped run ends what was started inside its folder
 // (stopInside), so in the task folder it would end the other tests that run beside it (it did, 2026-12-05).
@@ -123,10 +124,13 @@ test('the files start in the order given: node --test sorts them', { timeout: 60
 
 // Two files that each wait for the other: they pass only when both run at once. Mutant (the mutants found it untested): the runner without the
 // concurrency it is given (run() then takes one file at a time, and node --test's 2 at once would not hold).
-test('the files run as many at once as runTests gives, both ways', { timeout: 60_000 }, async (t) => {
+// Each goes on as soon as the other's mark is there (B1716's go-live, 2026-12-06: under a gate's load a node start can take seconds; it waited
+// 10 s). Only one that runs alone gives up, after MEET_LIMIT_MS, with the same "ran alone" as before.
+const MEET_LIMIT_MS = 60_000
+test('the files run as many at once as runTests gives, both ways', { timeout: 180_000 }, async (t) => {
   const folder = folderOf(t, {})
   const mark = (name) => JSON.stringify(join(folder, `${name}.mark`))
-  const meets = (me, other) => `${T}import { existsSync, writeFileSync } from 'node:fs'\ntest('meets ${other}', async () => {\n  writeFileSync(${mark(me)}, '')\n  for (let i = 0; i < 100 && !existsSync(${mark(other)}); i += 1) await new Promise((done) => setTimeout(done, 100))\n  if (!existsSync(${mark(other)})) throw new Error('ran alone')\n})\n`
+  const meets = (me, other) => `${T}import { existsSync, writeFileSync } from 'node:fs'\ntest('meets ${other}', async () => {\n  writeFileSync(${mark(me)}, '')\n  const until = Date.now() + ${MEET_LIMIT_MS}\n  while (!existsSync(${mark(other)}) && Date.now() < until) await new Promise((done) => setTimeout(done, 100))\n  if (!existsSync(${mark(other)})) throw new Error('ran alone')\n})\n`
   writeFileSync(join(folder, 'x.test.mjs'), meets('x', 'y'))
   writeFileSync(join(folder, 'y.test.mjs'), meets('y', 'x'))
   const files = ['x', 'y'].map((name) => join(folder, `${name}.test.mjs`).replace(/\\/g, '/'))
@@ -134,7 +138,8 @@ test('the files run as many at once as runTests gives, both ways', { timeout: 60
     for (const name of ['x', 'y']) rmSync(join(folder, `${name}.mark`), { force: true })
     const out = sink()
     const code = await runTests({ files, cores: 4, start: realStart(), env: {}, cwd: folder, out: out.stream, err: out.stream, eventsFile: join(folder, `e-${ordered}.jsonl`), ordered })
-    assert.equal(code, 0, `ordered ${ordered}: ${out.seen.text}`)
+    // The failed cases and their errors, not the whole run: its summary's "cancelled 0" reads as a time limit to tools/pieces.mjs.
+    assert.equal(code, 0, `ordered ${ordered}: ${out.seen.text.split('\n').filter((line) => /^\s*(?:✖ |Error)/.test(line)).join(' | ')}`)
   }
 })
 
@@ -148,28 +153,82 @@ test('a run of no files, or of a file that is not there, is never green', { time
   assert.equal(code, 1)
 })
 
-test('a run that stalls is stopped with its files\' processes: none stays behind', { timeout: 60_000 }, async (t) => {
+// The hanging file's process is known by a connection of its own to this test, not by its pid (B1716's go-live, 2026-12-06: under a gate's load
+// its pid still answered 5 s after the stop; Windows ends a stopped process only once its threads get to run, and may give its pid to another).
+// The connection closes when that very process ends, and only then. The run's clock stands still until the file is connected, so the stall
+// (3 s awake without output) always comes after it, however slowly the file starts; a file that never connects lets it go on after
+// CONNECT_LIMIT_MS, and that is red. A process that stays behind keeps it open: after CLOSE_LIMIT_MS that is red, and t.after ends what is left.
+const CONNECT_LIMIT_MS = 60_000
+const CLOSE_LIMIT_MS = 30_000
+const LEFT_END_MS = 10_000
+test('a run that stalls is stopped with its files\' processes: none stays behind', { timeout: 180_000 }, async (t) => {
+  const server = createServer()
+  let runner = null
+  let socket = null
+  let pid = null
+  let connectedAt = null
+  let closedAt = null
+  let giveUp = null
+  // Before the folder's own clean-up: node runs a test's after hooks in their order and skips the rest after one that throws, and a folder a
+  // live process works in cannot be removed (EPERM). So what a run left behind is ended first: the runner's whole tree while node has not seen
+  // it end (its handle keeps the pid its own), the hanging file by the pid it sent while its connection is open (the connection's own); then the
+  // runner's end is awaited. Without this, the proof's mutant that stops nothing failed by its assertion and then held the file open (2026-12-06).
+  t.after(async () => {
+    clearTimeout(giveUp)
+    const left = runner !== null && runner.exitCode === null && runner.signalCode === null
+    const runnerEnded = left ? new Promise((resolve) => runner.once('exit', resolve)) : null
+    if (left) stopTree(runner)
+    if (closedAt === null && Number.isInteger(pid)) {
+      try {
+        process.kill(pid)
+      } catch {
+        // gone after all
+      }
+    }
+    if (runnerEnded !== null) {
+      let wait
+      await Promise.race([runnerEnded, new Promise((resolve) => { wait = setTimeout(resolve, LEFT_END_MS) })])
+      clearTimeout(wait)
+    }
+    socket?.destroy()
+    server.close()
+  })
   const folder = folderOf(t, {})
-  const pidFile = join(folder, 'pid.txt')
-  writeFileSync(join(folder, 'hang.test.mjs'), `${T}import { writeFileSync } from 'node:fs'\ntest('hangs', () => { writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); return new Promise(() => {}) })\n`)
+  const closed = new Promise((resolve) => {
+    server.once('connection', (one) => {
+      socket = one
+      one.setEncoding('utf8')
+      one.on('data', (text) => { pid = Number(text) })
+      one.on('error', () => {})
+      one.on('close', () => {
+        closedAt = Date.now()
+        resolve()
+      })
+      connectedAt ??= Date.now()
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  giveUp = setTimeout(() => { connectedAt ??= Date.now() }, CONNECT_LIMIT_MS)
+  // Still until connected, then on with the real clock from where it stood (no jump, so the awake clock never takes it for a sleep).
+  const stood = Date.now()
+  const now = () => (connectedAt === null ? stood : stood + Date.now() - connectedAt)
+  const { port } = server.address()
+  writeFileSync(join(folder, 'hang.test.mjs'), `${T}import { connect } from 'node:net'\nglobalThis.kept = connect(${port}, '127.0.0.1', () => globalThis.kept.write(String(process.pid)))\ntest('hangs', () => new Promise(() => {}))\n`)
   const out = sink()
   const code = await runTests({
-    files: [join(folder, 'hang.test.mjs').replace(/\\/g, '/')], cores: 2, start: realStart(), env: {}, cwd: folder, out: out.stream, err: out.stream,
-    eventsFile: join(folder, 'e.jsonl'), stallMs: 3000, watchMs: 500, ordered: true,
+    files: [join(folder, 'hang.test.mjs').replace(/\\/g, '/')], cores: 2, start: (...words) => (runner = realStart()(...words)), env: {}, cwd: folder,
+    out: out.stream, err: out.stream,
+    eventsFile: join(folder, 'e.jsonl'), stallMs: 3000, watchMs: 500, now, ordered: true,
   })
+  const ended = Date.now()
   assert.equal(code, 1)
   assert.match(out.seen.text, /hang\.test\.mjs/)
-  const pid = Number(readFileSync(pidFile, 'utf8'))
-  let alive = true
-  for (let tries = 0; tries < 20 && alive; tries += 1) {
-    try {
-      process.kill(pid, 0)
-      await new Promise((resolve) => setTimeout(resolve, 250))
-    } catch {
-      alive = false
-    }
-  }
-  assert.equal(alive, false, `the hanging file's process ${pid} stayed behind`)
+  assert.notEqual(socket, null, `the hanging file never connected (the run's clock went on after ${CONNECT_LIMIT_MS / 1000} s)`)
+  let limit
+  await Promise.race([closed, new Promise((resolve) => { limit = setTimeout(resolve, CLOSE_LIMIT_MS) })])
+  clearTimeout(limit)
+  assert.notEqual(closedAt, null, `the hanging file's process ${pid} stayed behind: its connection was still open ${CLOSE_LIMIT_MS / 1000} s after the run ended`)
+  t.diagnostic(`the hanging file's process ended ${closedAt - ended} ms after the run ended (less than 0: before)`)
 })
 
 // Mutant: the runner giving every reporter its default export, so the list never reaches tools/openFilesReporter.mjs.

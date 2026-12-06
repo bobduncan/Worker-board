@@ -23,6 +23,8 @@
 import { deserialize } from 'node:v8'
 import { Worker } from 'node:worker_threads'
 
+import { outsideCall } from './callTrace.mjs'
+
 /**
  * How long a build may take in the thread before the board counts it a hang and ends the thread (a build took 2.6 s on a quiet PC,
  * 14 s on a full one). Chat 1's check: a slow but live build is never cut short; only a hang of minutes is.
@@ -133,8 +135,10 @@ export function stateThread({
     }
   }
 
-  const thread = () => {
-    if (worker !== null) return worker
+  // B1718 (chat 1's review, finding 4): the thread is made outside every work call's measure (callTrace.mjs `outsideCall`), so its
+  // messages, errors and exit never carry the call that happened to start its first build.
+  const thread = () => (worker !== null ? worker : outsideCall(newThread))
+  const newThread = () => {
     const made = start(file)
     made.unref?.()
     made.on('message', message => {

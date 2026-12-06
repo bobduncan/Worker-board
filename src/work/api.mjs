@@ -20,6 +20,7 @@ import { GIVE_GUARD, flowHandsOut, mayMove } from './flow.mjs'
 import { isPlacedBefore } from './handOut.mjs'
 import { backStepsOf, handedBackOf } from '../clearOwed.mjs'
 import { logBranchName } from '../landing.mjs'
+import { waitBegin } from '../callTrace.mjs'
 import { blockersOpen, CLEARED, overlapsIn, touchesOf, waitIds, waitWords } from './guards.mjs'
 import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, LINE_ENDS, askFiledMs, fixFirst, isFix, newestReportOf, reportsOf, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
 import { isAlike, joinTarget, stepOfAsk } from './askPlace.mjs'
@@ -183,7 +184,13 @@ const filedMs = item => (/^\d+$/.test(valueOf(item, 'Filed') ?? '') ? Number(val
 /** One request after the other per store folder: two takes of one step never interleave. */
 const turns = new Map()
 function serial(dir, run) {
-  const turn = (turns.get(dir) ?? Promise.resolve()).then(run, run)
+  // B1718: the wait for the calls before it is timed for the work call under way (callTrace.mjs `queue`), up to its own turn.
+  const waited = waitBegin('queue')
+  const go = value => {
+    waited()
+    return run(value)
+  }
+  const turn = (turns.get(dir) ?? Promise.resolve()).then(go, go)
   turns.set(dir, turn.catch(() => {}))
   return turn
 }

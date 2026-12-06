@@ -6,6 +6,7 @@
 // replaces a newer one, and a failed read changes nothing (DESIGN.md, "A reload never puts back an older state").
 
 import { randomBytes } from 'node:crypto'
+import { waitPart } from './callTrace.mjs'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -504,7 +505,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
       // Not written, or not in time: the next look goes on with it, and its loop shows the failure.
       let cancel = () => {}
       const limit = new Promise(done => { cancel = clock.after(KEPT_WRITE_MS, done) })
-      await Promise.race([soon().catch(() => {}), limit])
+      // B1718 (chat 1's review, finding 8): the wait for the outbox's write, its own or one under way, is the call's wait `write`.
+      await waitPart('write', () => Promise.race([soon().catch(() => {}), limit]))
       cancel()
     },
     /**

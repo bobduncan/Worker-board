@@ -256,8 +256,59 @@ test('C6: a refresh with the same summary leaves the card as it is: the same See
   const { readAwayBack, card } = board({ seen: null, summaries: [FULL] })
   await readAwayBack()
   const first = all(card, one => one.tag === 'button')[0]
+  assert.ok(first, 'the card drew its Seen button')
   await readAwayBack()
   await readAwayBack()
   assert.equal(all(card, one => one.tag === 'button')[0], first, 'not rebuilt')
   assert.match(script, /once\('away-back', \{ view, look \}, \(\) => drawAwayBackNow\(card, view, look\)\)/)
+})
+
+// ---- The clean-up round (2026-12-06, chat 4): C8, D3
+
+test('C8: a damaged kept summary shows "not known" for parts without numbers, never "undefined" or a made-up 0; a null entry stops nothing', async () => {
+  const damaged = { to: TO, done: { known: true }, goLives: { known: true }, workers: { known: true }, needsYou: { known: true, asks: [null, 'x', { id: 'Q7', title: 'Kept' }] }, pc: { lines: [null], noSleepSeen: true } }
+  const { awayBackView } = page()
+  const view = plain(awayBackView(damaged, NOW))
+  const text = JSON.stringify(view)
+  assert.doesNotMatch(text, /undefined|NaN|\b0\smin\b/)
+  assert.deepEqual(['done', 'golives', 'workers'].map(key => section(view, key).lines.map(one => [one.text, one.muted])),
+    [[['Not known: the saved summary has no numbers for this.', true]], [['Not known: the saved summary has no numbers for this.', true]], [['Not known: the saved summary has no numbers for this.', true]]])
+  assert.deepEqual(section(view, 'needs'), { key: 'needs', head: 'Needs you: 1', lines: [{ text: 'Q7 Kept', href: '#details=Q7', of: null }] })
+  assert.deepEqual(section(view, 'pc').lines.map(one => one.text), ['No sleep seen.'])
+  // Through a refresh: the card draws, and nothing rejects.
+  const { readAwayBack, card } = board({ seen: null, summaries: [damaged] })
+  await readAwayBack()
+  assert.equal(card.hidden, false)
+  assert.match(card.textContent, /Needs you: 1Q7 Kept/)
+  // A part that cannot be drawn at all ends the refresh quietly (inside readAwayBack's try), never as an unhandled rejection.
+  const broken = board({ seen: null, summaries: [{ ...FULL, get from() { throw new Error('broken getter') } }] })
+  await broken.readAwayBack()
+})
+
+test('D3: a "being made" refusal whose newer build failed: the read a moment later finds the same summary and the words go', async () => {
+  const { awayBackShown, sendAwayBackSeen, drawAwayBack, card, timers } = board({ seen: refusal(NEWER_BEING_MADE), summaries: [FULL] })
+  awayBackShown.summary = FULL
+  drawAwayBack(NOW)
+  await sendAwayBackSeen(TO)
+  assert.deepEqual(all(card, one => one.className === 'away-back-problem').map(one => one.textContent), [NEWER_BEING_MADE], 'at once: the words stay')
+  assert.deepEqual(timers.map(one => one.ms), [4000])
+  await timers[0].fn()
+  await new Promise(done => setImmediate(done))
+  assert.equal(awayBackShown.summary.to, TO, 'the same summary')
+  assert.deepEqual(all(card, one => one.className === 'away-back-problem'), [], 'no promise of a summary that will not come')
+  const button = all(card, one => one.tag === 'button')[0]
+  assert.deepEqual([button.textContent, button.disabled], ['Seen', false])
+})
+
+test('clean-up 3: the late read keeps "being made" while the board says a newer build still runs (a build longer than 4 s)', async () => {
+  const running = { ...FULL, building: true }
+  const { awayBackShown, sendAwayBackSeen, drawAwayBack, card, timers } = board({ seen: refusal(NEWER_BEING_MADE), summaries: [running] })
+  awayBackShown.summary = FULL
+  drawAwayBack(NOW)
+  await sendAwayBackSeen(TO)
+  assert.deepEqual(timers.map(one => one.ms), [4000])
+  await timers[0].fn()
+  await new Promise(done => setImmediate(done))
+  assert.equal(awayBackShown.summary.to, TO)
+  assert.deepEqual(all(card, one => one.className === 'away-back-problem').map(one => one.textContent), [NEWER_BEING_MADE], 'the words stay while it is made')
 })
