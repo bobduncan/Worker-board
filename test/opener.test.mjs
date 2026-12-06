@@ -204,7 +204,7 @@ test('the server: the wake\'s minute on its own timer, at the start and after Re
   const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
   assert.match(server, /const canOpen = !isShowOnly && bridgeKey !== null && config\.project !== '' && process\.platform === 'win32'/)
   assert.match(server, /if \(!isDemo && bridgeKey !== null && !isShowOnly\) \{\n {4}const lookToOpen = \(\) => loops\.run\('opener', \(\) => wakePass\(\)\)\n {4}setTimeout\(lookToOpen, OPEN_FIRST_MS\)\n {4}setInterval\(lookToOpen, OPEN_CHECK_MS\)/)
-  assert.match(server, /void loops\.run\('opener', \(\) => wakePass\(state\)\)/)
+  assert.match(server, /runLater\('opener', \(\) => wakePass\(state\)\)/)
   const launch = server.slice(server.indexOf('const launchFor = async'), server.indexOf('const wakePass = async'))
   assert.ok(launch.indexOf('claimWake(wakes') < launch.indexOf('await openChat('), 'the claim before the await')
   // T5.2 P2: a chat is opened in the CHATS' home (chatHomeOf: the project when chatHome is empty).
