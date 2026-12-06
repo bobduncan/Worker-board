@@ -101,18 +101,20 @@ export const boardCheckOf = line => CHECKED.exec(String(line))?.[1] ?? null
  * `handIn`), and its why in brackets to the line's end, or nothing. `{ at, from, to, why }` (`why` null for none), or null. Several of
  * the board's own lines repeat a chat's or the person's words (the list below), so neither "the board wrote it" nor the line's start is
  * proof: a reader of a give, a take or a give-back asks this, then reads only its own why, whole, in the form the board writes it
- * (holderTimers.mjs `givenBackLine`, held.mjs and qaTask.mjs `takenForOf`, watch.mjs `GIVEN_LINE`). A line such as "server: landed
+ * (holderTimers.mjs `givenBackLine`, handover.mjs `takenBackLine`, `takenForOf` and `givenToOf` below). A line such as "server: landed
  * ...: no longer waits on chat 1 (<a wait's words>)" is no move at all, whatever its words say; nor is "<old> renamed to <new>", which
- * starts with a chat's name.
+ * starts with a chat's name (unless the chat's names hold " → " and brackets: left, a chat names itself so).
  *
  * The board's lines with a chat's or the person's free words in them (B1727, point 5; DESIGN.md "A chat's words inside the board's own
- * lines" has the same list with each reader): on a step, the landing's line (a wait's words), the sync check's and a take's "no longer
- * waits for: <a hold's words>", a check line (it quotes branches and the report), the go-live line's return and hold (their why), a
- * take-back's why (also the app's error text), a check run again (its why or error), a give-back's put-down (the wait's words), the
- * result check's line (the checker's score), a chat's rename, and the line's go words; on an ask, the recap's close (the person's
- * answer), "to the person: <why>", "withdrawn: <why>" and words that joined it; on an incident or an instruction, what it was closed as.
- * None of them is a move of the board's with one of the whys the readers above take: a why is read only whole, and a chat's name in a
- * give, a take or a give-back has no brackets.
+ * lines" has the same list): on a step, the landing's line (a wait's words, who landed), the sync check's and a take's "no longer waits
+ * for: <a hold's words>" (and its why), "no longer waits on <chat> (<what>, since ...)", a check line and a check run again (the report's
+ * facts, git's words, the why), the go-live line's return, hold and own lines (their why, the gate's words), a take-back's why (also the
+ * app's error text), a put-down's why (the wait's words), the result check's line (the checker's score) and "checked B<n>: <summary>", a
+ * chat's rename, and the go words of a step in the line; on an ask, the recap's close (the person's answer), "to the person: <why>",
+ * "withdrawn: <why>", its answers and words that joined it; on an incident or an instruction, what it was closed as, and a re-key's why.
+ * None of them is a move of the board's to the state a reader asks with that reader's why, read whole: the take-back's and the go-live
+ * line's return are moves to refined, but their why starts with their own words; a chat's name in a give, a take or a give-back has no
+ * brackets.
  */
 const BOARD_MOVE = new RegExp(`^-\\s+(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d(?::\\d\\d)?)\\s+server: (${STATE_WORDS}) → (${STATE_WORDS})(?: \\((.*)\\))?$`, 'u')
 export function boardMoveOf(line) {
