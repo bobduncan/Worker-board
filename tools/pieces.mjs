@@ -14,8 +14,12 @@
 // right, its words, and whether a test's own time limit gave it (answerOf says when; never that of a subtest of a test()). Anything else, also an
 // error, is no answer.
 // - A result is saved only with an answer, whole (a new file, moved into place), and counts only for exactly the same commit, script texts,
-//   list of pieces (names and changes, in their order) and text of this file and src/landing.mjs (the rule for what an answer is), in a clean
+//   list of pieces (names and changes, in their order) and version of the rule for what an answer is (ANSWER_RULE, B1806: the text of its
+//   parts in this file and src/landing.mjs, and of what they call; a change elsewhere in the two files keeps the results), in a clean
 //   worktree. Otherwise its piece runs again, and it says why.
+// - B1806: under a `yield:` run of tools/one-at-a-time.mjs (HEAVY_RUN_PIECES; the script started as the program itself) it tells the queue each
+//   result it saved, and gives way between two pieces when the queue asks (in a turn it keeps, while a gate waits), once it saved one in this
+//   start: it ends with GAVE_WAY_CODE, and its next start goes on. One job per run: a job that a piece starts leaves the signal alone.
 // - The control runs first at every start, on the unchanged files. Unless it is right, nothing counts and nothing else runs.
 // - `changes` are made before a piece runs and put back after it, to the byte. What a killed start left is put back first, only if the
 //   commit is the same and every file is exactly as it was or as that start changed it; else it is left alone and nothing runs. With such
@@ -34,7 +38,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { basename, join, relative, resolve } from 'node:path'
 import { setTimeout as nap } from 'node:timers/promises'
@@ -43,12 +47,91 @@ import { promisify } from 'node:util'
 import { failuresOf, gatePassed, stripAnsi } from '../src/landing.mjs'
 
 const hash = text => createHash('sha256').update(text).digest('hex')
-/** What judges a result. src/landing.mjs imports only node's own modules; another import there must be added here as well (a test says when). */
+/** The files that hold the rule for what an answer is. src/landing.mjs imports only node's own modules; another import there must be added here as well (a test says when). */
 const RULES = [import.meta.filename, join(import.meta.dirname, '..', 'src', 'landing.mjs')]
-const HELPER = hash(JSON.stringify(RULES.map(one => readFileSync(one, 'utf8'))))
+/** Where the rule starts in each of RULES: what an answer is (answerOf, caught, resultOf), how a saved one is read, and the gate's own rule. */
+const RULE_ROOTS = [['answerOf', 'caught', 'resultOf', 'savedResult'], ['gatePassed', 'failuresOf', 'stripAnsi']]
+
+/**
+ * B1806: the top-level declarations of a module's text, `name` → its text (from its first line to the next declaration, import, or comment at
+ * the line's start; the comment above a declaration is not in it). (Exported for its tests.)
+ */
+export function declarationsOf(text) {
+  const found = new Map()
+  let [name, lines] = [null, []]
+  for (const line of `${text}\n//`.split(/\r?\n/)) {
+    if (/^(?:export\s|import\s|async\s+function|function|const\s|let\s|var\s|class\s|\/\/|\/\*)/.test(line)) {
+      if (name !== null) found.set(name, lines.join('\n').trimEnd())
+      name = /^(?:export\s+)?(?:async\s+)?(?:function\*?\s*([\w$]+)|(?:const|let|var|class)\s+([\w$]+))/.exec(line)?.slice(1).find(Boolean) ?? null
+      lines = []
+    }
+    if (name !== null) lines.push(line)
+  }
+  return found
+}
+
+/**
+ * B1806: the parts of the rule for what an answer is, `[file, name, text]`: each root, and each declaration whose name stands in the text of one
+ * already in (its own file first, else the other), so a helper a part calls is in it by itself. (Exported for its tests.)
+ */
+export function ruleParts(files = RULES, roots = RULE_ROOTS) {
+  const modules = files.map(file => ({ file: basename(file), parts: declarationsOf(readFileSync(file, 'utf8')) }))
+  const todo = roots.flatMap((names, n) => names.map(name => [modules[n], name]))
+  const taken = new Map()
+  while (todo.length > 0) {
+    const [module, name] = todo.shift()
+    const key = `${module.file} ${name}`
+    if (taken.has(key)) continue
+    const text = module.parts.get(name)
+    if (text === undefined) throw new Error(`the rule's part ${name} is not in ${module.file}`)
+    taken.set(key, [module.file, name, text])
+    for (const word of new Set(text.match(/[A-Za-z_$][\w$]*/g))) {
+      const home = [module, ...modules.filter(one => one !== module)].find(one => one.parts.has(word))
+      if (home !== undefined && !(home === module && word === name)) todo.push([home, word])
+    }
+  }
+  return [...taken.values()].sort(([a, b], [c, d]) => (a === c ? (b < d ? -1 : 1) : a < c ? -1 : 1))
+}
+
+/**
+ * B1806: the version of the rule that judges an answer, which a saved result must have been judged by (its `helper`). Only the parts of that rule
+ * count (ruleParts), not the whole text of this file and src/landing.mjs: a go-live that changes neither part keeps every saved result.
+ */
+export const ANSWER_RULE = hash(JSON.stringify(ruleParts())).slice(0, 32)
+const HELPER = ANSWER_RULE
 /** One that was written after this process began: it may have loaded the text of before it, and HELPER has the one of after. */
 const CHANGED = RULES.find(one => statSync(one).mtimeMs >= performance.timeOrigin)
-const DIFFERENT = { commit: 'another commit', script: 'another script', list: 'another list of pieces', helper: 'another version of pieces.mjs or src/landing.mjs' }
+const DIFFERENT = { commit: 'another commit', script: 'another script', list: 'another list of pieces', helper: 'another version of the rule that judges an answer (in pieces.mjs or src/landing.mjs)' }
+
+/**
+ * B1806: the signal between a yield run of tools/one-at-a-time.mjs and the job it runs (roles/protocol.md, "A pieces job in the queue").
+ * HEAVY_RUN_PIECES names a file of the queue's, new for each turn. The job's own process (its script is the program node started) takes it
+ * by making it; a job that a piece starts finds it made and leaves it alone. The job adds `kept <piece>` for each result it saves. The queue
+ * asks it to give way by making `<file>.give-way`; the job looks for that before each piece it runs, once it saved a result in this start, and
+ * then stops: it adds `gave way` and ends with GAVE_WAY_CODE, its saved results kept.
+ */
+export const GAVE_WAY_CODE = 75
+const GAVE_WAY = 'gave way to a gate: what it kept stays, and the rest runs at its next turn'
+function queueSignal(scripts, env) {
+  const file = env.HEAVY_RUN_PIECES
+  if (typeof file !== 'string' || file === '' || typeof process.argv[1] !== 'string') return null
+  const same = one => (process.platform === 'win32' ? realpathSync.native(resolve(one)).toLowerCase() : realpathSync.native(resolve(one)))
+  try {
+    if (same(process.argv[1]) !== same(scripts[0])) return null
+    closeSync(openSync(file, 'wx'))
+  } catch {
+    return null
+  }
+  // A line the queue can no longer take (its turn ended) is lost; the job goes on.
+  const add = line => {
+    try {
+      appendFileSync(file, `${line}\n`)
+    } catch {
+      // the queue's file is gone
+    }
+  }
+  return { kept: name => add(`kept ${name}`), asked: () => existsSync(`${file}.give-way`), gave: () => add('gave way') }
+}
 const inside = (folder, file) => !/^(?:\.\.(?:[\\/]|$)|[a-z]:)/i.test(relative(folder, file))
 
 /** Writes `bytes` in `results` and moves them to `file`: a kill leaves the old file or the new one, never half of one. `written`: a test's seam. */
@@ -178,7 +261,7 @@ export function savedResult(file, name, of) {
  * `{ name, answer, ok, text, limit, kept }` (kept: since when, or null); stopped: why it stopped early, or null. `say` gets its lines. Throws,
  * before anything runs, when it may not start. `at`: the tests' seam, called at each point of a piece.
  */
-export async function runPieces({ folder: given, results: saves, script, control, pieces, say = console.log, at = () => {} }) {
+export async function runPieces({ folder: given, results: saves, script, control, pieces, say = console.log, at = () => {}, env = process.env }) {
   if (CHANGED !== undefined) throw new Error(`${basename(CHANGED)} changed while this job started (a go-live): start it again`)
   const scripts = [script].flat()
   const names = pieces.map(one => one.name)
@@ -232,6 +315,8 @@ export async function runPieces({ folder: given, results: saves, script, control
       return odd === undefined ? null : `${odd.file} is not as it was`
     }
 
+    // B1806: taken before the control, so that no job a piece or the control starts can take it.
+    const signal = queueSignal(scripts, env)
     const controlled = await resultOf(control)
     let stopped = await moved()
     if (!controlled.ok || stopped !== null) {
@@ -245,10 +330,19 @@ export async function runPieces({ folder: given, results: saves, script, control
     if (whys.length > 0) say(`saved results that are not used: ${[...new Set(whys)].map(why => `${whys.filter(one => one === why).length} (${why})`).join(', ')}: those pieces run again`)
 
     const done = []
+    /** B1806: the results this start saved. */
+    let fresh = 0
     for (const piece of pieces) {
       const { name } = piece
       let result = saved.get(name)?.result
       if (result === undefined) {
+        // B1806: between pieces, never in one, and only once this start kept a piece (so a job always gets on): the queue asks while a gate
+        // waits in a turn it keeps.
+        if (fresh > 0 && signal?.asked()) {
+          stopped = GAVE_WAY
+          signal.gave()
+          break
+        }
         stopped = await moved()
         if (stopped !== null) break
         const mine = files.get(name)
@@ -282,6 +376,8 @@ export async function runPieces({ folder: given, results: saves, script, control
           try {
             await putWhole(fileOf(name), JSON.stringify({ piece: name, at: new Date().toISOString(), ok, text, limit, of }), results, () => at('written', name))
             at('saved', name)
+            fresh += 1
+            signal?.kept(name)
           } catch (error) {
             say(`${name}: not saved (${error.message})`)
           }
@@ -290,12 +386,13 @@ export async function runPieces({ folder: given, results: saves, script, control
       done.push({ name, ...result })
       say(`${(result.answer ? (result.ok ? 'ok' : 'WRONG') : 'NO ANSWER').padEnd(10)}${name}: ${result.text}${result.limit ? ' (caught by a time limit)' : ''}${result.kept === null ? '' : ` (kept from ${result.kept})`}`)
     }
-    if (stopped !== null) say(`STOPPED: ${stopped}. The rest did not run`)
+    if (stopped === GAVE_WAY) say(`GAVE WAY: ${stopped}`)
+    else if (stopped !== null) say(`STOPPED: ${stopped}. The rest did not run`)
     const kept = done.flatMap(one => one.kept ?? []).sort()
     const count = test => done.filter(test).length
     say(`${done.length} pieces: ${done.length - kept.length} run now, ${kept.length} kept${kept.length > 0 ? ` (from ${kept[0]} to ${kept.at(-1)})` : ''}, ${count(one => !one.answer)} without an answer, `
       + `${count(one => one.limit)} caught by a time limit; ${count(one => one.answer && !one.ok)} wrong`)
-    return { code: stopped === null && done.every(one => one.answer && one.ok) ? 0 : 1, control: controlled, pieces: done, stopped }
+    return { code: stopped === GAVE_WAY ? GAVE_WAY_CODE : stopped === null && done.every(one => one.answer && one.ok) ? 0 : 1, control: controlled, pieces: done, stopped }
   } finally {
     for (const giveBack of taken) await giveBack()
   }

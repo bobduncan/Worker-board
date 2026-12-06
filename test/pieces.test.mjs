@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 import { pathToFileURL } from 'node:url'
 
-import { answerOf, resultOf, runPieces, savedResult } from '../tools/pieces.mjs'
+import { ANSWER_RULE, answerOf, declarationsOf, GAVE_WAY_CODE, resultOf, ruleParts, runPieces, savedResult } from '../tools/pieces.mjs'
 import { removeDir } from './tempDir.mjs'
 
 const TOOL = pathToFileURL(join(import.meta.dirname, '..', 'tools', 'pieces.mjs')).href
@@ -145,7 +145,7 @@ test('a result of another version of the helper does not count', async (t) => {
   }
   const second = await start(w, { pieces })
   assert.deepEqual(second.ran, ['control', 'one'])
-  assert.match(second.text, /another version of pieces\.mjs or src\/landing\.mjs/)
+  assert.match(second.text, /another version of the rule that judges an answer \(in pieces\.mjs or src\/landing\.mjs\)/)
 })
 
 /** A copy of the helper and of what it imports, in a folder of its own (a board's checkout), and a job there that runs in a process of its own. */
@@ -172,20 +172,153 @@ process.exitCode = out.code
   return { top, run }
 }
 
-test('a result judged by another src/landing.mjs or another pieces.mjs does not count: its piece runs again, and it says why', async (t) => {
+test('B1806: a go-live that changes src/landing.mjs or pieces.mjs but not the rule that judges an answer keeps the results; a change of the rule drops them, and it says why', async (t) => {
   const w = world(t)
   const { top, run } = ownHelper(w)
   const ran = async () => {
     const { stdout, stderr } = await run()
-    return [/^ran: (.*)$/m.exec(stdout)?.[1] ?? `${stdout}${stderr}`, stdout.includes('not used: 1 (another version of pieces.mjs or src/landing.mjs): those pieces run again')]
+    return [/^ran: (.*)$/m.exec(stdout)?.[1] ?? `${stdout}${stderr}`, stdout.includes('not used: 1 (another version of the rule that judges an answer (in pieces.mjs or src/landing.mjs)): those pieces run again')]
+  }
+  const change = (file, from, to) => {
+    const text = readFileSync(join(top, file), 'utf8')
+    assert.equal(text.split(from).length, 2, `one place in ${file}: ${from}`)
+    writeFileSync(join(top, file), text.split(from).join(to))
   }
   assert.deepEqual(await ran(), ['control one', false])
   assert.deepEqual(await ran(), ['control', false], 'the same texts: it is kept')
-  for (const file of ['src/landing.mjs', 'tools/pieces.mjs']) {
-    writeFileSync(join(top, file), `${readFileSync(join(top, file), 'utf8')}// another rule\n`)
+  // What a landing changes most of the time: another function of the same files, a comment between them.
+  change('src/landing.mjs', 'const pad = number => String(number).padStart(2, \'0\')', 'const pad = number => String(number).padStart(2, \'0\') // two digits')
+  change('tools/pieces.mjs', '      if (left > 0 && /^(?:EPERM|EACCES|EBUSY)$/.test(error.code)) await nap(50)', '      if (left > 0 && /^(?:EPERM|EACCES|EBUSY)$/.test(error.code)) await nap(60)')
+  for (const file of ['src/landing.mjs', 'tools/pieces.mjs']) writeFileSync(join(top, file), `// a note\n${readFileSync(join(top, file), 'utf8')}// another note\n`)
+  assert.deepEqual(await ran(), ['control', false], 'the rule is the same: every result is kept')
+  for (const [file, from, to] of [
+    ['src/landing.mjs', "return { ok: true, why: null }\n}", "return { ok: true, why: null, green: true }\n}"],
+    ['tools/pieces.mjs', "if (verdict.ok && casesOf(output, cwd).length === 0) return none('no case ran')", "if (verdict.ok && casesOf(output, cwd).length === 0) return none('no case ran at all')"],
+  ]) {
+    change(file, from, to)
     assert.deepEqual(await ran(), ['control one', true], file)
     assert.deepEqual(await ran(), ['control', false], `${file}: what it then saved counts`)
   }
+})
+
+test('B1806: the version of the rule changes with each of its parts and with what they call, and with nothing else in the two files', async (t) => {
+  const root = newRoot()
+  t.after(() => removeDir(root))
+  const board = join(import.meta.dirname, '..')
+  let made = 0
+  /** ANSWER_RULE of a copy of the two files with `changes` made (each `[file, from, to]`, `from` once in it). */
+  const versionWith = async (...changes) => {
+    const top = join(root, `copy${made += 1}`)
+    for (const file of ['tools/pieces.mjs', 'src/landing.mjs', 'src/gitEnv.mjs']) {
+      mkdirSync(join(top, file, '..'), { recursive: true })
+      cpSync(join(board, file), join(top, file))
+    }
+    for (const [file, from, to] of changes) {
+      const text = readFileSync(join(top, file), 'utf8')
+      assert.equal(text.split(from).length, 2, `one place in ${file}: ${from}`)
+      writeFileSync(join(top, file), text.split(from).join(to))
+    }
+    return (await import(pathToFileURL(join(top, 'tools', 'pieces.mjs')).href)).ANSWER_RULE
+  }
+  assert.equal(await versionWith(), ANSWER_RULE, 'a copy has the same version')
+  const parts = {
+    'answerOf': ['tools/pieces.mjs', "return none('no case ran')", "return none('no case ran at all')"],
+    'caught': ['tools/pieces.mjs', 'if (got.limit) return { ...got, ok: true }', 'if (got.limit === true) return { ...got, ok: true }'],
+    'resultOf': ['tools/pieces.mjs', 'text: `an error: ${error?.message ?? error}`', 'text: `an error, ${error?.message ?? error}`'],
+    'savedResult (it reads a saved result)': ['tools/pieces.mjs', "return { why: 'cannot be read' }", "return { why: 'cannot be read at all' }"],
+    'tapSuite (what casesOf calls)': ['tools/pieces.mjs', 'lines.slice(n + 1, n + 40)', 'lines.slice(n + 1, n + 50)'],
+    'limitOf (what answerOf calls)': ['tools/pieces.mjs', "'test timed out after \\d+ms'", "'test timed out after \\d+ ?ms'"],
+    'gatePassed': ['src/landing.mjs', "return { ok: true, why: null }\n}", "return { ok: true, why: null, green: true }\n}"],
+    'failuresOf': ['src/landing.mjs', '/^✖ failing tests:\\s*$/.test(line)', '/^✖ failing tests:\\s*$/i.test(line)'],
+    'stripAnsi': ['src/landing.mjs', "[ -/]*[@-~]/g, '')", "[ -/]*[@-~]?/g, '')"],
+    'summaryLine (what gatePassed calls)': ['src/landing.mjs', '/^(?:ℹ|#) fail (\\d+)\\s*$/', '/^(?:ℹ|#) fail +(\\d+)\\s*$/'],
+    'LIMIT_WORDS (what failureKind calls)': ['src/landing.mjs', '|\\bcancelled\\b/i', '|\\bcancelled\\b|\\baborted\\b/i'],
+  }
+  for (const [name, change] of Object.entries(parts)) assert.notEqual(await versionWith(change), ANSWER_RULE, `a change in ${name} gives another version`)
+  // A helper that a part starts to call is in the rule by itself.
+  const helper = ['src/landing.mjs', "return { ok: true, why: null }\n}", "return { ok: twice(1) === 2, why: null }\n}"]
+  const [one, two] = [await versionWith(helper, ['src/landing.mjs', 'export const stripAnsi', 'const twice = n => n * 2\nexport const stripAnsi']), await versionWith(helper, ['src/landing.mjs', 'export const stripAnsi', 'const twice = n => n + n\nexport const stripAnsi'])]
+  assert.notEqual(one, two, 'a change in a helper that gatePassed calls gives another version')
+  const outside = {
+    'a comment between declarations': [['src/landing.mjs', '// The gate.', '// The gate, and what it says.'], ['tools/pieces.mjs', '// F131 (2026-12-01)', '// F131 (2026-12-01, the first)']],
+    'the comment above a part': [['src/landing.mjs', ' * Whether a gate run passed, from the WHOLE output', ' * Whether a gate run passed, read from the WHOLE output']],
+    'another function of src/landing.mjs': [['src/landing.mjs', "const pad = number => String(number).padStart(2, '0')", "const pad = number => String(number).padStart(3, '0')"]],
+    'runPieces and putWhole': [['tools/pieces.mjs', '`the control is right: ${controlled.text}`', '`the control is right, ${controlled.text}`'], ['tools/pieces.mjs', 'await nap(50)', 'await nap(60)']],
+  }
+  for (const [name, changes] of Object.entries(outside)) assert.equal(await versionWith(...changes), ANSWER_RULE, `${name}: the same version`)
+})
+
+test('B1806: declarationsOf reads each top-level declaration without the comment above it, and ruleParts follows what the roots call', () => {
+  const found = declarationsOf("import x from 'y'\n/** a */\nconst one = () => two()\nexport function two() {\n  return 2\n}\n// b\nexport const three = [\n  1,\n]\n")
+  assert.deepEqual([...found], [['one', 'const one = () => two()'], ['two', 'export function two() {\n  return 2\n}'], ['three', 'export const three = [\n  1,\n]']])
+  const names = ruleParts().map(([file, name]) => `${file} ${name}`)
+  for (const name of ['pieces.mjs answerOf', 'pieces.mjs caught', 'pieces.mjs casesOf', 'pieces.mjs savedResult', 'landing.mjs gatePassed', 'landing.mjs failuresOf', 'landing.mjs failureKind', 'landing.mjs LIMIT_WORDS']) assert.ok(names.includes(name), name)
+  for (const name of ['pieces.mjs runPieces', 'pieces.mjs putWhole', 'landing.mjs landingKind', 'landing.mjs takeLock']) assert.ok(!names.includes(name), `not ${name}`)
+  assert.throws(() => ruleParts(undefined, [['noSuchPart'], []]), /the rule's part noSuchPart is not in pieces\.mjs/)
+})
+
+/**
+ * B1806: a job of its own (its script is the program node starts) with three pieces, and HEAVY_RUN_PIECES. `askIn`: the piece (or control) that
+ * makes the queue's ask while it runs; `script`: 'self', or another file (a job a piece starts).
+ */
+function signalJob(w, { askIn = null, script = 'self' } = {}) {
+  const file = join(w.root, 'signal')
+  writeFileSync(w.script, `import { appendFileSync, writeFileSync } from 'node:fs'
+const { runPieces } = await import(${JSON.stringify(TOOL)})
+const ran = []
+const one = name => () => {
+  ran.push(name)
+  if (name === ${JSON.stringify(askIn)}) writeFileSync(${JSON.stringify(`${file}.give-way`)}, '')
+  return { answer: true, ok: true, text: name }
+}
+const out = await runPieces({ folder: ${JSON.stringify(w.repo)}, results: ${JSON.stringify(w.results)}, script: ${script === 'self' ? 'import.meta.filename' : JSON.stringify(script)}, control: one('control'), pieces: ['one', 'two', 'three'].map(name => ({ name, run: one(name) })) })
+console.log('ran: ' + ran.join(' '))
+console.log('stopped: ' + out.stopped)
+process.exitCode = out.code
+`)
+  const said = () => (existsSync(file) ? readFileSync(file, 'utf8') : null)
+  const run = async (signal = true) => {
+    const { HEAVY_RUN_PIECES: _pieces, ...env } = process.env
+    const got = await runProgram(process.execPath, [w.script], { timeout: 30_000, env: signal ? { ...env, HEAVY_RUN_PIECES: file } : env })
+    return { code: got.status, ran: /^ran: (.*)$/m.exec(got.stdout)?.[1] ?? `${got.stdout}${got.stderr}`, stopped: /^stopped: (.*)$/m.exec(got.stdout)?.[1] }
+  }
+  return { file, said, run, reset: () => rmSync(file, { force: true }) || rmSync(`${file}.give-way`, { force: true }) }
+}
+
+test('B1806: asked by the queue, a job gives way before its next piece, once it kept one in this start, and keeps what it kept; its next start runs only the rest', async (t) => {
+  const w = world(t)
+  const job = signalJob(w, { askIn: 'one' })
+  const first = await job.run()
+  assert.deepEqual([first.code, first.ran], [GAVE_WAY_CODE, 'control one'], 'asked while it ran one: it stopped before two')
+  assert.match(first.stopped, /^gave way to a gate: what it kept stays/)
+  assert.equal(job.said(), 'kept one\ngave way\n', 'it told the queue what it kept and that it gave way')
+  job.reset()
+  const next = await job.run(false)
+  assert.deepEqual([next.code, next.ran], [0, 'control two three'], 'one is kept; nothing runs twice')
+})
+
+test('B1806: asked during its control, a job still runs and keeps one piece before it gives way, so it always gets on', async (t) => {
+  const w = world(t)
+  const job = signalJob(w, { askIn: 'control' })
+  const first = await job.run()
+  assert.deepEqual([first.code, first.ran, job.said()], [GAVE_WAY_CODE, 'control one', 'kept one\ngave way\n'])
+})
+
+test('B1806: never asked, a job runs every piece and says what it kept; one that a piece starts, or a second one, leaves the queue\'s file alone', async (t) => {
+  const w = world(t)
+  const job = signalJob(w)
+  const all = await job.run()
+  assert.deepEqual([all.code, all.ran, job.said()], [0, 'control one two three', 'kept one\nkept two\nkept three\n'])
+  // The file is made already (another job took it): asked or not, this one never looks.
+  const other = world(t)
+  const second = signalJob(other, { askIn: 'one' })
+  writeFileSync(second.file, 'taken\n')
+  assert.deepEqual([(await second.run()).ran, second.said()], ['control one two three', 'taken\n'])
+  // A job whose script is not the program node started (a job that a piece starts in its own process).
+  const third = world(t)
+  writeFileSync(join(third.root, 'list.json'), '[]')
+  const nested = signalJob(third, { askIn: 'one', script: join(third.root, 'list.json') })
+  assert.deepEqual([(await nested.run()).ran, nested.said()], ['control one two three', null])
 })
 
 test('with a rule file that changed while the job started it is refused, before the control and before anything is put back', async (t) => {

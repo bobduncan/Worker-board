@@ -75,7 +75,12 @@
 //   ticket of before), taking no slot until no gate was seen for a minute (the
 //   gaps of a landing); at its next turn its command starts over. A first-class run, and a run under another (HEAVY_RUN_HELD), never
 //   gives way. From the third time in a row its lines say how often and since when (its ticket and the log say it too), and its next
-//   turn with no gate in the line is its own: a gate that comes then waits. A caller's HEAVY_RUN_MARK ends its "runs now" and
+//   turn with no gate in the line is its own: a gate that comes then waits.
+// - B1806 (6 Dec: a go-live's gate would have waited an hour behind a pieces job in such a turn): a run that gives way names a file for
+//   its command in HEAVY_RUN_PIECES (piecesFileOf), new for each turn. A pieces job (tools/pieces.mjs) says there each result it kept. Only
+//   give-ways in which it kept none count towards a turn of its own, and in such a turn the run asks it (`<file>.give-way`) to give way
+//   while a gate waits: it stops before its next piece, once it kept one in that turn, and says so (`gave way`). Any other command keeps
+//   that turn whole, as before. A caller's HEAVY_RUN_MARK ends its "runs now" and
 //   "gives way" lines, so a caller tells them from a test's output that quotes such words.
 // - Ticket order (2026-11-30, chat 1; B1582's refused go-live: a run that came later went before one that settles). A run that moves
 //   between the queue and the settle room makes its new ticket first, then removes the old one; a ticket is written beside its folder
@@ -280,8 +285,27 @@ export function givesWay(label, env = process.env) {
 }
 /** P4: how often a run that gives way looks for a waiting gate: every quarter poll (1.25 s at the default 5 s poll), never more often than every 250 ms. */
 export const giveWayLookOf = (pollMs) => Math.max(250, Math.floor(pollMs / 4))
-/** P4: from this many give-ways in a row a run's lines say how often and since when, and its next turn without a gate in line is its own. */
+/**
+ * P4: from this many give-ways in a row a run's lines say how often and since when, and its next turn without a gate in line is its own.
+ * B1806: only give-ways in which its job kept no piece count towards that turn (piecesOf).
+ */
 export const GAVE_WAY_SAID = 3
+/**
+ * B1806: the file of the signal between a run that gives way and a pieces job (tools/pieces.mjs; roles/protocol.md, "A pieces job in the
+ * queue"), new for each turn: HEAVY_RUN_PIECES names it for the command. The job makes it, adds `kept <piece>` for each result it saves and
+ * `gave way` when it stopped because this run asked it to, by making `<file>.give-way`. Beside the lock, so a test's lock has its own.
+ */
+export const piecesFileOf = (file, turn, pid = process.pid) => `${file}.pieces-${pid}-${turn}`
+/** B1806: what the job said in its signal file: how many results it kept in this turn, and whether it gave way itself. */
+export function piecesOf(file) {
+  let lines = []
+  try {
+    lines = readFileSync(file, 'utf8').split(/\r?\n/)
+  } catch {
+    // no pieces job, or none that took the file
+  }
+  return { kept: lines.filter((line) => line.startsWith('kept ')).length, gaveWay: lines.includes('gave way') }
+}
 /**
  * P4, core review (nit): after a give-way a run takes no slot until no gate was seen for this long (waiting in the queue or holding a
  * slot), so it does not start in the second between a landing's gate and its reruns only to be stopped again.
@@ -1258,14 +1282,28 @@ export async function runOneAtATime({
   let fenceSaid = null
   // P4: a background run gives way to a gate while it holds the slot; how often in a row, and since when it came.
   const mayGiveWay = givesWay(label, env)
-  const gaveWay = { times: 0, since: new Date(came).toISOString() }
+  // B1806: `bare`, the give-ways in a row in which its job kept no piece (piecesOf): only they count towards a turn of its own.
+  const gaveWay = { times: 0, since: new Date(came).toISOString(), bare: 0 }
   let givingWay = false
+  // B1806: the signal file of this turn for a pieces job (piecesFileOf), and whether this run asked it to give way.
+  let turns = 0
+  let pieces = null
+  let asked = false
+  const dropPieces = () => {
+    for (const one of pieces === null ? [] : [pieces, `${pieces}.give-way`]) {
+      try {
+        unlinkSync(one)
+      } catch {
+        // not there, or gone at the next turn's start
+      }
+    }
+  }
   const mark = markOf(env)
   /** P4: one record in the run log per give-way (core review 4: a run that never finishes still shows in the log). */
-  const logGaveWay = () => logRun(env, {
+  const logGaveWay = (kept) => logRun(env, {
     at: new Date(came).toISOString(), label, cwd, first: false, ...(idle ? { idle: true } : {}), slots: slotsThen ?? slotsOf(env),
     waitedS: Math.round(((began ?? Date.now()) - came) / 1000), ranS: began === null ? 0 : Math.round((Date.now() - began) / 1000),
-    exit: null, fence: fenceSaid, stopped: 'gave way to a gate', gaveWay: gaveWay.times,
+    exit: null, fence: fenceSaid, stopped: 'gave way to a gate', gaveWay: gaveWay.times, ...(kept > 0 ? { kept } : {}),
   })
 
   const onSignal = (name) => {
@@ -1297,8 +1335,13 @@ export async function runOneAtATime({
       }
       // P4, core review 4: a run that gave way GAVE_WAY_SAID times in a row keeps the turn it takes with no gate in the line, so a gate
       // can never starve it; a gate that comes meanwhile waits for it (said here, so the log shows why).
-      const keepsTurn = mayGiveWay && gaveWay.times >= GAVE_WAY_SAID && !gateInLine(lockPath(env), slotsOf(env))
-      if (keepsTurn) say(`one-at-a-time: ${label} keeps this turn: it gave way to a gate ${gaveWay.times} times in a row, so a gate that comes now waits for it`)
+      // B1806: only give-ways in which its job kept no piece count (gaveWay.bare), and a pieces job gives way even in a turn it keeps, once
+      // it kept a piece in it: between two pieces, so a gate waits for the piece that runs and no longer (below).
+      const keepsTurn = mayGiveWay && gaveWay.bare >= GAVE_WAY_SAID && !gateInLine(lockPath(env), slotsOf(env))
+      if (keepsTurn) say(`one-at-a-time: ${label} keeps this turn: it gave way to a gate ${gaveWay.bare} times in a row without keeping a piece, so a gate that comes now waits for it (for its running piece, if it is a pieces job that keeps one)`)
+      pieces = mayGiveWay ? piecesFileOf(lockPath(env), (turns += 1)) : null
+      dropPieces()
+      asked = false
       // S5: the fence, once the slot is ours and before the command starts (a run under another is inside its fence already).
       const fence = await fenceOf({ env })
       // Chat 1's review: a stop signal while the fence was set finds no command yet; it must not start one then.
@@ -1319,16 +1362,18 @@ export async function runOneAtATime({
         forceExit = () => resolve(signalExit(signalled))
         // P4 (nit of the core review): nor HEAVY_RUN_YIELD or the caller's mark: the runs the command starts are its own. P4 follow-up: nor
         // HEAVY_RUN_CAME_AT (a rerun's tests would queue their own runs at the gate's place, as the 11-27 fence leaked).
-        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, ...kept } = env
+        // B1806: nor another run's HEAVY_RUN_PIECES: only this run's own, for a run that gives way.
+        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, HEAVY_RUN_PIECES: _pieces, ...kept } = env
         const plain = Object.fromEntries(Object.entries(kept).filter(([name]) => !isGitPlace(name)))
         // S5: the fence's priority; a run under another keeps the one it was born with (an idle fence is never lifted).
         const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : null
-        child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
+        child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), ...(pieces === null ? {} : { HEAVY_RUN_PIECES: pieces }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
         child.on('error', (error) => {
           say(`one-at-a-time: could not start the command: ${error.message}`)
           resolve(127)
         })
-        child.on('exit', (code, signal) => resolve(givingWay ? GAVE_WAY : capped ? 124 : signalled ? signalExit(signalled) : (code ?? signalExit(signal))))
+        // B1806: a pieces job that this run asked to give way, and that says it did, gave way as one this run stopped.
+        child.on('exit', (code, signal) => resolve(givingWay ? GAVE_WAY : capped ? 124 : signalled ? signalExit(signalled) : asked && piecesOf(pieces).gaveWay ? GAVE_WAY : (code ?? signalExit(signal))))
         // P4: a gate waits in the line and no slot is free: the whole tree stops and the hold ends as "gave way" once the command
         // has ended (its exit event, within ms of taskkill /T /F); never at the cap, after a stop signal, or in a kept turn. A command that
         // does not end within GIVE_WAY_STOP_MS ends the run instead of starting a second copy (core review, nit).
@@ -1340,6 +1385,26 @@ export async function runOneAtATime({
             clearInterval(look)
             stopTree(child, 'SIGTERM')
             setTimeout(() => resolve(NOT_STOPPED), GIVE_WAY_STOP_MS).unref()
+          }, giveWayLookOf(positive(env.HEAVY_RUN_POLL_MS, POLL_MS)))
+          look.unref()
+          const unlook = () => clearInterval(look)
+          child.on('exit', unlook)
+          child.on('error', unlook)
+        }
+        // B1806: in a turn it keeps, a pieces job is asked to give way while a gate waits: it stops before its next piece once it kept one in
+        // this turn (its control and that piece run first, so it never starves). A job that keeps none, or no pieces job, keeps its whole turn.
+        if (mayGiveWay && keepsTurn) {
+          const file = lockPath(env)
+          const look = setInterval(() => {
+            if (asked || capped || signalled || !gateWaits(file, slotsOf(env))) return
+            asked = true
+            clearInterval(look)
+            try {
+              writeFileSync(`${pieces}.give-way`, '')
+              say(`one-at-a-time: ${label} is asked to give way to a gate in its kept turn: a pieces job stops after its running piece, once it kept one in this turn`)
+            } catch (error) {
+              say(`one-at-a-time: ${label} could not ask its job to give way (${error.message}): it keeps its turn`)
+            }
           }, giveWayLookOf(positive(env.HEAVY_RUN_POLL_MS, POLL_MS)))
           look.unref()
           const unlook = () => clearInterval(look)
@@ -1387,9 +1452,13 @@ export async function runOneAtATime({
       quiet()
       for (const end = Date.now() + GIVE_BACK_TRIES_MS; giveLockBack?.() === false && Date.now() < end;) await sleep(100)
       giveLockBack = null
+      // B1806: a give-way in which its job kept a piece starts the count towards a turn of its own over.
+      const { kept } = piecesOf(pieces)
+      dropPieces()
       gaveWay.times += 1
+      gaveWay.bare = kept > 0 ? 0 : gaveWay.bare + 1
       say(gaveWayLine(label, gaveWay.times, gaveWay.since, mark))
-      logGaveWay()
+      logGaveWay(kept)
       child = null
       capped = false
       givingWay = false
@@ -1408,6 +1477,7 @@ export async function runOneAtATime({
       })
     }
     quiet()
+    dropPieces()
     giveLockBack?.()
     process.off('exit', onExit)
     for (const [name, listener] of listeners) signals.off(name, listener)

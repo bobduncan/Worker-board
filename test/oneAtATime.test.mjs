@@ -814,10 +814,95 @@ test('P4, core review 4: a run that gave way three times in a row says so with s
   const [gateEnd, end] = await Promise.all([gate.done, run.done])
   assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
   assert.equal(startsOf(marks).length, 4, 'not stopped in its kept turn')
-  assert.match(end.err, /one-at-a-time: yield:big keeps this turn: it gave way to a gate 3 times in a row, so a gate that comes now waits for it/)
+  assert.match(end.err, /one-at-a-time: yield:big keeps this turn: it gave way to a gate 3 times in a row without keeping a piece, so a gate that comes now waits for it/)
   assert.doesNotMatch(end.err.split('\n').filter((line) => /gives way/.test(line)).slice(0, 2).join('\n'), /in a row/, 'once or twice is no news')
   assert.match(end.err, /yield:big gives way to a gate \(its command starts over at its next turn; gave way to a gate 3 times in a row, not finished since \d\d:\d\d\)/)
   assert.match(end.err, /waiting for (?:the gates to settle \()?gate in .*; gave way to a gate 3 times in a row, not finished since \d\d:\d\d/, 'its waiting lines say it too')
+})
+
+const PIECES = new URL('../tools/pieces.mjs', import.meta.url).href
+/**
+ * B1806: a pieces job (tools/pieces.mjs) in a repository of its own: a control of `controlMs`, then `count` pieces of `pieceMs` each. Its log
+ * says each start of the control, each start and end of a piece, and its exit code; its results stay between its starts.
+ */
+function piecesJob({ count = 4, pieceMs = 600, controlMs = 100 } = {}) {
+  const top = join(scratch, `job-${++counter}`)
+  const repo = join(top, 'repo')
+  mkdirSync(repo, { recursive: true })
+  const git = (...args) => assert.equal(spawnSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { windowsHide: true }).status, 0, args.join(' '))
+  git('init', '-q')
+  writeFileSync(join(repo, 'a.txt'), 'a\n')
+  git('add', '-A')
+  git('commit', '-q', '-m', 'a')
+  const log = join(top, 'log.txt')
+  const script = join(top, 'job.mjs')
+  writeFileSync(script, `import { appendFileSync } from 'node:fs'
+import { setTimeout as nap } from 'node:timers/promises'
+const { runPieces } = await import(${JSON.stringify(PIECES)})
+const mark = (line) => appendFileSync(${JSON.stringify(log)}, line + '\n')
+const control = async () => { mark('control'); await nap(${controlMs}); return { answer: true, ok: true, text: 'control' } }
+const pieces = Array.from({ length: ${count} }, (_, n) => ({ name: 'p' + (n + 1), run: async () => { mark('start p' + (n + 1)); await nap(${pieceMs}); mark('end p' + (n + 1)); return { answer: true, ok: true, text: 'right' } } }))
+const out = await runPieces({ folder: ${JSON.stringify(repo)}, results: ${JSON.stringify(join(top, 'results'))}, script: import.meta.filename, control, pieces, say: () => {} })
+mark('code ' + out.code)
+process.exitCode = out.code
+`)
+  const lines = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [])
+  const times = (line) => lines().filter((one) => one === line).length
+  return { command: ['node', script], lines, times }
+}
+const gaveWayLog = (lock, label) => readFileSync(`${lock}.runs.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((one) => one.label === label && one.stopped === 'gave way to a gate')
+
+test('B1806, the real case of 2026-12-06: a pieces job that gave way three times without keeping a piece keeps its turn, but a gate that comes in it waits for the running piece only; the job then ends with every piece, none run twice', async (t) => {
+  const lock = newLock()
+  const label = 'yield:b1737-proof'
+  // A control long enough that each of the first three gates stops the job in it, before it keeps a piece.
+  const job = piecesJob({ count: 4, pieceMs: 2000, controlMs: 4000 })
+  const run = start(lock, label, job.command, settle)
+  for (let time = 1; time <= 3; time += 1) {
+    await until(() => job.times('control') === time && holding(lock, label), `start ${time} in its control`, 40000)
+    const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
+    assert.equal((await gate.done).code, 0)
+  }
+  await until(() => job.times('start p1') === 1, 'the first piece of its kept turn', 40000)
+  assert.match(run.err, new RegExp(`${label} keeps this turn: it gave way to a gate 3 times in a row without keeping a piece`))
+  const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
+  await until(() => existsSync(`${lock}.queue`) && readdirSync(`${lock}.queue`).length > 0, 'the gate\'s ticket in the queue')
+  const came = Date.now()
+  await until(() => /gate runs now/.test(gate.err), 'the gate taking the slot', 40000)
+  const took = Date.now() - came
+  const then = job.lines()
+  t.diagnostic(`the gate took the slot ${took} ms after its ticket came (a piece takes 2000 ms)`)
+  assert.ok(then.includes('end p1') && !then.includes('start p2'), `the gate waited for the running piece and no more: ${then.join(', ')}`)
+  assert.ok(took < 2000 + 3000, `within one piece (${took} ms)`)
+  const [gateEnd, end] = await Promise.all([gate.done, run.done])
+  assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
+  assert.match(end.err, new RegExp(`${label} is asked to give way to a gate in its kept turn`))
+  const all = job.lines()
+  assert.equal(all.at(-1), 'code 0', all.join(', '))
+  for (let n = 1; n <= 4; n += 1) assert.equal(job.times(`end p${n}`), 1, `p${n} ran to its end once: ${all.join(', ')}`)
+  assert.equal(job.times('start p1'), 1, 'the piece it kept is not run again')
+  assert.deepEqual(gaveWayLog(lock, label).map((one) => one.kept ?? 0), [0, 0, 0, 1], 'the log says what each give-way kept')
+})
+
+test('B1806: give-ways in which a pieces job kept a piece do not count towards a turn of its own: after three of them a gate still gets the slot at once', async () => {
+  const lock = newLock()
+  const label = 'yield:b1806-keeps'
+  const job = piecesJob({ count: 6, pieceMs: 1500, controlMs: 100 })
+  const run = start(lock, label, job.command, settle)
+  for (let time = 1; time <= 4; time += 1) {
+    // Each start keeps one more piece; the gate comes in the next one and stops it there.
+    await until(() => job.times(`end p${time}`) === 1 && job.times(`start p${time + 1}`) >= 1 && holding(lock, label), `start ${time}, its piece ${time + 1} running`, 40000)
+    const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
+    await until(() => /gate runs now/.test(gate.err), `gate ${time} taking the slot`, 40000)
+    assert.equal(job.times(`end p${time + 1}`), 0, `gate ${time} did not wait for piece ${time + 1}`)
+    assert.equal((await gate.done).code, 0)
+  }
+  const end = await run.done
+  assert.equal(end.code, 0, end.err)
+  assert.doesNotMatch(end.err, /keeps this turn/, 'it never needed a turn of its own')
+  assert.equal(job.lines().at(-1), 'code 0')
+  for (let n = 1; n <= 6; n += 1) assert.equal(job.times(`end p${n}`), 1, `p${n} ran to its end once`)
+  assert.deepEqual(gaveWayLog(lock, label).map((one) => one.kept ?? 0), [1, 1, 1, 1])
 })
 
 test('P4 (nit of the core review): after a give-way a run takes no slot in the gap between a gate and its rerun (the settle time)', async () => {
