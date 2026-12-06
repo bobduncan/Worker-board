@@ -322,8 +322,7 @@ words with `{folder}`, `{port}`, `{idle}`, `{grace}`, `{cache}`, `{node}` and `{
 a Vite game, `run-game.mjs`; none unless set), `appSessions` (the app's list of chats), `appAccount` (B1273: the Claude
 account the board's chats live in, the id of its folder there; found by the main chat and recorded unless set), `transcripts`,
 `port` (4310 unless set), `refreshSeconds`, `advisor` (the name of the advisor chat, the partner, "Advisor" unless set; `""` names none: then no chat is the partner, and a
-step closes by the board's own check, with no result check; a named one that is missing from the app's list for a while changes nothing there). Left out, it means "Advisor": a board that has no chat of that name
-cannot mark a goal done (the tick is refused while the chat is missing, and says so); `"advisor": ""` ends that. The board reads its settings once, when it starts: restart it after the change,
+step closes by the board's own check, with no result check; a named one that is missing from the app's list for a while changes nothing there. Left out it means "Advisor": a board with no chat of that name cannot mark a goal done (the tick is refused while the chat is missing, and says so), and `"advisor": ""` ends that; the board reads its settings once, when it starts, so restart it after the change),
 `pictureRoots` (the folders of `<project>` whose pictures the board shows, `["pictures"]` unless set; the first is
 the project's own picture folder, where the board keeps the pictures pasted into Talk to Main, under `talk`) and the times
 in `src/config.mjs`. `unfiledAskHours` (`2` unless set, a number above 0, B301): the warning "<chat> wrote questions in

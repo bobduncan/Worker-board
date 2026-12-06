@@ -12,6 +12,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
+import { workApi } from '../src/work/api.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
 import { MIN } from './partnerState.mjs'
@@ -58,7 +59,7 @@ async function stop(child) {
 }
 
 /** A board on a made-up project; `advisor` names the partner chat ('' keeps the default, "Advisor"). */
-async function garden(t, { advisor = '', none = false } = {}) {
+async function garden(t, { advisor = '', none = false, decided = null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'board-obsolete-'))
   const started = []
   t.after(async () => {
@@ -82,6 +83,12 @@ async function garden(t, { advisor = '', none = false } = {}) {
   }
   const work = join(project, '.claude', 'work')
   await writeStore(work, migrateBacklog('## Garden\n- [ ] B12 Plant the hedge (for Digger; about 1 h)\n- [ ] B13 Water the hedge (for Digger; about 1 h)\n', { now: NOW }), undefined, { now: NOW })
+  // B1670: a partner's note of a goal with one decided line, written before the board starts (the Undo of that line is the person's).
+  if (decided !== null) {
+    const ctx = { dir: work, now: NOW + 60_000, prefix: 'Game - ', roleOf: chat => (chat === 'Partner' ? 'advisor' : null), freeChats: new Set(), hasGoal: () => true }
+    const noted = await workApi({ chat: 'Partner', action: 'note', to: 'you', of: 'G6', decided: [decided] }, ctx)
+    assert.equal(noted.ok ?? noted.status === 200, true, JSON.stringify(noted))
+  }
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'obsolete', project, port, gamePort: 7341, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'), ...(none ? { advisor: '' } : advisor === '' ? {} : { advisor }) }))
   await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc') })
@@ -168,3 +175,20 @@ test('B1670: a board whose settings name no partner says so, and writes no check
   assert.match(refused.body, /No partner chat is on the board: the setting advisor names none\./)
   assert.equal((await g.state()).obsolete.state, 'none')
 })
+
+// B1670 (chat 1's review): "Stop and rethink" and the Undo of a decided line refuse in the words of the settings too (server.mjs rethinkNow
+// and undoNow), with the partner's chat missing from the list (the settings name one) and with none named.
+for (const [name, options, words] of [
+  ['missing chat', { advisor: 'Nobody' }, /Your partner's chat is not in the app's list now\./],
+  ['no partner named', { none: true }, /No partner chat is on the board: the setting advisor names none\./],
+]) {
+  test(`B1670: rethink and Undo with a ${name}`, { timeout: 300_000 }, async t => {
+    const g = await garden(t, { ...options, decided: 'Kept the old hedge' })
+    const rethink = await g.asPerson('/api/goals', { command: 'rethink', id: 'G1', text: 'The path is wrong.' })
+    assert.equal(rethink.status, 409, rethink.body)
+    assert.match(rethink.body, words)
+    const undo = await g.asPerson('/api/work', { action: 'undo', id: 'N1', line: 'Kept the old hedge' })
+    assert.equal(undo.status, 409, undo.body)
+    assert.match(undo.body, words)
+  })
+}

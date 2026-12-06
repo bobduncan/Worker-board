@@ -11,6 +11,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { writesModeOf } from '../src/cpuTopology.mjs'
+import { branchKey } from '../src/branchKey.mjs'
 import { DAILY_TRIES, OWED_MS, dailyDue, dailyLines, dailyOf, dailyOwed, newestLanded, ownDaily } from '../src/goliveDaily.mjs'
 import { DAILY_FIRST_MS, DAILY_LOOK_MS, DAILY_STALE_MS, dailyStepsPass, startDailySteps } from '../src/goliveDailySteps.mjs'
 import { excusedOwed } from '../src/goliveExcused.mjs'
@@ -375,6 +376,9 @@ test('a red step in review or done says a red from before its fix went live, by 
       assert.deepEqual(await made(kind, state, { landings: [] }), ['B9'], `${label}: no go-live of its Branch`)
       assert.deepEqual(await made(kind, state, { branch: null, landings: [landing('b-fix', 8), landing('', 8)] }), ['B9'], `${label}: a step with no Branch`)
       assert.deepEqual(await made(kind, state, { branch: '', landings: [landing('', 8)] }), ['B9'], `${label}: an empty Branch`)
+      // One rule for a branch's name (src/branchKey.mjs, as the holder timers match it): any case, spaces around; none, "-" and empty name no branch.
+      assert.deepEqual(await made(kind, state, { branch: ' B-Fix ', landings: [landing('b-FIX', 8)] }), [], `${label}: a Branch in other case`)
+      for (const none of ['none', 'None', '-']) assert.deepEqual(await made(kind, state, { branch: none, landings: [landing(none, 8)] }), ['B9'], `${label}: Branch ${none} is no branch`)
     }
     assert.deepEqual(await made(kind, 'dropped', { landings: [landing('b-fix', 8)] }), ['B9'], `${kind}: a dropped step covers none`)
     for (const state of ['in progress', 'refined']) assert.deepEqual(await made(kind, state, { landings: [landing('b-fix', -10)] }), [], `${kind} ${state}: open as before`)
@@ -616,3 +620,12 @@ test('the real commands land.ps1 uses: daily-due, daily-own, daily-run and stop-
   const plain = ask('log-line', '--file', at('landings.jsonl'), '--fields', at('fields'))
   assert.deepEqual([plain.stop, plain.daily], [null, null])
 }))
+
+test('B1670: one key for a branch name, and land.ps1 copies aside every file src/goliveDaily.mjs imports', () => {
+  assert.deepEqual([' B-Fix ', 'b-fix', 'None', ' - ', '', null, undefined, 7].map(branchKey), ['b-fix', 'b-fix', null, null, null, null, null, '7'])
+  const daily = readFileSync(join(ROOT, 'src', 'goliveDaily.mjs'), 'utf8')
+  const script = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8')
+  const imports = [...daily.matchAll(/^import .* from '\.\/([\w.]+)'/gm)].map(one => one[1])
+  assert.ok(imports.includes('branchKey.mjs'))
+  for (const file of imports) assert.ok(script.includes(`'..\\src\\${file}'`), `land.ps1 copies ${file} aside`)
+})
