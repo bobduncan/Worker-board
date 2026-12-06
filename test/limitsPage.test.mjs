@@ -52,11 +52,18 @@ test('a reset nobody read is said to be unknown, and a week that resets today na
   assert.equal(view({ fiveHour: null, week: limit(66) }).week.under, 'reset not known')
 })
 
-test('after a reset with no figure since, the bar is empty and says since when', () => {
-  const shown = view({ fiveHour: { used: 0, at: at(22, 40), resetsAt: null, resetAt: at(22, 40), level: 'ok' }, week: limit(65) })
-  assert.deepEqual([shown.five.value, shown.five.under, shown.five.width], ['0% used', 'reset at 22:40', 0])
+test('B1725: after its window ended with no figure since, the bar says "no reading", with no percent and no time', () => {
+  const shown = view({ fiveHour: { used: null, at: at(22, 40), resetsAt: null, resetAt: at(22, 40), level: 'ok' }, week: limit(65) })
+  assert.deepEqual([shown.five.value, shown.five.under, shown.five.width, shown.five.tone], ['no reading', '', 0, 'ok'])
   // The age is that of the figure the app's file gave last.
   assert.deepEqual(shown.age, { text: 'read 3 min ago', isOld: false })
+  // The week without a reading too; and nothing read at all has no age.
+  const none = view({ fiveHour: { used: null, at: at(22, 40), resetsAt: null, resetAt: at(22, 40), level: 'ok', noneAt: at(22, 40) }, week: { used: null, at: at(20), resetsAt: null, resetAt: at(20), level: 'ok' } })
+  assert.deepEqual([none.week.value, none.week.under, none.week.width, none.age.text], ['no reading', '', 0, 'no reading'])
+  assert.doesNotMatch(JSON.stringify(none), /%|d:dd/)
+  // The week known, and no 5-hour figure ever: the head says so too.
+  const weekOnly = view({ fiveHour: null, week: limit(65) })
+  assert.deepEqual([weekOnly.five.value, weekOnly.five.under, weekOnly.five.width], ['no reading', '', 0])
 })
 
 test('a figure the app has not renewed for a while is marked as old', () => {
