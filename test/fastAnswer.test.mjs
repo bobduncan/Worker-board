@@ -124,7 +124,7 @@ test('the side effects run after the answer, in order: the guard, the supervisor
   // afterAnswer: one queue, started on the next turn of the loop, each through loops.run, a failure never ends the queue.
   const after = bodyOf('  const afterAnswer = run => {')
   assert.match(after, /setImmediate\(next\)/)
-  assert.match(after, /\.then\(timed, timed\)\.catch\(error => loops\.failed\('after-answer', error\)\)/)
+  assert.match(after, /\.then\(timedRun, timedRun\)\.catch\(error => loops\.failed\('after-answer', error\)\)/)
   // A run that hangs lets the queue go after AFTER_ANSWER_MS (the core review: one hung guard would hold every later wake).
   assert.match(after, /setTimeout\(\(\) => settle\(loops\.failed\('after-answer', new Error\(/)
   assert.match(server, /const AFTER_ANSWER_MS = 2 \* 60_000/)

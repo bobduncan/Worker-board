@@ -221,7 +221,7 @@ test('a write that fails is logged, keeps nothing new, and the next hearing of t
     file, now: () => TO, log: line => logged.push(line), records: RECORDS, readPc: async () => ({ ok: true, oldest: 0, events: [] }),
     write: async (path, text) => { if (fail) throw new Error('disk full'); await writeFile(path, text) },
   })
-  assert.equal(await keeper.hear(ENDED), false)
+  assert.equal(await keeper.hear(ENDED), null, 'R2: nothing kept')
   assert.ok(logged.some(line => /disk full/.test(line)))
   assert.equal(await keeper.view(), null)
   fail = false

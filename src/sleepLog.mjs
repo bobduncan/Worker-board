@@ -24,8 +24,10 @@ import { parsePsJson } from './psText.mjs'
 export const SLEEP_READ_MS = 20_000
 /** The log is read from this long before the window, so a sleep that began just before it has its start (ms). */
 export const READ_BEFORE_MS = 60 * 60_000
-/** A start counts as unexpected when a 41 or 6008 is written this close to it (both are written at the start, ms). */
+/** A start counts as unexpected when a 41 or 6008 is written this soon after it (both are written at the start, ms). */
 export const UNEXPECTED_NEAR_MS = 10 * 60_000
+/** Review 11's case: a 41 or 6008 may be stamped this much before the start (12) of its own boot (ms); a new boot takes longer. */
+export const STAMPED_EARLY_MS = 30_000
 
 export const KERNEL_POWER = 'Microsoft-Windows-Kernel-Power'
 export const TROUBLESHOOTER = 'Microsoft-Windows-Power-Troubleshooter'
@@ -92,9 +94,9 @@ export async function readSleepLog({ from, run = (script, timeoutMs) => powershe
  * `lines`, by time: `{ kind: 'sleep', from, to }` for every sleep with both times that overlaps the window, and `{ kind: 'restart', at,
  * unexpected, stoppedAt }` for every start of the PC in it (`unexpected` with a 41 or 6008 at that start; `stoppedAt` its clean stop
  * before it, or null). `noSleepSeen` only when the log reaches back to `from`, no sleep was seen and nothing was unclear. `notKnown`
- * says what was unclear, or null.
+ * says what was unclear, or null. `builtAt`: when the summary was saved (R4: the board saw the PC running then), or null.
  */
-export function pcOf(read, { from, to, readAt = null }) {
+export function pcOf(read, { from, to, readAt = null, builtAt = null }) {
   if (read?.ok !== true) return { lines: [], noSleepSeen: false, notKnown: read?.why ?? "Windows' log did not answer", readAt }
   const events = read.events
   const unclear = []
@@ -121,25 +123,32 @@ export function pcOf(read, { from, to, readAt = null }) {
     }
   }
   if (asleep !== null && asleep.at >= from && asleep.at <= to) unclear.push(SLEEP_WITHOUT_WAKE)
-  // Starts of the PC: a start (12) in the window, unexpected when a 41 or 6008 is written at it; a 41 or 6008 with no start near it
-  // stands for one too.
+  // Starts of the PC: a start (12) in the window, unexpected when a 41 or 6008 is written at it; a 41 or 6008 with no start of its own
+  // stands for one too. Review 11: a 41 or 6008 belongs only to the last start at or before it (no other start between), within
+  // UNEXPECTED_NEAR_MS: a clean restart a few minutes after a crash's start is not called unexpected, in either order. One stamped
+  // just before its own start (STAMPED_EARLY_MS) belongs to that start: one line, not two.
   const ends = events.filter(one => is(one, KERNEL_POWER, 41) || is(one, EVENT_LOG, 6008))
   const starts = events.filter(one => is(one, KERNEL_GENERAL, 12))
-  const near = (one, start) => Math.abs(one.at - start.at) <= UNEXPECTED_NEAR_MS
+  const ownerOf = end => {
+    const start = starts.filter(one => one.at <= end.at + STAMPED_EARLY_MS).at(-1)
+    return start !== undefined && end.at - start.at <= UNEXPECTED_NEAR_MS ? start : null
+  }
+  const unexpectedAt = start => ends.some(end => ownerOf(end) === start)
   for (const start of starts.filter(one => one.at >= from && one.at <= to)) {
     const stop = events.filter(one => is(one, KERNEL_GENERAL, 13) && one.at < start.at && !starts.some(other => other.at > one.at && other.at < start.at)).at(-1)
-    lines.push({ kind: 'restart', at: start.at, unexpected: ends.some(one => near(one, start)), stoppedAt: stop?.at ?? null })
+    lines.push({ kind: 'restart', at: start.at, unexpected: unexpectedAt(start), stoppedAt: stop?.at ?? null })
   }
-  for (const end of ends.filter(one => one.at >= from && one.at <= to && !starts.some(start => near(one, start)))) {
+  for (const end of ends.filter(one => one.at >= from && one.at <= to && ownerOf(one) === null)) {
     if (!lines.some(line => line.kind === 'restart' && line.unexpected && Math.abs(line.at - end.at) <= UNEXPECTED_NEAR_MS)) lines.push({ kind: 'restart', at: end.at, unexpected: true, stoppedAt: null })
   }
   // Review 5: the first start after the end, with no clean stop (13) between the end and it: the PC was down when Away ended (a hang, the
-  // power, a shutdown inside the window). Its restart is a line, and the window is not known: never "no sleep seen".
+  // power, a shutdown inside the window). Its restart is a line, and the window is not known: never "no sleep seen". R4: only a start
+  // before the summary was saved (`builtAt`): the board saw the PC running then, so a later unclean stop is no "down at the end".
   const later = starts.find(one => one.at > to)
-  if (later !== undefined && !events.some(one => is(one, KERNEL_GENERAL, 13) && one.at > to && one.at < later.at)) {
+  if (later !== undefined && !(Number.isFinite(builtAt) && later.at >= builtAt) && !events.some(one => is(one, KERNEL_GENERAL, 13) && one.at > to && one.at < later.at)) {
     const before = starts.filter(one => one.at <= to).at(-1)
     const stop = events.filter(one => is(one, KERNEL_GENERAL, 13) && one.at >= from && one.at <= to && (before === undefined || one.at > before.at)).at(-1)
-    lines.push({ kind: 'restart', at: later.at, unexpected: ends.some(one => near(one, later)), stoppedAt: stop?.at ?? null, afterEnd: true })
+    lines.push({ kind: 'restart', at: later.at, unexpected: unexpectedAt(later), stoppedAt: stop?.at ?? null, afterEnd: true })
     unclear.push(OFF_AT_END)
   }
   lines.sort((a, b) => (a.from ?? a.at) - (b.from ?? b.at))
