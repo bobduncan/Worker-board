@@ -696,6 +696,54 @@ test('the history: a line recorded before, during and after a reload\'s read, an
   assert.equal(store.lines().some(one => Object.hasOwn(one, 'w')), false, '`w` is the file\'s, never the line\'s')
 })
 
+test('the history, two reloads at once: the one that read first and ends last never puts back what the other read', async t => {
+  const dir = await folder(t)
+  const read = gate()
+  let hold = null
+  const A = await fileStore(dir, 1000, {
+    readingHistory: async run => {
+      const text = await run()
+      const wait = hold
+      read.open()
+      if (wait !== null) await wait.wait
+      return text
+    },
+  })
+  await A.record([{ at: 1001, chat: 'A', state: 'free' }])
+  const B = await fileStore(dir, 1500)
+  hold = gate()
+  const held = hold
+  const first = A.reload()
+  await read.wait
+  hold = null
+  await B.record([{ at: 2000, chat: 'B', state: 'working' }])
+  await A.reload()
+  assert.equal(A.lines().filter(line => line.chat === 'B').length, 1, 'the newer read')
+  held.open()
+  await first
+  assert.equal(A.lines().filter(line => line.chat === 'B').length, 1, 'the older read ended last and changed nothing')
+})
+
+test('the history: a line that landed while a reload waited to read is in its text and stays once', async t => {
+  const dir = await folder(t)
+  let before = null
+  const store = await fileStore(dir, 1000, {
+    readingHistory: async run => {
+      if (before !== null) await before.wait
+      return run()
+    },
+  })
+  before = gate()
+  const reloading = store.reload()
+  await turns()
+  await store.record([{ at: 1001, chat: 'A', state: 'free' }])
+  assert.equal(store.pendingLines().history, 1, 'kept while a reload runs')
+  before.open()
+  before = null
+  await reloading
+  assert.deepEqual(store.lines().filter(line => line.chat === 'A').map(line => line.at), [1001])
+})
+
 test('the history: a line whose write is under way through a whole reload stays, once', async t => {
   const dir = await folder(t)
   const { store, io } = await stepped(dir)
