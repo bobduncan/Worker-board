@@ -3143,7 +3143,8 @@ async function main(args) {
       return written
     },
     // Away part 6: an end of Away that cpu.json holds makes its summary, in the background (src/awayBack.mjs); the switch never waits.
-    onEnded: ended => void awayBack?.hear(ended),
+    // R2: the hearing's answer goes back (never awaited): null, nothing kept, and the limiter tells that end again at its next pass.
+    onEnded: ended => awayBack?.hear(ended),
     note: () => coreMapNote,
     awayNote: () => awayKeepers?.note() ?? null,
     awayInfo: () => awayKeepers?.info() ?? null,

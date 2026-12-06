@@ -14,11 +14,17 @@
 // of the older summary is refused at once (409, NEWER_BEING_MADE); otherwise it goes down the chain, which then holds only fast saves.
 // What memory shows is only what a save wrote: a Seen whose save fails answers 503 and is held (`seenHeld`), and the next save of the same
 // summary writes it too. A board stopped before that save forgets it: the card comes back after the restart (written down in DESIGN.md).
+//
+// The clean-up round (2026-12-06, chat 4): a hearing that saved nothing because something failed answers null, and the CPU limiter tells
+// that end again at its next pass (R2); the PC line's read knows when the summary was saved (R4); the sleep read's PowerShell starts in a
+// children's thread of its own, never on the board's loop (15); a Seen whose read of the kept file failed says so (D2).
 
 import { readFile } from 'node:fs/promises'
 
 import { awaySummary, keptSummaryOf } from './awaySummary.mjs'
+import { powershell } from './cpu.mjs'
 import { SLEEP_WITHOUT_WAKE, pcOf, readSleepLog } from './sleepLog.mjs'
+import { spawnThread } from './spawnThread.mjs'
 import { again, writeAtomic } from './write.mjs'
 
 /** How long the records' read may take at most before every line is "not known" (ms). */
@@ -30,6 +36,8 @@ export const WAKE_AGAIN_MS = 2 * 60_000
 export const NEWER_BEING_MADE = 'A newer summary is being made; it shows here in a moment.'
 /** C4: the words of a Seen that could not be saved (a failed write or read of the kept file): plain, no path. */
 export const NOT_SAVED = 'Not saved: the board could not write the summary just now. Click Seen again.'
+/** D2: the words of a Seen whose read of the kept file failed (nothing was written or tried): plain, no path. */
+export const NOT_READ = 'Not saved: the board could not read the summary just now. Click Seen again.'
 
 const message = error => (error instanceof Error ? error.message : String(error))
 const notKnownPc = (why, readAt) => ({ lines: [], noSleepSeen: false, notKnown: why, readAt })
@@ -53,12 +61,24 @@ export async function awayBackRecords({ work, readState, store, text }) {
 }
 
 /**
+ * Review 15: the sleep log's read as the keeper makes it: its PowerShell starts in a children's thread (src/spawnThread.mjs, made at the
+ * first read and kept), never on the board's loop, where each start holds it 0.4-1.7 s. `thread` makes it (the tests give their own).
+ */
+export function threadedSleepRead({ thread = spawnThread } = {}) {
+  let children = null
+  return from => {
+    children ??= thread()
+    return readSleepLog({ from, run: (script, timeoutMs) => powershell(script, '', timeoutMs, children.run) })
+  }
+}
+
+/**
  * `file` data/away-back.json; `now` the clock; `records()` the records as read, `{ items, forYou, landings, history, prefix, aliveAt,
  * workers }` (each null when it could not be read; it may throw or hang, then every line is "not known"); `readPc(from)` the sleep log's
- * read (`readSleepLog`); `wait(ms)` the pause before a second read; `log` one line for what failed.
+ * read (`threadedSleepRead`, in a children's thread made by `thread`); `wait(ms)` the pause before a second read; `log` one line for what failed.
  */
 export function awayBackKeeper({
-  file, now = Date.now, records, readPc = from => readSleepLog({ from }), read = path => readFile(path, 'utf8'), write = writeAtomic,
+  file, now = Date.now, records, thread = spawnThread, readPc = threadedSleepRead({ thread }), read = path => readFile(path, 'utf8'), write = writeAtomic,
   log = () => {}, recordsMs = RECORDS_MS, wakeAgainMs = WAKE_AGAIN_MS, wait = ms => new Promise(done => setTimeout(done, ms).unref?.()),
 }) {
   // undefined: not read yet (or a read that failed: the next call reads again); null: none kept (not there, or broken).
@@ -132,11 +152,11 @@ export function awayBackKeeper({
       // Review 12: an Away whose start is not known has no window: never "no sleep seen".
       if (!Number.isFinite(from) || from > summary.to) pc = notKnownPc('when Away went on is not known', now())
       else {
-        pc = pcOf(await readOnce(from), { from, to: summary.to, readAt: now() })
+        pc = pcOf(await readOnce(from), { from, to: summary.to, readAt: now(), builtAt: summary.builtAt })
         // Review 10: woken after its end, the read may come before Windows wrote the wake: once more, a little later.
         if (pc.notKnown === SLEEP_WITHOUT_WAKE) {
           await wait(wakeAgainMs)
-          pc = pcOf(await readOnce(from), { from, to: summary.to, readAt: now() })
+          pc = pcOf(await readOnce(from), { from, to: summary.to, readAt: now(), builtAt: summary.builtAt })
         }
       }
       return await queue(async () => {
@@ -152,7 +172,8 @@ export function awayBackKeeper({
 
   /**
    * Hears a kept end of Away; builds a summary once for each end, and fills its PC line (also one a stopped board left null, review 2).
-   * Answers true when a PC line was saved, false when there was nothing to do; it never rejects (what failed is logged).
+   * Answers true when a PC line was saved, false when there was nothing to do, and R2: null when a read or a save failed, so nothing new
+   * was kept (the CPU limiter tells the end again at its next pass); it never rejects (what failed is logged).
    */
   async function hear(ended) {
     if (ended === null || ended === undefined || !Number.isFinite(ended.at)) return false
@@ -171,8 +192,8 @@ export function awayBackKeeper({
       // Only after the summary is saved: the PC's line. A failure or timeout is "not known" (pcOf) and changes nothing else.
       return await fillPc(summary)
     } catch {
-      // Logged by the chain already (queue); the switch never hears of it, and the next hearing tries anew.
-      return false
+      // Logged by the chain already (queue); the switch never waits for it. R2: null, so the end is told again (src/cpu.mjs `endKept`).
+      return null
     }
   }
 
@@ -194,8 +215,11 @@ export function awayBackKeeper({
       if (!Number.isFinite(to)) return Promise.resolve({ ok: false, status: 400, why: 'Say which summary was seen: its end time (to).' })
       // R7: never behind a build for a newer end: refused at once.
       if (building !== null && building > to) return Promise.resolve({ ok: false, status: 409, why: NEWER_BEING_MADE })
+      // D2: a failure before the save is a failed read of the kept file, and says so.
+      let isRead = true
       return queue(async () => {
         const summary = await load()
+        isRead = false
         if (summary === null) return { ok: false, status: 404, why: 'No summary of an Away is kept.' }
         if (summary.to !== to) return { ok: false, status: 409, why: 'A newer summary came: look at it first.' }
         const at = now()
@@ -203,7 +227,7 @@ export function awayBackKeeper({
         await save({ ...summary, seen: at })
         return { ok: true, result: kept }
         // C4: plain words for the card; the raw error (with its paths) goes to the log only (queue logs it).
-      }).catch(() => ({ ok: false, status: 503, why: NOT_SAVED }))
+      }).catch(() => ({ ok: false, status: 503, why: isRead ? NOT_READ : NOT_SAVED }))
     },
   }
 }

@@ -785,10 +785,17 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   let ended = null
   // Review 7: the last end `onEnded` heard, so each kept end is told once (the summary is made only for an end cpu.json holds).
   let toldEnd = null
+  // R2: the last end cpu.json was seen to hold (read or saved): told again at each pass while its hearing kept nothing.
+  let keptEnd = null
   const endKept = one => {
-    if (one === null || one === toldEnd) return
+    if (one === null) return
+    keptEnd = one
+    if (one === toldEnd) return
     toldEnd = one
-    try { onEnded(one) } catch (error) { log(`Away's end could not be told (${error instanceof Error ? error.message : String(error)}).`) }
+    try {
+      // R2: a hearing that kept nothing because a read or a save failed answers null: the next pass tells this end again.
+      Promise.resolve(onEnded(one)).then(answer => { if (answer === null && toldEnd === one) toldEnd = null }, () => {})
+    } catch (error) { log(`Away's end could not be told (${error instanceof Error ? error.message : String(error)}).`) }
   }
   /** Away part 6: the one way Away goes off. It records how, when Away was on; the caller tells and saves it (`changed`). */
   const endAway = (how, by = null) => {
@@ -938,6 +945,8 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     if (available && !isFirst && current === 'low' && !isRestored) isRestored = await freeOwn()
     // What could not be saved is tried again, after the board's own priority and before the listing.
     if (unsaved) await persist().catch(() => {})
+    // R2: a kept end whose hearing kept nothing (a held file, a failed save) is told again, every pass until it took.
+    endKept(keptEnd)
     // S8: Full does nothing between its passes, and nothing at all on a PC without a core map (or a board that is not the mode
     // writer): then only the restore passes after Low run, as before S8.
     const fenceMask = current === 'full' ? fence() : null

@@ -2255,10 +2255,17 @@ function awayBackEnded(summary, now) {
 
 const awayBackNotKnown = part => ({ text: `Not known: ${part?.why ?? 'no reason given'}.`, muted: true })
 
+/** C8: the reason of a kept part marked known whose numbers are missing or not numbers (a damaged file): never "undefined" or a made-up 0. */
+const AWAY_BACK_DAMAGED = 'the saved summary has no numbers for this'
+/** C8: whether every named count of a part is a number (a damaged kept summary may lack them). */
+const awayBackNumbers = (part, names) => names.every(name => Number.isFinite(part?.[name]))
+/** C8: the entries of a kept list that are objects (a damaged file may hold null or text there), so none stops the card. */
+const awayBackObjects = list => (Array.isArray(list) ? list.filter(one => one !== null && typeof one === 'object') : [])
+
 /** The PC's lines: slept from-to, a restart, "no sleep seen", or not known (with its reason); null while the log is still read. */
 function awayBackPc(pc, now) {
   if (pc === null || pc === undefined) return [{ text: 'Not known yet: Windows\' log is still being read.', muted: true }]
-  const lines = (Array.isArray(pc.lines) ? pc.lines : []).map(line => (line.kind === 'sleep'
+  const lines = awayBackObjects(pc.lines).map(line => (line.kind === 'sleep'
     ? { text: `Slept from ${awayBackTime(line.from, now)} to ${awayBackTime(line.to, now)}.` }
     : { text: `The PC restarted at ${awayBackTime(line.at, now)}${line.unexpected ? ', after it stopped unexpectedly' : ''}${line.afterEnd ? ' (after Away ended)' : ''}.` }))
   if (pc.noSleepSeen === true && lines.length === 0) lines.push({ text: 'No sleep seen.' })
@@ -2278,33 +2285,33 @@ function awayBackView(summary, now = Date.now()) {
   const sections = []
   const needs = summary.needsYou
   if (needs?.known === true) {
-    const asks = Array.isArray(needs.asks) ? needs.asks : []
+    const asks = awayBackObjects(needs.asks).filter(ask => typeof ask.id === 'string')
     sections.push({
       key: 'needs', head: asks.length === 0 ? 'Needs you: nothing' : `Needs you: ${asks.length}`,
-      lines: asks.map(ask => ({ text: `${ask.id} ${ask.title}`.trim(), href: `#details=${ask.id}`, of: /^B\d+$/.test(ask.of ?? '') ? { text: `for ${ask.of}`, href: `#details=${ask.of}` } : null })),
+      lines: asks.map(ask => ({ text: `${ask.id} ${ask.title ?? ''}`.trim(), href: `#details=${ask.id}`, of: /^B\d+$/.test(ask.of ?? '') ? { text: `for ${ask.of}`, href: `#details=${ask.of}` } : null })),
     })
   } else sections.push({ key: 'needs', head: 'Needs you', lines: [awayBackNotKnown(needs)] })
   const done = summary.done
-  if (done?.known === true) {
-    const steps = Array.isArray(done.steps) ? done.steps : []
+  if (done?.known === true && awayBackNumbers(done, ['tasks'])) {
+    const steps = awayBackObjects(done.steps)
     const lines = steps.slice(0, AWAY_BACK_STEPS).map(step => ({ text: `${step.id} ${step.title ?? ''}`.trim(), href: /^B\d+$/.test(step.id ?? '') ? `#details=${step.id}` : null }))
     if (steps.length > AWAY_BACK_STEPS) lines.push({ text: `and ${steps.length - AWAY_BACK_STEPS} more`, muted: true })
     if (done.checks > 0) lines.push({ text: `${done.checks} result check${done.checks === 1 ? '' : 's'} done as well`, muted: true })
     sections.push({ key: 'done', head: `Tasks done: ${done.tasks}`, lines })
-  } else sections.push({ key: 'done', head: 'Tasks done', lines: [awayBackNotKnown(done)] })
+  } else sections.push({ key: 'done', head: 'Tasks done', lines: [awayBackNotKnown(done?.known === true ? { why: AWAY_BACK_DAMAGED } : done)] })
   const live = summary.goLives
-  if (live?.known === true) {
+  if (live?.known === true && awayBackNumbers(live, ['landed', 'refused'])) {
     const lines = [{ text: `${live.landed} landed, ${live.refused} refused${live.other > 0 ? `, ${live.other} other` : ''}.` }]
     if (Array.isArray(live.refusedBranches) && live.refusedBranches.length > 0) lines.push({ text: `Refused: ${live.refusedBranches.join(', ')}`, muted: true })
     sections.push({ key: 'golives', head: 'Go-lives', lines })
-  } else sections.push({ key: 'golives', head: 'Go-lives', lines: [awayBackNotKnown(live)] })
+  } else sections.push({ key: 'golives', head: 'Go-lives', lines: [awayBackNotKnown(live?.known === true ? { why: AWAY_BACK_DAMAGED } : live)] })
   const workers = summary.workers
-  if (workers?.known === true) {
+  if (workers?.known === true && awayBackNumbers(workers, ['freeMinutes', 'waitingMinutes', 'recordedMinutes', 'windowMinutes'])) {
     sections.push({ key: 'workers', head: 'Workers', lines: [
       { text: `Free for ${awayBackMinutes(workers.freeMinutes)} together; waiting for you ${awayBackMinutes(workers.waitingMinutes)}.` },
       { text: `Only the minutes the board recorded count: ${awayBackMinutes(workers.recordedMinutes)} of ${awayBackMinutes(workers.windowMinutes)}.`, muted: true },
     ] })
-  } else sections.push({ key: 'workers', head: 'Workers', lines: [awayBackNotKnown(workers)] })
+  } else sections.push({ key: 'workers', head: 'Workers', lines: [awayBackNotKnown(workers?.known === true ? { why: AWAY_BACK_DAMAGED } : workers)] })
   sections.push({ key: 'pc', head: 'The PC', lines: awayBackPc(summary.pc, now) })
   return { to: summary.to, title: 'While you were away', range, ended: awayBackEnded(summary, now), sections }
 }
@@ -2339,27 +2346,30 @@ async function sendAwayBackSeen(to) {
   drawAwayBack()
   // C5: a refusal may mean a newer summary came, or is being made: read it again now, and once more a moment later for "being made".
   if (!isRefused) return
-  if (/being made/.test(awayBackShown.problem)) setTimeout(() => { readAwayBack() }, AWAY_BACK_AGAIN_MS)
+  if (/being made/.test(awayBackShown.problem)) setTimeout(() => { readAwayBack({ isLate: true }) }, AWAY_BACK_AGAIN_MS)
   await readAwayBack()
 }
 
 /** C5: how long after a "being made" refusal the card reads the summary once more (ms). */
 const AWAY_BACK_AGAIN_MS = 4000
 
-/** Reads the kept summary (at the start and at each refresh); a newer one clears the words of a refused click. */
-async function readAwayBack() {
+/**
+ * Reads the kept summary (at the start and at each refresh); a newer one clears the words of a refused click. D3: the read a moment after
+ * a "being made" refusal (`isLate`) clears those words also when the summary is the same: that build failed, and no newer one is coming.
+ */
+async function readAwayBack({ isLate = false } = {}) {
   try {
     const answer = await fetch('/api/away-back', { headers: { 'X-Board-Token': TOKEN }, cache: 'no-store' })
     if (!answer.ok) return
     const summary = await answer.json()
     if (awayBackShown.busy) return
-    if (summary?.to !== awayBackShown.summary?.to) awayBackShown.problem = null
+    if (summary?.to !== awayBackShown.summary?.to || (isLate && /being made/.test(awayBackShown.problem))) awayBackShown.problem = null
     awayBackShown.summary = summary
+    // C8: drawn inside the try, so a card that cannot be drawn never ends a refresh in an unhandled error.
+    drawAwayBack()
   } catch {
-    // The board is away: the card stays as it was, and the next refresh reads again.
-    return
+    // The board is away (or the card could not be drawn): it stays as it was, and the next refresh reads again.
   }
-  drawAwayBack()
 }
 
 /**
