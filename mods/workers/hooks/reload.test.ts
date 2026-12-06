@@ -3364,8 +3364,11 @@ describe('B1737: a popup or a question form still open after a load: no time lim
    * then they show it open again, and the first look past that time reads them. `openRows` are put back at once after that look.
    */
   const pastTheLimitOpen = async (w: World, clock: Clock, openRows: unknown[]): Promise<void> => {
+    // A look reads the rows within 10 minutes (every 3 and a ping); a mod that reads no more fails here, not by a time limit.
     const looked = async (): Promise<void> => {
-      for (const before = w.reads.length; w.reads.length === before;) await pass(clock, 5_000)
+      const before = w.reads.length
+      for (let waited = 0; w.reads.length === before && waited < 10 * MIN; waited += 5_000) await pass(clock, 5_000)
+      expect(w.reads.length).toBeGreaterThan(before)
     }
     await looked()
     const seen = clock.now()
