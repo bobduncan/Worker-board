@@ -2,7 +2,7 @@
 // rules, loop record, syncPorts, readKept, writeAtomic, file store and sendOnce, with made-up chats; a look every 3 minutes; a failed save
 // is a made-up EPERM. Made from logs/sync-files-trial/keep-trial.mjs.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -34,11 +34,12 @@ const ITEMS = new Map([['B5', item({ Id: 'B5', Kind: 'step', Title: 'Step B5', S
   ['B7', item({ Id: 'B7', Kind: 'step', Title: 'Step B7', State: 'in progress', Owner: 'Ghost', Since: '2026-11-30 09:00' })]])
 
 /** `saves` and `reads`: per file (sync, supervisor), the looks at which it can't be saved or read. `other`: another board writes sync.json. */
-async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other = [], checkAt = [] }) {
+async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other = [], checkAt = [], ghostUntil = 0, owns = () => true, deletes = {}, rewriteSeen = [], old = false, hold = null }) {
   const root = await mkdtemp(join(tmpdir(), 'keep-'))
   const dir = join(root, 'work')
-  const files = { sync: join(root, 'sync.json'), syncBefore: join(root, 'none.json'), supervisor: join(root, 'supervisor.json') }
+  const files = { sync: join(root, 'sync.json'), syncBefore: join(root, old ? 'old.json' : 'none.json'), supervisor: join(root, 'supervisor.json') }
   const nameOf = file => Object.keys(files).find(key => files[key] === file)
+  if (old) await writeFile(files.syncBefore, JSON.stringify({ noted: ['an old key'], seen: {} }))
   await writeStore(dir, { items: new Map(), activities: [] }, undefined, { now: START })
   let clock = START
   let look = 0
@@ -52,6 +53,7 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
   const fails = []
   const tries = []
   const checks = []
+  let held = null
   const start = async () => {
     store = await fileStore(join(root, 'data'), clock)
     loops = loopRecord({ now: () => clock, write: () => {} })
@@ -72,7 +74,7 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
         thread: () => ({ run: async () => ({ code: 0, out: '' }), block: () => {} }),
       }),
       items: async () => ITEMS, bases: async () => [], branches: async () => [], leftovers: async () => [],
-      state: async () => STATE, outbox: () => store.outbox(), refused: () => [], keep: KEEP,
+      state: async () => (look < ghostUntil ? { ...STATE, chats: [...STATE.chats, { name: 'Ghost', isMain: false, isLeftover: false, state: 'working', isRunning: true, session: 's-Ghost', lastCall: clock }] } : STATE), outbox: () => store.outbox(), refused: () => [], keep: KEEP,
       apply: async body => {
         if (body.action === 'note' && body.to === 'main') for (const line of body.text.slice(1)) out.push(`look ${look}: to Main: ${line.slice(2)}`)
         if (body.action === 'advance') out.push(`look ${look}: ${body.id} goes back on the list`)
@@ -80,7 +82,7 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
         return { ok: true, result: {} }
       },
       wake: async ({ chat, id, text, key }) => sendOnce({ dir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, now: clock, newId: () => `w${(n += 1)}`, keep: KEEP }),
-      clean: async () => ({ ok: true }), now: () => clock, loops, settings: {},
+      clean: async () => ({ ok: true }), now: () => clock, loops, settings: {}, owns: async () => owns(look),
       timers: { setInterval: (fn, ms) => { if (tick === undefined || ms > MIN) tick = fn; return 1 }, clearInterval: () => {} },
     })
     tick = undefined
@@ -93,6 +95,14 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
       const now = JSON.parse(await readFile(files.sync, 'utf8').catch(() => '{"noted":[],"seen":{}}'))
       await writeFile(files.sync, JSON.stringify({ ...now, noted: [...now.noted, 'written by another board'] }))
     }
+    for (const [name, at] of Object.entries(deletes)) if (at.includes(look)) await rm(files[name], { force: true })
+    if (rewriteSeen.includes(look)) {
+      // Another board process wrote sync.json: every wait it saw, it saw two hours before this run began.
+      const now = JSON.parse(await readFile(files.sync, 'utf8'))
+      await writeFile(files.sync, JSON.stringify({ ...now, noted: [...now.noted, 'written by another board'], seen: Object.fromEntries(Object.keys(now.seen).map(key => [key, START - 120 * MIN])) }))
+    }
+    if (hold !== null && look === hold.at) held = await open(files.supervisor, 'r')
+    if (hold !== null && look === hold.until) { await held.close(); held = null }
     await tick()
     if (checkAt.includes(look)) checks.push((await supervisor.checkNow()).run !== null)
     const failing = loops.failing().map(one => `${one.name}: "${one.words}" (${String(one.error).slice(0, 60)})`).join(' + ')
@@ -100,10 +110,11 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
     fails.push(loops.failing().map(one => one.name))
     clock += 3 * MIN
   }
+  await held?.close()
   const sync = JSON.parse(await readFile(files.sync, 'utf8').catch(() => 'null'))
   const memory = JSON.parse(await readFile(files.supervisor, 'utf8').catch(() => 'null'))
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-  return { out, tries, fails, checks, sync: sync?.noted ?? null, seen: memory === null ? null : Object.keys(memory.seen ?? {}), words: store.outbox().length, saved }
+  return { files: { sync, supervisor: memory }, out, tries, fails, checks, sync: sync?.noted ?? null, seen: memory === null ? null : Object.keys(memory.seen ?? {}), words: store.outbox().length, saved }
 }
 
 
@@ -218,27 +229,96 @@ test('B1708 a save port that throws at once (not a rejected promise) ends nothin
   assert.deepEqual(shown, [['sync', 'EPERM at once'], ['supervisor', 'EPERM at once'], ['sync', 'EPERM at once'], ['supervisor', 'EPERM at once']], 'both throw at once: the run goes on, each is shown, and each is owed and tried again at the next run')
 })
 
-test('B1708 real files (Windows): an ordinary read handle on a file refuses its save; the row shows, and once the handle is closed the next save clears it', { skip: process.platform !== 'win32' }, async () => {
-  const { open } = await import('node:fs/promises')
-  const root = await mkdtemp(join(tmpdir(), 'keep-real-'))
-  const file = join(root, 'supervisor.json')
-  try {
-    await writeFile(file, '{}')
-    const handle = await open(file, 'r')
-    let failure = null
-    try { await writeAtomic(file, '{"a":1}') } catch (error) { failure = error }
-    await handle.close()
-    if (failure === null) return // this PC lets a rename over an open file: nothing to show here
-    assert.match(String(failure.code ?? failure.message), /EPERM|EBUSY|EACCES/)
-    await writeAtomic(file, '{"a":2}')
-    assert.equal(await readFile(file, 'utf8'), '{"a":2}')
-  } finally {
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-  }
-})
-
 test('B1708 while a save is owed the keys in the file count too: after the good save the file holds its own and another board\'s keys', async () => {
   const done = await play({ saves: { sync: [5, 6, 7, 8] }, other: [7] })
   assert.deepEqual(gets(done), CONTROL)
   assert.deepEqual([...done.sync].sort(), ['limit-back Painter 1796023800000', 'written by another board'])
+})
+
+// Chat 1's review round (4f2f0410).
+/** The files after the last look, without what only the look's clock changes. */
+const FILES = done => done.files
+
+test('B1708 (review 1) while sync.json is owed, `seen` comes from memory: a wait first seen after the last good save still counts its 30 minutes', async () => {
+  // Ghost is on the list until look 2; sync.json fails from look 2, so the file never holds Ghost's wait (first seen at look 2).
+  const control = await play({ ghostUntil: 2 })
+  const owed = await play({ ghostUntil: 2, saves: { sync: from(2) } })
+  assert.deepEqual(gets(control).back, span(12, 14), 'in the control, B7 goes back 30 minutes after look 2')
+  assert.deepEqual(gets(owed), gets(control))
+})
+
+test('B1708 (review 2) real files (Windows): a read handle on supervisor.json refuses its save: the row shows at that look and is gone at the next', async t => {
+  if (process.platform !== 'win32') return t.skip('a rename over an open file is refused on Windows only')
+  const done = await play({ hold: { at: 3, until: 4 } })
+  if (done.fails.flat().length === 0) return t.skip('this PC lets a rename go over a file with an open read handle')
+  assert.deepEqual(rows(done, ['supervisor-file']), [3])
+  assert.deepEqual(gets(done), CONTROL)
+  assert.deepEqual(done.fails.flat(), ['supervisor-file'])
+})
+
+// 12 minutes (looks 5 to 8) stand for 3 hours: nothing in a run depends on how long a save has failed, only on whether it works; what is kept
+// by day (repairs, trips) is cut by the run's own clock. One test below runs a real 3-hour window (looks 5 to 64) to show it.
+const GROUPS = [['sync.json', { sync: [] }], ['supervisor.json', { supervisor: [] }], ['both', { sync: [], supervisor: [] }]]
+const failing = (group, looks) => Object.fromEntries(Object.keys(group).map(name => [name, looks]))
+const rowsOf = group => Object.keys(group).map(name => `${name}-file`)
+const same = (done, control) => assert.deepEqual(done.files, control.files, 'the files hold what a run with no failure holds')
+
+for (const [name, group] of GROUPS) {
+  for (const [what, looks] of [['fails once (look 5)', [5]], ['fails for a window (look 5 to 8)', span(5, 8)], ['fails at every look', all]]) {
+    test(`B1708 (review 3) ${name} ${what}: the control's notes, incidents and step; the rows at those looks only; the files end as the control's`, async () => {
+      const control = await play({})
+      const done = await play({ saves: failing(group, looks) })
+      assert.deepEqual(gets(done), CONTROL)
+      assert.deepEqual(rows(done, rowsOf(group)), looks)
+      if (looks !== all) same(done, control)
+    })
+    test(`B1708 (review 3) ${name} ${what}, and the board restarts at look 7: at most one more note (sync.json) and an incident two looks late (supervisor.json)`, async () => {
+      const done = await play({ saves: failing(group, looks), restarts: [7] })
+      const got = gets(done)
+      assert.ok(got.back.every(look => CONTROL.back.includes(look)), 'B7 goes back at the looks of the control, or (a wait that starts anew after the restart) not yet')
+      assert.ok(got.note.length <= 2 && got.note.every(look => look === 5 || look === 7), `notes at ${got.note}`)
+      assert.deepEqual(CONTROL.mason.filter(look => !got.mason.includes(look)).filter(look => look !== 7 && look !== 8), [])
+      assert.ok(rows(done, rowsOf(group)).every(look => looks.includes(look)), 'a row only while a save fails')
+    })
+  }
+}
+
+test('B1708 (review 3) a real 3-hour window: no save of sync.json or supervisor.json from look 5 to look 64: the same notes and incidents as with no failure', async () => {
+  const control = await play({ looks: 70 })
+  const done = await play({ looks: 70, saves: { sync: span(5, 64), supervisor: span(5, 64) } })
+  assert.deepEqual(gets(done), gets(control))
+  assert.deepEqual(rows(done, ['sync-file', 'supervisor-file']), span(5, 64))
+  same(done, control)
+})
+
+test('B1708 (review 4) a sync.json that is set aside or deleted while the board runs is written again at that look: a restart after it tells nobody twice', async () => {
+  const done = await play({ deletes: { sync: [8] }, restarts: [10] })
+  assert.deepEqual(gets(done), CONTROL)
+  const supervisor = await play({ deletes: { supervisor: [8] }, restarts: [10] })
+  assert.deepEqual(gets(supervisor), CONTROL)
+})
+
+test('B1708 (review 5) losing the loop while a save is owed clears the rows; regaining it reads the files the other board process wrote', async () => {
+  const done = await play({ saves: { sync: span(5, 7), supervisor: span(5, 7) }, owns: look => look < 6 || look > 7, rewriteSeen: [7] })
+  assert.deepEqual(rows(done, ['sync-file', 'supervisor-file']), [5])
+  assert.deepEqual(done.fails.slice(5, 7), [[], []], 'the rows are gone while another process holds the loop')
+  // The told key was only in this process's memory, so regaining the loop may tell it once more (the agreed limit).
+  assert.deepEqual(gets(done).note, [5, 8])
+  // The other board saw Ghost's wait two hours ago: at look 8 B7 goes back at once (old memory would have waited until look 11).
+  assert.deepEqual(gets(done).back.slice(0, 1), [8])
+  assert.ok(done.files.sync.noted.includes('written by another board'))
+})
+
+test('B1708 (review 7) the old data/sync.json is read at the first read only: never when sync.json can not be read at a later look', async () => {
+  const done = await play({ old: true, reads: { sync: [8] } })
+  assert.deepEqual(gets(done), CONTROL)
+  assert.ok(done.files.sync.noted.includes('an old key'), 'at the first read, the old file still counts')
+})
+
+test('B1708 (review 8) the first run of a process: a file that exists but can not be read is an empty start, as documented (sync.json: the note goes once more; supervisor.json: the watch starts anew)', async () => {
+  const sync = await play({ restarts: [8], reads: { sync: [8] } })
+  assert.deepEqual(gets(sync).note, [5, 8])
+  const supervisor = await play({ restarts: [8], reads: { supervisor: [8] } })
+  assert.deepEqual(gets(supervisor).note, [5])
+  assert.deepEqual(CONTROL.mason.filter(look => !gets(supervisor).mason.includes(look)), [8, 9])
 })

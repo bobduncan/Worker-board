@@ -129,7 +129,7 @@ const personWords = (incident, isBack) => `Supervisor: ${isBack ? `${incident.id
  * The board's supervisor. `ports`: the runner's (loop.mjs `syncRunner`: `state()`, `items()`, `outbox()`, `refused()`,
  * `apply(body)`, `wake(one)`, `leftovers(...)`, `clean(one)`, `noted`, `now()`), plus `owns()` (true while this board
  * process holds the project's loops: the server's gate, B482, B488; always true unless given), `loops` (the board's loop record:
- * `run(name, fn)`, `failed(name, error)`), `closing()` (true while the board ends), `settings` (config.json: its
+ * `run(name, fn)`, `failed(name, error)`, and B1708 `succeeded(name)`: it clears the page's rows `sync-file` and `supervisor-file`), `closing()` (true while the board ends), `settings` (config.json: its
  * `supervisor` thresholds), `timers` (`setInterval`, `clearInterval`; the global ones unless given), and for the watch
  * rules `memory` (`load()`, `save(value)`: the supervisor's own file) and `mods()` (the Workers mod installed and per
  * chat); Part 2: `tell(message)` (a board word into the outbox, as every board word goes: `{ ok, started, copied }`,
@@ -159,6 +159,13 @@ export function createSupervisor(ports) {
   // A save of sync.json or supervisor.json that fails shows on the page as a loop of its own, until one works.
   const saved = (name, error) => (error === null ? loops?.succeeded?.(`${name}-file`) : loops?.failed?.(`${name}-file`, error))
   const runner = syncRunner({ ...runnerPorts, saved, settings: rulesSettings }, REPAIR_RULES, WATCH_RULES)
+  // B1708 (chat 1's review, 5): losing the loop ends what this process owes, and its two rows (it cannot clear them by a save any more).
+  const lose = () => {
+    runner.lost()
+    loops?.succeeded?.('sync-file')
+    loops?.succeeded?.('supervisor-file')
+    return null
+  }
   let timer = null
   let sweepTimer = null
   /** Task 5: the board's view for the health summary (health.mjs), built now: the board, the store, the outbox, the day's repairs. */
@@ -397,7 +404,7 @@ export function createSupervisor(ports) {
     start() {
       if (timer !== null) return
       void loops.run('incidents', () => readIncidents())
-      timer = timers.setInterval(() => (closing() ? null : loops.run('sync', async () => (await owns() ? runOnce() : null))), SYNC_EVERY_MS)
+      timer = timers.setInterval(() => (closing() ? null : loops.run('sync', async () => (await owns() ? runOnce() : lose()))), SYNC_EVERY_MS)
       // Part 2: whether a sweep is due, every minute, where the board's loops run.
       if (sweeper !== null) {
         sweepTimer = timers.setInterval(() => (closing() ? null : loops.run('sweep', async () => {
@@ -408,8 +415,9 @@ export function createSupervisor(ports) {
       }
     },
     async run({ asked = false, subject = null } = {}) {
-      const mine = await owns().catch(error => { loops.failed('sync', error); return false })
-      if (!mine) return null
+      const mine = await owns().catch(error => { loops.failed('sync', error); return null })
+      if (mine === null) return null
+      if (!mine) return lose()
       return runOnce({ asked, subject }, syncFailed)
     },
     /**

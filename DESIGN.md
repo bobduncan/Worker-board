@@ -4434,9 +4434,15 @@ stuck that day was found by the person. They are now one list in the board, each
   written; `seen`; the supervisor's memory) and save it again at every look, also with nothing new, until a save works. The failure
   shows on the page as a row of its own: `sync-file` ("keeping what the sync check told") or `supervisor-file` ("keeping what the
   supervisor saw"), from the first failed save until that file's next good save; the loop "sync" cannot show it, as it counts as fine
-  when its run ends. A file that cannot be read (the server's `kept` answers null, as for a missing file) counts the same once this
-  process has made a run: memory stays, so a file deleted or unreadable while the board runs comes back from memory; to start anew,
-  delete it while the board is off. At a process's first run null is an empty start. Limits: after a restart while saves fail, each
+  when its run ends. A file that cannot be read (the server's `kept` answers null, as for a missing one) counts the same once this
+  process has made a run: memory stays and the file is owed too, so a file deleted, set aside or unreadable while the board runs is
+  written again at that look, also with nothing new, and a restart soon after finds it; to start anew, delete it while the board is off.
+  At a process's first run null is an empty start (a busy file then counts as empty, as before). The old `data/sync.json` (before
+  B482's review) is read only at a process's first read of sync.json, never when sync.json cannot be read later. When this process
+  loses the project's loop (`owns()` false) it forgets what it owes and clears both rows (`runner.lost()`), so the run it makes after
+  regaining the loop reads the files the other board process wrote; a told key that only its memory held may then go once more. The
+  other-board limit: while a file is owed, this process's memory counts over what another board process wrote to it meanwhile
+  (supervisor.json whole, sync.json's `seen`), until the process loses the loop or a save works. Limits: after a restart while saves fail, each
   note may go once more, and what the watch rules saw over time starts anew (Mason's incident came two looks late in the trial); the
   health summary reads `supervisor.json` itself, so it shows the older state while saves fail. Failing looks like: Main gets the same
   line in the sync notes of two looks in a row, or one of the two rows shows and a standing incident's "Last seen" stops.
@@ -4475,7 +4481,7 @@ stuck that day was found by the person. They are now one list in the board, each
   needs one (a pending, missing or failed one may still bring a fix); what the main chat was told and since when a
   wait was seen (`seen`) stand in the project's `.claude/sync.json`, read at every run, so a restart or a board that
   takes the loop over neither tells Main again nor wakes or hands on anew (a lock whose process is gone, or cut off, is
-  taken over at once);
+  taken over at once; B1708: a failed save or read of that file no longer ends the run, see "The main chat is told once");
   one loop per project: `<project>/.claude/sync-loop.json` names the board process that runs the list (`mayRunLoop`),
   a second one on the project (another `--port`) leaves it, and its "Out of sync?" asks the main chat only; a lock
   whose owner has not run for two rounds is taken over.

@@ -330,7 +330,9 @@ export function withRun(spans, now, status) {
  * The board's runner of the list: one run at a time, in turn (a click while a run goes waits for it, then runs). `ports`:
  * `state()` the board's state (state.mjs), `items()` the store's items, `outbox()` the board's messages, `refused()` the
  * names a chat was refused under lately, `apply(body)` the work API as the board, `wake({ chat, id, text, key })` a
- * line sent once per key (the message, or null; it throws when the word could not be written, B1705), `noted` `{ load(), save(keys) }` the keys the main chat was told of,
+ * line sent once per key (the message, or null; it throws when the word could not be written, B1705), `noted` `{ load(), save(keys) }` the keys the main chat was told of (B1708: `load` answers null for a file that is not there or can't be read;
+ * once this runner has run, null makes the file owed and memory counts; `saved(name, error or null)` is told how each save of `sync` or `supervisor`
+ * went, for the page's rows; `run().lost()` is called when this process no longer holds the loop),
  * `now()`; B598: `bases()` (check.mjs `basesNow`) and `recheck(id, why)` (the board's check run again); worktree clean-up: `leftovers({ items, now })` what worktrees.mjs `findLeftovers` finds, and `clean(one)`
  * its `cleanLeftover` (both left out: no such check); leaked browsers: `processes()` the PC's processes with their threads (cpu.mjs) and `closeBrowser(one)` browsers.mjs `closeLeaked` (both left out: no such check). `run({ asked, subject })` answers `{ at, asked, subject, rows, fine,
  * newAt, findings }` (`subject` the chat "Check now" in its menu named, or null; `newAt` when a repair finding last came
@@ -382,7 +384,11 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     const state = await ports.state()
     // B482: what was noted and seen is kept with the project (sync.json) and read at every run, so a restart, or a
     // board that takes the loop over from another, neither tells the main chat again nor starts a wait anew
+    // (B1708: except while a save is owed or the read fails, then memory counts: DESIGN.md, "The main chat is told once")
     const kept = await ports.noted.load()
+    // B1708 (chat 1's review, 4): once this process has run, a file that answers null (set aside, deleted, busy) is owed: it is written
+    // again at this run, also with nothing new, so a restart soon after never starts from a missing file.
+    if (hasRun && kept === null) owed.add('sync')
     const known = Array.isArray(kept) ? kept : kept?.noted ?? []
     const isOwn = hasRun && (owed.has('sync') || kept === null)
     noted = new Set(isOwn ? [...known, ...noted] : known)
@@ -392,6 +398,7 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     // The supervisor's own memory, read at every run as sync.json is.
     if (typeof ports.memory?.load === 'function') {
       const read = await ports.memory.load({ mark })
+      if (hasRun && read === null) owed.add('supervisor')
       if (!hasRun || !(owed.has('supervisor') || read === null)) memory = mark.sync('memoryRead', () => memoryOf(read))
     }
     hasRun = true
@@ -515,6 +522,10 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
       })
       turn = run.catch(error => ports.failed?.(error))
       return run
+    },
+    /** B1708 (chat 1's review, 5): this process lost the project's loop: what it owes and keeps is no longer its own, the next owned run reads the files. */
+    lost: () => {
+      turn = turn.then(() => { owed.clear(); hasRun = false })
     },
     shown: now => (shownRun !== null && now - shownRun.at < SYNC_SHOWN_MS ? shownRun : null),
     status: () => status,
