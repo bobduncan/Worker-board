@@ -1606,7 +1606,7 @@ const SLOW_WORDS_CHARS = INCIDENT_EVIDENCE_CHARS - 700
  * B1598 (X93, its fifth return), B1631: every slow action by where its calls waited most, the longest waited first ("slow turn-ended:
  * the hand-over's decide 78% of 16 calls, 6 in flight at most, up to 9 state rebuilds in one call; slow take: ..."), and the hand-over
  * decisions that read the state anew with why (callTrace.mjs `slowCause`), so every slow call is named by code. Past SLOW_WORDS_CHARS
- * the last ones are named by their action and part alone ("also slow: note (the loop lock), ..."), so none is left out; only when
+ * the last ones are named by their action and part alone (B1718: and the wait, "also slow: take (the store: git), ..."), so none is left out; only when
  * even those do not fit, the rest is counted ("and 3 more").
  */
 function slowWords(cause) {
@@ -1620,7 +1620,7 @@ function slowWords(cause) {
   ].filter(Boolean).join(', '))
   // B1718 (chat 1's review, finding 11): with the wait, so two groups of one action and part never read alike.
   const short = slow.map(one => `${one.action} (${one.part === null ? 'no part marked' : PART_WORDS[one.part] ?? one.part}${typeof one.wait === 'string' ? `: ${callWaitWords(one.wait)}` : ''})`)
-  // The first `count` in full, the others up to `named` by action and part alone, the rest counted.
+  // The first `count` in full, the others up to `named` by action, part and wait alone, the rest counted.
   const wordsOf = (count, named) => {
     const rest = [...short.slice(count, named), ...(named < slow.length ? [`and ${slow.length - named} more`] : [])]
     return [...full.slice(0, count), ...(rest.length === 0 ? [] : [`also slow: ${rest.join(', ')}`])]

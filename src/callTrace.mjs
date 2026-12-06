@@ -21,7 +21,7 @@
 //   build       waiting for a state build (folders.mjs `cached`, the board's readState: one started by this call, or joined)
 //   store       reading the work store (work/store.mjs: its listing, stats and files)
 //   transcript  reading a chat's transcript (the hand-over's tail)
-//   git         a git command (folders.mjs `gitRunner`)
+//   git         a git command (folders.mjs `gitRunner`; the go-live line's, server.mjs `lineGitIn`)
 //   lock        the landing lock's read (the loop lock's check comes before the call's action: only its mark `lock` times it)
 //   write       writing a file (its open, its text, its close; an append, a delete; the wait for the outbox's write); flush: its flush to disk; rename: putting it
 //               in place, with every try Windows refused and the pauses between them (write.mjs)
@@ -30,13 +30,15 @@
 // can overlap one another (a store read inside a state build counts as both), so they may add up to more than the part. Only the
 // call's own work is counted: it is carried through every await by an AsyncLocalStorage (`within`), so a state build several calls
 // wait for is the work of the call that started it, and a joiner shows it as `build` alone; what runs after the answer
-// (server.mjs `afterAnswer`, a report's check, an asset's start) runs outside it (`outsideCall`) and never counts. A wait that never
-// ends, throws or is cut off ends with its part. A fault of the measuring never changes or fails a call.
+// (server.mjs `afterAnswer`, a report's check, an asset's start), the loop runs a call launches and forgets (`runLaterOf`, server.mjs
+// `runLater`), the savers' timers and saves it arms, and a state thread its build starts run outside it (`outsideCall`) and never
+// count. A wait that never ends, throws or is cut off ends with its part. A fault of the measuring never changes or fails a call.
 // Also per part `cpuParts` (`{ action: { main, other } }`, ms): the board's CPU time in the main thread (process.threadCpuUsage) and in
 // all its other threads (process.cpuUsage less the main thread's: the state thread, node's file threads, the garbage collector),
-// which every call in flight then shares; `slowFile`, the slowest single file call of the whole call (`{ op, file, ms, poolMs }`:
+// which every call in flight then shares; `slowFile`, the slowest single file call of the whole call (`{ op, file, ms, poolMs, why }`:
 // open, read, write, flush, close, rename or stat (a folder's listing counts as stat; a transcript tail is one read); item, outbox,
-// transcript, state (a .json) or other; never a path or a name), with `poolMs` the longest wait of the thread probe then; and
+// transcript, state (a .json) or other; never a path or a name), with `poolMs` the longest wait of the thread probe then (one still
+// waiting at the end by its age) and `why` from the two as for `fsWhy` below; and
 // `poolMax` beside `fsMax`: a job of node's file threads that touches no file (crypto.randomBytes), timed at the same moment as the
 // file probe. Both slow: the call waited for a thread (`fsWhy: 'threads'`); only the file probe slow: the disk, Defender or another
 // program held the file (`fsWhy: 'disk'`). What it cannot see: which other program held a file, which job filled node's threads,

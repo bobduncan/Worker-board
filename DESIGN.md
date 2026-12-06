@@ -9188,9 +9188,10 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
   the board's own CPU over their time (near 100% the board computed; low, it waited for the PC or the disk), the loop's longest hold,
   the PC's CPU, its busiest programs then (`pcTop`: two process listings 3 s apart on a slow call, at most every 2 minutes) and where
   the state is built. B1718: each slow action's group also by what its calls waited for most inside that part (`callCause`: "slow
-  turn-ended: the hand-over's decide 96% (waited for a state build 82% of it) of 8 calls", or "cause not known: no timed wait"), and how
+  turn-ended: the hand-over's decide 96% (waited for a state build 82% of it) of 8 calls", or "cause not known, no timed wait"), and how
   many slow calls the two file probes put on node's file threads or on a held file (`fsWhys`); the part's and the wait's words live in
-  callTrace.mjs (`PART_WORDS`, `WAIT_WORDS`), one place.
+  callTrace.mjs (`PART_WORDS`, `WAIT_WORDS`, and `callWaitWords` for a wait with its share), one place. Past the evidence's room the
+  short form names action, part and wait ("also slow: take (the store: git), take (the store: flush)").
 - Pinned by `test/stateThread.test.mjs` (the same state as the loop's; the loop free while a build holds its thread 1.5 s, held by
   the same build in the loop; the fallback for a thread that throws, ends, cannot copy or hangs, said once). B1644: "free" is judged
   without the clock, as a busy PC gave a free loop gaps of 586 to 2397 ms (three go-live checks of 2026-11-30, limit 500 ms): the
@@ -9292,7 +9293,7 @@ the decision.
   stalls). Now the evidence of an incident keeps 2000 (work/item.mjs `INCIDENT_EVIDENCE_CHARS`; its other lines stay at 300) and
   board-slow says its cause first, so the readers that cut shorter (the judge word 240, `work health` 80, the obsolete check 140, the page 600) show it too, and no word
   typed into a chat holds it whole (only the record itself does: `work list X<n>` and the answer to a change of it);
-  the named actions take 700 fewer (watch.mjs `SLOW_WORDS_CHARS`): past that the last are named by action and part alone, and only
+  the named actions take 700 fewer (watch.mjs `SLOW_WORDS_CHARS`): past that the last are named by action and part alone (B1718: and their wait), and only
   when those do not fit either the rest is counted.
 - Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from
   `buildState`: a step made ready since is given, one given to another chat since is not given twice, a report since owes its clear,
