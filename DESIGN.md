@@ -3693,7 +3693,9 @@ worker for another try, until the attempts stall; only then the person's call, w
     step is through once every fix of it is done or dropped and one at least done, with no point waiting for the
     person (`fixesThrough`; the second review: only the fix that check made, named in its line): the guard reads it,
     so a fix closed by the person's tick or the board's own move lets the
-    reconciler close the step too; only dropped fixes do not, and the partner checks it anew. One fix at a time: a
+    reconciler close the step too; only dropped fixes do not, and the partner checks it anew. B1784: nor does a fix done
+    without its worker's hand-in while the check is stale (B1784: the rule stands in "A step nothing else closes goes to the
+    person"). One fix at a time: a
     `checked` while a fix is open is refused; a fix made for a step that could not be written is taken back.
     The second review: a History line counts by the words right after who wrote it, so free words cannot fake a check;
     a fix that is done while its step is not through (a point for the person, or reported since) has the partner
@@ -4841,7 +4843,8 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   or dropped or the step's "no longer blocked by B<n>" line, as a done blocker leaves Blocked by at once (B574); a step whose
   part waits for the person's verdict in a goal's recap is kind 'recap', "waits for your verdict in the recap of G<n>", no
   case and not odd; a part sent back counts from the Send back; B883, X117: a step with the person's open card is kind 'accept', "waits
-  for your Accept in Q<n>", no case and not odd; a Send back counts from the answer), `review-held` (B656, X8 again: a step in review whose chain of open fixes ends in a refined
+  for your Accept in Q<n>", no case and not odd; a Send back counts from the answer; B1784: a stale check is no dropped-fix case, see
+  "A step nothing else closes goes to the person" and resultCheck.mjs `staleChangesOf`), `review-held` (B656, X8 again: a step in review whose chain of open fixes ends in a refined
   fix the ready list holds, for over 60 min from when the board first saw that hold (B660, X59: not from the fix's Since; a changed why
   starts again; a hold that is the person's open ask, "waits for the answer to Q<n>", is no case and not odd; B916, X123: nor is a hold
   "blocked by B<n>, ..." when every blocker waits for the person alone, `waitsForPerson`: their answer, verdict in a recap or Accept, also at
@@ -8138,7 +8141,28 @@ and the fixtures of test/recapRounds.test.mjs, test/recapRoundsPage.test.mjs and
 X117 (X54 and X116 before): B851 sat in review after its fix B875 was dropped on the partner's decision to accept it at 74 of
 75 (Q568 B). A result below its bar is closed only by the person's done; nobody told them, and the rule dropped-fix raised the
 step again and again. Every way into this state ends the same: a fix dropped (by the main chat, the person or the partner's
-note), or a check that made no fix, with no new fix, check, block or recap verdict after it.
+note), or a check that made no fix, with no new fix, check, block or recap verdict after it. B1784 (B1653, 2026-12-05: its check
+failed at 19:05 with fix B1783, Main changed the three failed points at 19:07, N3051-N3053, chat 1's word, and dropped B1783 at
+19:08, nothing left to build; no check came and the card was due at 19:18): one way is not this state. A failed check is stale
+when a change of the step's points by the main chat or the partner that counts now (checkNotes.mjs `changesOf`, B1682) was not
+followed by it (its "Followed:" lines; resultCheck.mjs `staleChangesOf`, the one rule). The newest round's fix decides (the
+fix the last check named, unless a Send back made a later one; else the step's newest fix): an earlier round's done fix never hides
+a later round's dropped one, and a later fix made outside a check never hides the check's own done fix. With a stale check:
+- that fix dropped, or none made: after an open fix (B1081), B630's block and B878's recap verdict, and before the card, the
+  step waits for its check again (`reviewWaitOf` kind 'check' with `stale` and `dropped`, "its points changed since its check
+  (N3051, N3052, N3053): waits for its check again"). No card is due, an open one is withdrawn (4). It is no work under way for
+  the recap while no check task of it is open (recapRound.mjs `isUnderWay`, `isStaleDrop`), so a part that waits for the person's
+  verdict keeps waiting for it, and the repair `unchecked` (which reads the wait with the recaps) makes no task meanwhile. An open
+  task keeps the part "Being reworked" and its check goes on, as before (chat 1's decision); so the drop of a task nobody took
+  (qaTask.mjs `notDueWhy`) and the ready list's hold (handOut.mjs `staleQaWhy`) need no recaps: while a task is open, both read 'check'.
+- that fix done without its worker's hand-in (the person's tick): not through (`fixesThrough`), so nothing closes the step
+  unchecked; it waits for its check again, kind 'check' with that `fix` and `stale`.
+Either way the repair `unchecked` makes its check task, whose Why says "its points changed since its check (N...) and its fix
+B<n> was dropped" ("its check made no fix", "its fix B<n> was done without a report") ": file its check again by the points as
+they stand now" (`checkWhy`, `STALE_WHY`); its checker judges each changed point by its new words. A fix built and reported closes
+the step as before, and every other drop keeps the card: a check again of an accept below the bar would fail the same way and
+make a fix nobody needs (B1678). A check that followed the notes and failed again by the new words is not stale: its dropped fix
+gets the card, never a third task.
 
 1. Each tick the board's pass `accept-cards` (work/api.mjs `acceptCards`, server.mjs) files the person's card for every step in
    review that waits so (resultCheck.mjs `acceptCardDue`: `reviewWaitOf` kind 'dropped', for ACCEPT_GRACE_MS, 10 min, after the
@@ -8171,7 +8195,10 @@ note), or a check that made no fix, with no new fix, check, block or recap verdi
 
 Tests: test/acceptCard.test.mjs (B851's case: the card, its words and picture, no incident however long; Accept closes it;
 Send back without a note is refused, with one makes the open fix; a card whose step went on is withdrawn; a blocked step gets
-none; how an answer reads). test/acceptChat.test.mjs (Q817 on B1205: the readings past an ask id, Accept and Send back
+none; how an answer reads; B1784: B1653's case waits for its check again with no card and one task, notes after the drop
+withdraw the card, no note or a worker's note or a check that followed the notes keeps the card, a fix done without a report on
+a stale check closes nothing, and an open fix, a block or a recap verdict still come first, also with the recap waits built as
+the board builds them; B1653's three-note shape; the newest round's fix decides). test/acceptChat.test.mjs (Q817 on B1205: the readings past an ask id, Accept and Send back
 answered in the main chat, the card closed before the fix applied once, and what the repair leaves alone).
 
 ## A part with only dropped steps is Stopped (B680)
