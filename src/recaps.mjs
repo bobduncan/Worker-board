@@ -65,10 +65,16 @@ export async function readRecaps(config, goalsText) {
  * An approved part is left out: its steps are closed by the Approve (or wait as any other step, when that did not take).
  * T20.1 (the person, 2026-11-04: "5 verdicts wait while of the 5 open now, only 1 is done"): `reworkOf(recap, part)`, when given, says
  * whether a step of the part (or a fix in its chains) is under way (src/recapRound.mjs `reworkOf`: `{ step, worker }` or null): the part is
- * then being reworked, its waits carry that `rework` and none of them is a verdict that waits.
+ * then being reworked, its waits carry that `rework` and none of them is a verdict that waits. Its third argument (clean-up 2, B1784 R3's
+ * review, 4) is the set of every step of a part listed here (one not approved): a fix that stands in such a part waits for its verdict.
  */
 export function recapWaitsOf(recaps, reworkOf = null) {
-  return (Array.isArray(recaps) ? recaps : []).flatMap(recap => {
+  const all = Array.isArray(recaps) ? recaps : []
+  const waiting = new Set(all.flatMap(recap => {
+    const stand = standOf(recap.rounds ?? [])
+    return recap.parts.filter(part => stand.get(part.key)?.verdict !== 'approved').flatMap(part => part.steps)
+  }))
+  return all.flatMap(recap => {
     const stand = standOf(recap.rounds ?? [])
     const sent = new Map((recap.rounds ?? []).map(round => [round.n, sinceMs(round.at)]))
     const making = makingOf(recap.rounds ?? [], recap.changedAt) !== null
@@ -80,7 +86,7 @@ export function recapWaitsOf(recaps, reworkOf = null) {
       const tried = isTriedSince(part, back, recap.changedAt)
       const verdict = said?.verdict === 'sent-back' && !tried ? 'sent-back' : null
       const at = verdict === null ? null : back
-      const rework = typeof reworkOf === 'function' ? reworkOf(recap, part) ?? null : null
+      const rework = typeof reworkOf === 'function' ? reworkOf(recap, part, waiting) ?? null : null
       return part.steps.map(step => ({ step, goal: recap.goal, path: recap.path, key: part.key, title: part.title, verdict, at, making, rework }))
     })
   })

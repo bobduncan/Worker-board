@@ -420,7 +420,8 @@ test('B1718 (chat 1\'s short check R4): two slow groups of one action and part t
   const found = slowFinding([...bulk, take(1, 'git'), take(2, 'flush')], now)
   const [id] = (await recordFindings([found], { work: s.work })).opened
   const kept = await s.evidence(id)
-  assert.ok(kept.length <= INCIDENT_EVIDENCE_CHARS, `${kept.length} characters`)
+  // Clean-up 2 (B1718 S3): the evidence as the rule made it is longer than the store keeps, so the two short forms below stand in the cut text.
+  assert.ok(found.evidence.length > INCIDENT_EVIDENCE_CHARS && kept.length <= INCIDENT_EVIDENCE_CHARS, `${found.evidence.length} made, ${kept.length} kept`)
   assert.match(kept, /; also slow: .*take \(the store: git\)/, kept)
   assert.match(kept, /; also slow: .*take \(the store: flush\)/, kept)
 })

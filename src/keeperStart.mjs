@@ -16,6 +16,7 @@ import { join } from 'node:path'
 
 import { startEnv } from './keeper.mjs'
 import { inUtf8, parsePsJson } from './psText.mjs'
+import { keeperTestArgs } from './testApps.mjs'
 
 /** How long the WMI start may take (a loaded PC: PowerShell's cold start and three CIM calls pass 10 s; chat 1's review). */
 export const WMI_START_MS = 30_000
@@ -123,7 +124,8 @@ export function logLine(dir, text, now = Date.now()) {
  * fallback alone runs when `env.WORKER_BOARD_START_ROUTE` is 'child' (the proof's mutant in test/startBoard.test.mjs).
  */
 export async function startKeeper({ dir, args = [], node = process.execPath, run = powershell, spawnChild = spawnDetached, platform = process.platform, env = process.env, log = logLine, list = () => listNodeProcesses({ timeoutMs: WMI_START_MS }), now = Date.now }) {
-  const commandLine = keeperCommandLine({ node, dir, args })
+  // B1789: under test only, `--test-apps <folder>`: WMI gives the keeper the logon environment, without the test's marker.
+  const commandLine = keeperCommandLine({ node, dir, args: [...args, ...keeperTestArgs(env)] })
   let why = null
   if (env?.WORKER_BOARD_START_ROUTE === 'child') why = 'WORKER_BOARD_START_ROUTE=child'
   else if (platform === 'win32') {
