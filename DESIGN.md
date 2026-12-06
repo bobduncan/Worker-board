@@ -8158,7 +8158,8 @@ a later round's dropped one, and a later fix made outside a check never hides th
   step waits for its check again (`reviewWaitOf` kind 'check' with `stale` and `dropped`, "its points changed since its check
   (N3051, N3052, N3053): waits for its check again"). No card is due, an open one is withdrawn (4). It is no work under way for
   the recap while no check task of it is open (recapRound.mjs `isUnderWay`, `isStaleDrop`), so a part that waits for the person's
-  verdict keeps waiting for it, and the repair `unchecked` (which reads the wait with the recaps) makes no task meanwhile. An open
+  verdict keeps waiting for it (only for a step of the part itself: a fix deeper in its chain with a stale drop stays under way, since
+  the repair files its check on its next tick; clean-up 2, B1784 R3), and the repair `unchecked` (which reads the wait with the recaps) makes no task meanwhile. An open
   task keeps the part "Being reworked" and its check goes on, as before (chat 1's decision); so the drop of a task nobody took
   (qaTask.mjs `notDueWhy`) and the ready list's hold (handOut.mjs `staleQaWhy`) need no recaps: while a task is open, both read 'check'.
 - that fix done without its worker's hand-in (the person's tick): not through (`fixesThrough`), so nothing closes the step
@@ -9171,7 +9172,10 @@ then), `slowFile` (the call's slowest single file call: open, read, write, flush
 transcript, a state file (.json) or other; never a path or a name; with `poolMs`, the thread probe's longest wait then), and `poolMax`
 beside `fsMax`: a job of node's file threads that touches no file (crypto.randomBytes), timed with the file probe. Both slow (the
 thread job at least half the file probe's 300 ms or more): the call waited for a thread (`fsWhy: 'threads'`); only the file probe slow:
-the disk, Defender or another program held the file (`'disk'`). What it cannot see: which program held a file, which job filled node's
+the disk, Defender or another program held the file (`'disk'`). The line's `fsWhy` pairs the slowest file probe with the thread probe of
+its own tick (begun with it, or still running when it began), never one from another moment (`fileProbesOf`; clean-up 2, B1718 point 6);
+a `slowFile` under 300 ms names no cause and its `poolMs` is null; only a new slowest file call works out its kind and time (point 7); and
+the recorder, the end of a queue's wait and a store read's stats never throw, also on a clock that does (point 12). What it cannot see: which program held a file, which job filled node's
 threads, the state thread's own work (only that it was waited for, and its CPU as `other`), and a few store calls that fall into
 `rest` (finding 9): a new id's claim (its folder, listing, claim file and removal), the folders made before a write, and the removal of
 a file written beside that could not be put in place. `callCause` names one call by its largest

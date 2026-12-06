@@ -670,3 +670,115 @@ test('chat 1\'s short check R3: a decide waiting for the outbox\'s kept write co
     }
   }
 })
+
+/** Board clean-up 2: a port whose every call answers the next of `list` (a probe that each tick starts anew). */
+const each = list => () => list.shift().promise
+
+test('clean-up 2, B1718 point 6: fsWhy pairs the slowest file probe with the thread probe of its own tick, never one from another moment', async () => {
+  const files = [held(), held()]
+  const pool = [held(), held()]
+  const { tracer, step, clock } = rig({ statProbe: each([...files]), poolProbe: each([...pool]) })
+  const trace = tracer.open({ request: idAt(clock.t), arrived: clock.t })
+  // One tick: a held file (3 s), the threads free (2 ms).
+  tracer.probe()
+  await step(2)
+  pool[0].done()
+  await step(0)
+  await step(2998)
+  files[0].done()
+  await step(0)
+  // A later tick: the threads full, both probes 1.6 s.
+  tracer.probe()
+  await step(1600)
+  files[1].done()
+  pool[1].done()
+  await step(0)
+  const line = trace.end()
+  assert.deepEqual([line.fsMax, line.poolMax, line.fsWhy], [3000, 1600, 'disk'])
+  assertShape(line)
+})
+
+test('clean-up 2, B1718 point 6: a file probe still running at the end pairs with the thread probe of its tick, also one still running', async () => {
+  const file = held()
+  const pool = held()
+  const { tracer, step, clock } = rig({ statProbe: () => file.promise, poolProbe: () => pool.promise })
+  const trace = tracer.open({ request: idAt(clock.t), arrived: clock.t })
+  tracer.probe()
+  await step(2000)
+  const line = trace.end()
+  assert.deepEqual([line.fsMax, line.poolMax, line.fsWhy], [2000, 2000, 'threads'])
+  file.done()
+  pool.done()
+})
+
+test('clean-up 2, B1718 point 7: a file call works out its kind and its time only when it is the slowest so far', async () => {
+  const { waitsRecorder } = await import('../src/callTrace.mjs')
+  let walls = 0
+  const waits = waitsRecorder({ now: () => 0, wall: () => ++walls })
+  waits.file('read', 'x/B1.md', 5)
+  waits.file('stat', 'x/activities.json', 3)
+  waits.file('stat', 'x/activities.json', 5)
+  waits.file('write', 'x/outbox.jsonl', 9)
+  assert.equal(walls, 2, 'only the two new slowest read the clock')
+  assert.deepEqual(waits.finish().slowFile, { op: 'write', file: 'outbox', ms: 9, at: 2 })
+})
+
+test('clean-up 2, B1718 point 12: a clock that throws never fails a call: its marks, a queue\'s wait, a store read\'s stats', async () => {
+  const { waitBegin } = await import('../src/callTrace.mjs')
+  let isBroken = false
+  const clock = { t: SENT }
+  const tracer = callTracer({ now: () => clock.t, fine: () => { if (isBroken) throw new Error('no clock'); return clock.t } })
+  const step = async ms => {
+    clock.t += ms
+    await new Promise(done => setImmediate(done))
+  }
+  const trace = tracer.open({ request: idAt(SENT), arrived: SENT })
+  trace.set({ action: 'take' })
+  await trace.within(async () => {
+    trace.mark('ctx')
+    isBroken = true
+    const end = waitBegin('queue')
+    assert.doesNotThrow(end)
+    isBroken = false
+    const ended = waitBegin('queue')
+    isBroken = true
+    assert.doesNotThrow(ended)
+    const { items } = await readStore('C:/broken-clock', slowFs(step, { stat: 2 }))
+    assert.equal(items.size, 1)
+    assert.doesNotThrow(() => trace.mark('action'))
+    assert.doesNotThrow(() => trace.mark('decide'))
+  })
+  isBroken = false
+  assert.notEqual(trace.end(), null)
+})
+
+test('clean-up 2, B1718 point 16: a file call under FS_SLOW_MS is not paired with the thread probes (it names no cause)', async () => {
+  const pool = held()
+  const { tracer, step, clock } = rig({ poolProbe: () => pool.promise })
+  const trace = tracer.open({ request: idAt(clock.t), arrived: clock.t })
+  trace.set({ action: 'next' })
+  await trace.within(async () => {
+    trace.mark('ctx')
+    tracer.probe()
+    await timed(() => step(200), { wait: 'store', op: 'read', file: 'x/B12.md' })
+    trace.mark('action')
+  })
+  const line = trace.end()
+  assert.deepEqual(line.slowFile, { op: 'read', file: 'item', ms: 200, poolMs: null, why: null })
+  pool.done()
+})
+
+test('clean-up 2, B1718 point 13 and S1, S2: work after the answer and the savers stay outside the call; no loop run is fired bare', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const source = async path => readFile(new URL(path, import.meta.url), 'utf8')
+  const server = await source('../server.mjs')
+  // 13: afterAnswer queues its runs outside the call that answered (the supervisor's heard, the wakes, the pull).
+  assert.match(server, /\n {4}afterQueue = outsideCall\(\(\) => afterQueue\.then\(/)
+  // S1: the two savers a work call may arm.
+  assert.match(await source('../src/stalls.mjs'), /\n {4}outsideCall\(\(\) => void save\(\)\)\n/)
+  assert.match(await source('../src/work/requests.mjs'), /\n {8}outsideCall\(\(\) => void save\(\)\)\n/)
+  // S2: a loop run that nobody awaits, returns or keeps goes through runLater (or afterAnswer); only these few stand alone, outside every call.
+  const ALONE = ['picture', 'cpu-topology'] // a picture's making (its own route, no work call) and the board's start
+  const bare = [...server.matchAll(/^[ \t]*(?:void[ \t]+)?loops\.(?:run|single)\(\s*(?:'([^']*)'|`([^`]*)`|([^,]*))/gm)].map(found => found[1] ?? found[2] ?? found[3])
+  assert.deepEqual(bare, ALONE)
+})
