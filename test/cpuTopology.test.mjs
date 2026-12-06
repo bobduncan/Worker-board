@@ -210,10 +210,10 @@ test('S4: the limiter tells the level at start and on a change without waiting o
     // A writer that never settles must not hold the CPU pass (F24: the first pass gives the board its Normal priority back).
     const cpu = cpuLimiter({ file, platform: 'win32', cores: 24, sessions: async () => [], processes, now: () => 9000, onLevel: one => { heard.push(one); return new Promise(() => {}) }, note: () => 'No core map (x): heavy runs are not fenced.' })
     await cpu.apply()
-    assert.deepEqual(heard, [{ level: 'full', since: 500, who: 'the board page', away: null }])
+    assert.deepEqual(heard, [{ level: 'full', since: 500, who: 'the board page', away: null, ended: null }])
     const done = await cpu.set('low', 'chat Game - Worker 2')
     assert.equal(done.ok, true)
-    assert.deepEqual(heard.at(-1), { level: 'low', since: 9000, who: 'chat Game - Worker 2', away: null })
+    assert.deepEqual(heard.at(-1), { level: 'low', since: 9000, who: 'chat Game - Worker 2', away: null, ended: null })
     assert.deepEqual([done.result.since, done.result.who, done.result.coreMap], [9000, 'chat Game - Worker 2', 'No core map (x): heavy runs are not fenced.'])
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { level: 'low', at: 9000, who: 'chat Game - Worker 2' })
   } finally {

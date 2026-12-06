@@ -11731,6 +11731,43 @@ orders of events from fixed seeds, with the checks the review named.
 Tests: test/testSlotsAway.test.mjs (the real switch, writer and queue rule with a clock of their own, and real runs whose Away ends),
 test/testSlots.test.mjs.
 
+## The Away switch, part 6: "I'm back", its data (2026-12-05, chat 4; the page is the next go-live)
+
+Design: .claude/plans/away-part46-design.md, "Part 6". The person chose A (a card on the Overview that stays until Seen); this part is the
+data only, nothing on the page yet.
+
+- **The end is kept** (src/cpu.mjs `endAway`, the one way Away goes off): a click off (Shut down's by is 'Shut down'), Low, its until passing,
+  and a kept Away dropped at the start record `ended = { since, who, until, at, how, by }` (`how` off, low, until or dropped) in cpu.json
+  beside the level (`saveLevel`, `readKept`, `endedOf`: a broken one reads null), and `onLevel` hears it. **When the until has passed, `at` is
+  the until and `how` is until** (`endOfAway`), also when it passed while the board was down or a click came before the pass saw it. A later
+  Away leaves the last `ended` as it is until it ends itself. Told first, then saved, down the one chain, as every change of the switch.
+- **The summary** (src/awaySummary.mjs, pure), from `since` to `at`: the store asks the board lists for the person (the state's `forYou`, still
+  open), the steps that went to done (`doneSteps`; result checks, `Checks` heads, counted apart), go-lives landed and refused with the refused
+  branches (data/landings.jsonl), the workers' free and waiting minutes together, only in the minutes the board ran (data/history.jsonl, its gap
+  lines; `basis` says so). A record that is missing or broken gives its line "not known", never a zero it cannot stand behind.
+- **The sleep rule** (src/sleepLog.mjs): one hidden, read-only PowerShell call with a 20 s limit, by event id, source and time only (never a
+  message's words): Kernel-Power 42 (goes to sleep) and Power-Troubleshooter 1 (woke; its data's WakeTime) make "slept from-to"; Kernel-General
+  12/13 a start/stop of the PC, Kernel-Power 41 or EventLog 6008 at a start make it unexpected: a restart is its own line, never a sleep (the 14
+  November crash); Kernel-Power 506/507 (modern standby), a sleep without its wake, a wake without its sleep time, or a log that does not reach
+  back to `since` give "not known"; "no sleep seen" only when the log covers the whole window and nothing was unclear.
+- **Kept and served** (src/awayBack.mjs, the mode-writer board only): an `ended` whose `at` differs from the kept summary's `to` builds the summary
+  and saves data/away-back.json atomically (`{ from, to, how, by, who, until, builtAt, seen: null, needsYou, done, goLives, workers, pc: null }`);
+  only then the sleep read starts, outside the write chain, and its `pc` goes into the same file. A later Away's summary replaces it.
+  `GET /api/away-back` gives it (or null), `POST /api/away-back/seen` sets `seen` (the page's token, free of the loop lock: this board's own data).
+  The switch never waits for any of it. cpu.json is still read by nobody else.
+
+- **The core review's round** (.claude/plans/review-away6-golive1-2026-12-05.md): the keeper hears an end only once cpu.json holds it
+  (`onEnded`, after the save took, and the kept one at the start), so a failed save makes no summary and a dropped Away gives one. Away switched
+  on while on keeps its since and who (a passed until ends it first). away-back.json is read with the board's retries; only "not there" or
+  "broken" count as none, any other failure builds nothing and is not cached. A summary whose PC line never came gets its read at the next
+  hearing; a sleep without its wake is read once more after two minutes; a start not known gives the PC "not known". The workers' minutes use
+  the board's last look (`aliveAt`) as an open gap and only the workers the board lists; a line that cannot be read and may lie in the window
+  makes a count "not known". A PC down when Away ended gives a restart line after the end and "not known". The records read has a 60 s limit,
+  GET answers at once from what is kept, Seen names the summary's end (`to`: 400 without it, 409 for an older one), and a board without the
+  keeper answers Seen 409.
+
+Tests: test/awayEnded.test.mjs, test/awaySummary.test.mjs (with the keeper), test/sleepLog.test.mjs, test/awayBackReview.test.mjs.
+
 ## F125: a test never reaches a real git repository (2026-12-01)
 
 A git that finds GIT_DIR (or GIT_INDEX_FILE and the like) in its environment works on that repository, whatever folder it was started
