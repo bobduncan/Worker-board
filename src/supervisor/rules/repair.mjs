@@ -44,6 +44,7 @@ import { leakedWords } from '../browsers.mjs'
 import { advisorStillWaitText, advisorWaitText, offBetween } from '../../stepStatus.mjs'
 import { wordsHoldOf } from '../../work/wordsHold.mjs'
 import { MAX_WORKERS_RANGE } from '../../boardSettings.mjs'
+import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 // B1785: watch.mjs imports two sets from this file (BOUNDED_RULES, COUNTS_BY_KEY), and this file imports `checkpointLate` from it. That is
 // safe only while neither module reads the other at load: both use the other's names inside functions, at call time. Keep it so.
 import { checkpointLate } from './watch.mjs'
@@ -934,13 +935,42 @@ function nobodyMayCheck(view, { seen = new Map(), observed = [] } = {}) {
 /**
  * B1785 (X279: B1685's worker waited over 4 h for the game's slow tests on main, which wait for an idle PC with no cap; the Supervisor
  * closed the incident as a wait on purpose, and nothing told the worker): the words the board types to a worker whose step has no
- * checkpoint for the stale-checkpoint rule's time while it works on it. `quiet` is the time since its last checkpoint (or since its
- * stretch began), `hasCheckpoint` whether it wrote one. The one place of the words: the tests and the docs use this function.
+ * checkpoint for the stale-checkpoint rule's time while it works on it. `late` is that rule's case (watch.mjs `checkpointLate`), `now`
+ * the time of the look. The one place of the words: the tests and the docs use this function.
+ * Plain case: "no checkpoint for <quiet>", write one, hold no step for a wait the board can't see, a wait on a chat or a step is work block.
+ * Chat 1's review (item 3): after a wait the board DID see ran out (a recorded wait, an open blocker, the worker's own test run in the
+ * queue: `late.waited`, `late.queueSeen`), the worker already recorded or started it: the words name the wait that ran out and the
+ * checkpoint's own age (`now - late.since`) and ask for a checkpoint or a report, never for a block.
  */
-export function quietHolderWords(id, quiet, hasCheckpoint = true) {
-  const head = hasCheckpoint ? `${id}: no checkpoint for ${hoursOf(quiet)} while you work on this step.` : `${id}: no checkpoint yet after ${hoursOf(quiet)} at work.`
+export function quietHolderWords(id, late, now) {
+  const ran = [late.waited?.words ?? null, late.queueSeen == null ? null : `its test run left the test queue at ${clockOf(late.queueSeen)}`].filter(one => one !== null)
+  if (ran.length > 0) {
+    const age = hoursOf(now - late.since)
+    return `${id}: ${ran.join('; ')}, and ${late.checkpoint === null ? `no checkpoint came since it began ${age} ago` : `its last checkpoint is ${age} old`}. Write a checkpoint now (work step) with what you do, or report what you have and say what is pending.`
+  }
+  const head = late.checkpoint !== null ? `${id}: no checkpoint for ${hoursOf(late.quiet)} while you work on this step.` : `${id}: no checkpoint yet after ${hoursOf(late.quiet)} at work.`
   return `${head} Write one now (work step) with what you do. Don't hold the step for a wait the board can't see (a run you didn't start, a time): `
     + `start that run yourself with ${id} in its label, or report what you have and say what is pending. A wait on a chat or a step: work block.`
+}
+
+/** The word's try for a case: the key itself, and once more under this tail when the first never arrived (chat 1's review, item 2). */
+const AGAIN_TAIL = ' again'
+const NEVER_ARRIVED = ['dropped', 'expired', 'failed']
+
+/**
+ * Chat 1's review (item 2): the key the case's word goes under now, or null for none. A word under the key that closed as dropped, expired
+ * or failed never arrived (a chat whose mod was unloaded, a held link): `wakeOr` would find it and wait for it for good, so such a word counts
+ * as not sent and the word goes once more under `<key> again`; with both of them ended nothing more goes (two tries at most).
+ */
+function quietKeyOf(key, outbox) {
+  const words = outbox.filter(message => message.syncKey === key || message.syncKey === `${key}${AGAIN_TAIL}`)
+  const again = words.some(message => message.syncKey === `${key}${AGAIN_TAIL}`)
+  const ended = tail => {
+    const mine = words.filter(message => message.syncKey === `${key}${tail}`)
+    return mine.length > 0 && mine.every(message => message.retriedAs === undefined && NEVER_ARRIVED.includes(message.state))
+  }
+  if (!again) return ended('') ? `${key}${AGAIN_TAIL}` : key
+  return ended(AGAIN_TAIL) ? null : `${key}${AGAIN_TAIL}`
 }
 
 /**
@@ -950,7 +980,8 @@ export function quietHolderWords(id, quiet, hasCheckpoint = true) {
  * checkpoint it stands on (`late.since`), so a newer checkpoint that went quiet is a new case with a new word. The word goes through
  * `wakeOr` with no other way (`late` null, as partner-ask): woken a moment ago it waits, later nothing more, and a chat whose Workers
  * mod is gone gets none. `quiet`: a write that failed is no note to the main chat; the next look sends it. The incident
- * stale-checkpoint stays the Supervisor's and is not changed.
+ * stale-checkpoint stays the Supervisor's and is not changed. Chat 1's review: a word that never arrived goes once more (`quietKeyOf`);
+ * none while the holder's card names another step (the rule held-elsewhere's case, and the words would speak of a step it is not on).
  */
 function quietHolder(view) {
   const { steps, laneOf, wakeOr } = factsOf(view)
@@ -961,9 +992,11 @@ function quietHolder(view) {
     const holder = laneOf(valueOf(item, 'Owner'))
     if (holder === undefined) continue
     const id = idOf(item)
-    const key = `quiet-holder ${id} ${stamp(late.since)}`
-    const words = quietHolderWords(id, late.quiet, late.checkpoint !== null)
-    const fix = wakeOr(key, { do: 'wake', chat: holder.name, id, text: words, quiet: true }, null)
+    const on = holder.task?.stepId ?? null
+    if (on !== null && on !== id) continue
+    const key = quietKeyOf(`quiet-holder ${id} ${stamp(late.since)}`, view.outbox ?? [])
+    if (key === null) continue
+    const fix = wakeOr(key, { do: 'wake', chat: holder.name, id, text: quietHolderWords(id, late, view.now), quiet: true }, null)
     if (fix !== null) found.push(finding('quiet-holder', key, id, `${id}: no checkpoint from ${holder.name} for ${hoursOf(late.quiet)}`, fix))
   }
   return found
@@ -988,7 +1021,7 @@ export const REPAIR_RULES = [
   { id: 'none-ready', kind: 'repair', says: 'the focus goal has work, none can be handed out, and a worker is free for 10 running minutes: told to the main chat once per cause and to the partner once per free spell', check: noneReady, countsBy: 'key' },
   { id: 'old-hold', kind: 'repair', says: 'a step held in words for every 48 h of the board\'s running time with no new words: whoever set it is asked once: one word to the partner (its own hold) or one note to the main chat per 48 h, and a word that did not arrive becomes a note to the main chat (the person\'s own hold nothing)', check: oldHold, countsBy: 'key' },
   { id: 'nobody-may-check', kind: 'repair', says: 'a check that every worker the board may use is barred from, while it may start no other: told to the main chat once', check: nobodyMayCheck, countsBy: 'key' },
-  { id: 'quiet-holder', kind: 'repair', says: 'a step its worker works on for 2 hours with no checkpoint (the stale-checkpoint rule\'s case): the worker is told once per checkpoint to write one and to hold no step for a wait the board cannot see', check: quietHolder },
+  { id: 'quiet-holder', kind: 'repair', says: `a step its worker works on for ${SUPERVISOR_DEFAULTS.checkpointMinutes} minutes with no checkpoint (the stale-checkpoint rule's case): the worker is told once per checkpoint to write one and to hold no step for a wait the board cannot see`, check: quietHolder },
   { id: 'worktrees', kind: 'repair', says: 'a leftover worktree, or an empty folder one left in the project folder', check: worktrees },
   { id: 'browsers', kind: 'repair', says: 'a headless test browser in the temp folder whose starter is gone, over 30 min old or over 2 cores for 5 min', check: browsers, skips: browsersSkips },
 ]

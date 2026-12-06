@@ -11,6 +11,8 @@ import { REPAIR_RULES, quietHolderWords } from '../../src/supervisor/rules/repai
 import { applySync } from '../../src/supervisor/loop.mjs'
 import { WATCH_RULES, checkpointLate } from '../../src/supervisor/rules/watch.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
+import { SUPERVISOR_DEFAULTS } from '../../src/config.mjs'
+import { folderKey } from '../../src/testQueue.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 
 const MIN = 60_000
@@ -52,15 +54,16 @@ test('X279: B1685, 4 h after its checkpoint, Worker 5 working: one word to Worke
   assert.equal(found[0].rule, 'quiet-holder')
   assert.equal(found[0].subject, 'B1685')
   assert.equal(found[0].key, `quiet-holder B1685 ${stamp(CHECKPOINT_AT)}`)
-  assert.deepEqual(found[0].fix, { do: 'wake', chat: 'Worker 5', id: 'B1685', text: quietHolderWords('B1685', 4 * 60 * MIN), quiet: true })
+  assert.deepEqual(found[0].fix, { do: 'wake', chat: 'Worker 5', id: 'B1685', text: quietHolderWords('B1685', { quiet: 4 * 60 * MIN, since: CHECKPOINT_AT, checkpoint: {}, waited: null, queueSeen: null }, NOW), quiet: true })
   assert.match(found[0].fix.text, /^B1685: no checkpoint for 4 h 0 min while you work on this step\. Write one now \(work step\) with what you do\./)
   assert.match(found[0].fix.text, /Don't hold the step for a wait the board can't see \(a run you didn't start, a time\): start that run yourself with B1685 in its label, or report what you have and say what is pending\. A wait on a chat or a step: work block\.$/)
 })
 
 test('the words: one function, the step\'s id in both forms, the "yet" form with no checkpoint at all', () => {
-  assert.match(quietHolderWords('B7', 125 * MIN), /^B7: no checkpoint for 2 h 5 min while you work on this step\. Write one now/)
-  assert.match(quietHolderWords('B7', 125 * MIN, false), /^B7: no checkpoint yet after 2 h 5 min at work\. Write one now/)
-  assert.match(quietHolderWords('B7', 125 * MIN), /with B7 in its label/)
+  const late = (more = {}) => ({ quiet: 125 * MIN, since: NOW - 125 * MIN, checkpoint: {}, waited: null, queueSeen: null, ...more })
+  assert.match(quietHolderWords('B7', late(), NOW), /^B7: no checkpoint for 2 h 5 min while you work on this step\. Write one now/)
+  assert.match(quietHolderWords('B7', late({ checkpoint: null }), NOW), /^B7: no checkpoint yet after 2 h 5 min at work\. Write one now/)
+  assert.match(quietHolderWords('B7', late(), NOW), /with B7 in its label/)
 })
 
 test('no checkpoint at all: the "yet" words, and one word', () => {
@@ -173,4 +176,53 @@ test('the incident stays the Supervisor\'s: the rule files no note to Main, and 
   const failed = await applySync(found, { wake: async () => { throw new Error('EBUSY') } })
   assert.deepEqual(failed.note, [], 'a write that failed is no note to Main: the next look sends the word again')
   assert.equal(failed.rows[0].status, 'For Main')
+})
+
+// Chat 1's review of 942fce2c.
+test('review 2: a word that closed as dropped, expired or failed never arrived: it goes once more under "<key> again", then no more', () => {
+  const [first] = check(view(items(B1685())))
+  for (const state of ['dropped', 'expired', 'failed']) {
+    const again = check(view(items(B1685()), { outbox: [{ ...sent(first, NOW - 40 * MIN), state }] }))
+    assert.equal(again.length, 1, state)
+    assert.equal(again[0].fix.do, 'wake', state)
+    assert.equal(again[0].key, `${first.key} again`, state)
+    const twice = check(view(items(B1685()), { outbox: [{ ...sent(first, NOW - 40 * MIN), state }, { ...sent(again[0], NOW - 20 * MIN), state }] }))
+    assert.deepEqual(twice, [], `${state}: two tries at most`)
+  }
+  // the second word waits or arrived: the 10 minutes of wakeOr apply to it
+  const second = { ...sent({ key: `${first.key} again`, fix: { id: 'B1685' } }, NOW - 4 * MIN), state: 'waiting' }
+  const soon = check(view(items(B1685()), { outbox: [{ ...sent(first, NOW - 40 * MIN), state: 'dropped' }, second] }))
+  assert.deepEqual(soon.map(one => one.fix.do), ['woken'])
+  // a word that arrived (delivered) or waits is no lost word
+  assert.deepEqual(check(view(items(B1685()), { outbox: [{ ...sent(first, NOW - 40 * MIN), state: 'delivered' }] })), [])
+  // a failed word that went again as a copy: the copy stands for it, under the same key
+  const copy = { ...sent(first, NOW - 3 * MIN), id: 'w2', state: 'waiting' }
+  assert.deepEqual(check(view(items(B1685()), { outbox: [{ ...sent(first, NOW - 40 * MIN), state: 'failed', retriedAs: 'w2' }, copy] })).map(one => one.fix.do), ['woken'])
+})
+
+test('review 3: after a wait ran out the words name it and the checkpoint own age, and ask for a checkpoint or a report, never a block', () => {
+  // a wait on chat 1 recorded 3 h 30 min ago, past its 90 min limit: the quiet time counts from the limit's end
+  const onChat = view(items(B1685({ 'Waits on': `chat 1 · its go to land · ${stamp(ago(210))}` })), { now: NOW + 10 * MIN })
+  const found = check(onChat)
+  assert.equal(found.length, 1)
+  assert.match(found[0].fix.text, /^B1685: waits on chat 1 \(its go to land\) since \d\d:\d\d, past its limit at \d\d:\d\d, and its last checkpoint is 4 h 10 min old\. Write a checkpoint now \(work step\) with what you do, or report what you have and say what is pending\.$/)
+  assert.doesNotMatch(found[0].fix.text, /work block/)
+  // the worker's own test run that left the test queue 130 min ago
+  const left = view(items(B1685()), { testQueue: { runs: [], seen: new Map([[folderKey('C:\\Work\\project-b1685'), ago(130)]]) } })
+  const gone = check(left)
+  assert.equal(gone.length, 1)
+  assert.match(gone[0].fix.text, /^B1685: its test run left the test queue at \d\d:\d\d, and its last checkpoint is 4 h 0 min old\. Write a checkpoint now/)
+  // the plain words stay for a case with no wait behind it
+  assert.match(check(view(items(B1685())))[0].fix.text, /work block\.$/)
+})
+
+test('review 4: no word while the holder card names another step; one when it names this step or none', () => {
+  assert.deepEqual(check(view(items(B1685()), { lane: { task: { stepId: 'B1700' } } })), [])
+  assert.equal(check(view(items(B1685()), { lane: { task: { stepId: 'B1685' } } })).length, 1)
+  assert.equal(check(view(items(B1685()), { lane: { task: null } })).length, 1)
+})
+
+test('review 7: the description of the rule takes its time from the settings', () => {
+  assert.match(rule.says, new RegExp(`${SUPERVISOR_DEFAULTS.checkpointMinutes} minutes`))
+  assert.doesNotMatch(rule.says, /2 hours/)
 })

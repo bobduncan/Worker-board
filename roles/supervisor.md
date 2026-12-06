@@ -94,7 +94,10 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
   of yours holds while the same checkpoint stands, at most 2 h (the old case, OLD_CASE_MS; B1593), and a newer checkpoint that goes quiet again opens it anew.
   B1785 (X279): before you judge such a case, the board has typed the worker one line of its own (the repair rule quiet-holder, once per
   checkpoint, by the same `checkpointLate` and so with every excuse above): write a checkpoint, and hold no step for a wait the board can't see.
-  It files no note to Main and changes nothing about the incident or your close; the sync rows show it as 'Woke'. A case still standing after
+  It files no note to Main and changes nothing about the incident or your close. The board types the worker that one line, except to a chat
+  whose Workers mod is gone and while the worker's card names another step (held-elsewhere's case); a line that could not be written, or
+  never arrived, is typed at the next look (once more at most); the sync rows show 'Woke' when it went and 'For Main' (no note) when it did
+  not. A case still standing after
   that line is yours as before, and a step whose worker answered it with a checkpoint is no case.
 - A step moves forward: queued, taken, in progress, review, done. One that goes back and forth (queued again, taken
   again, its check failing again) is odd.

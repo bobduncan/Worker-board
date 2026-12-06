@@ -220,7 +220,10 @@ step therefore says what it touches ("Touches: ...").
   one line per checkpoint: "B<n>: no checkpoint for <time> while you work on this step. Write one now (work step) with what you do. Don't hold
   the step for a wait the board can't see ...". Write the checkpoint at once, and either start that run yourself with the step's id in its label
   (the queue then knows it), or report what you have and say what is pending; a wait on a chat or a step is `work block`. A newer checkpoint
-  that goes quiet again gets one new line.
+  that goes quiet again gets one new line. The board excuses a wait it can see only up to a cap (3 x the checkpoint limit of 120 min, 6 h, after
+  your last checkpoint, for a recorded wait, an open blocker and your own run in the test queue alike): when such a wait ran out, the line
+  names it and your last checkpoint's age and asks for a checkpoint or a report, not a `work block` (you did that). No line while your card
+  names another step. A line that never arrived (its chat's mod unloaded, a held link) is typed once more, no third.
 - A wait for a picture needs no record (2026-11-11): while a request you made with `work asset` for your step is open (waiting or
   running), the board shows your task as Working with what the provider does ("Codex draws 4 pictures for it · 1 of 4 done", a tick per
   picture), sends no "go on" line, gives the step to nobody and leaves you out of Resume all; past the provider's time limit for a job

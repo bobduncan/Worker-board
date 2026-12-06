@@ -11174,7 +11174,11 @@ chat or a step: work block." With no checkpoint at all: "<id>: no checkpoint yet
 the Supervisor's close) is unchanged and no note goes to Main. It counts by its step for repair-repeats (not by key): the same step woken three times in a day is a repeat the Supervisor sees.
 repair.mjs now imports watch.mjs, which imports `BOUNDED_RULES` and `COUNTS_BY_KEY` from repair.mjs: safe only while neither reads the other at load
 (both use the other's names inside functions); a test imports repair.mjs alone first. `findStuck` (repair.mjs, the narrow view of old tests) skips the
-rule: it reads the supervisor's whole view. Not in it: the game's slow tier, the stale rule's times, excuses and caps, the hand-over's "go on" line for a
+rule: it reads the supervisor's whole view. Chat 1's review (2026-12-06, one round): a word under the key that closed as dropped, expired or failed never arrived, so it counts as not sent
+and goes once more under `<key> again` (`quietKeyOf`; two tries at most; a failed word that went again as a copy stands for itself); once a
+wait the board saw ran out (`late.waited`, `late.queueSeen`) the words name it and the checkpoint's own age and ask for a checkpoint or a
+report, never a `work block`; no word while the holder's card names another step (held-elsewhere's case); the rule's `says` takes the limit
+from `SUPERVISOR_DEFAULTS.checkpointMinutes`. Not in it: the game's slow tier, the stale rule's times, excuses and caps, the hand-over's "go on" line for a
 stopped holder, a new kind of recorded wait. Failing looks like: a step with no checkpoint for hours whose worker got no line; a line typed while the
 person pauses, a limit is full, or the holder's own run waits in the queue; a line again every look; a note to Main for it. Tests:
 `test/supervisor/quietHolder.test.mjs` (X279's case from its records, each excuse, the key, the 10 minutes, the words).
