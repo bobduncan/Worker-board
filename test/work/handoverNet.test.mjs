@@ -191,7 +191,11 @@ async function outboxOn(t) {
   const store = await fileStore(dir, at(10, 0))
   const path = join(dir, 'outbox.jsonl')
   return {
-    dir, store, lines: async () => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line)),
+    // B1717: each line says who wrote it (`w`); these checks read the change alone.
+    dir, store, lines: async () => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => {
+      const { w, ...change } = JSON.parse(line)
+      return change
+    }),
     block: async () => { await rename(path, `${path}.aside`); await mkdir(path) },
     free: async () => { await rmdir(path); await rename(`${path}.aside`, path) },
   }

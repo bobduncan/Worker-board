@@ -39,6 +39,7 @@ import { asksOfStep } from '../../work/stepAsks.mjs'
 import { hasEnded, nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
+import { backStepsOf } from '../../clearOwed.mjs'
 import { leakedWords } from '../browsers.mjs'
 import { advisorStillWaitText, advisorWaitText, offBetween } from '../../stepStatus.mjs'
 import { wordsHoldOf } from '../../work/wordsHold.mjs'
@@ -206,9 +207,13 @@ function ownerGone(view, { seen = new Map(), observed = [] } = {}) {
     if (!observed.includes(watch)) observed.push(watch)
     return now - (seen.get(watch) ?? now) >= OWNER_GONE_MS
   }
-  for (const item of steps.filter(one => HOLDS.includes(stateOf(one)) && valueOf(one, 'Owner') !== null)) {
+  // B1657 (F106): and a step in review back with its owner after a failed check (clearOwed.mjs `backStepsOf`, the one rule), never another
+  // step in review (a check or a result check waits on nobody's chat).
+  const isBackWith = (item, owner) => stateOf(item) === 'review' && backStepsOf(view.items ?? new Map(), owner, prefix).some(one => one.id === idOf(item))
+  for (const item of steps.filter(one => (HOLDS.includes(stateOf(one)) || stateOf(one) === 'review') && valueOf(one, 'Owner') !== null)) {
     const id = idOf(item)
     const owner = valueOf(item, 'Owner')
+    if (stateOf(item) === 'review' && !isBackWith(item, owner)) continue
     if (!isGone(owner)) continue
     const text = `${id} is ${stateOf(item)} for ${owner}, no longer in the list`
     // Signals change 3, the second half: a gone owner has no lane, so the hand-over's timers never run for it: the board
