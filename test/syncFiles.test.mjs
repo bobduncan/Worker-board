@@ -34,7 +34,7 @@ const ITEMS = new Map([['B5', item({ Id: 'B5', Kind: 'step', Title: 'Step B5', S
   ['B7', item({ Id: 'B7', Kind: 'step', Title: 'Step B7', State: 'in progress', Owner: 'Ghost', Since: '2026-11-30 09:00' })]])
 
 /** `saves` and `reads`: per file (sync, supervisor), the looks at which it can't be saved or read. `other`: another board writes sync.json. */
-async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other = [], checkAt = [], ghostUntil = 0, painterOn = Infinity, ownerAnswer = () => true, deletes = {}, rewriteSeen = [], old = false, hold = null }) {
+async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other = [], checkAt = [], ghostUntil = 0, painterOn = Infinity, painterAgain = Infinity, otherKeys = [], ownerAnswer = () => true, deletes = {}, rewriteSeen = [], old = false, hold = null }) {
   const root = await mkdtemp(join(tmpdir(), 'keep-'))
   const dir = join(root, 'work')
   const files = { sync: join(root, 'sync.json'), syncBefore: join(root, old ? 'old.json' : 'none.json'), supervisor: join(root, 'supervisor.json') }
@@ -78,7 +78,7 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
         thread: () => ({ run: async () => ({ code: 0, out: '' }), block: () => {} }),
       }),
       items: async () => ITEMS, bases: async () => [], branches: async () => [], leftovers: async () => [],
-      state: async () => ({ ...STATE, chats: [...STATE.chats.map(chat => (chat.name === 'Painter' && look >= painterOn ? { name: 'Painter', isMain: false, isLeftover: false, state: 'working', isRunning: true, session: 's-Painter', lastCall: clock } : chat)),
+      state: async () => ({ ...STATE, chats: [...STATE.chats.map(chat => (chat.name === 'Painter' && look >= painterOn && look < painterAgain ? { name: 'Painter', isMain: false, isLeftover: false, state: 'working', isRunning: true, session: 's-Painter', lastCall: clock } : chat)),
         ...(look < ghostUntil ? [{ name: 'Ghost', isMain: false, isLeftover: false, state: 'working', isRunning: true, session: 's-Ghost', lastCall: clock }] : [])] }), outbox: () => store.outbox(), refused: () => [], keep: KEEP,
       apply: async body => {
         if (body.action === 'note' && body.to === 'main') for (const line of body.text.slice(1)) out.push(`look ${look}: to Main: ${line.slice(2)}`)
@@ -98,7 +98,7 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
     if (restarts.includes(look)) { await start(); out.push(`look ${look}: (the board restarted)`) }
     if (other.includes(look)) {
       const now = JSON.parse(await readFile(files.sync, 'utf8').catch(() => '{"noted":[],"seen":{}}'))
-      await writeFile(files.sync, JSON.stringify({ ...now, noted: [...now.noted, 'written by another board'] }))
+      await writeFile(files.sync, JSON.stringify({ ...now, noted: [...now.noted, 'written by another board', ...otherKeys] }))
     }
     for (const [name, at] of Object.entries(deletes)) if (at.includes(look)) await rm(files[name], { force: true })
     if (rewriteSeen.includes(look)) {
@@ -293,7 +293,8 @@ for (const [name, group] of GROUPS) {
         assert.ok(got.note.length <= 2 && got.note.every(look => look === 5 || look === 7), `notes at ${got.note}`)
         assert.deepEqual(CONTROL.mason.filter(look => !got.mason.includes(look)).filter(look => look !== 7 && look !== 8), [])
         // The file that never fails holds what the control's holds.
-        for (const file of ['sync', 'supervisor']) if (group[file] === undefined && looks !== all) assert.deepEqual(done.files[file], control.files[file], `${file}.json, which never fails`)
+        // At every look the restart starts a wait anew where sync.json never holds it, so supervisor.json (its repairs) differs from the control's then: that one file is left out.
+        for (const file of ['sync', 'supervisor']) if (group[file] === undefined && !(looks === all && file === 'supervisor')) assert.deepEqual(done.files[file], control.files[file], `${file}.json, which never fails`)
       }
     })
   }
@@ -464,4 +465,13 @@ test('B1708 (mutant 5) a quiet regain whose sync.json read is null: what was owe
   const done = await play({ ghostUntil: 99, painterOn: 8, saves: { sync: span(5, 8) }, ownerAnswer: look => !(look === 7 || look === 8), other: [7], reads: { sync: [9] } })
   assert.deepEqual(gets(done).note, [5])
   assert.deepEqual(done.files.sync.noted, ['written by another board'], 'the file of the other process is as it wrote it')
+})
+
+test('B1708 (mutant 5) the same, and the key stands again after the regain: Main is told once, not twice', async () => {
+  // Another process (B) wrote K, the key A told at look 5, into sync.json at look 7. Painter goes on at 8 and is stuck again from 10 (K stands again).
+  // At the regain (look 9) A can't read sync.json. An owed save of an empty file at look 9 would erase K from B's file, and look 10 would tell Main again.
+  const K = 'limit-back Painter 1796023800000'
+  const done = await play({ ghostUntil: 99, painterOn: 8, painterAgain: 10, saves: { sync: span(5, 8) }, ownerAnswer: look => !(look === 7 || look === 8), other: [7], otherKeys: [K], reads: { sync: [9] } })
+  assert.deepEqual(gets(done).note, [5])
+  assert.ok(done.files.sync.noted.includes(K) && done.files.sync.noted.includes('written by another board'))
 })
