@@ -111,7 +111,7 @@ import { appChatsKeptOf, keptRows, productPlanFile, readMove, recapRowsNow } fro
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
-import { newestPerWindow, readingOfAnswer } from './src/limits.mjs'
+import { keptReadings as keptLimitReadings, readingOfAnswer } from './src/limits.mjs'
 import { keptReadingsForWrite, readingsKeeper, writeBackReadings } from './src/limitReadings.mjs'
 import { readSetup, setupAction, startSetup, FINISHED as SETUP_FINISHED } from './src/providers/setup.mjs'
 import { providerCards, mayUse as mayUseProvider, verifyOne, checkKey } from './src/providers/choose.mjs'
@@ -2859,6 +2859,8 @@ async function main(args) {
   const readingsOnDisk = async () => (READINGS_FILE === null ? [] : keptReadingsForWrite(READINGS_FILE))
   // B1707 (chat 1's review of 8929fb65): a read that failed builds the state with the last readings read successfully.
   const readingsKept = readingsKeeper(readingsOnDisk)
+  // B1725: what the board keeps of a list of readings now (src/limits.mjs `keptReadings`), whose each is by the app's account as last read.
+  const keptNow = list => keptLimitReadings({ readings: list, seen: account?.now()?.seen ?? null, now: clock(), weekStopAt: config.weekStopAt, fiveHourStopAt: config.fiveHourStopAt })
   // Signals change 7 (B914, 2026-11-02): the board's own memory of when each worker's plan words changed (state.mjs
   // `planLineOf`), in memory as the asleep map was kept: a restart forgets it, which only makes the words look new.
   let planSeen = {}
@@ -2966,7 +2968,9 @@ async function main(args) {
     // Only the board that runs the loops writes; a copy beside it reads what that one kept.
     // B1707 (chat 1's review of 8929fb65): one loop run, so a failed read or write shows, and a look that read and needs no write
     // (or wrote) clears it.
-    if (READINGS_FILE !== null && !isShowOnly) await loops.run('limit-readings', () => writeBackReadings({ look: readingsLook, now: state.limitReadings, write: text => writeAtomic(READINGS_FILE, text) }))
+    // B1725 (chat 1's review, finding 5): the file is read again in the same run and merged with the build's readings, so a lookup the
+    // hand wrote meanwhile is never written over.
+    if (READINGS_FILE !== null && !isShowOnly) await loops.run('limit-readings', () => writeBackReadings({ look: readingsLook, now: state.limitReadings, write: text => writeAtomic(READINGS_FILE, text), reread: readingsOnDisk, merge: keptNow }))
     // B173: the Advisor's rounds as the clock has them, for the Advice & Chat tab.
     const rounds = { morningRound: config.morningRound, weeklyRound: config.weeklyRound, last: roundsKept, group: config.advisorSuggestions }
     // B132: whether the project has a game to run; the demo has its made-up one.
@@ -4858,7 +4862,8 @@ async function main(args) {
       }
       const removed = removing.length === 0 ? [] : await store.takeHands(checked.chat, clock(), keep, message => removing.includes(message.id))
       // B768: a lookup of the limits when the newest reading is old, to one chat that may (its mod says `can: ['usage']`).
-      const usage = can.has('usage') && READINGS_FILE !== null && !isShowOnly && usageDue({ readings: state.limitReadings ?? [], givenAt: usageGivenAt, now: clock() })
+      // B1725 point 9: and soon after a switch of the app's account, until the account in use has a reading of its own.
+      const usage = can.has('usage') && READINGS_FILE !== null && !isShowOnly && usageDue({ readings: state.limitReadings ?? [], givenAt: usageGivenAt, now: clock(), seen: state.account?.seen ?? null })
       if (usage) usageGivenAt = clock()
       // The Product owner (2026-10-31): its start, wake and resume go first: the person waits for its talk.
       const { jobs, back } = handJobs({ caller: checked.chat, taken, lanes, now: clock(), spawn, usage, canSend, first: state.productOwner?.name ?? null })
@@ -5073,14 +5078,16 @@ async function main(args) {
       const givenBack = back.length === 0 ? 0 : await store.back(store.outbox().filter(one => back.includes(one.id) && one.state === 'taken' && one.takenBy === checked.chat).map(one => one.id), checked.chat, clock(), doubt)
       const late = sent.length === 0 ? 0 : await store.deliveredLate(sent, checked.chat, clock())
       if (givenBack + late > 0) readState.reset()
-      // B768: a lookup of the limits by code is kept as the supervisor's lookups are (B640): the newest reading of each
-      // window in the project's limit-readings file, which every reading of the state takes in.
+      // B768: a lookup of the limits by code is kept as the supervisor's lookups are (B640): in the project's limit-readings file, which
+      // every reading of the state takes in (B1725: by account, src/limits.mjs `keptReadings`; whose it is, the next build tells).
       for (const [id, text] of Object.entries(texts)) {
         const reading = READINGS_FILE === null || isShowOnly ? null : readingOfAnswer(text, Number(id.slice('usage:'.length)) || clock())
         if (reading === null) continue
         // B1707 (chat 1's review of 8929fb65): the read and the write in one loop run: a failure shows and skips this reading, and
         // never stops what the hand reports (its words are settled below).
-        await loops.run('limit-readings', async () => writeAtomic(READINGS_FILE, JSON.stringify(newestPerWindow([...(await readingsOnDisk()), reading]))))
+        // B1725 (chat 1's review, finding 1): stamped with the hand-out time, and when it arrived: whose it is needs the app on one
+        // account from a minute before the one until a minute after the other.
+        await loops.run('limit-readings', async () => writeAtomic(READINGS_FILE, JSON.stringify(keptNow([...(await readingsOnDisk()), { ...reading, gotAt: Math.max(reading.at, clock()) }]))))
         readState.reset()
       }
       // B847: one line in board.log for each replaced chat archived (or refused, with why); the lane leaves the leftovers.

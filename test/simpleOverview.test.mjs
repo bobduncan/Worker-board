@@ -49,7 +49,9 @@ test('the 5-hour limit: its use and when it resets; reached, when work goes on; 
   assert.deepEqual(plain(page.simpleView({ limits: five({}) }, AT).limit), { text: `5-hour 31% · resets ${page.clock(at(18, 0))}`, tone: 'ok' })
   assert.deepEqual(plain(page.simpleView({ limits: five({ used: 100, level: 'full' }) }, AT).limit), { text: `5-hour limit reached · work goes on at ${page.clock(at(18, 0))}`, tone: 'full' })
   assert.deepEqual(plain(page.simpleView({ limits: five({ resetsAt: null }) }, AT).limit), { text: '5-hour 31%', tone: 'ok' })
-  assert.deepEqual(plain(page.simpleView({ limits: five({ used: 0, resetsAt: null, resetAt: at(16, 0) }) }, AT).limit), { text: `5-hour 0% · reset at ${page.clock(at(16, 0))}`, tone: 'ok' })
+  // B1725 point 11: without a reading, no percent and no time; also when only the week was ever read.
+  assert.deepEqual(plain(page.simpleView({ limits: five({ used: null, resetsAt: null, resetAt: at(16, 0) }) }, AT).limit), { text: '5-hour no reading', tone: 'ok' })
+  assert.deepEqual(plain(page.simpleView({ limits: { fiveHour: null, week: { used: 40, level: 'ok', resetsAt: null, resetAt: null, at: AT } } }, AT).limit), { text: '5-hour no reading', tone: 'ok' })
   assert.equal(page.simpleView({ limits: null }, AT).limit, null)
 })
 
