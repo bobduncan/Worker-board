@@ -236,3 +236,9 @@ test('B1708 real files (Windows): an ordinary read handle on a file refuses its 
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
+
+test('B1708 while a save is owed the keys in the file count too: after the good save the file holds its own and another board\'s keys', async () => {
+  const done = await play({ saves: { sync: [5, 6, 7, 8] }, other: [7] })
+  assert.deepEqual(gets(done), CONTROL)
+  assert.deepEqual([...done.sync].sort(), ['limit-back Painter 1796023800000', 'written by another board'])
+})
