@@ -65,7 +65,7 @@ test('a fix made from a two-fail check carries a Makes pass line under each fail
   await toReview(fixId, 'b2-fix')
   const short = await checkedAs(fixId, { evidence: 'none (x)', points: ['pass: the new palette', 'pass: four tile tests'] })
   assert.equal(short.ok, false)
-  assert.match(short.why, /is a fix of B1: tick each of its 4 agreed points, every fail text and every "Makes pass" line of its What we build, not 2/)
+  assert.match(short.why, /is a fix of B1: tick each of its 4 agreed points, every fail text, every "Makes pass" line of its What we build and its "Target N:" line where it has one, not 2/)
   const whole = await checkedAs(fixId, { evidence: 'none (x)', points: ['pass: the new palette', 'pass: the tiles read as lava', 'pass: four tile tests', 'pass: a test for every tile'] })
   assert.equal(whole.ok, true, whole.why)
   assert.equal((await read(fixId)).head.get('State'), 'done')
@@ -122,7 +122,7 @@ test('a fix of a scored Standard carries the ask-before-merge line first; a Stan
       assert.deepEqual(fix.sections.get('What we build'), pair)
     } else {
       assert.deepEqual(fix.sections.get('What we build'), [`- ${targetAsk(target)}`, ...pair])
-      assert.match(targetAsk(target), /^Under the target, ask before merging: a middle score under 75, .*veto.*look ask .*before any merge or report/)
+      assert.equal(targetAsk(target), 'Target 75: the look rule in roles/worker.md (the self-check), before any merge or report')
     }
     assert.deepEqual(pairsOf(fix), [{ fail: 'the tiles use the old palette', makes: 'Makes pass: four tiles read as lava at play size' }])
   }

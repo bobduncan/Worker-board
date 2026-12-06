@@ -188,7 +188,12 @@ test('the miss, its words and the History counts: fails and a score under the ta
   // No target: a score alone is never under anything.
   const bare = { head: new Map([['Id', 'B9']]), sections: new Map([['What we build', ['- the map painted whole']]]) }
   assert.equal(selfCheckMissOf(pass, '10 of 75', bare), null)
-  assert.equal(selfCheckRefused('B9', { fails: [], under: { scored: 66, target: 75 } }), 'Your self-check scores 66 under its target 75: fix that in B9 now, then report (a point only the person can judge is an "ask:" point). When it cannot pass in this step, report again with the same points and say why in the result: the result check then decides. ' + POINT_MOVED)
+  // First-check-pass (chat 1's review, 2): under the target, the look rule (ask the person), never "report again".
+  assert.equal(selfCheckRefused('B9', { fails: [], under: { scored: 66, target: 75 } }), 'Your self-check scores 66 under its target 75: fix that in B9 now, then report (a point only the person can judge is an "ask:" point). A look under its target: ask the person "keep it at 66, or try again?" before you report (roles/worker.md, the self-check). ' + POINT_MOVED)
+  const both = selfCheckRefused('B9', { fails: ['a'], under: { scored: 66, target: 75 } })
+  assert.match(both, /When a failed point cannot pass in this step, report again/)
+  assert.ok(both.includes('ask the person "keep it at 66, or try again?" before you report'), both)
+  assert.doesNotMatch(selfCheckRefused('B9', { fails: ['a'], under: null }), /keep it at/)
   // First-check-pass (B1653, B1786, B1718): the refusal names the rule for a moved point: Main's note before the next report.
   assert.match(selfCheckRefused('B9', { fails: ['a'], under: null }), /moved or changed needs Main's work note with "Changes point:" \/ "Now:" lines before you report again: the check follows the note, not your words \(roles\/worker\.md, the self-check\)\.$/)
   assert.ok(selfCheckRefused('B9', { fails: ['a', 'b'], under: null }).startsWith('Your self-check fails 2 points: fix them in B9 now'))
@@ -259,7 +264,7 @@ test('a fix step owes every fail text and every Makes pass line, as its check do
     assert.equal((await store.lamplighter({ action: 'take', minutes: 30, id: fixId, branch: 'b-lamps-fix' })).ok, true)
     const few = await store.lamplighter({ action: 'report', id: fixId, result: 'The bench lamps are yellow now.', merged: 'c0ffee3', points: ['pass: the bench lamps are yellow'] })
     assert.deepEqual([few.ok, few.status], [false, 400])
-    assert.ok(few.why.startsWith(`${fixId} is a fix of ${id}: tick each of its 2 agreed points, every fail text and every "Makes pass" line of its What we build, not 1.\n- `), few.why)
+    assert.ok(few.why.startsWith(`${fixId} is a fix of ${id}: tick each of its 2 agreed points, every fail text, every "Makes pass" line of its What we build and its "Target N:" line where it has one, not 1.\n- `), few.why)
     assert.equal(few.why.split('\n').length, 3, 'the two owed points listed')
     // One rule: the check of the fix is refused with the same words.
     await store.lamplighter({ action: 'report', id: fixId, result: 'The bench lamps are yellow now.', merged: 'c0ffee3', points: ['pass: warm yellow light, never white (the bench lamps are white): yellow now', 'pass: Makes pass: warm yellow light, never white'] })

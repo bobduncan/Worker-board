@@ -82,10 +82,10 @@ export const fixLines = (pairs, tried = [], target = null) => [...(tried.length 
   ...(target === null ? [] : [targetAsk(target)]),
   ...pairs.flatMap(({ fail, makes }) => [fail, ...(makes === null ? [] : [`Makes pass: ${makes}`])])].map(one => `- ${one}`)
 
-/** How the line a fix of a scored Standard carries starts (first-check-pass, B1664/B1765: a look merged under its target). */
-export const TARGET_ASK = 'Under the target, ask before merging'
-/** That line: the rule stands in roles/worker.md (the self-check); the line names the target. */
-export const targetAsk = target => `${TARGET_ASK}: a middle score under ${target}, within the judges' spread of it, or a judge's veto goes to the person as a look ask ("keep it at N, or try again?") before any merge or report (roles/worker.md, the self-check)`
+/** The line a fix of a scored Standard carries (first-check-pass, B1664/B1765: a look merged under its target): a pointer to the look
+ * rule, which stands in roles/worker.md (the self-check) alone, with the target. `TARGET_LINE` knows it. */
+export const targetAsk = target => `Target ${target}: the look rule in roles/worker.md (the self-check), before any merge or report`
+export const TARGET_LINE = /^Target \d{1,4}: the look rule in roles\/worker\.md\b/
 /**
  * The pairs of a fix as the board made it, `[{ fail, makes }]`, both whole lines: by their order alone, as a fail text may start with
  * "Makes pass:" too (the checker failed that line; B1678). Null when the fix was refined since (a chat wrote its lines), when the
@@ -96,7 +96,7 @@ export function pairsOf(step) {
   if (valueOf(step, 'Fix of') === null || agreedTimes(step) > 0) return null
   const all = agreedPoints(step)
   const another = all[0]?.startsWith(`${ANOTHER_WAY} (tried: `) ? 1 : 0
-  const lines = all.slice(another + (all[another]?.startsWith(`${TARGET_ASK}: `) ? 1 : 0))
+  const lines = all.slice(another + (TARGET_LINE.test(all[another] ?? '') ? 1 : 0))
   if (lines.length === 0 || lines.length % 2 !== 0 || lines.some((one, place) => place % 2 === 1 && !MAKES_PASS.test(one))) return null
   return lines.flatMap((fail, place) => (place % 2 === 0 ? [{ fail, makes: lines[place + 1] }] : []))
 }
