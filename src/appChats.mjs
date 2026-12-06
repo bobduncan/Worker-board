@@ -6,7 +6,7 @@ import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 
 import { readHead } from './files.mjs'
-import { writeUnflushed } from './write.mjs'
+import { sweepBeside, writeUnflushed } from './write.mjs'
 
 /** The app's chat files are about 200 KB. One far larger is not read. */
 const CHAT_FILE_BYTES = 4 * 1024 * 1024
@@ -259,7 +259,8 @@ export async function readAccountFolders(dir, { keep = null } = {}) {
   }
   // A file gone from the folders is forgotten, and so is every file of a folder the board no longer reads (the app moved it: lens 2).
   for (const path of chatFiles.keys()) if (!seen.has(path)) { chatFiles.delete(path); chatDrops += 1 }
-  if (kept !== null) await saveKept(kept, seen)
+  // Review 4: the read never waits for the save (single-flight, its errors a miss).
+  if (kept !== null) saveKept(kept, seen)
   return folders
 }
 
@@ -285,15 +286,23 @@ const FILES_AT_ONCE = 16
  * at the first look and then at most every KEEP_EVERY_MS, with only the files of that look (a file gone is pruned). A kept file that is
  * not there, does not parse or was kept by another parse (PARSE_VERSION) keeps nothing; a load or save that fails is only a miss, never
  * an error of the read. Each writer (the loop and the state thread have a module copy each; a trial board may share the project) writes
- * beside under a name of its own and moves it in place (write.mjs); one move that fails is left for the next save.
+ * beside under a name of its own and moves it in place (write.mjs); one move that fails is left for the next save, KEEP_EVERY_MS later.
+ * The read never waits for a save. Only the kept file's own folder is made: a project folder that is not there is never made again.
  */
 export const APP_CHATS_KEPT = 'app-chats-kept.json'
-const KEEP_EVERY_MS = 30_000
+export const KEEP_EVERY_MS = 30_000
 const KEPT_VERSION = 1
-/** Chat 1's point 1: what the parse reads, by the parsers' own code: a changed parser never takes a parse kept by the one before. */
-export const PARSE_VERSION = createHash('sha256').update(`${parseAppChat}\n${activeAt}`).digest('hex').slice(0, 16)
+/**
+ * Chat 1's point 1 (review 1, 3): what the parse depends on, by its own code: a changed parser, helper, size limit or file reader never
+ * takes a parse kept by the one before. Every function or value the parse of one file reaches is in this one list (a new helper goes here).
+ */
+const PARSE_PARTS = [text, number, parseAppChat, activeAt, CHAT_FILE_BYTES, readHead, chatFileOf]
+export const PARSE_VERSION = createHash('sha256').update(PARSE_PARTS.map(String).join('\n')).digest('hex').slice(0, 16)
+/** The tests' seam (each module copy its own): the clock and the writer of the kept file. */
+const keepIo = { now: () => Date.now(), write: (file, data) => writeUnflushed(file, data) }
+export const setKeepIo = more => Object.assign(keepIo, more)
 let chatDrops = 0
-/** Per kept file: `{ loaded, reads, drops, savedAt, saving }` (the counts at its last save). */
+/** Per kept file: `{ loaded, reads, drops, savedAt, saving, saves, failures }` (the counts at its last save). */
 const keptFiles = new Map()
 
 const isMark = value => typeof value === 'string' && /^\d+(\.\d+)?:\d+$/.test(value)
@@ -302,8 +311,10 @@ const isChat = value => value === null || (value !== null && typeof value === 'o
 async function loadKept(file) {
   let state = keptFiles.get(file)
   if (state !== undefined) return state.loaded
-  state = { reads: chatReads, drops: chatDrops, savedAt: -Infinity, saving: null, loaded: null }
+  state = { reads: chatReads, drops: chatDrops, savedAt: -Infinity, saving: null, loaded: null, saves: 0, failures: 0 }
   keptFiles.set(file, state)
+  // Review 9: what a board killed mid-save left beside it (best effort, not awaited).
+  void sweepBeside(file).catch(() => {})
   state.loaded = (async () => {
     let raw
     try { raw = JSON.parse(await readFile(file, 'utf8')) } catch { return }
@@ -319,25 +330,34 @@ async function loadKept(file) {
   return state.loaded
 }
 
-async function saveKept(file, seen) {
+/** The tests': the kept file's save under way (it never fails), and how many saves were written and failed. */
+export const appChatsKeptSaving = file => keptFiles.get(file)?.saving ?? Promise.resolve()
+export const appChatsKeptCounts = file => ({ saves: keptFiles.get(file)?.saves ?? 0, failures: keptFiles.get(file)?.failures ?? 0 })
+
+/** Starts the save when one is due (never awaited by a read): single-flight, its errors a miss, at most every KEEP_EVERY_MS. */
+function saveKept(file, seen) {
   const state = keptFiles.get(file)
   if (state === undefined || state.saving !== null) return
   if (state.reads === chatReads && state.drops === chatDrops) return
-  if (Date.now() - state.savedAt < KEEP_EVERY_MS) return
+  if (keepIo.now() - state.savedAt < KEEP_EVERY_MS) return
   const [reads, drops] = [chatReads, chatDrops]
   const files = {}
   for (const [path, one] of chatFiles) if (!one.racy && seen.has(path)) files[path] = { mark: one.mark, chat: one.chat, at: one.at }
   state.saving = (async () => {
     try {
-      await mkdir(dirname(file), { recursive: true })
-      await writeUnflushed(file, JSON.stringify({ version: KEPT_VERSION, parse: PARSE_VERSION, files }))
-      Object.assign(state, { reads, drops, savedAt: Date.now() })
+      // Review 8: the kept file's own folder only, never a project folder that is not there.
+      await mkdir(dirname(file)).catch(error => { if (error?.code !== 'EEXIST') throw error })
+      await keepIo.write(file, JSON.stringify({ version: KEPT_VERSION, parse: PARSE_VERSION, files }))
+      Object.assign(state, { reads, drops, saves: state.saves + 1 })
     } catch {
-      // Not kept this time (a full disk, a file held): the next look tries again; the board reads as before.
+      // Review 2: not kept this time (a full disk, a file held, no folder): only a miss, tried again KEEP_EVERY_MS later.
+      state.failures += 1
+    } finally {
+      // Review 2, 4: whatever happened, the next save may run, and not before KEEP_EVERY_MS.
+      state.savedAt = keepIo.now()
+      state.saving = null
     }
   })()
-  await state.saving
-  state.saving = null
 }
 
 /**
