@@ -2,13 +2,14 @@
 // marketplaces of the person's setup (they flash windows and steal focus). The tests use stand-ins and temp folders.
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { CLEAN_HOME, cleanCodexHome, makePicture, prepareCodexHome, userCodexHome } from '../src/codex.mjs'
+import { cleanCodexHome, makePicture, prepareCodexHome, userCodexHome } from '../src/codex.mjs'
 
 const FAKE = [process.execPath, join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'fake-codex.mjs')]
 const USER_CONFIG = `model = "gpt-x"
@@ -101,5 +102,25 @@ test('the person\'s home is CODEX_HOME of the environment, else ~/.codex; the cl
   const slash = path => path.split('\\').join('/').toLowerCase()
   assert.equal(slash(cleanCodexHome({ LOCALAPPDATA: 'C:\\Users\\p\\AppData\\Local' }, 'win32')), 'c:/users/p/appdata/local/worker-board/codex-home')
   const board = slash(fileURLToPath(new URL('..', import.meta.url)))
-  assert.ok(!slash(CLEAN_HOME).startsWith(board), `${CLEAN_HOME} lies inside the board's folder`)
+  const home = cleanCodexHome()
+  assert.ok(!slash(home).startsWith(board), `${home} lies inside the board's folder`)
+})
+
+test('B1789: the clean home goes by LOCALAPPDATA at each use, never as it was when codex.mjs loaded (a board under test moves it)', { skip: process.platform !== 'win32' ? 'Windows only' : false }, async t => {
+  // In a process of its own that loads codex.mjs with one Temp LOCALAPPDATA and then moves it to another: even with the home worked out
+  // at load, nothing is written outside this test's folder (never the live board's codex-home).
+  const root = await mkdtemp(join(tmpdir(), 'codex-home-at-use-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const [loaded, moved] = [join(root, 'loaded'), join(root, 'moved')]
+  const script = `import(${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'codex.mjs')).href)}).then(async codex => {
+    process.env.LOCALAPPDATA = ${JSON.stringify(moved)}
+    await codex.prepareCodexHome({ userHome: ${JSON.stringify(join(root, 'user'))} })
+    const read = await codex.generatedSince({ since: 0 })
+    console.log(JSON.stringify({ folder: read.folder }))
+  })`
+  const run = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, LOCALAPPDATA: loaded }, encoding: 'utf8', windowsHide: true })
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(await stat(join(moved, 'worker-board', 'codex-home')).then(found => found.isDirectory(), () => false), true, 'made under the LOCALAPPDATA of the moment')
+  assert.equal(await stat(join(loaded, 'worker-board', 'codex-home')).then(() => true, () => false), false, 'not under the one it loaded with')
+  assert.equal(JSON.parse(run.stdout).folder, join(moved, 'worker-board', 'codex-home', 'generated_images'), 'and read from there')
 })

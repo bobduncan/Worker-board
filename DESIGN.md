@@ -11980,6 +11980,59 @@ each git command its folder with `git -C <folder>` or `--git-dir`. Never run `gi
 worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.
 On 2026-11-21 a review helper set `user.name p` and `user.email p@x` in such a folder. The board's commits most likely carry that name since then.
 
+## B1789: a test board never reads the person's Claude app (2026-12-06)
+
+A board whose settings name a list of chats that is not there searches for the app (B273, `appFolder` in src/config.mjs) through APPDATA and
+LOCALAPPDATA. A test board did that and found the person's real app folder: it read every chat file there cold (1,241 that day), so its first
+answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read the person's chats. Now no test board looks there.
+
+- **How a board knows it is a test's** (src/testApps.mjs `isTestRun`): `WORKER_BOARD_TEST_APPS`, a folder in Temp that tools/test.mjs makes
+  for each run, gives node --test and takes away after it. In a direct `node --test` run, node's own NODE_TEST_CONTEXT, with the folder
+  `worker-board-test-apps` in Temp. Both reach every test file, and every board started with an environment made from process.env. A
+  keeper start-board.mjs starts through WMI (F10) gets the person's logon environment instead: under test only, its command line carries
+  `--test-apps <folder>` (keeperTestArgs), which the keeper takes back out of its arguments (takeTestArg) and makes its own marker, so it and
+  its board are test boards too. A real start's command line is byte for byte as before.
+- **The setting:** server.mjs and start-board.mjs import src/testAppsHome.mjs right after src/gitEnv.mjs. Under test it sets the process's
+  APPDATA and LOCALAPPDATA to `<that folder>/<process id>/Roaming` and `/Local`, each only where it pointed outside Temp or into another
+  process's folder there (a test that made its own app folder in Temp keeps it). **One owner per folder:** a board its launcher started
+  moves to a folder of its own, so each process works in and at its exit removes only its own (most make nothing there).
+- **Test files:** one that does not import server.mjs or start-board.mjs keeps the person's values, so npm, Edge, codex and PowerShell it
+  starts are as before. One that imports them (to test a part; about 28 files) runs testAppsHome in its own process too: from then on it and
+  all it starts have these folders in Temp (Edge per user, codex under LOCALAPPDATA and the Store lookup are not found there). The board's
+  clean Codex home is worked out at each use, so the order of imports cannot split it.
+- **One place for the search:** `appFolder` searches with that environment under test (also when a tool or a test calls it with
+  process.env), and `loadConfig` fills `%APPDATA%` with it (the usage file). **The guard:** under test, `appFolder` throws `BrokenConfig`
+  for an app folder it finds outside Temp ("A test board found the Claude app's folder ...", src/testApps.mjs outsideWords), before
+  anything there is read; a board stops at its start with that line. It refuses only a folder the search finds, never one a test's own
+  settings name. On a Mac or Linux the search goes by HOME, which stays: there the guard fails such a board.
+- **What the board's children read** (they inherit the swapped values): git reads HOME and its own variables, not these folders (the
+  guard test compares `git config --list --show-origin` with and without). The state thread and other worker threads are threads of the
+  same process and share its environment (the guard test reads a thread's). PowerShell keeps a module cache under LOCALAPPDATA; with an
+  empty one it is no slower (measured 1.3-1.7 s against 1.2-1.4 s) and makes none there. Codex: the board's clean Codex home
+  (`%LOCALAPPDATA%\worker-board\codex-home`) lies in Temp; `findCodex` does not find the person's Codex there, and under test it never asks
+  the Store (that PowerShell call made each test board's start 1-3 s slower). `findClaude` finds no app folder and looks on the PATH only.
+  npm, run by a board, would use an empty cache in Temp.
+- **Outside B1789:** a test board still reaches the person's ~/.claude (settings, scheduled tasks, code jobs; where CLAUDE_CONFIG_DIR is
+  not set), ~/.codex (a picture job copies its login) and the Codex on the PATH: they go by the home folder and PATH, not these two
+  variables. A follow-up step gives test boards CLAUDE_CONFIG_DIR and CODEX_HOME in the test home and keeps findCodex off the PATH outside Temp.
+- **The tests:** test/testApps.test.mjs (in test/guard-files.json): the swap, one owner per folder and the guard on made-up folders, the
+  keeper's argument (a real command line as on main), the runner's marker (also when its events folder cannot be taken away), the import
+  order of both boards, a start under a direct run (its folders, its threads and git, nothing left after it), and the start check
+  (test/boardStarts.mjs): every start of server.mjs or start-board.mjs in test/ keeps process.env or names the marker. A start is a call of
+  node's or of a function of the file that starts one, whose program's words name the board's file, written out or through a name of the
+  file (SCRIPT, a script in a string). Its environment is read through options, consts, functions and a helper's parameters at every call;
+  a direct start of node's without one inherits; anything it cannot read is lost. A start in a string goes by the start that runs that
+  string; one in code goes by its own env, also inside another start's arguments. Helpers are read as `function x(`, `const x = function`,
+  `const x = (...) =>` and `const x = args =>`, a body over any number of lines. The few it cannot read stand in KEEPS with why. A floor:
+  a file that names a board's file and starts a process but shows no board start fails, unless NAMES_ONLY names it with why. The reader
+  is fail-safe, not complete (chat 1's third round): the swap and appFolder's guard are the protection; its known gaps are on the clean-up list. codexHome.test.mjs: the Codex home follows LOCALAPPDATA at each use. Not in the
+  guard stage, test/testAppsKeeper.test.mjs: start-board.mjs of a board copy on the WMI route under test, whose server.mjs records each
+  process's arguments and folders (the keeper's and the board's in the test's folder, by their ids; neither holds the argument; only the
+  keeper's command line carries it; the board's log names no app folder), and a launcher that ends while its board runs (the board's folder
+  stays until the board ends).
+- **Measured** (B1786's probe, a board copy as restartKeepsToken starts it, idle PC): first /api/state 0.87-1.16 s with the person's
+  folder, 0.25-0.45 s under test; the start itself the same.
+
 ## F120: started through a folder link (2026-12-01)
 
 Started through a junction, tools/one-at-a-time.mjs started nothing and ended with 0, and so did tools/test.mjs: `npm test` looked green without one
