@@ -715,11 +715,15 @@ test('clean-up 2, B1718 point 7: a file call works out its kind and its time onl
   const { waitsRecorder } = await import('../src/callTrace.mjs')
   let walls = 0
   const waits = waitsRecorder({ now: () => 0, wall: () => ++walls })
-  waits.file('read', 'x/B1.md', 5)
-  waits.file('stat', 'x/activities.json', 3)
-  waits.file('stat', 'x/activities.json', 5)
-  waits.file('write', 'x/outbox.jsonl', 9)
+  // The review's 3: each path counts how often its name is read (fileKindOf reads it), so the kind's place shows too.
+  let reads = 0
+  const path = name => ({ toString: () => { reads += 1; return name } })
+  waits.file('read', path('x/B1.md'), 5)
+  waits.file('stat', path('x/activities.json'), 3)
+  waits.file('stat', path('x/activities.json'), 5)
+  waits.file('write', path('x/outbox.jsonl'), 9)
   assert.equal(walls, 2, 'only the two new slowest read the clock')
+  assert.equal(reads, 2, 'only the two new slowest work out their kind')
   assert.deepEqual(waits.finish().slowFile, { op: 'write', file: 'outbox', ms: 9, at: 2 })
 })
 
@@ -779,6 +783,14 @@ test('clean-up 2, B1718 point 13 and S1, S2: work after the answer and the saver
   assert.match(await source('../src/work/requests.mjs'), /\n {8}outsideCall\(\(\) => void save\(\)\)\n/)
   // S2: a loop run that nobody awaits, returns or keeps goes through runLater (or afterAnswer); only these few stand alone, outside every call.
   const ALONE = ['picture', 'cpu-topology'] // a picture's making (its own route, no work call) and the board's start
-  const bare = [...server.matchAll(/^[ \t]*(?:void[ \t]+)?loops\.(?:run|single)\(\s*(?:'([^']*)'|`([^`]*)`|([^,]*))/gm)].map(found => found[1] ?? found[2] ?? found[3])
-  assert.deepEqual(bare, ALONE)
+  // The review's 1: anywhere in a statement (behind an `if` or `&&` too); only one that is awaited, returned, kept or handed on is no launch.
+  const bareOf = text => [...text.matchAll(/loops\.(?:run|single)\(\s*(?:'([^']*)'|`([^`]*)`|([^,)]*))/g)]
+    .filter(found => !/(?:await |return |= |=> |\(|: )$/.test(text.slice(Math.max(0, found.index - 8), found.index)))
+    .map(found => found[1] ?? found[2] ?? found[3])
+  assert.deepEqual(bareOf(server), ALONE)
+  const shapes = "if (x) loops.run('if', f)\nx && loops.run('and', f)\nif (x) void loops.single('void', f)\nconst kept = loops.run('kept', f)\nawait loops.run('awaited', f)\nafterAnswer(() => loops.run('handed', f))\n"
+  assert.deepEqual(bareOf(shapes), ['if', 'and', 'void'])
+  // The review's 2: the asset loop and the report check a work call starts run outside it too (B1718 point 13's other two sites).
+  assert.match(server, /if \(done\.ok && body\?\.action === 'asset'\) outsideCall\(\(\) => void lookAtAssets\(\)\)\n/)
+  assert.match(server, /\n {6}outsideCall\(\(\) => void runCheck\(\{ id, branch, /)
 })

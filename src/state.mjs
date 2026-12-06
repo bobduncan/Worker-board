@@ -2798,7 +2798,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // P7 (one status per step): every step's one status, from the hand-out's ready list (its `ready` and its `held` with their whys),
   // the review's and the Advisor's own functions and the outbox (src/stepStatus.mjs). Every view reads it; the page works out none.
   const statusCtx = { items: itemsById, held: reconciled?.ready?.held ?? null, ready: reconciled?.ready?.ready ?? null, outbox: stepWords, now, workerOf: workerOfStep, openChecks: checksOpen, prefix, assets: assetRecords, golive: raw.goliveLine ?? null, awakeMs: raw.lineAwake ? awakeMsOf(raw.lineAwake) : null }
-  const recapWaits = recapWaitsOf(raw.recaps, (recap, part) => reworkOf(part.steps, itemsById, { openChecks: checksOpen, workerOf: workerOfStep, now, statusOf: item => stepStatusOf(item, statusCtx) }))
+  const recapWaits = recapWaitsOf(raw.recaps, (recap, part, waiting) => reworkOf(part.steps, itemsById, { openChecks: checksOpen, workerOf: workerOfStep, now, statusOf: item => stepStatusOf(item, statusCtx), waiting }))
   const stepStatus = workOk ? stepStatusesOf(itemsById, { ...statusCtx, recaps: recapWaits }) : {}
   const statusOfItem = item => stepStatus[item.head.get('Id')] ?? stepStatusOf(item, { ...statusCtx, recaps: recapWaits })
   const focus = focusState(goalMap, itemsOf(raw.work), brainstorms.threads, prefix, advisorChat?.name ?? null, now, chats, recapWaits, raw.recaps ?? null, { autopilot: config.autopilot === true, partnerLane: advisorCard ?? null, statusOf: statusOfItem })

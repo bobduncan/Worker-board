@@ -8158,8 +8158,9 @@ a later round's dropped one, and a later fix made outside a check never hides th
   step waits for its check again (`reviewWaitOf` kind 'check' with `stale` and `dropped`, "its points changed since its check
   (N3051, N3052, N3053): waits for its check again"). No card is due, an open one is withdrawn (4). It is no work under way for
   the recap while no check task of it is open (recapRound.mjs `isUnderWay`, `isStaleDrop`), so a part that waits for the person's
-  verdict keeps waiting for it (only for a step of the part itself: a fix deeper in its chain with a stale drop stays under way, since
-  the repair files its check on its next tick; clean-up 2, B1784 R3), and the repair `unchecked` (which reads the wait with the recaps) makes no task meanwhile. An open
+  verdict keeps waiting for it (only for a step of a part that waits, this one or another: a fix deeper in its chain with a stale drop
+  that stands in no waiting part stays under way, since the repair files its check on its next tick; clean-up 2, B1784 R3 and its
+  review's 4: recapWaitsOf hands reworkOf the steps of every waiting part), and the repair `unchecked` (which reads the wait with the recaps) makes no task meanwhile. An open
   task keeps the part "Being reworked" and its check goes on, as before (chat 1's decision); so the drop of a task nobody took
   (qaTask.mjs `notDueWhy`) and the ready list's hold (handOut.mjs `staleQaWhy`) need no recaps: while a task is open, both read 'check'.
 - that fix done without its worker's hand-in (the person's tick): not through (`fixesThrough`), so nothing closes the step

@@ -490,3 +490,26 @@ test('clean-up 2 (B1784 R3): a stale drop deeper in a part step\'s chain stays u
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('clean-up 2 review, 4 (B1784 R3): a fix in the chain that is itself a step of another waiting part waits for that verdict, so the first part is not "Being reworked"', async () => {
+  const part = STEP.replace('Id: B851', 'Id: B800').replace('Branch: b851-walls', 'Branch: b800-walls').replace('pictures/B851/', 'pictures/B800/')
+    .replace('fix B875 for Painter', 'fix B851 for Painter')
+  const fix = STEP.replace('Branch: b851-walls', 'Branch: b851-walls\nFix of: B800')
+  // P1 = [B800] waits on its fix B851; P2 = [B851] is B851's own part, which waits for the person's verdict.
+  const recaps = [{ goal: 'G29', path: 'recaps/G29.md', rounds: [], parts: [{ key: 'walls', title: 'Walls', steps: ['B800'] }, { key: 'teeth', title: 'Teeth', steps: ['B851'] }] }]
+  const dir = await storeWith({ B800: part, B851: fix, B875: FIX, N900: changeNote('N900', 43) })
+  try {
+    const { items } = await readStore(dir)
+    // As state.mjs builds the waits: the callback hands reworkOf the steps of every part that waits (recapWaitsOf's third argument).
+    const waits = recapWaitsOf(recaps, (recap, one, waiting) => reworkOf(one.steps, items, { now: NOW, statusOf: () => null, waiting }))
+    assert.deepEqual(waits.map(one => [one.step, one.rework?.step ?? null]), [['B800', null], ['B851', null]])
+    // B851's wait is its recap verdict, so the repair files no check, and nothing in P1 is due: both parts are offered.
+    assert.equal(reviewWaitOf(items.get('B851'), items, null, NOW, waits).kind, 'recap')
+    assert.deepEqual(tasksMade(items, NOW, waits), [])
+    // The board builds them so: state.mjs hands recapWaitsOf's third argument on to reworkOf.
+    const state = await readFile(new URL('../src/state.mjs', import.meta.url), 'utf8')
+    assert.match(state, /recapWaitsOf\(raw\.recaps, \(recap, part, waiting\) => reworkOf\(part\.steps, .*, waiting \}\)\)$/m)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

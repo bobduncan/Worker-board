@@ -30,7 +30,8 @@ const numberOf = id => Number(String(id).slice(1))
  * check still to run: a Quality Assurance task of it is open (`openChecks`, src/recapCard.mjs `openChecksOf`), the board's own check
  * of its report is running or sent it back to its worker, or its result check was never filed ("waits for its first check", "for its check again").
  * `isOwnPart` (the default): the step stands in a part that waits for the person's verdict itself, so a stale drop is no work under way
- * (B1784); for a fix deeper in such a step's chain (reworkOf) it is: the repair files its check on its next tick (clean-up 2, B1784 R3).
+ * (B1784); for a fix deeper in such a step's chain (reworkOf) that stands in no waiting part it is: the repair files its check on its
+ * next tick (clean-up 2, B1784 R3).
  */
 export function isUnderWay(item, items, { openChecks = new Set(), now = null, isOwnPart = true } = {}) {
   const state = valueOf(item, 'State')
@@ -52,10 +53,12 @@ export function isUnderWay(item, items, { openChecks = new Set(), now = null, is
  * "refined" and a refine with its word in flight as nothing sent): the state's, with the ready list and the outbox. Without it the
  * words say "unknown", never a status worked out here.
  */
-export function reworkOf(stepIds, items, { openChecks = new Set(), workerOf = () => null, now = null, statusOf = null } = {}) {
+export function reworkOf(stepIds, items, { openChecks = new Set(), workerOf = () => null, now = null, statusOf = null, waiting = null } = {}) {
   const seen = new Set()
   const queue = [...(Array.isArray(stepIds) ? stepIds : [])]
-  const own = new Set(queue)
+  // Clean-up 2 (B1784 R3, its review's 4): a step of this part, or of any part that waits for the person (`waiting`, recaps.mjs
+  // `recapWaitsOf`'s third argument), waits for that verdict first: a stale drop of it is no work under way.
+  const own = new Set([...queue, ...(waiting instanceof Set ? waiting : [])])
   const under = []
   while (queue.length > 0 && seen.size < 80) {
     const id = queue.shift()
