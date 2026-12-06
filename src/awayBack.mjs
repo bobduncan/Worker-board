@@ -25,6 +25,24 @@ const message = error => (error instanceof Error ? error.message : String(error)
 const notKnownPc = (why, readAt) => ({ lines: [], noSleepSeen: false, notKnown: why, readAt })
 
 /**
+ * The records an end of Away is summed up from, as the board reads them (the keeper's `records`): `work()` the store's read, `readState()`
+ * the board's state, `store` the history store (its `aliveAt()`: the board's last look), `text(name)` a data/ file's text or null. R3: the last look is taken first, before
+ * the history, so a look the history does not hold yet is never later than it. Review 3: that look closes an open gap; review 4: only the
+ * workers the board lists now, without leftover lanes and Main (an unreadable list: null, "not known").
+ */
+export async function awayBackRecords({ work, readState, store, text }) {
+  const alive = store?.aliveAt?.() ?? null
+  const stored = await work()
+  const state = await readState()
+  const lanes = Array.isArray(state?.chats) ? state.chats : null
+  return {
+    items: stored?.ok === true ? stored.items : null, forYou: Array.isArray(state?.forYou) ? state.forYou : null, prefix: state?.chatPrefix ?? '',
+    landings: await text('landings.jsonl'), history: await text('history.jsonl'), aliveAt: alive,
+    workers: lanes === null ? null : lanes.filter(lane => !lane.isLeftover && !lane.isMain).map(lane => lane.name),
+  }
+}
+
+/**
  * `file` data/away-back.json; `now` the clock; `records()` the records as read, `{ items, forYou, landings, history, prefix, aliveAt,
  * workers }` (each null when it could not be read; it may throw or hang, then every line is "not known"); `readPc(from)` the sleep log's
  * read (`readSleepLog`); `wait(ms)` the pause before a second read; `log` one line for what failed.

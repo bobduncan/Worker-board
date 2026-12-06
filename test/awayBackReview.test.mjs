@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { awayBackKeeper } from '../src/awayBack.mjs'
+import { awayBackKeeper, awayBackRecords } from '../src/awayBack.mjs'
 import { awaySummary, goLivesOf, workersOf } from '../src/awaySummary.mjs'
 import { cpuLimiter } from '../src/cpu.mjs'
 import { EVENT_LOG, KERNEL_GENERAL, KERNEL_POWER, OFF_AT_END, TROUBLESHOOTER, pcOf } from '../src/sleepLog.mjs'
@@ -302,4 +302,34 @@ test('review 14: GET answers at once from what is kept while a build waits on th
   assert.equal(await building, true)
   const made = await keeper.view()
   assert.deepEqual([made.to, made.done.known, made.workers.known], [at(19), false, false])
+}))
+
+// ---- Short check R1, R3: the records as the board reads them (awayBackRecords, the keeper's records in server.mjs)
+
+test('R1: the records pass the store\'s last look and only the listed workers (no leftover lane, no Main); an unreadable list is null', async () => {
+  const state = { chatPrefix: 'Game - ', forYou: [], chats: [
+    { name: 'Game - Worker 1' }, { name: 'Game - Worker 2', isLeftover: true }, { name: 'Game - Main', isMain: true }, { name: 'Game - Worker 3' }] }
+  const read = await awayBackRecords({ work: async () => ({ ok: true, items: [] }), readState: async () => state, store: { aliveAt: () => at(12) }, text: async name => name })
+  assert.equal(read.aliveAt, at(12), 'the store\'s last look reaches the summary')
+  assert.deepEqual(read.workers, ['Game - Worker 1', 'Game - Worker 3'], 'only the listed workers, without leftover lanes and Main')
+  assert.deepEqual([read.landings, read.history], ['landings.jsonl', 'history.jsonl'])
+  const none = await awayBackRecords({ work: async () => ({ ok: true, items: [] }), readState: async () => ({}), store: {}, text: async () => null })
+  assert.deepEqual([none.aliveAt, none.workers], [null, null])
+})
+
+test('R3: the last look is taken before the history is read, so a look after the history text never closes a gap the history holds', async () => {
+  let look = at(10)
+  const text = async name => { if (name === 'history.jsonl') look = at(16); return name }
+  const read = await awayBackRecords({ work: async () => ({ ok: true, items: [] }), readState: async () => ({ chats: [] }), store: { aliveAt: () => look }, text })
+  assert.equal(read.aliveAt, at(10), 'the look as it was before the history text was taken')
+})
+
+// ---- Short check R5: the reversed window
+
+test('R5: an Away whose start lies after its end (since TO + 1 h) gets "not known" for the PC, and the log is not read', () => within(async dir => {
+  let reads = 0
+  const keeper = awayBackKeeper({ file: keptFile(dir), now: () => TO, records: async () => ({}), readPc: async () => { reads += 1; return { ok: true, oldest: 0, events: [] } } })
+  assert.equal(await keeper.hear({ ...ENDED, since: TO + HOUR }), true)
+  const pc = (await keeper.view()).pc
+  assert.deepEqual([reads, pc.noSleepSeen, pc.notKnown], [0, false, 'when Away went on is not known'])
 }))

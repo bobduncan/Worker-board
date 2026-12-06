@@ -49,7 +49,7 @@ import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
 import { endAwayAtShutdown, keepers, leftoverFile } from './src/away.mjs'
-import { awayBackKeeper } from './src/awayBack.mjs'
+import { awayBackKeeper, awayBackRecords } from './src/awayBack.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, namesPartner, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
@@ -3097,25 +3097,18 @@ async function main(args) {
   // records are read when an Away ends: the store and what needs the person (the state), the go-lives and the chats' history.
   const awayBack = heavyMode === null ? null : awayBackKeeper({
     file: join(HERE, 'data', 'away-back.json'), now: clock, log: line => console.log(line),
-    records: async () => {
-      const textOf = async name => {
+    // R1: the records in src/awayBack.mjs (awayBackRecords), so the last look and the listed workers are tested where they are chosen.
+    records: () => awayBackRecords({
+      work, readState, store,
+      text: async name => {
         try {
           return await readFile(join(HERE, 'data', name), 'utf8')
         } catch (error) {
           if (error?.code !== 'ENOENT') console.log(`Away's summary: data/${name} could not be read (${error?.code ?? error?.message}).`)
           return null
         }
-      }
-      const stored = await work()
-      const state = await readState()
-      // Review 3: the board's last look closes a gap its tick has not written yet; review 4: only the workers the board lists now.
-      const lanes = Array.isArray(state?.chats) ? state.chats : null
-      return {
-        items: stored?.ok === true ? stored.items : null, forYou: Array.isArray(state?.forYou) ? state.forYou : null, prefix: state?.chatPrefix ?? '',
-        landings: await textOf('landings.jsonl'), history: await textOf('history.jsonl'), aliveAt: store.aliveAt?.() ?? null,
-        workers: lanes === null ? null : lanes.filter(lane => !lane.isLeftover && !lane.isMain).map(lane => lane.name),
-      }
-    },
+      },
+    }),
   })
   const cpu = isDemo || historyFrom !== undefined || config.project === '' ? null : cpuLimiter({
     file: join(HERE, 'data', 'cpu.json'),
