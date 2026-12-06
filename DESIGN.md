@@ -12497,3 +12497,33 @@ said 2.5 and 5.3). The person excludes one folder from the scan; the board puts 
 - **The person's part:** the exclusion of the .heavy folder in Windows Security (Virus & threat protection, Exclusions). Without it the
   files are only in another folder; the measure (Defender's CPU during a go-live check, data in .claude/overview/chat4) shows the gain.
 - Tests: test/heavyRoot.test.mjs, test/supervisor/browsers.test.mjs (S12), test/landScriptFull.test.mjs (the sweep of the system temp).
+## S6: board test runs follow the fence (2026-12-06, chat 2; chat 1's plan, early core review and decisions)
+
+S5 put every heavy run in a fence (tools/one-at-a-time.mjs: its cores as HEAVY_RUN_MASK and HEAVY_RUN_CORES, its priority as
+HEAVY_RUN_PRIORITY). A board test run still ran 12 files at once on a Low fence's 2 cores, its WMI-started test boards ran at Normal on
+all cores outside the fence, and each test board ran the CPU limiter: a PowerShell listing every few seconds.
+
+- **Files at once** (tools/test.mjs `threadsOf`, `filesAtOnce`): min(12, the fence's threads) / the runs holding a slot
+  (HEAVY_RUN_AT_ONCE), at least 1: 12 in Full, 2 in Low, 6 each with Away's two slots. Unfenced (no or a broken HEAVY_RUN_CORES): half of
+  os.cpus, as before. **Known limit:** the number is fixed at the run's start; a Low/Full switch mid-gate keeps it.
+- **The switch** (src/testApps.mjs `cpuOff`, the one place of its name and meaning): tools/test.mjs gives node --test and every test file
+  `WORKER_BOARD_CPU=off`, and server.mjs runs no CPU limiter when it is set in a test's environment (isTestRun, B1789); /api/cpu then
+  answers 409 "it is a test board". Outside a test the word means nothing: a real board always runs its limiter. A WMI keeper gets the
+  person's logon environment, so under test its command line carries `--cpu-off` beside `--test-apps`, which src/testAppsHome.mjs takes
+  back out. The limiter's own board tests (test/cpuStartIdle.test.mjs's CPU job, test/testBoardsFenced.test.mjs) set it back on.
+- **Fenced test boards** (src/keeperStart.mjs `keeperFence`, `wmiCreateScript`): a test's keeper started inside a heavy run is made by
+  WMI at the fence's priority (Win32_ProcessStartup.PriorityClass), then its affinity is set to the fence's mask on the pid Create answers
+  and read back; the script's answer ends in `fenced=1`, or `fenced=0` with one board.log line and no retry. Its board, started seconds
+  later, inherits both. No process is looked up by its parent's pid (pids are given out again; an orphan of a dead process would be
+  pinned). Any other start (no test marker, no fence) is byte for byte the script before S6. F24b's raise to Normal stays: test boards run
+  at Normal on the fence's cores (the affinity is what keeps the person's cores free; Idle on crowded E-cores starved boards before).
+- **One table** (src/fencePriority.mjs): each priority word the queue gives, with its Win32 class and node's number; keeperStart and
+  test.mjs read it, and test/fencePriority.test.mjs checks that every word of one-at-a-time's FENCE_PRIORITY is in it.
+- **Not in it:** land.ps1 (its reruns already go through the queue, so S5 fences them); capping test boards below Normal (only if the
+  Full proof shows lag, and then Full only); the sleep pool (S6's second part).
+
+Failing looks like: a Low gate with `--test-concurrency=12`; a server.mjs test board on cores outside the gate's mask; PowerShell
+children of a test board during a gate; a real board's /api/cpu answering 409; board.log's "runs outside the test run's fence". Tests:
+test/testRun.test.mjs (files at once, the switch given), test/testApps.test.mjs (the switch's one place, never on a real board),
+test/testBoardsFenced.test.mjs (the fence, the script, a real WMI start, a real quiet board), test/fencePriority.test.mjs,
+test/cpuStartIdle.test.mjs (F24b inside a fence, by WMI's route).

@@ -7,9 +7,11 @@
 import { rmSync, rmdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-import { APP_VARS, appEnv, homeOf, isTestRun, takeTestArg } from './testApps.mjs'
+import { APP_VARS, appEnv, homeOf, isTestRun, takeCpuArg, takeTestArg } from './testApps.mjs'
 
 takeTestArg(process.argv, process.env)
+// S6: and the CPU limiter's off switch, which a keeper started through WMI gets the same way (src/testApps.mjs CPU_OFF_ARG).
+takeCpuArg(process.argv, process.env)
 if (isTestRun(process.env)) {
   const swapped = appEnv(process.env)
   const moved = APP_VARS.filter(name => swapped[name] !== process.env[name])
