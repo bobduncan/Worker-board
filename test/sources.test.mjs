@@ -123,7 +123,7 @@ test('readSources never follows a transcript name out of the transcripts folder'
 test('readSources gives empty sources for folders that do not exist, and survives a folders reader that fails', async t => {
   // B1790 (review 8): in a temp folder of its own, so no read of it ever writes in the board's data folder.
   const root = await mkdtemp(join(tmpdir(), 'no-such-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const config = { ...parseConfig('{}', {}), project: join(root, 'no-such-project'), appSessions: join(root, 'no-such-app'), transcripts: join(root, 'none') }
   const raw = await readSources(config, async () => { throw new Error('git is not installed') }, NOW)
   // B1273: `account`, the Claude app's account and the board's (null without a reader).
@@ -235,7 +235,7 @@ test("a fresh project with no game folder yet reads its plans from the project's
 
 test('T5.2 P3 (chat 1\'s review): the threads keep their stored path (`.claude/brainstorms/<name>.md`) through the real config, with the data home empty and set', async t => {
   const root = await mkdtemp(join(DATA, 'threads-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const project = join(root, 'game')
   await mkdir(join(project, '.claude', 'brainstorms'), { recursive: true })
   await writeFile(join(project, '.claude', 'brainstorms', 'benches.md'), '# Benches\n')
@@ -257,7 +257,7 @@ test('T5.2 P3 (chat 1\'s review): the threads keep their stored path (`.claude/b
 
 test('T5.2 A5 (chat 1\'s review, finding 8): the chats\' list is read from the chat home when one is set, from the project as before when not', async t => {
   const root = await mkdtemp(join(DATA, 'chat-home-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const wrap = join(root, 'wrap')
   const project = join(wrap, 'game')
   await mkdir(join(wrap, '.claude', 'chats'), { recursive: true })

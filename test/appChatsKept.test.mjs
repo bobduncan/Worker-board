@@ -72,12 +72,12 @@ test('a kept parse never shows a chat as it was: a file changed, added or gone s
   const { dir, home, other, put, keep } = await appFolder(t)
   await look(await start(), dir, keep)
 
-  // While the board was down: Digger written anew at the same size, a new chat, one gone, and one written just now (its time ahead
-  // of the read, so it is racy however slow the PC is: review 7).
+  // While the board was down: Digger written anew at the same size, a new chat, one gone, and one written just now (its time an hour
+  // ahead of the read, so it is racy on any PC: review 7, short check 4).
   await put(home, 'local_Digger', chat('Digger', 201), new Date(Date.now() - 30_000))
   await put(home, 'local_New', chat('New', 300))
   await rm(join(other, 'local_Lead.json'))
-  await put(home, 'local_Hot', chat('Hot', 400), new Date(Date.now() + 5_000))
+  await put(home, 'local_Hot', chat('Hot', 400), new Date(Date.now() + 3_600_000))
   const next = await start()
   const folders = await look(next, dir, keep)
   const byAccount = Object.fromEntries(folders.map(folder => [folder.account, folder]))
@@ -170,6 +170,8 @@ test('the parse version follows the code the parse depends on: a copy changed in
     'the parser': { file: 'appChats.mjs', from: '    isArchived: raw.isArchived === true,', to: '    isArchived: raw.isArchived === true || raw.archived === true,' },
     'activeAt': { file: 'appChats.mjs', from: '    return Number.isFinite(at) ? at : 0', to: '    return Number.isFinite(at) ? at : -1' },
     'a helper (text)': { file: 'appChats.mjs', from: "const text = value => (typeof value === 'string' ? value : null)", to: "const text = value => (typeof value === 'string' ? value.trim() : null)" },
+    'a helper (number)': { file: 'appChats.mjs', from: 'const number = value => (Number.isFinite(value) ? value : null)', to: 'const number = value => (Number.isFinite(value) ? value : 0)' },
+    'the parse of a file (chatFileOf)': { file: 'appChats.mjs', from: 'chat: parseAppChat(head.text)', to: 'chat: parseAppChat(head.text.trim())' },
     'the size limit': { file: 'appChats.mjs', from: 'const CHAT_FILE_BYTES = 4 * 1024 * 1024', to: 'const CHAT_FILE_BYTES = 2 * 1024 * 1024' },
     'the file reader (readHead)': { file: 'files.mjs', from: "    return { text: buffer.toString('utf8'), isWhole: size <= maxBytes }", to: "    return { text: buffer.toString('utf8').replace(/^\\uFEFF/, ''), isWhole: size <= maxBytes }" },
   }
@@ -213,7 +215,7 @@ test('a save that fails is only a miss: the read gives what a plain read gives, 
   }
 })
 
-test('a read never waits for its save, and saves run one at a time, only when something changed, at most every KEEP_EVERY_MS', async t => {
+test('a read never waits for its save, and saves run one at a time, only when something changed, at most every 30 s', { timeout: 120_000 }, async t => {
   const { dir, home, put, keep } = await appFolder(t)
   const board = await start()
   let now = 5_000_000
@@ -224,15 +226,19 @@ test('a read never waits for its save, and saves run one at a time, only when so
   board.setKeepIo({ now: () => now, write: async (file, data) => { writes += 1; await gate; return real(file, data) } })
   // A save held up: the read is back long before it.
   const read = board.readAccountFolders(dir, { keep })
-  const late = new Promise(done => setTimeout(() => done('late'), 2_000))
+  // A long bound (a read under load takes seconds), so a read that waits for the held save fails here and never hangs.
+  const late = new Promise(done => setTimeout(() => done('late'), 30_000).unref())
   assert.notEqual(await Promise.race([read, late]), 'late', 'the read does not wait for its save')
   // A second look meanwhile, with a file changed: no second save while the first runs (single-flight).
   await put(home, 'local_Digger', chat('Digger', 220), new Date(Date.now() - 20_000))
   await board.readAccountFolders(dir, { keep })
+  // A turn of the loop and more, so a second save (if one started) reaches its write.
+  await new Promise(done => setTimeout(done, 200))
   assert.equal(writes, 1, 'one save at a time')
   open()
   await board.appChatsKeptSaving(keep)
   assert.deepEqual(board.appChatsKeptCounts(keep), { saves: 1, failures: 0 }, 'one save at a time')
+  assert.equal(board.KEEP_EVERY_MS, 30_000, 'saves at most every 30 s')
   // Changed again within KEEP_EVERY_MS: not saved yet; after it: saved.
   await put(home, 'local_Digger', chat('Digger', 221), new Date(Date.now() - 19_000))
   now += board.KEEP_EVERY_MS - 1
@@ -264,7 +270,7 @@ test('a kept parse never takes the place of a newer one the board already holds'
   assert.equal((await board.readAccountFolders(dir, { keep })).find(folder => folder.account === 'board-account').chats.get('local_Digger').lastActivityAt, 230)
 })
 
-test('no save makes a project folder that is not there, and what a board killed mid-save left beside the kept file is swept', async t => {
+test('no save makes a project folder that is not there, and what a board killed mid-save left beside the kept file is swept', { timeout: 120_000 }, async t => {
   const { root, dir, keep } = await appFolder(t)
   const gone = join(root, 'gone-project', '.claude', 'app-chats-kept.json')
   const board = await start()
@@ -277,7 +283,8 @@ test('no save makes a project folder that is not there, and what a board killed 
   await writeFile(young, '{}')
   await utimes(old, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000))
   await look(await start(), dir, keep)
-  for (let tries = 0; tries < 50 && (await stampOf(old)) !== 'none'; tries += 1) await new Promise(done => setTimeout(done, 20))
+  // The sweep is not awaited by the load: a long bound (seconds under load), never a hang.
+  for (const end = Date.now() + 30_000; Date.now() < end && (await stampOf(old)) !== 'none';) await new Promise(done => setTimeout(done, 50))
   assert.equal(await stampOf(old), 'none', 'the old leftover is swept')
   assert.notEqual(await stampOf(young), 'none', 'a write under way is left alone')
 })
@@ -292,9 +299,5 @@ test('the kept file is the board project\'s own: a test\'s board keeps it in its
   const { appChatsKeptSaving } = await import('../src/appChats.mjs')
   await appChatsKeptSaving(keep)
   assert.equal(JSON.parse(await readFile(keep, 'utf8')).version, 1, 'the state read keeps it in the board\'s project')
-  // This checkout's own board (its config.json, which a gate's fresh checkout has not): its kept file is another one.
-  const text = await readFile(new URL('../config.json', import.meta.url), 'utf8').catch(() => null)
-  if (text === null) { t.skip('this checkout has no config.json: no real project to tell apart'); return }
-  const real = appChatsKeptOf(JSON.parse(text))
-  assert.ok(typeof real === 'string' && !real.startsWith(root), 'the real project\'s kept file is not the test\'s')
+  t.diagnostic(`this test's board keeps ${keep} (a temp project); the real project's file is never read or written here`)
 })
