@@ -69,10 +69,13 @@ const why = (state, name, id) => lane(state, name).queue.find(one => one.id === 
 test('the state holds both limits: the figure of the app\'s file, and the reset a chat read', () => {
   const reading = usageResult(at(18, 50), { fiveHour: { used: 6, resetsAt: at(23, 40) }, week: { used: 53, resetsAt: at(21, 0, 15) } })
   const state = build({ usageText: sample(NOW - 3 * MIN, 86, 64), tails: { Main: tail([typed(at(18, 49), 'Zebracorn'), step(at(18, 49), 'Look'), reading, answer(at(18, 51), 'Done.')]) } })
-  assert.deepEqual(state.limits, {
+  // B1725: each limit also carries its `clear` reading (the account in use's newest; no account is known here, so the newest).
+  const shown = ({ clear, ...rest }) => rest
+  assert.deepEqual({ fiveHour: shown(state.limits.fiveHour), week: shown(state.limits.week) }, {
     fiveHour: { used: 86, at: NOW - 3 * MIN, resetsAt: at(23, 40), resetAt: null, level: 'warn', stopAt: 95 },
     week: { used: 64, at: NOW - 3 * MIN, resetsAt: at(21, 0, 15), resetAt: null, level: 'ok', stopAt: 98 },
   })
+  assert.deepEqual([state.limits.fiveHour.clear.used, state.limits.week.clear.used], [86, 64])
 })
 
 test('a reading from further back than the tail counts too, and so does one in the advisor\'s chat', () => {
@@ -212,4 +215,47 @@ test('a worker that was cut off, or whose state is not known, is the reason too'
   const open = [typed(NOW - 20 * MIN, 'Zebracorn please'), step(NOW - 19 * MIN, 'Build'), toolResult(NOW - 18 * MIN)]
   const cut = build({ tails: { Units: tail(open, { modifiedAt: NOW - 18 * MIN }) }, plans: { Units: JSON.stringify({ name: 'x', role: 'worker', state: 'waiting', task: null, at: NOW - 10 * MIN }) } })
   assert.deepEqual([lane(cut, 'Units').state, why(cut, 'Units', 'B03')], ['interrupted', { reason: 'cut', worker: 'Units' }])
+})
+
+test('B1725: the state reads the limits by account: the kept readings and the chats\' lookups, whose by the app\'s account (no id in them)', async () => {
+  const { accountKey } = await import('../src/appAccount.mjs')
+  const [A, B] = ['0aaaaaaa-0000-4000-8000-00000000000a', '0bbbbbbb-0000-4000-8000-00000000000b']
+  const kept = [{ at: NOW - 30 * MIN, fiveHour: { used: 97, resetsAt: NOW + 2 * 60 * MIN }, week: null, account: accountKey(A) }]
+  const lookup = usageResult(NOW - 5 * MIN, { week: { used: 30, resetsAt: null } })
+  const raw = (account, tails) => ({
+    listText: '{"prefix":"Game - ","main":"Main"}', appChatTexts: ['Main', 'Units'].map(name => app(name)), tails, planLineTexts: {}, backlogText: BACKLOG,
+    adviceText: null, folders: null, askTexts: [], pictureLists: {}, usageText: null, account: { app: null, board: null, away: false, seen: account },
+  })
+  // On B (seen for 10 minutes): B's answer names no 5-hour limit: A's 97% stops nothing; the page has no reading.
+  const onB = buildState(raw({ app: accountKey(B), from: NOW - 10 * MIN, at: NOW }, { 'cli-Main': tail([typed(NOW - 6 * MIN, 'Look'), lookup, answer(NOW - 4 * MIN, 'Done.')]) }), { lines: [], outbox: [], runs: [], now: NOW, config, keptReadings: kept })
+  assert.deepEqual([onB.limits.fiveHour.level, onB.limits.fiveHour.used, onB.limits.fiveHour.noneAt, onB.limits.week.used], ['ok', null, NOW - 5 * MIN, 30])
+  const file = JSON.stringify(onB.limitReadings)
+  assert.doesNotMatch(file, /0aaaaaaa|0bbbbbbb/)
+  assert.deepEqual(onB.limitReadings.filter(one => one.isNone).map(one => one.account), [accountKey(B)])
+  // Back on A, with what was kept: A's stop counts again.
+  const onA = buildState(raw({ app: accountKey(A), from: NOW - 10 * MIN, at: NOW }, {}), { lines: [], outbox: [], runs: [], now: NOW, config, keptReadings: JSON.parse(file) })
+  assert.deepEqual([onA.limits.fiveHour.level, onA.limits.fiveHour.used], ['full', 97])
+  // No account known at all: as before, the newest reading decides.
+  const unknown = buildState(raw(null, { 'cli-Main': tail([typed(NOW - 6 * MIN, 'Look'), lookup, answer(NOW - 4 * MIN, 'Done.')]) }), { lines: [], outbox: [], runs: [], now: NOW, config, keptReadings: [{ ...kept[0], account: undefined }] })
+  assert.deepEqual([unknown.limits.fiveHour.level, unknown.limits.fiveHour.used], ['ok', null])
+})
+
+test('B1725 (chat 1\'s review, finding 2): the state keeps the app\'s stop of a chat as a reading of its account at 100%, with its reset', async () => {
+  const { accountKey } = await import('../src/appAccount.mjs')
+  const A = '0aaaaaaa-0000-4000-8000-00000000000a'
+  const raw = {
+    listText: '{"prefix":"Game - ","main":"Main"}', appChatTexts: ['Main', 'Units', 'Features'].map(name => app(name)), tails: { 'cli-Features': tail(stopped) }, planLineTexts: {}, backlogText: BACKLOG,
+    adviceText: null, folders: null, askTexts: [], pictureLists: {}, usageText: null, account: { app: null, board: null, away: false, seen: { app: accountKey(A), from: NOW - 60 * MIN, at: NOW, ever: true } },
+  }
+  const state = buildState(raw, { lines: [], outbox: [], runs: [], now: NOW, config })
+  assert.equal(state.limits.fiveHour.level, 'full')
+  const kept = state.limitReadings.filter(one => one.isAppStop === true)
+  assert.deepEqual(kept.map(one => [one.at, one.fiveHour.used, one.fiveHour.resetsAt, one.account]), [[NOW - 14 * MIN, 100, at(23, 40), accountKey(A)]])
+})
+
+test('B1725 point 7: a chat the app stopped stays suspended by a newer reading at or over the stop line, and goes on below it', () => {
+  const later = used => usageResult(NOW - 5 * MIN, { fiveHour: { used, resetsAt: at(23, 40) }, week: { used: 30, resetsAt: null } })
+  const lookedUp = used => build({ tails: { Features: tail(stopped), Main: tail([typed(NOW - 6 * MIN, 'Look'), later(used), answer(NOW - 4 * MIN, 'Done.')]) } })
+  assert.equal(lane(lookedUp(96), 'Features').state, 'suspended', '96%: over the line (95)')
+  assert.notEqual(lane(lookedUp(94), 'Features').state, 'suspended', '94%: below the line')
 })
