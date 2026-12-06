@@ -309,7 +309,8 @@ test('on Low (the fence\'s Idle) a run with no output is still stopped by the 15
     },
   }
   const code = await runTests({
-    files: ['test/a.test.mjs'], cores: 2, start: () => child, setPriority: () => {}, watchMs: 5, now, out, err: out, cwd: os.tmpdir(),
+    // The runner's own default, also when this test runs under a TEST_STALL_MS of its own (a proof job sets one).
+    files: ['test/a.test.mjs'], cores: 2, start: () => child, setPriority: () => {}, watchMs: 5, now, out, err: out, cwd: os.tmpdir(), stallMs: STALL_MS,
     env: { WORKER_BOARD_HOME: join(os.tmpdir(), `no-boards-${process.pid}`), HEAVY_RUN_PRIORITY: 'Idle', HEAVY_RUN_CORES: '2' },
   })
   assert.equal(code, 1, text)
