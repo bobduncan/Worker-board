@@ -11810,6 +11810,36 @@ each git command its folder with `git -C <folder>` or `--git-dir`. Never run `gi
 worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.
 On 2026-11-21 a review helper set `user.name p` and `user.email p@x` in such a folder. The board's commits most likely carry that name since then.
 
+## B1789: a test board never reads the person's Claude app (2026-12-06)
+
+A board whose settings name a list of chats that is not there searches for the app (B273, `appFolder` in src/config.mjs) through APPDATA and
+LOCALAPPDATA. A test board did that and found the person's real app folder: it read every chat file there cold (1,241 that day), so its first
+answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read the person's chats. Now no test board looks there.
+
+- **How a board knows it is a test's** (src/testApps.mjs `isTestRun`): `WORKER_BOARD_TEST_APPS`, a folder in Temp that tools/test.mjs makes
+  for each run, gives node --test and takes away after it. In a direct `node --test` run, node's own NODE_TEST_CONTEXT, with the folder
+  `worker-board-test-apps` in Temp. Both reach every test file and every board those start, whose environment comes from process.env.
+- **The setting, for the boards only:** server.mjs and start-board.mjs import src/testAppsHome.mjs right after src/gitEnv.mjs. Under test it sets
+  the process's APPDATA and LOCALAPPDATA to `<that folder>/<process id>/Roaming` and `/Local`, each only where it pointed outside Temp (a
+  test that made its own app folder in Temp keeps it). At its exit it removes what it made there (most boards make nothing). The test files
+  themselves keep the person's values, so npm, Edge, codex and PowerShell started by a test are as before.
+- **One place for the search:** `appFolder` searches with that environment under test (also when a tool or a test calls it with
+  process.env), and `loadConfig` fills `%APPDATA%` with it (the usage file). **The guard:** under test, `appFolder` throws `BrokenConfig`
+  for an app folder it finds outside Temp ("A test board found the Claude app's folder ..."), before anything there is read; a board
+  stops at its start with that line. On a Mac or Linux the search goes by HOME, which stays: there the guard fails such a board.
+- **What the board's children read** (they inherit the swapped values): git reads HOME and its own variables, not these folders (the
+  guard test compares `git config --list --show-origin` with and without). The state thread and other worker threads are threads of the
+  same process and share its environment. PowerShell keeps a module cache under LOCALAPPDATA; with an empty one it is no slower
+  (measured 1.3-1.7 s against 1.2-1.4 s) and makes none there. Codex: the board's clean Codex home (`%LOCALAPPDATA%\worker-board\codex-home`)
+  lies in Temp; `findCodex` does not find the person's Codex there, and under test it never asks the Store (that PowerShell call made each
+  test board's start 1-3 s slower). `findClaude` finds no app folder and looks on the PATH only. npm, run by a board, would use an empty
+  cache in Temp.
+- **The guard test** (test/testApps.test.mjs, in test/guard-files.json): the swap and the guard on made-up folders, the runner's marker,
+  the import order of both boards, a start under a direct run (its folders in Temp, its threads and git, nothing left after it), and that
+  every start of server.mjs or start-board.mjs in test/ keeps process.env (three that make their own are named, with why they keep it).
+- **Measured** (B1786's probe, a board copy as restartKeepsToken starts it, idle PC): first /api/state 0.87-1.16 s with the person's
+  folder, 0.25-0.45 s under test; the start itself the same.
+
 ## F120: started through a folder link (2026-12-01)
 
 Started through a junction, tools/one-at-a-time.mjs started nothing and ended with 0, and so did tools/test.mjs: `npm test` looked green without one

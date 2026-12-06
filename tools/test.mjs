@@ -393,7 +393,10 @@ export function runTests({
     '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${events}`,
     ...files,
   ]
-  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true })
+  // B1789: the boards of this run keep their app folders in a folder of its own in Temp, never in the person's; gone with the run. The
+  // name is src/testApps.mjs TEST_APPS (test/testApps.test.mjs holds them equal): no import, so the copies of this tool need no more files.
+  const apps = mkdtempSync(join(os.tmpdir(), 'test-apps-'))
+  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps } })
   if (child.pid) {
     lower(child.pid, priority)
     // F68: the priority node --test has (its test files inherit it), the asked one when it cannot be read.
@@ -466,6 +469,7 @@ export function runTests({
       }
       try {
         if (folder !== null) rmSync(folder, { recursive: true, force: true })
+        rmSync(apps, { recursive: true, force: true })
       } catch {
         // a file still held: the temporary folder stays
       }

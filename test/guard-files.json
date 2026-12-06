@@ -7,6 +7,7 @@
     "test/page.test.mjs",
     "test/milestone.test.mjs",
     "test/gitEnvGuard.test.mjs",
+    "test/testApps.test.mjs",
     "test/supervisor/boundary.test.mjs",
     "test/copyModeGone.test.mjs",
     "test/pickRuleWording.test.mjs",

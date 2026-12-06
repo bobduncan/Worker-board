@@ -1,0 +1,70 @@
+// B1789 (2026-12-06): a test board never reads the person's Claude app. A board whose settings name an app folder that is not there
+// searches for the app (B273, src/config.mjs appFolder) through APPDATA and LOCALAPPDATA, and found the person's real one: it read
+// every chat file there cold (1,241 that day; 5-7 s for its first answer under load) and the person's chats with them.
+// - The test runner (tools/test.mjs) gives every run a folder of its own in Temp, TEST_APPS (the marker), and node --test passes it to
+//   every test file and the boards those start. A test file started by `node --test` directly carries NODE_TEST_CONTEXT (node sets it
+//   in every test file's process): its boards use FALLBACK in Temp.
+// - A board (server.mjs, start-board.mjs) imports src/testAppsHome.mjs right after src/gitEnv.mjs: under test its APPDATA and
+//   LOCALAPPDATA become <that folder>/<its process id>/Roaming and /Local, each only where it points outside Temp (a test that made
+//   its own app folder in Temp keeps it). The test files themselves keep the person's values (npm, Edge, codex, PowerShell).
+// - src/config.mjs searches with appEnv(env) and refuses (refuseFound) a folder found outside Temp under test: the guard.
+// What it cannot see: a test that starts a board with an environment of its own without these variables (test/testApps.test.mjs
+// looks at every start of a board in test/), and HOME on a Mac or Linux, which it leaves alone: there the guard fails such a board.
+import os from 'node:os'
+import { isAbsolute, join, relative, resolve } from 'node:path'
+
+/** The marker: the runner's folder for the boards of one run. */
+export const TEST_APPS = 'WORKER_BOARD_TEST_APPS'
+/** The folder of the boards of a direct `node --test` run, in Temp. */
+export const FALLBACK = 'worker-board-test-apps'
+/** The variables that lead to the app's folders on Windows. */
+export const APP_VARS = ['APPDATA', 'LOCALAPPDATA']
+
+const valueOf = (env, name) => Object.entries(env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1]
+const filled = value => typeof value === 'string' && value !== ''
+
+/** Whether `env` is a test's: the runner's marker, or a test file of node --test. PURE. */
+export const isTestRun = env => filled(valueOf(env, TEST_APPS)) || filled(valueOf(env, 'NODE_TEST_CONTEXT'))
+
+/** The temp folder of `env`: its TEMP, TMP or TMPDIR, else this process's. PURE but for the last. */
+export const tempOf = env => [valueOf(env, 'TEMP'), valueOf(env, 'TMP'), valueOf(env, 'TMPDIR')].find(filled) ?? os.tmpdir()
+
+/** Whether `path` lies in `folder` (or is it), in any letter case on Windows. PURE. */
+export function isInside(path, folder, platform = process.platform) {
+  const fold = text => (platform === 'win32' ? resolve(text).toLowerCase() : resolve(text))
+  const way = relative(fold(folder), fold(path))
+  return way === '' || (!way.startsWith('..') && !isAbsolute(way))
+}
+
+/** The app folders' home of a test board with process id `pid`: in the marker's folder, else in FALLBACK in Temp. PURE. */
+export function homeOf(env, pid) {
+  const marked = valueOf(env, TEST_APPS)
+  return join(filled(marked) ? marked : join(tempOf(env), FALLBACK), String(pid))
+}
+
+/**
+ * `env` with APPDATA and LOCALAPPDATA under `home` (Roaming, Local), each only where it points outside Temp (or is not set); the
+ * same object when it is no test's. A name in another letter case is replaced, not doubled. PURE.
+ */
+export function appEnv(env, { pid = process.pid, platform = process.platform } = {}) {
+  if (!isTestRun(env)) return env
+  const temp = tempOf(env)
+  const home = homeOf(env, pid)
+  const out = { ...env }
+  for (const [name, part] of [['APPDATA', 'Roaming'], ['LOCALAPPDATA', 'Local']]) {
+    const now = valueOf(env, name)
+    if (filled(now) && isInside(now, temp, platform)) continue
+    for (const key of Object.keys(out)) if (key.toUpperCase() === name) delete out[key]
+    out[name] = join(home, part)
+  }
+  return out
+}
+
+/** The guard's words, or null: under test, an app folder `found` outside Temp. PURE. */
+export function outsideWords(found, env, platform = process.platform) {
+  if (found === null || found === undefined || !isTestRun(env)) return null
+  const temp = tempOf(env)
+  if (isInside(found, temp, platform)) return null
+  return `A test board found the Claude app's folder ${found}, outside its temp folder ${temp}: a test board never reads the person's app `
+    + `(B1789). Its APPDATA and LOCALAPPDATA should lie in Temp (src/testAppsHome.mjs); start the board with the test's environment.`
+}

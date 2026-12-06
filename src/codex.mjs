@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 
 import { writeAtomic } from './write.mjs'
 import { inUtf8, withoutMark } from './psText.mjs'
+import { isTestRun } from './testApps.mjs'
 
 /** The name Codex is asked to save its picture under, in its own folder. */
 const PICTURE = 'picture.png'
@@ -81,7 +82,8 @@ export async function findCodex({ given = '', env = process.env, platform = proc
     for (const folder of folders) {
       for (const name of platform === 'win32' ? ['codex.exe', 'codex.cmd'] : ['codex']) if (await isFile(join(folder, name))) return join(folder, name)
     }
-    return findStoreCodex({ execFile, platform })
+    // B1789: a test's board (its app folders in Temp) never asks the Store for the person's Codex: PowerShell took seconds per start.
+    return isTestRun(env) ? null : findStoreCodex({ execFile, platform })
   }
   const home = platform === 'win32' ? env.LOCALAPPDATA ?? env.LocalAppData : null
   if (typeof home !== 'string' || home === '') return onPath()
