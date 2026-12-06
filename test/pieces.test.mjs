@@ -239,6 +239,9 @@ test('B1806: the version of the rule changes with each of its parts and with wha
   const helper = ['src/landing.mjs', "return { ok: true, why: null }\n}", "return { ok: twice(1) === 2, why: null }\n}"]
   const [one, two] = [await versionWith(helper, ['src/landing.mjs', 'export const stripAnsi', 'const twice = n => n * 2\nexport const stripAnsi']), await versionWith(helper, ['src/landing.mjs', 'export const stripAnsi', 'const twice = n => n + n\nexport const stripAnsi'])]
   assert.notEqual(one, two, 'a change in a helper that gatePassed calls gives another version')
+  // A helper of src/landing.mjs that only a part of pieces.mjs calls (across the two files).
+  const across = [['tools/pieces.mjs', "import { failuresOf, gatePassed, stripAnsi } from '../src/landing.mjs'", "import { failuresOf, gatePassed, hhmm, stripAnsi } from '../src/landing.mjs'"], ['tools/pieces.mjs', "return none('no case ran')", "return none(`no case ran (${hhmm(Date.now())})`)"]]
+  assert.notEqual(await versionWith(...across, ['src/landing.mjs', 'export function hhmm(at) {', 'export function hhmm(at) {\n  void at']), await versionWith(...across), 'a change in hhmm, which answerOf calls, gives another version')
   const outside = {
     'a comment between declarations': [['src/landing.mjs', '// The gate.', '// The gate, and what it says.'], ['tools/pieces.mjs', '// F131 (2026-12-01)', '// F131 (2026-12-01, the first)']],
     'the comment above a part': [['src/landing.mjs', ' * Whether a gate run passed, from the WHOLE output', ' * Whether a gate run passed, read from the WHOLE output']],
@@ -248,39 +251,72 @@ test('B1806: the version of the rule changes with each of its parts and with wha
   for (const [name, changes] of Object.entries(outside)) assert.equal(await versionWith(...changes), ANSWER_RULE, `${name}: the same version`)
 })
 
-test('B1806: declarationsOf reads each top-level declaration without the comment above it, and ruleParts follows what the roots call', () => {
-  const found = declarationsOf("import x from 'y'\n/** a */\nconst one = () => two()\nexport function two() {\n  return 2\n}\n// b\nexport const three = [\n  1,\n]\n")
-  assert.deepEqual([...found], [['one', 'const one = () => two()'], ['two', 'export function two() {\n  return 2\n}'], ['three', 'export const three = [\n  1,\n]']])
+test('B1806: declarationsOf reads each top-level declaration without the comment above it, and keeps a comment at a line\'s start inside a body', () => {
+  const found = declarationsOf("import x from 'y'\n/** a */\nconst one = () => two()\nexport function two() {\n// a note at the line's start\n  return 2\n}\n// b\nexport const three = [\n  1,\n]\n")
+  assert.deepEqual([...found], [['one', 'const one = () => two()'], ['two', "export function two() {\n// a note at the line's start\n  return 2\n}"], ['three', 'export const three = [\n  1,\n]']])
+  for (const odd of ['const { a, b } = c', 'export const [a] = c', 'let a, b', 'const a = 1, b = 2', 'export const a = f(1), b = 2']) assert.throws(() => declarationsOf(`${odd}\n`), /a top-level declaration (?:whose name cannot be read|that names several)/, odd)
+  for (const fine of ["const a = f(1, 2)", "const a = { b: 1, c: 2 }", "const a = 'x, y'", "const a = [1, 2] // b, c"]) assert.ok(declarationsOf(`${fine}\n`).has('a'), fine)
+})
+
+test('B1806: ruleParts follows what the roots call, also into the other file, and refuses a rule word it cannot follow', (t) => {
   const names = ruleParts().map(([file, name]) => `${file} ${name}`)
   for (const name of ['pieces.mjs answerOf', 'pieces.mjs caught', 'pieces.mjs casesOf', 'pieces.mjs savedResult', 'landing.mjs gatePassed', 'landing.mjs failuresOf', 'landing.mjs failureKind', 'landing.mjs LIMIT_WORDS']) assert.ok(names.includes(name), name)
   for (const name of ['pieces.mjs runPieces', 'pieces.mjs putWhole', 'landing.mjs landingKind', 'landing.mjs takeLock']) assert.ok(!names.includes(name), `not ${name}`)
   assert.throws(() => ruleParts(undefined, [['noSuchPart'], []]), /the rule's part noSuchPart is not in pieces\.mjs/)
+  const root = newRoot()
+  t.after(() => removeDir(root))
+  const files = (a, b = 'export const helper = () => 1\n') => {
+    writeFileSync(join(root, 'a.mjs'), a)
+    writeFileSync(join(root, 'b.mjs'), b)
+    return [join(root, 'a.mjs'), join(root, 'b.mjs')]
+  }
+  const of = (a, b) => ruleParts(files(a, b), [['root'], []]).map(([file, name]) => `${file} ${name}`)
+  assert.deepEqual(of("import { helper } from './b.mjs'\nexport const root = () => helper()\n"), ['a.mjs root', 'b.mjs helper'], 'into the other file')
+  assert.deepEqual(of("import { join } from 'node:path'\nexport const root = () => join()\n"), ['a.mjs root'], 'node\'s own is no part')
+  assert.throws(() => of("import { helper } from './c.mjs'\nexport const root = () => helper()\n"), /a\.mjs: root uses helper, imported from \.\/c\.mjs: the rule's key cannot follow it/)
+  assert.throws(() => of("import { helper as h } from './b.mjs'\nexport const root = () => h()\n"), /root uses h, imported under another name from \.\/b\.mjs/)
+  assert.throws(() => of("import * as b from './b.mjs'\nexport const root = () => b.helper()\n"), /root uses b, imported under another name from \.\/b\.mjs/)
+})
+
+test('B1806: tools/pieces.mjs imports only node\'s own modules and the files of its rule (and gitEnv.mjs, for its side effect)', () => {
+  const text = readFileSync(new URL(TOOL), 'utf8')
+  const imports = [...text.matchAll(/^\s*(?:import|export)\s+(?:[^'"`;=(]*?\sfrom\s+)?['"]([^'"]+)['"]/gm)].map(one => one[1])
+  assert.doesNotMatch(text, /\b(?:require|createRequire)\s*\(|\bimport\s*\(/)
+  assert.deepEqual(imports.filter(one => !one.startsWith('node:')).sort(), ['../src/gitEnv.mjs', '../src/landing.mjs'])
+  assert.match(text, /^import '\.\.\/src\/gitEnv\.mjs'/m, 'gitEnv.mjs only for its side effect: no word of it can be a rule word')
 })
 
 /**
  * B1806: a job of its own (its script is the program node starts) with three pieces, and HEAVY_RUN_PIECES. `askIn`: the piece (or control) that
- * makes the queue's ask while it runs; `script`: 'self', or another file (a job a piece starts).
+ * makes the queue's ask while it runs; `script`: 'self', 'second' (a list with its own file second) or another file (a job a piece starts);
+ * `nested`: another job's script, which its control starts with the same signal.
  */
-function signalJob(w, { askIn = null, script = 'self' } = {}) {
+function signalJob(w, { askIn = null, script = 'self', nested = null } = {}) {
   const file = join(w.root, 'signal')
-  writeFileSync(w.script, `import { appendFileSync, writeFileSync } from 'node:fs'
+  const scripts = { self: 'import.meta.filename', second: `[${JSON.stringify(join(w.root, 'list.json'))}, import.meta.filename]` }
+  writeFileSync(join(w.root, 'list.json'), '[]')
+  writeFileSync(w.script, `import { spawnSync } from 'node:child_process'
+import { appendFileSync, writeFileSync } from 'node:fs'
 const { runPieces } = await import(${JSON.stringify(TOOL)})
 const ran = []
 const one = name => () => {
   ran.push(name)
+  if (name === 'control' && ${JSON.stringify(nested)} !== null) console.log('nested: ' + spawnSync(process.execPath, [${JSON.stringify(nested)}], { encoding: 'utf8', windowsHide: true }).stdout.split('\n').join(' | '))
   if (name === ${JSON.stringify(askIn)}) writeFileSync(${JSON.stringify(`${file}.give-way`)}, '')
   return { answer: true, ok: true, text: name }
 }
-const out = await runPieces({ folder: ${JSON.stringify(w.repo)}, results: ${JSON.stringify(w.results)}, script: ${script === 'self' ? 'import.meta.filename' : JSON.stringify(script)}, control: one('control'), pieces: ['one', 'two', 'three'].map(name => ({ name, run: one(name) })) })
+const out = await runPieces({ folder: ${JSON.stringify(w.repo)}, results: ${JSON.stringify(w.results)}, script: ${scripts[script] ?? JSON.stringify(script)}, control: one('control'), pieces: ['one', 'two', 'three'].map(name => ({ name, run: one(name) })), say: line => console.log('said: ' + line) })
 console.log('ran: ' + ran.join(' '))
 console.log('stopped: ' + out.stopped)
 process.exitCode = out.code
 `)
   const said = () => (existsSync(file) ? readFileSync(file, 'utf8') : null)
-  const run = async (signal = true) => {
-    const { HEAVY_RUN_PIECES: _pieces, ...env } = process.env
-    const got = await runProgram(process.execPath, [w.script], { timeout: 30_000, env: signal ? { ...env, HEAVY_RUN_PIECES: file } : env })
-    return { code: got.status, ran: /^ran: (.*)$/m.exec(got.stdout)?.[1] ?? `${got.stdout}${got.stderr}`, stopped: /^stopped: (.*)$/m.exec(got.stdout)?.[1] }
+  /** `signal`: HEAVY_RUN_PIECES is set; `inTest`: NODE_TEST_CONTEXT stays (the job runs inside a test, as this file's own runs do). */
+  const run = async ({ signal = true, inTest = false } = {}) => {
+    const { HEAVY_RUN_PIECES: _pieces, NODE_TEST_CONTEXT: context, ...env } = process.env
+    const got = await runProgram(process.execPath, [w.script], { timeout: 60_000, env: { ...env, ...(signal ? { HEAVY_RUN_PIECES: file } : {}), ...(inTest ? { NODE_TEST_CONTEXT: context ?? 'child' } : {}) } })
+    const line = word => new RegExp(`^${word}: (.*)$`, 'm').exec(got.stdout)?.[1]
+    return { code: got.status, ran: line('ran') ?? `${got.stdout}${got.stderr}`, stopped: line('stopped'), untaken: /^said: the queue's signal \(HEAVY_RUN_PIECES\) is not taken \((.*?)\)/m.exec(got.stdout)?.[1] ?? null, nested: line('nested') }
   }
   return { file, said, run, reset: () => rmSync(file, { force: true }) || rmSync(`${file}.give-way`, { force: true }) }
 }
@@ -293,7 +329,7 @@ test('B1806: asked by the queue, a job gives way before its next piece, once it 
   assert.match(first.stopped, /^gave way to a gate: what it kept stays/)
   assert.equal(job.said(), 'kept one\ngave way\n', 'it told the queue what it kept and that it gave way')
   job.reset()
-  const next = await job.run(false)
+  const next = await job.run({ signal: false })
   assert.deepEqual([next.code, next.ran], [0, 'control two three'], 'one is kept; nothing runs twice')
 })
 
@@ -304,21 +340,45 @@ test('B1806: asked during its control, a job still runs and keeps one piece befo
   assert.deepEqual([first.code, first.ran, job.said()], [GAVE_WAY_CODE, 'control one', 'kept one\ngave way\n'])
 })
 
-test('B1806: never asked, a job runs every piece and says what it kept; one that a piece starts, or a second one, leaves the queue\'s file alone', async (t) => {
+test('B1806: never asked, a job runs every piece and says what it kept; one that a piece starts, a second one, or one inside a test leaves the queue\'s file alone and says so', async (t) => {
   const w = world(t)
   const job = signalJob(w)
   const all = await job.run()
-  assert.deepEqual([all.code, all.ran, job.said()], [0, 'control one two three', 'kept one\nkept two\nkept three\n'])
+  assert.deepEqual([all.code, all.ran, job.said(), all.untaken], [0, 'control one two three', 'kept one\nkept two\nkept three\n', null])
   // The file is made already (another job took it): asked or not, this one never looks.
   const other = world(t)
   const second = signalJob(other, { askIn: 'one' })
   writeFileSync(second.file, 'taken\n')
-  assert.deepEqual([(await second.run()).ran, second.said()], ['control one two three', 'taken\n'])
+  const got = await second.run()
+  assert.deepEqual([got.ran, second.said(), got.untaken], ['control one two three', 'taken\n', 'another job of this run took it'])
   // A job whose script is not the program node started (a job that a piece starts in its own process).
   const third = world(t)
-  writeFileSync(join(third.root, 'list.json'), '[]')
   const nested = signalJob(third, { askIn: 'one', script: join(third.root, 'list.json') })
-  assert.deepEqual([(await nested.run()).ran, nested.said()], ['control one two three', null])
+  const ran = await nested.run()
+  assert.deepEqual([ran.ran, nested.said(), ran.untaken], ['control one two three', null, 'node did not start one of its scripts'])
+  // A job inside a test (NODE_TEST_CONTEXT): a test file that names itself as its script under a plain yield run.
+  const fourth = world(t)
+  const inTest = signalJob(fourth, { askIn: 'one' })
+  const tested = await inTest.run({ inTest: true })
+  assert.deepEqual([tested.ran, inTest.said(), tested.untaken], ['control one two three', null, 'it runs inside a test'])
+})
+
+test('B1806: a job whose own file is not first in its list of scripts takes the signal too', async (t) => {
+  const w = world(t)
+  const job = signalJob(w, { askIn: 'one', script: 'second' })
+  const got = await job.run()
+  assert.deepEqual([got.code, got.ran, job.said(), got.untaken], [GAVE_WAY_CODE, 'control one', 'kept one\ngave way\n', null])
+})
+
+test('B1806: a job that its control starts finds the signal taken: the outer job keeps it, and gives way when asked', async (t) => {
+  const inner = world(t)
+  const innerJob = signalJob(inner)
+  const w = world(t)
+  const job = signalJob(w, { askIn: 'one', nested: inner.script })
+  const got = await job.run()
+  assert.match(got.nested, /said: the queue's signal \(HEAVY_RUN_PIECES\) is not taken \(another job of this run took it\)/, 'the nested job left it alone')
+  assert.deepEqual([got.code, got.ran, job.said()], [GAVE_WAY_CODE, 'control one', 'kept one\ngave way\n'], 'the outer job kept it and gave way')
+  assert.equal(innerJob.said(), null)
 })
 
 test('with a rule file that changed while the job started it is refused, before the control and before anything is put back', async (t) => {

@@ -72,7 +72,8 @@ async function play({ start, change, args, control = args, limits, plain = false
   assert.equal(cloned.status, 0, cloned.stderr)
   const run = async words => answerOf(await program(process.execPath, START[start](words), { cwd: repo, env: { ...CLEAN, NO_COLOR: '1', TEST_STALL_MS: '60000' } }), { limits, cwd: repo })
   const job = await runPieces({
-    folder: repo, results, script: import.meta.filename, say: () => {},
+    // B1806: no queue's signal (it names itself as the script): under a plain yield run it could take one.
+    folder: repo, results, script: import.meta.filename, say: () => {}, env: {},
     control: () => run(control),
     pieces: [{ name: 'the piece', changes: [change], run: async () => { const got = await run(args); return plain ? { ...got, ok: !got.ok } : caught(got) } }],
   })
