@@ -8,7 +8,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after, before, describe } from 'node:test'
 
-import { driveSeed, makeTemplate } from './goliveDrive.mjs'
+import { readFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { driveSeed, makeTemplate, readOrNull, stateProblem } from './goliveDrive.mjs'
 
 /**
  * The seeds: fixed, so a red run is the same run again. Each seed is its own folder, so they run at once. The 'settled' ones end every
@@ -35,4 +38,35 @@ describe('the driver, at once', { concurrency: true }, () => {
       assert.deepEqual(problems, [], `seed ${seed} (${looks} looks, ${JSON.stringify(counts)}):\n${log.slice(-60).join('\n')}`)
     })
   }
+})
+
+// The driver's own reads (chat 1, 2026-12-06, after seed 8): a failed or timed-out git read is no answer, never a value.
+test('the driver: a failed git read is tried again, and after its tries answers null, never the empty text it got', async () => {
+  const answers = [{ code: 1, out: '' }, { code: 1, out: '' }, { code: 0, out: 'refs/heads/b1 abc' }]
+  let calls = 0
+  assert.equal(await readOrNull(async () => answers[calls++]), 'refs/heads/b1 abc')
+  assert.equal(calls, 3)
+  calls = 0
+  assert.equal(await readOrNull(async () => { calls += 1; return { code: 1, out: '' } }), null)
+  assert.equal(calls, 3, 'three tries, then no answer')
+  assert.equal(await readOrNull(async () => ({ code: 0, out: '' })), '', 'an empty read that worked is a value')
+})
+
+test("the driver: a read with no answer is flagged as unreadable, never as a move; the same state is no problem; a real change is the caller's kind", () => {
+  const moved = (was, now) => ({ kind: 'fault2-local-branch-moved', why: `${was} -> ${now}` })
+  const before = stateProblem("the board's local branches", null, 'refs/heads/b1 abc', moved)
+  assert.equal(before?.kind, 'driver-unreadable')
+  assert.match(before.why, /before the look/)
+  assert.equal(stateProblem("the board's local branches", 'refs/heads/b1 abc', null, moved)?.kind, 'driver-unreadable')
+  assert.equal(stateProblem("the board's local branches", 'refs/heads/b1 abc', 'refs/heads/b1 abc', moved), null)
+  assert.equal(stateProblem("the board's local branches", '', 'refs/heads/b1 abc', moved)?.kind, 'fault2-local-branch-moved')
+})
+
+test('the driver: both look checks read through readOrNull and compare through stateProblem', async () => {
+  const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), 'goliveDrive.mjs'), 'utf8')
+  assert.match(source, /const folderState = async \(\) => \{ const out = await readOrNull\(/)
+  assert.match(source, /const boardRefs = \(\) => readOrNull\(/)
+  assert.match(source, /stateProblem\("the builder's folder", folderBefore, await folderState\(\)/)
+  assert.match(source, /stateProblem\("the board's local branches", refsBefore, await boardRefs\(\)/)
+  assert.doesNotMatch(source, /if \((folderNow|refsNow) !== /)
 })

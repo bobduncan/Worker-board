@@ -25,6 +25,23 @@ import { recordGo } from '../../tools/go.mjs'
 
 /** git as a process: `{ code, out, err }`, every commit by `who` (the author's name tells the checks whose commit it is). */
 export const run = (who, args, cwd) => new Promise(done => execFile('git', ['-c', `user.name=${who}`, '-c', 'user.email=t@t.test', '-c', 'core.autocrlf=false', '-c', 'gc.auto=0', '--no-optional-locks', ...args], { cwd, windowsHide: true, encoding: 'utf8', timeout: 60_000, maxBuffer: 1e7 }, (error, out, err) => done({ code: error === null ? 0 : (Number.isInteger(error.code) ? error.code : 1), out: String(out ?? '').trim(), err: String(err ?? '').trim() })))
+/**
+ * A git read that a check compares before and after a look: a failed or timed-out read (its code not 0) is tried again; after `tries`
+ * it answers null, no answer, never a value. So a read that failed can never pass for a move (seed 8 of 2026-12-06: an empty read
+ * before the look, while the PC slept, was reported as the board's local branches moving).
+ */
+export const readOrNull = async (read, tries = 3) => {
+  for (let at = 0; at < tries; at += 1) {
+    const got = await read()
+    if (got.code === 0) return got.out
+  }
+  return null
+}
+/** One state before and after a look: null when the same; `driver-unreadable` when a read gave no answer; else what `moved` says. */
+export const stateProblem = (name, before, now, moved) => {
+  if (before === null || now === null) return { kind: 'driver-unreadable', why: `${name}: a git read gave no answer after its tries (${before === null ? 'before' : 'after'} the look); nothing was compared` }
+  return before === now ? null : moved(before, now)
+}
 const must = async (who, args, cwd) => { const done = await run(who, args, cwd); if (done.code !== 0) throw new Error(`setup: git ${args.join(' ')} in ${cwd}: ${done.err || done.out}`); return done.out }
 
 /**
@@ -110,9 +127,9 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
   /** Whether the author's clone holds the commit. */
   const has = async hash => (await run('x', ['cat-file', '-e', `${hash}^{commit}`], a)).code === 0
   /** The builder's folder as it stands: its HEAD (the branch line of status) and its changes, in one call; the runner must never change them. */
-  const folderState = async () => (await run('x', ['status', '--porcelain=2', '--branch'], folder)).out.split('\n').filter(one => one.startsWith('# branch.oid') || !one.startsWith('#')).join(' | ')
+  const folderState = async () => { const out = await readOrNull(() => run('x', ['status', '--porcelain=2', '--branch'], folder)); return out === null ? null : out.split('\n').filter(one => one.startsWith('# branch.oid') || !one.startsWith('#')).join(' | ') }
   /** The board's local branches, in one call. */
-  const boardRefs = async () => (await run('x', ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/b1', 'refs/heads/b2', 'refs/heads/b3'], board)).out
+  const boardRefs = () => readOrNull(() => run('x', ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/b1', 'refs/heads/b2', 'refs/heads/b3'], board))
   let folderBefore = await folderState()
   let refsBefore = await boardRefs()
   const ext = {
@@ -446,10 +463,10 @@ export async function driveSeed(seed, { template, root, events = 16, quietLooks 
       if (k !== null && !k.held) s.heldSeen = false
     }
     // The builder's folder, its branch and the board's local refs: the runner changed none of them.
-    const folderNow = await folderState()
-    if (folderNow !== folderBefore) bad('fault2-folder-changed', `the builder's folder changed during a look: ${folderBefore.slice(0, 60)} -> ${folderNow.slice(0, 60)}`)
-    const refsNow = await boardRefs()
-    if (refsNow !== refsBefore) bad('fault2-local-branch-moved', `the board's local branches moved during a look: ${refsBefore} -> ${refsNow}`)
+    const folderMoved = stateProblem("the builder's folder", folderBefore, await folderState(), (was, now) => ({ kind: 'fault2-folder-changed', why: `the builder's folder changed during a look: ${was.slice(0, 60)} -> ${now.slice(0, 60)}` }))
+    if (folderMoved !== null) bad(folderMoved.kind, folderMoved.why)
+    const refsMoved = stateProblem("the board's local branches", refsBefore, await boardRefs(), (was, now) => ({ kind: 'fault2-local-branch-moved', why: `the board's local branches moved during a look: ${was} -> ${now}` }))
+    if (refsMoved !== null) bad(refsMoved.kind, refsMoved.why)
     count(`look ${out?.did}`)
     return out
   }
