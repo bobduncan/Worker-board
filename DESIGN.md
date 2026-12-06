@@ -6080,6 +6080,14 @@ the "go on" line, the give-back and `work block` took only taken and in progress
   "go on" count (a "go on" from its build never counts). The line: "go on with B15: the board's check sent B15 back to you at 19:53:
   <what it found>; then report B15 again" (`backGoOnLine`). A chat that cannot be told (off, or asleep after a busy report) counts from
   the failed check, so its "go on" line wakes it. Rule 1 closes a waiting "go on" and a waiting back word for it while its wait stands.
+- **Another step held** (B1804, from B1657's result check): a step that comes back while its worker holds another one (the go-live line
+  landed it while its builder worked on the next) waits: rule 2 goes first, so the row, the "go on" line and the give-back go by the other
+  step, and the back word is told only once the worker holds nothing else; only then do its times start (from that word). How long that
+  takes is how long the other step stays held: while the worker builds it, its whole build (hours for a big step; nothing caps it); once
+  the worker stops on it, at most resumeAfterMinutes plus giveBackAfterMinutes of running time (that step's own "go on", then its
+  give-back), longer while a recorded wait, a blocking ask of it, the person's pause or a full limit holds that step. The step's card
+  says "back with Worker 2" meanwhile. Tests: `test/backWithWorker.test.mjs` (B1804's cases: another step held, the pause, a limit
+  alone, a board restart).
 - **The give-back**: the flow's server move review → refined, guard "the board gives it back" (DEFAULT_FLOW, examples/work/flow.json,
   `npm run setup`'s `--flow`). `giveBackHeld` takes a review step only when the one rule, read again in the store's turn, says it is back
   with that chat, and never while its branch holds the landing lock (`landingNow`, for every give-back). Checkpoint, Branch, the agreed
@@ -9607,8 +9615,9 @@ ten, which cuts the landing in half (no `finally` runs). What a cut one leaves i
   order of the checks, the heartbeat), and `test/landScriptFull.test.mjs`, which only a
   go-live that touches its area runs: the script, its fixtures, the world and every file they import (chat 1's call: a go-live that
   does not touch it runs the core alone; since 2026-11-30 also a daily run, "One check" below). It holds the other refusals, the gates, the lock, the rollback's push that fails, the
-  canary, the sweep, the debugger, a dead board, `-Cold`, a push that times out and faults on purpose; six real runs go at once,
-  the cases that race a clock one at a time among themselves, and two pairs of checks share one real landing each (the stale lock
+  canary, the sweep, the debugger, a dead board, `-Cold`, a push that times out and faults on purpose; eight real runs go at once
+  (B1773: the world's setup and teardown do not block the one thread the cases share, which held the runs back),
+  the cases that race a clock in two lanes, one at a time within a lane, and two pairs of checks share one real landing each (the stale lock
   with P4's quiet gate, the dead board with the gate's environment),
   `test/landingSetup.test.mjs` (the landing rules of a new project, with a temporary home folder only).
 
