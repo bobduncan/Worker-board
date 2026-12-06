@@ -14,6 +14,7 @@
 // the app's account holds is copied into the board's account (`toImport`): new files only, never one written over, never an
 // archived state changed, never a launch stub; the app reads that account's list when the person switches back.
 
+import { createHash } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import { readFile as readFileNow, writeFile as writeFileNow, mkdir as mkdirNow, open as openNow, rename as renameNow, rm as rmNow } from 'node:fs/promises'
 
@@ -42,6 +43,28 @@ export const askClosedWhy = board => `the Claude app came back to ${String(board
 export const AWAY_LINE = 'The Claude app is on another account: the board\'s chats wait; switch back and they go on.'
 
 const isId = value => typeof value === 'string' && ACCOUNT_ID.test(value)
+
+/**
+ * B1725: an account as the limit readings name it (src/limits.mjs `readingAccount`, the project's limit-readings.json): a short key of
+ * its id, never the id itself; null for anything that is no account's id.
+ */
+export const accountKey = id => (isId(id) ? createHash('sha256').update(id.toLowerCase()).digest('hex').slice(0, 12) : null)
+
+/** B1725 point 2: a longer time than this between two reads of the app's account is a gap: what the app was on meanwhile is not known. */
+export const SEEN_GAP_MS = 60_000
+
+/**
+ * B1725 point 2: which account the board saw the app on, without a gap: `{ app, from, at }` (`app` its `accountKey`, `from` since when,
+ * `at` the last read), after a read that found `id` (null: none could be read) at `now`. A read of the same account within
+ * SEEN_GAP_MS of the last carries it on; another account, a gap or a first read (a board start) begins anew; a read that found none
+ * knows nothing. PURE.
+ */
+export function seenNext(before, id, now) {
+  const app = accountKey(id)
+  if (app === null || !Number.isFinite(now)) return { app: null, from: null, at: null }
+  if (before?.app === app && Number.isFinite(before.from) && Number.isFinite(before.at) && now >= before.at && now - before.at <= SEEN_GAP_MS) return { app, from: before.from, at: now }
+  return { app, from: now, at: now }
+}
 
 /** The account the app is signed in with, from its config.json's text: the id, or null (no file, no JSON, no such key). */
 export function appAccountOf(configText) {
@@ -171,9 +194,12 @@ export function accountWatch({ appSessions, setting = null, record, chatHome, fo
     if (found.account !== null) board = found.account
     return board
   }
+  // B1725 point 2: the app's account as each read found it (never the kept one of an away), for whose limit reading is whose.
+  let seen = { app: null, from: null, at: null }
   const readNow = async () => {
     const file = appConfigFileOf(appSessions())
     const read = file === null ? null : appAccountOf(await fs.readFile(file, 'utf8').catch(() => null))
+    seen = seenNext(seen, read, clock())
     const before = picture
     // The review: a read that finds no account while away (a file cut short, gone a moment) keeps the last one known: no lift at once.
     const app = read ?? (before?.away === true ? before.app : null)
@@ -181,7 +207,7 @@ export function accountWatch({ appSessions, setting = null, record, chatHome, fo
     picture = accountPicture({ app, board: app === null ? board : await boardNow(), before, now: clock(), settleMs })
     if (picture.away && before?.away !== true) log(`The Claude app is on another account (${String(app).slice(0, 8)}): the board holds until it is back on ${String(picture.board).slice(0, 8)}.`)
     if (!picture.away && before?.away === true) log('The Claude app is back on the board\'s account: the board goes on.')
-    picture = { ...picture, ask: asked?.id ?? null }
+    picture = { ...picture, ask: asked?.id ?? null, seen }
     readAt = clock()
     return picture
   }
@@ -191,7 +217,7 @@ export function accountWatch({ appSessions, setting = null, record, chatHome, fo
     asked = null
     declined = null
     board = app
-    picture = { app, board: app, away: false, since: null, backAt: null, ask: null }
+    picture = { app, board: app, away: false, since: null, backAt: null, ask: null, seen }
     log(`The board runs on the Claude account ${app.slice(0, 8)} from now on (the person's choice).`)
   }
   /**
@@ -269,7 +295,7 @@ export function accountWatch({ appSessions, setting = null, record, chatHome, fo
     now: () => picture,
     /** The ask's keeping, once per call, single-flight: run after a read has resolved, never awaited by one. */
     tend: () => {
-      tending ??= tendAsk().catch(error => log(`The account ask could not be kept: ${error?.message ?? error}`)).finally(() => { tending = null; if (picture !== null) picture = { ...picture, ask: asked?.id ?? null } })
+      tending ??= tendAsk().catch(error => log(`The account ask could not be kept: ${error?.message ?? error}`)).finally(() => { tending = null; if (picture !== null) picture = { ...picture, ask: asked?.id ?? null, seen } })
       return tending
     },
     read: async () => {

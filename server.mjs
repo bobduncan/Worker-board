@@ -109,7 +109,7 @@ import { appChatsKeptOf, keptRows, productPlanFile, readMove, recapRowsNow } fro
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
-import { newestPerWindow, readingOfAnswer } from './src/limits.mjs'
+import { keptReadings as keptLimitReadings, readingOfAnswer } from './src/limits.mjs'
 import { keptReadingsForWrite, readingsKeeper, writeBackReadings } from './src/limitReadings.mjs'
 import { readSetup, setupAction, startSetup, FINISHED as SETUP_FINISHED } from './src/providers/setup.mjs'
 import { providerCards, mayUse as mayUseProvider, verifyOne, checkKey } from './src/providers/choose.mjs'
@@ -4846,7 +4846,8 @@ async function main(args) {
       }
       const removed = removing.length === 0 ? [] : await store.takeHands(checked.chat, clock(), keep, message => removing.includes(message.id))
       // B768: a lookup of the limits when the newest reading is old, to one chat that may (its mod says `can: ['usage']`).
-      const usage = can.has('usage') && READINGS_FILE !== null && !isShowOnly && usageDue({ readings: state.limitReadings ?? [], givenAt: usageGivenAt, now: clock() })
+      // B1725 point 9: and soon after a switch of the app's account, until the account in use has a reading of its own.
+      const usage = can.has('usage') && READINGS_FILE !== null && !isShowOnly && usageDue({ readings: state.limitReadings ?? [], givenAt: usageGivenAt, now: clock(), seen: state.account?.seen ?? null })
       if (usage) usageGivenAt = clock()
       // The Product owner (2026-10-31): its start, wake and resume go first: the person waits for its talk.
       const { jobs, back } = handJobs({ caller: checked.chat, taken, lanes, now: clock(), spawn, usage, canSend, first: state.productOwner?.name ?? null })
@@ -5061,14 +5062,14 @@ async function main(args) {
       const givenBack = back.length === 0 ? 0 : await store.back(store.outbox().filter(one => back.includes(one.id) && one.state === 'taken' && one.takenBy === checked.chat).map(one => one.id), checked.chat, clock(), doubt)
       const late = sent.length === 0 ? 0 : await store.deliveredLate(sent, checked.chat, clock())
       if (givenBack + late > 0) readState.reset()
-      // B768: a lookup of the limits by code is kept as the supervisor's lookups are (B640): the newest reading of each
-      // window in the project's limit-readings file, which every reading of the state takes in.
+      // B768: a lookup of the limits by code is kept as the supervisor's lookups are (B640): in the project's limit-readings file, which
+      // every reading of the state takes in (B1725: by account, src/limits.mjs `keptReadings`; whose it is, the next build tells).
       for (const [id, text] of Object.entries(texts)) {
         const reading = READINGS_FILE === null || isShowOnly ? null : readingOfAnswer(text, Number(id.slice('usage:'.length)) || clock())
         if (reading === null) continue
         // B1707 (chat 1's review of 8929fb65): the read and the write in one loop run: a failure shows and skips this reading, and
         // never stops what the hand reports (its words are settled below).
-        await loops.run('limit-readings', async () => writeAtomic(READINGS_FILE, JSON.stringify(newestPerWindow([...(await readingsOnDisk()), reading]))))
+        await loops.run('limit-readings', async () => writeAtomic(READINGS_FILE, JSON.stringify(keptLimitReadings({ readings: [...(await readingsOnDisk()), reading], seen: account?.now()?.seen ?? null, now: clock(), weekStopAt: config.weekStopAt, fiveHourStopAt: config.fiveHourStopAt }))))
         readState.reset()
       }
       // B847: one line in board.log for each replaced chat archived (or refused, with why); the lane leaves the leftovers.

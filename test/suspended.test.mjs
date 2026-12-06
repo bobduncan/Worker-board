@@ -69,10 +69,13 @@ const why = (state, name, id) => lane(state, name).queue.find(one => one.id === 
 test('the state holds both limits: the figure of the app\'s file, and the reset a chat read', () => {
   const reading = usageResult(at(18, 50), { fiveHour: { used: 6, resetsAt: at(23, 40) }, week: { used: 53, resetsAt: at(21, 0, 15) } })
   const state = build({ usageText: sample(NOW - 3 * MIN, 86, 64), tails: { Main: tail([typed(at(18, 49), 'Zebracorn'), step(at(18, 49), 'Look'), reading, answer(at(18, 51), 'Done.')]) } })
-  assert.deepEqual(state.limits, {
+  // B1725: each limit also carries its `clear` reading (the account in use's newest; no account is known here, so the newest).
+  const shown = ({ clear, ...rest }) => rest
+  assert.deepEqual({ fiveHour: shown(state.limits.fiveHour), week: shown(state.limits.week) }, {
     fiveHour: { used: 86, at: NOW - 3 * MIN, resetsAt: at(23, 40), resetAt: null, level: 'warn', stopAt: 95 },
     week: { used: 64, at: NOW - 3 * MIN, resetsAt: at(21, 0, 15), resetAt: null, level: 'ok', stopAt: 98 },
   })
+  assert.deepEqual([state.limits.fiveHour.clear.used, state.limits.week.clear.used], [86, 64])
 })
 
 test('a reading from further back than the tail counts too, and so does one in the advisor\'s chat', () => {

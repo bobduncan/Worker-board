@@ -11,13 +11,14 @@ const MIN = 60_000
 const SAMPLE = /\{"t":(\d+),"org":"[^"]*","u":(\{[^{}]*\})\}/g
 
 /**
- * The newest sample of the app's usage file: when it was taken and how full the 5-hour limit and the week were, in
- * percent. The samples are looked for one by one, so the end of a file that grew large is enough. Null when the
- * text holds none.
+ * Every sample of the app's usage file, oldest first: when it was taken and how full the 5-hour limit and the week were, in
+ * percent, each null when the sample does not name it (B1725 point 10: a sample gives what it names, also only the week; an
+ * account without a 5-hour limit writes only the week). The samples are looked for one by one, so the end of a file that grew
+ * large is enough. A sample never says that a limit is not there: a figure it lacks is only not known.
  */
-export function parseUsageHistory(text) {
-  if (typeof text !== 'string') return null
-  let newest = null
+export function usageSamples(text) {
+  if (typeof text !== 'string') return []
+  const all = []
   for (const found of text.matchAll(SAMPLE)) {
     let used
     try {
@@ -26,10 +27,15 @@ export function parseUsageHistory(text) {
       continue
     }
     const at = Number(found[1])
-    if (!Number.isFinite(used.fh) || !Number.isFinite(used.sd)) continue
-    if (newest === null || at > newest.at) newest = { at, fiveHour: used.fh, week: used.sd }
+    const figure = value => (Number.isFinite(value) ? value : null)
+    if (Number.isFinite(at) && (figure(used.fh) !== null || figure(used.sd) !== null)) all.push({ at, fiveHour: figure(used.fh), week: figure(used.sd) })
   }
-  return newest
+  return all.sort((a, b) => a.at - b.at)
+}
+
+/** The newest sample of the app's usage file (`usageSamples`), or null when the text holds none. */
+export function parseUsageHistory(text) {
+  return usageSamples(text).at(-1) ?? null
 }
 
 const windowOf = one => {
@@ -75,7 +81,11 @@ export function readingOfAnswer(text, at) {
   const fiveHour = windowOf(windows.find(one => /^5-hour/i.test(one.label)))
   // The week of all models is the one the plan stops at; a model's own week is beside it.
   const week = windowOf(weekly.find(one => /all models/i.test(one.label)) ?? weekly[0])
-  return fiveHour !== null || week !== null ? { at, fiveHour, week } : null
+  // B1725 point 4: the answer names no 5-hour limit (an account without one) only when it gives the week's figure and every window
+  // it names is a weekly one: a window without a figure, or with a name the board does not know, says nothing of the 5-hour limit.
+  const named = Array.isArray(answer?.plan?.windows) ? answer.plan.windows : []
+  const isNone = week !== null && named.length > 0 && named.every(one => typeof one?.label === 'string' && /^weekly/i.test(one.label))
+  return fiveHour !== null || week !== null ? { at, fiveHour, week, ...(isNone ? { isNone: true } : {}) } : null
 }
 
 /**
@@ -91,10 +101,22 @@ export function newestPerWindow(readings) {
   })
 }
 
-/** B640: kept readings as their file holds them (`newestPerWindow`'s form), the figures that are none dropped; [] for anything else. */
+/**
+ * B640: kept readings as their file holds them (`keptReadings`' form; B1725: also each one's `account`, the answers that named no 5-hour
+ * limit with their `since`), the figures that are none dropped; [] for anything else. A file a board before B1725 wrote (newest per
+ * window, no account) reads as nobody's readings: they can start or keep a stop, never end one.
+ */
 export function keptReadingsOf(value) {
   const window = one => (one !== null && typeof one === 'object' && Number.isFinite(one.used) ? { used: one.used, resetsAt: Number.isFinite(one.resetsAt) ? one.resetsAt : null } : null)
-  return newestPerWindow((Array.isArray(value) ? value : []).map(one => (one !== null && typeof one === 'object' && Number.isFinite(one.at) ? { at: one.at, fiveHour: window(one.fiveHour), week: window(one.week) } : null)))
+  const out = []
+  for (const one of Array.isArray(value) ? value : []) {
+    if (one === null || typeof one !== 'object' || !Number.isFinite(one.at)) continue
+    const account = typeof one.account === 'string' && /^[0-9a-f]{6,16}$/.test(one.account) ? { account: one.account } : {}
+    const [fiveHour, week] = [window(one.fiveHour), window(one.week)]
+    if (one.isNone === true) out.push({ at: one.at, fiveHour: null, week, isNone: true, since: Number.isFinite(one.since) && one.since <= one.at ? one.since : one.at, ...account })
+    else if (fiveHour !== null || week !== null) out.push({ at: one.at, fiveHour, week, ...account })
+  }
+  return out
 }
 
 /** The next time this machine's clock shows `hour:minute` after `at`. */
@@ -180,18 +202,22 @@ export function asWeekPause(note, words) {
   return { ...note, limit: 'week', until: Number.isFinite(counts.weekResets) ? counts.weekResets : null, percent: note.weekPercent ?? null }
 }
 /**
- * B312: whether a worker's own pause for the limit (`{ limit, since, percent }`, from its note) is over before the time
- * it named, by the limits as the board read them (`limitsOf`): a reading of that window taken after the pause began
- * shows the window reset since (the window it reads began after the pause's start) or its use below the percent the
- * note named (below PAUSE_BACK_PERCENT when it named none). Without a reading taken after the pause it stands; so it
- * does when the board only works out that a known reset has passed (`resetAt`): nothing was read since.
+ * B312: whether a worker's own pause for the limit (`{ limit, since, percent }`, from its note; the app's stop of a chat too) is over
+ * before the time it named, by the limits as the board read them (`limitsOf`): a clear reading (B1725: the account in use's, the
+ * limit's `clear`; never a nobody's) of that window taken after the pause began shows the window reset since (the window it reads
+ * began after the pause's start), its use below the percent the note named (below PAUSE_BACK_PERCENT when it named none), or (B1725
+ * point 8, the 5-hour limit) no such limit at all. Without such a reading it stands; so it does when the board only works out that a
+ * known reset has passed (`resetAt`): nothing was read since. A limit without `clear` (one made by hand) is read as its own reading.
  */
 export function pauseLifted(pause, limits) {
   const limit = limits?.[pause?.limit] ?? null
-  if (limit === null || limit.resetAt != null || !Number.isFinite(limit.at) || !(limit.at > pause.since)) return false
+  if (limit === null) return false
+  const read = limit.clear !== undefined ? limit.clear : limit.resetAt != null ? null : limit
+  if (read === null || !Number.isFinite(read.at) || !(read.at > pause.since)) return false
+  if (read.isNone === true) return pause.limit === 'fiveHour'
   const span = pause.limit === 'week' ? WEEK : FIVE_HOURS
-  if (Number.isFinite(limit.resetsAt) && limit.resetsAt - span > pause.since) return true
-  return Number.isFinite(limit.used) && limit.used < (Number.isFinite(pause.percent) ? pause.percent : PAUSE_BACK_PERCENT)
+  if (Number.isFinite(read.resetsAt) && read.resetsAt - span > pause.since) return true
+  return Number.isFinite(read.used) && read.used < (Number.isFinite(pause.percent) ? pause.percent : PAUSE_BACK_PERCENT)
 }
 
 /**
@@ -289,35 +315,157 @@ const stopLevel = (kind, { weekStopAt, fiveHourStopAt }) => {
   return Number.isFinite(at) ? Math.min(100, at) : 100
 }
 
-/** One limit as the board shows it, or null when nothing is known of it. */
-function limitOf(kind, { sample, readings, stops, now, warnAt, weekStopAt, fiveHourStopAt, fiveHourStopMinutes }) {
-  const stopAt = stopLevel(kind, { weekStopAt, fiveHourStopAt })
-  const mine = stops.filter(stop => stop.limit === kind)
-  const figures = [
-    ...(sample !== null && Number.isFinite(sample[kind]) ? [{ at: sample.at, used: sample[kind], resetsAt: null }] : []),
-    ...readings.filter(reading => reading[kind] != null).map(reading => ({ at: reading.at, used: reading[kind].used, resetsAt: reading[kind].resetsAt ?? null })),
-    // A chat the app stopped: the limit was full then.
-    ...mine.map(stop => ({ at: stop.at, used: 100, resetsAt: stop.resetsAt ?? null })),
-  ].filter(figure => Number.isFinite(figure.at) && Number.isFinite(figure.used))
-  if (figures.length === 0) return null
-  const newest = figures.reduce((a, b) => (b.at > a.at ? b : a))
-  // The time it resets does not move while its window runs: the newest figure that names one knows it.
-  const known = figures.filter(figure => Number.isFinite(figure.resetsAt)).reduce((a, b) => (a === null || b.at > a.at ? b : a), null)
-  // That time has passed and nothing was read since: the limit is empty again, since then.
-  if (known !== null && known.resetsAt <= now && newest.at < known.resetsAt) return { used: 0, at: known.resetsAt, resetsAt: null, resetAt: known.resetsAt, level: 'ok', stopAt }
-  const isHeld = mine.some(stop => Number.isFinite(stop.resetsAt) && stop.resetsAt > now)
-  const resetsAt = known !== null && known.resetsAt > now ? known.resetsAt : null
-  // B758: the 5-hour stop line holds only while the reset is far enough off to be worth the wait; a reset nothing read
-  // names counts as far, so no work runs into extra usage on a guess. At 100 it always holds.
-  const isStopLine = newest.used >= stopAt && (newest.used >= 100 || kind === 'week' || resetsAt === null || resetsAt - now > (Number.isFinite(fiveHourStopMinutes) ? fiveHourStopMinutes : FIVE_HOUR_STOP_MINUTES) * MIN)
-  return {
-    used: newest.used,
-    at: newest.at,
-    resetsAt,
-    resetAt: null,
-    level: isStopLine || isHeld ? 'full' : newest.used >= warnAt ? 'warn' : 'ok',
-    stopAt,
+/**
+ * B1725 point 2: the app must have been on one account from this long before a reading until this long after it, or nobody knows
+ * whose reading it is (the app writes a switch to its file some seconds late, B1273).
+ */
+export const SETTLE_MS = MIN
+/** B1725 point 1: how long a window lasts at most: a figure whose reset nobody read counts this long after it was read, no longer. */
+export const WINDOW_MS = Object.freeze({ fiveHour: FIVE_HOURS, week: WEEK })
+/** B1725 point 6: a kept reading older than this goes. */
+export const KEEP_MS = 8 * 24 * 60 * MIN
+
+/**
+ * B1725 point 2: whose reading one taken `at` is: `account` when it was kept with one; else the account the app is on (`seen`, appAccount.mjs
+ * `seenNow`: `{ app, from, at }`, the app's account as a short key, since when the board saw it there without a gap, and when it last
+ * did) when the board saw the app on it from SETTLE_MS before the reading until SETTLE_MS after it; else null: nobody's. A nobody's
+ * reading can start or keep a stop, never end one.
+ */
+export function readingAccount(at, account, seen) {
+  if (typeof account === 'string' && account !== '') return account
+  const app = seen?.app
+  if (typeof app !== 'string' || app === '' || !Number.isFinite(at) || !Number.isFinite(seen.from) || !Number.isFinite(seen.at)) return null
+  return at - SETTLE_MS >= seen.from && seen.at >= at + SETTLE_MS ? app : null
+}
+
+/** The app's samples (`usageSamples`' form, figures as numbers) as readings (`readingOfAnswer`'s form): a sample names no reset. */
+const samplesAsReadings = samples => (samples ?? []).filter(one => Number.isFinite(one?.at)).map(one => ({
+  at: one.at,
+  fiveHour: Number.isFinite(one.fiveHour) ? { used: one.fiveHour, resetsAt: null } : null,
+  week: Number.isFinite(one.week) ? { used: one.week, resetsAt: null } : null,
+}))
+
+/**
+ * B1725: one window's figures as entries `{ at, used, resetsAt, account, isNone?, since?, isAppStop? }`: from `readings` (the chats' and
+ * the board's lookups, the kept ones, the app's samples; `{ at, fiveHour, week, isNone?, since?, account? }`) and `stops` (the app's
+ * stops of a chat, `{ at, limit, resetsAt, account? }`: the limit was full then). An answer that names no 5-hour limit (`isNone`)
+ * is an entry of the 5-hour limit with no figure, `since` the first such answer it stands for. A reading kept and read again from its
+ * chat is one entry: the account and the earliest `since` either knew.
+ */
+function entriesOf(kind, { readings, stops, seen }) {
+  const found = new Map()
+  const add = entry => {
+    const key = `${entry.at}|${entry.used}|${entry.resetsAt}|${entry.isNone === true}|${entry.isAppStop === true}`
+    const before = found.get(key)
+    if (before === undefined) return found.set(key, entry)
+    found.set(key, { ...before, account: before.account ?? entry.account, ...(entry.isNone ? { since: Math.min(before.since, entry.since) } : {}) })
   }
+  for (const one of readings ?? []) {
+    if (one === null || typeof one !== 'object' || !Number.isFinite(one.at)) continue
+    const account = readingAccount(one.at, one.account, seen)
+    const figure = one[kind]
+    if (figure !== null && typeof figure === 'object' && Number.isFinite(figure.used)) add({ at: one.at, used: figure.used, resetsAt: Number.isFinite(figure.resetsAt) ? figure.resetsAt : null, account })
+    else if (kind === 'fiveHour' && one.isNone === true) add({ at: one.at, used: null, resetsAt: null, account, isNone: true, since: Number.isFinite(one.since) && one.since <= one.at ? one.since : one.at })
+  }
+  for (const stop of stops ?? []) {
+    if (stop?.limit === kind && Number.isFinite(stop.at)) add({ at: stop.at, used: 100, resetsAt: Number.isFinite(stop.resetsAt) ? stop.resetsAt : null, account: readingAccount(stop.at, stop.account, seen), isAppStop: true })
+  }
+  return [...found.values()]
+}
+
+const newestOf = list => list.reduce((a, b) => (a === null || b.at > a.at ? b : a), null)
+
+/**
+ * One limit as the board shows it, or null when nothing is known of it (B1725, chat 1's three guarantees: if in doubt, the stop stays).
+ *
+ * - A figure counts until the reset of its own window: the one it names, else one a figure of the same account named for that window,
+ *   else one window's length after it was read (point 1). After that it is no reading.
+ * - A figure at or over the stop line (the app's stop of a chat counts as 100) stops the work until its window ends, or until a newer,
+ *   clear, low reading ends it: one below the line, or (the 5-hour limit only) an answer that names no such limit; from the account in
+ *   use now, or from the stop's own account (points 3, 4, 7). A nobody's reading never ends a stop. Each account keeps its own stop:
+ *   back on it, its stop counts again at once. Where no account was ever known, every reading is the one account's, as before.
+ * - B758 stays: below 100 the 5-hour stop holds only while its known reset is over `minutes` away.
+ *
+ * `used` is null when there is no reading of the account in use (or nobody's) whose window still runs: then `resetAt` says when the
+ * limit ended (the window's end, or, for an answer without the limit, the FIRST such answer after the newest figure of any account:
+ * point 5, a time that does not move with each new answer), and `at` with it. `clear` is the newest reading of the account in use, for a
+ * pause's end (`pauseLifted`); `noneAt` when the account in use names no such limit; `byOther` when the stop stands by a reading that is
+ * not the account in use's (it ends with a clear reading of this one: points 3 and 9).
+ */
+function limitOf(kind, { readings, stops, seen, now, warnAt, stopAt, minutes }) {
+  const entries = entriesOf(kind, { readings, stops, seen })
+  if (entries.length === 0) return null
+  const app = typeof seen?.app === 'string' && seen.app !== '' ? seen.app : null
+  const isOne = app === null && entries.every(one => one.account === null)
+  const isSame = (a, b) => isOne || (a !== null && a === b)
+  const span = WINDOW_MS[kind]
+  const figures = entries.filter(one => one.isNone !== true)
+  const inWindow = (reset, at) => Number.isFinite(reset) && reset > at && reset - span <= at
+  /** When a figure's window ends, and whether that time was read (`known`) or is a window's length after it. */
+  const endOf = one => {
+    if (inWindow(one.resetsAt, one.at)) return { at: one.resetsAt, known: true }
+    const named = figures.filter(other => isSame(other.account, one.account) && inWindow(other.resetsAt, one.at)).map(other => other.resetsAt)
+    return named.length > 0 ? { at: Math.max(...named), known: true } : { at: one.at + span, known: false }
+  }
+  const isLow = one => (one.isNone === true ? kind === 'fiveHour' : one.isAppStop !== true && one.used < stopAt)
+  /** When a clear, low reading after it ended a figure at the line (the first such), or null while none did. */
+  const endedAt = stop => {
+    const ends = entries.filter(one => one.at > stop.at && isLow(one) && (isSame(one.account, app) || isSame(one.account, stop.account)))
+    return ends.length === 0 ? null : Math.min(...ends.map(one => (one.isNone === true && one.since > stop.at ? one.since : one.at)))
+  }
+  const clearOne = newestOf(entries.filter(one => one.isAppStop !== true && (isOne || (app !== null && one.account === app))))
+  const clear = clearOne === null ? null : { at: clearOne.at, used: clearOne.used, resetsAt: endOf(clearOne).known ? endOf(clearOne).at : null, isNone: clearOne.isNone === true }
+  const nearMs = (Number.isFinite(minutes) ? minutes : FIVE_HOUR_STOP_MINUTES) * MIN
+  const atLine = figures.filter(one => one.used >= stopAt)
+  const standing = atLine.filter(one => endOf(one).at > now && endedAt(one) === null)
+    .filter(one => one.used >= 100 || kind === 'week' || !endOf(one).known || endOf(one).at - now > nearMs)
+  if (standing.length > 0) {
+    const top = newestOf(standing)
+    const byOther = !isOne && standing.every(one => app === null || one.account !== app)
+    return { used: top.used, at: top.at, resetsAt: endOf(top).known ? endOf(top).at : null, resetAt: null, level: 'full', stopAt, clear, ...(byOther ? { byOther: true } : {}) }
+  }
+  const mine = newestOf(entries.filter(one => one.isAppStop !== true && (isOne || one.account === null || one.account === app)))
+  if (mine === null || mine.isNone === true || endOf(mine).at <= now) {
+    const newestFigure = Math.max(-Infinity, ...figures.map(one => one.at))
+    const nones = mine?.isNone === true ? entries.filter(one => one.isNone === true && one.at > newestFigure).map(one => (one.since > newestFigure ? one.since : one.at)) : []
+    const noneAt = nones.length > 0 ? Math.min(...nones) : mine?.isNone === true ? mine.at : null
+    // When the last full figure ended (by its window, or the first clear reading after it), for a reading of another account.
+    const fullEnds = atLine.map(one => Math.min(endOf(one).at, endedAt(one) ?? Infinity)).filter(at => at <= now)
+    const endAt = mine === null ? (fullEnds.length > 0 ? Math.max(...fullEnds) : null) : mine.isNone === true ? noneAt : endOf(mine).at
+    return { used: null, at: endAt, resetsAt: null, resetAt: endAt, level: 'ok', stopAt, clear, ...(mine?.isNone === true ? { noneAt } : {}) }
+  }
+  const mineEnd = endOf(mine)
+  return { used: mine.used, at: mine.at, resetsAt: mineEnd.known ? mineEnd.at : null, resetAt: null, level: mine.used >= warnAt ? 'warn' : 'ok', stopAt, clear }
+}
+
+/**
+ * B1725 point 6: what the board keeps of the readings between two looks (the project's limit-readings.json): for each account and for
+ * nobody's, each window's newest figure, its newest one at or over the stop line and its newest one that names a reset (so a sample
+ * after it keeps its window's end); and the newest answer that named no 5-hour limit, with `since` the first such answer after the
+ * newest 5-hour figure of any account (point 5). The app's samples go in too. A reading older than KEEP_MS goes. In the form
+ * `readingOfAnswer` gives, one window each, `account` (a short key, never the account's id) where known: a board before B1725 reads
+ * the figures and leaves the rest. `stopAt`: each window's stop line, as `limitsOf` has it.
+ */
+export function keptReadings({ readings = [], samples = [], seen = null, now, weekStopAt = WEEK_STOP_AT, fiveHourStopAt = FIVE_HOUR_STOP_AT }) {
+  const all = [...samplesAsReadings(samples), ...(readings ?? [])]
+  const out = []
+  for (const kind of ['fiveHour', 'week']) {
+    const stopAt = stopLevel(kind, { weekStopAt, fiveHourStopAt })
+    const entries = entriesOf(kind, { readings: all, stops: [], seen }).filter(one => !Number.isFinite(now) || one.at >= now - KEEP_MS)
+    const newestFigure = Math.max(-Infinity, ...entries.filter(one => one.isNone !== true).map(one => one.at))
+    for (const account of new Set(entries.map(one => one.account))) {
+      const mine = entries.filter(one => one.account === account)
+      const figures = mine.filter(one => one.isNone !== true)
+      const keep = new Set([newestOf(figures), newestOf(figures.filter(one => one.used >= stopAt)), newestOf(figures.filter(one => Number.isFinite(one.resetsAt)))].filter(Boolean))
+      for (const one of keep) out.push({ at: one.at, fiveHour: kind === 'fiveHour' ? { used: one.used, resetsAt: one.resetsAt } : null, week: kind === 'week' ? { used: one.used, resetsAt: one.resetsAt } : null, ...(account === null ? {} : { account }) })
+      const nones = mine.filter(one => one.isNone === true)
+      const last = newestOf(nones)
+      if (last === null) continue
+      const after = nones.map(one => (one.since > newestFigure ? one.since : one.at)).filter(at => at > newestFigure)
+      out.push({ at: last.at, fiveHour: null, week: null, isNone: true, since: after.length > 0 ? Math.min(...after) : last.since, ...(account === null ? {} : { account }) })
+    }
+  }
+  return out.sort((a, b) => a.at - b.at)
 }
 
 /**
@@ -330,15 +478,17 @@ export function readingAgeMinutes(limit, now) {
 }
 
 /**
- * The two limits of the plan as they stand at `now`: `fiveHour` and `week`, each `{ used, at, resetsAt, resetAt,
- * level }` or null. `used` is the newest figure anything gave (the app's file `sample`, the chats' `readings`, a
- * `stop` by the app, which means full) and `at` says when that was; `resetsAt` is when it resets, null when no
- * chat read it in this window; `resetAt` is set when the known reset has passed and nothing was read since.
- * `level` is `ok`, `warn` from `warnAt` percent, and `full` at 100 (the week: B742, from `weekStopAt`, the person's stop line, 98;
- * the 5-hour limit: B758, from `fiveHourStopAt`, 95, while its reset is over `fiveHourStopMinutes`, 10, away)
- * or while a stop's reset is still ahead; `stopAt` says from which percent it is full.
+ * The two limits of the plan as they stand at `now`: `fiveHour` and `week`, each `{ used, at, resetsAt, resetAt, level, stopAt,
+ * clear }` or null (`limitOf`, B1725). The figures come from the app's file (`samples`, or its newest `sample`), the chats' and the
+ * board's lookups and the kept ones (`readings`), and the app's stops of a chat (`stops`, full); `seen` is which account the app is on
+ * (appAccount.mjs `seenNow`), null where it cannot be read. `used` is the figure of the account in use (null: no reading), `at` when
+ * it was read; `resetsAt` when it resets, null when nobody read it in this window; `resetAt` when the limit ended (no reading since).
+ * `level` is `ok`, `warn` from `warnAt` percent, and `full` while a figure at or over its stop line stands (the week: B742, from
+ * `weekStopAt`, the person's stop line, 98; the 5-hour limit: B758, from `fiveHourStopAt`, 95, while its reset is over
+ * `fiveHourStopMinutes`, 10, away, at 100 always); `stopAt` says from which percent it is full.
  */
-export function limitsOf({ sample = null, readings = [], stops = [], now, warnAt = 80, weekStopAt = WEEK_STOP_AT, fiveHourStopAt = FIVE_HOUR_STOP_AT, fiveHourStopMinutes = FIVE_HOUR_STOP_MINUTES }) {
-  const all = { sample, readings, stops, now, warnAt, weekStopAt, fiveHourStopAt, fiveHourStopMinutes }
-  return { fiveHour: limitOf('fiveHour', all), week: limitOf('week', all) }
+export function limitsOf({ sample = null, samples = [], readings = [], stops = [], seen = null, now, warnAt = 80, weekStopAt = WEEK_STOP_AT, fiveHourStopAt = FIVE_HOUR_STOP_AT, fiveHourStopMinutes = FIVE_HOUR_STOP_MINUTES }) {
+  const all = [...samplesAsReadings([...(samples ?? []), ...(sample === null ? [] : [sample])]), ...(readings ?? [])]
+  const one = kind => limitOf(kind, { readings: all, stops, seen, now, warnAt, stopAt: stopLevel(kind, { weekStopAt, fiveHourStopAt }), minutes: fiveHourStopMinutes })
+  return { fiveHour: one('fiveHour'), week: one('week') }
 }
