@@ -431,7 +431,8 @@ function partnerAsk(view) {
  * B449 (G11's re-check: reports that sat unchecked, and checks that waited on an answer already given), T9.1.1 (the person,
  * 2026-10-27: "feels like the current advisor is a bottleneck ... maybe we can create a queue system similar to the workers"):
  * a step in review that waits for its result check (resultCheck.mjs `reviewWaitOf`, kind check: never filed, or again after its
- * fix was done or its ask point answered, or its checker never filed the ask point it owed, UNCHECKED_MS after its check) and has
+ * fix was done or its ask point answered, or its checker never filed the ask point it owed, UNCHECKED_MS after its check; B1784: or
+ * its check went stale, `staleChangesOf`, and its fix was dropped or done without a report) and has
  * no open Quality Assurance task: the board makes one at once. B1103 (X163): at most once after a check that waited with no ask
  * filed or named: when the check of a task made for that waits so again (kind 'unasked'), no task is made; the step reads "its
  * checker filed no ask point" and the partner gets one word to file the ask or name the open one that carries it. B1669: one word
@@ -454,8 +455,10 @@ function unchecked(view) {
   if (hasPartner) {
     for (const item of steps.filter(one => stateOf(one) === 'review' && !isQaTask(one))) {
       const id = idOf(item)
-      // B565 (X19): also a step whose check failed and whose fix is done: it waits for its check again.
-      const wait = reviewWaitOf(item, byId, null, now)
+      // B565 (X19): also a step whose check failed and whose fix is done: it waits for its check again. B1784: and one whose check is
+      // stale (its points changed since it) and whose fix was dropped; with the recaps, so a part that waits for the person's verdict
+      // in a goal's recap (B878, a plan) gets no task first.
+      const wait = reviewWaitOf(item, byId, null, now, view.recaps ?? null)
       // B1103 (X163): a check task made because its checker filed no ask point, whose check again waited with none filed or named:
       // no third task. The partner gets one word per wait to file the ask or name the open one that carries it.
       if (wait?.kind === 'unasked') {
@@ -934,7 +937,7 @@ export const REPAIR_RULES = [
   { id: 'helper', kind: 'repair', says: 'the partner\'s helper not running while refines or result checks wait', check: helperIdle },
   { id: 'closed-worker', kind: 'repair', says: 'a ready task waits with no running worker free while a worker chat is closed', check: closedWorker },
   { id: 'partner-ask', kind: 'repair', says: 'an ask routed to the partner left unanswered', check: partnerAsk },
-  { id: 'unchecked', kind: 'repair', says: 'a step that waits for its result check with no QA task: the board makes one; a QA task nobody took whose step left review or waits for something else: dropped; one whose check was filed: ended', check: unchecked },
+  { id: 'unchecked', kind: 'repair', says: 'a step that waits for its result check with no QA task (also one whose points changed since its failed check and whose fix was dropped): the board makes one;a QA task nobody took whose step left review or waits for something else: dropped; one whose check was filed: ended', check: unchecked },
   { id: 'refine-again', kind: 'repair', says: 'a refine the Advisor took and did not write, asked again every 30 minutes, three times, then told to the person', check: refineAgain },
   { id: 'incident-again', kind: 'repair', says: 'an incident with the Supervisor that gets no close and no fix step for over 2 hours, told to the person once', check: incidentAgain },
   { id: 'held-elsewhere', kind: 'repair', says: 'a step in progress over an hour while its worker is on another step, with nothing naming why', check: heldElsewhere },
