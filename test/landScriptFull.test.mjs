@@ -31,7 +31,7 @@ const QUEUE = filesOf('tools/one-at-a-time.mjs')
 /** The test runner, which reads what a stopped run left (`--stopped`), with what it loads. */
 const READER = filesOf(
   'tools/test.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/failureMark.mjs',
-  'src/pcSpeed.mjs', 'src/gitEnv.mjs',
+  'src/pcSpeed.mjs', 'src/gitEnv.mjs', 'src/fencePriority.mjs',
 )
 
 // As the test queue gives them to every test of a go-live (and of each rerun): a landing of this file must not get them, nor may a run
