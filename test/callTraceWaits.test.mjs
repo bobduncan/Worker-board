@@ -12,6 +12,7 @@ import {
 import { cached, gitRunner } from '../src/folders.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
+import { workApi } from '../src/work/api.mjs'
 import { inTurn } from '../src/work/handoverBoard.mjs'
 import { readStore, writeItem } from '../src/work/store.mjs'
 import { parseItem } from '../src/work/item.mjs'
@@ -157,6 +158,22 @@ function slowFs(step, ms) {
     appendFile: () => later('append'),
   }
 }
+
+test('queue: a work call behind another in the store one-at-a-time (work/api.mjs serial) waits for it, then reads the store itself', async () => {
+  const { tracer, step } = rig()
+  const fs = slowFs(step, { readdir: 500, stat: 1, readFile: 1 })
+  const ctx = { dir: 'C:/store-serial', fs, as: 'person' }
+  const line = await oneCall(tracer, async () => {
+    // The call before it, from outside any call, holds the store's turn while it reads (its listing 500 ms).
+    const before = outsideCall(() => workApi({ action: 'list' }, ctx))
+    const mine = workApi({ action: 'list' }, ctx)
+    const [first, second] = await Promise.all([before, mine])
+    assert.equal(first.ok, true, JSON.stringify(first))
+    assert.equal(second.ok, true, JSON.stringify(second))
+  }, { step })
+  assert.ok(line.waits.action.queue >= 500, JSON.stringify(line.waits))
+  assert.ok(line.waits.action.store > 0, JSON.stringify(line.waits))
+})
 
 test('two of a kind at once count once; two kinds at once each count whole, and rest is the time neither ran', async () => {
   const { tracer, step } = rig()
