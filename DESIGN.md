@@ -3692,7 +3692,7 @@ worker for another try, until the attempts stall; only then the person's call, w
     line is read by its words, whoever wrote it; "Not in it" lines and a Standard of none ask for no check. A failed
     step is through once every fix of it is done or dropped and one at least done, with no point waiting for the
     person (`fixesThrough`; the second review: only the fix that check made, named in its line; B1727: read from the whole line,
-    the longest score that fits, and never while any fix of the step is open): the guard reads it,
+    after the score that check stored, and never while any fix of the step is open): the guard reads it,
     so a fix closed by the person's tick or the board's own move lets the
     reconciler close the step too; only dropped fixes do not, and the partner checks it anew. B1784: nor does a fix done
     without its worker's hand-in while the check is stale (B1784: the rule stands in "A step nothing else closes goes to the
@@ -11329,7 +11329,7 @@ PUT DOWN. Design note: `.claude/plans/2026-11-27-f74-simple-design.md`; brief `.
 - The put-down is the give-back the board already has (api.mjs `giveBackHeld`: the flow's server move taken or in progress to refined, Owner
   cleared), with three differences (`putDown`): the step keeps its wait record, it gets the head line `Put down: <builder> · <stamp>`
   (holderTimers.mjs `putDownLine`, `putDownOf`), and its History line says `given back by the board: Worker 1 put it down (waits for B1440)`
-  (`putDownWords`; `givenBackLine` reads it as a give-back, and `isPutDownLine` as a put-down only that line (B1727), so the next worker gets the continuation line from the branch and the checkpoint).
+  (`putDownWords`; `givenBackLine` reads it as a give-back, its `putDown` only that line (B1727), so the next worker gets the continuation line from the branch and the checkpoint).
 - When: api.mjs `putDownWaiting`, after the holder's own `work block` (a step into Blocked by, or a chat into Waits on: parked.mjs `waitOf`,
   the one reading of "only waits": a blocker not done, a chat's answer; no landing kind) and after its `work step` (the checkpoint), only with
   a checkpoint that has a commit and a branch that is not none. Not put down: a step without its checkpoint (the answer says what to write and
@@ -12049,33 +12049,41 @@ false five-hour incident, another take time, a builder that never built. No real
 2026-12-06: every reader gives the same answer before and after, logs/b1727/compare-*.txt).
 
 - **One reader of the board's moves**: reportLines.mjs `boardMoveOf` reads a move as `move` writes it with the writer "server", the
-  WHOLE line: its time (seconds too), the state it left and the one it went to (the pattern of `handIn`), and its why in brackets to the
-  line's end. Each reader then takes only its own why, whole, in the form the board writes it; a chat's name there has no brackets:
-  - a give-back (holderTimers.mjs `givenBackLine`): to refined, "given back by the board: <chat>" with "did not resume it (asked
-    <time>)", "left the list of chats" or "put it down (...)"; what the put-down's brackets hold (the wait's words, maybe cut at the
-    why's 200 characters) is never read. `isPutDownLine` is that line alone (before: "put it down" anywhere in any line). Readers:
+  WHOLE line: its time (seconds too), the state it left and the one it went to, each one of the real states that move of the board's
+  leaves from and goes to (the early core review, finding 1: "Main renamed to" passed as a state before), and its why in brackets to
+  the line's end. Each reader then takes only its own why, whole, in the form the board writes it; a chat's name there has no brackets:
+  - a give-back (holderTimers.mjs `givenBackLine`): from taken, in progress, waiting on you or review to refined, "given back by the
+    board: <chat>" with "did not resume it (asked <time>)", "left the list of chats" or "put it down (...)"; what the put-down's
+    brackets hold (the wait's words, maybe cut at the why's 200 characters) is never read, and a why that ends in " (same chat" is a
+    rename's, never a give-back. Its `putDown` is that line alone (before: `isPutDownLine`, "put it down" anywhere in any line; gone,
+    its readers ask `givenBackLine`). Readers:
     `givenBackOf`, `continuationOf`, `givenBackRefusal`, `givenBackFrom`, handover.mjs `notOfferedAgain`, clearOwed.mjs, health.mjs,
     worktrees.mjs, reconcile.mjs;
-  - a take for a chat (reportLines.mjs `takenForOf`): to taken, "for <chat>": held.mjs `takenAtOf`, qaTask.mjs `buildersOf`,
+  - a take for a chat (reportLines.mjs `takenForOf`): queued to taken, "for <chat>": held.mjs `takenAtOf`, qaTask.mjs `buildersOf`,
     rethinkFocus.mjs (the former worker of a stopped step); any other line of the board's is no take there;
-  - a give (`givenToOf`): to queued, "given by the board to <chat>": watch.mjs `five-hour-stop-ignored`;
+  - a give (`givenToOf`): refined to queued, "given by the board to <chat>": watch.mjs `five-hour-stop-ignored`;
   - a take-back of a task not taken in its turn (handover.mjs `takenBackLine`): queued to refined, "taken back from <chat>: did not
     take it in its turn", "; stuck" after it or nothing.
 - **The failed check's fix** (resultCheck.mjs `fixNamedOf`, the one reader for `fixesThrough`, `roundFixOf` and `reviewWaitOf`): the
-  whole line as `checked` writes it, "result check failed: <n> of <m> points pass[, score <1 to 60 characters>]; fix B<n> for ", the
-  longest score that fits (what follows it is the board's own). And `fixesThrough` is false while any fix of the step is open
-  (`openFixesOf`, B1081's one rule), whatever the line names: the step closes once its own fix is done.
+  whole line as `checked` writes it, "result check failed: <n> of <m> points pass[, score <1 to 60 characters>]; fix B<n> for ", read
+  after the score the same check stored (its "## Checked" Score line): the early core review (finding 3) showed that the owner's and
+  the followed notes' writers' names follow the fix within reach of a longest score that fits ("Spare; fix B9 for x"). Only a line whose
+  check record is not its own is read by the longest score that fits, as at first. The dropped fix's wait names the line's fix only when
+  it is a fix of this step, else the step's newest fix. And `fixesThrough` is false while any fix of the step is open (`openFixesOf`,
+  B1081's one rule), whatever the line names: the step closes once its own fix is done (closeFixed, through real calls in the tests).
 - **The board's lines with free words** (B1727 point 5; reportLines.mjs keeps the same list). On a step: the landing's line (a wait's
   words, who landed); the sync check's and a take's "no longer waits for: <a hold's words>" (and its why); "no longer waits on <chat>
   (<what>, since ...)"; a check line and a check run again (the report's facts, git's words, the why); the go-live line's return, hold
   and its own lines (their why, the gate's words); a take-back's why (also the app's error text); a put-down's why (the wait's words);
-  the result check's line (the checker's score; checked B<n>: its summary); a rename ("<old> renamed to <new>", it starts with a
-  chat's name); the go words of a step in the line. On an ask: the recap's close (the person's answer), "to the person: <why>",
+  the result check's line (the checker's score, the owner's and the followed notes' writers' names; checked B<n>: its summary); a
+  rename ("<old> renamed to <new> (same chat)", it starts with a chat's name); the go words of a step in the line. On an ask: the recap's close (the person's answer), "to the person: <why>",
   "withdrawn: <why>", answers ("answered: ...", "answered in the chat: ...", "answered by ...: ... (why: ...)"), and words that joined
   it ("also from <chat>: ..."). On an incident or an instruction: what it was closed as, and a re-key's why. What keeps the readers
   above safe from each: none of them is a move of the board's to the state a reader asks with that reader's why, read whole. The take-
-  back's and the go-live line's return are moves to refined, but their why starts with their own words; a rename is no move unless a
-  chat's names hold " → " and brackets (left: a chat names itself so).
+  back's and the go-live line's return are moves to refined, but their why starts with their own words. A rename writes its names
+  without move marks (reportLines.mjs `nameInLine`: "→" as "->", brackets as "[" "]", api.mjs `rename`), and a rename line written
+  before that is no move either: "Main renamed to" is no state, and a give-back's why never ends in " (same chat". Not done: a chat's
+  title at its join keeps its marks (only the rename's line repeats names where a move is read).
 - **Not in it**: entries 26, 28 to 30 and 32 to 37 of that list (later steps), a limit on what a score may say, and a chat's name with
   ": " (B1682 writes it as a space).
 - **Failing would look like**: a step done while its newest fix is open, or a worker that goes on read as given back (its row says
@@ -12087,7 +12095,9 @@ false five-hour incident, another take time, a builder that never built. No real
   `test/work/boardWordsReal.test.mjs` reads every real line of the store of 2026-12-06 that the old readers took
   (`fixtures/board-lines.txt`: stand-in names, the checkers' words with their letters as x) and gets the old answer from each new
   reader: 39 give-backs, 9 take-backs, 7 takes for a chat, 1,424 gives and 281 failed checks, each failed check's step through with its
-  fix done and never with it open.
+  fix done and never with it open. The early core review's round: closeFixed through real calls (a fix finished while the step's own
+  fix is open, then its own), the stored score with a followed note's writer named "Spare; fix B9 for x", and the board's rename in
+  its real "(same chat)" form on both routes (a worker's title, the main chat's), each with a name the old reader took.
 
 ## F131: a long `yield:` job keeps its results (2026-12-01, chat 2; chat 1's plan and decisions)
 

@@ -12,12 +12,12 @@ import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
 import { notOfferedAgain, takenBackLine } from '../../src/work/handover.mjs'
 import { takenAtOf } from '../../src/work/held.mjs'
-import { continuationOf, giveBackWords, givenBackFrom, givenBackLine, givenBackOf, givenBackRefusal, goneWords, isPutDownLine, putDownWords } from '../../src/work/holderTimers.mjs'
+import { continuationOf, giveBackWords, givenBackFrom, givenBackLine, givenBackOf, givenBackRefusal, goneWords, putDownWords } from '../../src/work/holderTimers.mjs'
 import { parseItem, sinceMs, valueOf } from '../../src/work/item.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import { buildersOf } from '../../src/work/qaTask.mjs'
 import { rethinkFocusOf } from '../../src/work/rethinkFocus.mjs'
-import { boardMoveOf, givenToOf, takenForOf } from '../../src/work/reportLines.mjs'
+import { boardMoveOf, givenToOf, nameInLine, takenForOf } from '../../src/work/reportLines.mjs'
 import { isLeftBack } from '../../src/work/worktrees.mjs'
 import { appendHistory, writeItem } from '../../src/work/store.mjs'
 import { LAMP, NOW, fresh, item, items, remove } from '../qaKit.mjs'
@@ -34,6 +34,7 @@ const BAD = {
   'left the list': `given back by the board: ${HOLDER} left the list of chats`,
   'put down': `given back by the board: ${HOLDER} put it down (waits for B7)`,
   'put down, a whole move': `in progress → refined (given back by the board: ${HOLDER} put it down (waits for B7))`,
+  'an arrow and a give-back': `→ refined (given back by the board: ${HOLDER} did not resume it (asked 10:00))`,
   'a give': `refined → queued (given by the board to ${OTHER})`,
   'a take for another chat': `queued → taken (for ${OTHER})`,
 }
@@ -46,6 +47,10 @@ const LINES = {
   "the go-live line's return (its why)": words => `in line → refined (returned by the go-live line: ${words})`,
   "a take-back (its why, the app's error text)": words => `queued → refined (taken back from ${HOLDER}: its line could not be typed: ${words})`,
   'a rename (a chat\'s name)': words => `${words.slice(0, 80)} renamed to ${OTHER}`,
+  // The early core review, finding 1: the form the board writes ("(same chat)"), an old name or the main chat's new title holding the words.
+  'a rename by the board, the old name ("(same chat)")': words => `${words.slice(0, 79)} renamed to ${OTHER} (same chat)`,
+  'a rename by the board, the main chat\'s new title': words => `Keeper renamed to ${words.slice(0, 80)} (same chat)`,
+  'a rename, the new name': words => `Keeper renamed to ${words.slice(0, 80)}`,
 }
 
 test("27: a put-down's why holds the wait's words in its brackets: they are never read, whatever they say", () => {
@@ -79,7 +84,7 @@ for (const [kind, lineOf] of Object.entries(LINES)) {
       const line = one.sections.get('History').at(-1)
       // The readers.
       assert.equal(givenBackLine(line), null)
-      assert.equal(isPutDownLine(line), false)
+      assert.equal(givenBackLine(line)?.putDown ?? false, false)
       assert.equal(takenForOf(line), null)
       assert.equal(givenToOf(line), null)
       assert.equal(takenBackLine(line), null)
@@ -119,7 +124,7 @@ for (const [name, [why, putDown]] of Object.entries(REAL_BACK)) {
         const time = seconds ? `${stamp(at)}:07` : stamp(at)
         const line = `- ${time} server: ${from} → refined (${why})`
         assert.deepEqual(givenBackLine(line), { stamp: time, chat: HOLDER, putDown })
-        assert.equal(isPutDownLine(line), putDown)
+        assert.equal(givenBackLine(line)?.putDown, putDown)
         const one = step([], { State: 'refined', Owner: '-' })
         one.sections.set('History', [...one.sections.get('History'), line])
         const all = new Map([['B1', one]])
@@ -136,11 +141,11 @@ for (const [name, [why, putDown]] of Object.entries(REAL_BACK)) {
 
 test('27, the real give, take and take-back: each still counts, also with seconds; a chat\'s name never has brackets there', () => {
   for (const time of [stamp(NOW), `${stamp(NOW)}:42`]) {
-    assert.equal(givenToOf(`- ${time} server: refined → queued (given by the board to ${OTHER})`), OTHER)
+    assert.deepEqual(givenToOf(`- ${time} server: refined → queued (given by the board to ${OTHER})`), { at: time, chat: OTHER })
     assert.equal(takenForOf(`- ${time} server: queued → taken (for ${OTHER})`), OTHER)
     assert.deepEqual(takenBackLine(`- ${time} server: queued → refined (taken back from ${OTHER}: did not take it in its turn)`), { stamp: time, chat: OTHER })
     assert.deepEqual(takenBackLine(`- ${time} server: queued → refined (taken back from ${OTHER}: did not take it in its turn; stuck)`), { stamp: time, chat: OTHER })
-    assert.equal(boardMoveOf(`- ${time} server: queued → taken (for ${OTHER})`).at, time)
+    assert.equal(boardMoveOf(`- ${time} server: queued → taken (for ${OTHER})`, ["queued"], ["taken"]).at, time)
   }
   // Written by a chat, or with more words after the board's own, they are none.
   assert.equal(givenToOf(`- ${stamp(NOW)} ${OTHER}: refined → queued (given by the board to ${OTHER})`), null)
@@ -200,25 +205,46 @@ for (const [bad, words] of Object.entries(BAD)) {
   })
 }
 
-test('27, real calls: the board renames a chat whose old name looks like a give-back: no reader takes the line', async () => {
-  const store = await fresh()
-  try {
-    const id = await heldStep(store)
-    // The step names the old name (its Owner), so the rename writes its line there.
-    const file = await item(store.dir, id)
-    const named = { ...file, head: new Map([...file.head, ['Owner', 'in progress → refined (given back by the board: Lamplighter left the list of chats)'.slice(0, 80)]]), sections: new Map(file.sections) }
-    assert.equal((await writeItem(store.dir, appendHistory(named, 'server', 'owner set for the test', NOW + 2 * MIN))).ok, true)
-    const renamed = await store.server({ action: 'rename', from: valueOf(named, 'Owner'), to: `${HOLDER} (laptop)`, same: true })
-    assert.equal(renamed.ok, true, renamed.why)
-    const one = await item(store.dir, id)
-    const line = one.sections.get('History').at(-1)
-    assert.match(line, /renamed to /)
-    assert.equal(givenBackLine(line), null)
-    assert.deepEqual(givenBackOf(one), [])
-  } finally {
-    await remove(store.dir)
-  }
-})
+/** The old reader of a give-back (main a48029f9), to show that a rename line once passed as one. */
+const OLD_GIVEN_BACK = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+server: .*?\bgiven back by the board: (.+?) (?:did not resume it|left the list of chats|put it down)\b/
+const RENAMES = {
+  // The early core review, finding 4: a name under 80 characters that the old reader took, as the board writes it now.
+  'a worker\'s title that reads as a give-back': [`given back by the board: ${HOLDER} did not resume it (asked 10:00)`, `${HOLDER} (laptop)`],
+  // Finding 1, route A: a worker's title holding " → " and "(" renamed by the board ("(same chat)").
+  'a worker\'s title with an arrow and a put-down': [`in progress → refined (given back by the board: ${HOLDER} put it down (w`, `${OTHER} (laptop)`],
+  // Finding 1, route B: the main chat's new title holds the move.
+  'the main chat\'s new title': ['Keeper', `→ refined (given back by the board: ${HOLDER} put it down (x)`],
+}
+for (const [name, [from, to]] of Object.entries(RENAMES)) {
+  test(`27, real calls, the early core review (findings 1 and 4): the board renames ${name} ("(same chat)"): its names have no move marks, and no reader takes the line`, async () => {
+    assert.ok(from.length < 80 && to.length < 80)
+    const store = await fresh()
+    try {
+      const id = await heldStep(store)
+      // The step names the old name (its Owner), so the rename writes its line there.
+      const file = await item(store.dir, id)
+      const named = { ...file, head: new Map([...file.head, ['Owner', from]]), sections: new Map(file.sections) }
+      assert.equal((await writeItem(store.dir, appendHistory(named, 'server', 'owner set for the test', NOW + 2 * MIN))).ok, true)
+      const renamed = await store.server({ action: 'rename', from, to, same: true })
+      assert.equal(renamed.ok, true, renamed.why)
+      const one = await item(store.dir, id)
+      const line = one.sections.get('History').at(-1)
+      const [, time] = /^- (\S+ \S+) /.exec(line)
+      assert.equal(line, `- ${time} server: ${nameInLine(from)} renamed to ${nameInLine(to)} (same chat)`)
+      assert.doesNotMatch(line.slice(line.indexOf('server: ')), /→|\(.*\(same chat\)/)
+      // As the board wrote it before, the old reader took it for a give-back; the new one never does, not even that old form.
+      const before = `- ${time} server: ${from} renamed to ${to} (same chat)`
+      assert.match(before, OLD_GIVEN_BACK)
+      if (name === 'a worker\'s title that reads as a give-back') assert.match(line, OLD_GIVEN_BACK)
+      assert.equal(givenBackLine(line), null)
+      assert.equal(givenBackLine(before), null)
+      assert.deepEqual(givenBackOf(one), [])
+      assert.equal(continuationOf(one), null)
+    } finally {
+      await remove(store.dir)
+    }
+  })
+}
 
 test('27: the Focus page\'s former worker of a stopped step: the board\'s take counts, the same words in a landing\'s line do not', () => {
   const node = { id: 'G1', evaluationAsked: '2026-10-27 09:00', parts: [] }

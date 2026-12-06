@@ -19,7 +19,7 @@ import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
-import { boardMoveOf, givenToOf } from '../../work/reportLines.mjs'
+import { givenToOf } from '../../work/reportLines.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
 import { isBarred } from '../../work/handOut.mjs'
@@ -1695,7 +1695,7 @@ const FIVE_HOUR_READ_MS = 2 * MIN
  * B758: the time of the board's give (api.mjs `give`), from its History line, or undefined. B1727 (entry 27): only that move, read whole
  * (reportLines.mjs `givenToOf`), so a landing's or a sync check's line that repeats "→ queued (given by the board to " is no give.
  */
-const givenAtOf = line => (givenToOf(line) === null ? undefined : boardMoveOf(line).at)
+const givenAtOf = line => givenToOf(line)?.at
 
 /**
  * 21. B758 (X99, the rule the sweep wanted: at 99% of the 5-hour limit with its reset 25 min off, B744, B743 and B746 were given

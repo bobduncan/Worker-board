@@ -98,13 +98,18 @@ export const goneWords = chat => `given back by the board: ${chat} left the list
  */
 const GIVE_BACK_WHY = /^given back by the board: ([^()]+?) (did not resume it \(asked [^()]*\)|left the list of chats|put it down \(.*)$/
 /**
- * A give-back's History line (any of the three), read back: `{ stamp, chat, putDown }`, or null. Only a move the board wrote itself to
- * refined, read whole (reportLines.mjs `boardMoveOf`), with that why: the same words inside another line of the board's (a landing's that
- * repeats a wait, the sync check's "no longer waits for: ...", a check line, a rename) or in a chat's own line never count.
+ * A give-back's History line (any of the three), read back: `{ stamp, chat, putDown }`, or null; `putDown` is the put-down's (every
+ * reader that treats a give-back as "did not resume" skips it; before B1727, "put it down" anywhere in any line). Only a move the board wrote
+ * itself from a state it gives back from (api.mjs `giveBackHeld`: taken or in progress, waiting on you for a holder gone, review for a step
+ * back after a failed check) to refined, read whole (reportLines.mjs `boardMoveOf`), with that why: the same words inside another line of
+ * the board's (a landing's that repeats a wait, the sync check's "no longer waits for: ...", a check line, a rename) or in a chat's own line
+ * never count. The early core review (finding 1): a why that ends in " (same chat" is a rename's ("... renamed to <name> (same chat)"),
+ * never a give-back, also from a line written before the board wrote a rename's names without move marks.
  */
+const GIVE_BACK_FROM = ['taken', 'in progress', 'waiting on you', 'review']
 export function givenBackLine(line) {
-  const move = boardMoveOf(line)
-  const hit = move === null || move.to !== 'refined' || move.why === null ? null : GIVE_BACK_WHY.exec(move.why)
+  const move = boardMoveOf(line, GIVE_BACK_FROM, ['refined'])
+  const hit = move === null || move.why === null || move.why.endsWith(' (same chat') ? null : GIVE_BACK_WHY.exec(move.why)
   return hit === null ? null : { stamp: move.at, chat: hit[1].trim(), putDown: hit[2].startsWith('put it down') }
 }
 /**
@@ -126,11 +131,6 @@ export function putDownOf(item) {
   const when = sinceMs(value.slice(at + PUT_DOWN_SEP.length).trim())
   return { builder: value.slice(0, at).trim(), at: finite(when) ? when : null }
 }
-/**
- * Whether a History line is the put-down's (every reader that treats a give-back as "did not resume" skips it). B1727: only the board's
- * give-back whose why says so (`givenBackLine`), never "put it down" anywhere in a line (a checkpoint, a wait, a landing's line).
- */
-export const isPutDownLine = line => givenBackLine(line)?.putDown === true
 /** A History line that took a step: "queued → taken", "queued → in progress" (`[, stamp, who]`). */
 const TAKE_LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+([^:]{1,80}): queued → (?:taken|in progress)\b/
 

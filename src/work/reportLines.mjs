@@ -97,30 +97,40 @@ export const boardCheckOf = line => CHECKED.exec(String(line))?.[1] ?? null
 
 /**
  * B1727 (entry 27 of logs/b1642-other-patterns.md): a move the board wrote itself (api.mjs `move` with the writer "server"), read as the
- * WHOLE line: the time (seconds too), "server: ", the state it left and the state it went to (each a state's name, the pattern of
- * `handIn`), and its why in brackets to the line's end, or nothing. `{ at, from, to, why }` (`why` null for none), or null. Several of
- * the board's own lines repeat a chat's or the person's words (the list below), so neither "the board wrote it" nor the line's start is
- * proof: a reader of a give, a take or a give-back asks this, then reads only its own why, whole, in the form the board writes it
- * (holderTimers.mjs `givenBackLine`, handover.mjs `takenBackLine`, `takenForOf` and `givenToOf` below). A line such as "server: landed
- * ...: no longer waits on chat 1 (<a wait's words>)" is no move at all, whatever its words say; nor is "<old> renamed to <new>", which
- * starts with a chat's name (unless the chat's names hold " → " and brackets: left, a chat names itself so).
+ * WHOLE line: the time (seconds too), "server: ", the state it left and the state it went to, and its why in brackets to the line's end,
+ * or nothing. The states must be ones the board's own move of that kind leaves from and goes to (`from`, `to`: real state names, the
+ * flow's): the early core review found that "<a chat's title> renamed to <another>" could pass with any words before its arrow (Main's
+ * title as "→ refined (given back by the board: ...)": "Main renamed to" read as a state). `{ at, from, to, why }` (`why` null for none),
+ * or null. Several of the board's own lines repeat a chat's or the person's words (the list below), so neither "the board wrote it" nor
+ * the line's start is proof: a reader of a give, a take or a give-back asks this, then reads only its own why, whole, in the form the
+ * board writes it (holderTimers.mjs `givenBackLine`, handover.mjs `takenBackLine`, `takenForOf` and `givenToOf` below). A line such as
+ * "server: landed ...: no longer waits on chat 1 (<a wait's words>)" is no move at all, whatever its words say. A rename ("<old> renamed
+ * to <new>") writes its names without move marks (`nameInLine`), so its line is none either.
  *
  * The board's lines with a chat's or the person's free words in them (B1727, point 5; DESIGN.md "A chat's words inside the board's own
  * lines" has the same list): on a step, the landing's line (a wait's words, who landed), the sync check's and a take's "no longer waits
  * for: <a hold's words>" (and its why), "no longer waits on <chat> (<what>, since ...)", a check line and a check run again (the report's
  * facts, git's words, the why), the go-live line's return, hold and own lines (their why, the gate's words), a take-back's why (also the
- * app's error text), a put-down's why (the wait's words), the result check's line (the checker's score) and "checked B<n>: <summary>", a
- * chat's rename, and the go words of a step in the line; on an ask, the recap's close (the person's answer), "to the person: <why>",
- * "withdrawn: <why>", its answers and words that joined it; on an incident or an instruction, what it was closed as, and a re-key's why.
- * None of them is a move of the board's to the state a reader asks with that reader's why, read whole: the take-back's and the go-live
- * line's return are moves to refined, but their why starts with their own words; a chat's name in a give, a take or a give-back has no
- * brackets.
+ * app's error text), a put-down's why (the wait's words), the result check's line (the checker's score, and chats' names after its fix)
+ * and "checked B<n>: <summary>", a chat's rename, and the go words of a step in the line; on an ask, the recap's close (the person's
+ * answer), "to the person: <why>", "withdrawn: <why>", its answers and words that joined it; on an incident or an instruction, what it was
+ * closed as, and a re-key's why. None of them is a move of the board's from and to the states a reader asks with that reader's why, read
+ * whole: the take-back's and the go-live line's return are moves to refined, but their why starts with their own words; a chat's name in
+ * a give, a take or a give-back has no brackets; a rename's names have no arrow and no brackets.
  */
 const BOARD_MOVE = new RegExp(`^-\\s+(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d(?::\\d\\d)?)\\s+server: (${STATE_WORDS}) → (${STATE_WORDS})(?: \\((.*)\\))?$`, 'u')
-export function boardMoveOf(line) {
+export function boardMoveOf(line, from, to) {
   const hit = BOARD_MOVE.exec(String(line ?? '').trimEnd())
-  return hit === null ? null : { at: hit[1], from: hit[2], to: hit[3], why: hit[4] ?? null }
+  if (hit === null || !from.includes(hit[2]) || !to.includes(hit[3])) return null
+  return { at: hit[1], from: hit[2], to: hit[3], why: hit[4] ?? null }
 }
+
+/**
+ * B1727 (the early core review, finding 1): a chat's name as the board writes it inside one of its own lines that names chats (a rename):
+ * "→" as "->" and brackets as "[" "]", so no name makes the line read as a move of the board's (`boardMoveOf`), as `writerName` does for
+ * ": " in a writer's name.
+ */
+export const nameInLine = name => String(name).replace(/→/g, '->').replace(/\(/g, '[').replace(/\)/g, ']')
 
 /**
  * B1727 (entry 27): the chat the board took a step for (api.mjs `take`: "server: queued → taken (for <chat>)"), read whole; null for
@@ -128,16 +138,17 @@ export function boardMoveOf(line) {
  */
 const TAKEN_FOR_WHY = /^for ([^()]+)$/
 export function takenForOf(line) {
-  const move = boardMoveOf(line)
-  return move === null || move.to !== 'taken' || move.why === null ? null : TAKEN_FOR_WHY.exec(move.why)?.[1].trim() ?? null
+  const move = boardMoveOf(line, ['queued'], ['taken'])
+  return move === null || move.why === null ? null : TAKEN_FOR_WHY.exec(move.why)?.[1].trim() ?? null
 }
 
 /**
- * B1727 (entry 27): the chat the board gave a step to (api.mjs `give`: "server: refined → queued (given by the board to <chat>)"), read
- * whole; null for every other line. Read by watch.mjs `fiveHourStopIgnored`.
+ * B1727 (entry 27): the board's give of a step to a chat (api.mjs `give`: "server: refined → queued (given by the board to <chat>)"), read
+ * whole: `{ at, chat }`, null for every other line. Read by watch.mjs `fiveHourStopIgnored`.
  */
 const GIVEN_TO_WHY = /^given by the board to ([^()]+)$/
 export function givenToOf(line) {
-  const move = boardMoveOf(line)
-  return move === null || move.to !== 'queued' || move.why === null ? null : GIVEN_TO_WHY.exec(move.why)?.[1].trim() ?? null
+  const move = boardMoveOf(line, ['refined'], ['queued'])
+  const chat = move === null || move.why === null ? null : GIVEN_TO_WHY.exec(move.why)?.[1].trim() ?? null
+  return chat === null ? null : { at: move.at, chat }
 }

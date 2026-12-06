@@ -12,7 +12,7 @@ import { WATCH_RULES } from '../../src/supervisor/rules/watch.mjs'
 import { buildView } from '../../src/supervisor/view.mjs'
 import { takenBackLine } from '../../src/work/handover.mjs'
 import { takenAtOf } from '../../src/work/held.mjs'
-import { continuationOf, givenBackLine, givenBackOf, isPutDownLine } from '../../src/work/holderTimers.mjs'
+import { continuationOf, givenBackLine, givenBackOf } from '../../src/work/holderTimers.mjs'
 import { parseItem, sinceMs } from '../../src/work/item.mjs'
 import { buildersOf } from '../../src/work/qaTask.mjs'
 import { boardMoveOf, givenToOf, takenForOf } from '../../src/work/reportLines.mjs'
@@ -45,7 +45,7 @@ test('every real give-back reads as before: its time, its chat, put down or not;
     assert.ok(old !== null, line)
     const now = givenBackLine(line)
     assert.deepEqual(now, { stamp: old[1], chat: old[2].trim(), putDown: OLD.putDown.test(line) }, line)
-    assert.equal(isPutDownLine(line), OLD.putDown.test(line), line)
+    assert.equal(givenBackLine(line).putDown, OLD.putDown.test(line), line)
     putDowns += now.putDown ? 1 : 0
     const item = parseItem(`Id: B1\nKind: step\nState: refined\n\n## History\n- 2026-10-01 09:00 ${now.chat}: queued → taken\n${line}\n`)
     assert.deepEqual(givenBackOf(item), [{ at: sinceMs(old[1]), chat: old[2].trim(), putDown: now.putDown }])
@@ -62,19 +62,18 @@ test('every real take-back of a task not taken in its turn, take for a chat and 
   for (const { line } of of('take for')) {
     assert.equal(takenForOf(line), OLD.takenFor.exec(line)[1], line)
     const item = parseItem(`Id: B1\nKind: step\nState: taken\nOwner: ${takenForOf(line)}\n\n## History\n${line}\n`)
-    assert.equal(takenAtOf(item), sinceMs(boardMoveOf(line).at))
+    assert.equal(takenAtOf(item), sinceMs(boardMoveOf(line, ['queued'], ['taken']).at))
     assert.deepEqual(buildersOf(item), [takenForOf(line)])
   }
   for (const { line } of of('give')) {
-    assert.equal(boardMoveOf(line)?.at, OLD.given.exec(line)[1], line)
-    assert.equal(givenToOf(line), /given by the board to ([^)]+)\)$/.exec(line)[1], line)
+    assert.deepEqual(givenToOf(line), { at: OLD.given.exec(line)[1], chat: /given by the board to ([^)]+)\)$/.exec(line)[1] }, line)
   }
 })
 
 test('the five-hour rule counts the same real gives as before', () => {
   const sample = of('give').slice(-40)
   const lane = name => ({ name, isMain: name === 'Lead', isLeftover: false, state: 'working', isRunning: true, session: `s-${name}` })
-  const first = Math.min(...sample.map(({ line }) => sinceMs(boardMoveOf(line).at)))
+  const first = Math.min(...sample.map(({ line }) => sinceMs(givenToOf(line).at)))
   const items = new Map(sample.map(({ id, line }, at) => [`B${at + 1}`, parseItem(`Id: B${at + 1}\nKind: step\nState: queued\n\n## History\n${line}\n`)]))
   const found = WATCH_RULES.find(one => one.id === 'five-hour-stop-ignored').check(buildView({
     state: { chats: [lane('Lead')], today: [], limits: { fiveHour: { level: 'full', used: 97, stopAt: 95, at: first - 10 * 60_000, resetsAt: first + 10 * 3_600_000 } }, pause: null, chatPrefix: '', readyList: null, wakeFailed: [], nobodyRuns: null },

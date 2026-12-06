@@ -277,8 +277,8 @@ export function notOfferedAgain(items, name, prefix = '') {
 const NOT_TAKEN_BACK = new RegExp(`^taken back from ([^()]+?): ${escaped(NOT_TAKEN_WHY)}(?:; stuck)?$`)
 /** That move of the board's (queued → refined), read back: `{ stamp, chat }`, or null. */
 export function takenBackLine(line) {
-  const move = boardMoveOf(line)
-  const hit = move === null || move.from !== 'queued' || move.to !== 'refined' || move.why === null ? null : NOT_TAKEN_BACK.exec(move.why)
+  const move = boardMoveOf(line, ['queued'], ['refined'])
+  const hit = move === null || move.why === null ? null : NOT_TAKEN_BACK.exec(move.why)
   return hit === null ? null : { stamp: move.at, chat: hit[1].trim() }
 }
 

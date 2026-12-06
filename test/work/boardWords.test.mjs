@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { valueOf } from '../../src/work/item.mjs'
+import { parseItem, valueOf } from '../../src/work/item.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import { appendHistory, writeItem } from '../../src/work/store.mjs'
 import { acceptCardDue, fixesThrough, openFixesOf, resultCheckOf, reviewWaitOf } from '../../src/work/resultCheck.mjs'
@@ -222,3 +222,82 @@ for (const [name, other] of Object.entries({ 'another step in progress': 'other'
     }
   })
 }
+
+// ---- The early core review of B1727, findings 2 and 3.
+
+/** Finishes the fix `fix` the way the board has it: given to the builder, taken, reported, its board check passed and its result check passed. */
+async function finishFix(store, fix) {
+  assert.equal((await queueFor(store.dir, fix, 'Lamplighter', { now: NOW + 60_000 })).ok, true)
+  const taken = await store.lamplighter({ action: 'take', minutes: 30, id: fix, branch: `b-${fix}` })
+  assert.equal(taken.ok, true, taken.why)
+  const points = owedPointsOf(await item(store.dir, fix)).map(one => `pass: ${one}`)
+  const reportedFix = await store.lamplighter({ action: 'report', id: fix, result: 'Warm light now.', merged: 'c0ffee4', points })
+  assert.equal(reportedFix.ok, true, reportedFix.why)
+  assert.equal((await store.server({ action: 'check', id: fix, passed: true, lines: ['work in garden', 'branch gone', 'result named'] })).ok, true)
+  const passed = await fileCheck(store, fix, { evidence: 'none (test)', points })
+  assert.equal(passed.ok, true, passed.why)
+  assert.equal(valueOf(await item(store.dir, fix), 'State'), 'done')
+}
+
+const closedByFix = async (store, id) => ((await item(store.dir, id)).sections.get('History') ?? []).filter(one => /: result check passed: its fix B\d+ is done$/.test(one))
+
+test('31, finding 2: closeFixed through real calls: a fix finished while the step\'s own fix is open leaves the step in review; its own fix finished closes it', async () => {
+  const store = await fresh()
+  try {
+    // The score names the older, finished fix F1; F2 is the round's own fix, open; B900 another fix of the step, made beside it.
+    const { id, f2 } = await twoRounds(store, SCORES.once)
+    await copyAs(store, f2, 'B900', 'refined')
+    await finishFix(store, 'B900')
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'review', 'B900 done, F2 open: the step stays in review')
+    assert.deepEqual(await closedByFix(store, id), [])
+    await finishFix(store, f2)
+    assert.equal(valueOf(await item(store.dir, id), 'State'), 'done', 'its own fix done: closeFixed closes it')
+    assert.equal((await closedByFix(store, id)).length, 1)
+    assert.match((await closedByFix(store, id))[0], new RegExp(`: result check passed: its fix ${f2} is done$`))
+  } finally {
+    await remove(store.dir)
+  }
+})
+
+/** A step in review whose check failed with `line` (and the stored `score`, or none), with its fixes `fixes` ([id, state, Fix of]). */
+function stepWith(line, score, fixes) {
+  const step = parseItem(['Id: B1', 'Kind: step', 'State: review', 'Owner: Worker 4', '', '## What we build', '- a lamp', '',
+    ...(score === undefined ? [] : ['## Checked', 'Evidence: none (test)', ...(score === null ? [] : [`Score: ${score}`]), '- fail: a lamp', '']),
+    '## History', '- 2026-10-01 09:00 Worker 4: in progress → review', '- 2026-10-01 09:01 server: check passed: work in garden', `- 2026-10-01 09:30 Checker: ${line}`, ''].join('\n'))
+  const all = new Map([['B1', step]])
+  for (const [id, state, of, since] of fixes) all.set(id, parseItem(`Id: ${id}\nKind: step\nState: ${state}\nFix of: ${of}\nSince: ${since ?? '2026-10-01 10:00'}\n\n## History\n- 2026-10-01 09:40 Worker 2: in progress → review\n`))
+  return { step, all }
+}
+
+test('31, finding 3: the fix is read after the score the same check stored, so a followed note\'s writer named "Spare; fix B9 for x" names nothing', () => {
+  const line = 'result check failed: 2 of 3 points pass, score 7; fix B3 for Worker 4; followed N12 (Spare; fix B9 for x)'
+  // B3, the check's own fix, was dropped; B9 is an older fix of the step, done.
+  const { step, all } = stepWith(line, '7', [['B3', 'dropped', 'B1', '2026-10-01 11:00'], ['B9', 'done', 'B1']])
+  assert.equal(fixesThrough(step, all), false, 'its newest fix was dropped: not through')
+  const wait = reviewWaitOf(step, all, null, Date.parse('2026-10-01T13:00:00'))
+  assert.deepEqual([wait.kind, wait.fix, wait.text], ['dropped', 'B3', 'its fix B3 was dropped'])
+  // The same with no score at all: the line has none, none was stored.
+  const bare = stepWith('result check failed: 2 of 3 points pass; fix B3 for Worker 4; followed N12 (Spare; fix B9 for x)', null, [['B3', 'dropped', 'B1', '2026-10-01 11:00'], ['B9', 'done', 'B1']])
+  assert.equal(fixesThrough(bare.step, bare.all), false)
+  assert.equal(reviewWaitOf(bare.step, bare.all, null, Date.parse('2026-10-01T13:00:00')).fix, 'B3')
+  // A score with its own words before the fix, stored as filed: still the check's own fix.
+  const scored = stepWith('result check failed: 2 of 3 points pass, score 70 of 75; fix B2 for the rest; fix B3 for Worker 4', '70 of 75; fix B2 for the rest', [['B3', 'done', 'B1'], ['B2', 'done', 'B1']])
+  assert.equal(reviewWaitOf(scored.step, scored.all, null, Date.parse('2026-10-01T13:00:00')).fix, 'B3')
+})
+
+test('31, finding 3: the wait names the line\'s fix only when it is a fix of this step; a line whose check record is gone falls back to the step\'s newest fix', () => {
+  // No Checked record (an old line): the longest score that fits reads past the owner into "B9", another step in progress.
+  const line = 'result check failed: 2 of 3 points pass, score 7; fix B3 for Spare; fix B9 for x'
+  const { step, all } = stepWith(line, undefined, [['B3', 'dropped', 'B1', '2026-10-01 11:00']])
+  all.set('B9', parseItem('Id: B9\nKind: step\nState: in progress\nSince: 2026-10-01 08:00\n\n## History\n'))
+  const wait = reviewWaitOf(step, all, null, Date.parse('2026-10-01T13:00:00'))
+  assert.deepEqual([wait.kind, wait.fix, wait.text, wait.since], ['dropped', 'B3', 'its fix B3 was dropped', Date.parse('2026-10-01T11:00:00')])
+})
+
+test('31: a line whose check record is gone is read by the longest score that fits, as at first: the fix after the score\'s own "; fix B2 for"', () => {
+  const line = 'result check failed: 2 of 3 points pass, score 70 of 75; fix B2 for the rest; fix B3 for Worker 4'
+  const { step, all } = stepWith(line, undefined, [['B2', 'done', 'B1'], ['B3', 'dropped', 'B1', '2026-10-01 11:00']])
+  assert.equal(fixesThrough(step, all), false)
+  const wait = reviewWaitOf(step, all, null, Date.parse('2026-10-01T13:00:00'))
+  assert.deepEqual([wait.kind, wait.fix, wait.text], ['dropped', 'B3', 'its fix B3 was dropped'])
+})
