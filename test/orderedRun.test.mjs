@@ -14,7 +14,7 @@ import { gateVerdict } from '../src/landing.mjs'
 import { ownFailures, readRun } from '../src/testEvents.mjs'
 import openFilesReporter, { listedReporter } from '../tools/openFilesReporter.mjs'
 import { optionsOf } from '../tools/orderedRun.mjs'
-import { ORDERED_RUN, runTests, startedFiles } from '../tools/test.mjs'
+import { ORDERED_RUN, runTests, startedFiles, stopTree } from '../tools/test.mjs'
 
 // Each real run works in its own temporary folder (`cwd`), as test/testRun.test.mjs's do: a stopped run ends what was started inside its folder
 // (stopInside), so in the task folder it would end the other tests that run beside it (it did, 2026-12-05).
@@ -157,17 +157,43 @@ test('a run of no files, or of a file that is not there, is never green', { time
 // its pid still answered 5 s after the stop; Windows ends a stopped process only once its threads get to run, and may give its pid to another).
 // The connection closes when that very process ends, and only then. The run's clock stands still until the file is connected, so the stall
 // (3 s awake without output) always comes after it, however slowly the file starts; a file that never connects lets it go on after
-// CONNECT_LIMIT_MS, and that is red. A process that stays behind keeps it open: after CLOSE_LIMIT_MS that is red, and t.after ends it by the pid
-// it sent over the connection, the connection's own.
+// CONNECT_LIMIT_MS, and that is red. A process that stays behind keeps it open: after CLOSE_LIMIT_MS that is red, and t.after ends what is left.
 const CONNECT_LIMIT_MS = 60_000
 const CLOSE_LIMIT_MS = 30_000
+const LEFT_END_MS = 10_000
 test('a run that stalls is stopped with its files\' processes: none stays behind', { timeout: 180_000 }, async (t) => {
-  const folder = folderOf(t, {})
   const server = createServer()
+  let runner = null
   let socket = null
   let pid = null
   let connectedAt = null
   let closedAt = null
+  let giveUp = null
+  // Before the folder's own clean-up: node runs a test's after hooks in their order and skips the rest after one that throws, and a folder a
+  // live process works in cannot be removed (EPERM). So what a run left behind is ended first: the runner's whole tree while node has not seen
+  // it end (its handle keeps the pid its own), the hanging file by the pid it sent while its connection is open (the connection's own); then the
+  // runner's end is awaited. Without this, the proof's mutant that stops nothing failed by its assertion and then held the file open (2026-12-06).
+  t.after(async () => {
+    clearTimeout(giveUp)
+    const left = runner !== null && runner.exitCode === null && runner.signalCode === null
+    const runnerEnded = left ? new Promise((resolve) => runner.once('exit', resolve)) : null
+    if (left) stopTree(runner)
+    if (closedAt === null && Number.isInteger(pid)) {
+      try {
+        process.kill(pid)
+      } catch {
+        // gone after all
+      }
+    }
+    if (runnerEnded !== null) {
+      let wait
+      await Promise.race([runnerEnded, new Promise((resolve) => { wait = setTimeout(resolve, LEFT_END_MS) })])
+      clearTimeout(wait)
+    }
+    socket?.destroy()
+    server.close()
+  })
+  const folder = folderOf(t, {})
   const closed = new Promise((resolve) => {
     server.once('connection', (one) => {
       socket = one
@@ -182,19 +208,7 @@ test('a run that stalls is stopped with its files\' processes: none stays behind
     })
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const giveUp = setTimeout(() => { connectedAt ??= Date.now() }, CONNECT_LIMIT_MS)
-  t.after(() => {
-    clearTimeout(giveUp)
-    if (closedAt === null && Number.isInteger(pid)) {
-      try {
-        process.kill(pid)
-      } catch {
-        // gone after all
-      }
-    }
-    socket?.destroy()
-    server.close()
-  })
+  giveUp = setTimeout(() => { connectedAt ??= Date.now() }, CONNECT_LIMIT_MS)
   // Still until connected, then on with the real clock from where it stood (no jump, so the awake clock never takes it for a sleep).
   const stood = Date.now()
   const now = () => (connectedAt === null ? stood : stood + Date.now() - connectedAt)
@@ -202,7 +216,8 @@ test('a run that stalls is stopped with its files\' processes: none stays behind
   writeFileSync(join(folder, 'hang.test.mjs'), `${T}import { connect } from 'node:net'\nglobalThis.kept = connect(${port}, '127.0.0.1', () => globalThis.kept.write(String(process.pid)))\ntest('hangs', () => new Promise(() => {}))\n`)
   const out = sink()
   const code = await runTests({
-    files: [join(folder, 'hang.test.mjs').replace(/\\/g, '/')], cores: 2, start: realStart(), env: {}, cwd: folder, out: out.stream, err: out.stream,
+    files: [join(folder, 'hang.test.mjs').replace(/\\/g, '/')], cores: 2, start: (...words) => (runner = realStart()(...words)), env: {}, cwd: folder,
+    out: out.stream, err: out.stream,
     eventsFile: join(folder, 'e.jsonl'), stallMs: 3000, watchMs: 500, now, ordered: true,
   })
   const ended = Date.now()
