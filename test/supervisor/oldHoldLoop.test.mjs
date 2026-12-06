@@ -16,8 +16,9 @@ import { fileStore } from '../../src/store.mjs'
 import { appendLines } from '../../src/write.mjs'
 import { closeWordsIn, syncRunner } from '../../src/supervisor/loop.mjs'
 import { REPAIR_RULES } from '../../src/supervisor/rules/repair.mjs'
-import { deliverWork, sendOnce } from '../../src/work/deliver.mjs'
+import { deliverWork, sendOnce, sendWord } from '../../src/work/deliver.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
+import { serverWake } from '../serverWake.mjs'
 import { readDeliveredFile, share, writeDelivered, writeStore } from '../../src/work/store.mjs'
 
 share.ms = 0
@@ -79,8 +80,9 @@ async function board(t) {
           if (body.action === 'note') self.notes.push(...body.text)
           return { ok: true }
         },
-        wake: ({ chat, id, text, key }) => sendOnce({
-          dir: work, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: target, state: {}, now, maxChars: 2000, newId, keep: KEEP,
+        wake: serverWake({
+          sendWord, sendOnce, workWords, randomBytes: () => ({ toString: () => newId() }), workDir: work, store: target,
+          readState: async () => ({}), clock: () => now, config: { maxMessageChars: 2000 }, keep: KEEP,
         }),
         closeWords: async (ids, why) => {
           await self.beforeClose?.(now)
@@ -92,7 +94,7 @@ async function board(t) {
           save: async kept => writeFile(notedFile, JSON.stringify(kept)),
         },
       }, RULES, [])
-      await runner.run()
+      return runner.run()
     },
     refresh: async (now, { pause = null } = {}) => {
       await self.write()
@@ -194,7 +196,8 @@ test('the reviewer\'s (a) to (d): one word or one note per 48 h, never both, als
 
 test('a write of the word that fails files no note; the next look sends the word', async t => {
   const b = await board(t)
-  await b.look(T0, { failWrite: true })
+  const failed = await b.look(T0, { failWrite: true })
+  assert.match(failed.rows[0].text, /not woken \(its word could not be written: /)
   await b.look(T0 + 3 * MIN, { failWrite: true })
   assert.deepEqual([b.words(), b.told()], [[], []])
   await b.restart(T0 + 4 * MIN)
