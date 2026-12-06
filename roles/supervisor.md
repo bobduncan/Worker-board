@@ -92,6 +92,10 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
   Like the queue, a wait excuses at most 6 h (3 x the checkpoint limit) after the last checkpoint, also a renewed one.
   A run of its step in the PC's test queue (by folder or by a label naming the step) excuses it for a while; a close
   of yours holds while the same checkpoint stands, at most 2 h (the old case, OLD_CASE_MS; B1593), and a newer checkpoint that goes quiet again opens it anew.
+  B1785 (X279): before you judge such a case, the board has typed the worker one line of its own (the repair rule quiet-holder, once per
+  checkpoint, by the same `checkpointLate` and so with every excuse above): write a checkpoint, and hold no step for a wait the board can't see.
+  It files no note to Main and changes nothing about the incident or your close; the sync rows show it as 'Woke'. A case still standing after
+  that line is yours as before, and a step whose worker answered it with a checkpoint is no case.
 - A step moves forward: queued, taken, in progress, review, done. One that goes back and forth (queued again, taken
   again, its check failing again) is odd.
 - The board hands out all work (redesign Part 2, 2026-10-25; since T8.5 by one hand-over at the worker's turn end): a

@@ -11157,6 +11157,28 @@ mods/workers (the mod check, one check of 2026-11-30) is read the same way; `gat
 last pass keys the branch as it keys a folder. Tests: test/supervisor/testQueueWait.test.mjs (the reading, the rule at 130 minutes of quiet, the memory, the server's
 wiring); 4 mutants red.
 
+## B1785: a worker with no checkpoint is told once (2026-12-06, the fix of X279)
+
+X279: B1685's worker (the game's step) waited over 4 h for the game's slow tier to name its commit on main. That run waits for an idle PC with no
+cap, so it is no run of the step's folder in the test queue and no recorded wait (`Waits on`); the step had no checkpoint for 4 h and the chat read
+busy. The Supervisor's stale-checkpoint rule named it and the Supervisor closed it as a wait on purpose; it came back; nothing told the worker.
+(A newer main would never be named by that run, but here main still was the commit: the idle wait was the cause. The idle wait itself is the
+game's B1688.) Now the repair rule `quiet-holder` (src/supervisor/rules/repair.mjs) reads `checkpointLate` (watch.mjs, imported, never copied: every
+excuse of that rule holds, B1302, B1571, B1601, the pause, a full limit, a holder that does not work) and types the holder ONE line per case
+through `wakeOr` with no other way (`late` null, as partner-ask): key `quiet-holder <id> <the checkpoint the case stands on>`, so a newer
+checkpoint that went quiet is one new line; woken within 10 min it says `woken`, later nothing more; a chat whose Workers mod is gone gets none; the
+fix is `quiet` (a write that failed files no note, the next look sends it). The words are `quietHolderWords` (one function; tests and docs use it):
+"<id>: no checkpoint for <time> while you work on this step. Write one now (work step) with what you do. Don't hold the step for a wait the board can't
+see (a run you didn't start, a time): start that run yourself with <id> in its label, or report what you have and say what is pending. A wait on a
+chat or a step: work block." With no checkpoint at all: "<id>: no checkpoint yet after <time> at work." The incident (its key, times, text, evidence and
+the Supervisor's close) is unchanged and no note goes to Main. It counts by its step for repair-repeats (not by key): the same step woken three times in a day is a repeat the Supervisor sees.
+repair.mjs now imports watch.mjs, which imports `BOUNDED_RULES` and `COUNTS_BY_KEY` from repair.mjs: safe only while neither reads the other at load
+(both use the other's names inside functions); a test imports repair.mjs alone first. `findStuck` (repair.mjs, the narrow view of old tests) skips the
+rule: it reads the supervisor's whole view. Not in it: the game's slow tier, the stale rule's times, excuses and caps, the hand-over's "go on" line for a
+stopped holder, a new kind of recorded wait. Failing looks like: a step with no checkpoint for hours whose worker got no line; a line typed while the
+person pauses, a limit is full, or the holder's own run waits in the queue; a line again every look; a note to Main for it. Tests:
+`test/supervisor/quietHolder.test.mjs` (X279's case from its records, each excuse, the key, the 10 minutes, the words).
+
 ## P2.1: failed wakes as one case (2026-11-27, chat 3, the part "Repeating incidents fixed at the root, failed wakes first")
 
 Of the 262 incidents 73 named a wake, in four shapes. Two still stood, and both were the board's own reading, not the app's failure.
