@@ -27,8 +27,9 @@ export type KeptCalls = { open: { id: string; ends: number | null }[]; until: nu
 export type KeptCopy = {
   copy: number
   /**
-   * B1645 (fix 3): when the copy that wrote it began (its first look at the host; 0: not known). A copy loads only after the one
-   * before it, so a record of a later-born copy is a newer copy's: an older copy never writes over it, nor takes a number above it.
+   * B1645 (fix 3): the place of the copy that wrote it among the copies of its process (register.tsx `countCopy`: a count in the
+   * process's environment, raised at each takeover; 0: not known; none at all: a copy before 0.45.0). A copy loads only after the
+   * one before it, so a record of a later-born copy is a newer copy's: an older copy never writes over it, nor takes a number above it.
    */
   born: number
   run: number

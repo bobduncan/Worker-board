@@ -194,8 +194,10 @@ export function roleOrOwner(answer: unknown, list: ChatList | null, chat: { name
 }
 
 /**
- * B1645 (fix 10): a chat's name holds no colon. The board's History lines are "<who>: <what>", and every reader that cuts one at the
- * first ": " (some at any ":") would miss that chat's lines. Both joins refuse such a name and write nothing: the chat tool's join says
+ * B1645 (fix 10): a chat's name holds no colon. The board's History lines are "<who>: <what>". Since B1682 it writes "Maps: 2" there
+ * as "Maps 2" (DESIGN.md, "A name is never the board's words"), so a listed "Maps: 2" no longer matches its own lines where a reader
+ * compares the writer with a chat's name, and a bare colon ("Maps:2") still stops readers at the first ":" (DESIGN.md, "A chat's
+ * name holds no colon"). Both joins refuse such a name and write nothing: the chat tool's join says
  * why, a title with one gives no name (`nameFromTitle`). A colon is never replaced: the mod also takes the name from the title
  * (`joinByTitle`), so a changed name would never match it. A chat on the list whose title gets one later keeps its old name. What
  * failing would look like: a chat's moves are missing from the board's History, its step times and its incidents.

@@ -5714,23 +5714,29 @@ from its own `turn.complete` (its start from the turn's length).
 would look like:
 1. **The end of a task that came between the two copies** is looked for at the first ping after the host's answer, also in a turn
    (before, only at the first idle ping, in the newest 60 rows: a turn that began first and added more hid it). A read that fails
-   is tried again at the next ping (it was lost). Failing: a chat says background for hours after a load, for a task long over.
+   is tried again at the next ping (it was lost); one read at a time, and none beside it when nothing else is to be read. Failing: a chat says background for hours after a load, for a task long over.
 2. **A PC's sleep before the host's answer:** `decide` moves the times that stand first (`stayAwake`), then sets its own; the
    record's own limits move by that sleep too, as they would have after the answer. And a turn taken over is never looked at
    later than now (`takenAt`): a call after a sleep could set it from a clock read past the ping's own look, which then moved it
    once more. Failing: "it may run" for the sleep's hours after a late answer, or a chat busy for hours after a sleep.
-3. **A copy's number** is its own once its write went through; after a miss it takes one above the newest. A record names when
-   its copy began (`born`): an older copy that decides after a newer one has written takes no number above it and writes
-   nothing (else the newer copy would write no record any more). Failing: a load loses the background work, the turn or the
-   question that runs.
+3. **A copy's number** is its own once its write went through; after a miss it takes one above the newest. A record names the
+   place of its copy among the copies of the process (`born`: a count in the process's environment, `WORKERS_MOD_COPIES`,
+   raised at each takeover; never a clock, which may fail or be set back): an older copy that decides after a newer one has
+   written takes no number above it and writes nothing (else the newer copy would write no record any more). A record above
+   this copy's number that names no born at all is from a copy before 0.45.0, so an older one (the load of this release with a
+   late host): this copy takes the number above it and writes, and that copy's own rule then stops it. Where the environment
+   refuses the count, born is 0 and the guard is off for that copy, as before. Failing: a load loses the background work, the
+   turn or the question that runs.
 4. **A new process whose panes wrote before the host's first answer** is not sure with no earlier copy here (`isOwn`): it reads
    no old task from the rows. Failing: a chat started anew says background for 45 minutes.
 5. **A process that will not say its mark** (only `env.get` refuses): after a minute of pings the copy goes on with none, so it
    decides and keeps a record; a record that needs a mark is then not taken over (not sure). Failing: every load in such a
    process says background for 45 minutes and doubts a turn with no end.
-6. **The end of the record's turn, heard before the host's answer and before anything newer** keeps that turn's message to
-   another chat and its reported step in the turn's context (`lastTurn`), so no clear runs into an answer still to come. Not
-   after a new turn of this copy's own or a /clear. Failing: a worker that asked the main chat is cleared at that turn's end.
+6. **The end of the record's turn, heard before the host's answer and before anything newer** (also while `decide` waits for
+   its clock) keeps that turn's message to another chat and its reported step in the turn's context: in `lastTurn`, and in what
+   that very end reads at each use (its card, a waiting line, the board's envelope, the clear after the step), so no clear runs
+   into an answer still to come. Not after a new turn of this copy's own or a /clear. Failing: a worker that asked the main chat
+   is cleared at that turn's end.
 8. **A test** for each of the two times a PC's sleep moves that had none: the end of "not sure" and the next look at a doubted turn.
 
 Tests: `mods/workers/hooks/reload.test.ts`. The kit gives each test a module of its own and no load of its own, so each case is two
@@ -5738,8 +5744,12 @@ tests, two copies after each other, the second on exactly what the first left.
 
 ### A chat's name holds no colon (B1645)
 
-The board's History lines are `<who>: <what>`, and every reader that cuts one at the first ": " (some at any ":") would miss the
-lines of a chat named "Maps: 2" (found by B1642's core review; no chat had such a name). Both joins in the mod refuse such a name
+Found by B1642's core review (no chat had such a name). Since B1682 the board writes such a name in its History lines without the
+colon ("Maps 2", `writerName`, see "A name is never the board's words" and "A chat's name with \": \" in it"), so its lines are
+read as any other chat's. Two reasons remain: the listed name "Maps: 2" no longer matches its written "Maps 2" in the readers that
+compare a line's writer with a chat's name (`heldByChat`, `buildersOf`, `reportsOf`, `activityOf`, `lastTakeAt`, the take line,
+`partnerTouchMs`), and a bare colon ("Maps:2") is not turned into a space and still stops five readers at the first ":"
+(held, handover, clearOwed, repair, historyWords). Both joins in the mod refuse such a name
 and write nothing: the chat tool's join says why (`NAME_COLON_WHY`), a title with one gives no name (`nameFromTitle`), so the
 chat stays out. A colon is never replaced by another sign: the mod also takes a chat's name from its title (`joinByTitle`), and a
 changed name would never match it. **A chat on the list whose title gets a colon later keeps its old name** (its card is not
@@ -8506,7 +8516,7 @@ from Opus extra high to Opus high. (Spec 2026-10-27, "Quality Assurance tasks".)
      (api.mjs), `buildersOf` (qaTask.mjs), `reportsOf` (clearOwed.mjs), `activityOf` (held.mjs), `lastTakeAt` (handover.mjs), the
      take line (holderTimers.mjs) and `partnerTouchMs` (repair.mjs) do not match a listed chat named "Maps: 2": before, they read it
      as "Maps", now as "Maps 2". Only lines from before this are read as "Maps"; the store had none, and no listed chat had such a
-     name, on 2026-12-01.
+     name, on 2026-12-01. Since B1645 the mod lets no chat join under a name with a colon ("A chat's name holds no colon").
    - **A side chat never passes for a listed one.** Any chat may choose its name, so only the form that is written counts (the last
      review: "Worker: 3" passed the bridge, its line said "Worker 3", and with "→ taken" in its words Worker 3 counted as a builder
      of the step, so it could not check it; a name per worker, and nobody could). `sideName` (beside `writerName`) makes every
@@ -12057,7 +12067,7 @@ in one commit.
 - **A chat's name with ": " in it** ("Maps: 2"): since B1682 its lines have the name without the colon (`writerName`, "A name is
   never the board's words"), so `wordsOf` reads them as any other chat's. Only a line written before that could be missed, as
   `wordsOf` stops at its first ": "; the store had none on 2026-12-01. The rule stays strict: if it skipped to a later ": ", free
-  words would count again.
+  words would count again. Since B1645 no chat joins under such a name ("A chat's name holds no colon").
 - **Not changed**: `handOut.mjs` `FINISHED_MOVE`, an eleventh reader of a report, still takes " → review" or " → done" after any
   words. It affects only the follow-up: its time, and which worker a step prefers. The other patterns that read the board's own
   words in History stand as they were too, among them the cut, a check run again, and the check lines that the rule

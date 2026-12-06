@@ -2801,6 +2801,8 @@ async function readGap($: EngineInterface, isOver: boolean): Promise<void> {
   // that fails is tried again at the next ping. One read at a time. What failing would look like: a chat says background for hours
   // after a load, for a task whose end note came between the two copies.
   const isForEnds = isGapDue && !isGapReading
+  // Nothing else to read for: no second read beside one that has not answered yet.
+  if (!isForEnds && gapCalls.size === 0) return
   if (isForEnds) isGapReading = true
   try {
     await readGapNow($, isOver, isForEnds)
@@ -3160,16 +3162,20 @@ const early = { turn: false, call: false, clear: false, start: false, end: false
 /** B1645 (fix 6): what the record's turn left for its context while that context is not there yet (`lastTurnOf`). */
 let turnEndTaken: (Pick<TurnContext, 'asked' | 'step' | 'since'>) | null = null
 const isSameTurn = (a: TurnContext['since'], b: TurnContext['since']): boolean => a.prompts === b.prompts && a.turn === b.turn
-/** B1645 (fix 6): the asked and the step of the turn whose end this copy heard alone go into that turn's context, now or once it is set. */
+/**
+ * B1645 (fix 6): the asked and the step of the turn whose end this copy heard alone go into that turn's context: into `lastTurn`
+ * when it is set already, and for every later read of it (`lastTurnOf`), also by the end of that very turn while it still runs
+ * (chat 1's review, 1: its clear is the one that matters).
+ */
 function takeTurnEnd(taken: Pick<TurnContext, 'asked' | 'step'>): void {
   const since = { prompts: promptCount, turn: turnNumber }
-  if (lastTurn !== null && isSameTurn(lastTurn.since, since)) lastTurn = lastTurnOf(lastTurn, { ...taken, since })
-  else turnEndTaken = { ...taken, since }
+  turnEndTaken = { ...taken, since }
+  if (lastTurn !== null) lastTurn = lastTurnOf(lastTurn)
 }
 /** The context of a turn that ended, with what the record's turn left for it (`takeTurnEnd`), when it is that very turn. */
-function lastTurnOf(context: TurnContext, taken: Pick<TurnContext, 'asked' | 'step' | 'since'> | null = turnEndTaken): TurnContext {
+function lastTurnOf(context: TurnContext): TurnContext {
+  const taken = turnEndTaken
   if (taken === null || !isSameTurn(taken.since, context.since)) return context
-  turnEndTaken = null
   return { ...context, asked: context.asked || taken.asked, step: context.step ?? taken.step }
 }
 /** The tasks whose end it heard before that answer, or (B1647) while the result of a call that ran at the load is not read yet. */
@@ -3224,8 +3230,23 @@ const foundIds = new Set<string>()
 let isClearLate = false
 /** This copy's number in its process once its record is written; the record as last written; the number it names for `seq`. */
 let copyNumber = 0
-/** B1645 (fix 3): when this copy began (kept.ts `KeptCopy.born`; 0: its clock did not answer). Never moved by a sleep. */
+/**
+ * B1645 (fix 3; chat 1's review 2, 4, 5): this copy's place among the copies of its process (kept.ts `KeptCopy.born`): the count in
+ * the process's environment, raised at each takeover (`countCopy`). Never a clock: one may fail, or be set back between two loads,
+ * and the newer copy would then never write its record. 0: the process would not count it (the guard is off for this copy).
+ */
 let born = 0
+const COPIES_KEY = 'WORKERS_MOD_COPIES'
+/** Raises the process's count of copies and gives this copy's place in it; 0 when the environment refuses. */
+async function countCopy($: EngineInterface): Promise<number> {
+  try {
+    const before = Number((await $.env.get(COPIES_KEY)) ?? 0)
+    const next = (Number.isSafeInteger(before) && before > 0 ? before : 0) + 1
+    return (await $.env.set(COPIES_KEY, String(next))).deny === undefined ? next : 0
+  } catch {
+    return 0
+  }
+}
 let keptText = ''
 let seqKept = 0
 /** The writes of the record, one after the other; one is due; the due one looks whether the record is still there. */
@@ -3295,12 +3316,16 @@ async function writeCopy($: EngineInterface): Promise<void> {
       // newer copy would write no record any more).
       const bornThere = typeof there?.born === 'number' ? Number(there.born) : 0
       if (born > 0 && bornThere > born) return
-      if (copyNumber > 0 && newest > copyNumber) return
+      // Chat 1's review (3): a record above this copy's number that names no born at all is a copy's from before 0.45.0, so an older
+      // one (the load of this very release, with a late host): this copy takes the number above it and writes, and that copy's own
+      // rule then stops it. A 0.45.0 copy that could not count writes born 0, never none.
+      const isOlderAbove = born > 0 && there !== undefined && there !== null && there.born === undefined && newest > copyNumber
+      if (copyNumber > 0 && newest > copyNumber && !isOlderAbove) return
       if (text === keptText && there !== undefined && newest === copyNumber) return
       // B1645 (fix 3): the number is this copy's once its write went through: after a miss the next try takes one above the newest,
       // never the one another copy wrote meanwhile. What failing would look like: two copies share a number and the older one's late
       // hook writes over the newer one's record (a load then loses the background work, the turn or the question that runs).
-      const mine = copyNumber > 0 ? copyNumber : newest + 1
+      const mine = copyNumber > 0 && !isOlderAbove ? copyNumber : newest + 1
       if (!(await $.state.set(keptRef, { ...record, copy: mine }, { ifVersion: version })).isSet) continue
       copyNumber = mine
       keptText = text
@@ -3424,16 +3449,15 @@ function takeOver($: EngineInterface): Promise<void> {
   return takingOver
 }
 async function takeOverNow($: EngineInterface): Promise<void> {
-  let isClock = true
-  const now = await Promise.resolve($.clock.now()).catch(() => {
-    isClock = false
-    return Date.now()
+  // B1645: counted first, in the order the copies load; a late answer still counts when it comes.
+  const counting = countCopy($).then(place => {
+    born = place
   })
-  born = isClock ? now : 0
+  const now = await Promise.resolve($.clock.now()).catch(() => Date.now())
   takenOverAt = now
   awakeAt = now
   const look = lookAtHost($)
-  const [at, typed] = await Promise.all([withinTime($, look, KEPT_READ_MS), withinTime($, typedWordsLeft($), KEPT_READ_MS)])
+  const [at, typed] = await Promise.all([withinTime($, look, KEPT_READ_MS), withinTime($, typedWordsLeft($), KEPT_READ_MS), withinTime($, counting, KEPT_READ_MS)])
   // 0.32.0, point 1: the words typed before whose turn may still come, so a merged prompt that holds one is reported for it too.
   turnWords = { ...turnWords, typed: [...(typed ?? []), ...turnWords.typed] }
   // Redesign Part 1: the session starts idle; its reports count from 1 in this process.
@@ -4684,7 +4708,10 @@ async function afterOwnTurn($: EngineInterface, e: TurnEndEvent): Promise<void> 
       // B1648: the list of agents is read here too; the next turn may begin while it is (its busy stands before its number does).
       const running = await backgroundNow($)
       if (turnNumber === turnAt.turn && !isInTurn && openForms === 0) await setReport($, 'idle', running)
-      if (turnNumber === turnAt.turn) await say($, 'waiting', e.reason, asked)
+      // B1645 (fix 6, chat 1's review 1): the turn's context as it stands at each use: a late host answer during this end may add the
+      // record's message to another chat and its step (`takeTurnEnd`), and the clear below must see them.
+      const contextNow = (ended: Record<string, unknown> | null): TurnContext => lastTurnOf({ answer: e.answer, asked, ended, step: at.step, since: turnAt })
+      if (turnNumber === turnAt.turn) await say($, 'waiting', e.reason, contextNow(null).asked)
       const told: { ended: Record<string, unknown> | null; pulled: boolean; retry: EndedRetry | null; handover: Handover | null } = { ended: null, pulled: false, retry: null, handover: null }
       // B298: a turn that answered has ended: the board marks the instructions filed before it and still open as missed.
       // Clear after each step: a clear on its way is no turn, nor is the start after it.
@@ -4716,7 +4743,7 @@ async function afterOwnTurn($: EngineInterface, e: TurnEndEvent): Promise<void> 
       }
       // 0.32.0, point 4: what this turn's end leaves for an envelope that comes with a later take (`contextForTake`: only while no
       // new prompt or turn came, and for the same step). The snapshot's asked and counts (chat 1's verifier of 0.31.1, 1 and 11).
-      if (e.reason === 'answer') lastTurn = lastTurnOf({ answer: e.answer, asked, ended: told.ended, step: at.step, since: turnAt })
+      if (e.reason === 'answer') lastTurn = contextNow(told.ended)
       // 0.32.0, point 1: a word the prompt held whose report at the turn's start failed (the board's file unreadable then) is told now.
       const untold = untoldIds.filter(id => !reportedWords.has(id))
       if (untold.length > 0) void reportEntered($, untold).catch(() => null)
@@ -4731,7 +4758,7 @@ async function afterOwnTurn($: EngineInterface, e: TurnEndEvent): Promise<void> 
       }
       // Chat 1's review (2): only at an answered turn's end, as every clear (never after the person's Esc or an error); the ping
       // types it alone later when no answered turn comes.
-      if (heldLine !== null && e.reason === 'answer') await retryHeldLine($, { answer: e.answer, asked, ended: told.ended, step: at.step, since: turnAt }).catch(err => tell($, `The waiting hand-over was not carried out: ${reason(err)}`))
+      if (heldLine !== null && e.reason === 'answer') await retryHeldLine($, contextNow(told.ended)).catch(err => tell($, `The waiting hand-over was not carried out: ${reason(err)}`))
       isEndingTurn = false
       // Clear after each step: a worker that reported is cleared or compacted now, the main chat and the partners
       // compacted at rest; the line the board put out for a free worker is typed in after that, unless a clear is
@@ -4741,10 +4768,11 @@ async function afterOwnTurn($: EngineInterface, e: TurnEndEvent): Promise<void> 
       if (e.reason === 'answer' && told.handover !== null) {
         if (told.handover.envelope !== null) {
           const envelope = told.handover.envelope
-          await carryEnvelope($, envelope, { answer: e.answer, asked, ended: told.ended, step: at.step, since: turnAt }).catch(err => tell($, `The board's hand-over was not carried out: ${reason(err)}`))
+          await carryEnvelope($, envelope, contextNow(told.ended)).catch(err => tell($, `The board's hand-over was not carried out: ${reason(err)}`))
         }
       } else if (e.reason === 'answer' && clearing === null) {
-        await whenTurnEnds($, { ...at, isReported, answer: e.answer, ended: told.ended, asked, retry: told.retry, since: turnAt }).catch(err => tell($, `Not compacted after this task: ${reason(err)}`))
+        const context = contextNow(told.ended)
+        await whenTurnEnds($, { ...at, step: context.step, isReported, answer: e.answer, ended: told.ended, asked: context.asked, retry: told.retry, since: turnAt }).catch(err => tell($, `Not compacted after this task: ${reason(err)}`))
       }
       if (told.pulled) await takeFromBoard($)
     }
@@ -4958,7 +4986,8 @@ export const register: Register = on => {
       isTurnEndTold = false
     }
     // B1645 (fix 6): the end of the record's turn, heard before anything newer and before the host's answer.
-    if (!isDecided && !isDeciding && !early.turn && !early.clear) early.end = true
+    // Chat 1's review (7): also while `decide` waits for its clock: until `goOnFrom` has read `early`, nothing is decided.
+    if (!isDecided && !early.turn && !early.clear) early.end = true
     early.turn = true
     leaveTaken()
     // A popup ask still standing when the turn ends is withdrawn (popup.ts): no call of the turn waits any more.
