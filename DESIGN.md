@@ -11906,6 +11906,36 @@ Tests: test/awayEnded.test.mjs, test/awaySummary.test.mjs (with the keeper), tes
 
 Tests: test/awayBackCard.test.mjs (the card, cut out of board.js), test/awayBackReview.test.mjs (R7, the demo).
 
+- **The clean-up round (2026-12-06, chat 4; review-away6-golive1-2026-12-05.md, chat 1's decision 4):**
+  - **11:** a 41 or 6008 belongs only to the last start of the PC at or before it (no other start between), within ten minutes: a clean
+    restart a few minutes after a crash's start is not called unexpected, in either order. The review's second clause (no 13 since the
+    previous start) is not taken: a shutdown that hangs after its 13 and is forced off writes a real 41 (Microsoft names that case).
+  - **15:** the sleep read's PowerShell starts in a children's thread of its own (`threadedSleepRead`, src/spawnThread.mjs, made at the
+    first read and kept), never on the board's loop.
+  - **R2:** a hearing that kept nothing because a read or a save failed answers null; the CPU limiter then tells that end again at each pass
+    (every 5 s) until a hearing took. A kept summary with the same end and a PC line makes such a hearing do nothing.
+  - **R4:** a start of the PC after the end counts as "down when Away ended" only when it came before the summary was saved (`builtAt`):
+    the board saw the PC running then, so a later unclean stop read at a re-read gives no wrong reason.
+  - **Its review (chat 1's decision, 14:32):** the retry of R2 is backed off per end: told again after 10 s, then 20 s, 40 s and so on,
+    at most every 10 minutes (`RETELL_FIRST_MS`, `RETELL_MOST_MS`); a new end starts afresh, and the keeper logs only the first failure
+    of a streak. GET /api/away-back carries `building` (a build for a newer end is queued or running), and the late read clears "being
+    made" only when it is false. The sleep read's thread is made with the board's marks (`block`, job 'away summary'), so a start it
+    makes on the loop (its fallback) is named in a stall. A 41 or 6008 stamped up to 30 s before its own start (`STAMPED_EARLY_MS`)
+    belongs to that start: one line. The C9 test's cut ends at the if branch's own close.
+  - **R6, a known limit:** the workers' minutes count by the list of workers when the summary is built. A worker removed during the Away
+    loses its minutes (0, still marked known), and a name reused by a new chat inherits the old one's last state. data/history.jsonl writes
+    no line when a lane leaves the list, so the window cannot tell when a worker stopped being listed; closing it needs such a line (a
+    'gone' state written by the history writer), which is more than a clean-up. Rare while the person is away.
+  - **C8:** the card shows "Not known: the saved summary has no numbers for this." for a part marked known whose counts are not numbers,
+    skips entries that are not objects (and asks without an id), and draws inside the refresh's try: a damaged file never shows
+    "undefined" or a made-up 0, and never stops the card.
+  - **C9:** a test cuts the `if (isDemo) {` block after `let demoBack = null` and checks that the demo's import and its one assignment are
+    inside it and named nowhere else in server.mjs.
+  - **D1-D4:** the six reasons go-live 1 wrote are checked word for word against the words today's code writes for the same case; a Seen
+    whose read of the kept file fails says "Not saved: the board could not read the summary just now. Click Seen again." (the write's words
+    stay for a failed save); the read four seconds after "being made" clears those words when the summary is still the same (that build
+    failed); the C6 test checks that a button was drawn before it compares nodes.
+
 ## F125: a test never reaches a real git repository (2026-12-01)
 
 A git that finds GIT_DIR (or GIT_INDEX_FILE and the like) in its environment works on that repository, whatever folder it was started
