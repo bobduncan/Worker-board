@@ -11791,6 +11791,32 @@ data only, nothing on the page yet.
 
 Tests: test/awayEnded.test.mjs, test/awaySummary.test.mjs (with the keeper), test/sleepLog.test.mjs, test/awayBackReview.test.mjs.
 
+- **The card (go-live 2, 2026-12-06; pictures in art-inbox/away-back/card-*.png):** one hidden `#away-back` section in the Overview's head,
+  under the simple bar, so it shows in Simple and Details. public/board.js (`awayback:start`-`end`: `awayBackView`, `sendAwayBackSeen`,
+  `readAwayBack`, `drawAwayBack`) reads GET /api/away-back beside each refresh and draws nothing for null or a summary with `seen`. It shows
+  the title with from-to (a day when not today), how Away ended, **Needs you** first (each ask a `#details=Q<n>` link, with its step), the
+  tasks done (four by title, result checks counted apart), go-lives (landed, refused with the branches), the workers' free and waiting
+  minutes with the minutes the board recorded, and the PC's lines; a line whose record is missing says "Not known: <why>", in plain words that name no file ("the go-live record", "the board's record of the workers", made so in src/awaySummary.mjs). The board's
+  neutral panel look, never amber. **Seen** posts `{ to }`: "Saving…" and disabled while it is out, the card hides on 200, and a refusal
+  shows the board's words in the card with the button usable again.
+- **R7, Seen answers at once:** the keeper marks the `to` of a build that is queued or running. A Seen of an older `to` meanwhile is
+  refused at once with 409 "A newer summary is being made; it shows here in a moment." (shown in the card). Otherwise Seen goes down the
+  chain, which then holds only fast saves, and answers after its save. A Seen whose save fails answers 503 and memory keeps showing the
+  summary unseen (it never claims a save that did not happen), but the Seen is held and written with the next save of the same summary
+  (its PC line, or the next Seen). **Limit:** a board that stops before that save forgets the held Seen, so after its restart the card
+  comes back and the person clicks Seen once more.
+- **The short check of go-live 2 (chat 1's decision 3):** a held Seen is dropped when another summary is saved, so a later Away's card
+  still shows (C1); the "being made" mark is cleared when its build ends or fails, and only a build for a newer end sets the refusal off
+  (C2, C3). A Seen that cannot be saved or read answers "Not saved: the board could not write the summary just now. Click Seen again."
+  without a path; the raw error goes to the log (C4). After a refused Seen the card reads the summary again at once, and once more four
+  seconds after "being made" (C5). The card draws through `once()`, so a refresh with the same summary leaves its Seen button alone (C6).
+  A summary kept by go-live 1 is read with today's not-known words (`keptSummaryOf`, `OLD_REASONS`), as an Away may end before this
+  lands (C7).
+- **The demo** (`--demo`) answers GET with a made-up summary from its own made-up data (fixtures/demo.mjs `demoAwayBack`, marked DEMO
+  ONLY: its asks Q95 and Q96, three done steps, the go-lives not known, a sleep); its Seen answers 200, writes nothing and is kept in memory.
+
+Tests: test/awayBackCard.test.mjs (the card, cut out of board.js), test/awayBackReview.test.mjs (R7, the demo).
+
 ## F125: a test never reaches a real git repository (2026-12-01)
 
 A git that finds GIT_DIR (or GIT_INDEX_FILE and the like) in its environment works on that repository, whatever folder it was started
