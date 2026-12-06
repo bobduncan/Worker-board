@@ -500,10 +500,11 @@ test('another step held too, reported and done: then B15 is told, and its times 
   // Its failed check is 31 minutes old by now: still no "go on" line, the back word first.
   const first = decide({ worker: idle(31), items, envelopes: [], now: at(31) })
   assert.deepEqual([first.envelope?.kind, first.envelope?.back], ['back', KEY])
-  const word = told({ at: at(31), deliveredAt: at(31) })
-  const early = decide({ worker: idle(31 + RESUME_MINUTES - 1), items, envelopes: [word], now: at(31 + RESUME_MINUTES - 1) })
+  // The word went in at 20:29, a few minutes after (its line waited in the mod): the times count from it, not from the stop at 20:24.
+  const word = told({ at: at(36), deliveredAt: at(36) })
+  const early = decide({ worker: idle(36 + RESUME_MINUTES - 1), items, envelopes: [word], now: at(36 + RESUME_MINUTES - 1) })
   assert.deepEqual([early.envelope, early.giveBack], [null, null], 'no "go on" line before resumeAfterMinutes from the told word')
-  const due = decide({ worker: idle(31 + RESUME_MINUTES + 1), items, envelopes: [word], now: at(31 + RESUME_MINUTES + 1) })
+  const due = decide({ worker: idle(36 + RESUME_MINUTES + 1), items, envelopes: [word], now: at(36 + RESUME_MINUTES + 1) })
   assert.deepEqual([due.envelope?.kind, due.envelope?.line], [RESUME_KIND, GO_ON])
   // And the row reads by B15 again, since the failed check's time.
   const row = lane(build({ items: [back15(), b17('done', B17_DONE)], outbox: [], now: at(32) }))
