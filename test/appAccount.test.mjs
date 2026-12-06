@@ -400,7 +400,7 @@ test('the away line links to its ask, and the pause record carries it; the page 
   assert.match(server, /ask: isShowOnly \? null : \{[^]*?action: 'ask', kind: 'decide', title, text: text\.join\('\\n'\), options, advice \}, 'server'/)
   assert.match(server, /action: 'withdraw', id, why \}, 'server'\)/)
   // The review's deadlock: kept after the read, never awaited by it.
-  assert.match(server, /const accountNow = account === null \? null : await loops\.run\('app-account', \(\) => account\.read\(\)\)\n[^]*?void loops\.run\('app-account-ask', \(\) => account\.tend\(\)\)/)
+  assert.match(server, /const accountNow = account === null \? null : await loops\.run\('app-account', \(\) => account\.read\(\)\)\n[^]*?runLater\('app-account-ask', \(\) => account\.tend\(\)\)/)
   const watchCode = await readFile(new URL('../src/appAccount.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(watchCode.slice(watchCode.indexOf('const readNow = async'), watchCode.indexOf('const takeNow')), /tendAsk/, 'the read keeps no ask')
 })

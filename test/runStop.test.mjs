@@ -226,8 +226,10 @@ test('runTests keeps the lines of its reporter where it is told, and beside them
   // Six looks of a minute since the 6th read, and the look after the sleep, which counts as one beat (5 ms).
   assert.equal(readFileSync(`${eventsFile}.quiet`, 'utf8'), String(6 * MIN + 5))
   assert.equal(endings(readFileSync(eventsFile, 'utf8')), 2, 'the lines are still there')
-  const { lookMs, ...stopped } = stoppedRun(eventsFile, dir)
-  assert.deepEqual([stopped, lookMs >= 0 && lookMs < MIN], [{ open: [], quietMs: 6 * MIN + 5 }, true], `${lookMs}`)
+  // Read one look (5 ms) after what was written down, by a fixed time, so a slow PC cannot make that look old.
+  const { at } = JSON.parse(readFileSync(`${eventsFile}.open`, 'utf8'))
+  const { lookMs, ...stopped } = stoppedRun(eventsFile, dir, at + 5)
+  assert.deepEqual([stopped, lookMs], [{ open: [], quietMs: 6 * MIN + 5 }, 5], `${lookMs}`)
 }))
 
 // Mutants: the paths not from the folder, the tests left out, a missing file that throws, an unread quiet time as 0.

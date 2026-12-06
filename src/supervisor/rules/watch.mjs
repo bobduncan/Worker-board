@@ -37,6 +37,7 @@ import { BOARD_TRIES } from '../../refineGate.mjs'
 import { rebuildHoldOf } from '../../goalGuard.mjs'
 import { DEAF_KEEP_MS, deafNotOffMs } from '../../hearing.mjs'
 import { isSleep, stallWords } from '../../stallWords.mjs'
+import { PART_WORDS, callWaitWords } from '../../callTrace.mjs'
 import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
 import { isRethinkHold, rethinkWords } from '../../work/rethink.mjs'
@@ -1565,8 +1566,7 @@ function boardSlow(view) {
   }]
 }
 
-/** B1535: a part of a call as the evidence names it (callTrace.mjs `PARTS`). */
-const PART_WORDS = { beforeBoard: 'before the board took it', lock: 'the loop lock', body: 'reading the call', known: 'the repeat check', begin: 'the call\'s start',decide: 'the hand-over\'s decide', ctx: 'the state it read', action: 'the store', fresh: 'the check of its chat', answered: 'the answer', handout: 'the hand-out' }
+// B1535: a part of a call as the evidence names it (callTrace.mjs `PARTS`); B1718: its words and a wait's live in callTrace.mjs.
 
 /**
  * B1535 (X93): the cause of the slow calls, so a full PC and a busy board read apart: where they waited, the board's own CPU over
@@ -1586,7 +1586,18 @@ function causeWords(cause) {
     + (cause.pc !== null && cause.pc !== undefined && cause.pc.top.length > 0 ? `; busiest at ${secondsOf(cause.pc.at)}: ${cause.pc.top.map(one => `${one.name} ${one.cores} cores`).join(', ')}` : '')
     + (cause.build === 'loop' ? '; the newest state was built in the loop (its thread failed)' : cause.build === 'thread' ? '; the state is built in its thread' : '')
     + holderWords(cause.holders)
+    // B1718: the two probes: node's file threads full, or a file held (callTrace.mjs `fsWhyOf`).
+    + fsWhyWords(cause.fsWhys)
 }
+
+/** B1718: how many slow calls saw node's file threads full, and how many a held file, by the two probes. */
+function fsWhyWords(whys) {
+  const said = [whys?.threads > 0 ? `${whys.threads} waited for node's file threads` : null, whys?.disk > 0 ? `${whys.disk} for a file the disk or another program held` : null].filter(Boolean)
+  return said.length === 0 ? '' : `; by the file probes ${said.join(', ')}`
+}
+
+/** B1718: what the group's calls waited for most inside that part (callTrace.mjs `callCause`, its words `callWaitWords`); nothing for calls traced before B1718. */
+const groupWaitWords = one => (typeof one.wait !== 'string' ? '' : ` (${callWaitWords(one.wait, one.waitPct)})`)
 
 /** B1631: the most characters of the named slow actions; the rest of what the incident keeps is for the cause's other words. */
 const SLOW_WORDS_CHARS = INCIDENT_EVIDENCE_CHARS - 700
@@ -1595,20 +1606,21 @@ const SLOW_WORDS_CHARS = INCIDENT_EVIDENCE_CHARS - 700
  * B1598 (X93, its fifth return), B1631: every slow action by where its calls waited most, the longest waited first ("slow turn-ended:
  * the hand-over's decide 78% of 16 calls, 6 in flight at most, up to 9 state rebuilds in one call; slow take: ..."), and the hand-over
  * decisions that read the state anew with why (callTrace.mjs `slowCause`), so every slow call is named by code. Past SLOW_WORDS_CHARS
- * the last ones are named by their action and part alone ("also slow: note (the loop lock), ..."), so none is left out; only when
+ * the last ones are named by their action and part alone (B1718: and the wait, "also slow: take (the store: git), ..."), so none is left out; only when
  * even those do not fit, the rest is counted ("and 3 more").
  */
 function slowWords(cause) {
   const slow = Array.isArray(cause.slow) ? cause.slow : []
   const full = slow.map(one => [
-    `slow ${one.action}: ${one.part === null || !Number.isFinite(one.pct) ? 'no part marked' : `${PART_WORDS[one.part] ?? one.part} ${one.pct}%`} of ${one.calls} call${one.calls === 1 ? '' : 's'}`
+    `slow ${one.action}: ${one.part === null || !Number.isFinite(one.pct) ? 'no part marked' : `${PART_WORDS[one.part] ?? one.part} ${one.pct}%`}${groupWaitWords(one)} of ${one.calls} call${one.calls === 1 ? '' : 's'}`
       // B1749 (X93): how many of them waited for a whole read because a write came since the last one (callTrace.mjs `slowActionsOf`).
       + (one.afterWrite > 0 ? `, ${one.afterWrite} after a write` : ''),
     Number.isFinite(one.inFlight) ? `${one.inFlight} in flight at most` : null,
     !Number.isFinite(one.rebuilds) ? null : one.rebuilds === 0 ? 'no state rebuild' : `up to ${one.rebuilds} state rebuild${one.rebuilds === 1 ? '' : 's'} in one call`,
   ].filter(Boolean).join(', '))
-  const short = slow.map(one => `${one.action} (${one.part === null ? 'no part marked' : PART_WORDS[one.part] ?? one.part})`)
-  // The first `count` in full, the others up to `named` by action and part alone, the rest counted.
+  // B1718 (chat 1's review, finding 11): with the wait, so two groups of one action and part never read alike.
+  const short = slow.map(one => `${one.action} (${one.part === null ? 'no part marked' : PART_WORDS[one.part] ?? one.part}${typeof one.wait === 'string' ? `: ${callWaitWords(one.wait)}` : ''})`)
+  // The first `count` in full, the others up to `named` by action, part and wait alone, the rest counted.
   const wordsOf = (count, named) => {
     const rest = [...short.slice(count, named), ...(named < slow.length ? [`and ${slow.length - named} more`] : [])]
     return [...full.slice(0, count), ...(rest.length === 0 ? [] : [`also slow: ${rest.join(', ')}`])]

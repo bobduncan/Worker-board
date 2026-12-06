@@ -17,6 +17,7 @@ import { dirname } from 'node:path'
 import { withHolds } from './rebuildMarks.mjs'
 import { JUMP_MS, MOST_NAMED, SLEEP_MS, stallOf } from './stallWords.mjs'
 import { writeUnflushed } from './write.mjs'
+import { outsideCall } from './callTrace.mjs'
 
 /** A delay of the event loop, or a work call's wait, longer than this is a stall. */
 export const STALL_MS = 2000
@@ -124,7 +125,8 @@ export function stallLog({ now = Date.now, overMs = STALL_MS, most = MOST_STALLS
   const keep = stall => {
     stalls.push(stall)
     if (stalls.length > most) stalls = stalls.slice(-most)
-    void save()
+    // B1718 (chat 1's short check, R5): its file calls are no work call's own.
+    outsideCall(() => void save())
     return stall
   }
 

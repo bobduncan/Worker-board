@@ -404,3 +404,23 @@ test('B1579, the 21:12:21 case: a stall no rebuild part held reads as the other 
   // The stall itself in the evidence names its holder too.
   assert.match(words({ lateCalls: late, stalls: withHolds([{ ...stall, at: at + 1000, ms: 4300 }], big), slowCause: null }), /held by the state rebuild's copy back 4\.2 s/)
 })
+
+test('B1718 (chat 1\'s short check R4): two slow groups of one action and part that waited for different things read apart in the short form too', async t => {
+  const s = await store(t)
+  const now = answeredAt(HOUR.at(-1)) + 1000
+  const name = n => `some-action-${String(n).padStart(2, '0')}`
+  const bulk = Array.from({ length: 24 }, (_, n) => ({
+    request: `s-${now - 60_000 + n}-1`, sent: now - 60_000 + n, arrived: now - 60_000 + n + 5, action: name(n), marks: { ctx: 5500, answered: 6000 }, total: 20_000 - n * 100, beforeBoard: 5, inFlight: 12, rebuilds: 14,
+  }))
+  // Two takes that waited in the store's part, one for git and one for a flush: the shortest waited, so named short, last.
+  const take = (n, wait) => ({
+    request: `s-${now - 50_000 + n}-1`, sent: now - 50_000 + n, arrived: now - 50_000 + n + 5, action: 'take', marks: { ctx: 10, action: 5500, answered: 5600 }, total: 5610 - n, beforeBoard: 5,
+    waits: { action: { [wait]: 5000, rest: 490 } },
+  })
+  const found = slowFinding([...bulk, take(1, 'git'), take(2, 'flush')], now)
+  const [id] = (await recordFindings([found], { work: s.work })).opened
+  const kept = await s.evidence(id)
+  assert.ok(kept.length <= INCIDENT_EVIDENCE_CHARS, `${kept.length} characters`)
+  assert.match(kept, /; also slow: .*take \(the store: git\)/, kept)
+  assert.match(kept, /; also slow: .*take \(the store: flush\)/, kept)
+})
