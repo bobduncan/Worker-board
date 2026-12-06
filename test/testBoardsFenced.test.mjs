@@ -1,8 +1,8 @@
 // S6 of the PC plan (chat 1, 2026-12-06): the boards the tests start stay in the heavy run's fence, and quiet.
 // - A keeper started through WMI (src/keeperStart.mjs, F10) is a child of WmiPrvSE, not of the test: it ran at Normal on all cores, outside
-//   the run's fence. Under a heavy run (HEAVY_RUN_MASK and HEAVY_RUN_PRIORITY of tools/one-at-a-time.mjs) the same PowerShell call now makes
-//   it at the fence's priority and puts it, and any child it has by then, on the fence's cores; a later child inherits both. Outside a heavy
-//   run the call is as before, byte for byte (the person's boards, land.ps1's restarts, watch-boards).
+//   the run's fence. Under a heavy run (HEAVY_RUN_MASK and HEAVY_RUN_PRIORITY of tools/one-at-a-time.mjs), and only for a test's keeper, the
+//   same PowerShell call now makes it at the fence's priority and puts it on the fence's cores; its board, started later, inherits both.
+//   Anything else is as before, byte for byte (the person's boards, land.ps1's restarts, watch-boards).
 // - A test board runs no CPU limiter (WORKER_BOARD_CPU=off, given by tools/test.mjs): no PowerShell listing every few seconds per board.
 //   The limiter's own board tests set it back on.
 import '../src/gitEnv.mjs' // first (F125)
@@ -15,44 +15,73 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { keeperFence, parseCreated, powershell, startKeeper, wmiCreateScript } from '../src/keeperStart.mjs'
+import { keeperCommandLine, keeperFence, parseCreated, powershell, startKeeper, wmiCreateScript } from '../src/keeperStart.mjs'
 import { removeDir } from './tempDir.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures', 'mods']
 const windows = { skip: process.platform !== 'win32' ? 'Windows only' : false, timeout: 180_000 }
 const LINE = '"C:\\node.exe" "C:\\b\\server.mjs" --log'
-// The WMI start as it was before S6, written out: outside a heavy run it stays exactly this.
+// The WMI start as it was before S6, written out: outside a test's heavy run it stays exactly this.
 const BEFORE = '$class = Get-CimClass -ClassName Win32_ProcessStartup; $startup = New-CimInstance -CimClass $class -ClientOnly -Property @{ ShowWindow = [uint16]0 }; '
   + `$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${LINE}'; CurrentDirectory = 'C:\\b'; ProcessStartupInformation = $startup }; `
   + 'Write-Output "ret=$($made.ReturnValue) pid=$($made.ProcessId)"'
+// A test's environment (B1789's marker), and a heavy run's fence.
+const IN_TEST = { WORKER_BOARD_TEST_APPS: 'C:\\t\\apps' }
+const FENCE = { HEAVY_RUN_MASK: '0xFFFFF0', HEAVY_RUN_PRIORITY: 'BelowNormal' }
+const TEST_LINE = keeperCommandLine({ node: 'C:\\node.exe', dir: 'C:\\b', args: ['--test-apps', 'C:\\t\\apps'] })
 
-test('S6: the fence of the heavy run a keeper is started in: its mask and its priority, both or none', () => {
-  assert.deepEqual(keeperFence({ HEAVY_RUN_MASK: '0xFFFFF0', HEAVY_RUN_PRIORITY: 'BelowNormal' }), { mask: 0xFFFFF0n, priority: 'BelowNormal' })
-  assert.deepEqual(keeperFence({ HEAVY_RUN_MASK: '0xf00000', HEAVY_RUN_PRIORITY: 'Idle' }), { mask: 0xF00000n, priority: 'Idle' })
-  for (const env of [{}, undefined, { HEAVY_RUN_MASK: '0xFFFFF0' }, { HEAVY_RUN_PRIORITY: 'BelowNormal' }, { HEAVY_RUN_MASK: '0x0', HEAVY_RUN_PRIORITY: 'BelowNormal' },
-    { HEAVY_RUN_MASK: 'FFFFF0', HEAVY_RUN_PRIORITY: 'BelowNormal' }, { HEAVY_RUN_MASK: '0xFFFFF0', HEAVY_RUN_PRIORITY: 'Normal' }]) {
-    assert.equal(keeperFence(env), null, JSON.stringify(env))
+test('S6: the fence of the heavy run a test\'s keeper is started in: its mask and its priority, both or none; never a real keeper\'s', () => {
+  assert.deepEqual(keeperFence({ ...IN_TEST, ...FENCE }), { mask: 0xFFFFF0n, priority: 'BelowNormal' })
+  assert.deepEqual(keeperFence({ NODE_TEST_CONTEXT: 'child-v8', HEAVY_RUN_MASK: '0xf00000', HEAVY_RUN_PRIORITY: 'Idle' }), { mask: 0xF00000n, priority: 'Idle' })
+  for (const env of [{}, { HEAVY_RUN_MASK: '0xFFFFF0' }, { HEAVY_RUN_PRIORITY: 'BelowNormal' }, { HEAVY_RUN_MASK: '0x0', HEAVY_RUN_PRIORITY: 'BelowNormal' },
+    { HEAVY_RUN_MASK: 'FFFFF0', HEAVY_RUN_PRIORITY: 'BelowNormal' }, { HEAVY_RUN_MASK: '0xFFFFF0', HEAVY_RUN_PRIORITY: 'Normal' },
+    { HEAVY_RUN_MASK: '0xFFFFF0', HEAVY_RUN_PRIORITY: 'constructor' }, { HEAVY_RUN_MASK: '0xFFFFF0', HEAVY_RUN_PRIORITY: 'toString' }]) {
+    assert.equal(keeperFence({ ...IN_TEST, ...env }), null, JSON.stringify(env))
   }
+  assert.equal(keeperFence(undefined), null)
+  // A real board started by hand inside a queued run (no test marker): no fence (chat 1's review).
+  assert.equal(keeperFence(FENCE), null, 'no test marker, no fence')
 })
 
-test('S6: the WMI start in a fence is made at its priority, then put on its cores with any child it has; outside one, as before', async () => {
+test('S6: the WMI start in a fence is made at its priority, then its own cores are set and read back; nothing found by its parent\'s pid; outside one, as before', async () => {
   assert.equal(wmiCreateScript(LINE, 'C:\\b'), BEFORE)
   assert.equal(wmiCreateScript(LINE, 'C:\\b', null), BEFORE)
   const fenced = wmiCreateScript(LINE, 'C:\\b', { mask: 0xFFFFF0n, priority: 'BelowNormal' })
   assert.match(fenced, /-Property @\{ ShowWindow = \[uint16\]0; PriorityClass = \[uint32\]16384 \};/)
   assert.match(wmiCreateScript(LINE, 'C:\\b', { mask: 0xF00000n, priority: 'Idle' }), /PriorityClass = \[uint32\]64 \};/)
-  assert.match(fenced, /\$mask = \[IntPtr\]\[long\]16777200;/)
-  const [made, set, children] = ['Invoke-CimMethod', 'ProcessorAffinity = $mask', 'ParentProcessId=']
-  assert.ok(fenced.indexOf(made) < fenced.indexOf(set) && fenced.indexOf(set) < fenced.indexOf(children), 'made, then its cores set, then its children looked for (a later child inherits)')
-  assert.ok(fenced.endsWith('Write-Output "ret=$($made.ReturnValue) pid=$($made.ProcessId)"'), 'the answer startKeeper reads, unchanged')
-  // startKeeper takes the fence from its environment.
+  assert.match(fenced, /\$p\.ProcessorAffinity = \[IntPtr\]\[long\]16777200;/)
+  assert.match(fenced, /if \(\$p\.ProcessorAffinity\.ToInt64\(\) -eq 16777200\) \{ \$fenced = 1 \}/, 'fenced=1 only when the cores read back as the fence\'s')
+  assert.match(wmiCreateScript(LINE, 'C:\\b', { mask: 0xFFFFFFFFFFFFFFFFn, priority: 'Idle' }), /\[IntPtr\]\[long\]-1;.*-eq -1\)/, 'all 64 cores: the signed long')
+  assert.ok(fenced.indexOf('Invoke-CimMethod') < fenced.indexOf('$p.ProcessorAffinity ='), 'made, then its cores set (its board, started later, inherits them)')
+  // Chat 1's review: pids are given out again, and an orphan keeps its dead parent's pid: no process is looked up by its parent's.
+  assert.doesNotMatch(fenced, /ParentProcessId/)
+  assert.ok(fenced.endsWith('Write-Output "ret=$($made.ReturnValue) pid=$($made.ProcessId) fenced=$fenced"'), 'the answer startKeeper reads, with the fence\'s word')
+  assert.deepEqual([parseCreated('ret=0 pid=42 fenced=1\r\n'), parseCreated('ret=0 pid=42 fenced=0'), parseCreated('ret=9 pid= fenced=0')], [{ ret: 0, pid: 42, fenced: true }, { ret: 0, pid: 42, fenced: false }, { ret: 9, pid: null, fenced: false }])
+  assert.deepEqual(parseCreated('ret=0 pid=42'), { ret: 0, pid: 42 }, 'without a fence the answer is read as before')
+  // startKeeper takes the fence from a test's environment only: with a fence and no marker (a real board started by hand inside a queued
+  // run), the script before S6, byte for byte.
   const scripts = []
-  const run = async script => { scripts.push(script); return 'ret=0 pid=42' }
-  for (const env of [{ HEAVY_RUN_MASK: '0xFFFFF0', HEAVY_RUN_PRIORITY: 'BelowNormal' }, {}]) {
-    assert.deepEqual(await startKeeper({ dir: 'C:\\b', node: 'C:\\node.exe', env, platform: 'win32', run, log: () => {} }), { pid: 42, how: 'wmi', why: null })
+  const run = async script => { scripts.push(script); return script.includes('fenced=') ? 'ret=0 pid=42 fenced=1' : 'ret=0 pid=42' }
+  const logged = []
+  for (const env of [{ ...IN_TEST, ...FENCE }, IN_TEST, FENCE, {}]) {
+    assert.deepEqual(await startKeeper({ dir: 'C:\\b', node: 'C:\\node.exe', env, platform: 'win32', run, log: (dir, text) => logged.push(text) }), { pid: 42, how: 'wmi', why: null })
   }
-  assert.deepEqual(scripts, [fenced, BEFORE])
+  assert.deepEqual(scripts, [wmiCreateScript(TEST_LINE, 'C:\\b', { mask: 0xFFFFF0n, priority: 'BelowNormal' }), wmiCreateScript(TEST_LINE, 'C:\\b'), BEFORE, BEFORE])
+  assert.deepEqual(logged, [], 'a fence that took, or none asked for: no log line')
+})
+
+test('S6: a fence that did not take is one line in the board log; the keeper runs all the same, with no second try', async () => {
+  for (const answer of ['ret=0 pid=42 fenced=0', 'ret=0 pid=42']) {
+    const scripts = []
+    const logged = []
+    const started = await startKeeper({ dir: 'C:\\b', node: 'C:\\node.exe', env: { ...IN_TEST, ...FENCE }, platform: 'win32', run: async script => { scripts.push(script); return answer }, log: (dir, text) => logged.push([dir, text]) })
+    assert.deepEqual(started, { pid: 42, how: 'wmi', why: null }, answer)
+    assert.equal(scripts.length, 1, `${answer}: one start, no retry`)
+    assert.equal(logged.length, 1, answer)
+    assert.equal(logged[0][0], 'C:\\b')
+    assert.match(logged[0][1], /keeper \(process 42\) runs outside the test run's fence: its cores could not be set to fffff0/)
+  }
 })
 
 /** `pid` and its node children (not the console host Windows gives a process made without one) as `<pid> <priority class> <affinity>`. */
@@ -61,7 +90,7 @@ async function stateOf(pid) {
   return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
 }
 
-test('S6, the real case: a process made through WMI in a fence runs at its priority on its cores, and so does the child it starts at once', windows, async t => {
+test('S6, the real case: a process made through WMI in a fence runs at its priority on its cores (fenced=1), and a child it starts later inherits both', windows, async t => {
   const dir = await mkdtemp(join(tmpdir(), 's6-wmi-'))
   let pid = null
   t.after(async () => {
@@ -73,17 +102,18 @@ test('S6, the real case: a process made through WMI in a fence runs at its prior
   const outer = /^0x[0-9a-f]+$/i.test(process.env.HEAVY_RUN_MASK ?? '') ? BigInt(process.env.HEAVY_RUN_MASK) & all : all
   const mask = 1n << BigInt(outer.toString(2).length - 1)
   const script = join(dir, 'parent.mjs')
-  // The child is started at the parent's first moment: the closest a keeper's board comes to the start.
-  await writeFile(script, "import { spawn } from 'node:child_process'\nspawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true })\nsetTimeout(() => {}, 60000)\n")
+  // The child is started seconds after the start, as a keeper starts its board: nothing sets it, it inherits from its parent.
+  await writeFile(script, "import { spawn } from 'node:child_process'\nsetTimeout(() => spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true }), 5000)\nsetTimeout(() => {}, 60000)\n")
   const made = parseCreated(await powershell(wmiCreateScript(`"${process.execPath}" "${script}"`, dir, { mask, priority: 'BelowNormal' })))
   assert.equal(made?.ret, 0, JSON.stringify(made))
   pid = made.pid
+  assert.equal(made.fenced, true, 'the cores read back as the fence\'s')
   let seen = []
-  for (const until = Date.now() + 30_000; Date.now() < until; await new Promise(done => setTimeout(done, 500))) {
+  for (const until = Date.now() + 40_000; Date.now() < until; await new Promise(done => setTimeout(done, 500))) {
     seen = await stateOf(pid)
     if (seen.length >= 2) break
   }
-  assert.equal(seen.length, 2, `the process and its child; saw: ${seen.join(' | ')}`)
+  assert.equal(seen.length, 2, `the process and its later child; saw: ${seen.join(' | ')}`)
   for (const line of seen) assert.match(line, new RegExp(`^\\d+ BelowNormal ${mask}$`), seen.join(' | '))
 })
 

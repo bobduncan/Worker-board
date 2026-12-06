@@ -44,6 +44,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { awakeClock } from '../src/awakeClock.mjs'
 import { quietTime } from '../src/runStop.mjs'
 import { WHOLE_WHY, endings, ownFailures, readRun } from '../src/testEvents.mjs'
+import { fencePriority } from '../src/fencePriority.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
 import { startedDirectly } from './one-at-a-time.mjs'
@@ -74,8 +75,6 @@ export function filesAtOnce(threads, atOnce) {
 }
 
 export const LOW = os.constants.priority.PRIORITY_BELOW_NORMAL
-/** S5: the fence's priority (HEAVY_RUN_PRIORITY) as node's number: the highest a run inside the fence may go. */
-export const FENCE_NICE = Object.freeze({ BelowNormal: os.constants.priority.PRIORITY_BELOW_NORMAL, Idle: os.constants.priority.PRIORITY_LOW })
 /** F68: the priority of land.ps1's rerun alone of a failed file. */
 export const NORMAL = os.constants.priority.PRIORITY_NORMAL
 const { PRIORITY_LOW, PRIORITY_ABOVE_NORMAL, PRIORITY_HIGH, PRIORITY_HIGHEST } = os.constants.priority
@@ -374,8 +373,8 @@ export function runTests({
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
-  // grow as the priority falls.
-  const fenceCap = FENCE_NICE[env.HEAVY_RUN_PRIORITY] ?? null
+  // grow as the priority falls (S6: the one table of the words is src/fencePriority.mjs).
+  const fenceCap = fencePriority(env.HEAVY_RUN_PRIORITY)?.nice ?? null
   if (fenceCap !== null && fenceCap > priority) priority = fenceCap
   const lower = (...args) => {
     try {

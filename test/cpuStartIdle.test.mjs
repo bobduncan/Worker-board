@@ -60,6 +60,8 @@ const stillRunning = script => ps(`@(Get-CimInstance Win32_Process -Filter "Name
  * within seconds, and an orphan of the old process would then count as the keeper's child; seen with a lingering probe, 2026-11-14).
  */
 const childOf = (keeper, script) => Number(ps(`(Get-CimInstance Win32_Process -Filter "ParentProcessId=${keeper}" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' } | Select-Object -First 1).ProcessId`))
+/** The program name of `pid`'s parent (WmiPrvSE.exe for a process made through WMI), or '' when unknown. */
+const parentNameOf = pid => ps(`$up = (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").ParentProcessId; if ($up) { (Get-CimInstance Win32_Process -Filter "ProcessId=$up").Name }`)
 
 /** Until `pids` all read as `want` ("Normal <mask>"), at most 60 s; what was last seen. */
 async function untilState(pids, want) {
@@ -118,6 +120,10 @@ test('F24b through start-board.mjs, under F10: the keeper is made by WMI and inh
   const started = startLow([join(ROOT, 'start-board.mjs'), '--demo', '--port', String(port), '--owner', String(process.pid)], { cwd: ROOT })
   const keeper = Number(started.stdout.match(/process (\d+)/)?.[1])
   assert.ok(Number.isInteger(keeper), `${started.stdout} ${started.stderr}`)
+  // S6 (chat 1's review): in a Low fence the fence's cores are the two the chat's start had, so the cores alone cannot tell WMI's keeper
+  // from a child's: the route is read as well.
+  assert.doesNotMatch(started.stdout, /started as a child/, 'made through WMI')
+  assert.equal(parentNameOf(keeper).toLowerCase(), 'wmiprvse.exe', 'the keeper is a child of WMI\'s provider host, not of the chat\'s start')
   const board = childOf(keeper, `server.mjs --demo --port ${port}`)
   assert.ok(Number.isInteger(board) && board > 0, 'the keeper has its board')
   const seen = await untilState([keeper, board], `Normal ${WMI_CORES.toString()}`)

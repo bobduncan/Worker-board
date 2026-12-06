@@ -16,7 +16,8 @@ import { join } from 'node:path'
 
 import { startEnv } from './keeper.mjs'
 import { inUtf8, parsePsJson } from './psText.mjs'
-import { keeperTestArgs } from './testApps.mjs'
+import { fencePriority } from './fencePriority.mjs'
+import { isTestRun, keeperTestArgs } from './testApps.mjs'
 
 /** How long the WMI start may take (a loaded PC: PowerShell's cold start and three CIM calls pass 10 s; chat 1's review). */
 export const WMI_START_MS = 30_000
@@ -54,45 +55,46 @@ export function keeperCommandLine({ node, dir, args = [] }) {
 export const psQuote = text => `'${String(text).replace(/'/g, "''")}'`
 
 /**
- * S6 (PC plan; chat 1, 2026-12-06): Win32_ProcessStartup's PriorityClass for a heavy run's priority (tools/one-at-a-time.mjs FENCE_PRIORITY).
- * A keeper made through WMI is WmiPrvSE's child, so it inherits nothing of the test that starts it: inside a heavy run it ran at Normal
- * on all cores, outside the run's fence.
+ * S6 (PC plan; chat 1, 2026-12-06): the fence of the heavy run a TEST's keeper is started in (HEAVY_RUN_MASK and HEAVY_RUN_PRIORITY, both
+ * or none; the priority a word of src/fencePriority.mjs): `{ mask, priority }`, or null. A keeper made through WMI is WmiPrvSE's child,
+ * so it inherits nothing of the test that starts it: inside a heavy run it ran at Normal on all cores, outside the run's fence. Only a
+ * test's (isTestRun, B1789): a real board started by hand inside a queued run keeps the start it always had. PURE.
  */
-export const START_PRIORITY = Object.freeze({ BelowNormal: 16384, Idle: 64 })
-
-/** The fence of the heavy run `env` is in (HEAVY_RUN_MASK and HEAVY_RUN_PRIORITY, both or none): `{ mask, priority }`, or null. PURE. */
 export function keeperFence(env) {
+  if (!isTestRun(env)) return null
   const hex = env?.HEAVY_RUN_MASK
   const priority = env?.HEAVY_RUN_PRIORITY
-  if (typeof hex !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(hex) || BigInt(hex) === 0n || !Object.hasOwn(START_PRIORITY, priority ?? '')) return null
+  if (typeof hex !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(hex) || BigInt(hex) === 0n || fencePriority(priority) === null) return null
   return { mask: BigInt(hex), priority }
 }
 
 /**
  * The PowerShell that makes the process through WMI, hidden, in `dir`, and prints `ret=<ReturnValue> pid=<ProcessId>` (the return
  * value 0 is a start; 2 access denied, 3 insufficient privilege, 8 unknown failure, 9 path not found, 21 invalid parameter).
- * S6: with a `fence` (keeperFence) the process is made at the fence's priority and then put on its cores, and so is any child it has
- * by then; a child it starts later inherits both from it. Without one the script is as before.
+ * S6: with a `fence` (keeperFence) the process is made at the fence's priority and then put on its cores, and the line ends in
+ * ` fenced=1` when its cores read back as the fence's (` fenced=0` when not). Only the process itself: a child it starts later (the
+ * keeper's board, seconds later) inherits both from it; no process is looked up by its parent's pid (pids are given out again: an orphan
+ * of a dead process with that pid would be pinned; chat 1's review). Without a fence the script is as before, byte for byte.
  */
 export function wmiCreateScript(commandLine, dir, fence = null) {
+  const mask = fence === null ? null : BigInt.asIntN(64, fence.mask)
   return [
     '$class = Get-CimClass -ClassName Win32_ProcessStartup',
-    `$startup = New-CimInstance -CimClass $class -ClientOnly -Property @{ ShowWindow = [uint16]0${fence === null ? '' : `; PriorityClass = [uint32]${START_PRIORITY[fence.priority]}`} }`,
+    `$startup = New-CimInstance -CimClass $class -ClientOnly -Property @{ ShowWindow = [uint16]0${fence === null ? '' : `; PriorityClass = [uint32]${fencePriority(fence.priority).win32Class}`} }`,
     `$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psQuote(commandLine)}; CurrentDirectory = ${psQuote(dir)}; ProcessStartupInformation = $startup }`,
     ...(fence === null ? [] : [
-      `if ($made.ReturnValue -eq 0) { $mask = [IntPtr][long]${BigInt.asIntN(64, fence.mask)}; `
-      + 'try { (Get-Process -Id $made.ProcessId -ErrorAction Stop).ProcessorAffinity = $mask } catch { }; '
-      + `foreach ($id in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($made.ProcessId)" | ForEach-Object { $_.ProcessId })) { try { $p = Get-Process -Id $id -ErrorAction Stop; $p.ProcessorAffinity = $mask; $p.PriorityClass = '${fence.priority}' } catch { } } }`,
+      `$fenced = 0; if ($made.ReturnValue -eq 0) { try { $p = Get-Process -Id $made.ProcessId -ErrorAction Stop; $p.ProcessorAffinity = [IntPtr][long]${mask}; `
+      + `$p.Refresh(); if ($p.ProcessorAffinity.ToInt64() -eq ${mask}) { $fenced = 1 } } catch { } }`,
     ]),
-    'Write-Output "ret=$($made.ReturnValue) pid=$($made.ProcessId)"',
+    `Write-Output "ret=$($made.ReturnValue) pid=$($made.ProcessId)${fence === null ? '' : ' fenced=$fenced'}"`,
   ].join('; ')
 }
 
-/** What the script printed, read: `{ ret, pid }`, or null for anything else. */
+/** What the script printed, read: `{ ret, pid }` (with `fenced`, true or false, when the script had a fence), or null for anything else. */
 export function parseCreated(text) {
-  const found = /ret=(\d+) pid=(\d*)/.exec(String(text ?? ''))
+  const found = /ret=(\d+) pid=(\d*)(?: fenced=([01]))?/.exec(String(text ?? ''))
   if (found === null) return null
-  return { ret: Number(found[1]), pid: found[2] === '' ? null : Number(found[2]) }
+  return { ret: Number(found[1]), pid: found[2] === '' ? null : Number(found[2]), ...(found[3] === undefined ? {} : { fenced: found[3] === '1' }) }
 }
 
 /** Runs a PowerShell script hidden, behind psText.mjs's UTF-8 rule (B1712); resolves to its output, rejects when it fails or takes longer than `timeoutMs`. */
@@ -154,10 +156,15 @@ export async function startKeeper({ dir, args = [], node = process.execPath, run
     const since = now() - 5000
     let unsure = false
     try {
-      const made = parseCreated(await run(wmiCreateScript(commandLine, dir, keeperFence(env))))
+      const fence = keeperFence(env)
+      const made = parseCreated(await run(wmiCreateScript(commandLine, dir, fence)))
       if (made === null) { why = 'WMI gave no answer that could be read'; unsure = true }
       else if (made.ret !== 0 || !Number.isInteger(made.pid)) why = `Win32_Process.Create answered ${made.ret}`
-      else return { pid: made.pid, how: 'wmi', why: null }
+      else {
+        // S6: a fence that did not take is said once, in the log; no retry (the keeper runs, outside the test run's cores).
+        if (fence !== null && made.fenced !== true) log(dir, `the keeper (process ${made.pid}) runs outside the test run's fence: its cores could not be set to ${fence.mask.toString(16)}`)
+        return { pid: made.pid, how: 'wmi', why: null }
+      }
     } catch (error) {
       why = error instanceof Error ? error.message : String(error)
       unsure = !/ENOENT/.test(why)
