@@ -80,9 +80,9 @@ const jsonLines = (text, from, to, atOf) => {
  * that cannot be read and may lie in the window makes the count "not known" (review 9).
  */
 export function goLivesOf(text, from, to) {
-  if (typeof text !== 'string') return notKnown('data/landings.jsonl could not be read')
+  if (typeof text !== 'string') return notKnown('the go-live record could not be read')
   const { lines, brokenInside } = jsonLines(text, from, to, line => Date.parse(line.at))
-  if (brokenInside) return notKnown('a line of data/landings.jsonl in that time cannot be read')
+  if (brokenInside) return notKnown('the go-live record has a line from that time that cannot be read')
   const inside = lines.filter(line => { const at = Date.parse(line.at); return Number.isFinite(at) && at >= from && at <= to })
   const refused = inside.filter(line => line.result === 'refused')
   return {
@@ -106,13 +106,13 @@ export const WORKERS_BASIS = 'only the minutes the board ran (data/history.jsonl
  * that could not be read, a line that cannot be read in that time (review 9), or a record that begins after Away went on.
  */
 export function workersOf(text, from, to, { aliveAt = null, names } = {}) {
-  if (typeof text !== 'string') return notKnown('data/history.jsonl could not be read')
+  if (typeof text !== 'string') return notKnown("the board's record of the workers could not be read")
   if (names === null) return notKnown('the list of workers could not be read')
   const listed = Array.isArray(names) ? new Set(names) : null
-  if (jsonLines(text, from, to, line => line.at).brokenInside) return notKnown('a line of data/history.jsonl in that time cannot be read')
+  if (jsonLines(text, from, to, line => line.at).brokenInside) return notKnown("the board's record of the workers has a line from that time that cannot be read")
   const lines = parseHistory(text).filter(line => !isCameDown(line))
-  if (lines.length === 0) return notKnown('data/history.jsonl has no line')
-  if (lines[0].at > from) return notKnown('data/history.jsonl begins after Away went on')
+  if (lines.length === 0) return notKnown("the board's record of the workers is empty")
+  if (lines[0].at > from) return notKnown("the board's record of the workers begins after Away went on")
   const clip = (a, b) => Math.max(0, Math.min(b, to) - Math.max(a, from))
   const upTo = lines.filter(line => line.at <= to)
   const gaps = gapsOf(upTo, to, Number.isFinite(aliveAt) ? aliveAt : null)
@@ -165,11 +165,30 @@ export function awaySummary(ended, records, builtAt) {
   }
 }
 
-/** A kept summary (data/away-back.json's text) as it was written, or null for one that is not there, broken, or of no Away. */
+/**
+ * C7: the not-known reasons go-live 1 wrote, which named files, and their plain words now. A summary kept by go-live 1 (an Away that
+ * ended before this landed) is read with the new words.
+ */
+export const OLD_REASONS = Object.freeze({
+  'data/landings.jsonl could not be read': 'the go-live record could not be read',
+  'a line of data/landings.jsonl in that time cannot be read': 'the go-live record has a line from that time that cannot be read',
+  'data/history.jsonl could not be read': "the board's record of the workers could not be read",
+  'a line of data/history.jsonl in that time cannot be read': "the board's record of the workers has a line from that time that cannot be read",
+  'data/history.jsonl has no line': "the board's record of the workers is empty",
+  'data/history.jsonl begins after Away went on': "the board's record of the workers begins after Away went on",
+})
+const PARTS = ['needsYou', 'done', 'goLives', 'workers']
+
+/** A kept summary (data/away-back.json's text) as it was written (C7: old reasons in today's words), or null for one that is not there, broken, or of no Away. */
 export function keptSummaryOf(text) {
   try {
     const kept = JSON.parse(String(text))
-    return kept !== null && typeof kept === 'object' && Number.isFinite(kept.to) ? kept : null
+    if (kept === null || typeof kept !== 'object' || !Number.isFinite(kept.to)) return null
+    for (const part of PARTS) {
+      const line = kept[part]
+      if (line !== null && typeof line === 'object' && line.known === false && Object.hasOwn(OLD_REASONS, line.why)) kept[part] = { ...line, why: OLD_REASONS[line.why] }
+    }
+    return kept
   } catch {
     // Broken: as if none was kept (a new end of Away writes it anew).
     return null
