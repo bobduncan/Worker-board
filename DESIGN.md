@@ -12072,11 +12072,17 @@ answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read 
   (test/boardStarts.mjs): every start of server.mjs or start-board.mjs in test/ keeps process.env or names the marker. A start is a call of
   node's or of a function of the file that starts one, whose program's words name the board's file, written out or through a name of the
   file (SCRIPT, a script in a string). Its environment is read through options, consts, functions and a helper's parameters at every call;
-  a direct start of node's without one inherits; anything it cannot read is lost. A start in a string goes by the start that runs that
+  a direct start of node's without one inherits; anything it cannot read is lost. An env object and an options object are read in
+  their order: the last part that can set the marker (or env) decides, a key that empties it, a computed key (but [TEST_APPS]) or a
+  spread it cannot read makes it lost. In an env object a spread of a helper's parameter is followed to every call (left out, it adds
+  nothing) and a bracketed choice both ways; in an options object only a helper's parameter is followed. A const counts only in a block
+  around the start and unchanged up to it (no `x =`, delete, marker or `[…]` set, Object.assign); a let, a name with a var, and a
+  callback's parameter are not read; cleanEnv's copy is not the test's (it drops NODE_TEST_CONTEXT), and outsideQueue's only in
+  lineServerBoard.test.mjs. A KEEPS line excuses exactly as many lost starts as it counts (one unless it says). A start in a string goes by the start that runs that
   string; one in code goes by its own env, also inside another start's arguments. Helpers are read as `function x(`, `const x = function`,
   `const x = (...) =>` and `const x = args =>`, a body over any number of lines. The few it cannot read stand in KEEPS with why. A floor:
   a file that names a board's file and starts a process but shows no board start fails, unless NAMES_ONLY names it with why. The reader
-  is fail-safe, not complete (chat 1's third round): the swap and appFolder's guard are the protection; its known gaps are on the clean-up list. codexHome.test.mjs: the Codex home follows LOCALAPPDATA at each use. Not in the
+  is fail-safe, not complete (chat 1's third round): the swap and appFolder's guard are the protection; its known gaps are on the clean-up list. codexHome.test.mjs: the Codex home follows LOCALAPPDATA at each use, also a picture job's own default. Not in the
   guard stage, test/testAppsKeeper.test.mjs: start-board.mjs of a board copy on the WMI route under test, whose server.mjs records each
   process's arguments and folders (the keeper's and the board's in the test's folder, by their ids; neither holds the argument; only the
   keeper's command line carries it; the board's log names no app folder), and a launcher that ends while its board runs (the board's folder
