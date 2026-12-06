@@ -442,6 +442,13 @@ test('B1708 (R2) readKept says `missing` only for a file that is not there, and 
     })
     assert.deepEqual(await portsFor('unreadable.json').noted.load(), null, 'there but unreadable at the first read: an empty start, not the old file')
     assert.deepEqual(await portsFor('none.json').noted.load(), { noted: ['an old key'], seen: {} }, 'not there at the first read: the old file counts')
+    // A `kept` that does not say whether the file is missing (no report) never reads the old file: the default is "not missing".
+    const silent = syncPorts({
+      marks: rebuildMarks(), keeper: async () => null, readFresh: async () => ({ items: new Map() }), repos: () => [], leftoverRules: () => ({}), listsProcesses: false,
+      files: { sync: join(root, 'none.json'), syncBefore: join(root, 'old.json'), supervisor: join(root, 'supervisor.json') },
+      kept: async (file, parse) => (await readKept(file, 0, undefined, { parse })).value, write: async () => {},
+    })
+    assert.deepEqual(await silent.noted.load(), null)
     const later = portsFor('none.json')
     await later.noted.load()
     assert.deepEqual(await later.noted.load(), null, 'and never at a later read')
