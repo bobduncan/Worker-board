@@ -3666,17 +3666,25 @@ describe('B1645: small remarks about a load of the mod', () => {
       expect(last(at.w)).toBe('idle')
     } },
   ])
+  // The record's task has an end of ours, an hour from the load: a task with no end would get one from the answer's own clock read,
+  // and so would show no move of its own (the mutant run of 2026-12-06 found that).
+  let limitAt = 0
+  const limited = (from: Left): Left => {
+    limitAt = from.now + 60 * MIN
+    const kept = from.host.kept as Cell & { value: Record<string, unknown> }
+    return { ...from, host: { ...from.host, kept: { ...kept, value: { ...kept.value, background: [{ id: 'bgate1', ends: limitAt, isLimit: true }] } } } }
+  }
   chain('fix 2: ... and the limits of the record move by that sleep, as they would after the answer', [
     { play: waits },
-    { over: silent, play: async ($, at) => {
+    { between: limited, over: silent, play: async ($, at) => {
       await silentStart($, at)
       at.clock.jump(8 * 60 * MIN)
       await answer(at.w)
       await pass(at.clock, 5_000)
       const [task] = recordOf(at.w).background as { id: string; ends: number }[]
       expect(task?.id).toBe('bgate1')
-      expect(task?.ends ?? 0).toBeGreaterThan(1_000_000 + (360 + 479) * MIN)
-      expect(task?.ends ?? 0).toBeLessThan(1_000_000 + (360 + 481) * MIN)
+      expect(task?.ends ?? 0).toBeGreaterThan(limitAt + 479 * MIN)
+      expect(task?.ends ?? 0).toBeLessThan(limitAt + 481 * MIN)
     } },
   ])
   copies('fix 2: the pause read after a sleep, a call, then the ping: a turn taken over is still looked at after 15 quiet minutes', async ($, { w }) => {
@@ -3876,6 +3884,23 @@ describe('B1645: small remarks about a load of the mod', () => {
       await rest()
       expect(at.w.order.filter(one => one === 'save-log' || one === '/clear')).toEqual([])
       expect(JSON.stringify(at.w.told)).toContain('another chat')
+    } },
+  ])
+  // The same end with no hand-over in the board's answer: the turn's own end keeps that turn's message and step for what it leaves
+  // after it (the record's last turn), not only for the clear (the mutant run of 2026-12-06 found that the test above alone misses it).
+  chain('review 1: ... and with no hand-over in the board\'s answer, the record keeps that turn\'s message and step', [
+    { play: asks },
+    { over: () => ({ ...silent(), answers: { 'turn-ended': { role: 'worker', text: '' }, 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\\x.txt' } } }), play: async ($, at) => {
+      await silentStart($, at)
+      let ends = (): void => {}
+      at.w.turnEndHold = new Promise<void>(resolve => { ends = resolve })
+      const ended = $.turn.complete({ ...ENDED, turnId: 't1' })
+      await rest()
+      await answer(at.w)
+      ends()
+      await ended
+      await rest()
+      expect(recordOf(at.w).last).toMatchObject({ asked: true, step: 'B12' })
     } },
   ])
   chain('review 7: the end of the record\'s turn while the host\'s answer waits for its clock keeps that turn\'s message and step', [
