@@ -13,6 +13,243 @@
 //   every PROBE_MS, which waits in libuv's threadpool behind every other file read: a full threadpool keeps a call waiting while
 //   the loop itself runs free, which the stall log cannot see), and the PC's CPU share.
 // Measure only: it changes no order and no answer. PURE but for the clock, the probes and the file, which are handed in.
+//
+// B1718 (X93: a turn end with 14.6 s in decide, a partner-answer with 12.3 s in action, and nothing said why): the `action` and
+// `decide` parts are cut into what the call waited for, in `waits` (`{ action: { <wait>: ms, rest: ms }, decide: {...} }`):
+//   queue       waiting for another call: the store's one-at-a-time queue (work/api.mjs `serial`) or the hand-over's (handoverBoard.mjs
+//               `inTurn`), from the ask up to the call's own turn
+//   build       waiting for a state build (folders.mjs `cached`, the board's readState: one started by this call, or joined)
+//   store       reading the work store (work/store.mjs: its listing, stats and files)
+//   transcript  reading a chat's transcript (the hand-over's tail)
+//   git         a git command (folders.mjs `gitRunner`)
+//   lock        the loop lock's check and the landing lock's read
+//   write       writing a file (its open, its text, its close; an append, a delete); flush: its flush to disk; rename: putting it
+//               in place, with every try Windows refused and the pauses between them (write.mjs)
+//   rest        the time in which none of them was under way (the call's own computing, the loop, and what no part times)
+// Each wait is the time in which at least one of its kind was under way, so two reads at once count once; the waits of one part
+// can overlap one another (a store read inside a state build counts as both), so they may add up to more than the part. Only the
+// call's own work is counted: it is carried through every await by an AsyncLocalStorage (`within`), so a state build several calls
+// wait for is the work of the call that started it, and a joiner shows it as `build` alone; what runs after the answer
+// (server.mjs `afterAnswer`, a report's check, an asset's start) runs outside it (`outsideCall`) and never counts. A wait that never
+// ends, throws or is cut off ends with its part. A fault of the measuring never changes or fails a call.
+// Also per part `cpuParts` (`{ action: { main, other } }`, ms): the board's CPU time in the main thread (process.threadCpuUsage) and in
+// all its other threads (process.cpuUsage less the main thread's: the state thread, node's file threads, the garbage collector),
+// which every call in flight then shares; `slowFile`, the slowest single file call of the whole call (`{ op, file, ms, poolMs }`:
+// open, read, write, flush, rename or stat (a folder's listing counts as stat; a transcript tail is one read); item, outbox,
+// transcript, state (a .json) or other; never a path or a name), with `poolMs` the longest wait of the thread probe then; and
+// `poolMax` beside `fsMax`: a job of node's file threads that touches no file (crypto.randomBytes), timed at the same moment as the
+// file probe. Both slow: the call waited for a thread (`fsWhy: 'threads'`); only the file probe slow: the disk, Defender or another
+// program held the file (`fsWhy: 'disk'`). What it cannot see: which other program held a file, which job filled node's threads,
+// and work of the state thread itself (only that it was waited for, and its CPU as `other`).
+
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+/** B1718: the waits a call's `action` and `decide` are cut into, the one list (and `rest`, the time none of them was under way). */
+export const WAITS = ['queue', 'build', 'store', 'transcript', 'git', 'lock', 'write', 'flush', 'rename']
+/** B1718: the parts that are cut into waits. */
+export const WAIT_PARTS = ['action', 'decide']
+/** B1718: the kinds of a single file call, and of its file. */
+export const FILE_OPS = ['open', 'read', 'write', 'flush', 'close', 'rename', 'stat']
+export const FILE_KINDS = ['item', 'outbox', 'transcript', 'state', 'other']
+/** B1718: a file probe this long is slow: with the thread probe at least half as long it waited for a thread, else for the file. */
+export const FS_SLOW_MS = 300
+
+/** B1718: the waits of the call under way (its `waitsRecorder`), carried through its awaits. */
+const current = new AsyncLocalStorage()
+const NO_END = () => {}
+const isThenable = value => value !== null && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function'
+
+/** B1718: what kind of file a path is, by its name alone (never the path itself). PURE. */
+export function fileKindOf(path) {
+  const name = String(path ?? '').split(/[\\/]/).at(-1).replace(/\.\d{1,10}\.[0-9a-f]{8}\.tmp$/, '')
+  if (/^([A-Z]\d+|L-[0-9a-f]{8})\.(md|claim)$/.test(name)) return 'item'
+  if (name === 'outbox.jsonl') return 'outbox'
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i.test(name)) return 'transcript'
+  if (/\.json$/i.test(name)) return 'state'
+  return 'other'
+}
+
+/** B1718: whether a slow file call waited for one of node's file threads or for the file itself, from the two probes. PURE. */
+export function fsWhyOf(fileMs, poolMs) {
+  if (!finite(fileMs) || fileMs < FS_SLOW_MS || !finite(poolMs)) return null
+  return poolMs >= fileMs / 2 ? 'threads' : 'disk'
+}
+
+/**
+ * B1718: one call's waits. `now` its clock, `cpu()` `{ main, all }` in µs (or null). `open(part)` starts timing a part (and ends the
+ * one before), `close()` ends it, `begin(wait)` answers the end of one wait, `file(op, kind, ms, at)` notes a file call, `finish({ drop })`
+ * ends it all and answers `{ waits, cpuParts, slowFile }` (the parts in `drop` left out). After `finish` nothing counts.
+ */
+export function waitsRecorder({ now = Date.now, cpu = null } = {}) {
+  const active = new Map()
+  let anyActive = 0
+  let part = null
+  const waits = {}
+  const cpuParts = {}
+  let slowest = null
+  let isOver = false
+  const cpuNow = () => {
+    try {
+      const one = typeof cpu === 'function' ? cpu() : null
+      return finite(one?.main) && finite(one?.all) ? one : null
+    } catch {
+      return null // no CPU reading this time: the measuring never fails a call
+    }
+  }
+  const add = (wait, at) => {
+    const since = part.since.get(wait)
+    if (since === undefined) return
+    part.ms[wait] = (part.ms[wait] ?? 0) + Math.max(0, at - since)
+    part.since.delete(wait)
+  }
+  function close() {
+    if (part === null) return
+    const at = now()
+    for (const wait of [...part.since.keys()]) add(wait, at)
+    if (part.anySince !== null) part.any += Math.max(0, at - part.anySince)
+    const whole = Math.max(0, at - part.from)
+    waits[part.name] = { ...Object.fromEntries(WAITS.filter(wait => part.ms[wait] > 0).map(wait => [wait, Math.round(part.ms[wait])])), rest: Math.round(Math.max(0, whole - part.any)) }
+    const used = part.cpu === null ? null : cpuNow()
+    if (used !== null) {
+      const main = (used.main - part.cpu.main) / 1000
+      cpuParts[part.name] = { main: Math.round(Math.max(0, main)), other: Math.round(Math.max(0, (used.all - part.cpu.all) / 1000 - main)) }
+    }
+    part = null
+  }
+  return {
+    clock: now,
+    isOver: () => isOver,
+    open(name) {
+      if (isOver || !WAIT_PARTS.includes(name)) return
+      close()
+      const at = now()
+      part = { name, from: at, ms: {}, since: new Map(), any: 0, anySince: anyActive > 0 ? at : null, cpu: cpuNow() }
+      for (const [wait, count] of active) if (count > 0) part.since.set(wait, at)
+    },
+    close() {
+      if (!isOver) close()
+    },
+    begin(wait) {
+      if (isOver || !WAITS.includes(wait)) return NO_END
+      const at = now()
+      active.set(wait, (active.get(wait) ?? 0) + 1)
+      anyActive += 1
+      if (part !== null) {
+        if (!part.since.has(wait)) part.since.set(wait, at)
+        if (part.anySince === null) part.anySince = at
+      }
+      let isEnded = false
+      return () => {
+        if (isEnded || isOver) return
+        isEnded = true
+        const end = now()
+        const left = active.get(wait) - 1
+        active.set(wait, left)
+        anyActive -= 1
+        if (part === null) return
+        if (left === 0) add(wait, end)
+        if (anyActive === 0 && part.anySince !== null) {
+          part.any += Math.max(0, end - part.anySince)
+          part.anySince = null
+        }
+      }
+    },
+    file(op, kind, ms, at) {
+      if (isOver || !FILE_OPS.includes(op) || !finite(ms)) return
+      if (slowest === null || ms > slowest.ms) slowest = { op, file: FILE_KINDS.includes(kind) ? kind : 'other', ms: Math.round(ms), at }
+    },
+    finish({ drop = [] } = {}) {
+      if (isOver) return { waits: {}, cpuParts: {}, slowFile: null }
+      close()
+      isOver = true
+      for (const name of drop) {
+        delete waits[name]
+        delete cpuParts[name]
+      }
+      return { waits, cpuParts, slowFile: slowest }
+    },
+  }
+}
+
+/**
+ * B1718: `work()` timed for the call under way: as the wait `wait` (one of WAITS), and as one file call (`op` of FILE_OPS on `file`, a
+ * path read for its kind only). Outside a call it is `work()` and nothing else; inside, its answer and its throw are `work()`'s.
+ */
+export function timed(work, { wait = null, op = null, file = null } = {}) {
+  const call = current.getStore()
+  if (call === undefined) return work()
+  let stop = NO_END
+  try {
+    const end = wait === null ? NO_END : call.begin(wait)
+    const from = call.clock()
+    stop = () => {
+      try {
+        end()
+        if (op !== null) {
+          const at = call.clock()
+          call.file(op, fileKindOf(file), at - from, at)
+        }
+      } catch {
+        // the measuring never fails a call
+      }
+    }
+  } catch {
+    stop = NO_END // the measuring never fails a call
+  }
+  let out
+  try {
+    out = work()
+  } catch (error) {
+    stop()
+    throw error
+  }
+  if (!isThenable(out)) {
+    stop()
+    return out
+  }
+  return Promise.resolve(out).then(value => {
+    stop()
+    return value
+  }, error => {
+    stop()
+    throw error
+  })
+}
+
+/** B1718: `work()` timed as the wait `wait` for the call under way. */
+export const waitPart = (wait, work) => timed(work, { wait })
+
+/** B1718: the end of a wait that begins now, for the call under way (a queue's: it ends when the call's turn comes). */
+export function waitBegin(wait) {
+  try {
+    return current.getStore()?.begin(wait) ?? NO_END
+  } catch {
+    return NO_END // the measuring never fails a call
+  }
+}
+
+/**
+ * B1718: for many file calls at once (a store read's stats, timed without a promise of their own): null outside a call, else
+ * `{ now(), done(op, file, from) }`.
+ */
+export function fileClock() {
+  const call = current.getStore()
+  if (call === undefined || call.isOver()) return null
+  return {
+    now: call.clock,
+    done(op, file, from) {
+      try {
+        const at = call.clock()
+        call.file(op, fileKindOf(file), at - from, at)
+      } catch {
+        // the measuring never fails a call
+      }
+    },
+  }
+}
+
+/** B1718: `work()` outside every call's waits: work a call starts that goes on after its answer is no part of it. */
+export const outsideCall = work => current.exit(work)
 
 /** How long the file keeps a line. */
 export const TRACE_KEEP_MS = 24 * 60 * 60_000
@@ -81,11 +318,14 @@ export function cpuShare(before, after) {
 export function callTracer({
   now = Date.now, statProbe = null, cpus = null, boardCpu = null, jobsDuring = () => [], append = null, read = null, rewrite = null,
   keepMs = TRACE_KEEP_MS, appendMs = APPEND_MS, trimEvery = TRIM_EVERY, mostProbes = MOST_PROBES, onSlow = null, slowMs = SLOW_CALL_MS, rebuildsNow = null,
+  poolProbe = null, threadCpu = null,
 } = {}) {
   const loop = []
   const files = []
+  const pool = []
   const cpu = []
   let fsPending = null
+  let poolPending = null
   let lastTick = null
   let lastCpus = null
   let inFlight = 0
@@ -128,6 +368,21 @@ export function callTracer({
       asked.catch(() => null).finally(() => {
         push(files, { at: now(), ms: now() - begun })
         fsPending = null
+      })
+    }
+    // B1718: at the same moment a job of node's file threads that touches no file: both slow, the threads were full.
+    if (typeof poolProbe === 'function' && poolPending === null) {
+      const begun = now()
+      poolPending = begun
+      let asked
+      try {
+        asked = Promise.resolve(poolProbe())
+      } catch {
+        asked = Promise.resolve()
+      }
+      asked.catch(() => null).finally(() => {
+        push(pool, { at: now(), ms: now() - begun })
+        poolPending = null
       })
     }
   }
@@ -196,19 +451,42 @@ export function callTracer({
     const rebuildsBefore = typeof rebuildsNow === 'function' ? rebuildsNow() : null
     const flight = inFlight
     let isEnded = false
+    // B1718: what the call's action and decide waited for (the head of this file).
+    const waits = waitsRecorder({
+      now,
+      cpu: typeof threadCpu !== 'function' || typeof boardCpu !== 'function' ? null : () => {
+        const main = threadCpu()
+        const all = boardCpu()
+        return { main: main.user + main.system, all: all.user + all.system }
+      },
+    })
     return {
       mark(name) {
-        if (!isEnded && marks[name] === undefined) marks[name] = now() - arrived
+        if (isEnded || marks[name] !== undefined) return
+        marks[name] = now() - arrived
+        // B1718: `action` is timed from the call's context on, `decide` from the store's answer on, up to the decision.
+        if (name === 'ctx') waits.open('action')
+        else if (name === 'action') waits.open('decide')
+        else if (name === 'decide') waits.close()
       },
       set(more) {
         if (!isEnded && more !== null && typeof more === 'object') Object.assign(fields, more)
       },
+      /** B1718: `work()` as this call: every wait it awaits counts for it. */
+      within: work => current.run(waits, work),
       end({ isCut = false } = {}) {
         if (isEnded) return null
         isEnded = true
         inFlight -= 1
         const at = now()
         marks.answered ??= at - arrived
+        // B1718: a `decide` part is only a turn end's that decided, or one cut off while it decided (partsOf names it so).
+        const keepsDecide = marks.decide !== undefined || (isCut && marks.action !== undefined && fields.action === 'turn-ended')
+        const waited = waits.finish({ drop: keepsDecide ? [] : ['decide'] })
+        const slowFile = waited.slowFile === null ? null : (() => {
+          const poolMs = probeMax(pool, waited.slowFile.at - waited.slowFile.ms, waited.slowFile.at)
+          return { op: waited.slowFile.op, file: waited.slowFile.file, ms: waited.slowFile.ms, poolMs, why: fsWhyOf(waited.slowFile.ms, poolMs) }
+        })()
         const sent = sentOf(id)
         // The probes and the jobs from the chat's send on (a block that held the call before the board took it counts too).
         const from = sent !== null && sent <= arrived ? sent : arrived
@@ -218,7 +496,14 @@ export function callTracer({
           total: sent === null ? null : at - sent, beforeBoard: sent === null ? null : arrived - sent,
           inFlight: flight,
           loopMax: probeMax(loop, from, at), fsMax: probeMax(files, from, at, fsPending), cpuMax: probeMax(cpu, from, at),
+          ...(typeof poolProbe === 'function' ? (() => {
+            const poolMax = probeMax(pool, from, at, poolPending)
+            return { poolMax, fsWhy: fsWhyOf(probeMax(files, from, at, fsPending), poolMax) }
+          })() : {}),
           boardCpuMs: used === null ? null : Math.round(((used.user - cpuBefore.user) + (used.system - cpuBefore.system)) / 1000),
+          ...(Object.keys(waited.waits).length === 0 ? {} : { waits: waited.waits }),
+          ...(Object.keys(waited.cpuParts).length === 0 ? {} : { cpuParts: waited.cpuParts }),
+          ...(slowFile === null ? {} : { slowFile }),
           jobs: (() => {
             try {
               return jobsDuring(from, at)
@@ -298,6 +583,45 @@ export function waitedOf(line) {
   return Number.isFinite(ms) ? ms : null
 }
 
+/** B1535: a part of a call in words (`PARTS`; the rule board-slow's and the tool's). B1718: here, the one place. */
+export const PART_WORDS = { beforeBoard: 'before the board took it', lock: 'the loop lock', body: 'reading the call', known: 'the repeat check', begin: 'the call\'s start', decide: 'the hand-over\'s decide', ctx: 'the state it read', action: 'the store', fresh: 'the check of its chat', answered: 'the answer', handout: 'the hand-out' }
+/** B1718: a wait inside `action` or `decide` in words (`WAITS`, and `rest`). */
+export const WAIT_WORDS = { queue: 'waited for another call', build: 'waited for a state build', store: 'reading the store', transcript: 'reading a transcript', git: 'git', lock: 'the lock', write: 'write', flush: 'flush', rename: 'rename', rest: 'cause not known' }
+
+/** A line's waits of `part` that are whole: `[[wait, ms]]` (a name off the list, or no number, is left out). PURE. */
+const waitsIn = (line, part) => {
+  const one = WAIT_PARTS.includes(part) ? line?.waits?.[part] : undefined
+  if (one === null || typeof one !== 'object') return []
+  return Object.entries(one).filter(([wait, ms]) => (WAITS.includes(wait) || wait === 'rest') && finite(ms))
+}
+
+/**
+ * B1718: what one call waited for most: `{ part, wait, ms, of }`: its largest part (`partsOf`), and inside `action` or `decide` the
+ * largest of that part's waits (`rest` when none of them was under way most of it); `wait` null for a line without waits (written
+ * before B1718, or another part). Null for a line with no part. PURE.
+ */
+export function callCause(line) {
+  const parts = partsOf(line)
+  const part = largestOf(parts)
+  if (part === null) return null
+  const of = waitedOf(line)
+  const inPart = waitsIn(line, part)
+  if (inPart.length === 0) return { part, wait: null, ms: parts[part], of }
+  const [wait, ms] = inPart.sort((a, b) => b[1] - a[1])[0]
+  return { part, wait, ms, of }
+}
+
+const seconds = ms => `${(ms / 1000).toFixed(1)} s`
+
+/** B1718: one call's cause in words: "the store: flush, 3.1 s of 6.7 s", "the hand-over's decide: cause not known, 10.2 s of 14.6 s". PURE. */
+export function callCauseWords(cause) {
+  if (cause === null || cause === undefined) return 'no part marked'
+  const of = finite(cause.of) ? ` of ${seconds(cause.of)}` : ''
+  const where = PART_WORDS[cause.part] ?? cause.part
+  if (cause.wait === null) return `${where}, ${seconds(cause.ms)}${of}`
+  return `${where}: ${WAIT_WORDS[cause.wait] ?? cause.wait}${cause.wait === 'rest' ? ' (none of the timed waits)' : ''}, ${seconds(cause.ms)}${of}`
+}
+
 /**
  * B1631: one call of a chat from its arrivals at the board (`arrivals`, in the order they ended): the wait of the last, which carries the
  * answer the chat got; when it first arrived and what it waited before that; and where it waited (its marks, the calls in flight) from
@@ -311,7 +635,9 @@ function callOf(arrivals) {
   const own = arrivals.filter(one => one.repeat !== true)
   const worked = (own.length === 0 ? arrivals : own).reduce((a, b) => ((b.marks?.answered ?? 0) > (a.marks?.answered ?? 0) ? b : a))
   return { ...last, arrived: first.arrived, beforeBoard: first.beforeBoard, marks: worked.marks, cut: worked.cut, inFlight: worked.inFlight,
-    action: worked.action ?? last.action, decideWhy: worked.decideWhy, stateWhy: worked.stateWhy, rebuilds: mostOf(arrivals, 'rebuilds'), arrivals: arrivals.length }
+    action: worked.action ?? last.action, decideWhy: worked.decideWhy, stateWhy: worked.stateWhy, rebuilds: mostOf(arrivals, 'rebuilds'), arrivals: arrivals.length,
+    // B1718: the waits of the arrival that did the work, as its marks.
+    ...Object.fromEntries(['waits', 'cpuParts', 'slowFile'].map(key => [key, worked[key]]).filter(([, value]) => value !== undefined)) }
 }
 
 /**
@@ -374,7 +700,9 @@ export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc =
   const first = calls[0].arrived
   const reading = pc !== null && typeof pc === 'object' && Number.isFinite(pc.at) && pc.at >= first - PC_TOP_EVERY_MS && Array.isArray(pc.top) ? pc : null
   return { calls: calls.length, from: first, parts, boardShare, cpuMax: mostOf(calls, 'cpuMax'), loopMax: mostOf(calls, 'loopMax'), pc: reading, holders: holdersOf(stalls, first),
-    slow: slowActionsOf(calls), decideWhys: decideWhysOf(calls) }
+    slow: slowActionsOf(calls), decideWhys: decideWhysOf(calls),
+    // B1718: how many of them saw node's file threads full, and how many a file held, by the two probes (fsWhyOf).
+    fsWhys: { threads: calls.filter(call => call.fsWhy === 'threads').length, disk: calls.filter(call => call.fsWhy === 'disk').length } }
 }
 
 /**
@@ -392,18 +720,26 @@ export function slowActionsOf(calls) {
     const ms = waitedOf(call)
     if (ms === null) continue
     const action = typeof call.action === 'string' && call.action !== '' ? call.action : '?'
-    const part = largestOf(sharesOf([call]))
-    const key = JSON.stringify([action, part])
-    const one = groups.get(key) ?? { action, part, ms: 0, list: [] }
+    // B1718: and by what it waited for most inside that part (callCause), so each group names one cause.
+    const cause = callCause(call)
+    const part = cause?.part ?? null
+    const wait = cause?.wait ?? null
+    const key = JSON.stringify([action, part, wait])
+    const one = groups.get(key) ?? { action, part, wait, ms: 0, list: [] }
     one.ms += ms
     one.list.push(call)
     groups.set(key, one)
   }
-  return [...groups.values()].sort((a, b) => b.ms - a.ms).map(({ action, part, list }) => {
+  return [...groups.values()].sort((a, b) => b.ms - a.ms).map(({ action, part, wait, list }) => {
     const shares = sharesOf(list)
     const whole = Object.values(shares).reduce((a, b) => a + b, 0)
+    // B1718: the wait's share of that part over the group's calls.
+    const waitMs = wait === null ? 0 : list.reduce((sum, call) => sum + (waitsIn(call, part).find(([name]) => name === wait)?.[1] ?? 0), 0)
+    const partMs = shares[part] ?? 0
     return { action, part, pct: part !== null && whole > 0 ? Math.round((shares[part] / whole) * 100) : null, calls: list.length,
-      inFlight: mostOf(list, 'inFlight'), rebuilds: mostOf(list, 'rebuilds'), afterWrite: list.filter(call => call.stateWhy === 'dirty').length }
+      inFlight: mostOf(list, 'inFlight'), rebuilds: mostOf(list, 'rebuilds'), afterWrite: list.filter(call => call.stateWhy === 'dirty').length,
+      // A group of lines written before B1718 (no waits) reads as before.
+      ...(wait === null ? {} : { wait, waitPct: partMs <= 0 ? null : Math.min(100, Math.round((waitMs / partMs) * 100)) }) }
   })
 }
 

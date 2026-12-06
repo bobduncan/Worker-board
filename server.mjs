@@ -72,7 +72,7 @@ import { checkGame, createGames, folderPlace, gameLauncher } from './src/games.m
 import { gapsNow, keptSinceJump, readAfterSleep } from './src/afterSleep.mjs'
 import { parseHistory } from './src/history.mjs'
 import { hearingLog, sentAtOf } from './src/hearing.mjs'
-import { callTracer, pcTop, slowCause } from './src/callTrace.mjs'
+import { callTracer, outsideCall, pcTop, slowCause, timed, waitPart } from './src/callTrace.mjs'
 import { stallLog, watchLoop } from './src/stalls.mjs'
 import { rebuildMarks } from './src/rebuildMarks.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
@@ -501,9 +501,11 @@ export function createBoard({
       // The supervisor's Part 2: the Workers mod says its version in its header (X-Workers-Mod, since 0.16.0); null for
       // an older one. A body's own is not taken. Fix 0.31.0: on every route, the typed one too (bridge.mjs `withModHeader`).
       parsed = withModHeader(parsed, req.headers['x-workers-mod'])
-      const taken = await (pathname === '/api/bridge/take' ? take : pathname === '/api/bridge/work' ? bridgeWork : pathname === '/api/bridge/report' ? report : pathname === '/api/bridge/whoami' ? whoami
+      const handler = (pathname === '/api/bridge/take' ? take : pathname === '/api/bridge/work' ? bridgeWork : pathname === '/api/bridge/report' ? report : pathname === '/api/bridge/whoami' ? whoami
         : pathname === '/api/bridge/hands' ? hands : pathname === '/api/bridge/hands-done' ? handsDone
-          : pathname === '/api/bridge/wakes-due' ? wakesDue : pathname === '/api/bridge/wakes-sent' ? wakesSent : typed)(parsed, trace)
+          : pathname === '/api/bridge/wakes-due' ? wakesDue : pathname === '/api/bridge/wakes-sent' ? wakesSent : typed)
+      // B1718: the work call's handler runs as the call (callTrace.mjs `within`), so every wait it awaits is timed for it.
+      const taken = await (typeof trace?.within === 'function' ? trace.within(() => handler(parsed, trace)) : handler(parsed, trace))
       trace?.set({ status: taken.ok ? 200 : taken.status })
       return taken.ok ? json(res, taken.result) : refuse(res, taken.status, taken.why)
     }
@@ -961,6 +963,9 @@ async function main(args) {
   const tracer = traceFile === null ? null : callTracer({
     onSlow: () => void pcBusy.look(),
     now: clock, statProbe: () => stat(join(HERE, 'data')), cpus: osCpus, boardCpu: () => process.cpuUsage(),
+    // B1718: a job of node's file threads that touches no file, beside the file probe; and the main thread's CPU apart.
+    poolProbe: () => new Promise(done => randomBytes(1, () => done())),
+    threadCpu: typeof process.threadCpuUsage === 'function' ? () => process.threadCpuUsage() : null,
     jobsDuring: (from, to) => stalls.jobsDuring(from, to), rebuildsNow: () => rebuilds,
     append: text => appendFile(traceFile, text), read: () => readFile(traceFile, 'utf8'), rewrite: text => writeUnflushed(traceFile, text),
   })
@@ -981,12 +986,13 @@ async function main(args) {
   /** A run that has not settled after this long no longer holds the queue (the core review: one hung guard would hold every later wake). */
   const AFTER_ANSWER_MS = 2 * 60_000
   const afterAnswer = run => {
-    const timed = () => new Promise(settle => {
+    const timedRun = () => new Promise(settle => {
       const late = setTimeout(() => settle(loops.failed('after-answer', new Error(`a run after an answer did not settle within ${AFTER_ANSWER_MS / 60_000} min; the queue went on`))), AFTER_ANSWER_MS)
       late.unref?.()
       Promise.resolve().then(run).then(() => { clearTimeout(late); settle() }, error => { clearTimeout(late); settle(loops.failed('after-answer', error)) })
     })
-    afterQueue = afterQueue.then(() => new Promise(next => setImmediate(next))).then(timed, timed).catch(error => loops.failed('after-answer', error))
+    // B1718: work after the answer is no part of the call that queued it (callTrace.mjs `outsideCall`).
+    afterQueue = outsideCall(() => afterQueue.then(() => new Promise(next => setImmediate(next))).then(timedRun, timedRun).catch(error => loops.failed('after-answer', error)))
     return afterQueue
   }
   const loops = loopRecord({ now: clock, holders: isDemo ? null : files => fileHolders(files), write: isDemo || config.project === '' ? () => {} : fileLog(resolve(HERE, localFile(config, 'board-errors.log'))), track: trackJob })
@@ -2056,7 +2062,7 @@ async function main(args) {
       },
       dir: workDir, now: clock(), prefix: state.chatPrefix ?? '', roleOf: chat => roles.get(chat) ?? null,
       // F74: the put-down's checks (api.mjs `putDownWaiting`): the branch a landing runs for now, and whether a commit is on the remote.
-      landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }),
+      landingNow: () => waitPart('lock', () => runningLanding({ dir: join(HERE, 'data'), now: clock() })),
       // One question per task (2026-10-31): the step a chat's card names at that moment (the lane's task), for an ask that names none.
       cardStepOf: chat => [...lanes, ...(state.advisor ? [state.advisor] : []), ...(state.advisorHelper ? [state.advisorHelper] : [])].find(lane => lane.name === chat)?.task?.stepId ?? null,
       routingPolicy: config.routing,
@@ -2257,11 +2263,12 @@ async function main(args) {
       readState.reset()
     }
     // Part C: a new asset request starts at once when its provider is free (the queue's own loop looks every 15 s too).
-    if (done.ok && body?.action === 'asset') void lookAtAssets()
+    // B1718: started here, run on after the answer: no part of the call (callTrace.mjs `outsideCall`).
+    if (done.ok && body?.action === 'asset') outsideCall(() => void lookAtAssets())
     if (done.ok && done.result.check !== undefined) {
       const { id, branch, result, merged, touches, cut } = done.result.check
       // B304: the repositories the board knows; the check finds the one the step's work is in among them.
-      void runCheck({ id, branch, result, merged, touches, cut, repos: knownRepos() })
+      outsideCall(() => void runCheck({ id, branch, result, merged, touches, cut, repos: knownRepos() }))
     }
     return done
   }
@@ -2937,7 +2944,7 @@ async function main(args) {
     } finally {
       mark.end()
     }
-  })), STATE_MS)
+  })), STATE_MS, undefined, { part: 'build' })
 
   // B185: what the workers' transcripts gained since the last look, read on from where it stopped; the past is read
   // at the first look. Tasks a worker reported are added to the list, and the list the chats read is written anew.
@@ -3315,7 +3322,8 @@ async function main(args) {
       const lanes = first !== 'kept' ? [] : last.chats ?? []
       const own = lanes.find(one => one.name === chat && !one.isLeftover)?.session ?? null
       const canRead = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own)
-      const tail = canRead ? await readTail(join(config.transcripts, `${own}.jsonl`)) : null
+      // B1718: timed as the wait `transcript` for the work call under way, one read of its file.
+      const tail = canRead ? await timed(() => readTail(join(config.transcripts, `${own}.jsonl`)), { wait: 'transcript', op: 'read', file: `${own}.jsonl` }) : null
       let why = first
       if (first === 'kept' && canRead && tail === null) why = 'tail unread'
       else if (first === 'kept' && tail !== null) {
@@ -3343,7 +3351,7 @@ async function main(args) {
           }
         }
         const apply = how === 'kept' ? body => workAction(body, 'server', null, { kept: true }) : body => workAction(body, 'server')
-        return handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply, config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }), freshen })
+        return handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply, config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => waitPart('lock', () => runningLanding({ dir: join(HERE, 'data'), now: clock() })), landingsOf: () => landedLines({ dir: join(HERE, 'data') }), freshen })
       }
       let done
       try {
@@ -4044,7 +4052,8 @@ async function main(args) {
     // B529: a board process that does not run the loops takes no write of its page: its words would wait in an outbox
     // no chat takes from. It names the page of the one that runs them.
     mayWrite: async () => {
-      if (LOOP_LOCK === null || await ownsLoops()) return null
+      // B1718: the loop lock's check is the wait `lock` (before a work call's action: its own mark `lock` too).
+      if (LOOP_LOCK === null || await waitPart('lock', () => ownsLoops())) return null
       const port = await loopHolderPort()
       return `Another board process of this project runs the loops: do this on its page${port === null ? '' : `, http://${HOST}:${port}/`}.`
     },
@@ -5591,7 +5600,7 @@ async function main(args) {
           }),
           reset: resetReads,
           runPass: config.handover !== 'sequence' ? null : pass => loops.run('handover', pass),
-          pass: async () => handoverPass({ state: await readState(), dir: workDir, outbox: store, apply: body => workAction(body, 'server'), config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }) }),
+          pass: async () => handoverPass({ state: await readState(), dir: workDir, outbox: store, apply: body => workAction(body, 'server'), config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), isPushed, wakes: wakeFacts(), landingNow: () => waitPart('lock', () => runningLanding({ dir: join(HERE, 'data'), now: clock() })), landingsOf: () => landedLines({ dir: join(HERE, 'data') }) }),
         })
         loops.succeeded('reconcile')
         // P5 (2026-11-09): every item on the person's lists re-checks itself with a test the board already has (an ask whose step ended, a wake line

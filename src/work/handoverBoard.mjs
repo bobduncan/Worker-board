@@ -22,13 +22,20 @@ import { isHolding } from './pause.mjs'
 import { readStore } from './store.mjs'
 import { isLate } from '../store.mjs'
 import { wakeFact } from '../wake.mjs'
+import { waitBegin } from '../callTrace.mjs'
 import { resolve } from 'node:path'
 
 /** One decision at a time per store folder, in this process (the board is the store's only writer). */
 const turns = new Map()
 export function inTurn(dir, run) {
   const key = resolve(dir)
-  const turn = (turns.get(key) ?? Promise.resolve()).then(run, run)
+  // B1718: the wait for the decisions before it is timed for the work call under way (callTrace.mjs `queue`), up to its own turn.
+  const waited = waitBegin('queue')
+  const go = value => {
+    waited()
+    return run(value)
+  }
+  const turn = (turns.get(key) ?? Promise.resolve()).then(go, go)
   turns.set(key, turn.catch(() => {}))
   return turn
 }
