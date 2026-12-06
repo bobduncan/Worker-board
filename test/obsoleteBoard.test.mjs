@@ -58,7 +58,7 @@ async function stop(child) {
 }
 
 /** A board on a made-up project; `advisor` names the partner chat ('' keeps the default, "Advisor"). */
-async function garden(t, { advisor = '' } = {}) {
+async function garden(t, { advisor = '', none = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'board-obsolete-'))
   const started = []
   t.after(async () => {
@@ -83,7 +83,7 @@ async function garden(t, { advisor = '' } = {}) {
   const work = join(project, '.claude', 'work')
   await writeStore(work, migrateBacklog('## Garden\n- [ ] B12 Plant the hedge (for Digger; about 1 h)\n- [ ] B13 Water the hedge (for Digger; about 1 h)\n', { now: NOW }), undefined, { now: NOW })
   const port = await freePort()
-  await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'obsolete', project, port, gamePort: 7341, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'), ...(advisor === '' ? {} : { advisor }) }))
+  await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'obsolete', project, port, gamePort: 7341, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'), ...(none ? { advisor: '' } : advisor === '' ? {} : { advisor }) }))
   await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc') })
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   const base = `http://127.0.0.1:${port}`
@@ -153,6 +153,18 @@ test('a board whose list holds no partner chat refuses the check, and writes non
   assert.match(view.whyNot, /No partner chat/)
   const refused = await g.asPerson('/api/work', { action: 'obsolete-check' })
   assert.equal(refused.status, 409)
-  assert.match(refused.body, /No partner chat/)
+  // B1670: the settings name a partner whose chat is only missing: the words say so, not "names none".
+  assert.match(refused.body, /Your partner's chat is not in the app's list now\./)
+  assert.doesNotMatch(refused.body, /names none/)
+  assert.equal((await g.state()).obsolete.state, 'none')
+})
+
+test('B1670: a board whose settings name no partner says so, and writes no check', { timeout: 300_000 }, async t => {
+  const g = await garden(t, { none: true })
+  assert.equal((await g.asChat('Digger', { action: 'take', minutes: 30, id: 'B12', branch: 'b12' })).status, 200)
+  assert.equal((await g.asChat('Digger', { action: 'ask', of: 'B12', kind: 'provide', text: 'Which spade?' })).status, 200)
+  const refused = await g.asPerson('/api/work', { action: 'obsolete-check' })
+  assert.equal(refused.status, 409)
+  assert.match(refused.body, /No partner chat is on the board: the setting advisor names none\./)
   assert.equal((await g.state()).obsolete.state, 'none')
 })

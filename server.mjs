@@ -130,6 +130,7 @@ import { WAKES_AFTER, isReadAction, keepPersonAction, lineSwitchOf, workApi } fr
 import { effortOf, setsRefusedOf } from './src/work/effort.mjs'
 import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, checkpointOf, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
+import { partnerWhy } from './src/partnerWhy.mjs'
 import { OWNER_JOB, OWNER_ROLE, ownerFirst, ownerStartWords, talkPartnerOf } from './src/talkPartner.mjs'
 import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
 import { HANDS_GONE_MS, OPEN_CHECK_MS, OPEN_FIRST_MS, chatToOpen, handsGone, isFolder, isProgram, newestSender, openChat } from './src/opener.mjs'
@@ -1291,7 +1292,7 @@ async function main(args) {
   const planNow = async body => {
     const state = await readState()
     // 2026-11-09 (reactive board, brief A): the person's own decisions are written into the plan file first, at once; the word then says so.
-    const done = await planDecide(body, { canWrite: writesMap, partner: state.advisor ?? null, job: join(HERE, 'roles', 'partner.md'), file: productPlanFile(config), writesFile: PLAN_WRITES_FILE, now: clock() })
+    const done = await planDecide(body, { canWrite: writesMap, partner: state.advisor ?? null, hasPartner: state.hasPartner, job: join(HERE, 'roles', 'partner.md'), file: productPlanFile(config), writesFile: PLAN_WRITES_FILE, now: clock() })
     if (!done.ok) return done
     // Written, and no partner chat to tell: the result carries the quiet note for the page.
     if (done.words === null) return { ok: true, result: done.result }
@@ -1307,6 +1308,7 @@ async function main(args) {
       brainstormFolder: config.brainstorms,
       now: clock(),
       partner: state.advisor ?? null,
+      hasPartner: state.hasPartner,
       job: join(HERE, 'roles', 'partner.md'),
       // The Product owner (2026-10-31): the talk words go to the talk partner, with its job (src/talkPartner.mjs).
       talkPartner: talkPartnerOf(state),
@@ -1460,7 +1462,7 @@ async function main(args) {
     if (text === '') return { ok: false, status: 400, why: 'Say what is wrong, in your words.' }
     const state = await readState()
     const talker = talkPartnerOf(state)
-    if ((state.advisor ?? null) === null || talker === null) return { ok: false, status: 409, why: 'No partner chat is on the board: the setting advisor names none.' }
+    if ((state.advisor ?? null) === null || talker === null) return { ok: false, status: 409, why: partnerWhy(state.hasPartner) }
     const pictures = (Array.isArray(body.pictures) ? body.pictures : []).filter(one => typeof one === 'string' && one.trim() !== '').map(one => one.trim()).slice(0, 8)
     for (const path of pictures) {
       if (!(await stat(inProject(config.project, path)).then(file => file.isFile(), () => false))) return { ok: false, status: 409, why: 'A picture is not there any more: paste it again.' }
@@ -1488,7 +1490,7 @@ async function main(args) {
       const earlier = found === null ? '' : rowWordsText({ ...found, words: found.words.filter(one => !(one.at === minute && String(one.words).replace(/\s+/g, ' ').trim() === text)) }, { workPrefix: `${wordsPath(config, workFolder(config))}/`, budget: Math.max(300, config.maxMessageChars - 1500 - text.length), chars: 400 })
       const started = await startEvaluation(id, {
         canWrite: writesMap, goalsFile: projectFile(config, 'goals'), historyDir: projectFile(config, 'goalsHistory'), now: clock(),
-        partner: state.advisor, job: join(HERE, 'roles', 'partner.md'), items: async () => [...(await readStore(workDir)).items.values()],
+        partner: state.advisor, hasPartner: state.hasPartner, job: join(HERE, 'roles', 'partner.md'), items: async () => [...(await readStore(workDir)).items.values()],
         approveRebuilds: rebuildsApproved(config), maxChars: config.maxMessageChars,
         part: evaluationPart, topic, held: ids, asked: { text, pictures, earlier },
       })
@@ -1852,7 +1854,7 @@ async function main(args) {
   const obsoleteStart = async ({ by = null } = {}) => {
     const state = await readState()
     const partner = state.advisor ?? null
-    if (partner === null) return { ok: false, status: 409, why: 'No partner chat is on the board: the setting advisor names none.' }
+    if (partner === null) return { ok: false, status: 409, why: partnerWhy(state.hasPartner) }
     const done = await workAction({ action: 'obsolete-check', ...(by === null ? {} : { by }) }, 'person')
     if (!done.ok || done.result.obsoleteCheck === undefined) return done
     return toPartner(obsoleteWords(partner.name, { ids: done.result.obsoleteCheck.ids, job: join(HERE, 'roles', 'partner.md') }), done.result, state)
@@ -1995,7 +1997,7 @@ async function main(args) {
     return undoLine({ note: body?.note, line: body?.line }, {
       work: action => workAction(action, 'person'),
       type: ({ of, line }) => {
-        if (partner === null) return { ok: false, status: 409, why: 'No partner chat is on the board: the setting advisor names none.' }
+        if (partner === null) return { ok: false, status: 409, why: partnerWhy(state.hasPartner) }
         const title = (state.goals?.nodes ?? []).find(node => node.id === of)?.title ?? ''
         return toPartner(focusWords('undo', { to: partner.name, goal: { id: of, title }, words: line, note: body?.note }), {}, state)
       },

@@ -15,6 +15,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
+import { readTextForWait } from './readForWait.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
@@ -161,7 +162,7 @@ test('a whole read of 5 s: a chat\'s report is kept and work health answers with
   // late `next` of the Lead reads about 20 s, nearly all of it before the board took it.
   let traced = []
   await until(async () => {
-    traced = (await readFile(join(board, 'data', 'call-trace.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    traced = (await readTextForWait(join(board, 'data', 'call-trace.jsonl'))).split('\n').filter(Boolean).map(line => JSON.parse(line))
     return traced.some(one => one.request?.startsWith('lead-id-'))
   }, 'the trace of the late call')
   const late = traced.find(one => one.request?.startsWith('lead-id-'))

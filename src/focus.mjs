@@ -9,6 +9,7 @@ import { editThread, parseThread, setThreadState } from './brainstorm.mjs'
 import { NO_ROUND, doneWhenText, focusStage, goWaitsForLines, hasDemo, hasDoneWhen, nextGoalId, parseGoals, partOf } from './goals.mjs'
 import { askingOf, evaluateWords, evaluationPartOf, evaluationsDue, goalAttempts, guardStep, needsEvaluation, partnerModeFor } from './goalGuard.mjs'
 import { addGoal, addGoalLine, addGoalNote, agreeHow, agreeVibe, changeGoalsFile, raiseLastLine, reopenHow, rewrite, setBackup, setFocus, setGoalLine, setGoalState, setHow, setVibe } from './goalsWrite.mjs'
+import { GOAL_DONE_WAITS, partnerWhy } from './partnerWhy.mjs'
 import { focusWords } from './say.mjs'
 import { isTalkWord } from './talkPartner.mjs'
 import { absentAs, again } from './write.mjs'
@@ -152,8 +153,8 @@ async function move(body, ctx) {
   if (ctx.canWrite !== true) return refuse(403, 'This board only shows: work on the focus on the board that delivers.')
   const isMove = FOCUS_MOVES.includes(command)
   // B1634: a tick comes here only when the settings name a partner (server.mjs), so here its chat is only missing from the list.
-  if (command === 'goal-done' && (ctx.partner ?? null) === null) return refuse(409, 'Not marked done: your partner re-checks a goal first, and its chat is not in the app\'s list now. Mark it done again once the chat is back.')
-  if (isMove && (ctx.partner ?? null) === null) return refuse(409, 'No partner chat is on the board: the setting advisor names none.')
+  if (command === 'goal-done' && (ctx.partner ?? null) === null) return refuse(409, GOAL_DONE_WAITS)
+  if (isMove && (ctx.partner ?? null) === null) return refuse(409, partnerWhy(ctx.hasPartner))
   const goalsAt = { file: ctx.goalsFile, historyDir: ctx.historyDir, now: ctx.now, fs: ctx.fs }
   const text = await readMap(ctx.fs, ctx.goalsFile)
   if (text === null) return refuse(404, 'There is no goal map to write into.')
@@ -505,7 +506,7 @@ async function vibeThere(command, node, words, ctx, goalsAt, say) {
 const isRecheckOpen = node => node.recheckAsked !== null && node.recheckAsked !== undefined
 
 /**
- * B358: the person's tick of a goal on the Goals part (the board routes it here when a partner is on it). A goal with
+ * B358: the person's tick of a goal on the Goals part (the board routes it here when the settings name a partner, server.mjs; a board that names none ticks at once). A goal with
  * a Done when gets its re-check first (askRecheck); after a failed re-check the person's tick stands, written under the
  * goal as an overturn. Refused without a Done when (B354).
  */
@@ -771,7 +772,7 @@ export function askedBlock({ minute, text, pictures = [], earlier = '', topic = 
 async function begin(id, ctx) {
   const calm = { ok: true, result: { id, started: false, running: false }, words: null }
   if (ctx.canWrite !== true) return refuse(403, 'This board only shows: work on the focus on the board that delivers.')
-  if ((ctx.partner ?? null) === null) return refuse(409, 'No partner chat is on the board: the setting advisor names none.')
+  if ((ctx.partner ?? null) === null) return refuse(409, partnerWhy(ctx.hasPartner))
   if (!isId(id)) return refuse(400, 'Name the goal by its id (G12).')
   const goalsAt = { file: ctx.goalsFile, historyDir: ctx.historyDir, now: ctx.now, fs: ctx.fs }
   const minute = minuteOf(ctx.now)

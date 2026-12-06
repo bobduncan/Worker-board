@@ -27,13 +27,19 @@ export function writeJson(file, value) {
 
 /**
  * The test files that an open step whose title matches `title` names: one that is not done or dropped, nor in a state of `closed`. Its
- * text must also hold each of `names` (the failed cases, as the new step would name them). PURE.
+ * text must also hold each of `names` (the failed cases, as the new step would name them). B1670: with `live` (`{ landed, at }`: a Map of
+ * each branch's newest landed go-live, and the time of the red), a step in review or done whose Branch landed after that time counts
+ * as open too: its fix was live when this red came, so it is a red from before the fix. A dropped step never does; a step with no
+ * Branch, or whose Branch never landed, does not either. PURE.
  */
-export function filesOfOpenSteps(stored, title, { names = [], closed = [] } = {}) {
+export function filesOfOpenSteps(stored, title, { names = [], closed = [], live = null } = {}) {
   const named = new Set()
   for (const item of stored?.items?.values?.() ?? []) {
     const head = item?.head
-    if (!head || !title.test(head.get('Title') ?? '') || ['done', 'dropped', ...closed].includes(head.get('State'))) continue
+    if (!head || !title.test(head.get('Title') ?? '')) continue
+    const state = head.get('State')
+    const isLive = live !== null && ['review', 'done'].includes(state) && live.landed.get(head.get('Branch') ?? '') > live.at
+    if (state === 'dropped' || (!isLive && ['done', ...closed].includes(state))) continue
     const text = [...(item.sections?.values?.() ?? [])].flat().join('\n')
     if (!names.every(name => text.includes(name))) continue
     for (const match of text.matchAll(/test\/[\w./-]+\.test\.mjs/g)) named.add(match[0])
