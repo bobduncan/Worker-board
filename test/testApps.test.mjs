@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { BrokenConfig, appFolder, followApp, loadConfig } from '../src/config.mjs'
 import { keeperCommandLine, startKeeper, wmiCreateScript } from '../src/keeperStart.mjs'
-import { FALLBACK, TEST_APPS, TEST_APPS_ARG, appEnv, homeOf, isInside, isTestRun, keeperTestArgs, outsideWords, takeTestArg } from '../src/testApps.mjs'
+import { CPU_OFF_ARG, CPU_SWITCH, FALLBACK, TEST_APPS, TEST_APPS_ARG, appEnv, cpuOff, homeOf, isInside, isTestRun, keeperTestArgs, outsideWords, takeCpuArg, takeTestArg } from '../src/testApps.mjs'
 import { findCodex } from '../src/codex.mjs'
 import { runTests } from '../tools/test.mjs'
 import { namesWithoutStart, startsOf } from './boardStarts.mjs'
@@ -89,6 +89,55 @@ test('a keeper started through WMI: under test its command line carries the fold
   assert.equal(takeTestArg(argv, env), true)
   assert.deepEqual([argv, env], [['node', 'server.mjs', '--log', '--port', '4999'], { [TEST_APPS]: 'C:\\t\\test apps' }])
   assert.equal(takeTestArg(['node', 'server.mjs', '--log'], env), false)
+})
+
+// S6 (PC plan; chat 1, 2026-12-06): the runner's WORKER_BOARD_CPU=off (tools/test.mjs) gets past WMI as the folder does: a keeper started through
+// WMI gets the person's logon environment and would run the CPU limiter, PowerShell every few seconds, in a test board.
+test('S6: the CPU limiter\'s off switch: the runner\'s word, carried past WMI by an argument the keeper takes back out', async () => {
+  assert.equal(CPU_SWITCH, 'WORKER_BOARD_CPU')
+  const inTest = { [TEST_APPS]: 'C:\\t\\apps' }
+  assert.deepEqual([inTest, { ...inTest, [CPU_SWITCH]: 'off' }, { ...inTest, worker_board_cpu: 'off' }, { NODE_TEST_CONTEXT: 'child-v8', [CPU_SWITCH]: 'off' }, { ...inTest, [CPU_SWITCH]: 'on' }, { ...inTest, [CPU_SWITCH]: '' }].map(cpuOff),
+    [false, true, true, true, false, false])
+  assert.deepEqual(keeperTestArgs({ ...inTest, [CPU_SWITCH]: 'off' }), [TEST_APPS_ARG, 'C:\\t\\apps', CPU_OFF_ARG])
+  assert.deepEqual(keeperTestArgs({ ...inTest, [CPU_SWITCH]: 'on' }), [TEST_APPS_ARG, 'C:\\t\\apps'])
+  const scripts = []
+  await startKeeper({ dir: 'C:\\b', args: ['--port', '4999'], node: 'C:\\node.exe', env: { [TEST_APPS]: 'C:\\t\\apps', [CPU_SWITCH]: 'off' }, platform: 'win32', run: async script => { scripts.push(script); return 'ret=0 pid=42' }, log: () => {} })
+  assert.equal(scripts[0], wmiCreateScript(`"C:\\node.exe" "C:\\b\\server.mjs" --log --port 4999 --test-apps C:\\t\\apps ${CPU_OFF_ARG}`, 'C:\\b'))
+  const argv = ['node', 'server.mjs', '--log', TEST_APPS_ARG, 'C:\\t\\apps', CPU_OFF_ARG, '--port', '4999']
+  const env = {}
+  takeTestArg(argv, env)
+  assert.equal(takeCpuArg(argv, env), true)
+  assert.deepEqual([argv, env], [['node', 'server.mjs', '--log', '--port', '4999'], { [TEST_APPS]: 'C:\\t\\apps', [CPU_SWITCH]: 'off' }])
+  assert.equal(takeCpuArg(['node', 'server.mjs', '--log'], env), false)
+  assert.match(readFileSync(join(ROOT, 'tools', 'test.mjs'), 'utf8'), new RegExp(`\\b${CPU_SWITCH}: 'off'`), 'the runner names the switch as src/testApps.mjs does')
+  // A board's first import after gitEnv (src/testAppsHome.mjs) takes it out, so the keeper's board gets the switch, never the argument.
+  const plain = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== CPU_SWITCH))
+  const code = `await import(${JSON.stringify(pathToFileURL(join(ROOT, 'src', 'testAppsHome.mjs')).href)}); console.log(JSON.stringify([process.argv.slice(1), process.env.${CPU_SWITCH} ?? null]))`
+  const seen = spawnSync(process.execPath, ['--input-type=module', '-e', code, '--', '--port', '4999', CPU_OFF_ARG], { encoding: 'utf8', env: plain, windowsHide: true })
+  assert.deepEqual(JSON.parse(seen.stdout.trim().split('\n').at(-1)), [['--port', '4999'], 'off'], seen.stderr)
+})
+
+// Chat 1's review of S6 (2026-12-06): the off switch never reaches a real board, even one started from a process that carries it.
+test('S6: the off switch never reaches a real board: outside a test it means nothing, a real keeper\'s start carries nothing, and only src/testApps.mjs reads it', async () => {
+  const carried = { [CPU_SWITCH]: 'off', PATH: 'x' }
+  assert.equal(cpuOff(carried), false, 'a board started by a process that carries it, outside a test, runs its limiter')
+  assert.deepEqual(keeperTestArgs(carried), [])
+  // land.ps1 starts a board that does not answer, and a cold restart, with start-board.mjs (its warm restart is the keeper's own); watch-boards
+  // with startKeeper and its START_ARGS. Both go through startKeeper: the WMI start of a real board, byte for byte, without the argument.
+  const land = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8')
+  assert.ok(/Invoke-Native \$node @\('start-board\.mjs'/.test(land) && !/@\('server\.mjs'/.test(land), 'land.ps1 starts boards through start-board.mjs alone')
+  assert.match(readFileSync(join(ROOT, 'tools', 'watch-boards.mjs'), 'utf8'), /startKeeper\(\{ dir, args: START_ARGS \}\)/)
+  const scripts = []
+  for (const args of [['--quiet'], ['--started-by', 'watcher']]) {
+    await startKeeper({ dir: 'C:\\b', args, node: 'C:\\node.exe', env: carried, platform: 'win32', run: async script => { scripts.push(script); return 'ret=0 pid=42' }, log: () => {} })
+  }
+  assert.deepEqual(scripts, [wmiCreateScript('"C:\\node.exe" "C:\\b\\server.mjs" --log --quiet', 'C:\\b'), wmiCreateScript('"C:\\node.exe" "C:\\b\\server.mjs" --log --started-by watcher', 'C:\\b')])
+  // One place: the switch's name is read in src/testApps.mjs alone (tools/test.mjs only gives it; server.mjs asks cpuOff).
+  for (const file of ['server.mjs', 'start-board.mjs', join('tools', 'land.ps1'), join('tools', 'watch-boards.mjs'), join('src', 'keeperStart.mjs'), join('src', 'keeper.mjs'), join('src', 'cpu.mjs')]) {
+    const code = readFileSync(join(ROOT, file), 'utf8').split('\n').filter(line => !/^\s*(\/\/|\*|#)/.test(line) && !/why: 'This board sets no CPU/.test(line)).join('\n')
+    assert.doesNotMatch(code, new RegExp(CPU_SWITCH), file)
+  }
+  assert.equal(readFileSync(join(ROOT, 'server.mjs'), 'utf8').split('cpuOff(process.env)').length - 1, 1, 'server.mjs asks cpuOff once')
 })
 
 test('the guard: under test, an app folder found outside Temp is refused, with words that say so; in Temp, or outside a test, never', () => {

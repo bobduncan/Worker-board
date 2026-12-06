@@ -54,14 +54,36 @@ export function keeperCommandLine({ node, dir, args = [] }) {
 export const psQuote = text => `'${String(text).replace(/'/g, "''")}'`
 
 /**
+ * S6 (PC plan; chat 1, 2026-12-06): Win32_ProcessStartup's PriorityClass for a heavy run's priority (tools/one-at-a-time.mjs FENCE_PRIORITY).
+ * A keeper made through WMI is WmiPrvSE's child, so it inherits nothing of the test that starts it: inside a heavy run it ran at Normal
+ * on all cores, outside the run's fence.
+ */
+export const START_PRIORITY = Object.freeze({ BelowNormal: 16384, Idle: 64 })
+
+/** The fence of the heavy run `env` is in (HEAVY_RUN_MASK and HEAVY_RUN_PRIORITY, both or none): `{ mask, priority }`, or null. PURE. */
+export function keeperFence(env) {
+  const hex = env?.HEAVY_RUN_MASK
+  const priority = env?.HEAVY_RUN_PRIORITY
+  if (typeof hex !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(hex) || BigInt(hex) === 0n || !Object.hasOwn(START_PRIORITY, priority ?? '')) return null
+  return { mask: BigInt(hex), priority }
+}
+
+/**
  * The PowerShell that makes the process through WMI, hidden, in `dir`, and prints `ret=<ReturnValue> pid=<ProcessId>` (the return
  * value 0 is a start; 2 access denied, 3 insufficient privilege, 8 unknown failure, 9 path not found, 21 invalid parameter).
+ * S6: with a `fence` (keeperFence) the process is made at the fence's priority and then put on its cores, and so is any child it has
+ * by then; a child it starts later inherits both from it. Without one the script is as before.
  */
-export function wmiCreateScript(commandLine, dir) {
+export function wmiCreateScript(commandLine, dir, fence = null) {
   return [
     '$class = Get-CimClass -ClassName Win32_ProcessStartup',
-    '$startup = New-CimInstance -CimClass $class -ClientOnly -Property @{ ShowWindow = [uint16]0 }',
+    `$startup = New-CimInstance -CimClass $class -ClientOnly -Property @{ ShowWindow = [uint16]0${fence === null ? '' : `; PriorityClass = [uint32]${START_PRIORITY[fence.priority]}`} }`,
     `$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psQuote(commandLine)}; CurrentDirectory = ${psQuote(dir)}; ProcessStartupInformation = $startup }`,
+    ...(fence === null ? [] : [
+      `if ($made.ReturnValue -eq 0) { $mask = [IntPtr][long]${BigInt.asIntN(64, fence.mask)}; `
+      + 'try { (Get-Process -Id $made.ProcessId -ErrorAction Stop).ProcessorAffinity = $mask } catch { }; '
+      + `foreach ($id in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($made.ProcessId)" | ForEach-Object { $_.ProcessId })) { try { $p = Get-Process -Id $id -ErrorAction Stop; $p.ProcessorAffinity = $mask; $p.PriorityClass = '${fence.priority}' } catch { } } }`,
+    ]),
     'Write-Output "ret=$($made.ReturnValue) pid=$($made.ProcessId)"',
   ].join('; ')
 }
@@ -132,7 +154,7 @@ export async function startKeeper({ dir, args = [], node = process.execPath, run
     const since = now() - 5000
     let unsure = false
     try {
-      const made = parseCreated(await run(wmiCreateScript(commandLine, dir)))
+      const made = parseCreated(await run(wmiCreateScript(commandLine, dir, keeperFence(env))))
       if (made === null) { why = 'WMI gave no answer that could be read'; unsure = true }
       else if (made.ret !== 0 || !Number.isInteger(made.pid)) why = `Win32_Process.Create answered ${made.ret}`
       else return { pid: made.pid, how: 'wmi', why: null }

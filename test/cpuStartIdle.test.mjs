@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { keeperFence } from '../src/keeperStart.mjs'
 import { removeDir } from './tempDir.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -98,7 +99,11 @@ test('the probe, read while it runs: Idle, the two-core mask', windows, async t 
   assert.deepEqual(stateOf([pid]), [`${pid} Idle ${LAST_TWO.toString()}`], 'the start line applies Idle and the two-core mask')
 })
 
-test('F24b through start-board.mjs, under F10: the keeper is made by WMI and inherits nothing from the chat at Idle on two cores: keeper and board at Normal on ALL cores', windows, async t => {
+// S6 (PC plan; chat 1, 2026-12-06): inside a heavy run (a gate) the WMI keeper is made on the run's fence (src/keeperStart.mjs keeperFence), so
+// a test board no longer runs on all cores beside it; its own raise to Normal stays (F24b). Outside one: all cores, as before.
+const WMI_CORES = (() => { const fence = keeperFence(process.env); return fence === null ? ALL : fence.mask & ALL })()
+
+test('F24b through start-board.mjs, under F10: the keeper is made by WMI and inherits nothing from the chat at Idle on two cores: keeper and board at Normal on ALL cores (S6: on the fence inside a heavy run)', windows, async t => {
   const port = await freePort()
   t.after(async () => {
     // The keeper's line is "server.mjs" --log --demo --port N: the wildcard takes keeper and board; swept until none is left.
@@ -115,8 +120,8 @@ test('F24b through start-board.mjs, under F10: the keeper is made by WMI and inh
   assert.ok(Number.isInteger(keeper), `${started.stdout} ${started.stderr}`)
   const board = childOf(keeper, `server.mjs --demo --port ${port}`)
   assert.ok(Number.isInteger(board) && board > 0, 'the keeper has its board')
-  const seen = await untilState([keeper, board], `Normal ${ALL.toString()}`)
-  assert.deepEqual([...seen], [`${keeper} Normal ${ALL.toString()}`, `${board} Normal ${ALL.toString()}`], `a WMI keeper: Normal on all cores, nothing inherited; saw over time: ${(seen.history ?? seen).join(' >> ')}`)
+  const seen = await untilState([keeper, board], `Normal ${WMI_CORES.toString()}`)
+  assert.deepEqual([...seen], [`${keeper} Normal ${WMI_CORES.toString()}`, `${board} Normal ${WMI_CORES.toString()}`], `a WMI keeper: Normal on all cores (the fence's inside a heavy run), nothing inherited; saw over time: ${(seen.history ?? seen).join(' >> ')}`)
 })
 
 test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW /AFFINITY (no start-board.mjs) and its board read Normal while their affinity is still the two cores (fails without the raise in server.mjs)', windows, async t => {
@@ -182,7 +187,8 @@ test('F24b, the CPU job: a copy of the board at Full started at Idle on two core
   }))
   // Full, never Low: a Low CPU job of the copy would throttle every codex, vite and headless Edge on this PC.
   await writeFile(join(board, 'data', 'cpu.json'), JSON.stringify({ level: 'full', at: Date.now() }))
-  const started = startLow([join(board, 'start-board.mjs'), '--port', String(port)], { cwd: board, env: { ...process.env, WORKER_BOARD_HOME: join(dir, 'pc') } })
+  // S6: this case is the CPU job's own, so its board runs one (a test board runs none: src/testApps.mjs cpuOff).
+  const started = startLow([join(board, 'start-board.mjs'), '--port', String(port)], { cwd: board, env: { ...process.env, WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CPU: 'on' } })
   const keeper = Number(started.stdout.match(/process (\d+)/)?.[1])
   assert.ok(Number.isInteger(keeper), `${started.stdout} ${started.stderr}`)
   const child = childOf(keeper, join(board, 'server.mjs'))
