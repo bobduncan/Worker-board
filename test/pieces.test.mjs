@@ -188,7 +188,7 @@ test('B1806: a go-live that changes src/landing.mjs or pieces.mjs but not the ru
   assert.deepEqual(await ran(), ['control', false], 'the same texts: it is kept')
   // What a landing changes most of the time: another function of the same files, a comment between them.
   change('src/landing.mjs', 'const pad = number => String(number).padStart(2, \'0\')', 'const pad = number => String(number).padStart(2, \'0\') // two digits')
-  change('tools/pieces.mjs', '      if (left > 0 && /^(?:EPERM|EACCES|EBUSY)$/.test(error.code)) await nap(50)', '      if (left > 0 && /^(?:EPERM|EACCES|EBUSY)$/.test(error.code)) await nap(60)')
+  change('tools/pieces.mjs', '      if (left > 0 && BUSY.test(error.code)) await nap(50)', '      if (left > 0 && BUSY.test(error.code)) await nap(60)')
   for (const file of ['src/landing.mjs', 'tools/pieces.mjs']) writeFileSync(join(top, file), `// a note\n${readFileSync(join(top, file), 'utf8')}// another note\n`)
   assert.deepEqual(await ran(), ['control', false], 'the rule is the same: every result is kept')
   for (const [file, from, to] of [
@@ -301,7 +301,7 @@ const { runPieces } = await import(${JSON.stringify(TOOL)})
 const ran = []
 const one = name => () => {
   ran.push(name)
-  if (name === 'control' && ${JSON.stringify(nested)} !== null) console.log('nested: ' + spawnSync(process.execPath, [${JSON.stringify(nested)}], { encoding: 'utf8', windowsHide: true }).stdout.split('\n').join(' | '))
+  if (name === 'control' && ${JSON.stringify(nested)} !== null) console.log('nested: ' + spawnSync(process.execPath, [${JSON.stringify(nested)}], { encoding: 'utf8', windowsHide: true }).stdout.split('\\n').join(' | '))
   if (name === ${JSON.stringify(askIn)}) writeFileSync(${JSON.stringify(`${file}.give-way`)}, '')
   return { answer: true, ok: true, text: name }
 }
