@@ -116,10 +116,17 @@ test('B1789: the clean home goes by LOCALAPPDATA at each use, never as it was wh
     process.env.LOCALAPPDATA = ${JSON.stringify(moved)}
     await codex.prepareCodexHome({ userHome: ${JSON.stringify(join(root, 'user'))} })
     const read = await codex.generatedSince({ since: 0 })
-    console.log(JSON.stringify({ folder: read.folder }))
+    // Clean-up 3 (the B1789 review's J): a picture job's own default home, the one the board's only caller uses (no codexHome given).
+    const made = await codex.makePicture({ command: ${JSON.stringify(FAKE)}, prompt: 'A shop screen', images: [], to: ${JSON.stringify(join(root, 'out', 'v1.png'))}, seconds: 20, userHome: ${JSON.stringify(join(root, 'user'))} })
+    console.log(JSON.stringify({ folder: read.folder, made: made.ok }))
   })`
-  const run = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, LOCALAPPDATA: loaded }, encoding: 'utf8', windowsHide: true })
+  // Every folder it can write lies in this test's Temp folder, even with a home worked out at load (the review's O).
+  for (const one of [loaded, moved]) assert.ok(one.startsWith(tmpdir()), `${one} lies in Temp`)
+  const log = join(root, 'fake-codex.json')
+  const run = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, LOCALAPPDATA: loaded, FAKE_CODEX_LOG: log }, encoding: 'utf8', windowsHide: true })
   assert.equal(run.status, 0, run.stderr)
+  assert.equal(JSON.parse(run.stdout).made, true, run.stdout)
+  assert.equal(JSON.parse(await readFile(log, 'utf8')).codexHome, join(moved, 'worker-board', 'codex-home'), 'the picture job runs Codex with the home of the moment')
   assert.equal(await stat(join(moved, 'worker-board', 'codex-home')).then(found => found.isDirectory(), () => false), true, 'made under the LOCALAPPDATA of the moment')
   assert.equal(await stat(join(loaded, 'worker-board', 'codex-home')).then(() => true, () => false), false, 'not under the one it loaded with')
   assert.equal(JSON.parse(run.stdout).folder, join(moved, 'worker-board', 'codex-home', 'generated_images'), 'and read from there')

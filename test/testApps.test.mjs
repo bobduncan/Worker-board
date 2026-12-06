@@ -243,6 +243,22 @@ const KEEPS = [
   { file: 'test/windowsHide.test.mjs', call: "spawn(process.execPath, ['server.mjs'], {\"", why: 'lines of code the windowsHide guard reads, never run' },
 ]
 
+/**
+ * The lost starts no KEEPS line excuses, the KEEPS lines that name none, and (clean-up 3, the B1789 review's K) the lines whose first
+ * words begin more lost starts than they count (`count`, else 1): a new start with the same words is never excused by an old line.
+ */
+function unexcused(starts, keeps) {
+  const covers = (keep, one) => keep.file === one.file && one.call.startsWith(keep.call) && !one.kept
+  const kept = one => keeps.some(keep => covers(keep, one))
+  const lost = starts.filter(one => !one.kept && !kept(one)).map(one => `${one.file}: ${one.call.replace(/\s+/g, ' ').slice(0, 140)}`)
+  const unused = keeps.filter(keep => !starts.some(one => covers(keep, one)))
+  const over = keeps.flatMap(keep => {
+    const n = starts.filter(one => covers(keep, one)).length
+    return n > (keep.count ?? 1) ? [`${keep.file}: ${keep.call} covers ${n} lost starts, not ${keep.count ?? 1}`] : []
+  })
+  return { lost, unused, over }
+}
+
 test('every board a test starts keeps the test\'s environment, and so the marker; a start that cannot be read is lost', () => {
   const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(one => (one.isDirectory() ? walk(join(dir, one.name)) : [join(dir, one.name)]))
   const own = new Set([fileURLToPath(import.meta.url), join(ROOT, 'test', 'boardStarts.mjs')])
@@ -251,11 +267,10 @@ test('every board a test starts keeps the test\'s environment, and so the marker
   for (const [file, least] of [['test/startBoard.test.mjs', 12], ['test/testOwner.test.mjs', 5], ['test/testAppsKeeper.test.mjs', 2], ['test/cpuStartIdle.test.mjs', 3]]) {
     assert.ok(starts.filter(one => one.file === file).length >= least, `${file}: also its starts through SCRIPT, a helper, a script or a positional env`)
   }
-  const kept = one => KEEPS.some(keep => keep.file === one.file && one.call.startsWith(keep.call))
-  const lost = starts.filter(one => !one.kept && !kept(one)).map(one => `${one.file}: ${one.call.replace(/\s+/g, ' ').slice(0, 140)}`)
+  const { lost, unused, over } = unexcused(starts, KEEPS)
   assert.deepEqual(lost, [], 'a test starts a board with an environment the check cannot read as the test\'s own: give it {...process.env, ...} where it is read, or name it in KEEPS with why it keeps the marker')
-  const unused = KEEPS.filter(keep => !starts.some(one => one.file === keep.file && one.call.startsWith(keep.call) && !one.kept))
   assert.deepEqual(unused, [], 'a KEEPS line that names no lost start: take it out')
+  assert.deepEqual(over, [], 'a KEEPS line whose words begin more lost starts than it counts: a new start with the same first words is not excused by it')
   // The floor (H): a file that names a board's file and starts a process, yet shows no board start, has a shape the reader cannot read.
   const files = walk(join(ROOT, 'test')).filter(file => /\.m?js$/.test(file) && !own.has(file))
   const unread = files.filter(file => namesWithoutStart(readFileSync(file, 'utf8'))).map(named).sort()
@@ -326,4 +341,57 @@ test('the start check itself: what it reads, what it follows, and what it counts
   // I: a start in code inside another start's arguments is judged by its own env, never by the outer one's.
   assert.deepEqual(verdicts("execFile(process.execPath, [join(board, 'server.mjs'), '--demo'], { env: { ...process.env } }, () => spawn(process.execPath, [join(board, 'server.mjs')], { env: { PATH: process.env.PATH } }))"), [true, false])
   assert.deepEqual(verdicts(`${script}const x = join(SCRIPT, 'a')\ncp(join(ROOT, 'server.mjs'), to)\nspawn('git', ['status'])\nconst words = ['server.mjs', /'x/]`), [], 'a path, a copy, git and a list are no start')
+})
+
+test('clean-up 3 (the B1789 review\'s C, L, M, N): the reader reads an env in order, in its scope, and never takes cleanEnv for the test\'s', () => {
+  const verdicts = text => startsOf(text).map(one => one.kept)
+  const script = "const SCRIPT = join(HERE, '..', 'start-board.mjs')\n"
+  const start = env => `spawn(process.execPath, [join(board, 'server.mjs')], { env: ${env} })`
+  // C: a later key or spread that can set the marker undoes a kept spread; a later spread is followed to its object.
+  assert.deepEqual(verdicts(start("{ ...process.env, WORKER_BOARD_TEST_APPS: '' }")), [false], 'the marker emptied after the spread')
+  assert.deepEqual(verdicts(start("{ ...process.env, NODE_TEST_CONTEXT: undefined }")), [false], 'node\'s marker taken away after the spread')
+  assert.deepEqual(verdicts(`const extra = { WORKER_BOARD_TEST_APPS: '', NODE_TEST_CONTEXT: '' }\n${start('{ ...process.env, ...extra }')}`), [false], 'a later spread that empties both')
+  assert.deepEqual(verdicts(`const extra = { A: '1' }\n${start('{ ...process.env, ...extra }')}`), [true], 'a later spread that sets neither')
+  assert.deepEqual(verdicts(start('{ ...process.env, ...more }')), [false], 'a later spread it cannot read')
+  assert.deepEqual(verdicts(start("{ WORKER_BOARD_TEST_APPS: '', ...process.env }")), [true], 'the spread after the key decides')
+  assert.deepEqual(verdicts(start("{ PATH: 'x', WORKER_BOARD_TEST_APPS: join(home, 'apps') }")), [true], 'a marker of its own')
+  assert.deepEqual(verdicts(start("{ ...process.env, ...(fast ? { WORKER_BOARD_TEST_APPS: '' } : {}) }")), [false], 'a choice whose one branch empties it')
+  assert.deepEqual(verdicts(start("{ ...process.env, ...(fast ? { A: '1' } : {}) }")), [true], 'a choice that sets neither')
+  const helper = calls => `function run(env) {\n  ${start('{ ...process.env, ...env, B: 1 }')}\n}\n${calls}`
+  assert.deepEqual(verdicts(helper("run({ A: '1' })\nrun({})")), [true], 'a helper\'s spread parameter, followed to its calls')
+  assert.deepEqual(verdicts(helper("run({ A: '1' })\nrun({ NODE_TEST_CONTEXT: '' })")), [false], 'one call empties it')
+  // N: cleanEnv's copy drops NODE_TEST_CONTEXT, the marker of a direct node --test run.
+  assert.deepEqual(verdicts(start('{ ...cleanEnv() }')), [false])
+  // L: a const only in the block that holds the start; a callback's parameter is not read.
+  assert.deepEqual(verdicts("test('a', () => { const env = { ...process.env, A: '1' } })\ntest('b', () => { [{ PATH: 'x' }].forEach(env => spawn(process.execPath, [join(board, 'server.mjs')], { env })) })"), [false], 'a callback parameter')
+  assert.deepEqual(verdicts("const env = { ...process.env }\n[{ PATH: 'x' }].forEach(env => spawn(process.execPath, [join(board, 'server.mjs')], { env }))"), [false], 'a callback parameter over a kept const of the same name')
+  assert.deepEqual(verdicts(`function a() {\n  const env = { ...process.env }\n}\n${start('env')}`), [false], 'a const of another function')
+  assert.deepEqual(verdicts(`const env = { ...process.env }\nfunction b() {\n  ${start('env')}\n}`), [true], 'a const of the block around it')
+  // M: the options' keys and spreads in their order; the last that can set env decides.
+  assert.deepEqual(verdicts(`${script}function begin(options) { return spawn(process.execPath, [SCRIPT], { env: process.env, ...options }) }\nbegin({ env: { PATH: 'x' } })`), [false], 'a spread after the env key replaces it')
+  assert.deepEqual(verdicts(`${script}function begin(options) { return spawn(process.execPath, [SCRIPT], { env: process.env, ...options }) }\nbegin({ cwd: 'x' })`), [true], 'a spread that sets no env')
+  assert.deepEqual(verdicts(`${script}function begin(options) { return spawn(process.execPath, [SCRIPT], { env: process.env, ...options }) }\nbegin(opts)`), [false], 'a spread it cannot read after the env key')
+  assert.deepEqual(verdicts(`${script}function run(args, { env = process.env } = {}) { return spawn(process.execPath, args, { env }) }\nrun([SCRIPT], { env: process.env, ...more })`), [false], 'a helper\'s options: a spread after the member')
+})
+
+test('clean-up 3 (the B1789 review\'s P): the live WMI case takes its board copy away however it fails, its clean-up registered before the copy', () => {
+  const text = readFileSync(join(ROOT, 'test', 'testAppsKeeper.test.mjs'), 'utf8')
+  const made = text.indexOf("const root = mkdtempSync(join(os.tmpdir(), 'b1789-keeper-'))")
+  assert.ok(made > 0, 'the case makes its folder')
+  const after = text.indexOf('t.after(', made)
+  for (const early of ['cpSync(', 'await freePort()', 'assert.ok(server.includes(homeLine))']) {
+    assert.ok(after > 0 && after < text.indexOf(early, made), `the clean-up is registered before ${early}`)
+  }
+  assert.match(text.slice(after, text.indexOf('})', after)), /rmSync\(root, /, 'and it removes the whole folder')
+})
+
+test('clean-up 3 (the B1789 review\'s K):a KEEPS line covers exactly the lost starts it counts, no more', () => {
+  const lostOf = (starts, keeps) => unexcused(starts, keeps)
+  const one = (call, kept = false) => ({ file: 'test/x.test.mjs', call, kept })
+  const keeps = [{ file: 'test/x.test.mjs', call: 'spawnSync(a', why: 'w' }]
+  assert.deepEqual(lostOf([one('spawnSync(a, 1)')], keeps), { lost: [], unused: [], over: [] })
+  const twice = lostOf([one('spawnSync(a, 1)'), one('spawnSync(a, 2)')], keeps)
+  assert.deepEqual(twice.over, ['test/x.test.mjs: spawnSync(a covers 2 lost starts, not 1'], 'a second lost start with the same words is not excused')
+  assert.deepEqual(lostOf([one('spawnSync(a, 1)'), one('spawnSync(a, 2)')], [{ ...keeps[0], count: 2 }]).over, [])
+  assert.deepEqual(lostOf([one('spawnSync(a, 1)', true)], keeps).unused.length, 1)
 })
