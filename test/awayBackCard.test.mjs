@@ -17,6 +17,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const script = await readFile(join(ROOT, 'public', 'board.js'), 'utf8')
 const html = await readFile(join(ROOT, 'public', 'index.html'), 'utf8')
 const style = await readFile(join(ROOT, 'public', 'board.css'), 'utf8')
+/** The board's own once() (C6: the card draws through it), cut out of board.js. */
+const onceOf = () => { const from = script.indexOf('function once(key, data, draw) {'); return script.slice(from, script.indexOf('\n}\n', from) + 3) }
 const cut = name => script.slice(script.indexOf(`// ${name}:start`), script.indexOf(`// ${name}:end`))
 
 const MIN = 60_000
@@ -39,16 +41,18 @@ function node(tag) {
 }
 const all = (root, test) => (typeof root === 'string' ? [] : [...(test(root) ? [root] : []), ...root.children.flatMap(child => all(child, test))])
 
-function page({ fetch = async () => ({ ok: true, json: async () => null }) } = {}) {
+function page({ fetch = async () => ({ ok: true, json: async () => null }), setTimeout = () => {} } = {}) {
   const card = node('section')
   card.hidden = true
   const context = {
-    TOKEN: 't', fetch, JSON, Date, Math, Number, String, Array,
+    TOKEN: 't', fetch, setTimeout, JSON, Date, Math, Number, String, Array,
     document: { getElementById: id => (id === 'away-back' ? card : null), createElement: node },
   }
   vm.runInNewContext(`
 function el(tag, className = '', text = null) { const n = document.createElement(tag); if (className !== '') n.className = className; if (text !== null) n.textContent = text; return n }
 function fill(parent, children) { parent.replaceChildren(...children.filter(child => child !== null)); return parent }
+const drawn = {}
+${onceOf()}
 ${cut('awayback')}
 Object.assign(this, { awayBackView, awayBackButton, awayBackShown, sendAwayBackSeen, readAwayBack, drawAwayBack })`, context)
   return { ...context, card, ctx: context }
@@ -199,4 +203,61 @@ test('a not-known reason names no file: the go-live record and the board\'s reco
     "the board's record of the workers has a line from that time that cannot be read", "the board's record of the workers begins after Away went on",
   ])
   assert.ok(reasons.every(why => !/data\/|\.jsonl?\b|\.mjs\b/.test(why)))
+})
+
+// ---- The short check of go-live 2 (C5, C6)
+
+/** A board that answers the card's two routes: `seen` the POST's answer, `summaries` the GETs' answers in turn (the last one stays). */
+function board({ seen, summaries }) {
+  const asked = []
+  const timers = []
+  const one = page({
+    fetch: async (url, options) => {
+      asked.push(url)
+      if (url === '/api/away-back/seen') return seen
+      const summary = summaries.length > 1 ? summaries.shift() : summaries[0]
+      return { ok: true, json: async () => summary }
+    },
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }) },
+  })
+  return { ...one, asked, timers }
+}
+const refusal = words => ({ ok: false, status: 409, text: async () => words })
+
+test('C5: after a refused Seen the card reads the summary again at once; a newer one shows and the old words go', async () => {
+  const newer = { ...FULL, from: at(16, 59), to: at(16, 59, 6) + 30 * MIN }
+  const { awayBackShown, sendAwayBackSeen, drawAwayBack, card, asked, timers } = board({ seen: refusal('A newer summary came: look at it first.'), summaries: [newer] })
+  awayBackShown.summary = FULL
+  drawAwayBack(NOW)
+  await sendAwayBackSeen(TO)
+  assert.deepEqual(asked, ['/api/away-back/seen', '/api/away-back'], 'read again right after the refusal')
+  assert.equal(awayBackShown.summary.to, newer.to)
+  assert.match(card.textContent, /16:59 to 17:29/)
+  assert.deepEqual(all(card, one => one.className === 'away-back-problem'), [], 'the old words went with the old summary')
+  assert.deepEqual(timers, [], 'no later read for this refusal')
+})
+
+test('C5: a "being made" refusal keeps its words while the summary is the same, and reads once more a moment later', async () => {
+  const newer = { ...FULL, from: at(16, 59), to: at(17, 29) }
+  const { awayBackShown, sendAwayBackSeen, drawAwayBack, card, asked, timers } = board({ seen: refusal(NEWER_BEING_MADE), summaries: [FULL, newer] })
+  awayBackShown.summary = FULL
+  drawAwayBack(NOW)
+  await sendAwayBackSeen(TO)
+  assert.deepEqual(all(card, one => one.className === 'away-back-problem').map(one => one.textContent), [NEWER_BEING_MADE], 'the same summary: the words stay')
+  assert.deepEqual(timers.map(one => one.ms), [4000])
+  await timers[0].fn()
+  await new Promise(done => setImmediate(done))
+  assert.equal(asked.filter(url => url === '/api/away-back').length, 2)
+  assert.equal(awayBackShown.summary.to, at(17, 29), 'the newer summary shows a moment later')
+  assert.deepEqual(all(card, one => one.className === 'away-back-problem'), [])
+})
+
+test('C6: a refresh with the same summary leaves the card as it is: the same Seen button node', async () => {
+  const { readAwayBack, card } = board({ seen: null, summaries: [FULL] })
+  await readAwayBack()
+  const first = all(card, one => one.tag === 'button')[0]
+  await readAwayBack()
+  await readAwayBack()
+  assert.equal(all(card, one => one.tag === 'button')[0], first, 'not rebuilt')
+  assert.match(script, /once\('away-back', \{ view, look \}, \(\) => drawAwayBackNow\(card, view, look\)\)/)
 })

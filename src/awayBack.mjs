@@ -28,6 +28,8 @@ export const WAKE_AGAIN_MS = 2 * 60_000
 
 /** R7: the words of a Seen refused at once while a newer summary is being built. */
 export const NEWER_BEING_MADE = 'A newer summary is being made; it shows here in a moment.'
+/** C4: the words of a Seen that could not be saved (a failed write or read of the kept file): plain, no path. */
+export const NOT_SAVED = 'Not saved: the board could not write the summary just now. Click Seen again.'
 
 const message = error => (error instanceof Error ? error.message : String(error))
 const notKnownPc = (why, readAt) => ({ lines: [], noSleepSeen: false, notKnown: why, readAt })
@@ -200,7 +202,8 @@ export function awayBackKeeper({
         seenHeld = { to, at }
         await save({ ...summary, seen: at })
         return { ok: true, result: kept }
-      }).catch(error => ({ ok: false, status: 503, why: `Not saved: ${message(error)}. Click Seen again.` }))
+        // C4: plain words for the card; the raw error (with its paths) goes to the log only (queue logs it).
+      }).catch(() => ({ ok: false, status: 503, why: NOT_SAVED }))
     },
   }
 }

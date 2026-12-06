@@ -165,11 +165,30 @@ export function awaySummary(ended, records, builtAt) {
   }
 }
 
-/** A kept summary (data/away-back.json's text) as it was written, or null for one that is not there, broken, or of no Away. */
+/**
+ * C7: the not-known reasons go-live 1 wrote, which named files, and their plain words now. A summary kept by go-live 1 (an Away that
+ * ended before this landed) is read with the new words.
+ */
+export const OLD_REASONS = Object.freeze({
+  'data/landings.jsonl could not be read': 'the go-live record could not be read',
+  'a line of data/landings.jsonl in that time cannot be read': 'the go-live record has a line from that time that cannot be read',
+  'data/history.jsonl could not be read': "the board's record of the workers could not be read",
+  'a line of data/history.jsonl in that time cannot be read': "the board's record of the workers has a line from that time that cannot be read",
+  'data/history.jsonl has no line': "the board's record of the workers is empty",
+  'data/history.jsonl begins after Away went on': "the board's record of the workers begins after Away went on",
+})
+const PARTS = ['needsYou', 'done', 'goLives', 'workers']
+
+/** A kept summary (data/away-back.json's text) as it was written (C7: old reasons in today's words), or null for one that is not there, broken, or of no Away. */
 export function keptSummaryOf(text) {
   try {
     const kept = JSON.parse(String(text))
-    return kept !== null && typeof kept === 'object' && Number.isFinite(kept.to) ? kept : null
+    if (kept === null || typeof kept !== 'object' || !Number.isFinite(kept.to)) return null
+    for (const part of PARTS) {
+      const line = kept[part]
+      if (line !== null && typeof line === 'object' && line.known === false && Object.hasOwn(OLD_REASONS, line.why)) kept[part] = { ...line, why: OLD_REASONS[line.why] }
+    }
+    return kept
   } catch {
     // Broken: as if none was kept (a new end of Away writes it anew).
     return null

@@ -11782,6 +11782,13 @@ Tests: test/awayEnded.test.mjs, test/awaySummary.test.mjs (with the keeper), tes
   summary unseen (it never claims a save that did not happen), but the Seen is held and written with the next save of the same summary
   (its PC line, or the next Seen). **Limit:** a board that stops before that save forgets the held Seen, so after its restart the card
   comes back and the person clicks Seen once more.
+- **The short check of go-live 2 (chat 1's decision 3):** a held Seen is dropped when another summary is saved, so a later Away's card
+  still shows (C1); the "being made" mark is cleared when its build ends or fails, and only a build for a newer end sets the refusal off
+  (C2, C3). A Seen that cannot be saved or read answers "Not saved: the board could not write the summary just now. Click Seen again."
+  without a path; the raw error goes to the log (C4). After a refused Seen the card reads the summary again at once, and once more four
+  seconds after "being made" (C5). The card draws through `once()`, so a refresh with the same summary leaves its Seen button alone (C6).
+  A summary kept by go-live 1 is read with today's not-known words (`keptSummaryOf`, `OLD_REASONS`), as an Away may end before this
+  lands (C7).
 - **The demo** (`--demo`) answers GET with a made-up summary from its own made-up data (fixtures/demo.mjs `demoAwayBack`, marked DEMO
   ONLY: its asks Q95 and Q96, three done steps, the go-lives not known, a sleep); its Seen answers 200, writes nothing and is kept in memory.
 

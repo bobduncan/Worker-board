@@ -2323,17 +2323,28 @@ async function sendAwayBackSeen(to) {
   awayBackShown.busy = true
   awayBackShown.problem = null
   drawAwayBack()
+  let isRefused = false
   try {
     const answer = await fetch('/api/away-back/seen', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': TOKEN }, body: JSON.stringify({ to }) })
     if (answer.ok) awayBackShown.summary = null
-    else awayBackShown.problem = (await answer.text()).trim() || `Not saved (${answer.status}).`
+    else {
+      isRefused = true
+      awayBackShown.problem = (await answer.text()).trim() || `Not saved (${answer.status}).`
+    }
   } catch {
     awayBackShown.problem = 'The board\'s server does not answer; try again.'
   } finally {
     awayBackShown.busy = false
   }
   drawAwayBack()
+  // C5: a refusal may mean a newer summary came, or is being made: read it again now, and once more a moment later for "being made".
+  if (!isRefused) return
+  if (/being made/.test(awayBackShown.problem)) setTimeout(() => { readAwayBack() }, AWAY_BACK_AGAIN_MS)
+  await readAwayBack()
 }
+
+/** C5: how long after a "being made" refusal the card reads the summary once more (ms). */
+const AWAY_BACK_AGAIN_MS = 4000
 
 /** Reads the kept summary (at the start and at each refresh); a newer one clears the words of a refused click. */
 async function readAwayBack() {
@@ -2351,11 +2362,20 @@ async function readAwayBack() {
   drawAwayBack()
 }
 
-/** Draws the card in #away-back, or hides it. */
+/**
+ * Draws the card in #away-back, or hides it. C6: through once(), so an unchanged card is left alone at a refresh (its Seen button keeps
+ * its focus and a press in progress).
+ */
 function drawAwayBack(now = Date.now()) {
   const card = document.getElementById('away-back')
   if (!card) return
   const view = awayBackView(awayBackShown.summary, now)
+  const look = awayBackButton(awayBackShown)
+  once('away-back', { view, look }, () => drawAwayBackNow(card, view, look))
+}
+
+/** The card's nodes, built anew (only from drawAwayBack, when what it shows changed). */
+function drawAwayBackNow(card, view, look) {
   card.hidden = view === null
   if (view === null) { card.replaceChildren(); return }
   const head = el('header', 'away-back-head')
@@ -2380,7 +2400,6 @@ function drawAwayBack(now = Date.now()) {
     }
     parts.push(part)
   }
-  const look = awayBackButton(awayBackShown)
   const foot = el('footer', 'away-back-foot')
   const button = el('button', 'button is-seen', look.label)
   button.type = 'button'
