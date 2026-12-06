@@ -344,7 +344,7 @@ function wired({ marks = rebuildMarks(), keeper = async () => ({ ok: true, items
     marks, keeper, readFresh, repos: () => [{ dir: 'C:/one', base: 'main' }, { dir: 'C:/two', base: 'trunk' }],
     leftoverRules: () => ({ project: '', keep: [] }), listsProcesses,
     files: { sync: 'sync.json', syncBefore: 'data/sync.json', supervisor: 'supervisor.json' },
-    kept: async (file, parse) => (texts[file] === undefined ? null : parse(texts[file])), write: async (file, text) => { written.push([file, text]) },
+    kept: async (file, parse, report) => { report?.({ missing: texts[file] === undefined }); return texts[file] === undefined ? null : parse(texts[file]) }, write: async (file, text) => { written.push([file, text]) },
     thread: ({ block }) => ({
       block,
       run: async (file, args) => {

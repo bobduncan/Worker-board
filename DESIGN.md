@@ -4441,8 +4441,8 @@ stuck that day was found by the person. They are now one list in the board, each
   written again at that look, also with nothing new, and a restart soon after finds it; to start anew, delete it while the board is off.
   At a process's first run null is an empty start (a busy file then counts as empty, as before). The old `data/sync.json` (before
   B482's review) is read only at a process's first read of sync.json and only when sync.json is not there (ENOENT; the server's `kept`
-  tells the caller), never when it is there and cannot be read, and never at a later read. When another board process takes the project's
-  loop (loopGate's `heldByOther`: the lock check answered and said no) this process forgets what it owes, its told keys, `seen` and the
+  tells the caller: readKept's `missing`, true only for ENOENT), never when it is there and cannot be read, and never at a later read. When another board process takes the project's
+  loop (loopGate's `heldByOther`: `loopOwner` answered false, that is another process's live lock or claim; a claim busy for the moment or an abandoned one, its own pid's too, answers null, which is no loss) this process forgets what it owes, its told keys, `seen` and the
   supervisor's memory, and clears both rows (`runner.lost()`), so the run it makes after regaining the loop reads the files the other
   process wrote; a told key that only its memory held may then go once more. A failed or busy lock check (it throws, or the claim is
   busy) is no loss: it only skips the run, and what is owed stays. The

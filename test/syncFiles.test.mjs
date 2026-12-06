@@ -2,7 +2,7 @@
 // rules, loop record, syncPorts, readKept, writeAtomic, file store and sendOnce, with made-up chats; a look every 3 minutes; a failed save
 // is a made-up EPERM. Made from logs/sync-files-trial/keep-trial.mjs.
 import assert from 'node:assert/strict'
-import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -15,7 +15,7 @@ import { rebuildMarks } from '../src/rebuildMarks.mjs'
 import { readKept, writeAtomic } from '../src/write.mjs'
 import { writeStore } from '../src/work/store.mjs'
 import { workWords } from '../src/say.mjs'
-import { loopGate, syncRunner } from '../src/supervisor/loop.mjs'
+import { loopGate, loopOwner, syncRunner } from '../src/supervisor/loop.mjs'
 
 const MIN = 60_000
 const START = new Date(2026, 10, 30, 10, 0).getTime()
@@ -34,7 +34,7 @@ const ITEMS = new Map([['B5', item({ Id: 'B5', Kind: 'step', Title: 'Step B5', S
   ['B7', item({ Id: 'B7', Kind: 'step', Title: 'Step B7', State: 'in progress', Owner: 'Ghost', Since: '2026-11-30 09:00' })]])
 
 /** `saves` and `reads`: per file (sync, supervisor), the looks at which it can't be saved or read. `other`: another board writes sync.json. */
-async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other = [], checkAt = [], ghostUntil = 0, owns = () => true, lockFailed = [], deletes = {}, rewriteSeen = [], old = false, hold = null }) {
+async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other = [], checkAt = [], ghostUntil = 0, painterOn = Infinity, ownerAnswer = () => true, deletes = {}, rewriteSeen = [], old = false, hold = null }) {
   const root = await mkdtemp(join(tmpdir(), 'keep-'))
   const dir = join(root, 'work')
   const files = { sync: join(root, 'sync.json'), syncBefore: join(root, old ? 'old.json' : 'none.json'), supervisor: join(root, 'supervisor.json') }
@@ -58,13 +58,15 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
     store = await fileStore(join(root, 'data'), clock)
     loops = loopRecord({ now: () => clock, write: () => {} })
     const marks = rebuildMarks()
+    // The board's own gate over a made-up check, wired as server.mjs wires it: its `owns` and `heldByOther`.
+    const gate = loopGate({ owner: async () => ownerAnswer(look), now: () => clock })
     supervisor = createSupervisor({
       ...syncPorts({
         marks, keeper: async () => null, readFresh: async () => ({ items: ITEMS }), repos: () => [], leftoverRules: () => ({}), listsProcesses: false, files,
         kept: async (file, parse, report) => {
           if ((reads[nameOf(file)] ?? []).includes(look)) { report?.({ missing: false }); return null } // what the server's `kept` answers for a file that can't be read
           const read = await readKept(file, clock, undefined, { parse })
-          report?.({ missing: read.value === null && read.setAside === null && read.unread === null })
+          report?.({ missing: read.missing === true }) // the server's own line: server.mjs `kept`
           return read.value
         },
         write: async (file, text) => {
@@ -76,7 +78,8 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
         thread: () => ({ run: async () => ({ code: 0, out: '' }), block: () => {} }),
       }),
       items: async () => ITEMS, bases: async () => [], branches: async () => [], leftovers: async () => [],
-      state: async () => (look < ghostUntil ? { ...STATE, chats: [...STATE.chats, { name: 'Ghost', isMain: false, isLeftover: false, state: 'working', isRunning: true, session: 's-Ghost', lastCall: clock }] } : STATE), outbox: () => store.outbox(), refused: () => [], keep: KEEP,
+      state: async () => ({ ...STATE, chats: [...STATE.chats.map(chat => (chat.name === 'Painter' && look >= painterOn ? { name: 'Painter', isMain: false, isLeftover: false, state: 'working', isRunning: true, session: 's-Painter', lastCall: clock } : chat)),
+        ...(look < ghostUntil ? [{ name: 'Ghost', isMain: false, isLeftover: false, state: 'working', isRunning: true, session: 's-Ghost', lastCall: clock }] : [])] }), outbox: () => store.outbox(), refused: () => [], keep: KEEP,
       apply: async body => {
         if (body.action === 'note' && body.to === 'main') for (const line of body.text.slice(1)) out.push(`look ${look}: to Main: ${line.slice(2)}`)
         if (body.action === 'advance') out.push(`look ${look}: ${body.id} goes back on the list`)
@@ -84,7 +87,7 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
         return { ok: true, result: {} }
       },
       wake: async ({ chat, id, text, key }) => sendOnce({ dir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, now: clock, newId: () => `w${(n += 1)}`, keep: KEEP }),
-      clean: async () => ({ ok: true }), now: () => clock, loops, settings: {}, owns: async () => owns(look), heldByOther: () => !lockFailed.includes(look),
+      clean: async () => ({ ok: true }), now: () => clock, loops, settings: {}, owns: gate, heldByOther: gate.heldByOther,
       timers: { setInterval: (fn, ms) => { if (tick === undefined || ms > MIN) tick = fn; return 1 }, clearInterval: () => {} },
     })
     tick = undefined
@@ -273,6 +276,7 @@ for (const [name, group] of GROUPS) {
       assert.deepEqual(gets(done), CONTROL)
       assert.deepEqual(rows(done, rowsOf(group)), looks)
       if (looks !== all) same(done, control)
+      else for (const file of ['sync', 'supervisor']) if (group[file] === undefined) assert.deepEqual(done.files[file], control.files[file], `${file}.json, which never fails`)
     })
     test(`B1708 (review 3) ${name} ${what}, and the board restarts at look 7: the rows of the failing saves, B7 back, the files, and at most the agreed limits`, async () => {
       const control = await play({})
@@ -284,7 +288,8 @@ for (const [name, group] of GROUPS) {
         assert.deepEqual(got, CONTROL)
         same(done, control)
       } else {
-        assert.ok(got.back.every(look => CONTROL.back.includes(look)), 'B7 goes back at the looks of the control, or (a wait that starts anew after the restart) not yet')
+        // B7 both ways: it goes back at the control's looks, except where sync.json never holds the wait (it fails at every look): then the restart starts the wait anew.
+        assert.deepEqual(got.back, group.sync !== undefined && looks === all ? [] : CONTROL.back)
         assert.ok(got.note.length <= 2 && got.note.every(look => look === 5 || look === 7), `notes at ${got.note}`)
         assert.deepEqual(CONTROL.mason.filter(look => !got.mason.includes(look)).filter(look => look !== 7 && look !== 8), [])
         // The file that never fails holds what the control's holds.
@@ -310,7 +315,7 @@ test('B1708 (review 4) a sync.json that is set aside or deleted while the board 
 })
 
 test('B1708 (review 5) losing the loop while a save is owed clears the rows; regaining it reads the files the other board process wrote', async () => {
-  const done = await play({ saves: { sync: span(5, 7), supervisor: span(5, 7) }, owns: look => look < 6 || look > 7, rewriteSeen: [7] })
+  const done = await play({ saves: { sync: span(5, 7), supervisor: span(5, 7) }, ownerAnswer: look => !(look === 6 || look === 7), rewriteSeen: [7] })
   assert.deepEqual(rows(done, ['sync-file', 'supervisor-file']), [5])
   assert.deepEqual(done.fails.slice(5, 7), [[], []], 'the rows are gone while another process holds the loop')
   // The told key was only in this process's memory, so regaining the loop may tell it once more (the agreed limit).
@@ -336,13 +341,13 @@ test('B1708 (review 8) the first run of a process: a file that exists but can no
 
 // Chat 1's second round (e4b7e901).
 test('B1708 (R1) a failed lock check is no loss: the loop is still this process\'s, so what is owed stays and nobody is told twice', async () => {
-  const done = await play({ saves: { sync: from(5) }, owns: look => look !== 6, lockFailed: [6] })
+  const done = await play({ saves: { sync: from(5) }, ownerAnswer: look => (look === 6 ? null : true) })
   // Look 6 is skipped (its check failed), as before the round: no incident is filed at that look, and nothing else changes.
   const skipped = Object.fromEntries(Object.entries(CONTROL).map(([key, looks]) => [key, key === 'note' ? looks : looks.filter(look => look !== 6)]))
   assert.deepEqual(gets(done), skipped)
   assert.deepEqual(rows(done, ['sync-file']), from(5), 'the row stays through the failed check')
   // The same check, but another board process holds the loop at look 6: the process lets go (the takeover test above).
-  const taken = await play({ saves: { sync: from(5) }, owns: look => look !== 6 })
+  const taken = await play({ saves: { sync: from(5) }, ownerAnswer: look => look !== 6 })
   assert.deepEqual(gets(taken).note, [5, 7], 'a real loss forgets the told key')
 })
 
@@ -369,7 +374,7 @@ test('B1708 (R2) the old data/sync.json is read only when sync.json is not there
 test('B1708 (R3) losing the loop forgets what was seen: a regain whose read gives null starts the waits anew, not from the old first-seen times', async () => {
   // Ghost leaves at look 6 (first seen), the saves fail from look 6, another process holds the loop at looks 7 and 8, sync.json can't be read at look 9.
   const kept = await play({ ghostUntil: 6, looks: 24, saves: { sync: span(6, 8) } })
-  const lost = await play({ ghostUntil: 6, looks: 24, saves: { sync: span(6, 8) }, owns: look => look < 7 || look > 8, reads: { sync: [9] } })
+  const lost = await play({ ghostUntil: 6, looks: 24, saves: { sync: span(6, 8) }, ownerAnswer: look => !(look === 7 || look === 8), reads: { sync: [9] } })
   assert.deepEqual(gets(kept).back.slice(0, 1), [16])
   assert.deepEqual(gets(lost).back.slice(0, 1), [19], 'the wait starts anew at look 9, 30 minutes before look 19')
 })
@@ -386,4 +391,70 @@ test('B1708 (R4) a file that can not be read in a run with the same time as the 
   const first = saved.length
   await runner.run()
   assert.equal(saved.length, first + 1, 'the second run changes nothing (the same time), yet the file that answered null is written again')
+})
+
+test('B1708 (R1) the real loopOwner under the gate: a busy or abandoned claim is no answer (no loss); only another process live lock or claim is a no', async () => {
+  const ME = 100
+  const OTHER = 200
+  const NOW = 10_000_000
+  const ask = async ({ lock = { pid: ME, port: 1, at: 0 }, create = async () => {}, claimText = null, alive = () => true }) => {
+    let claimed = claimText
+    const gate = loopGate({
+      owner: loopOwner({
+        read: async () => (lock === null ? Promise.reject(Object.assign(new Error('none'), { code: 'ENOENT' })) : JSON.stringify(lock)),
+        write: async () => {},
+        claim: { create: async text => { await create(text); claimed = text }, read: async () => claimed ?? Promise.reject(Object.assign(new Error('none'), { code: 'ENOENT' })), remove: async () => { claimed = null } },
+        alive, pid: ME, port: 1, now: () => NOW,
+      }),
+      now: () => NOW,
+    })
+    const owns = await gate()
+    return [owns, gate.heldByOther()]
+  }
+  const eexist = async () => { throw Object.assign(new Error('exists'), { code: 'EEXIST' }) }
+  assert.deepEqual(await ask({}), [true, false], 'the own lock, old: the claim is made')
+  assert.deepEqual(await ask({ create: async () => { throw Object.assign(new Error('busy'), { code: 'EPERM' }) } }), [false, false], '(a) a claim busy for the moment')
+  assert.deepEqual(await ask({ create: eexist, claimText: JSON.stringify({ pid: ME, at: NOW }) }), [false, false], '(b) a claim of its own pid is abandoned: taken away, no answer')
+  assert.deepEqual(await ask({ create: eexist, claimText: JSON.stringify({ pid: OTHER, at: NOW }) }), [false, true], '(c) the claim of another live process')
+  assert.deepEqual(await ask({ lock: { pid: OTHER, port: 2, at: NOW } }), [false, true], 'another process fresh lock')
+})
+
+test('B1708 (R1) on one board whose saves fail, a busy claim at one look is no loss: the note goes once and the row keeps failing (wired as server.mjs wires it)', async () => {
+  const done = await play({ saves: { sync: from(5) }, ownerAnswer: look => (look === 6 ? null : true) })
+  assert.deepEqual(gets(done).note, [5])
+  assert.deepEqual(rows(done, ['sync-file']), from(5))
+})
+
+test('B1708 (R2) readKept says `missing` only for a file that is not there, and the sync port reads the old file only then (a real unreadable sync.json)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'keep-old-'))
+  try {
+    await writeFile(join(root, 'old.json'), JSON.stringify({ noted: ['an old key'], seen: {} }))
+    await mkdir(join(root, 'unreadable.json')) // a directory: reading it fails with EISDIR, the file is there but can't be read
+    // The same adapter as server.mjs's `kept` (its line is checked below).
+    const kept = async (file, parse, report) => {
+      const read = await readKept(file, 0, undefined, { parse })
+      report?.({ missing: read.missing === true })
+      return read.value
+    }
+    const portsFor = sync => syncPorts({
+      marks: rebuildMarks(), keeper: async () => null, readFresh: async () => ({ items: new Map() }), repos: () => [], leftoverRules: () => ({}), listsProcesses: false,
+      files: { sync: join(root, sync), syncBefore: join(root, 'old.json'), supervisor: join(root, 'supervisor.json') }, kept, write: async () => {},
+    })
+    assert.deepEqual(await portsFor('unreadable.json').noted.load(), null, 'there but unreadable at the first read: an empty start, not the old file')
+    assert.deepEqual(await portsFor('none.json').noted.load(), { noted: ['an old key'], seen: {} }, 'not there at the first read: the old file counts')
+    const later = portsFor('none.json')
+    await later.noted.load()
+    assert.deepEqual(await later.noted.load(), null, 'and never at a later read')
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+  assert.match(await readFile(new URL('../server.mjs', import.meta.url), 'utf8'), /report\?\.\(\{ missing: read\.missing === true \}\)/, 'server.mjs hands the missing of readKept on')
+})
+
+test('B1708 (mutant 5) a quiet regain whose sync.json read is null: what was owed before the loss is gone, so nothing empty is saved over the file of the other process', async () => {
+  // Saves fail from look 5 (the note at 5 stays in memory only); another process holds the loop at 7 and 8 and writes sync.json; Painter goes on at 8
+  // and Ghost is there, so nothing is found at the regain (look 9), where sync.json can't be read.
+  const done = await play({ ghostUntil: 99, painterOn: 8, saves: { sync: span(5, 8) }, ownerAnswer: look => !(look === 7 || look === 8), other: [7], reads: { sync: [9] } })
+  assert.deepEqual(gets(done).note, [5])
+  assert.deepEqual(done.files.sync.noted, ['written by another board'], 'the file of the other process is as it wrote it')
 })

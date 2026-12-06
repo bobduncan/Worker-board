@@ -646,7 +646,10 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
       return true
     }
     const mine = await takeClaim()
-    if (mine === null) return false
+    // B1708 (chat 1's review, R1): true = this process may run, false = another process holds the loop (its live lock or claim), null =
+    // no answer (the claim was busy for the moment, or abandoned and taken away): no loss for anyone, the gate only skips this round.
+    if (mine === null) return null
+    if (mine === OTHERS) return false
     try {
       const again = seen(await readLoopLock(read))
       if (!mayRunLoop(again, pid, now())) return false
@@ -663,7 +666,7 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
       }
     }
   }
-  /** The text of the claim made, or null: another's live claim stands, or an abandoned one was taken away (this round is a no). */
+  /** The text of the claim made; OTHERS: another process's live claim stands; null: a claim busy for the moment, or an abandoned one (its own pid's too) taken away. */
   async function takeClaim() {
     const mine = stamp()
     try {
@@ -685,10 +688,14 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
     }
     const abandoned = other === null || !Number.isInteger(other.pid) || !Number.isFinite(other.at) || other.pid === pid
       || !alive(other.pid) || now() - other.at > CLAIM_STALE_MS
-    if (abandoned) await claim.remove()
-    return null
+    if (abandoned) {
+      await claim.remove()
+      return null
+    }
+    return OTHERS
   }
 }
+const OTHERS = Symbol('another process holds the claim')
 
 /**
  * B488: the lock for every loop of the board, not the list alone. `owner` is `loopOwner`'s check; the gate answers from
@@ -712,8 +719,9 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
       let owns = false
       other = false
       try {
-        owns = await owner()
-        other = owns === false
+        const answer = await owner()
+        owns = answer === true
+        other = answer === false
         onSucceeded?.()
       } catch (error) {
         onFailed?.(error)

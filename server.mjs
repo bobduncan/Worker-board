@@ -2360,7 +2360,7 @@ async function main(args) {
   const kept = async (file, parse = JSON.parse, report = null) => {
     const read = await readKept(file, clock(), undefined, { parse })
     // B1708: the caller may ask whether a null is a file that is not there (ENOENT), or one that is there and could not be read or was torn.
-    report?.({ missing: read.value === null && read.setAside === null && read.unread === null })
+    report?.({ missing: read.missing === true })
     if (read.setAside !== null) setAside.push({ file: basename(file), aside: basename(read.setAside), why: null })
     else if (read.unread !== null) setAside.push({ file: basename(file), aside: null, why: read.unread })
     return read.value

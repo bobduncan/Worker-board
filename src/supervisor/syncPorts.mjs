@@ -49,7 +49,7 @@ export function syncPorts({ marks, keeper, readFresh, before = async () => {}, r
       load: async () => {
         const first = !readOnce
         readOnce = true
-        let missing = true // a `kept` that does not say answers null for a file that is not there
+        let missing = false // a `kept` that does not say a file is not there (readKept's `missing`, ENOENT) never reads the old file
         const now = await load('syncRead', files.sync, mark, state => { missing = state.missing })
         // The old file only at the first read, and only when sync.json is not there (ENOENT): never when it is there and can't be read.
         const value = now ?? (first && missing ? await load('syncRead', files.syncBefore, mark) : null)
