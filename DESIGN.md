@@ -9140,6 +9140,44 @@ they waited in all. Pinned by `test/callTrace.test.mjs` (the live case: a call s
 reads 19 s; a repeated id counts once from its first send; the probes; the file; the route; the marks in order) and
 `test/boardSlowRead.test.mjs` (a copy of the board traces its late calls with every part).
 
+B1718 (2026-12-06, X93: on 2026-12-01 a turn end waited 14.6 s in `decide` and a partner-answer 12.3 s in `action`, and the trace
+could not say for what): `action` (from `ctx` to the store's answer) and `decide` (from there to the decision) are cut into what the
+call waited for, `waits: { action: { <wait>: ms, rest: ms }, decide: {...} }` in tenths of a ms (performance.now, so a short read shows
+too; every wait that was under way is listed, also at 0): `queue` (another call ahead in the store's one-at-a-time, work/api.mjs
+`serial`, or the hand-over's, handoverBoard.mjs `inTurn`, up to the call's own turn), `build` (a state read, folders.mjs `cached` with
+`part: 'build'`: the call's own or one it joined), `store` (work/store.mjs: the whole read, each file read, the listing), `transcript`
+(the hand-over's tail), `git` (folders.mjs `gitRunner`, the go-live line's `lineGitIn`), `lock` (the landing lock's read; the loop lock's check comes before
+`action` and shows only by its mark), `write` (the outbox's write it waits for, open, text,
+close, append, delete), `flush` and `rename` (write.mjs: putting a file in place with every try Windows refused and the pauses between
+them), and `rest`, the time in which none of them was under way (the call's own computing and what no wait times). A wait is the time in
+which at least one of its kind ran, so two reads at once count once; waits overlap one another (a store read inside a build is both), so
+they may add up to more than their part, never one to more than its part. The call is carried through its awaits by an
+AsyncLocalStorage (`trace.within`, server.mjs runs the bridge's work handler in it): a state build several calls wait for is the work
+of the call that started it, the others show `build` alone; what a call starts that goes on after its answer (`afterAnswer`, a
+report's check, an asset's start) runs outside it (`outsideCall`) and never counts. A wait that never ends, throws or is cut ends with
+its part. Loop runs a call launches and forgets (server.mjs `runLater`), the savers' timers it arms and a state thread its build starts
+are made outside it too (chat 1's review, findings 2, 4, 5). Outside a call every wrapper is the plain call; nothing is awaited that
+was not before, so no order and no answer changes, and a fault of the measuring fails no call; one shift: a call awaiting a shared
+promise through a wait (a build under way) goes on one turn of the loop after an outside caller of it (finding 15), on which nothing
+depends. Also: `cpuParts` (the board's CPU per part, in the main thread by
+process.threadCpuUsage, and in all other threads: the state thread, node's file threads, the garbage collector, shared by every call
+then), `slowFile` (the call's slowest single file call: open, read, write, flush, close, rename or stat, on an item, the outbox, a
+transcript, a state file (.json) or other; never a path or a name; with `poolMs`, the thread probe's longest wait then), and `poolMax`
+beside `fsMax`: a job of node's file threads that touches no file (crypto.randomBytes), timed with the file probe. Both slow (the
+thread job at least half the file probe's 300 ms or more): the call waited for a thread (`fsWhy: 'threads'`); only the file probe slow:
+the disk, Defender or another program held the file (`'disk'`). What it cannot see: which program held a file, which job filled node's
+threads, the state thread's own work (only that it was waited for, and its CPU as `other`), and a few store calls that fall into
+`rest` (finding 9): a new id's claim (its folder, listing, claim file and removal), the folders made before a write, and the removal of
+a file written beside that could not be put in place. `callCause` names one call by its largest
+part and, in `action` or `decide`, its largest wait ("the hand-over's decide: waited for a state build, 12.1 s of 14.9 s"; `rest` the
+largest: "cause not known"); call-trace-read.mjs prints it with the waits, the CPU and the slowest file, and board-slow's groups go by
+it (below). A line written before B1718 reads as before. Failing would look like a call over 5 s whose largest wait is `rest`, a wait
+longer than its part, or a longer `action` for every call since the go-live. Pinned by `test/callTraceWaits.test.mjs` (each wait by
+the real place that times it, two at once, a shared build, a throw, a hang, a cut, work after the answer, the probes, no path in a
+line, the cause words, the real case's shape through createBoard) and `test/stateThreadBoard.test.mjs` (a copy of the board: a turn
+end given a step waits for the queue, the lock, the transcript, the store and the write, flush and rename; one after a whole read is
+named by its build).
+
 What the numbers say (11-24 19:02 to 11-25 00:22, 986 arrivals, 28 calls over 5 s from their send; the file-system probe 0 on the
 slow calls, so the PC's threadpool is ruled out), each slow part with the step that covers it:
 - turn-ended, 10: the hand-over decision's whole rebuild inside the answer (`decideFor`, 84% of its time). Answering at once with the
@@ -9192,7 +9230,11 @@ stalls of 19:50; besides, the app's 566 chat files (37 MB of JSON) were read and
 - **board-slow names the cause** (callTrace.mjs `slowCause`, watch.mjs `causeWords`): where the slow calls of its 10 minutes waited,
   the board's own CPU over their time (near 100% the board computed; low, it waited for the PC or the disk), the loop's longest hold,
   the PC's CPU, its busiest programs then (`pcTop`: two process listings 3 s apart on a slow call, at most every 2 minutes) and where
-  the state is built.
+  the state is built. B1718: each slow action's group also by what its calls waited for most inside that part (`callCause`: "slow
+  turn-ended: the hand-over's decide 96% (waited for a state build 82% of it) of 8 calls", or "cause not known, no timed wait"), and how
+  many slow calls the two file probes put on node's file threads or on a held file (`fsWhys`); the part's and the wait's words live in
+  callTrace.mjs (`PART_WORDS`, `WAIT_WORDS`, and `callWaitWords` for a wait with its share), one place. Past the evidence's room the
+  short form names action, part and wait ("also slow: take (the store: git), take (the store: flush)").
 - Pinned by `test/stateThread.test.mjs` (the same state as the loop's; the loop free while a build holds its thread 1.5 s, held by
   the same build in the loop; the fallback for a thread that throws, ends, cannot copy or hangs, said once). B1644: "free" is judged
   without the clock, as a busy PC gave a free loop gaps of 586 to 2397 ms (three go-live checks of 2026-11-30, limit 500 ms): the
@@ -9294,7 +9336,7 @@ the decision.
   stalls). Now the evidence of an incident keeps 2000 (work/item.mjs `INCIDENT_EVIDENCE_CHARS`; its other lines stay at 300) and
   board-slow says its cause first, so the readers that cut shorter (the judge word 240, `work health` 80, the obsolete check 140, the page 600) show it too, and no word
   typed into a chat holds it whole (only the record itself does: `work list X<n>` and the answer to a change of it);
-  the named actions take 700 fewer (watch.mjs `SLOW_WORDS_CHARS`): past that the last are named by action and part alone, and only
+  the named actions take 700 fewer (watch.mjs `SLOW_WORDS_CHARS`): past that the last are named by action and part alone (B1718: and their wait), and only
   when those do not fit either the rest is counted.
 - Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from
   `buildState`: a step made ready since is given, one given to another chat since is not given twice, a report since owes its clear,

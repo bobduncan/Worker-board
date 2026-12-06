@@ -374,3 +374,34 @@ test('B1598, chat 1\'s review: a decision whose kept facts fail is made again af
   assert.equal((await tracedOf(board, call.request)).decideWhy, 'kept failed')
   assert.equal(await stateOfStep(project, 'B801'), 'queued')
 })
+
+/**
+ * B1718 (X93: the 14:17:13 turn end waited 14.6 s in decide, and the trace could not say for what): through a copy of the board, each
+ * turn end's decide is cut into its waits. A decision from the kept state that gives a step waited for the hand-over's turn, the landing
+ * lock, the chat's transcript, the store, and the write of the step with its flush and rename; one after a whole read (a worker that
+ * told the main chat it paused) waited for a state build, which holds its thread 3 s here, and is named by it.
+ */
+test('B1718: a turn end\'s decide names what it waited for, through the board\'s own server', { timeout: 400_000 }, async t => {
+  const { callCause, WAITS } = await import('../src/callTrace.mjs')
+  const PAUSE = 'Note from Garden - Digger: paused for the limit until 23:59'
+  const paused = [typed(NOW - 9 * MIN, 'Go on.'), assistant(NOW - 3 * MIN, 'tool_use', [tool('SendMessage', { to: 'Garden - Lead', message: PAUSE })]), toolResult(NOW - 3 * MIN), answer(NOW - 3 * MIN + 1000, 'Paused for the limit.')]
+  const { board, work } = await boardWith(t, { WORKER_BOARD_BUILD_BLOCK_MS: '3000' }, { steps: ['B801'], linesOf: name => (name === 'Digger' ? paused : null) })
+  const give = work('Delver', { action: 'turn-ended', since: NOW - 8 * MIN })
+  assert.equal((await give.done).body?.handover?.envelope?.step, 'B801')
+  const gave = await tracedOf(board, give.request)
+  assert.equal(gave.decideWhy, 'kept')
+  for (const wait of ['queue', 'lock', 'transcript', 'store', 'write', 'flush', 'rename']) assert.ok(Number.isFinite(gave.waits?.decide?.[wait]), `${wait} in ${JSON.stringify(gave.waits)}`)
+  const whole = await work('Digger', { action: 'turn-ended', since: NOW - 3 * MIN + 1000 })
+  assert.equal((await whole.done).status, 200)
+  const read = await tracedOf(board, whole.request)
+  assert.equal(read.decideWhy, 'pause note')
+  assert.ok(read.waits.decide.build >= 2_500, JSON.stringify(read.waits))
+  assert.equal(callCause(read).wait, 'build', JSON.stringify(read))
+  t.diagnostic(`B1718: given ${JSON.stringify(gave.waits)} ${JSON.stringify(gave.cpuParts)} ${JSON.stringify(gave.slowFile)}; whole read ${JSON.stringify(read.waits)}`)
+  for (const line of [gave, read]) {
+    for (const [wait, ms] of Object.entries(line.waits.decide)) assert.ok([...WAITS, 'rest'].includes(wait) && Number.isFinite(ms), `${wait}: ${ms}`)
+    // A wait may overlap others, never its own part.
+    const decide = line.marks.decide - line.marks.action
+    for (const [wait, ms] of Object.entries(line.waits.decide)) assert.ok(ms <= decide + 1, `${wait} ${ms} ms in a decide of ${decide} ms`)
+  }
+})
