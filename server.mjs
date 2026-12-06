@@ -21,6 +21,7 @@
 // (see `mayUse` and `maySend`).
 
 import './src/gitEnv.mjs' // first (F125)
+import './src/testAppsHome.mjs' // a test board's app folders in Temp (B1789)
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
