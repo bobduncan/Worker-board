@@ -2962,11 +2962,12 @@ missing (113 of 300) or stood twice (55). Only the order in the file has a real 
    the file's lines are put in the fold's order first; then each own line the text has not, in its own order, goes before
    the first line of others this process did not know of its word when it made the change (`after`), and before every own
    line made later. **In a clash the own order wins**: it never goes before an own line made earlier. So a line still being
-   written sits where it will land (once it lands the memory is the file's fold), and a failed one never shows an older own
-   state than this process had before the reload. `after` only places a line among others' lines it never knew. Accepted:
-   a failed own close after this process's own note that landed behind another's take keeps the close in memory, while
-   the file and a restart read the take (as for any failed close or update); nothing is typed twice or lost. No second
-   sort follows. Lines of others are
+   written sits after this process's earlier lines, as it will land (the review's R1), and a failed one never shows an older
+   own state than this process had before the reload. `after` only places a line among others' lines it never knew.
+   Accepted: a failed own close after this process's own note that landed behind another's take keeps the close in memory,
+   while the file and a restart read the take (as for any failed close or update); nothing is typed twice or lost. And a
+   line still being written that `after` places before others' lines it never knew lands after them: the memory follows
+   the file again at the next reload. No second sort follows. Lines of others are
    taken over; a word neither has (a kept word with no line yet) stays. A word that did not change keeps its object. So
    isAhead, isInKeptWrite and the "older" rule of B1668's reload are gone. A failed take or hand's take is undone by the
    word's id, on the word as it is now, and only while it is still that take; so are a failed copy's `retriedAs` and a
