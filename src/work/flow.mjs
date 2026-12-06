@@ -33,6 +33,8 @@ export const DEFAULT_FLOW = {
       { from: 'taken', to: 'refined', by: 'server', when: GIVE_BACK_GUARD },
       { from: 'in progress', to: 'refined', by: 'server', when: GIVE_BACK_GUARD },
       { from: 'waiting on you', to: 'refined', by: 'server', when: GIVE_BACK_GUARD },
+      // B1657 (F106): and a step in review back with its worker after a failed check (the one rule), when that worker did not go on.
+      { from: 'review', to: 'refined', by: 'server', when: GIVE_BACK_GUARD },
       { from: 'in progress', to: 'review', by: ['worker', 'advisor', 'main'], then: 'check: base equals remote, branch gone, result named' },
       { from: 'review', to: 'review', by: ['worker', 'advisor', 'main'], then: 'check: base equals remote, branch gone, result named' },
       // P3, the go-live line (chat 1's go, 2026-11-28): a reviewed board branch waits in the line, its worker free (src/work/goliveLine.mjs).

@@ -5975,11 +5975,66 @@ turn to fix it; `not-cleared` counted from 21:02, and the board gave it B729 at 
 whose board check failed (the newest `server: check failed` after it, no `check passed` since) is handed back to its
 worker: `lastReportOf` skips it, so no clear is owed, `clearOwed` and `not-cleared` count from the last report whose
 check did not fail, and until the worker reports again and that check passes (`handedBackOf`; a dropped step holds
-nothing) the reconciler gives it no new step: no give (`idleWorkers`, `reconciled.handedBack`) and no delivery of a
+nothing; since B1657 per step, below) the reconciler gives it no new step: no give (`idleWorkers`, `reconciled.handedBack`) and no delivery of a
 queued one, and its `work next` says "The board's check of your report B727 failed: fix what it names and report
 B727 again first". Only the board's own lines make or end it (B1642, `reportLines.mjs`): a checkpoint the worker writes while it
-mends the step, with "→ review" or "server: check passed" in its words, is neither a report nor a check. A worker that never reports again is `review-wait`'s and the health summary's, not this rule's.
+mends the step, with "→ review" or "server: check passed" in its words, is neither a report nor a check. A worker that never reports again is the hand-over's timers' since B1657 (below): review-wait and the health summary never caught it.
 Tests: `test/failedCheckHandBack.test.mjs` (B727's lines through `buildState`, the rule, the `work next` words).
+
+**B1657: a step back with its worker is held by it** (chat 1's F106, 2026-11-30: Worker 6 reported B1615 at 19:53, the check sent it
+back, Worker 6 was told at 19:53:26 and stopped to wait for chat 1; its row read "Unknown · no report for 3 s" and nothing followed it
+up: the lane's holds left out every step in review, so it was free, the hand-over's rule 3 said working, and `statusOf` ended at Unknown;
+the "go on" line, the give-back and `work block` took only taken and in progress). Chat 1's design review of 2026-12-05
+(`.claude/plans/design-b1657-2026-12-05.md`) set the shape:
+- **The one rule, per step** (`resultCheck.mjs backCheckOf`, `clearOwed.mjs backStepsOf` and `handedBackOf`): a step in review whose
+  Owner is the chat and whose newest board check of a report failed with no report, no "check pending" (Check again, a stuck re-run)
+  and no running re-run of the board's own (AGAIN_START with no AGAIN_FAILED after it) since. Until B1657 the chat's NEWEST report
+  decided, so a step that came back while its worker held or reported another one (a step the go-live line landed while its builder
+  worked on the next) was lost for good. Several: the oldest failed check first, one order for every reader (`heldCandidatesOf`).
+  A step the line landed whose check then fails is back with its builder too; given back, its next worker starts from main.
+- **Held**: `work/held.mjs heldCandidatesOf` is the one list (taken, in progress, waiting on you, then the back steps) for `heldOf` (the
+  row, with `back { at, checkAt }`) and `stepOfChat` (the card). The reported lane's `holdsTask` counts the back step (state.mjs, the
+  holds filter only: `storeStepsOf` stays whole), so an idle worker on it is interrupted, its background work Working; it is never free.
+- **The status**: Stopped, "B1615 is back with it since 19:53" (the failed check's time), asleep too, "; asked to go on at HH:MM"
+  after its "go on" line (`chatStatus.mjs`). A worker that also holds a step it works on reads by that one. No new status.
+- **The hand-over** (`handover.mjs decide`): rule 3 tells it once per failed check (a word dropped before it was typed out is no
+  telling), then runs the holder timers for it (`timedHold`, shared with rule 2, with its landing guard): `holderTimers` takes a
+  review step only with `back { from, line }`, `from` the later of the told word and the failed check, a floor on its spell and on its
+  "go on" count (a "go on" from its build never counts). The line: "go on with B15: the board's check sent B15 back to you at 19:53:
+  <what it found>; then report B15 again" (`backGoOnLine`). A chat that cannot be told (off, or asleep after a busy report) counts from
+  the failed check, so its "go on" line wakes it. Rule 1 closes a waiting "go on" and a waiting back word for it while its wait stands.
+- **The give-back**: the flow's server move review → refined, guard "the board gives it back" (DEFAULT_FLOW, examples/work/flow.json,
+  `npm run setup`'s `--flow`). `giveBackHeld` takes a review step only when the one rule, read again in the store's turn, says it is back
+  with that chat, and never while its branch holds the landing lock (`landingNow`, for every give-back). Checkpoint, Branch, the agreed
+  points and an owed result check stay. Its next worker's line (`continuationLine`) adds what the check found and "report it again",
+  and "its work may be live already"; after a went-live line or a landing of its branch "its work is live on main since HH:MM: start
+  from main", without "(local only)". A project whose flow.json lacks the move: the give-back is refused (giveBackStep logs it once
+  per step and reason, per board process); the rest works.
+- **The wait**: `work block` on a chat works on a step back with its own worker (only that worker). Only a `Waits on` parks it
+  (Paused with the wait's words); a `Blocked by` (also one carried through its report) never does, or it would never be told. F74's
+  put-down never takes a back step (TIMED_STATES only): a wait keeps it with its worker, no new step. Its Late and the side chat's word
+  come as for any wait (`lateWaits`, `sideWordsClose`); `work unblock` or a new report ends it.
+- **Other readers**: the outbox sweep keeps its "go on" line (it dropped every such line for a review step); the wake's case 3 counts
+  it held (an asleep holder gets the hand-over's line, never the generic one at once); the restart box and Resume all leave a back-only
+  holder out (`restart.interrupted`: Resume all cannot help it, the timers do); owner-gone gives back a back step of a gone owner, never
+  another step in review; the health summary names it ("on B15 ... (review, back with it since ...)") and counts its stop as the
+  timers' ('info'), a recorded wait on purpose.
+- **Checked again** (chat 1's early core review, finding 1): the one rule has a second answer, `checking` (`resultCheck.mjs backStandOf`,
+  `clearOwed.mjs checkingStepsOf`): Check again or a stuck re-run (a "check pending" after the failed check) or the board's own faults-gone
+  re-run (an AGAIN_START after it, by line order, never by minutes: finding 3) checks the failed check again. Its worker is held by it:
+  the hand-over's rule 3b says Checking and gives nothing new, the row reads Checking; failed again it is back (AGAIN_FAILED keeps the same
+  check, a new failure a new one), passed it is done. `api.mjs check` writes AGAIN_FAILED whenever an AGAIN_START stands after the newest
+  check line (`endsRerun`), not only as the last line. The step's card says "its check runs again" during the board's re-run (finding 6).
+- **The review's other fixes**: rule 3 types nothing and times nothing while its recorded wait stands, and closes a waiting word (also
+  while the lane reads Working for background work, and at a turn end decided from the kept state: finding 2); a back word the net
+  closed counts as told, and a chat no wake can reach counts as one that cannot be told (finding 4); the outbox sweep keeps a "go on"
+  line while the step's failed check stands at all (a re-run too), and the timers count no line closed before it was typed (finding 5);
+  a "go on" line of this check that went in counts as told, no back word after it (finding 8); the live wording only while the
+  checkpoint is not newer than the landing (finding 9).
+- **What failing would look like**: a worker idle on a step sent back that reads Unknown or Free, or gets a new step; a "back to
+  you" or "go on" line typed while its wait stands, or never typed after it; a step in review given back while its check runs again,
+  while its branch lands, or one that is not back (passed, waiting for its result check, its fix or the person).
+Tests: `test/backWithWorker.test.mjs` (B1615's lines through `buildState`, every moment, the readers above).
 B763 (X86 came back, X100, 2026-10-28: Worker 3 reported B727 at 12:28 as the person paused; its turn ended at 12:29 inside
 the pause, and after Resume all at 12:52 its mod refused the owed clear every minute "the person pauses the chats", so every
 step given to it waited 20 min and went back): the mod kept the pause its last turn's end had read (`pauseRead`) and read it
@@ -6414,7 +6469,8 @@ decides on, **status** is what the pill shows.
   chat that compacts reads Free (or Working without "compacting" outside a turn); a Compacting row that stays after the
   compaction ended, past 10 minutes, or across a board restart; a word or a hand-over line typed into a chat while it compacts.
   9 **Stopped**: idle or ended while holding a step ("task open
-  since", "cut off at", "resumes by itself"); never Working, never counted busy. 11 **Asleep** (since HH:MM): the process
+  since", "cut off at", "resumes by itself"; B1657: on a step back with it after a failed check "B15 is back with it since 19:53",
+  asleep too, "; asked to go on at HH:MM" after its "go on" line); never Working, never counted busy. 11 **Asleep** (since HH:MM): the process
   ended while the chat is idle; it comes before Free because an asleep chat is not "free to run". 10 **Free**: the hand-over's
   FREE for a worker on it; `state` free for a worker on the timers (the escape hatch), the main chat, the partner, the
   supervisor and the Product owner; never for a worker the hand-out skips (HELD, HANDING...). 12 **Not running** (the kind:
@@ -6729,8 +6785,10 @@ this order, the first that holds wins:
    line without a take gives the task back at once ("did not take it in its turn") and decides on in the same call, and
    that task is not offered to it again until it takes another (the person's answer to question 2); a failed outcome
    gives it back at once, **held** with its why (a clear that did not run while its line went in is no failure since 0.31.0: the task stays, **offered** or on); else **handing** (no outcome yet) or **offered** (the line typed).
-3. Its newest report's check failed and it did not report again: **working**, with the board's "back to you" words once
-   per failed check (in place of the 30-minute report again).
+3. A step of its own is back with it after a failed check (B1657: the one rule per step, `handedBackOf`, oldest first): **working**,
+   with the board's "back to you" words once per failed check (in place of the 30-minute report again); once told, the holder
+   timers run for that step as in rule 2 (one helper), from the later of the told word and the failed check; a chat that cannot be
+   told (off, asleep after a busy report) from the failed check.
 4. Its newest report's check has not ended: **checking**; its end decides again.
 5. Its mod is older than the installed one: **restarting**, the envelope `restart` once; **unknown** "its restart did
    not happen" 15 minutes after it. Here too: **held** (its last envelope failed; released by a turn end after it, or by
@@ -7039,7 +7097,7 @@ decision (`decide`, rule 2; the timers in `src/work/holderTimers.mjs`, pure). Th
 idle or ended with the step, asleep or not), off or unknown. A lane Working (a fresh busy report, background work, a wait
 for the partner) has no timer. Never for: a step with an open ask of that worker or under the step (as B308; the person's
 answer to an ask of it starts the clock anew), a step with the person's Stop or Remove of the worker since its take
-(B769), a worker being removed, a step waiting on you, in review or being checked, while the person pauses or resumes, a
+(B769), a worker being removed, a step waiting on you, in review (B1657: but one back with its worker after a failed check, rule 3) or being checked, while the person pauses or resumes, a
 chat paused for a limit or a full limit (rule 1), the main chat, the partner, the supervisor and the Product owner (they
 are not on the sequence). A Quality Assurance task held by a stopped worker counts like any step.
 
@@ -7094,7 +7152,10 @@ taken, in progress and waiting on you to refined, guard "the board gives it back
 { "from": "taken", "to": "refined", "by": "server", "when": "the board gives it back" },
 { "from": "in progress", "to": "refined", "by": "server", "when": "the board gives it back" },
 { "from": "waiting on you", "to": "refined", "by": "server", "when": "the board gives it back" },
+{ "from": "review", "to": "refined", "by": "server", "when": "the board gives it back" },
 ```
+
+B1657 added the fourth: a step in review back with its worker after a failed check (the one rule), when that worker did not go on.
 
 The guard holds only for the step the work API's give-back path names in its context (`ctx.giveBack`), and the
 reconciler skips its moves by name too (as the queued moves and the rest's): no refresh ever gives a step back. The path:
@@ -9506,7 +9567,8 @@ text") is `art-inbox/B914/row-chosen.png`.
   The page reads it for the row, the lane window, the details list and the Simple view; `cardStepOf` and so B689's "on it"
   (`workerOn`) and the Quality Assurance task's "held" kind read `held.id` first.
 - **Which step is held**: a step taken, in progress or waiting on you with the worker as Owner, and one in review that the
-  board's check handed back to it (`clearOwed.mjs handedBackOf`). Of several: the hand-over's step first (`lane.handover.step`,
+  board's check handed back to it (B1657: `held.mjs heldCandidatesOf`, the one list for `heldOf` and `stepOfChat`, by
+  `clearOwed.mjs backStepsOf`, per step, oldest failed check first; `held.back` its report and failed check). Of several: the hand-over's step first (`lane.handover.step`,
   decided once per read, `handovers`), else in progress over waiting on you over taken, else the worker's newest History line
   on it (`pickHeld`; X23, 24 Oct 21:15: Worker 3 held B547 and B534 in progress, its newest activity was on B534). The lane's
   card step (`stepOfChat`) uses the same pick without the hand-over: the ids a card's words name no longer choose it.
