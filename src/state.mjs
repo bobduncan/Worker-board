@@ -2161,6 +2161,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   const everyone = [...firstRead, firstAdvisor, firstHelper, firstSupervisor, firstOwner].filter(one => one !== null)
   // B640: and what the board kept of them: a chat that looked the limits up and was cleared since took its transcript with it.
   const readings = [...everyone.flatMap(one => one.usage), ...keptReadings]
+  // The app's stops of a chat (full), kept per account too (B1725, chat 1's review finding 2).
+  const appStops = everyone.filter(one => one.suspended?.by === 'app').map(one => ({ at: one.suspended.since, limit: one.suspended.limit, resetsAt: one.suspended.named }))
   // B1725: the app's samples, each with what it names, and which account the app is on (appAccount.mjs `seenNext`): whose reading is whose.
   const samples = usageSamples(raw.usageText ?? null)
   const seenAccount = raw.account?.seen ?? null
@@ -2168,7 +2170,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     samples,
     readings,
     seen: seenAccount,
-    stops: everyone.filter(one => one.suspended?.by === 'app').map(one => ({ at: one.suspended.since, limit: one.suspended.limit, resetsAt: one.suspended.named })),
+    stops: appStops,
     now,
     warnAt: config.limitWarnPercent,
     weekStopAt: config.weekStopAt,
@@ -2966,7 +2968,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     limits,
     // B640: the readings any chat gave, kept by the server for the next read; B1725: by account, with the app's samples
     // (limits.mjs `keptReadings`).
-    limitReadings: keptLimitReadings({ readings, samples, seen: seenAccount, now, weekStopAt: config.weekStopAt, fiveHourStopAt: config.fiveHourStopAt }),
+    limitReadings: keptLimitReadings({ readings, samples, stops: appStops, seen: seenAccount, now, weekStopAt: config.weekStopAt, fiveHourStopAt: config.fiveHourStopAt }),
     chats: shownChats,
     // B300: the reconciler's lines on top (a broken file, an id twice, a state the flow does not know), and what the
     // server carries out; empty and null while the store cannot be read.

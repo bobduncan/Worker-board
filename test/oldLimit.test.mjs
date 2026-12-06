@@ -53,7 +53,7 @@ function board({ stopAt = {} } = {}) {
       seen = seenNext(seen, app === null ? null : ID[app], now)
       const readings = [...keptReadingsOf(JSON.parse(JSON.stringify(kept))), ...answers]
       const limits = limitsOf({ readings, samples, stops, seen, now, ...stopAt })
-      kept = keptReadings({ readings, samples, seen, now })
+      kept = keptReadings({ readings, samples, stops, seen, now })
       return limits
     },
     restart() {
@@ -119,12 +119,16 @@ test('whose reading it is: the app on one account from a minute before it until 
   assert.equal(readingAccount(at(1) + 1, null, seen), null, 'less than a minute before the last read')
   // A kept account stays.
   assert.equal(readingAccount(at(1), KEY.B, seen), KEY.B)
-  // A gap of over a minute, another account, a failed read or a board start begin anew.
+  // A gap of over a minute, another account or a board start begin anew.
   assert.deepEqual(seenNext(seen, ID.A, at(2) + SEEN_GAP_MS + 1).from, at(2) + SEEN_GAP_MS + 1)
   assert.deepEqual(seenNext(seen, ID.A, at(2) + SEEN_GAP_MS).from, at(0))
-  assert.deepEqual(seenNext(seen, ID.B, at(3)), { app: KEY.B, from: at(3), at: at(3) })
-  assert.deepEqual(seenNext(seen, null, at(3)), { app: null, from: null, at: null })
-  assert.deepEqual(seenNext(null, ID.A, at(3)), { app: KEY.A, from: at(3), at: at(3) })
+  assert.deepEqual(seenNext(seen, ID.B, at(3)), { app: KEY.B, from: at(3), at: at(3), ever: true })
+  assert.deepEqual(seenNext(null, ID.A, at(3)), { app: KEY.A, from: at(3), at: at(3), ever: true })
+  // Finding 3: a read that finds none keeps the last account, unread, its last read time unmoved; before any account it knows nothing.
+  assert.deepEqual(seenNext(seen, null, at(3)), { ...seen, unread: true })
+  assert.deepEqual(seenNext(seenNext(seen, null, at(2) + 20_000), ID.A, at(2) + 50_000), { app: KEY.A, from: at(0), at: at(2) + 50_000, ever: true })
+  assert.equal(seenNext(seenNext(seen, null, at(2) + 20_000), ID.A, at(3) + 30_000).from, at(3) + 30_000, 'failures for over a minute: a gap')
+  assert.deepEqual(seenNext(null, null, at(3)), { app: null, from: null, at: null, ever: false })
   // The key is no id.
   assert.match(KEY.A, /^[0-9a-f]{12}$/)
   assert.notEqual(KEY.A, KEY.B)
@@ -398,14 +402,109 @@ test('a rollback to a board before B1725 keeps a stop it can see: the newest at 
 
 test('a lookup is due a minute after a switch until the account in use has a reading of its own, at most every 2 minutes', () => {
   const now = at(100)
-  const fresh = [{ at: at(95), account: KEY.A }]
+  const fresh = [{ at: at(95), fiveHour: { used: 40, resetsAt: null }, week: null, account: KEY.A }]
+  const onB = { app: KEY.B, from: at(98), at: now }
   assert.equal(usageDue({ readings: fresh, now }), false, 'a fresh reading, no account known')
   assert.equal(usageDue({ readings: fresh, now, seen: { app: KEY.A, from: at(0), at: now } }), false, 'A has its own since it came')
   assert.equal(usageDue({ readings: fresh, now, seen: { app: KEY.B, from: at(99) + 30_000, at: now } }), false, 'B for less than a minute')
-  assert.equal(usageDue({ readings: fresh, now, seen: { app: KEY.B, from: at(98), at: now } }), true, 'B for two minutes, no reading of B')
-  assert.equal(usageDue({ readings: fresh, now, seen: { app: KEY.B, from: at(98), at: now }, givenAt: now - USAGE_AGAIN_MS + 1 }), false, 'asked under 2 minutes ago')
-  assert.equal(usageDue({ readings: [...fresh, { at: at(99) + 1, account: KEY.B }], now, seen: { app: KEY.B, from: at(98), at: now } }), false, 'B has its own now')
+  assert.equal(usageDue({ readings: fresh, now, seen: onB }), true, 'B for two minutes, no reading of B')
+  assert.equal(usageDue({ readings: fresh, now, seen: onB, givenAt: now - USAGE_AGAIN_MS + 1 }), false, 'asked under 2 minutes ago')
+  assert.equal(usageDue({ readings: [...fresh, { at: at(99) + 1, fiveHour: { used: 5, resetsAt: null }, week: null, account: KEY.B }], now, seen: onB }), false, 'B has its own 5-hour figure now')
+  assert.equal(usageDue({ readings: [...fresh, { at: at(99) + 1, fiveHour: null, week: null, isNone: true, account: KEY.B }], now, seen: onB }), false, 'B named no 5-hour limit')
   assert.equal(usageDue({ readings: [{ at: now - USAGE_EVERY_MS }], now }), true, 'old as before')
+})
+
+test('finding 4: the app\'s samples and kept app stops never count as a lookup, and after a switch only a 5-hour answer does', () => {
+  const now = at(100)
+  const onB = { app: KEY.B, from: at(98), at: now }
+  const old = [{ at: now - USAGE_EVERY_MS - MIN, fiveHour: { used: 40, resetsAt: null }, week: null }]
+  // A sample (week only) of B since the switch: still due.
+  const sample = { at: at(99) + 1, fiveHour: null, week: { used: 30, resetsAt: null }, bySample: true, account: KEY.B }
+  assert.equal(usageDue({ readings: [...old, sample], now, seen: onB }), true, 'a week-only sample of B calls nothing off')
+  // Even a fresh sample with a 5-hour figure is no lookup: the 10-minute rule counts lookups and chats' answers.
+  assert.equal(usageDue({ readings: [...old, { ...sample, fiveHour: { used: 30, resetsAt: null } }], now }), true, 'a sample is no lookup')
+  assert.equal(usageDue({ readings: [...old, { at: at(99), fiveHour: { used: 100, resetsAt: null }, week: null, isAppStop: true }], now }), true, 'a kept stop is no lookup')
+  // A lookup of B that names only the week is no answer about the 5-hour limit.
+  assert.equal(usageDue({ readings: [...old, { at: at(99) + 1, fiveHour: null, week: { used: 30, resetsAt: null }, account: KEY.B }], now, seen: onB }), true, 'B\'s week alone')
+  // The kept file marks samples, so the board's own list carries the mark.
+  const kept = keptReadings({ samples: [{ at: at(99), fiveHour: null, week: 30 }], now })
+  assert.deepEqual(kept.map(one => one.bySample), [true])
+  assert.deepEqual(keptReadingsOf(JSON.parse(JSON.stringify(kept))).map(one => one.bySample), [true])
+})
+
+// Chat 1's review of 652ad5b6
+
+test('finding 1: a late lookup (stamped t, arrives t+72 s, the switch at t+65 s, seen at t+75 s) stays nobody\'s; A\'s stop stands back on A', () => {
+  const b = board()
+  for (let m = 0; m <= 10; m += 1) b.look(m)
+  b.look(11, { answers: [five(at(5), 97, at(280))] })
+  assert.equal(b.look(30).fiveHour.level, 'full')
+  // The hand-out at t = minute 31; the lookup runs late: the person switches to B at t+65 s, the answer (B's: 5%) arrives at t+72 s.
+  const t = at(31)
+  const late = { ...five(t, 5, at(300)), gotAt: t + 72_000 }
+  // The board's look at t+71 s still sees A; the answer arrives at t+72 s; the next read, t+75 s, sees B.
+  let seen = b.seen
+  for (const when of [t, t + 30_000, t + 60_000, t + 71_000]) seen = seenNext(seen, ID.A, when)
+  assert.equal(readingAccount(late.at, null, seen, late.gotAt), null, 'at t+72 s: not seen on A a minute after it arrived')
+  assert.equal(readingAccount(late.at, null, seen), KEY.A, 'without its arrival time it would have been A\'s')
+  seen = seenNext(seen, ID.B, t + 75_000)
+  for (let when = t + 80_000; when <= t + 300_000; when += 20_000) seen = seenNext(seen, ID.B, when)
+  assert.equal(readingAccount(late.at, null, seen, late.gotAt), null, 'nor B\'s: B was seen only from t+75 s')
+  // Kept through the file with its arrival time, it never ends A's stop: back on A the stop stands.
+  const kept = keptReadings({ readings: [...keptReadingsOf(JSON.parse(b.file())), late], seen, now: t + 300_000 })
+  const back = keptReadingsOf(JSON.parse(JSON.stringify(kept)))
+  assert.deepEqual(back.filter(one => one.fiveHour?.used === 5).map(one => [one.gotAt, one.account ?? null]), [[t + 72_000, null]])
+  let onA = seenNext(null, ID.A, at(40))
+  for (let m = 41; m <= 45; m += 1) onA = seenNext(onA, ID.A, at(m))
+  assert.equal(limitsOf({ readings: back, seen: onA, now: at(45) }).fiveHour.level, 'full')
+})
+
+test('finding 2: the app\'s stop of a chat is kept per account: the chat works again on B, and back on A the stop stands at once', () => {
+  const b = board()
+  const stop = { at: at(5), limit: 'fiveHour', resetsAt: at(200) }
+  for (let m = 0; m <= 10; m += 1) b.look(m, { stops: m >= 5 ? [stop] : [] })
+  assert.equal(b.look(11, { stops: [stop] }).fiveHour.level, 'full')
+  assert.match(b.file(), /"isAppStop":true/)
+  // The switch to B; B's lookup (20%) ends the stop there; the chat works again on B: its stop line is gone (no stops any more).
+  for (let m = 12; m <= 20; m += 1) b.look(m, { app: 'B' })
+  b.look(21, { app: 'B', answers: [five(at(21), 20, at(300))] })
+  assert.equal(b.look(23, { app: 'B' }).fiveHour.level, 'ok')
+  // Back on A: no stop entry in any transcript, but the kept one stands at once.
+  const back = b.look(24, { app: 'A' })
+  assert.deepEqual([back.fiveHour.level, back.fiveHour.used], ['full', 100])
+  assert.equal(b.look(201, { app: 'A' }).fiveHour.level, 'ok', 'until its reset')
+  // A board before B1725 reads the kept stop as a figure of 100%.
+  assert.ok(newestPerWindow(JSON.parse(b.file()).filter(one => one.isAppStop).map(one => ({ at: one.at, fiveHour: one.fiveHour, week: one.week })))[0].fiveHour.used === 100)
+})
+
+test('finding 3: one failed read of the account after B ended A\'s stop sends no stop word, and the stop does not come back', async () => {
+  const { fiveHourStopDue } = await import('../src/say.mjs')
+  const b = board()
+  for (let m = 0; m <= 10; m += 1) b.look(m)
+  b.look(11, { answers: [five(at(5), 97, at(280))] })
+  for (let m = 12; m <= 20; m += 1) b.look(m, { app: 'B' })
+  b.look(21, { app: 'B', answers: [five(at(21), 20, at(300))] })
+  assert.equal(b.look(23, { app: 'B' }).fiveHour.level, 'ok')
+  const failed = b.look(24, { app: null })
+  assert.equal(failed.fiveHour.level, 'ok', 'the last account (B) still counts')
+  assert.equal(b.seen.unread, true)
+  // A build whose limit stands full while the account was not read: no stop word.
+  const working = { name: 'Worker 2', state: 'working', isRunning: true, isMain: false, storeSteps: [{ id: 'B1', state: 'in progress' }] }
+  const state = account => ({ pause: null, account, limits: { fiveHour: { used: 97, level: 'full', stopAt: 95, resetsAt: null } }, chats: [working] })
+  assert.deepEqual(fiveHourStopDue(state({ seen: { ...b.seen } }), []), [], 'unread: no word')
+  assert.deepEqual(fiveHourStopDue(state({ seen: { ...b.seen, unread: undefined } }), []).map(one => one.to), ['Worker 2'], 'read: the word')
+  assert.deepEqual(fiveHourStopDue(state(null), []).map(one => one.to), ['Worker 2'], 'no account watch: the word as before')
+})
+
+test('finding 3: a file without accounts yet, a known app, one failed read and a nobody\'s low reading after the stop: the stop stays', () => {
+  const b = board()
+  // The file of a board before B1725: a nobody's 97%.
+  b.look(0, { answers: [{ at: at(-1), fiveHour: { used: 97, resetsAt: at(200) }, week: null }] })
+  for (let m = 1; m <= 5; m += 1) assert.equal(b.look(m).fiveHour.level, 'full')
+  // One failed read, and a low answer then (nobody's: the account was not read around it).
+  const failed = b.look(6, { app: null, answers: [five(at(6), 5, at(200))] })
+  assert.equal(failed.fiveHour.level, 'full', 'no "all count as one" once an account was seen')
+  assert.equal(b.look(7, { app: null }).fiveHour.level, 'full')
 })
 
 // Point 11: the words, and what the limits say without a reading
@@ -430,4 +529,24 @@ test('the health summary says "no reading" with no percent and no time, and when
   assert.equal(words, '5-hour limit: no reading (the account in use names no such limit); weekly limit: no reading')
   const other = lineOf({ fiveHour: { used: 97, at: at(90), resetsAt: null, resetAt: null, level: 'full', stopAt: 95, byOther: true }, week: null })
   assert.match(other, /97% used \(full\).*a lookup on the account in use ends it/)
+})
+
+test('finding 5: the write-back reads the file again and merges it: a lookup written beside the build is never written over', async () => {
+  const { writeBackReadings } = await import('../src/limitReadings.mjs')
+  const X = { at: at(1), fiveHour: { used: 40, resetsAt: null }, week: null, account: KEY.A }
+  const R = { at: at(5), fiveHour: { used: 97, resetsAt: at(200) }, week: null, gotAt: at(5) + 20_000 }
+  const S = { at: at(4), fiveHour: null, week: { used: 30, resetsAt: null }, bySample: true, account: KEY.A }
+  // The build looked at [X]; the hand wrote R meanwhile; the build's own list is [X, S].
+  let disk = JSON.stringify([X, R])
+  const merge = list => keptReadings({ readings: list, now: at(6) })
+  await writeBackReadings({ look: { readings: [X], error: null }, now: [X, S], write: async text => { disk = text }, reread: async () => keptReadingsOf(JSON.parse(disk)), merge })
+  const written = JSON.parse(disk)
+  assert.ok(written.some(one => one.fiveHour?.used === 97 && one.gotAt === R.gotAt), 'R is kept')
+  assert.ok(written.some(one => one.bySample === true), 'the build\'s sample is kept')
+  // A read that fails throws, and writes nothing.
+  await assert.rejects(writeBackReadings({ look: { readings: [X], error: null }, now: [X], write: async () => assert.fail('written'), reread: async () => { throw new Error('EBUSY') }, merge }), /EBUSY/)
+  // Nothing new: no write.
+  let writes = 0
+  await writeBackReadings({ look: { readings: [], error: null }, now: [], write: async () => { writes += 1 }, reread: async () => keptReadingsOf(JSON.parse(disk)), merge })
+  assert.equal(writes, 0)
 })

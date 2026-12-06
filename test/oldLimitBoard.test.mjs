@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path'
 import { describe, it as test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { answer, typed, usageResult } from '../fixtures/lines.mjs'
+import { answer, typed } from '../fixtures/lines.mjs'
 import { migrateBacklog, stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
 
@@ -117,36 +117,74 @@ async function boardOn(t) {
   const outbox = async () => JSON.parse(await readFile(join(board, 'data', 'outbox.jsonl'), 'utf8').then(text => `[${text.trim().split('\n').filter(Boolean).join(',')}]`, () => '[]'))
   const base = `http://127.0.0.1:${port}`
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
-  for (const [name, state] of lanes) {
-    const sent = await fetch(`${base}/api/bridge/report`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key, 'X-Workers-Mod': '0.27.0' },
-      body: JSON.stringify({ chat: name, session: `${name.toLowerCase().replace(/\W+/g, '-')}-id`, report: { state: state === 'working' ? 'busy' : 'idle', since: NOW - 3 * MIN, seq: 1, run: 1 } }),
-    })
-    assert.equal(sent.status, 200, await sent.text())
+  // What each chat's mod reports of its turn, again now and then as the mods do (the case runs some minutes: a report goes stale).
+  let seq = 0
+  const report = async () => {
+    seq += 1
+    for (const [name, state] of lanes) {
+      const sent = await fetch(`${base}/api/bridge/report`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key, 'X-Workers-Mod': '0.27.0' },
+        body: JSON.stringify({ chat: name, session: `${name.toLowerCase().replace(/\W+/g, '-')}-id`, report: { state: state === 'working' ? 'busy' : 'idle', since: NOW - 3 * MIN, seq, run: 1 } }),
+      })
+      assert.equal(sent.status, 200, await sent.text())
+    }
   }
+  await report()
+  // A report counts for 30 s of running time (waitLine.mjs REPORT_FRESH_MS): the mods report again all the time.
+  const reporting = setInterval(() => void report().catch(() => {}), 10_000)
+  t.after(() => clearInterval(reporting))
   const token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
-  // A lookup in Worker 2's chat now: the answer names the week and no 5-hour limit (as the account without one answers).
-  const lookUp = async () => {
-    const file = join(transcripts, 'worker-2-id.jsonl')
-    await writeFile(file, `${await readFile(file, 'utf8')}${usageResult(Date.now(), { week: { used: 30, resetsAt: null } })}\n`)
+  // Chat 1's review, finding 6: the board's own lookup, through the hands route of a mod that may look the limits up (`can: ['usage']`),
+  // as the Workers mod does it: `hand()` answers the id of a usage job handed out now, or null; `answerUsage(id, text)` hands its answer in.
+  const call = (path, body) => fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key, 'X-Workers-Mod': '0.27.1' }, body: JSON.stringify(body) })
+  const hand = async () => {
+    const reply = await call('/api/bridge/hands', { chat: 'Worker 2', session: 'worker-2-id', mod: '0.27.1', can: ['usage'] })
+    const body = JSON.parse(await reply.text())
+    assert.equal(reply.status, 200, JSON.stringify(body))
+    return (body.jobs ?? body.result?.jobs ?? []).find(one => /^usage:/.test(one.id ?? ''))?.id ?? null
   }
-  return { outbox, signIn, lookUp, readings: () => readFile(join(project, '.claude', 'limit-readings.json'), 'utf8').catch(() => ''), state: () => fetch(`${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json()) }
+  const answerUsage = async (id, text) => {
+    const done = await call('/api/bridge/hands-done', { chat: 'Worker 2', session: 'worker-2-id', results: [{ id, ok: true, text }] })
+    assert.equal(done.status, 200, await done.text())
+  }
+  return { outbox, signIn, hand, answerUsage, report, readings: () => readFile(join(project, '.claude', 'limit-readings.json'), 'utf8').catch(() => ''), state: () => fetch(`${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json()) }
 }
 
 const stopsTo = sent => sent.filter(one => one.command === 'five-hour-stop').map(one => one.to).sort()
 
 describe('an old 5-hour reading and a switch of account on a running board', () => {
   test('97%: stop, each worker told once; on B with no such limit: hands out, nobody told; back on A: stops again, nobody told twice', { timeout: 420_000 }, async t => {
-    const { outbox, signIn, lookUp, readings, state } = await boardOn(t)
+    const { outbox, signIn, hand, answerUsage, report, readings, state } = await boardOn(t)
     await until(async () => stopsTo(await outbox()).length >= 3, 'the stop word to each of the three workers')
     assert.deepEqual(stopsTo(await outbox()), WORKING)
     assert.equal((await state()).limits.fiveHour.level, 'full')
-    // The switch to B. Its answer counts as B's once the app was on B a minute before it and a minute after.
+    // The board's first lookup (none was ever made): A at 97%, its reset 3 h away. Then the newest lookup is fresh: no job for a while.
+    let first = null
+    await until(async () => (first = await hand()) !== null, 'the first usage job')
+    const window = (label, used, resetsAt) => ({ label, percentUsed: used, resetsAt: resetsAt === null ? null : new Date(resetsAt).toISOString() })
+    await answerUsage(first, JSON.stringify({ plan: { windows: [window('5-hour limit', 97, Date.now() + 180 * MIN), window('Weekly · all models', 20, null)] } }))
+    assert.equal(await hand(), null, 'a fresh lookup: none due')
+    // The switch to B. The lookup after a switch (point 9) is handed out from a minute after it, within about 2 minutes.
     await signIn('B')
-    await new Promise(done => setTimeout(done, 65_000))
-    assert.equal((await state()).limits.fiveHour.level, 'full', 'A\'s figure (nobody\'s here: read before the board started) stands until B answers')
-    await lookUp()
-    await until(async () => (await outbox()).some(one => one.command === 'handover' && one.step === 'B738'), 'the hand-over of B738 after B\'s answer')
+    const switched = Date.now()
+    let next = null
+    for (const end = Date.now() + 180_000; next === null && Date.now() < end;) {
+      next = await hand()
+      if (next === null) await new Promise(done => setTimeout(done, 3000))
+    }
+    assert.notEqual(next, null, 'the usage job after the switch, within 3 minutes')
+    const after = Date.now() - switched
+    assert.ok(after >= 55_000 && after <= 150_000, `the lookup after the switch came ${Math.round(after / 1000)} s after it`)
+    assert.equal((await state()).limits.fiveHour.level, 'full', 'A\'s figure stands until B answers')
+    // B's answer names the week and no 5-hour limit (as the account without one answers): a minute after it arrived it is B's, and it
+    // ends A's stop (through the hand's direct write of the kept readings).
+    await answerUsage(next, JSON.stringify({ plan: { windows: [window('Weekly · all models', 30, null)] } }))
+    await until(async () => (await outbox()).some(one => one.command === 'handover' && one.step === 'B738'), 'the hand-over of B738 after B\'s answer').catch(async error => {
+      const seen = await state()
+      const sent = (await outbox()).map(one => `${one.command ?? 'word'}>${one.to}${one.step ? `:${one.step}` : ''}:${one.state}`)
+      const lane = name => seen.chats?.find(one => one.name === name)
+      throw new Error(`${error.message}; 5-hour ${JSON.stringify(seen.limits?.fiveHour)}; account ${JSON.stringify(seen.account?.seen)}; held ${seen.reconciled?.handOutHeld}; ready ${JSON.stringify(seen.readyList?.ready?.map(one => one.id))}; Worker 4 ${JSON.stringify(lane('Worker 4'), (k, v) => (k === 'queue' || k === 'report' ? undefined : v)).slice(0, 1500)}; sent ${sent.join(', ')}; kept ${await readings()}`)
+    })
     const goes = await state()
     assert.deepEqual([goes.limits.fiveHour.level, goes.limits.fiveHour.used], ['ok', null])
     assert.equal((await outbox()).find(one => one.step === 'B738').to, 'Worker 4')

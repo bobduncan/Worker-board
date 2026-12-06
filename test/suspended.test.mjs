@@ -239,3 +239,16 @@ test('B1725: the state reads the limits by account: the kept readings and the ch
   const unknown = buildState(raw(null, { 'cli-Main': tail([typed(NOW - 6 * MIN, 'Look'), lookup, answer(NOW - 4 * MIN, 'Done.')]) }), { lines: [], outbox: [], runs: [], now: NOW, config, keptReadings: [{ ...kept[0], account: undefined }] })
   assert.deepEqual([unknown.limits.fiveHour.level, unknown.limits.fiveHour.used], ['ok', null])
 })
+
+test('B1725 (chat 1\'s review, finding 2): the state keeps the app\'s stop of a chat as a reading of its account at 100%, with its reset', async () => {
+  const { accountKey } = await import('../src/appAccount.mjs')
+  const A = '0aaaaaaa-0000-4000-8000-00000000000a'
+  const raw = {
+    listText: '{"prefix":"Game - ","main":"Main"}', appChatTexts: ['Main', 'Units', 'Features'].map(name => app(name)), tails: { 'cli-Features': tail(stopped) }, planLineTexts: {}, backlogText: BACKLOG,
+    adviceText: null, folders: null, askTexts: [], pictureLists: {}, usageText: null, account: { app: null, board: null, away: false, seen: { app: accountKey(A), from: NOW - 60 * MIN, at: NOW, ever: true } },
+  }
+  const state = buildState(raw, { lines: [], outbox: [], runs: [], now: NOW, config })
+  assert.equal(state.limits.fiveHour.level, 'full')
+  const kept = state.limitReadings.filter(one => one.isAppStop === true)
+  assert.deepEqual(kept.map(one => [one.at, one.fiveHour.used, one.fiveHour.resetsAt, one.account]), [[NOW - 14 * MIN, 100, at(23, 40), accountKey(A)]])
+})

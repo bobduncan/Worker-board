@@ -108,11 +108,15 @@ export const USAGE_AGAIN_MS = 2 * 60_000
  */
 export function usageDue({ readings = [], givenAt = -Infinity, now, seen = null }) {
   if (now - givenAt < USAGE_AGAIN_MS) return false
-  const newest = readings.reduce((best, one) => (Number.isFinite(one?.at) && one.at > best ? one.at : best), -Infinity)
+  // Chat 1's review, finding 4: only lookups and chats' answers count, never the app's samples (a week-only sample says nothing of the
+  // 5-hour limit) nor a kept stop of the app's.
+  const looked = readings.filter(one => one?.bySample !== true && one?.isAppStop !== true)
+  const newest = looked.reduce((best, one) => (Number.isFinite(one?.at) && one.at > best ? one.at : best), -Infinity)
   if (now - newest >= USAGE_EVERY_MS) return true
   const app = typeof seen?.app === 'string' && seen.app !== '' ? seen.app : null
   if (app === null || !Number.isFinite(seen.from) || now - seen.from < USAGE_SETTLE_MS) return false
-  return !readings.some(one => one?.account === app && Number.isFinite(one.at) && one.at > seen.from)
+  // After a switch: a reading of the account in use that says something of the 5-hour limit (its figure, or that there is none).
+  return !looked.some(one => one?.account === app && Number.isFinite(one.at) && one.at > seen.from && (one.fiveHour != null || one.isNone === true))
 }
 /** B1725 point 9: the lookup after a switch waits this long: a reading in the first minute is nobody's (limits.mjs SETTLE_MS). */
 export const USAGE_SETTLE_MS = 60_000

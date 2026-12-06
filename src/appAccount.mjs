@@ -55,16 +55,18 @@ export const accountKey = id => (isId(id) ? createHash('sha256').update(id.toLow
 export const SEEN_GAP_MS = 60_000
 
 /**
- * B1725 point 2: which account the board saw the app on, without a gap: `{ app, from, at }` (`app` its `accountKey`, `from` since when,
- * `at` the last read), after a read that found `id` (null: none could be read) at `now`. A read of the same account within
- * SEEN_GAP_MS of the last carries it on; another account, a gap or a first read (a board start) begins anew; a read that found none
- * knows nothing. PURE.
+ * B1725 point 2: which account the board saw the app on, without a gap: `{ app, from, at, ever }` (`app` its `accountKey`, `from` since
+ * when, `at` the last read that found it, `ever` once any account was seen since the board started), after a read that found `id` (null:
+ * none could be read) at `now`. A read of the same account within SEEN_GAP_MS of the last carries it on; another account, a gap or a
+ * first read (a board start) begins anew. Chat 1's review, finding 3: a read that finds none (the file caught mid-write) keeps the last
+ * account as it was (`at` does not move, so a reading after it is not that account's until a read finds it again, and a long failure
+ * becomes a gap), marked `unread`: no stop word goes out on such a build (say.mjs). Before any account was seen it knows nothing. PURE.
  */
 export function seenNext(before, id, now) {
   const app = accountKey(id)
-  if (app === null || !Number.isFinite(now)) return { app: null, from: null, at: null }
-  if (before?.app === app && Number.isFinite(before.from) && Number.isFinite(before.at) && now >= before.at && now - before.at <= SEEN_GAP_MS) return { app, from: before.from, at: now }
-  return { app, from: now, at: now }
+  if (app === null || !Number.isFinite(now)) return typeof before?.app === 'string' ? { ...before, unread: true } : { app: null, from: null, at: null, ever: before?.ever === true }
+  if (before?.app === app && Number.isFinite(before.from) && Number.isFinite(before.at) && now >= before.at && now - before.at <= SEEN_GAP_MS) return { app, from: before.from, at: now, ever: true }
+  return { app, from: now, at: now, ever: true }
 }
 
 /** The account the app is signed in with, from its config.json's text: the id, or null (no file, no JSON, no such key). */

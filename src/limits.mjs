@@ -114,9 +114,11 @@ export function keptReadingsOf(value) {
   for (const one of Array.isArray(value) ? value : []) {
     if (one === null || typeof one !== 'object' || !Number.isFinite(one.at)) continue
     const account = typeof one.account === 'string' && /^[0-9a-f]{6,16}$/.test(one.account) ? { account: one.account } : {}
+    // B1725 (chat 1's review): when it arrived, an app's stop of a chat, a sample.
+    const marks = { ...(Number.isFinite(one.gotAt) && one.gotAt > one.at ? { gotAt: one.gotAt } : {}), ...(one.isAppStop === true ? { isAppStop: true } : {}), ...(one.bySample === true ? { bySample: true } : {}) }
     const [fiveHour, week] = [window(one.fiveHour), window(one.week)]
-    if (one.isNone === true) out.push({ at: one.at, fiveHour: null, week, isNone: true, since: Number.isFinite(one.since) && one.since <= one.at ? one.since : one.at, ...account })
-    else if (fiveHour !== null || week !== null) out.push({ at: one.at, fiveHour, week, ...account })
+    if (one.isNone === true) out.push({ at: one.at, fiveHour: null, week, isNone: true, since: Number.isFinite(one.since) && one.since <= one.at ? one.since : one.at, ...marks, ...account })
+    else if (fiveHour !== null || week !== null) out.push({ at: one.at, fiveHour, week, ...marks, ...account })
   }
   return out
 }
@@ -329,20 +331,24 @@ export const KEEP_MS = 8 * 24 * 60 * MIN
 
 /**
  * B1725 point 2: whose reading one taken `at` is: `account` when it was kept with one; else the account the app is on (`seen`, appAccount.mjs
- * `seenNow`: `{ app, from, at }`, the app's account as a short key, since when the board saw it there without a gap, and when it last
+ * `seenNext`: `{ app, from, at }`, the app's account as a short key, since when the board saw it there without a gap, and when it last
  * did) when the board saw the app on it from SETTLE_MS before the reading until SETTLE_MS after it; else null: nobody's. A nobody's
- * reading can start or keep a stop, never end one.
+ * reading can start or keep a stop, never end one. Chat 1's review, finding 1: a board lookup is stamped `at` with its hand-out time and
+ * may arrive much later (`gotAt`): the app must be seen on the account from SETTLE_MS before `at` until SETTLE_MS after `gotAt`.
  */
-export function readingAccount(at, account, seen) {
+export function readingAccount(at, account, seen, gotAt = at) {
   if (typeof account === 'string' && account !== '') return account
   const app = seen?.app
   if (typeof app !== 'string' || app === '' || !Number.isFinite(at) || !Number.isFinite(seen.from) || !Number.isFinite(seen.at)) return null
-  return at - SETTLE_MS >= seen.from && seen.at >= at + SETTLE_MS ? app : null
+  const until = Number.isFinite(gotAt) && gotAt > at ? gotAt : at
+  return at - SETTLE_MS >= seen.from && seen.at >= until + SETTLE_MS ? app : null
 }
 
 /** The app's samples (`usageSamples`' form, figures as numbers) as readings (`readingOfAnswer`'s form): a sample names no reset. */
 const samplesAsReadings = samples => (samples ?? []).filter(one => Number.isFinite(one?.at)).map(one => ({
   at: one.at,
+  // Chat 1's review, finding 4: a sample is no lookup (hands.mjs `usageDue` leaves it out).
+  bySample: true,
   fiveHour: Number.isFinite(one.fiveHour) ? { used: one.fiveHour, resetsAt: null } : null,
   week: Number.isFinite(one.week) ? { used: one.week, resetsAt: null } : null,
 }))
@@ -357,20 +363,22 @@ const samplesAsReadings = samples => (samples ?? []).filter(one => Number.isFini
 function entriesOf(kind, { readings, stops, seen }) {
   const found = new Map()
   const add = entry => {
-    const key = `${entry.at}|${entry.used}|${entry.resetsAt}|${entry.isNone === true}|${entry.isAppStop === true}`
+    const key = `${entry.at}|${entry.used}|${entry.resetsAt}|${entry.isNone === true}|${entry.isAppStop === true}|${entry.bySample === true}`
     const before = found.get(key)
     if (before === undefined) return found.set(key, entry)
-    found.set(key, { ...before, account: before.account ?? entry.account, ...(entry.isNone ? { since: Math.min(before.since, entry.since) } : {}) })
+    found.set(key, { ...before, account: before.account ?? entry.account, gotAt: Math.max(before.gotAt, entry.gotAt), ...(entry.isNone ? { since: Math.min(before.since, entry.since) } : {}) })
   }
   for (const one of readings ?? []) {
     if (one === null || typeof one !== 'object' || !Number.isFinite(one.at)) continue
-    const account = readingAccount(one.at, one.account, seen)
+    const gotAt = Number.isFinite(one.gotAt) && one.gotAt > one.at ? one.gotAt : one.at
+    const account = readingAccount(one.at, one.account, seen, gotAt)
+    const marks = { ...(one.isAppStop === true ? { isAppStop: true } : {}), ...(one.bySample === true ? { bySample: true } : {}) }
     const figure = one[kind]
-    if (figure !== null && typeof figure === 'object' && Number.isFinite(figure.used)) add({ at: one.at, used: figure.used, resetsAt: Number.isFinite(figure.resetsAt) ? figure.resetsAt : null, account })
-    else if (kind === 'fiveHour' && one.isNone === true) add({ at: one.at, used: null, resetsAt: null, account, isNone: true, since: Number.isFinite(one.since) && one.since <= one.at ? one.since : one.at })
+    if (figure !== null && typeof figure === 'object' && Number.isFinite(figure.used)) add({ at: one.at, gotAt, used: figure.used, resetsAt: Number.isFinite(figure.resetsAt) ? figure.resetsAt : null, account, ...marks })
+    else if (kind === 'fiveHour' && one.isNone === true) add({ at: one.at, gotAt, used: null, resetsAt: null, account, isNone: true, since: Number.isFinite(one.since) && one.since <= one.at ? one.since : one.at })
   }
   for (const stop of stops ?? []) {
-    if (stop?.limit === kind && Number.isFinite(stop.at)) add({ at: stop.at, used: 100, resetsAt: Number.isFinite(stop.resetsAt) ? stop.resetsAt : null, account: readingAccount(stop.at, stop.account, seen), isAppStop: true })
+    if (stop?.limit === kind && Number.isFinite(stop.at)) add({ at: stop.at, gotAt: stop.at, used: 100, resetsAt: Number.isFinite(stop.resetsAt) ? stop.resetsAt : null, account: readingAccount(stop.at, stop.account, seen), isAppStop: true })
   }
   return [...found.values()]
 }
@@ -398,7 +406,8 @@ function limitOf(kind, { readings, stops, seen, now, warnAt, stopAt, minutes }) 
   const entries = entriesOf(kind, { readings, stops, seen })
   if (entries.length === 0) return null
   const app = typeof seen?.app === 'string' && seen.app !== '' ? seen.app : null
-  const isOne = app === null && entries.every(one => one.account === null)
+  // Chat 1's review, finding 3: "all count as one" only while no account was ever seen (one failed read keeps the last one: seenNext).
+  const isOne = app === null && seen?.ever !== true && entries.every(one => one.account === null)
   const isSame = (a, b) => isOne || (a !== null && a === b)
   const span = WINDOW_MS[kind]
   const figures = entries.filter(one => one.isNone !== true)
@@ -448,23 +457,27 @@ function limitOf(kind, { readings, stops, seen, now, warnAt, stopAt, minutes }) 
  * `readingOfAnswer` gives, one window each, `account` (a short key, never the account's id) where known: a board before B1725 reads
  * the figures and leaves the rest. `stopAt`: each window's stop line, as `limitsOf` has it.
  */
-export function keptReadings({ readings = [], samples = [], seen = null, now, weekStopAt = WEEK_STOP_AT, fiveHourStopAt = FIVE_HOUR_STOP_AT }) {
+export function keptReadings({ readings = [], samples = [], stops = [], seen = null, now, weekStopAt = WEEK_STOP_AT, fiveHourStopAt = FIVE_HOUR_STOP_AT }) {
   const all = [...samplesAsReadings(samples), ...(readings ?? [])]
   const out = []
+  // The marks a kept reading carries: when it arrived (finding 1), the app's stop of a chat (finding 2), a sample (finding 4).
+  const marksOf = one => ({ ...(one.gotAt > one.at ? { gotAt: one.gotAt } : {}), ...(one.isAppStop === true ? { isAppStop: true } : {}), ...(one.bySample === true ? { bySample: true } : {}) })
   for (const kind of ['fiveHour', 'week']) {
     const stopAt = stopLevel(kind, { weekStopAt, fiveHourStopAt })
-    const entries = entriesOf(kind, { readings: all, stops: [], seen }).filter(one => !Number.isFinite(now) || one.at >= now - KEEP_MS)
-    const newestFigure = Math.max(-Infinity, ...entries.filter(one => one.isNone !== true).map(one => one.at))
+    // Chat 1's review, finding 2: the app's stops of a chat are kept too (at 100%, with their reset and account): the chat works again
+    // later, on another account, and its stop line is gone from its transcript, but its account's stop stands.
+    const entries = entriesOf(kind, { readings: all, stops, seen }).filter(one => !Number.isFinite(now) || one.at >= now - KEEP_MS)
+    const newestFigure = Math.max(-Infinity, ...entries.filter(one => one.isNone !== true && one.isAppStop !== true).map(one => one.at))
     for (const account of new Set(entries.map(one => one.account))) {
       const mine = entries.filter(one => one.account === account)
-      const figures = mine.filter(one => one.isNone !== true)
-      const keep = new Set([newestOf(figures), newestOf(figures.filter(one => one.used >= stopAt)), newestOf(figures.filter(one => Number.isFinite(one.resetsAt)))].filter(Boolean))
-      for (const one of keep) out.push({ at: one.at, fiveHour: kind === 'fiveHour' ? { used: one.used, resetsAt: one.resetsAt } : null, week: kind === 'week' ? { used: one.used, resetsAt: one.resetsAt } : null, ...(account === null ? {} : { account }) })
+      const figures = mine.filter(one => one.isNone !== true && one.isAppStop !== true)
+      const keep = new Set([newestOf(figures), newestOf(figures.filter(one => one.used >= stopAt)), newestOf(figures.filter(one => Number.isFinite(one.resetsAt))), newestOf(mine.filter(one => one.isAppStop === true))].filter(Boolean))
+      for (const one of keep) out.push({ at: one.at, fiveHour: kind === 'fiveHour' ? { used: one.used, resetsAt: one.resetsAt } : null, week: kind === 'week' ? { used: one.used, resetsAt: one.resetsAt } : null, ...marksOf(one), ...(account === null ? {} : { account }) })
       const nones = mine.filter(one => one.isNone === true)
       const last = newestOf(nones)
       if (last === null) continue
       const after = nones.map(one => (one.since > newestFigure ? one.since : one.at)).filter(at => at > newestFigure)
-      out.push({ at: last.at, fiveHour: null, week: null, isNone: true, since: after.length > 0 ? Math.min(...after) : last.since, ...(account === null ? {} : { account }) })
+      out.push({ at: last.at, fiveHour: null, week: null, isNone: true, since: after.length > 0 ? Math.min(...after) : last.since, ...marksOf(last), ...(account === null ? {} : { account }) })
     }
   }
   return out.sort((a, b) => a.at - b.at)

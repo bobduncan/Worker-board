@@ -2851,6 +2851,8 @@ async function main(args) {
   const readingsOnDisk = async () => (READINGS_FILE === null ? [] : keptReadingsForWrite(READINGS_FILE))
   // B1707 (chat 1's review of 8929fb65): a read that failed builds the state with the last readings read successfully.
   const readingsKept = readingsKeeper(readingsOnDisk)
+  // B1725: what the board keeps of a list of readings now (src/limits.mjs `keptReadings`), whose each is by the app's account as last read.
+  const keptNow = list => keptLimitReadings({ readings: list, seen: account?.now()?.seen ?? null, now: clock(), weekStopAt: config.weekStopAt, fiveHourStopAt: config.fiveHourStopAt })
   // Signals change 7 (B914, 2026-11-02): the board's own memory of when each worker's plan words changed (state.mjs
   // `planLineOf`), in memory as the asleep map was kept: a restart forgets it, which only makes the words look new.
   let planSeen = {}
@@ -2958,7 +2960,9 @@ async function main(args) {
     // Only the board that runs the loops writes; a copy beside it reads what that one kept.
     // B1707 (chat 1's review of 8929fb65): one loop run, so a failed read or write shows, and a look that read and needs no write
     // (or wrote) clears it.
-    if (READINGS_FILE !== null && !isShowOnly) await loops.run('limit-readings', () => writeBackReadings({ look: readingsLook, now: state.limitReadings, write: text => writeAtomic(READINGS_FILE, text) }))
+    // B1725 (chat 1's review, finding 5): the file is read again in the same run and merged with the build's readings, so a lookup the
+    // hand wrote meanwhile is never written over.
+    if (READINGS_FILE !== null && !isShowOnly) await loops.run('limit-readings', () => writeBackReadings({ look: readingsLook, now: state.limitReadings, write: text => writeAtomic(READINGS_FILE, text), reread: readingsOnDisk, merge: keptNow }))
     // B173: the Advisor's rounds as the clock has them, for the Advice & Chat tab.
     const rounds = { morningRound: config.morningRound, weeklyRound: config.weeklyRound, last: roundsKept, group: config.advisorSuggestions }
     // B132: whether the project has a game to run; the demo has its made-up one.
@@ -5069,7 +5073,9 @@ async function main(args) {
         if (reading === null) continue
         // B1707 (chat 1's review of 8929fb65): the read and the write in one loop run: a failure shows and skips this reading, and
         // never stops what the hand reports (its words are settled below).
-        await loops.run('limit-readings', async () => writeAtomic(READINGS_FILE, JSON.stringify(keptLimitReadings({ readings: [...(await readingsOnDisk()), reading], seen: account?.now()?.seen ?? null, now: clock(), weekStopAt: config.weekStopAt, fiveHourStopAt: config.fiveHourStopAt }))))
+        // B1725 (chat 1's review, finding 1): stamped with the hand-out time, and when it arrived: whose it is needs the app on one
+        // account from a minute before the one until a minute after the other.
+        await loops.run('limit-readings', async () => writeAtomic(READINGS_FILE, JSON.stringify(keptNow([...(await readingsOnDisk()), { ...reading, gotAt: Math.max(reading.at, clock()) }]))))
         readState.reset()
       }
       // B847: one line in board.log for each replaced chat archived (or refused, with why); the lane leaves the leftovers.
