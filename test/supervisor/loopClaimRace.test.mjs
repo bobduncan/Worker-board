@@ -64,7 +64,8 @@ test('two processes race the loop lock for real: an empty lock, a dead claim bef
   const pids = new Set([pidA, pidB])
   const round = async n => {
     const [ownsA, ownsB] = await Promise.all([a.ask(n), b.ask(n)])
-    for (const text of [ownsA, ownsB]) assert.ok(text === 'true' || text === 'false', `round ${n}: a racer failed: ${text}; ${a.errors()} ${b.errors()}`)
+    // B1708: `null` is no answer (a claim busy for the moment, or an abandoned one taken away): not this racer's lock, and no other's.
+    for (const text of [ownsA, ownsB]) assert.ok(text === 'true' || text === 'false' || text === 'null', `round ${n}: a racer failed: ${text}; ${a.errors()} ${b.errors()}`)
     return [ownsA === 'true', ownsB === 'true']
   }
   const clear = async () => { await rm(lock, { force: true }); await rm(claim, { force: true }) }

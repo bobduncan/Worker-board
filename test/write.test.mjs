@@ -228,7 +228,7 @@ test('appendLines ends a torn last line first, so the next record stands on a li
 test('readKept: a file not there is null; a torn one is set aside as .broken-<time> and the board starts without it', async t => {
   const dir = await tempDir(t)
   const now = new Date(2026, 9, 19, 23, 5, 9).getTime()
-  assert.deepEqual(await readKept(join(dir, 'none.json'), now), { value: null, setAside: null, unread: null })
+  assert.deepEqual(await readKept(join(dir, 'none.json'), now), { value: null, setAside: null, unread: null, missing: true }, 'B1708: missing is true only for a file that is not there')
   // A file a Windows editor saved with a byte-order mark is read as it is.
   await writeFile(join(dir, 'rounds.json'), '\uFEFF{"morning":"2026-10-19"}')
   assert.deepEqual(await readKept(join(dir, 'rounds.json'), now), { value: { morning: '2026-10-19' }, setAside: null, unread: null })

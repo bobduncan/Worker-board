@@ -2384,8 +2384,10 @@ async function main(args) {
    */
   const setAside = []
   /** B406: a kept data file as the board reads it at its start (src/write.mjs, readKept); what it starts without is noted. */
-  const kept = async (file, parse = JSON.parse) => {
+  const kept = async (file, parse = JSON.parse, report = null) => {
     const read = await readKept(file, clock(), undefined, { parse })
+    // B1708: the caller may ask whether a null is a file that is not there (ENOENT), or one that is there and could not be read or was torn.
+    report?.({ missing: read.missing === true })
     if (read.setAside !== null) setAside.push({ file: basename(file), aside: basename(read.setAside), why: null })
     else if (read.unread !== null) setAside.push({ file: basename(file), aside: null, why: read.unread })
     return read.value
@@ -5865,6 +5867,7 @@ async function main(args) {
         now: clock,
         // B482, B488: the list runs where the loops run (ownsLoops, above); a board without the lock runs it as its own
         owns: ownsLoops,
+        heldByOther: ownsLoops.heldByOther,
         loops,
         closing: () => isClosing,
         settings: config,
