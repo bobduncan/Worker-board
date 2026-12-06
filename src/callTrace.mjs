@@ -35,7 +35,7 @@
 // Also per part `cpuParts` (`{ action: { main, other } }`, ms): the board's CPU time in the main thread (process.threadCpuUsage) and in
 // all its other threads (process.cpuUsage less the main thread's: the state thread, node's file threads, the garbage collector),
 // which every call in flight then shares; `slowFile`, the slowest single file call of the whole call (`{ op, file, ms, poolMs }`:
-// open, read, write, flush, rename or stat (a folder's listing counts as stat; a transcript tail is one read); item, outbox,
+// open, read, write, flush, close, rename or stat (a folder's listing counts as stat; a transcript tail is one read); item, outbox,
 // transcript, state (a .json) or other; never a path or a name), with `poolMs` the longest wait of the thread probe then; and
 // `poolMax` beside `fsMax`: a job of node's file threads that touches no file (crypto.randomBytes), timed at the same moment as the
 // file probe. Both slow: the call waited for a thread (`fsWhy: 'threads'`); only the file probe slow: the disk, Defender or another
@@ -186,7 +186,8 @@ export function waitsRecorder({ now = () => performance.now(), wall = Date.now, 
  */
 export function timed(work, { wait = null, op = null, file = null } = {}) {
   const call = current.getStore()
-  if (call === undefined) return work()
+  // A call that ended (work it started that runs on, such as a read in the background) is timed for nobody.
+  if (call === undefined || call.isOver()) return work()
   let stop = NO_END
   try {
     const end = wait === null ? NO_END : call.begin(wait)

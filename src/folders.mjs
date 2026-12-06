@@ -2,7 +2,7 @@
 // `rev-list --count` and `log -1` (when the last commit was made, its short name and its first line). Nothing here commits, switches, merges, fetches or pushes.
 
 import './gitEnv.mjs' // first (F125)
-import { waitPart } from './callTrace.mjs'
+import { outsideCall, waitPart } from './callTrace.mjs'
 import { runHere } from './spawnThread.mjs'
 
 const GIT_SECONDS = 5
@@ -121,8 +121,8 @@ export function cached(read, ttlMs, now = Date.now, { part = null } = {}) {
       if (running?.reading === reading) running = null
       if (revalidateAfter && running === null) {
         revalidateAfter = false
-        // Its failure is a read's like any other: the next caller reads again.
-        start().catch(() => {})
+        // Its failure is a read's like any other: the next caller reads again. B1718: a read in the background is no call's work.
+        outsideCall(() => start().catch(() => {}))
       }
     })
     running = { reading, round: mine, at: now() }
