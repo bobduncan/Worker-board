@@ -5280,8 +5280,12 @@ async function main(args) {
     const look = () => isClosing ? Promise.resolve() : loops.single('look', () => ownsLoops().then(async owns => {
       // B488: a board process that does not run the loops reads what the one that does has written, and shows it.
       if (!owns) {
-        await store.reload?.()
-        readState.reset()
+        // B1717: a file that could not be read keeps what was known and shows in this loop; what was read is shown all the same.
+        try {
+          await store.reload?.()
+        } finally {
+          readState.reset()
+        }
         return
       }
       // B1668: the words no sender sends again and that could not be written are written again; until then nobody can take them.
