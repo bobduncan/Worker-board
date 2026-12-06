@@ -10,13 +10,14 @@
 // (src/goliveFiles.mjs).
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join, posix } from 'node:path'
+import { basename, dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 import { endRuns, runTree } from './runTree.mjs'
 
@@ -53,6 +54,53 @@ export const freePort = async () => {
 }
 export const sleep = ms => new Promise(done => setTimeout(done, ms))
 export const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).trim()
+// B1773: the cases of a test file share one thread, and a synchronous child call stops all of them for as long as it runs (3-8 s of
+// each case was git and taskkill, one after the other; that, not the processor, held the real runs back). So what the world does at its
+// start and end does not block: `git` above stays for the cases' own short looks.
+const run = promisify(execFile)
+const gitAway = async (dir, ...args) => (await run('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true })).stdout.trim()
+/** Ends a process and its tree; one that is gone already makes taskkill fail: nothing to do. */
+const taskkill = pid => run('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }).catch(() => {})
+const powershell = async script => (await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true })).stdout.trim()
+/** The command line of each of these processes that runs, by its number. */
+const commandLines = async pids => new Map((await powershell(`Get-CimInstance Win32_Process -Filter "${pids.map(pid => `ProcessId=${Number(pid)}`).join(' or ')}" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`))
+  .split(/\r?\n/).filter(Boolean).map(line => [Number(line.slice(0, line.indexOf(' '))), line.slice(line.indexOf(' ') + 1)]))
+
+/**
+ * B1773 (its core review): ends what a world left running, and nothing else. With eight worlds at once a freed process number can be
+ * another world's by now, and taskkill of it would end that world's landing. So of the children the test started only those node has
+ * not seen end, and of the boards named in data/pid.txt only one whose command line names this world's folder; another is left and
+ * counted (`world.leftAlone`).
+ */
+export async function endStarted(world, { kill = taskkill, commandsOf = commandLines } = {}) {
+  const ours = world.started.filter(child => child.exitCode === null && child.signalCode === null).map(child => child.pid).filter(Boolean)
+  const boards = [world.main, world.trial].map(dir => Number(existsSync(join(dir, 'data', 'pid.txt')) ? readFileSync(join(dir, 'data', 'pid.txt'), 'utf8') : 0))
+    .filter(pid => pid && !world.started.some(child => child.pid === pid))
+  // A list nobody could read leaves the boards: they end by themselves once this test file's process has gone (F134).
+  const commands = boards.length > 0 ? await commandsOf(boards).catch(() => new Map()) : new Map()
+  const name = basename(world.root).toLowerCase()
+  const mine = boards.filter(pid => (commands.get(pid) ?? '').toLowerCase().includes(name))
+  world.leftAlone = boards.filter(pid => commands.has(pid) && !mine.includes(pid)).length
+  await Promise.all([...ours, ...mine].map(pid => kill(pid)))
+}
+
+/**
+ * B1773: whether the process a fixture wrote down (its number, and the time `at` in ms at which it was already running) still runs.
+ * A number that is used again belongs to a process that started later, so it is not that one.
+ */
+export async function stillRuns(pid, at) {
+  const said = await powershell(`$one = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if (-not $one) { 'gone' } else { try { [long]($one.StartTime.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds } catch { 'another' } }`)
+  if (said === 'gone' || said === 'another') return false
+  if (!/^\d+$/.test(said)) throw new Error(`could not read when process ${pid} started: ${said}`)
+  return Number(said) <= at + 100
+}
+
+/** What a fixture wrote into its pid file: `{ pid, at }`. */
+export const written = file => {
+  const [pid, at] = readFileSync(file, 'utf8').split(' ').map(Number)
+  return { pid, at }
+}
+
 export const lines = text => text.replace(/\r/g, '').split('\n').filter(line => line !== '')
 
 /**
@@ -84,6 +132,18 @@ export async function boardState(port) {
 }
 
 /**
+ * B1773: what the made-up board on `port` answers, asked until it does. One ask of `boardState` (10 s) that came late on a busy PC read
+ * as null and failed a comparison of a board that runs. A board that never answers still fails, after `ms`.
+ */
+export async function boardAnswer(port, ms = 120_000) {
+  const state = await firstAnswer(() => boardState(port), { ms })
+  assert.notEqual(state, null, `the made-up board on ${port} did not answer within ${ms / 1000} s`)
+  return state
+}
+/** Both made-up boards of a world, each asked until it answers: what a case compares before and after a landing. */
+export const boardAnswers = world => Promise.all(world.ports.map(port => boardAnswer(port)))
+
+/**
  * This process's environment without the queue's and the go-live's own variables. A test runs inside a run of the test queue in every
  * go-live, and that gives it HEAVY_RUN_HELD=1: a queue tool it starts would then take no slot and say no "runs now" (the core review
  * of 2026-11-30: a test of the mod check's slot would have failed in every go-live, and passed when run by itself).
@@ -102,27 +162,27 @@ export async function makeWorld(t, { live = false } = {}) {
   world.data = join(world.main, 'data')
   t.after(async () => {
     endRuns(world.runs)
-    const pids = [...world.started.map(child => child.pid), ...[world.main, world.trial].map(dir => Number(existsSync(join(dir, 'data', 'pid.txt')) ? readFileSync(join(dir, 'data', 'pid.txt'), 'utf8') : 0))]
-    for (const pid of pids.filter(Boolean)) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
+    await endStarted(world)
+    if (world.leftAlone) t.diagnostic?.(`teardown: ${world.leftAlone} process(es) of data/pid.txt left alone: not this world's`)
     await sleep(300)
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
   })
   mkdirSync(world.tmp)
   mkdirSync(world.main)
-  git(world.main, 'init', '-q', '-b', 'main')
-  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) git(world.main, 'config', name, value)
+  await gitAway(world.main, 'init', '-q', '-b', 'main')
+  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) await gitAway(world.main, 'config', name, value)
   await cp(join(FIXTURES, 'server.mjs'), join(world.main, 'server.mjs'))
   await cp(join(FIXTURES, 'start-board.mjs'), join(world.main, 'start-board.mjs'))
   await writeFile(join(world.main, '.gitignore'), 'data/\nnode_modules/\n')
   await writeFile(join(world.main, 'README.md'), 'a made-up worker board\n')
-  git(world.main, 'add', '-A')
-  git(world.main, 'commit', '-q', '-m', 'the made-up board')
-  git(root, 'init', '-q', '--bare', '-b', 'main', world.remote)
-  git(world.main, 'remote', 'add', 'origin', world.remote)
-  git(world.main, 'push', '-q', 'origin', 'main')
-  git(root, 'clone', '-q', '-o', 'local', world.main, world.trial)
-  git(world.trial, 'remote', 'add', 'origin', world.remote)
-  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) git(world.trial, 'config', name, value)
+  await gitAway(world.main, 'add', '-A')
+  await gitAway(world.main, 'commit', '-q', '-m', 'the made-up board')
+  await gitAway(root, 'init', '-q', '--bare', '-b', 'main', world.remote)
+  await gitAway(world.main, 'remote', 'add', 'origin', world.remote)
+  await gitAway(world.main, 'push', '-q', 'origin', 'main')
+  await gitAway(root, 'clone', '-q', '-o', 'local', world.main, world.trial)
+  await gitAway(world.trial, 'remote', 'add', 'origin', world.remote)
+  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) await gitAway(world.trial, 'config', name, value)
   mkdirSync(join(world.main, 'node_modules'))
   writeFileSync(join(world.main, 'node_modules', 'marker.txt'), 'the junction must show this and must never be emptied')
   for (const [dir, port] of [[world.main, world.ports[0]], [world.trial, world.ports[1]]]) {
@@ -132,7 +192,7 @@ export async function makeWorld(t, { live = false } = {}) {
     writeFileSync(join(dir, 'data', 'owner.json'), JSON.stringify({ pid: process.pid }))
     await cp(join(ROOT, 'src', 'testOwner.mjs'), join(dir, 'data', 'testOwner.mjs'))
   }
-  world.before = git(world.main, 'rev-parse', 'HEAD')
+  world.before = await gitAway(world.main, 'rev-parse', 'HEAD')
   writeFileSync(world.processesFile, '[]')
   writeFileSync(world.connectionsFile, '[]')
 
@@ -220,9 +280,9 @@ export async function makeWorld(t, { live = false } = {}) {
 }
 
 /** What every run leaves behind however it ended: no gate worktree, no junction, no helper folder, no lock, node_modules whole. */
-export function assertCleanedUp(world) {
-  assert.deepEqual(readdirSync(world.tmp), [], 'the temporary folders of the run are gone')
-  assert.equal(world.worktrees(), 1, 'the gate worktree is removed and pruned')
-  assert.equal(existsSync(join(world.main, 'node_modules', 'marker.txt')), true, 'the junction was removed with rmdir: the target is whole')
-  assert.equal(existsSync(join(world.data, 'landing.lock')), false, 'the lock is given back')
+export function assertCleanedUp(world, more = '') {
+  assert.deepEqual(readdirSync(world.tmp), [], `the temporary folders of the run are gone${more}`)
+  assert.equal(world.worktrees(), 1, `the gate worktree is removed and pruned${more}`)
+  assert.equal(existsSync(join(world.main, 'node_modules', 'marker.txt')), true, `the junction was removed with rmdir: the target is whole${more}`)
+  assert.equal(existsSync(join(world.data, 'landing.lock')), false, `the lock is given back${more}`)
 }

@@ -4,7 +4,7 @@
 // as after a report) or returns it (→ refined with a `Returned` field, first in the hand-out, to its builder when free).
 //
 // This module is the plain logic and the line's file: `<data dir>/golive-line.json`, `{ items: [{ step, branch, head, by, at, go,
-// result, held, state: 'waiting' | 'landing', pid?, startedAt?, goneAt?, retryAt?, pushing? }], faults, lastFault, stopped }`, in the
+// result, held, state: 'waiting' | 'landing', pid?, startedAt?, goneAt?, outAsked?, retryAt?, pushing?, pushed? }], faults, lastFault, stopped }`, in the
 // line's order. The file is the line's truth: an item leaves it only by a work action or a result the runner read.
 // Chat 1's core review (2026-11-28): only the change's own refusal returns a step (a test file that failed again alone, the mod gate, a
 // merge conflict); a fault of the PC or the checkout keeps the item first and tries again after 2, 5 and 10 minutes, and three faults in
@@ -12,7 +12,9 @@
 // `line-move`, `line-out`) and the board's runner (src/goliveRunner.mjs) change it, one change at a time in the board's process.
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+
+import { again, moveInPlace } from '../write.mjs'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 /** The line's file in the board's data folder. */
@@ -30,6 +32,13 @@ export const RETURNS = ['own-gate', 'rolled-back', 'rollback-failed']
 // Chat 1's third check (5): own-merge (main moved after the runner's merge, or local main is ahead of origin) is a fault, tried again
 // with the backoff and counted toward the stop; only a busy slot is tried again at once.
 export const AGAIN = ['slot-busy']
+/**
+ * Chat 1 (2026-11-30, with one-check): a run that reached its 20-minute limit or stalled: the change is not to blame. The item goes back
+ * once, first in the line, with no fault counted; the second time it is held and Main is told once, with the files the check left open
+ * (one-check 472ae65a, chat 2: `stop.open` on the landings line; `stop` is null when land.ps1 could not read what the stop meant, and an
+ * own-gate line may carry `stop` too, so the kind alone decides).
+ */
+export const UNCHECKED = ['could-not-check']
 /** The kinds of a rollback: the step is returned AND the line counts a fault (rollback-failed stops it at once). */
 export const ROLLBACKS = ['rolled-back', 'rollback-failed']
 /** The waits after a fault in a row, then the line stops. */
@@ -40,6 +49,19 @@ export const ENDED_WITHOUT_LINE = "the go-live line's landing ended without a li
 /** The History words, so the measures read them back (the brief's "Measure"). */
 export const IN_LINE_WORDS = 'In the go-live line since'
 export const WENT_LIVE_WORDS = 'Went live'
+/**
+ * Part B's last check (2026-12-05, 2): whether the step's History says it left the line after its last entry: its newest move out of
+ * 'in line' comes after its newest move into it. Such a step's item is a leftover (the line's write after the step's move failed) even
+ * when the hand-out has moved the returned step on already (queued, taken, in progress): the state alone cannot tell it from a step
+ * that never left. The History lines as the store writes them ("- <stamp> <who>: <from> → <to> ...").
+ */
+export function leftLineByHistory(history) {
+  const lines = Array.isArray(history) ? history.map(one => String(one)) : []
+  const newest = test => lines.reduce((found, one, at) => (test(one) ? at : found), -1)
+  const into = newest(one => /: (?:[a-z ]+) → in line\b/.test(one))
+  const out = newest(one => /: in line → [a-z ]+/.test(one))
+  return out > into
+}
 const STATES = ['waiting', 'landing']
 
 const text = value => (typeof value === 'string' ? value.trim() : '')
@@ -49,17 +71,32 @@ const lower = value => text(value).toLowerCase()
 function itemOf(raw) {
   if (raw === null || typeof raw !== 'object' || !/^B\d+$/.test(text(raw.step)) || text(raw.branch) === '' || !/^[0-9a-f]{7,40}$/i.test(text(raw.head))) return null
   const one = { step: text(raw.step), branch: text(raw.branch), head: text(raw.head).toLowerCase(), by: text(raw.by), at: Number.isFinite(raw.at) ? raw.at : null, go: text(raw.go), result: text(raw.result), held: raw.held === true, state: STATES.includes(raw.state) ? raw.state : 'waiting' }
+  // Chat 1's go kept on the board (goliveGo.mjs): `waitsGo` while no recorded go covers the head it lands (the one rule: shown, no hold); `goHead` the head of the go that covers it.
+  if (raw.waitsGo === true) one.waitsGo = true
+  if (Number.isFinite(raw.waitsGoSince)) one.waitsGoSince = raw.waitsGoSince
+  if (/^[0-9a-f]{7,40}$/i.test(text(raw.goHead))) one.goHead = text(raw.goHead).toLowerCase()
+  if (raw.goBackTold === true) one.goBackTold = true
+  if (typeof raw.goWhy === 'string' && raw.goWhy !== '') one.goWhy = raw.goWhy.slice(0, 300)
+  // could-not-check (one-check): how often this item's check could not run, and whether Main was told.
+  if (Number.isInteger(raw.unchecked) && raw.unchecked > 0) one.unchecked = raw.unchecked
+  if (raw.uncheckedTold === true) one.uncheckedTold = true
   if (one.state === 'landing') {
     one.pid = Number.isInteger(raw.pid) ? raw.pid : null
     one.startedAt = Number.isFinite(raw.startedAt) ? raw.startedAt : null
     if (Number.isFinite(raw.goneAt)) one.goneAt = raw.goneAt
+    // Part B's last check (2026-12-05, 1): Main asked the gone landing out (api.mjs lineOut); the runner settles it (goliveRunner.mjs settle).
+    if (raw.outAsked !== null && typeof raw.outAsked === 'object' && text(raw.outAsked.by) !== '') one.outAsked = { by: text(raw.outAsked.by).slice(0, 60), at: Number.isFinite(raw.outAsked.at) ? raw.outAsked.at : null }
   }
   if (typeof raw.given === 'string' && raw.given !== '') one.given = raw.given
   if (typeof raw.merged === 'string' && raw.merged !== '') one.merged = raw.merged
   if (Number.isFinite(raw.whole)) one.whole = raw.whole
   if (Number.isFinite(raw.retryAt)) one.retryAt = raw.retryAt
+  // The one fact: its branch was missing from origin's answer at the last look; gone in two looks in a row goes back (goliveRunner.mjs).
+  if (raw.goneOrigin === true) one.goneOrigin = true
   if (Number.isFinite(raw.counted)) one.counted = raw.counted
   if (typeof raw.pushing === 'string' && /^[0-9a-f]{40}$/i.test(raw.pushing)) one.pushing = raw.pushing.toLowerCase()
+  // Review 8: every head the runner pushed itself, kept until the item leaves the line.
+  if (Array.isArray(raw.pushed)) { const pushed = [...new Set(raw.pushed.filter(one => typeof one === 'string' && /^[0-9a-f]{40}$/i.test(one)).map(one => one.toLowerCase()))]; if (pushed.length > 0) one.pushed = pushed }
   if (typeof raw.lastError === 'string' && raw.lastError !== '') one.lastError = raw.lastError
   return one
 }
@@ -92,9 +129,32 @@ export const nextItem = line => (landingOf(line) !== null ? null : line.items.fi
 /** The line with the step's item put last (a new entry; a step already in it keeps its place, with the new facts). */
 export function withItem(line, item) {
   const known = itemFor(line, item.step)
-  if (known !== null) return { ...line, items: line.items.map(one => (one.step === item.step ? { ...one, ...item, held: one.held, state: one.state === 'landing' ? 'landing' : 'waiting' } : one)) }
+  if (known !== null) {
+    // Chat 1's small check: a step put in again over an item left behind (a failed removal) starts clean when its head differs: nothing of the
+    // old entry (its pushed heads, go, wait, fault or could-not-check marks) decides for the new head.
+    const fresh = known.head === item.head ? known : Object.fromEntries(Object.entries(known).filter(([key]) => !NEW_HEAD_CLEARS.includes(key)))
+    return { ...line, items: line.items.map(one => (one.step === item.step ? { ...fresh, ...item, held: one.held, state: one.state === 'landing' ? 'landing' : 'waiting' } : one)) }
+  }
   return { ...line, items: [...line.items, { held: false, state: 'waiting', ...item }] }
 }
+/**
+ * The ONE list of what a builder's new head clears (part B's last check, fault 4): used when the step goes in again with another head
+ * (`withItem`) and when the look takes a builder's new head over from origin (goliveRunner.mjs `takeOriginHeads`), so the two cannot
+ * differ. Nothing of the old head decides for the new one: its pushed heads, go, wait, fault, could-not-check marks and landing. `held`
+ * is never in it (Main's hold stands). The line's own merge (a push whose answer was lost) keeps the fault and could-not-check marks:
+ * it is the same change.
+ */
+export const NEW_HEAD_CLEARS = ['pushed', 'pushing', 'goHead', 'goWhy', 'waitsGo', 'waitsGoSince', 'goBackTold', 'retryAt', 'lastError', 'unchecked', 'uncheckedTold', 'pid', 'startedAt', 'goneAt', 'goneOrigin', 'counted', 'outAsked']
+/** The change that clears them (`withChange`'s shape): every field undefined, plus `more`. */
+export const clearsForNewHead = (more = {}) => ({ ...Object.fromEntries(NEW_HEAD_CLEARS.map(key => [key, undefined])), ...more })
+/**
+ * The one fact (chat 1's small check, 2026-12-01): the head an item lands is the head ORIGIN has for its branch. The look reads it once
+ * for every waiting item (goliveRunner.mjs `originHeads`) and writes it on the item (`head`, with one History line when it changed), so
+ * `head` is that head and the one every reader goes by: pick, the go's settling, the status, the wait's words, mergeMain's base. The
+ * runner's own merge, a push whose answer was lost and a builder's new commit are all the same case. `pushed` and `pushing` decide
+ * nothing: they only let landedOnMain recognise what landed.
+ */
+export const landHeadOf = item => item?.head ?? ''
 /** The line without the step's item. */
 export const withoutItem = (line, step) => ({ ...line, items: line.items.filter(one => one.step !== step) })
 /** The line with the step's item held (`on` true) or let go. */
@@ -145,16 +205,71 @@ export const withGoOn = line => ({ ...line, faults: 0, lastFault: null, stopped:
  * (head null) is the item's by its branch alone: the window (at or after the start) keeps an older one out.
  */
 const isItems = (item, landing) => lower(landing?.branch) === lower(item.branch) && (landing?.head === null || landing?.head === undefined || lower(landing.head) === lower(item.head))
+  // Chat 1's core review of the combo (2026-11-30): and the line's own land.ps1 (its -By, `lineBy`): a chat's retry loop that logs
+  // slot-busy for the same branch and head while the line's landing runs is not the item's, so it never detaches that landing.
+  && (landing?.by === null || landing?.by === undefined || lower(landing.by) === lower(lineBy(item)))
+
+/** The -By the line's land.ps1 runs under, which its landings line carries: "go-live line - B7 - <builder>". */
+export const lineBy = item => `go-live line - ${item.step} - ${item.by || 'its builder'}`
+/** A landing counts as running this long after its start before its process must also hold data/landing.lock (land.ps1 takes it first). */
+export const START_GRACE_MS = 5 * 60_000
+/** No landing runs longer than this (the queue, the gate, the reruns alone and the clock are all below it): after it, the pid is another's. */
+export const LANDING_CAP_MS = 4 * 60 * 60_000
+
+/**
+ * Chat 1 (part B, 2026-11-30): the ONE function for the times of an item that waits for chat 1's go: how long it has waited, counted
+ * from its last move in the line (`waitsGoSince`: its entry, a go taken back, a merge the go did not cover, a line-move; else its entry
+ * `at`), in AWAKE time: `awakeMs(since, now)` is the clock (one-check's awake clock once live; wall time, `wallAwakeMs`, until then).
+ * Null for an item that does not wait for a go. The wait counts as moving for GO_WAIT_MOVES_MS (two awake hours: a review takes that
+ * long), then the item stands still (watch.mjs review-held) and the status shows the wait.
+ */
+export const GO_WAIT_MOVES_MS = 2 * 60 * 60_000
+/** A reason as it is kept on the item and compared: cut to REASON_CHARS (the read cuts it too), one form everywhere (chat 1's small check, 5). */
+export const REASON_CHARS = 300
+export const shortWhy = why => String(why ?? '').slice(0, REASON_CHARS)
+export const wallAwakeMs = (since, now) => now - since
+/**
+ * Review 6 (2026-12-01): the record of sleeps for the awake clock, from the board's own off stretches (src/history.mjs `gapsOf`, read
+ * through afterSleep.mjs `gapsNow`: a gap line is written by the tick whenever the board's clock jumped past GAP_MS, so a PC sleep with
+ * the board alive, a killed board and a power cut are all in it, closed by the next line, restart-safe; a pass that only took long writes
+ * none). One record, one place: the runner keeps none of its own. `{ beatMs: 0, sleeps: [{ from, to, lost }] }` for `awakeMsOf`.
+ */
+export const awakeRecordOf = gaps => ({ beatMs: 0, sleeps: (Array.isArray(gaps) ? gaps : []).filter(one => Number.isFinite(one?.from) && Number.isFinite(one?.to) && one.to > one.from).map(one => ({ from: one.from, to: one.to, lost: one.to - one.from })) })
+/**
+ * Part B: the awake clock from the line's record of sleeps (goliveRunner.mjs `lineAwake`: `{ beatMs, sleeps: [{ from, to, lost }] }`,
+ * data, so it crosses the state thread): `awakeMs(since, now)` is the awake time between two wall moments. Of a sleep only the beat
+ * counts (one-check's rule); a moment inside one is at its start plus what counted. Without a record (null), wall time.
+ */
+export function awakeMsOf(record) {
+  if (record === null || record === undefined || !Array.isArray(record.sleeps)) return wallAwakeMs
+  const beat = Number.isFinite(record.beatMs) ? record.beatMs : 0
+  const sleeps = record.sleeps.filter(one => Number.isFinite(one?.from) && Number.isFinite(one?.to) && Number.isFinite(one?.lost)).sort((a, b) => a.from - b.from)
+  const awakeAt = wall => {
+    let lost = 0
+    for (const sleep of sleeps) {
+      if (sleep.to <= wall) lost += sleep.lost
+      else if (sleep.from < wall) { lost += Math.max(0, Math.min(sleep.lost, wall - sleep.from - beat)); break } else break
+    }
+    return wall - lost
+  }
+  return (since, now) => Math.max(0, awakeAt(now) - awakeAt(since))
+}
+export function goWaitedMs(item, now, awakeMs = wallAwakeMs) {
+  if (item === null || item === undefined || item.waitsGo !== true || !Number.isFinite(now)) return null
+  const since = Number.isFinite(item.waitsGoSince) ? item.waitsGoSince : Number.isFinite(item.at) ? item.at : now
+  return Math.max(0, (typeof awakeMs === 'function' ? awakeMs : wallAwakeMs)(since, now))
+}
 
 /**
  * What became of a landing item, from the landings lines (`landings`: `{ at (ms), branch, head, result, kind, why, after, gateLog }`), by
  * the line's `kind` alone (RETURNS, AGAIN): `{ kind: 'landed', line }`, `{ kind: 'again', line }` (the slot was busy, or main moved after
  * the runner's merge: it stays first), `{ kind: 'returned', why, gateLog, line }` (own-gate, or rolled-back: "rolled back: <why>"),
  * `{ kind: 'fault', why, gateLog, line }` (pc-fault, no kind, or a landing that ended with no line GONE_MS after its land.ps1 went: `line` null), `{ kind: 'gone' }` (its
- * land.ps1 runs no more: `goneAt` to record), or null (it still lands). Only a line for the item's branch AND head at or after its start counts, so an
+ * land.ps1 runs no more: `goneAt` to record), `{ kind: 'running' }` (its land.ps1 runs: the one answer that clears a gone mark; part B's last
+ * check, fault 1), or null (gone and marked, the 20 minutes not over: nothing changes). Only a line for the item's branch AND head at or after its start counts, so an
  * older landing of the same branch never decides it; the newest such line decides. `runs(pid)` whether its land.ps1 still runs.
  */
-export function landingResult(item, landings, { now, runs = () => true, goneMs = GONE_MS } = {}) {
+export function landingResult(item, landings, { now, runs = () => true, goneMs = GONE_MS, lockPid = undefined, startGraceMs = START_GRACE_MS, capMs = LANDING_CAP_MS, awakeMs = wallAwakeMs } = {}) {
   if (item === null || item?.state !== 'landing') return null
   const started = Number.isFinite(item.startedAt) ? item.startedAt : -Infinity
   const mine = (Array.isArray(landings) ? landings : []).filter(one => Number.isFinite(one?.at) && one.at >= started && isItems(item, one)).sort((a, b) => b.at - a.at)
@@ -163,13 +278,18 @@ export function landingResult(item, landings, { now, runs = () => true, goneMs =
     const kind = typeof line.kind === 'string' ? line.kind : 'pc-fault'
     if (kind === 'landed') return { kind: 'landed', line }
     if (AGAIN.includes(kind)) return { kind: 'again', line }
+    if (UNCHECKED.includes(kind)) return { kind: 'unchecked', why: `could not be checked: ${text(line.why) || 'the run reached its limit or stalled'}`, gateLog: typeof line.gateLog === 'string' && line.gateLog !== '' ? line.gateLog : null, open: Array.isArray(line.open) ? line.open : [], line }
     const words = text(line.why) || 'no reason named'
     const why = kind === 'rolled-back' ? `rolled back: ${words}` : kind === 'rollback-failed' ? `the rollback failed: ${words}` : `${line.result === 'refused' ? 'refused' : line.result}: ${words}`
     const gateLog = typeof line.gateLog === 'string' && line.gateLog !== '' ? line.gateLog : null
     return { kind: RETURNS.includes(kind) ? 'returned' : 'fault', why, gateLog, line, ...(ROLLBACKS.includes(kind) ? { rollback: true, stop: kind === 'rollback-failed' } : {}) }
   }
-  const isRunning = Number.isInteger(item.pid) && runs(item.pid)
-  if (isRunning) return null
+  // Chat 1's core review of the combo (2026-11-30): a pid alone is no proof after a PC restart (another program may have the number): the
+  // landing runs while its process runs AND holds data/landing.lock (`lockPid`), after a short start-up grace, and never past the cap.
+  // Part B: the age in awake time (`awakeMs`, the runner's clock; wall time by default), so a sleep of the PC never ends a landing early.
+  const age = awakeMs(started, now)
+  const isRunning = Number.isInteger(item.pid) && runs(item.pid) && age < capMs && (lockPid === undefined || lockPid === item.pid || age < startGraceMs)
+  if (isRunning) return { kind: 'running' }
   if (!Number.isFinite(item.goneAt)) return { kind: 'gone' }
   return now - item.goneAt >= goneMs ? { kind: 'fault', why: ENDED_WITHOUT_LINE, gateLog: null, line: null } : null
 }
@@ -196,7 +316,7 @@ export function landingsOf(words) {
       const read = JSON.parse(one)
       const at = Date.parse(read?.at)
       if (!Number.isFinite(at) || typeof read.branch !== 'string') continue
-      lines.push({ at, by: read.by ?? null, branch: read.branch, head: typeof read.head === 'string' ? read.head : null, result: read.result ?? 'unknown', kind: typeof read.kind === 'string' ? read.kind : null, why: read.why ?? null, after: typeof read.after === 'string' ? read.after : null, gateLog: typeof read.gateLog === 'string' ? read.gateLog : null, failing: Array.isArray(read.failing) ? read.failing : null })
+      lines.push({ at, by: read.by ?? null, branch: read.branch, head: typeof read.head === 'string' ? read.head : null, result: read.result ?? 'unknown', kind: typeof read.kind === 'string' ? read.kind : null, why: read.why ?? null, after: typeof read.after === 'string' ? read.after : null, gateLog: typeof read.gateLog === 'string' ? read.gateLog : null, open: Array.isArray(read.stop?.open) ? read.stop.open.map(String) : [], failing: Array.isArray(read.failing) ? read.failing : null })
     } catch {
       // a torn line: left out
     }
@@ -232,31 +352,43 @@ export const returnedWord = (id, why) => `${id} came back from the go-live line 
 
 const chains = new Map()
 /** Reads the line's file: `{ items }`. */
-export async function readLine(file) {
+export async function readLine(file, fs = LINE_FILES) {
   try {
-    return parseLine(await readFile(file, 'utf8'))
+    // Part B's last check, fault 5: a file Windows holds for a moment (a scanner, the indexer) is read again, as the page's own read does.
+    return parseLine(await again(() => fs.readFile(file, 'utf8')))
   } catch (error) {
     if (error?.code === 'ENOENT') return { ...EMPTY_LINE, items: [] }
     throw error
   }
 }
-async function writeLine(file, line) {
-  await mkdir(dirname(file), { recursive: true })
+/** The files the line is read and written with (a seam for the tests: a read or write that fails). */
+export const LINE_FILES = { mkdir, writeFile, rename, rm, readFile }
+/**
+ * Chat 1's small check, 2: written whole beside itself and moved in place with retries while Windows holds the file (write.mjs
+ * `moveInPlace`); a write that fails leaves no temp file behind.
+ */
+async function writeLine(file, line, fs = LINE_FILES) {
+  await fs.mkdir(dirname(file), { recursive: true })
   const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  await writeFile(temp, `${JSON.stringify({ items: line.items, faults: line.faults ?? 0, lastFault: line.lastFault ?? null, stopped: line.stopped ?? null }, null, 1)}\n`)
-  await rename(temp, file)
+  try {
+    await fs.writeFile(temp, `${JSON.stringify({ items: line.items, faults: line.faults ?? 0, lastFault: line.lastFault ?? null, stopped: line.stopped ?? null }, null, 1)}\n`)
+    await moveInPlace(temp, file, fs)
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
 }
 /**
  * Changes the line's file: `change(line)` answers the new line (or the same, then nothing is written) or `{ line, value }`; the
- * answer is `value` (or the new line). One change at a time per file.
+ * answer is `value` (or the new line). One change at a time per file. `fs`: the writer's files (the tests' seam).
  */
-export function updateLine(file, change) {
+export function updateLine(file, change, fs = LINE_FILES) {
   const before = chains.get(file) ?? Promise.resolve()
   const run = before.catch(() => {}).then(async () => {
     const now = await readLine(file)
     const answer = await change(now)
     const next = answer !== null && typeof answer === 'object' && 'line' in answer ? answer.line : answer
-    if (next !== null && next !== undefined && next !== now) await writeLine(file, next)
+    if (next !== null && next !== undefined && next !== now) await writeLine(file, next, fs)
     return answer !== null && typeof answer === 'object' && 'value' in answer ? answer.value : next
   })
   chains.set(file, run)

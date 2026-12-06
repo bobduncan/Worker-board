@@ -91,26 +91,32 @@ export const isEffortWordHeld = (one, last, mine, now) => one.to === null || (on
   : last !== undefined && sameTarget(last, one.level, one.model ?? null) && now - last.at < AGAIN_MS
   && !goesAgain(last, mine(), now) && !(one.changed === true && isSetRefused(last)) && !isMootChanged(last))
 
-export function sendOnce({ dir, key, words, outbox, state, now, maxChars, newId, fs, keep }) {
+export const sendOnce = async given => (await sendWord(given)).message
+
+/**
+ * B1705: as `sendOnce`, saying why no word went: `{ message, failed }`. `message` null and `failed` null: it went before (or, an
+ * "unasked" word, another goes in its turn); `failed` the error's words: its word could not be written, and no key is spent.
+ */
+export function sendWord({ dir, key, words, outbox, state, now, maxChars, newId, fs, keep }) {
   return oneAtATime(dir, async () => {
     const { record } = await readDeliveredFile(dir, fs)
     const pending = pendingOf(dir)
     const before = record.sent[key] ?? pending.get(key) ?? (record.keys.includes(key) ? { message: null, wake: null, again: 0 } : null)
     if (before !== null) {
       const sent = latestOf(outbox.outbox(), before.message)
-      if ((before.again ?? 0) >= 1 || keep === undefined || !isUntaken(sent, now, keep)) return null
+      if ((before.again ?? 0) >= 1 || keep === undefined || !isUntaken(sent, now, keep)) return { message: null, failed: null }
     }
     // B1669: an "unasked" word goes only as the next of its wait, by the outbox as it is now (unaskedWord.mjs, as the rule asks it).
     const unasked = unaskedWaitOf(words.syncKey)
     const next = unasked === null ? null : nextUnasked(unasked, outbox.outbox(), words.to)
-    if (unasked !== null && next?.key !== words.syncKey) return null
+    if (unasked !== null && next?.key !== words.syncKey) return { message: null, failed: null }
     const message = { id: newId(), at: now, ...words, state: 'waiting' }
     try {
       // One that can't be closed any more was taken meanwhile: it arrives, so none goes.
-      for (const id of next?.close ?? []) if (!await outbox.close(id, 'dropped', 'another word goes for it', now)) return null
+      for (const id of next?.close ?? []) if (!await outbox.close(id, 'dropped', 'another word goes for it', now)) return { message: null, failed: null }
       await outbox.say(message)
-    } catch {
-      return null
+    } catch (error) {
+      return { message: null, failed: error instanceof Error ? error.message : String(error) }
     }
     // B406: the key must be written, or the next refresh sends the line again: read anew and written again when the
     // file changed in between. One that still could not be written is held here, so the line is not sent again, and
@@ -120,9 +126,10 @@ export function sendOnce({ dir, key, words, outbox, state, now, maxChars, newId,
       const keys = [...held.keys]
       for (const one of pending.keys()) if (!keys.includes(one)) keys.push(one)
       return { ...held, keys, sent: { ...held.sent, ...Object.fromEntries(pending) } }
-    })
+    // B1705: the word is on file, so a record that can't be read is no failed send either: the key stays held.
+    }).catch(() => ({ ok: false }))
     if (done.ok) pending.clear()
-    return message
+    return { message, failed: null }
   })
 }
 

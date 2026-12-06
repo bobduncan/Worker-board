@@ -153,7 +153,8 @@ else if (mode === 'board-slow-pass') setTimeout(() => board(0), Number(process.e
 else if (mode === 'board-pass-leave-sleeper') {
   const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)', process.cwd()], { detached: true, stdio: 'ignore', windowsHide: true })
   sleeper.unref()
-  writeFileSync(process.env.GATE_PID_FILE, String(sleeper.pid))
+  // The time after the number: a process that has the number later started after it (test/landWorld.mjs stillRuns).
+  writeFileSync(process.env.GATE_PID_FILE, `${sleeper.pid} ${Date.now()}`)
   board(0)
 }
 else if (mode === 'print-env') {
@@ -197,7 +198,7 @@ else if (mode === 'board-pass-then-copy') {
   console.error('one-at-a-time: test runs now (waited 0 s)')
   if (mode === 'board-hang-after-noisy-start') process.stderr.write(`${'a test line that says nothing, repeated\n'.repeat(1700)}`)
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { stdio: 'ignore', windowsHide: true })
-  writeFileSync(from, String(child.pid))
+  writeFileSync(from, `${child.pid} ${Date.now()}`)
   setTimeout(() => {}, 120000)
 }
 else if (mode === 'no-summary') console.log('everything looked fine, and no summary was printed')

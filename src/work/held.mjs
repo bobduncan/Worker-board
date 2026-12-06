@@ -6,7 +6,7 @@
 // any of them. PURE: every fact comes in as an argument.
 
 import { sizeMinutes, withoutNotes } from '../backlog.mjs'
-import { handedBackOf } from '../clearOwed.mjs'
+import { backStepsOf, checkingStepsOf } from '../clearOwed.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { checkpointOf } from './pause.mjs'
 import { isMoveToReview } from './reportLines.mjs'
@@ -70,29 +70,39 @@ export const takenForLine = minutes => `${Math.round(minutes)} min`
 /**
  * R1 (Addendum 3): which of the steps a holder holds is the one it is on: the hand-over's step first (`handoverStep`, when
  * it is one of them); else in progress over waiting on you over taken, a step handed back after a failed check (review)
- * last; ties by the holder's newest History activity (X23, 24 Oct 21:15: Worker 3 held B547 and B534 in progress; its
- * newest activity was on B534). Undefined for none.
+ * last, B1657: those in the order they came (heldCandidatesOf: oldest failed check first); ties by the holder's newest History
+ * activity (X23, 24 Oct 21:15: Worker 3 held B547 and B534 in progress; its newest activity was on B534). Undefined for none.
  */
 export function pickHeld(candidates, holder, prefix = '', handoverStep = null) {
   const byHandover = handoverStep === null ? undefined : candidates.find(item => valueOf(item, 'Id') === handoverStep)
   if (byHandover !== undefined) return byHandover
-  const rank = item => { const at = HELD_RANK.indexOf(valueOf(item, 'State')); return at < 0 ? HELD_RANK.length : at }
+  const rank = item => { const at = HELD_RANK.indexOf(valueOf(item, 'State')); return at < 0 ? HELD_RANK.length + candidates.indexOf(item) : at }
   return [...candidates].sort((a, b) => rank(a) - rank(b) || activityOf(b, holder, prefix) - activityOf(a, holder, prefix))[0]
 }
 
 /**
+ * B1657 (chat 1's advice E): the ONE list of the steps a chat holds, for heldOf (the row) and state.mjs's stepOfChat (the card): every
+ * step taken, in progress or waiting on you with it as Owner, then (R2) the steps back with it after a failed check (clearOwed.mjs
+ * `backStepsOf`, the one rule: in review, its Owner, oldest failed check first). `{ items, back }`: `back` maps a back step's id to
+ * `backStepsOf`'s entry. Empty for a store that is no Map.
+ */
+export function heldCandidatesOf(items, chatName, prefix = '') {
+  if (!(items instanceof Map) || typeof chatName !== 'string' || chatName === '') return { items: [], back: new Map() }
+  const mine = [...items.values()].filter(item => isStep(item) && HELD_RANK.includes(valueOf(item, 'State')) && isMine(item, chatName, prefix))
+  // B1657 (chat 1's review, finding 1): and a step whose failed check is being checked again holds its worker as well (after them).
+  const back = [...backStepsOf(items, chatName, prefix), ...checkingStepsOf(items, chatName, prefix).map(one => ({ ...one, checking: true }))].filter(one => items.has(one.id))
+  return { items: [...mine, ...back.map(one => items.get(one.id))], back: new Map(back.map(one => [one.id, one])) }
+}
+
+/**
  * The step `chatName` holds by the store: `{ id, title, state, since, size, checkpoint, plan }`, or null when it holds none.
- * A step taken, in progress or waiting on you with it as Owner, and (R2) one in review that the board's check handed back to
- * it (clearOwed.mjs `handedBackOf`: it stays in its turn to fix it). `since` is its take (`takenAtOf`), `size` in minutes
- * (`sizeOf`), `checkpoint` `{ commit, next, at }` (next clipped to NEXT_CHARS; one older than the take belongs to an earlier
- * run: null), `plan` the store's saved plan `{ step, steps, names, at }` or null.
+ * From heldCandidatesOf (taken, in progress, waiting on you, and the steps back with it after a failed check). `since` is its take
+ * (`takenAtOf`), `size` in minutes (`sizeOf`), `checkpoint` `{ commit, next, at }` (next clipped to NEXT_CHARS; one older than the
+ * take belongs to an earlier run: null), `plan` the store's saved plan `{ step, steps, names, at }` or null. B1657: a step back with it
+ * also carries `back` `{ at, checkAt }` (its report, and when its check failed: the row's "back with it since").
  */
 export function heldOf(items, chatName, prefix = '', { handoverStep = null } = {}) {
-  if (!(items instanceof Map) || typeof chatName !== 'string' || chatName === '') return null
-  const mine = [...items.values()].filter(item => isStep(item) && HELD_RANK.includes(valueOf(item, 'State')) && isMine(item, chatName, prefix))
-  const back = handedBackOf(items, chatName, prefix)
-  const backItem = back === null ? undefined : items.get(back.id)
-  if (backItem !== undefined && valueOf(backItem, 'State') === 'review' && isMine(backItem, chatName, prefix)) mine.push(backItem)
+  const { items: mine, back } = heldCandidatesOf(items, chatName, prefix)
   const item = pickHeld(mine, chatName, prefix, handoverStep)
   if (item === undefined) return null
   const since = takenAtOf(item, prefix)
@@ -100,6 +110,7 @@ export function heldOf(items, chatName, prefix = '', { handoverStep = null } = {
   const isOld = point !== null && since !== null && Number.isFinite(point.at) && point.at < since
   const next = point === null ? '' : String(point.next ?? '').trim()
   const saved = planOf(item)
+  const backed = back.get(valueOf(item, 'Id')) ?? null
   return {
     id: valueOf(item, 'Id'),
     title: withoutNotes(valueOf(item, 'Title') ?? ''),
@@ -112,6 +123,7 @@ export function heldOf(items, chatName, prefix = '', { handoverStep = null } = {
     askedFor: askedForOf(item),
     // eta-remaining (2026-11-11): the task's latest minutes-left as the plan keeps it (`until`, given at `estimatedAt`).
     plan: saved === null ? null : { step: saved.on, steps: saved.steps, names: saved.names, at: saved.writtenAt, until: saved.until, estimatedAt: estimateAtOf(saved) },
+    ...(backed === null ? {} : { back: { at: backed.at, checkAt: backed.checkAt, ...(backed.checking === true ? { checking: true } : {}) } }),
   }
 }
 

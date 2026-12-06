@@ -178,6 +178,10 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
   if (state === 'interrupted' && typeof lane.heldAsk === 'string' && !asleep) return out(STATUSES.PAUSED, `waits for its re-check of ${lane.heldAsk}`, report?.since)
   // 9. Stopped: idle or ended while holding a step.
   if (state === 'interrupted') {
+    // B1657 (F106, the B1615 case of 2026-11-30: "Unknown · no report for 3 s"): stopped on a step the board's check sent back (state.mjs
+    // reads it as held, work/held.mjs `heldOf`'s `back`): which step and since its check failed, also asleep; the "go on" line's time after.
+    const back = lane.held?.state === 'review' && finite(lane.held?.back?.checkAt) && lane.held.back.checking !== true ? lane.held : null
+    if (back !== null) return out(STATUSES.STOPPED, `${back.id} is back with it since ${sinceClock(back.back.checkAt, now)}${finite(handover?.asked) ? `; asked to go on at ${hourMinute(handover.asked)}` : ''}`, back.back.checkAt)
     // The asset wait (2026-11-11): its step's last asset request failed while it waited: the failure, never a silent Stopped.
     if (typeof lane.assetFailed === 'string' && lane.assetFailed !== '') return out(STATUSES.STOPPED, `${lane.assetFailed}${finite(handover?.asked) ? `; asked to go on at ${hourMinute(handover.asked)}` : ''}`, asleep ? lane.asleepSince : report?.since)
     // Signals change 3: the hand-over asked it to go on (its "go on" line of this stopped spell).

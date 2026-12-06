@@ -20,6 +20,7 @@ import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf }
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
 import { overlapIn } from '../../work/guards.mjs'
+import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
 import { isBarred } from '../../work/handOut.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
 import { isFailedForGood, stoppedChats, whyClosed } from '../../work/outboxSweep.mjs'
@@ -822,10 +823,25 @@ function waitsOnPurpose(view, id, why, visited = new Set(), of = null) {
 
 /**
  * B1021: the states in which a step is with a worker that was given it or took it. P3 (chat 1's core review of the combo, 2026-11-30):
- * a step in the go-live line moves too: the line lands it, one at a time, hours apart at times (Low, a long gate); a line that really
- * stands still is line-stopped's or line-lost's case, never review-held's.
+ * a step in the go-live line moves too while the line can land it (`inLineMoves` below: the line lands one at a time, hours apart at
+ * times); a line that really stands still is line-stopped's or line-lost's case, never review-held's.
  */
-const MOVING = ['queued', 'taken', 'in progress', 'in line']
+const MOVING = ['queued', 'taken', 'in progress']
+/**
+ * Chat 1 (part B, 2026-11-30; its small check of the fixes, 2026-12-01): a step in the go-live line moves while the line can land it.
+ * Two things apart (a go is no hold): an item HELD (Main's line-hold, or the hold after a second could-not-check) stands still at once,
+ * whatever its go wait says; else an item that waits for chat 1's go moves for the first GO_WAIT_MOVES_MS (two awake hours: the review
+ * takes that long), then stands still (the status shows how long it waits); else it moves (waiting free, landing, or an item the line
+ * lost: line-lost's case).
+ */
+function inLineMoves(view, id) {
+  const item = (view.goliveLine?.items ?? []).find(one => one.step === id) ?? null
+  if (item === null || item.state === 'landing') return true
+  if (item.held === true) return false
+  // The one function for the times (goliveLine.mjs goWaitedMs), on the view's awake clock when it has one.
+  if (item.waitsGo === true) return goWaitedMs(item, view.now, view.awakeMs ?? undefined) < GO_WAIT_MOVES_MS
+  return true
+}
 /** F5 verifier 3, 6: the states of the step a Touches overlap hold waits for in which the hold is a wait. */
 const OVERLAP_WAITS = [...MOVING, 'waiting on you']
 
@@ -833,8 +849,9 @@ const OVERLAP_WAITS = [...MOVING, 'waiting on you']
  * B1021 (X148: B1018 blocked by B1014, which waited for its own ready fix B1020 while the limit held every hand-out): whether a
  * step that blocks a held fix moves: it is with a worker (queued, taken, in progress, in line), or in review behind a chain of open
  * fixes at work (`chainWaitOf` atWork) or ending in a refined fix that moves (`refinedMoves`). B1615 (X274: B1583 behind its fix B1614,
- * blocked on purpose by B1607, a ready step waiting only for a free worker): a refined blocker moves the same way. A step in review for
- * its check, a chain ending in a fix not refined yet, or any other state stands still. `visited` keeps a loop of blocks from running on.
+ * blocked on purpose by B1607, a ready step waiting only for a free worker): a refined blocker moves the same way. B1779 (X280): a chain
+ * ending in a fix not refined yet moves while open-fix finds that fix not late (`reviewLateOf`), and stands still once late. A step in
+ * review for its check, or any other state, stands still. `visited` keeps a loop of blocks from running on.
  */
 function stepMoves(view, id, visited) {
   const step = view.items.get(id)
@@ -842,6 +859,7 @@ function stepMoves(view, id, visited) {
   visited.add(id)
   const state = stateOf(step)
   if (MOVING.includes(state)) return true
+  if (state === 'in line') return inLineMoves(view, id)
   if (state === 'refined') return refinedMoves(view, id, visited)
   // B1693: no list shows a new step's hold, so its own hold in words is read the same way; a new step without one stands still. Chat 1's
   // review, point 3: its own open blockers still count, read as holdMoves reads them (each with its own copy of `visited`), so a block
@@ -854,6 +872,10 @@ function stepMoves(view, id, visited) {
   const chain = chainWaitOf(id, view.items, view.held, view.now, view.recaps)
   if (chain === null) return false
   if (chain.atWork) return true
+  // B1779 (X280): a chain ending in a fix not refined yet is open-fix's own wait: it moves while the one judgement (`reviewLateOf`)
+  // finds that fix not late (its minutes, the refine words, the person's pick on a rebuild); late, it stands still.
+  const own = reviewWaitOf(step, view.items, view.held, view.now, view.recaps)
+  if (own?.kind === 'fix' && (own.unrefined ?? null) !== null) return reviewLateOf(view, step, own)?.late !== true
   return refinedMoves(view, chain.end, visited)
 }
 
@@ -915,7 +937,7 @@ export function holdMoves(view, held, visited = new Set(), of = null) {
  * from the end of the person's last pause. No ready list in the view: nothing.
  * B1021 (X148: B923 → B953 → B972 → B991 → B1018, held "blocked by B1014 (review)", B1014 behind its own ready fix B1020, while the
  * 5-hour limit held every hand-out): a block by steps that all move (`holdMoves`: with a worker, or behind a chain at work or
- * ending in a refined fix that moves; B1615, X274: a refined blocker the ready list lists, or holds for the person's open ask or a why that moves) is a wait, no case; nothing is said while a limit is full (the rule does not run, so the
+ * ending in a refined fix that moves; B1615, X274: a refined blocker the ready list lists, or holds for the person's open ask or a why that moves; B1779, X280: or behind a chain ending in a fix not refined yet that open-fix finds not late) is a wait, no case; nothing is said while a limit is full (the rule does not run, so the
  * watch forgets the key and the hold counts again from the first run after it, and from the limit's reset at the earliest,
  * `limitEndOf`). A chain that stands still after the reset fires as before.
  * B1693 (X274, after B1295's X209): nor is a hold in words ("waits for: <words>", not the rethink) with its "held:" line, on the fix or on
@@ -2064,7 +2086,7 @@ export const WATCH_RULES = [
   { id: 'odd-effort', kind: 'watch', says: 'a chat whose effort is not a level', check: oddEffort },
   { id: 'review-stuck', kind: 'watch', says: 'a step in review with no result check for too long', check: reviewStuck, skips: SKIPS_ON_PAUSE },
   { id: 'dropped-fix', kind: 'watch', says: 'a step in review whose fix was dropped, with no new fix, no new check and no block for over 30 min', check: fixDropped, skips: SKIPS_ON_PAUSE },
-  { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move or are ready, waiting only for a free worker)', check: reviewHeld, skips: SKIPS_HELD },
+  { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move or are ready, waiting only for a free worker, or end in a fix not refined yet that open-fix finds not late)', check: reviewHeld, skips: SKIPS_HELD },
   { id: 'chain-long', kind: 'watch', says: 'a chain of three tries or more whose newest fix names no "Tried before:" (a patch of the same way again)', check: chainLong },
   { id: 'open-fix', kind: 'watch', says: 'a step in review behind a fix the partner has not refined for over 60 min, its last refine word unanswered for 30 (not while the person\'s pick on a rebuild of its goal is open; then 60 min from the pick)', check: openFix, skips: SKIPS_ON_PAUSE },
   { id: 'stale-checkpoint', kind: 'watch', says: 'a step in progress whose worker works on it for hours with no checkpoint', check: staleCheckpoint, skips: SKIPS_ON_PAUSE_OR_LIMIT },
