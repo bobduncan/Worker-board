@@ -4,11 +4,11 @@
 import { lstat, readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 
-import { boardChats, parseList, readAppChatList } from './appChats.mjs'
+import { APP_CHATS_KEPT, boardChats, parseList, readAppChatList } from './appChats.mjs'
 import { readAsks } from './asks.mjs'
 import { allWords, forYou, queue } from './backlog.mjs'
 import { projectFile } from './config.mjs'
-import { chatFile, chatHomeOf, pictureHomeOf } from './projectPaths.mjs'
+import { chatFile, chatHomeOf, localFile, pictureHomeOf } from './projectPaths.mjs'
 import { readHead } from './files.mjs'
 import { listPictures, mentionedPaths } from './pictures.mjs'
 import { movedTo, ownCard, ownCardKey } from './planLines.mjs'
@@ -221,6 +221,12 @@ export function keptRows(fresh, kept) {
  * `readFolders()` answers the working folders (see folders.mjs). B296, B301: `readWork()` answers the work store (see
  * work/read.mjs, `storeKeeper`); undefined where the board has none. The backlog file is not read: it is the store's view.
  */
+/**
+ * B1790: the board's kept parse of the app's chat files (appChats.mjs `APP_CHATS_KEPT`), from the board's project folder (localFile); null
+ * for a board with no project. Every reader of the account folders passes it, so the loop and the state thread keep the same file.
+ */
+export const appChatsKeptOf = config => (typeof config?.project === 'string' && config.project !== '' ? localFile(config, APP_CHATS_KEPT) : null)
+
 export async function readSources(config, readFolders, now = Date.now(), readBranches = async () => null, readWork = async () => undefined, readAccount = async () => null) {
   // B1273: the Claude app's account and the board's (src/appAccount.mjs): the board's chats are read in the board's account.
   const account = await Promise.resolve(readAccount()).catch(() => null)
@@ -241,7 +247,8 @@ export async function readSources(config, readFolders, now = Date.now(), readBra
     readText(join(claude, 'chats', 'list.json')),
     // B986: and the app id of every chat file read, for a lane's own chat (ownChat.mjs).
     // B1535: parsed, and kept by each file's stamp (appChats.mjs `readAppChatList`): the build takes these, not the files' texts.
-    readAppChatList(config.appSessions, appFiles, appElsewhere, { account: account?.board ?? null }),
+    // B1790: and kept across restarts in the board's own file (a project-less board keeps none).
+    readAppChatList(config.appSessions, appFiles, appElsewhere, { account: account?.board ?? null, keep: appChatsKeptOf(config) }),
     plan === null ? null : readText(plan),
     readFolders().catch(() => null),
     readAsks(join(claude, 'asks')),
